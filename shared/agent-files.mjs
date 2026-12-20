@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-// Unified Space files backend, streaming HTTP bridge (/files/*) and widened
-// nostreka-documents MCP server for coding agents on single-computer and paired hosts.
+// Unified Space files backend, streaming HTTP bridge (/files/*), widened nostreka-documents
+// MCP server and integrations routes (/integrations/*) for coding agents on single-computer and paired hosts.
 import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -125,6 +125,8 @@ export function createAgentFilesBackend({
   localSpaceFiles = null,
   homeOp = null,
   onLocalMutate = null,
+  // (method, params, signal) => the home's answer to integrationsFind or integrationsCall.
+  integrations = null,
 }) {
   async function resolveTarget(space, ctx, signal) {
     if (typeof space !== "string" || !space.trim()) fail(400, "Space is required.");
@@ -449,6 +451,7 @@ export function createAgentFilesBackend({
     remove,
     readDocument,
     writeDocument,
+    integrations,
   };
 }
 
@@ -554,6 +557,15 @@ export async function handleAgentFilesHttp(request, response, backend, { signal 
         await server.close();
       }
       return;
+    }
+    // The home resolves the thread's Space and checks it and the tool class on every call.
+    if (url.pathname === "/integrations/find" || url.pathname === "/integrations/call") {
+      if (request.method !== "POST") return sendJson(response, 405, { error: "Method not allowed." });
+      if (!backend.integrations) fail(503, "Integrations are unavailable here.");
+      const { query, integration, tool, args } = (await readJsonBody(request, signal)) ?? {};
+      const method = url.pathname === "/integrations/find" ? "integrationsFind" : "integrationsCall";
+      return sendJson(response, 200, await backend.integrations(method,
+        { query, integration, tool, args, threadId: ctx.threadId, parentThreadId: ctx.parentThreadId }, signal));
     }
     if (url.pathname === "/files/spaces" && request.method === "GET") {
       return sendJson(response, 200, await backend.listSpaces({ ctx, signal }));

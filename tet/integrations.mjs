@@ -20,6 +20,7 @@ const MAX_IMAGES = 4;
 const MAX_LINKS = 20;
 const MAX_STATE_BYTES = 64 * 1024;
 const MAX_RECEIPT = 2000;
+const MAX_FOUND = 20; // Tools one search returns.
 const ACTION_MS = 60 * 60_000; // A pending action expires after an hour.
 const RECEIPT_MS = 24 * 60 * 60_000; // Resolved actions stay listed for a day.
 const KEEP_MS = 30 * 24 * 60 * 60_000;
@@ -387,7 +388,13 @@ function view(row) {
   return { id: row.id, spaceId: row.spaceId, integration: row.integration, tool: row.tool, args: JSON.parse(row.args),
     summary: row.summary, status: row.status, createdAt: iso(row.createdAt), expiresAt: iso(row.expiresAt),
     ...(row.resolvedAt != null && { resolvedAt: iso(row.resolvedAt) }), ...(row.outcome && { outcome: JSON.parse(row.outcome) }),
-    origin: { threadId: row.threadId, runId: row.runId, messageId: row.messageId } };
+    origin: { environmentId: row.environmentId, threadId: row.threadId, runId: row.runId, messageId: row.messageId } };
+}
+
+// Every word of the query appears in the integration's or the tool's name or description.
+function matches(query, ...texts) {
+  const haystack = texts.join("\n").toLowerCase();
+  return query.toLowerCase().split(/\s+/).filter(Boolean).every(word => haystack.includes(word));
 }
 
 export function createIntegrations(config = [], { db, builtins = registry, now = Date.now,
@@ -401,9 +408,13 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
   CREATE TABLE IF NOT EXISTS tet_integration_actions (
     id TEXT PRIMARY KEY, integration TEXT NOT NULL, tool TEXT NOT NULL, args TEXT NOT NULL, digest TEXT NOT NULL,
     summary TEXT NOT NULL, spaceId TEXT NOT NULL, threadId TEXT, runId TEXT, messageId TEXT,
-    createdAt INTEGER NOT NULL, expiresAt INTEGER NOT NULL, status TEXT NOT NULL, resolvedAt INTEGER, outcome TEXT
+    createdAt INTEGER NOT NULL, expiresAt INTEGER NOT NULL, status TEXT NOT NULL, resolvedAt INTEGER, outcome TEXT,
+    environmentId TEXT
   );
   CREATE INDEX IF NOT EXISTS tet_integration_action_status ON tet_integration_actions(status, expiresAt)`);
+  if (!db.prepare("PRAGMA table_info(tet_integration_actions)").all().some(column => column.name === "environmentId")) {
+    db.exec("ALTER TABLE tet_integration_actions ADD COLUMN environmentId TEXT");
+  }
   const sql = db.createTagStore();
   // A restart interrupted these calls, so nobody knows whether they ran. They are never retried.
   sql.run`UPDATE tet_integration_actions SET status='unknown', resolvedAt=${now()},
@@ -497,13 +508,31 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       let summary = `${bank.name} · ${label}${json === "{}" ? "" : " " + json}`;
       if (summary.length > 500) summary = summary.slice(0, 499) + "…";
       const id = randomUUID();
-      sql.run`INSERT INTO tet_integration_actions(id,integration,tool,args,digest,summary,spaceId,threadId,runId,messageId,
-          createdAt,expiresAt,status)
-        VALUES (${id},${bank.id},${tool.name},${json},${digest},${summary},${spaceId},${origin?.threadId ?? null},
-          ${origin?.runId ?? null},${origin?.messageId ?? null},${at},${at + ACTION_MS},'pending')`;
+      sql.run`INSERT INTO tet_integration_actions(id,integration,tool,args,digest,summary,spaceId,environmentId,threadId,
+          runId,messageId,createdAt,expiresAt,status)
+        VALUES (${id},${bank.id},${tool.name},${json},${digest},${summary},${spaceId},${origin?.environmentId ?? null},
+          ${origin?.threadId ?? null},${origin?.runId ?? null},${origin?.messageId ?? null},${at},${at + ACTION_MS},'pending')`;
       pending = row(id);
     }
     return { status: "pending", actionId: pending.id, summary: pending.summary, expiresAt: iso(pending.expiresAt) };
+  }
+
+  // use is "read", "act" or "any". A read or act tool runs now; a confirm tool only records a pending action for
+  // the person.
+  async function run(spaceId, id, tool, args, origin, signal, show, use) {
+    const bank = find(spaceId, id);
+    preset(bank, tool, use);
+    const json = argument(args);
+    return session(bank, signal, deps, async ({ tools, call, hide }) => {
+      const found = offered(await tools(), tool);
+      if (!found) fail(403, "The integration does not offer this tool.");
+      const kind = classOf(bank, found);
+      permit(kind, use);
+      if (kind !== "confirm") return readResult(await call(tool, JSON.parse(json)), show);
+      // A stored action never holds a secret, so the call that runs is exactly the one stored.
+      if (JSON.stringify(hide(JSON.parse(json))) !== json) fail(400, "These arguments contain a secret of this integration.");
+      return propose(bank, spaceId, found, json, origin, hide);
+    });
   }
 
   function settle(id, status, outcome) {
@@ -512,7 +541,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     return view(row(id));
   }
 
-  return {
+  const api = {
     list(spaceId) {
       return banks.filter(bank => bank.spaces.includes(spaceId))
         .map(bank => ({ id: bank.id, name: bank.name, observer: bank.observer, revision: revisionOf(bank),
@@ -540,34 +569,42 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       }
     },
 
+    // The tools of the integrations enabled in a Space whose names or descriptions contain every word of query,
+    // optionally of one integration, at most MAX_FOUND. An integration that cannot list its tools is reported by
+    // status instead.
+    async findTools(spaceId, { query = "", integration } = {}, signal) {
+      if (typeof query !== "string" || query.length > 200 ||
+          (integration !== undefined && !short(integration, 40))) fail(400, "Search with a short query and integration ID.");
+      const banks = api.list(spaceId).filter(bank => integration === undefined || bank.id === integration);
+      if (integration !== undefined && !banks.length) fail(404, "This integration is unavailable here.");
+      const inspected = await Promise.all(banks.map(bank => api.inspect(spaceId, bank.id, signal)));
+      const tools = [], unavailable = [];
+      for (const [index, bank] of banks.entries()) {
+        const { status, tools: listed } = inspected[index];
+        if (status !== "available") unavailable.push({ integration: bank.id, status });
+        for (const { name, class: kind, description, inputSchema } of listed) {
+          if (matches(query, bank.id, bank.name, name, description)) {
+            tools.push({ integration: bank.id, name, class: kind, description, inputSchema });
+          }
+        }
+      }
+      return { tools: tools.slice(0, MAX_FOUND), ...(tools.length > MAX_FOUND && { truncated: true }),
+        ...(unavailable.length && { unavailable }) };
+    },
+
     // show(images) hands images to the person and returns references; background reads leave it out.
-    async read(spaceId, id, tool, args, signal, show) {
-      const bank = find(spaceId, id);
-      preset(bank, tool, "read");
-      const json = argument(args);
-      return session(bank, signal, deps, async ({ tools, call }) => {
-        const found = offered(await tools(), tool);
-        if (!found) fail(403, "The integration does not offer this tool.");
-        permit(classOf(bank, found), "read");
-        return readResult(await call(tool, JSON.parse(json)), show);
-      });
+    read(spaceId, id, tool, args, signal, show) {
+      return run(spaceId, id, tool, args, undefined, signal, show, "read");
     },
 
     // An act tool runs now. A confirm tool only records a pending action for the person.
-    async act(spaceId, id, tool, args, origin, signal, show) {
-      const bank = find(spaceId, id);
-      preset(bank, tool, "act");
-      const json = argument(args);
-      return session(bank, signal, deps, async ({ tools, call, hide }) => {
-        const found = offered(await tools(), tool);
-        if (!found) fail(403, "The integration does not offer this tool.");
-        const kind = classOf(bank, found);
-        permit(kind, "act");
-        if (kind === "act") return readResult(await call(tool, JSON.parse(json)), show);
-        // A stored action never holds a secret, so the call that runs is exactly the one stored.
-        if (JSON.stringify(hide(JSON.parse(json))) !== json) fail(400, "These arguments contain a secret of this integration.");
-        return propose(bank, spaceId, found, json, origin, hide);
-      });
+    act(spaceId, id, tool, args, origin, signal, show) {
+      return run(spaceId, id, tool, args, origin, signal, show, "act");
+    },
+
+    // Any tool that is not off, for callers with one tool for every class: helpers and owner conversations.
+    call(spaceId, id, tool, args, origin, signal, show) {
+      return run(spaceId, id, tool, args, origin, signal, show, "any");
     },
 
     // Every pending and running action, newest first, then the receipts of actions resolved in the last day in
@@ -677,4 +714,5 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       });
     },
   };
+  return api;
 }

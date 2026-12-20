@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
+@import "./integrations.css";
 @font-face {
   font-family: Schibsted;
   src: url("SchibstedGrotesk-Latin.woff2") format("woff2");

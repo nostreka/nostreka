@@ -140,6 +140,15 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
   let row;
   if (active && message.eventId?.startsWith("integration/")) {
     row = <><strong className="speaker">{text}</strong>{media}<TimelineRowTimestamp createdAt={message.createdAt} /></>;
+  } else if (active && message.eventId?.startsWith("integration-setup/")) {
+    const id = message.eventId.slice("integration-setup/".length);
+    row = <section className="system-card stack">
+      <strong dir="auto">{text}</strong>
+      <button className="primary" disabled={flags.offline || flags.readOnly}
+        onClick={e => run(e.currentTarget, () => request("openIntegrationSettings", { id }))}>
+        {t("Open integrations", "Otwórz integracje")}</button>
+      {status}
+    </section>;
   } else if (active && /^sent-(ask|answer):/.test(message.eventId)) {
     const split = text.indexOf("\n");
     const question = message.eventId.startsWith("sent-ask:");

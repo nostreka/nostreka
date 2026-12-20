@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { createIntegrations } from "../build/seszat/tet/integrations.mjs";
 import test from "node:test";
 import { Client } from "../build/seszat/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
 import { InMemoryTransport } from "../build/seszat/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js";
@@ -158,4 +160,27 @@ test("only same-origin JMAP requests receive authorization", async t => {
   const result = await run("list_mail_senders");
   assert.equal(result._meta["nostreka/status"], "needs_sign_in");
   assert.doesNotMatch(JSON.stringify(result), /private response/);
+});
+
+// Catches a missing mail registration or a send that reaches JMAP before the person confirms it.
+test("the home queues a saved draft for confirmation without submitting it", async t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const fetch = t.mock.method(globalThis, "fetch", async () => {
+    throw new Error("Unexpected JMAP request before confirmation.");
+  });
+  const integrations = createIntegrations([{ id: "inbox", name: "Inbox",
+    builtin: { kind: "mail", ...config }, spaces: ["personal"] }], { db });
+  assert.deepEqual(integrations.list("personal").map(row => row.id), ["inbox"]);
+  const { status, tools } = await integrations.inspect("personal", "inbox");
+  assert.equal(status, "available");
+  const classes = Object.fromEntries(tools.map(tool => [tool.name, tool.class]));
+  assert.equal(classes.search_mail, "read");
+  assert.equal(classes.draft_mail, "act");
+  assert.equal(classes.send_mail, "confirm");
+  const action = await integrations.act("personal", "inbox", "send_mail", {
+    id: "draft", draftVersion: "a".repeat(64),
+  });
+  assert.equal(action.status, "pending");
+  assert.equal(fetch.mock.callCount(), 0);
 });

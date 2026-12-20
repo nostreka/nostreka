@@ -95,6 +95,13 @@ if [[ -d $zen/engine/.git ]]; then
   done < <(find overlay/src -name '*.patch' -type f -print0)
 fi
 cp -R overlay/. "$zen/"
+# Package the inline web landscape as a standalone chrome image.
+horizon="$zen/src/zen/images/nostreka-horizon.svg"
+sed -n '/<svg id="nostreka-horizon"/,/<\/svg>/ {
+  s/id="nostreka-horizon"/color-scheme="light dark"/
+  p
+}' web/page/index.html > "$horizon"
+grep -q '</svg>' "$horizon"
 # Package the same editor as the web client, with a chrome-only broker bridge.
 cp client/view/{ui,guidance,guidance-data,guidance-session,guidance-git}.js "$zen/src/zen/migration/"
 cp docs/assets/fonts/{SchibstedGrotesk-Latin.woff2,OFL.txt} "$zen/src/zen/migration/"

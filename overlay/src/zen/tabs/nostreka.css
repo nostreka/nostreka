@@ -387,7 +387,7 @@ nostreka-files {
 }
 :root[zen-default-theme="true"]:not([privatebrowsingmode]) .zen-browser-generic-background {
   color-scheme: var(--nostreka-scheme);
-  --nostreka-sky: light-dark(#eff5fe, #151c2d);
+  --nostreka-sky: light-dark(#eef4fc, #151c2d);
   --zen-main-browser-background: var(--nostreka-sky) !important;
   --zen-main-browser-background-toolbar: var(--nostreka-sky) !important;
 }
@@ -439,8 +439,28 @@ nostreka-files {
       background: transparent !important;
     }
     & #zen-browser-background {
-      --zen-main-browser-background: url("chrome://browser/content/zen-images/nostreka-horizon.svg")
-        center bottom / 100% 100% no-repeat var(--nostreka-sky) !important;
+      --ridges: url("chrome://browser/content/zen-images/nostreka-horizon.svg");
+      --shade-direction: to right;
+      --shade: linear-gradient(var(--shade-direction), color-mix(in srgb, var(--nostreka-sky) 86%, transparent)
+        clamp(218px, 18vw, 256px), transparent 48%);
+      --zen-main-browser-background:
+        linear-gradient(var(--nostreka-sky) 22%, color-mix(in srgb, var(--nostreka-sky) 88%, transparent) 58%,
+          color-mix(in srgb, var(--nostreka-sky) 66%, transparent) 78%, transparent),
+        radial-gradient(ellipse at 60% 48%, var(--nostreka-sky) 21%, transparent 73%),
+        var(--shade), var(--ridges) center top 17vh / 100% 100% no-repeat,
+        linear-gradient(var(--nostreka-sky) 35%, light-dark(#a6d2fb, #414c83) 72%, light-dark(#ffdea6, #ee9c92) 97%) !important;
+    }
+    &[zen-right-side] #zen-browser-background { --shade-direction: to left; }
+    &:has(
+      #tabbrowser-tabpanels .browserSidebarContainer:is(.deck-selected, [zen-split="true"])
+        browser[nostreka-surface][nostreka-new-thread]
+    ) #zen-browser-background {
+      --sun: clamp(9px, 1.2vw, 18px);
+      --zen-main-browser-background:
+        var(--shade), var(--ridges) center / 100% 100% no-repeat,
+        radial-gradient(circle at calc(76% + var(--sun)) calc(55% + var(--sun)),
+          light-dark(white, #fff6db) calc(var(--sun) - .5px), transparent var(--sun)),
+        linear-gradient(var(--nostreka-sky), light-dark(#cce6ff, #29397a) 36%, light-dark(#ffe0b9, #f2a593) 68%) !important;
     }
   }
 }

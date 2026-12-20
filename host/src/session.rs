@@ -139,6 +139,18 @@ pub struct LocalHost {
     pub scoped_guidance: bool,
 }
 
+fn is_engine_setting(key: &str) -> bool {
+    key.starts_with("T3CODE_") || key.starts_with("SESZAT_") || key == "VITE_DEV_SERVER_URL"
+}
+
+fn log_agent_env_error(message: String) {
+    eprintln!("{message}");
+    // LaunchAgents and browser sessions may discard stderr.
+    if let Ok(message) = std::ffi::CString::new(message) {
+        unsafe { libc::syslog(libc::LOG_ERR, c"%s".as_ptr(), message.as_ptr()) };
+    }
+}
+
 fn apply_agent_env(cmd: &mut Command, path: &Path) -> io::Result<()> {
     // Follow operator-managed symlinks and check the same file we read.
     let mut file = match File::options()
@@ -173,13 +185,16 @@ fn apply_agent_env(cmd: &mut Command, path: &Path) -> io::Result<()> {
             && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
             && !value.contains('\0')
         {
-            cmd.env(key, value);
+            // Preserve the launch environment prepared by run_session.
+            if !is_engine_setting(key) && !matches!(key, "PATH" | "NOSTREKA_HOME") {
+                cmd.env(key, value);
+            }
         } else {
-            eprintln!(
+            log_agent_env_error(format!(
                 "{}:{}: skipping malformed assignment",
                 path.display(),
                 index + 1
-            );
+            ));
         }
     }
     Ok(())
@@ -266,6 +281,16 @@ impl LocalHost {
     fn start(&mut self, browser_tabs: bool, config_path: Option<&Path>) -> AppResult<HostDescriptor> {
         self.secret = sys::token_hex(32)?;
         let mut cmd = Command::new(&self.binary);
+        // An operator may set an agent-specific Tasks author. Never inherit the caller's.
+        cmd.env_remove("NTSK_AUTHOR");
+        let agent_env = match config_path {
+            Some(path) => path.with_file_name("agent.env"),
+            None => crate::install::data_dir()?.join("agent.env"),
+        };
+        if let Err(err) = apply_agent_env(&mut cmd, &agent_env) {
+            log_agent_env_error(format!("Ignoring {}: {err}", agent_env.display()));
+        }
+
         cmd.args([
             "serve",
             "--mode",
@@ -282,7 +307,6 @@ impl LocalHost {
         .env_remove("NOSTREKA_TET_OPENAI_KEY")
         .env_remove("NTSK_SERVER")
         .env_remove("NTSK_AUTH_TOKEN")
-        .env_remove("NTSK_AUTHOR")
         .env_remove("NOSTREKA_LOCAL_TASKS_FILE")
         .env("SESZAT_PRIVATE_CONTEXT_KIND", "tet")
         .current_dir(&self.project)
@@ -307,13 +331,6 @@ impl LocalHost {
                 "NOSTREKA_LOCAL_TASKS_FILE",
                 self.home.join("userdata/secrets/tasks-bridge.json"),
             );
-        }
-        let agent_env = match config_path {
-            Some(path) => path.with_file_name("agent.env"),
-            None => crate::install::data_dir()?.join("agent.env"),
-        };
-        if let Err(err) = apply_agent_env(&mut cmd, &agent_env) {
-            eprintln!("Ignoring {}: {err}", agent_env.display());
         }
         unsafe {
             cmd.pre_exec(|| {
@@ -1592,9 +1609,7 @@ pub fn run_session(
 
     let keys_to_remove: Vec<String> = std::env::vars()
         .map(|(k, _)| k)
-        .filter(|k| {
-            k.starts_with("T3CODE_") || k.starts_with("SESZAT_") || k == "VITE_DEV_SERVER_URL"
-        })
+        .filter(|k| is_engine_setting(k))
         .collect();
     for key in keys_to_remove {
         unsafe { std::env::remove_var(&key) };

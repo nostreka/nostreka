@@ -934,7 +934,9 @@ fn engine_reads_trusted_agent_env_at_start() {
         &engine,
         r#"#!/bin/sh
 cat >/dev/null
-printf '%s\n' "$GIT_SSH_COMMAND" "$NOSTREKA_AGENT_SESSION" > observed
+test "$SESZAT_PRIVATE_CONTEXT_KIND" = tet || exit 1
+test -z "${NTSK_AUTH_TOKEN+x}${T3CODE_TEST+x}${SESZAT_PERSONAL_THREADS_DB+x}" || exit 1
+printf '%s\n' "$GIT_SSH_COMMAND" "$NOSTREKA_AGENT_SESSION" "$NTSK_AUTHOR" > observed
 "#,
     )
     .unwrap();
@@ -947,6 +949,7 @@ printf '%s\n' "$GIT_SSH_COMMAND" "$NOSTREKA_AGENT_SESSION" > observed
             .env("NOSTREKA_HOME", base.join("host"))
             .env("GIT_SSH_COMMAND", "inherited")
             .env_remove("NOSTREKA_AGENT_SESSION")
+            .env("NTSK_AUTHOR", "caller")
             .output()
             .unwrap();
         let observed = fs::read_to_string(root.join("observed")).unwrap();
@@ -954,23 +957,25 @@ printf '%s\n' "$GIT_SSH_COMMAND" "$NOSTREKA_AGENT_SESSION" > observed
         (observed, String::from_utf8(output.stderr).unwrap())
     };
     let (observed, log) = run();
-    assert_eq!(observed, "inherited\n\n");
+    assert_eq!(observed, "inherited\n\n\n");
     assert!(!log.contains("agent.env"));
 
     let payload = root.join("payload");
     fs::write(
         &payload,
-        "# comment\n\nGIT_SSH_COMMAND=\"$HOME\" a=b # x \ninvalid\nNOSTREKA_AGENT_SESSION=1\n",
+        "# comment\n\nGIT_SSH_COMMAND=\"$HOME\" a=b # x \ninvalid\nNOSTREKA_AGENT_SESSION=1\n\
+         SESZAT_PRIVATE_CONTEXT_KIND=other\nSESZAT_PERSONAL_THREADS_DB=other\nT3CODE_TEST=other\n\
+         NTSK_AUTHOR=agent\nNTSK_AUTH_TOKEN=unused\n",
     )
     .unwrap();
     fs::set_permissions(&payload, fs::Permissions::from_mode(0o600)).unwrap();
     std::os::unix::fs::symlink(&payload, base.join("agent.env")).unwrap();
     let (observed, log) = run();
-    assert_eq!(observed, "\"$HOME\" a=b # x \n1\n");
+    assert_eq!(observed, "\"$HOME\" a=b # x \n1\nagent\n");
     assert!(log.contains("agent.env:4:"));
 
     fs::set_permissions(&payload, fs::Permissions::from_mode(0o620)).unwrap();
     let (observed, log) = run();
-    assert_eq!(observed, "inherited\n\n");
+    assert_eq!(observed, "inherited\n\n\n");
     assert!(log.contains("agent.env") && log.contains("writable"));
 }

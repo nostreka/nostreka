@@ -2331,7 +2331,8 @@ window.addEventListener("DOMContentLoaded", () => {
   async function renderIntegrations() {
     const access = modelAccess();
     const focus = contextForTab()?.integrationId;
-    const key = get("panel-integrations").hidden ? null : JSON.stringify([access, focus, Hosts.catalog?.available]);
+    const key = get("panel-integrations").hidden ? null : JSON.stringify([access, focus, Hosts.catalog?.available,
+      Hosts.catalog?.spaces?.map(({ id, name, archived }) => [id, name, archived])]);
     if (key === integrationKey) return;
     integrationKey = key;
     integrationSession?.abort();
@@ -2348,7 +2349,8 @@ window.addEventListener("DOMContentLoaded", () => {
     const { integrations } = await import("./integrations.js");
     if (signal.aborted) return;
     const { authorize, redirectUri } = ChromeUtils.importESModule("resource:///modules/NostrekaSignIn.sys.mjs");
-    integrations(root, { focus, signal, redirectUri, authorize: begin => authorize(win(), begin, signal, Nostreka.openProviderSignIn),
+    integrations(root, { focus, signal, redirectUri, spaces: Hosts.catalog.spaces,
+      authorize: begin => authorize(win(), begin, signal, Nostreka.openProviderSignIn),
       call(params) {
         signal.throwIfAborted();
         return Hosts.broker("integrations", { ...access, params });

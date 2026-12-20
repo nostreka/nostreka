@@ -33,12 +33,12 @@ async function authorize(begin, signal) {
   }
 }
 
-export function integrationDialog(focus) {
+export function integrationDialog(spaces, focus) {
   const root = el("div");
   const box = dialog(t("Integrations", "Integracje"), root);
   box.className = "integration-dialog";
   const controller = new AbortController();
   box.addEventListener("close", () => controller.abort(), { once: true });
-  integrations(root, { call: params => request("integrations", params), focus, authorize,
+  integrations(root, { spaces, call: params => request("integrations", params), focus, authorize,
     signal: controller.signal, redirectUri: new URL("./", location.href).href });
 }

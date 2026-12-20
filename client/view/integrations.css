@@ -11,7 +11,13 @@ dialog.integration-dialog {
 .integrations .integration-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .integrations :is(label, button, details, summary) { margin: 0; }
 .integrations label:not(.integration-row) { display: grid; gap: 5px; }
-.integrations label.integration-tool { grid-template-columns: minmax(0, 1fr) minmax(108px, 28%); align-items: center; }
+.integration-spaces legend { font-weight: 600; padding: 0 0 6px; }
+.integration-spaces > .integration-row { column-gap: 20px; }
+.integration-spaces label { min-height: 28px; }
+.integrations label.integration-tool { grid-template-columns: minmax(0, 1fr) minmax(13em, 28%); align-items: center; }
+@media (max-width: 560px) {
+  .integrations label.integration-tool { grid-template-columns: minmax(0, 1fr); }
+}
 .integrations details, .integrations form + form { border-top: 1px solid var(--line); padding-top: 12px; }
 .integrations summary { padding: 5px 0; cursor: pointer; }
 .integrations summary + div { margin-block: 10px 6px; }

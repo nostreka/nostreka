@@ -143,7 +143,7 @@ subscribe(event => {
     if (event.type === "draft") pendingDraft = event.draft;
     if (event.type === "threadTabComment") pendingComment = event;
   } else if (event.type === "state") render(event.state);
-  else if (event.type === "integrationSettings") integrationDialog(event.id);
+  else if (event.type === "integrationSettings") integrationDialog(previous.spaces, event.id);
   else if (event.type === "guidanceSettings") {
     if (!guidance && previous?.loading) pendingSettings = true;
     else openGuidance();

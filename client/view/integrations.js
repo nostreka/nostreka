@@ -11,6 +11,10 @@ const states = {
   needs_sign_in: t("Sign in required", "Wymagane logowanie"), connected: t("Connected", "Połączono"),
   listed: t("Tools available", "Pobrano narzędzia"), working: t("Working", "Działa"), failed: t("Failed", "Błąd"),
 };
+const toolClasses = [
+  ["read", t("Read", "Odczyt")], ["act", t("Run directly", "Od razu")],
+  ["confirm", t("Ask first", "Z potwierdzeniem")], ["off", t("Off", "Wyłączone")],
+];
 const add = t("Add integration", "Dodaj integrację");
 const connect = t("Connect", "Połącz");
 const save = t("Save", "Zapisz");
@@ -62,7 +66,9 @@ function fields(definition, entry) {
   };
 }
 
-export function integrations(root, { call, redirectUri, authorize, signal, focus }) {
+export function integrations(root, { call, redirectUri, authorize, signal, focus, spaces }) {
+  const availableSpaces = spaces.filter(space => !space.archived)
+    .sort((a, b) => Number(b.id === "personal") - Number(a.id === "personal"));
   root.classList.add("integrations");
   const status = el("p", "muted");
   status.role = "status";
@@ -207,7 +213,7 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
   }
 
   function details(entry) {
-    const { id, revision, status, source, name, account, spaces, tools, observer, observable } = entry;
+    const { id, revision, status, source, name, account, tools, observer, observable } = entry;
     const managed = entry.readOnly || source === "managed";
     const summary = el("summary", "", el("span", "", el("strong", "", name), " · ",
       el("span", status.state === "failed" ? "warning" : "", states[status.state]),
@@ -247,18 +253,24 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
         el("label", "", "Client ID", clientId), el("label", "", "Client secret", secret)));
       }
     }
-    const space = input("text", spaces.join(", "));
-    space.required = true;
-    space.disabled = managed;
+    const choices = row();
+    const selected = availableSpaces.map(({ id, name }) => {
+      const check = input("checkbox", entry.spaces.includes(id));
+      check.disabled = managed;
+      choices.append(el("label", "integration-row", check, name));
+      return { id, check };
+    });
     const observe = input("checkbox", observer);
     observe.disabled = managed || !observable;
     observe.role = "switch";
-    const controls = stack(el("label", "", t("Spaces (comma-separated IDs)", "Spaces (ID oddzielone przecinkami)"), space),
+    const controls = stack(el("fieldset", "integration-spaces", el("legend", "", "Spaces"), choices),
       el("label", "integration-row", observe, t("Observe changes", "Obserwuj zmiany")));
     const classes = Object.entries(tools).map(([name, value]) => {
-      const choice = select(["read", "act", "confirm", "off"].map(c => [c, c]), value);
+      const choice = select(toolClasses, value);
+      const description = entry.toolDescriptions?.[name];
       choice.disabled = managed;
-      controls.append(el("label", "integration-tool", el("span", "", name), choice));
+      controls.append(el("label", "integration-tool",
+        el("span", "", name, typeof description === "string" && hint(description)), choice));
       return [name, choice];
     });
     if (managed) body.append(controls);
@@ -271,7 +283,9 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
         controls.append(el("label", "", t("New token (optional)", "Nowy token (opcjonalnie)"), token));
       }
       body.append(form(entry.setup && !remote ? connect : save, () => {
-        const params = { spaces: space.value.split(",").map(s => s.trim()).filter(Boolean),
+        const ids = selected.filter(item => item.check.checked).map(item => item.id);
+        if (!ids.length) throw new Error(t("Select at least one Space.", "Wybierz przynajmniej jeden Space."));
+        const params = { spaces: ids,
           tools: Object.fromEntries(classes.map(([name, field]) => [name, field.value])),
           ...(observable && { observer: observe.checked }), ...config?.read() };
         if (token.value) params.token = token.value;

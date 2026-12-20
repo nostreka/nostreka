@@ -1,0 +1,9 @@
+{
+  "client_id": "https://nostreka.com/oauth/client.json",
+  "client_name": "Nostreka",
+  "client_uri": "https://nostreka.com/",
+  "redirect_uris": ["https://nostreka.com/oauth/callback", "https://ai.nos.re/app/"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none"
+}

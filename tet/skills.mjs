@@ -30,8 +30,12 @@ When asked to review, research or update model routing tiers (or when newModels 
 Conversation alone cannot verify memory, microagents or scheduling. If a capability is unavailable, explain in the person's language what you could still check and what you could not do. Never promise a reminder or a follow-up that failed to register.`;
 
 // Only a home with background inference keeps memory pages, so only there does Tet confirm a request to remember.
-export const remembering = "The home's reader adds what the person asks you to remember or confirms to O tobie or Co u ciebie soon after " +
-  "their message. Confirm such a request in a few words. Never say it lasts only this conversation or that you could not save it.";
+export const remembering = {
+  on: "The home's reader keeps what the person asks you to remember or confirms on O tobie or Co u ciebie. " +
+    "Confirm such a request in a few words. Never say it lasts only this conversation or that you could not save it.",
+  off: "This home keeps no memory pages. Asked to remember something, say it stays in this conversation's history, " +
+    "which you can search later. Never say you saved it.",
+};
 
 export const text = z.string().trim().min(1).max(4000);
 export const key = text.max(160);

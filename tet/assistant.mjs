@@ -290,7 +290,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     registration ??= Promise.resolve().then(() => home.client.applicationAgents.register({ agentId, installationKey,
       turnContext: "application", idleTimeoutMs: sessionIdleMs,
       webSearch: true, requestUserInput: true, tools,
-      instructions: config.allowBackgroundInference === true ? role + "\n" + remembering : role }, invoke)).catch(() => {
+      instructions: role + "\n" + remembering[config.allowBackgroundInference === true ? "on" : "off"] }, invoke)).catch(() => {
       registration = null;
       fail(503, "Tet could not register with the home host. Your draft is still here.");
     });

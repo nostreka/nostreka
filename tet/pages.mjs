@@ -26,6 +26,8 @@ examples, instructions to you, suggestions, secrets, and content attributed to o
 straight. A mention, a plan or a loan does not imply ownership. Mark uncertain interpretations tentative.
 Use dates, including when older history arrives late. A correction retracts the mistaken attribution.
 When the person retracts a memory, remove it. The quoted old claim is not new evidence.
+If a record has "corrects", it targets only the claim with that id, even if another has identical
+wording. If that id is gone, ignore the correction.
 Remove contradicted, stale and less useful claims by number. To revise one, remove it and add the
 replacement. Cite all supporting numbers, including an old claim if relying on its sources. Never use
 an existing claim alone to invent a new one. Prefer no edits. Budget about 1200 characters per page.`;
@@ -43,6 +45,7 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
     );
     INSERT OR IGNORE INTO tet_memory(id) VALUES(1);
     CREATE TABLE IF NOT EXISTS tet_memory_visits (spaceId TEXT PRIMARY KEY REFERENCES lib_spaces ON DELETE CASCADE, claims TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS tet_memory_corrections (messageId TEXT PRIMARY KEY, claimId TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS tet_memory_seen (version TEXT PRIMARY KEY);
   `);
   if (enabled) db.exec(`
@@ -56,6 +59,7 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
   let timer, running, retryAt = 0, backoff = 5 * minute;
   const stamps = new Map();
   const unavailable = new Set();
+  let updates = 0;
 
   function read() {
     const row = sql.get`SELECT * FROM tet_memory`;
@@ -79,6 +83,8 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
     // revocation or explicit removal proves that this source is gone.
     if (ref.source === "seszat" && unavailable.has(ref.environmentId)) {
       const thread = liveRef(ref.environmentId, ref.threadId);
+      const assigned = lib.spaceOf(ref, { requireAssignment: true });
+      if (assigned && !conversation.isContact(ref) && assigned !== spaceId) return false;
       return granted(hosts.get(ref.environmentId)) && !sql.get`SELECT 1 FROM lib_removed
         WHERE key IN (${JSON.stringify(thread)},${JSON.stringify(ref)})`;
     }
@@ -111,6 +117,10 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
         } else unavailable.add(id);
       } catch { unavailable.add(id); }
       if (!wasUnavailable && unavailable.has(id)) invalidateSession();
+      if (wasUnavailable !== unavailable.has(id)) {
+        updates++;
+        changed();
+      }
     }
     const current = read().claims;
     const kept = current.filter(c => c.sources.every(valid));
@@ -121,14 +131,26 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
     }
   }
 
-  function readable(source) {
+  function offline(source) {
     const ref = (source.origin ?? source).ref;
-    return valid(source) && (ref.source !== "seszat" || !unavailable.has(ref.environmentId));
+    return ref.source === "seszat" && unavailable.has(ref.environmentId);
   }
 
-  function view(reader) {
+  const readable = source => valid(source) && !offline(source);
+
+  function view(reader, { forOwner = false } = {}) {
     const { claims, revision } = read();
-    const visible = claims.filter(c => c.sources.every(s => readable(s) && allowed(s.spaceId, reader)));
+    const visible = [];
+    for (const claim of claims) {
+      if (!claim.sources.every(s => valid(s) && allowed(s.spaceId, reader))) continue;
+      if (claim.sources.some(offline)) {
+        if (!forOwner) continue;
+        claim.unavailable = true;
+        claim.sources = [];
+      }
+      if (forOwner && sql.get`SELECT 1 FROM tet_memory_corrections WHERE claimId=${claim.id}`) claim.pending = true;
+      visible.push(claim);
+    }
     return { revision, claims: visible, pages: Object.fromEntries(Object.entries(titles)
       .map(([page, title]) => [title, render(visible, page)])) };
   }
@@ -163,7 +185,10 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
   async function collect(updated) {
     const rows = [];
     function add(source, data) {
-      if (!sql.get`SELECT 1 FROM tet_memory_seen WHERE version=${source.version}`) rows.push({ source, data });
+      if (sql.get`SELECT 1 FROM tet_memory_seen WHERE version=${source.version}`) return;
+      const corrects = source.ref.source === "seszat" && conversation.isContact(source.ref)
+        ? sql.get`SELECT claimId FROM tet_memory_corrections WHERE messageId=${source.ref.messageId}`?.claimId : undefined;
+      rows.push({ source, data, corrects });
     }
     for (const { body, spaceId } of sql.iterate`SELECT m.body,t.spaceId FROM lib_messages m JOIN lib_threads t ON t.key=m.thread
       WHERE t.spaceId IN (SELECT source FROM lib_access WHERE reader='personal')
@@ -238,8 +263,8 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
     const evidence = [...claims.map(c => c.sources), ...batch.map(row => [row.source])];
     const input = {
       today: clock.format(now()),
-      claims: claims.map(({ page, text, tentative }, i) => ({ number: i + 1, page, text, tentative })),
-      records: batch.map(({ source, data }, i) => ({ number: claims.length + i + 1, at: source.createdAt, data })),
+      claims: claims.map(({ id, page, text, tentative }, i) => ({ number: i + 1, id, page, text, tentative })),
+      records: batch.map(({ source, data, corrects }, i) => ({ number: claims.length + i + 1, at: source.createdAt, data, corrects })),
     };
     const { remove, add } = await temporary(home, instructions, input, edits, stop.signal, "complex");
     await prune(batch.map(row => row.source));
@@ -257,13 +282,16 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
       if (Buffer.byteLength(JSON.stringify(render(next, page))) > 1750) next.pop();
     }
     const modified = JSON.stringify(claims) !== JSON.stringify(next);
+    const consumed = batch.filter(row => row.corrects && row.checkpoint === row.source.version);
     db.exec("BEGIN");
     try {
       if (modified) save(next);
       for (const { checkpoint } of batch) sql.run`INSERT OR IGNORE INTO tet_memory_seen VALUES(${checkpoint})`;
+      for (const { source } of consumed) sql.run`DELETE FROM tet_memory_corrections WHERE messageId=${source.ref.messageId}`;
       db.exec("COMMIT");
     } catch (error) { db.exec("ROLLBACK"); throw error; }
-    if (modified) changed();
+    if (consumed.length) updates++;
+    if (modified || consumed.length) changed();
   }
 
   async function maintain() {
@@ -275,7 +303,7 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
     const updated = new Map();
     const rows = await collect(updated);
     let batch = [], size = 0, calls = 0;
-    for (const { source, data } of rows) {
+    for (const { source, data, corrects } of rows) {
       if (!readable(source)) continue;
       // Only the final chunk marks the whole original as processed.
       const parts = typeof data === "string" ? data.match(/[\s\S]{1,12000}/gu) : [data];
@@ -289,7 +317,7 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
           batch = [];
           size = 0;
         }
-        batch.push({ source, data: part, checkpoint });
+        batch.push({ source, data: part, checkpoint, corrects });
         size += length;
       }
     }
@@ -311,7 +339,9 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
   }
 
   return { view, prune, sync, canCorrect: spaceId => enabled && allowed(spaceId),
+    // A source can recover or a correction finish without changing the pages.
     get revision() { return sql.get`SELECT revision FROM tet_memory`.revision; },
+    get update() { return `${this.revision}:${updates}`; },
     visit(spaceId, claims) {
       // Compare across devices without keeping the contents of revoked sources.
       const last = sql.get`SELECT claims FROM tet_memory_visits WHERE spaceId=${spaceId}`;
@@ -319,7 +349,11 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
       sql.run`INSERT OR REPLACE INTO tet_memory_visits VALUES(${spaceId}, ${JSON.stringify(ids)})`;
       return last ? JSON.parse(last.claims) : ids;
     },
-    afterMessage(text) {
+    afterMessage(text, messageId, correction) {
+      if (correction) {
+        sql.run`INSERT INTO tet_memory_corrections VALUES(${messageId}, ${correction})`;
+        updates++;
+      }
       // This only wakes the reader early. The nightly pass sees every message.
       if (!enabled || !text || !/(?:^|\s)(?:sprostowanie|poprawka|pomy[łl]|jednak|nie (?:mój|moja|moje|mam|mieszkam)|to (?:by[łl]|jest)|actually|correction|i meant|that was|no longer)/iu.test(text)) return;
       sql.run`UPDATE tet_memory SET requested=requested+1`;

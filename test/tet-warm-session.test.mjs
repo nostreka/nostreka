@@ -343,3 +343,63 @@ test("memory rechecks the owner and sources before committing a pass", async t =
   await assistant.pages.sync();
   assert.deepEqual(batches, [["a", "a", "a"], ["b"], ["b"]]);
 });
+
+// An outage must keep both namesakes visible, and a no-op correction must finish on the selected one.
+test("memory preserves the selected claim through an outage and an unchanged pass", async t => {
+  using db = new DatabaseSync(":memory:");
+  const text = "Odnawiam meble.";
+  const threads = new Map([["notes", { id: "notes" }]]);
+  const threadMessages = [{ id: "one", threadId: "notes", createdAt: "2026-04-04T11:00:00Z",
+    createdBy: "user", role: "user", ownerGuidance: true, text }];
+  const h = makeHarness(db, { threads, threadMessages, config: { allowBackgroundInference: true } });
+  const space = h.lib.createSpace({ name: "Warsztat" });
+  h.lib.assign({ source: "seszat", environmentId: "home", threadId: "notes" }, space.id);
+  const assistant = h.makeAgent();
+  t.after(() => assistant.close());
+  const { pages } = assistant;
+  const visit = () => pages.view("personal", { forOwner: true });
+  h.home.client.rpc = async () => ({ output: { remove: [], add: ["about", "current"].map(page =>
+    ({ page, text, tentative: false, evidence: [1] })) } });
+  await pages.sync();
+  const { revision, claims } = visit();
+  assert.equal(claims.length, 2);
+  const previous = pages.visit("personal", claims);
+  const sdk = h.home.client.threads;
+  const list = sdk.list;
+  sdk.list = async () => { throw Error("timeout"); };
+  await pages.prune();
+  assert.deepEqual(pages.view("personal").claims, []);
+  assert.deepEqual(visit().claims, claims.map(c => ({ ...c, unavailable: true, sources: [] })));
+  pages.visit("personal", visit().claims);
+  sdk.list = list;
+  await pages.prune();
+  assert.deepEqual(pages.visit("personal", visit().claims), previous);
+  assert.deepEqual(visit().claims, claims);
+
+  const create = sdk.create;
+  sdk.create = async params => {
+    await create(params);
+    threadMessages.push({ id: params.initialMessage.messageId, threadId: params.threadId, role: "user",
+      createdBy: "user", text: params.initialMessage.text, createdAt: new Date().toJSON() });
+  };
+  const pass = Promise.withResolvers();
+  let input;
+  h.home.client.rpc = async (_, { prompt }) => {
+    input = JSON.parse(prompt.split("\n").at(-1));
+    return pass.promise;
+  };
+  await h.conversation.submit("personal", "tet", { commandId: randomUUID(), text: "Poprawka do „Odnawiam meble.”: Nadal odnawiam meble." },
+    t.signal, assistant, true, { correction: claims[1].id });
+  const pending = pages.update;
+  assert.deepEqual(visit().claims.map(c => !!c.pending), [false, true]);
+  pass.resolve({ output: { remove: [], add: [] } });
+  await pages.sync();
+  assert.equal(input.records[0].corrects, input.claims[1].id);
+  assert.notEqual(pages.update, pending);
+  assert.equal(visit().revision, revision);
+  assert.deepEqual(visit().claims, claims);
+  sdk.list = async () => { throw Error("timeout"); };
+  h.lib.updateSpace(space.id, { visibleToOthers: false });
+  await pages.prune();
+  assert.deepEqual(visit().claims, []);
+});

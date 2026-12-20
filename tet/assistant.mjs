@@ -313,7 +313,7 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
   // Its command ID comes from the event, so a retry never wakes Tet twice. The turn may write only to this matter.
   function wake(s, id, text, signal, matterId) {
     return conversation.submit(s, "tet", { commandId: command(id), text }, signal,
-      { prepare, shouldStartFresh, recordReadThreads }, false, matterId);
+      { prepare, shouldStartFresh, recordReadThreads }, false, { event: matterId });
   }
 
   async function ensureReleaseDestination(spaceId, signal) {
@@ -1296,9 +1296,9 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
     },
     people, pages, prepare, shouldStartFresh, invalidateSession, recordReadThreads,
     background: { ...matters, ensureReleaseDestination, deliverRelease },
-    afterMessage(s, origin, text) {
+    afterMessage(s, origin, text, correction) {
       matters.afterMessage(s, origin);
-      pages.afterMessage(text);
+      pages.afterMessage(text, origin.messageId, correction);
     },
     attach(followUps) { watches = followUps; },
     sync() {

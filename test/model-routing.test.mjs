@@ -4,7 +4,8 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { picker, rememberedTier } from "../build/seszat/client/models.mjs";
 import { refreshModelRoutingPreview, routingPreviewKey } from "../build/seszat/shared/seszat.mjs";
-import { modelRouting, routingCatalog } from "../build/seszat/client/model-routing.mjs";
+import { mergeRoutingPools, modelRouting, routingCatalog } from "../build/seszat/client/model-routing.mjs";
+import { serveWork } from "../build/seszat/connect/work.mjs";
 import { createAssistant } from "../build/seszat/tet/assistant.mjs";
 import { workHosts } from "../build/seszat/tet/work-hosts.mjs";
 
@@ -466,4 +467,228 @@ test("failed Auto refresh retains the cached winner", async () => {
   await refreshModelRoutingPreview(host, { projectId: "project" });
   assert.equal(host.routingPreviews.get(key), cached);
   assert.equal(host.routingPreviewRequests.size, 0);
+});
+
+function channelPair() {
+  const host = { onmessage: null, onclose: null, close() { device.onclose?.(); } };
+  const device = { onmessage: null, onclose: null, close() { host.onclose?.(); } };
+  host.send = msg => queueMicrotask(() => device.onmessage?.(msg));
+  device.send = msg => queueMicrotask(() => host.onmessage?.(msg));
+  return { host, device };
+}
+
+// Catches a tet-only home hiding work hosts' active routing and usage pools behind an empty home policy store.
+test("Tet model_routing inspect reports each work host's effective routing, source and aggregated usage pools", async t => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE lib_removed(key TEXT PRIMARY KEY)");
+  const signal = AbortSignal.timeout(5000);
+  let fleetDoc = null, connect;
+  const homeConfig = { environment: { capabilities: { threadModelRouting: true } }, providers: [] };
+  const home = {
+    environmentId: "athena", name: "Athena", ready: true, tetOnly: true, config: homeConfig,
+    client: {
+      getConfig: async () => homeConfig,
+      async rpc(method, args) {
+        if (method === "server.getModelRouting") return { document: fleetDoc };
+        if (method === "server.previewModelRouting") return { source: "default", policyRevision: null, tiers: [] };
+        if (method === "server.getModelRoutingState") return { pools: [] };
+        if (method === "server.updateModelRouting") {
+          fleetDoc = { revision: "fleet-1", policy: structuredClone(args.policy) };
+          return { document: fleetDoc };
+        }
+        throw new Error("Unexpected RPC: " + method);
+      },
+    },
+  };
+  const work = workHosts(null, home, () => {}, null, null, null, null, open => { connect = open; });
+  const agent = createAssistant(db, { home, hosts: new Map([["athena", home]]), config: {}, work, lib: {} });
+  t.after(async () => { work.close(); await agent.close(); db.close(); });
+
+  const localPolicy = {
+    schemaVersion: 2,
+    boostedFamilies: ["anthropic"],
+    classes: {
+      routine: { enabled: false, targets: [] },
+      standard: { enabled: true, targets: [{ harness: "claudeAgent", model: "opus-5.5", options: [{ id: "effort", value: "high" }] }] },
+      complex: { enabled: true, targets: [{ harness: "claudeAgent", model: "opus-5.5", options: [{ id: "effort", value: "max" }] }] },
+      all_in: { enabled: false, targets: [] },
+    },
+  };
+  let hostADoc = null;
+  let hostBDoc = { revision: "local-b", policy: localPolicy };
+  const makeWorkerClient = (providers, getDoc, setDoc, previewTiers, pools) => ({
+    getConfig: async () => ({ environment: { capabilities: { threadModelRouting: true } }, providers }),
+    async rpc(method, args) {
+      if (method === "server.getModelRouting") return { document: getDoc() };
+      if (method === "server.previewModelRouting") return { source: getDoc() ? "policy" : "default", policyRevision: getDoc()?.revision ?? null, tiers: previewTiers() };
+      if (method === "server.getModelRoutingState") return { pools };
+      if (method === "server.updateModelRouting") {
+        const next = { revision: "synced-" + (getDoc()?.revision ?? "0"), policy: structuredClone(args.policy) };
+        setDoc(next);
+        return { document: next };
+      }
+      throw new Error("Unexpected RPC: " + method);
+    },
+  });
+
+  const pairA = channelPair();
+  const hostAClient = makeWorkerClient(
+    [codexProvider, claudeProvider],
+    () => hostADoc,
+    doc => { hostADoc = doc; },
+    () => [{
+      complexity: "complex", enabled: true, status: "ready", reason: null,
+      winner: { candidateId: "c1", instanceId: "local-codex", harness: "codex", model: "astra-6.3", modelFamily: "openai", options: [{ id: "reasoningEffort", value: "high" }], available: true, reserve: false, headroom: 0.72, availableAt: null, reasonCode: "ok" },
+      alternatives: [
+        { candidateId: "c1", instanceId: "local-codex", harness: "codex", model: "astra-6.3", modelFamily: "openai", options: [{ id: "reasoningEffort", value: "high" }], available: true, reserve: false, headroom: 0.72, availableAt: null, reasonCode: "ok" },
+        { candidateId: "c2", instanceId: "local-claude", harness: "claudeAgent", model: "opus-5.5", modelFamily: "anthropic", options: [{ id: "effort", value: "max" }], available: true, reserve: false, headroom: 0.85, availableAt: null, reasonCode: "ok" },
+      ],
+    }],
+    [{ poolId: "codex_pool", models: ["astra-6.3"], published: true, headroom: 0.72, reserve: false, availableAt: null }],
+  );
+  serveWork(pairA.host, ":memory:", "tools-a", { client: hostAClient, name: "Hephaistos", environmentId: "hephaistos", personal: true });
+  await connect({ id: "route-a", side: "device", service: "tools" }, pairA.device, () => true);
+
+  const pairB = channelPair();
+  const hostBClient = makeWorkerClient(
+    [codexProvider, claudeProvider],
+    () => hostBDoc,
+    doc => { hostBDoc = doc; },
+    () => [{
+      complexity: "complex", enabled: true, status: "ready", reason: null,
+      winner: { candidateId: "c2", instanceId: "local-claude", harness: "claudeAgent", model: "opus-5.5", modelFamily: "anthropic", options: [{ id: "effort", value: "max" }], available: true, reserve: true, headroom: 0, availableAt: "2026-12-20T12:00:00Z", reasonCode: "reserve" },
+      alternatives: [],
+    }],
+    [
+      { poolId: "codex_pool", models: ["astra-6.3", "luna-6"], published: true, headroom: 0.35, reserve: true, availableAt: "2026-12-20T12:00:00Z" },
+      { poolId: "claude_pool", models: ["opus-5.5"], published: true, headroom: 0, reserve: true, availableAt: "2026-12-20T11:30:00+02:00" },
+      { poolId: "hidden_pool", models: ["ignored"], published: false, headroom: 0.9, reserve: false, availableAt: null },
+    ],
+  );
+  serveWork(pairB.host, ":memory:", "tools-b", { client: hostBClient, name: "Draugr", environmentId: "draugr", personal: true });
+  await connect({ id: "route-b", side: "device", service: "tools" }, pairB.device, () => true);
+
+  const inspected = await agent.inspectModelRouting(signal);
+  assert.equal(inspected.currentPolicy, null);
+  const heph = inspected.hosts.find(h => h.environmentId === "hephaistos");
+  const draugr = inspected.hosts.find(h => h.environmentId === "draugr");
+  assert.equal(heph.routingSource, "default");
+  assert.equal(heph.override, false);
+  assert.equal(heph.effectiveTiers[0].winner.model, "astra-6.3");
+  assert.equal(heph.effectiveTiers[0].alternatives.length, 2);
+  assert.equal("pools" in heph, false);
+
+  assert.equal(draugr.routingSource, "local");
+  assert.equal(draugr.override, true);
+  assert.deepEqual(draugr.policy, localPolicy);
+  assert.equal(draugr.effectiveTiers[0].winner.model, "opus-5.5");
+
+  assert.deepEqual(inspected.pools, [
+    { poolId: "claude_pool", models: ["opus-5.5"], headroom: 0, reserve: true, availableAt: "2026-12-20T11:30:00+02:00", hosts: ["Draugr"] },
+    { poolId: "codex_pool", models: ["astra-6.3", "luna-6"], headroom: 0.35, reserve: true, availableAt: "2026-12-20T12:00:00Z", hosts: ["Draugr", "Hephaistos"] },
+  ]);
+
+  // Saving a Fleet policy syncs the non-overridden host so its routingSource becomes "fleet".
+  await agent.updateModelRouting({ expectedRevision: null, policy: localPolicy }, signal);
+  const afterSync = await agent.inspectModelRouting(signal);
+  assert.equal(afterSync.hosts.find(h => h.environmentId === "hephaistos").routingSource, "fleet");
+  assert.equal(afterSync.hosts.find(h => h.environmentId === "draugr").routingSource, "local");
+});
+
+// Catches detectNewModels staying blind to work-host catalogs and never seeding a baseline before the first policy save.
+test("Tet seeds work-host model baselines automatically and surfaces new work-host models in turn context", async t => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE lib_removed(key TEXT PRIMARY KEY)");
+  db.exec("CREATE TABLE tet_posts(spaceId TEXT, kind TEXT, threadId TEXT, messageId TEXT, delivered INTEGER)");
+  const signal = AbortSignal.timeout(5000);
+  let connect, invoke;
+  const homeConfig = { environment: { capabilities: { threadModelRouting: true } }, providers: [] };
+  const ref = { source: "tet", environmentId: "athena", threadId: "tet" };
+  const home = {
+    environmentId: "athena", name: "Athena", ready: true, tetOnly: true, config: homeConfig,
+    client: {
+      getConfig: async () => homeConfig,
+      async rpc(method) {
+        if (method === "server.getModelRouting") return { document: null };
+        if (method === "server.previewModelRouting") return { source: "default", policyRevision: null, tiers: [] };
+        if (method === "server.getModelRoutingState") return { pools: [] };
+        throw new Error("Unexpected RPC: " + method);
+      },
+      applicationAgents: {
+        register(_options, callback) {
+          invoke = callback;
+          return { bind() {}, close() {} };
+        },
+      },
+      threads: {
+        getSnapshot: () => ({ projection: { thread: { id: "tet" }, messages: [], runs: [], runtimeRequests: [] } }),
+        readMessageContext: ({ threadId, messageId }) => ({
+          thread: { id: threadId },
+          target: { messageId, runId: messageId, role: "user", text: "Hello" },
+        }),
+      },
+    },
+  };
+  const work = workHosts(null, home, () => {}, null, null, null, null, open => { connect = open; });
+  const lib = { spaces: () => [{ id: "personal", name: "Personal" }], spaceOf: () => "personal" };
+  const agent = createAssistant(db, {
+    home, hosts: new Map([["athena", home]]), lib, config: {}, changed() {}, work,
+    conversation: { contact: () => ref },
+  });
+  agent.attach({ feeds: [], list: async () => [] });
+  t.after(async () => { work.close(); await agent.close(); db.close(); });
+
+  const workerProviders = [structuredClone(codexProvider)];
+  let workerRuntimeCalls = 0;
+  const pair = channelPair();
+  const workerClient = {
+    getConfig: async () => ({ environment: { capabilities: { threadModelRouting: true } }, providers: workerProviders }),
+    async rpc(method) {
+      if (method === "server.getModelRouting") return { document: null };
+      if (method === "server.previewModelRouting") { workerRuntimeCalls++; return { source: "default", policyRevision: null, tiers: [] }; }
+      if (method === "server.getModelRoutingState") { workerRuntimeCalls++; return { pools: [] }; }
+      throw new Error("Unexpected RPC: " + method);
+    },
+  };
+  serveWork(pair.host, ":memory:", "tools-w", { client: workerClient, name: "Hephaistos", environmentId: "hephaistos", personal: true });
+  await connect({ id: "route-w", side: "device", service: "tools" }, pair.device, () => true);
+
+  // Settings catalog fetch must not wait on runtime preview/pool RPCs on work hosts.
+  workerRuntimeCalls = 0;
+  await agent.inspectModelRouting(signal, true);
+  assert.equal(workerRuntimeCalls, 0);
+
+  // First inspect seeds the baseline without spamming existing models as new, even with no policy saved yet.
+  const first = await agent.inspectModelRouting(signal);
+  assert.deepEqual(first.newModels, []);
+  assert.equal(workerRuntimeCalls, 2);
+
+  // A second harness authenticating later seeds its own per-harness baseline instead of flooding newModels,
+  // while a new non-legacy model on an already-seen harness surfaces in turn context and inspect.
+  workerProviders.push(structuredClone(claudeProvider));
+  workerProviders[0].models.push({
+    slug: "gpt-6.4-astra", name: "GPT 6.4 Astra", isDefault: false,
+    capabilities: { modelFamily: "openai", optionDescriptors: [] },
+  });
+  await work.routingHosts(signal);
+
+  db.prepare("INSERT INTO tet_posts VALUES ('personal','tet','tet','m1',1)").run();
+  await agent.prepare("personal", { ...ref, messageId: "m1" }, false, "Hello", [], signal, true);
+  const turn = await invoke({ threadId: "tet", runId: "m1", userMessageId: "m1", name: "seszat_turn_context", arguments: {}, signal });
+  assert.match(turn.context, /gpt-6\.4-astra/);
+  assert.doesNotMatch(turn.context, /opus-5\.5/);
+
+  // Inspecting returns the new model once and marks it known so declined reviews do not repeat every session.
+  const second = await agent.inspectModelRouting(signal);
+  assert.deepEqual(second.newModels.map(m => [m.host, m.slug]), [["Hephaistos", "gpt-6.4-astra"]]);
+  const third = await agent.inspectModelRouting(signal);
+  assert.deepEqual(third.newModels, []);
+
+  // Mixed timezone offsets in pool availableAt must compare instants chronologically, not lexicographically.
+  const merged = mergeRoutingPools([
+    { host: "A", pools: [{ poolId: "p", models: ["m1"], headroom: 0.5, reserve: false, availableAt: "2026-12-20T10:30:00+02:00" }] },
+    { host: "B", pools: [{ poolId: "p", models: ["m2"], headroom: 0.2, reserve: false, availableAt: "2026-12-20T09:00:00Z" }] },
+  ]);
+  assert.equal(merged[0].availableAt, "2026-12-20T09:00:00Z");
+  assert.equal(merged[0].headroom, 0.2);
 });

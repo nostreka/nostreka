@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile } from "@seszat/contracts";
-import { publishRouting, routingCatalog, routingDocument } from "../client/model-routing.mjs";
+import { publishRouting, routingCatalog, routingDocument, routingSnapshot } from "../client/model-routing.mjs";
 import { outgoing } from "../client/transcript.mjs";
 import { receiveFiles, sendFile } from "../shared/remote.mjs";
 import { fail, granted, liveRef, send } from "../shared/seszat.mjs";
@@ -255,11 +255,24 @@ export function serveWork(channel, path, grant, host) {
     if (action === "routingCatalog" && routing) {
       const config = await client.getConfig();
       if (!config.environment.capabilities.threadModelRouting) fail(426, "Model routing unavailable.");
-      const current = await routingDocument(client, signal);
+      const includeRuntime = rest.includeRuntime === true;
+      const { document: current, effectiveTiers, pools } = includeRuntime
+        ? await routingSnapshot(client, signal)
+        : { document: await routingDocument(client, signal), effectiveTiers: null, pools: null };
       signal.throwIfAborted();
       const last = db.prepare("SELECT revision FROM routing_sync WHERE grantId=?").get(grant)?.revision;
-      return { models: routingCatalog(config), revision: current?.revision ?? null,
-        override: !!current && current.revision !== last };
+      const override = !!current && current.revision !== last;
+      return {
+        models: routingCatalog(config),
+        revision: current?.revision ?? null,
+        override,
+        ...(includeRuntime ? {
+          routingSource: !current ? "default" : override ? "local" : "fleet",
+          ...(current?.policy ? { policy: current.policy } : {}),
+          ...(effectiveTiers ? { effectiveTiers } : {}),
+          pools,
+        } : {}),
+      };
     }
     if (action === "syncRouting" && routing) return syncRouting(rest);
     if (["backupThreads", "backupMessages", "backupFile"].includes(action)) {

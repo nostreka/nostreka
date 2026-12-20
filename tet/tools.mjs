@@ -86,7 +86,7 @@ const actions = {
   read_matter: tool("Read a matter by ID: its state, pending question, every run with the helper's report, and your writes with their revisions. For one of your suggestions, pass the eventId of its message to read its idea: the sources, your guess at why it helps and what came of it.",
     { id: key }),
   stop_matter: tool("Stop the running turn of a matter. A stopped matter is cancelled; continue with a new matter.", { id: key }, true),
-  model_routing: tool("Inspect connected Seszat harnesses, live model catalogs and current model routing policy (action: 'inspect'), or save a validated ModelRoutingPolicy after owner confirmation (action: 'update'). Inspect the Fleet first. Supply its revision as expectedRevision (null for the first save), and use only slugs and options in its live catalog.",
+  model_routing: tool("Inspect connected Seszat harnesses, live model catalogs, usage pools, saved Fleet policy and each host's effective routing (action: 'inspect'), or save a validated ModelRoutingPolicy after owner confirmation (action: 'update'). Inspect the Fleet first. Supply its revision as expectedRevision (null for the first save), and use only slugs and options in its live catalog.",
     { action: z.enum(["inspect", "update"]),
       expectedRevision: z.string().max(64).nullable().default(null),
       policy: routingPolicy.optional(), summary: text.max(500).optional() }, true),

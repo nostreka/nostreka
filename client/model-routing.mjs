@@ -41,6 +41,94 @@ export async function routingDocument(client, signal) {
   return document;
 }
 
+function summarizeRoutingCandidate({ harness, model, modelFamily, options, available, reserve, headroom, availableAt, reasonCode }) {
+  return { harness, model, modelFamily, options, available, reserve, headroom, availableAt, reasonCode };
+}
+
+export function summarizeEffectiveTiers(preview) {
+  if (!Array.isArray(preview?.tiers)) return null;
+  return preview.tiers.map(({ complexity, enabled, status, reason, winner, alternatives }) => ({
+    complexity,
+    enabled,
+    status,
+    ...(reason ? { reason } : {}),
+    winner: winner ? summarizeRoutingCandidate(winner) : null,
+    alternatives: (alternatives ?? []).map(summarizeRoutingCandidate),
+  }));
+}
+
+export function summarizeRoutingPools(state) {
+  return state?.pools?.filter(p => p.published).map(p => ({
+    poolId: p.poolId,
+    models: p.models,
+    headroom: p.headroom,
+    reserve: p.reserve,
+    availableAt: p.availableAt,
+  })) ?? [];
+}
+
+export async function routingSnapshot(client, signal) {
+  const safeRpc = (method, payload) => Promise.resolve().then(() => client.rpc(method, payload, signal)).catch(() => null);
+  const [document, preview, state] = await Promise.all([
+    routingDocument(client, signal),
+    safeRpc(WS_METHODS.serverPreviewModelRouting, {
+      projectId: null, locationContext: false, tiers: routingTiers,
+    }),
+    safeRpc(WS_METHODS.serverGetModelRoutingState, {}),
+  ]);
+  return {
+    document,
+    effectiveTiers: summarizeEffectiveTiers(preview),
+    pools: summarizeRoutingPools(state),
+  };
+}
+
+export function mergeRoutingPools(hostPools) {
+  const merged = new Map();
+  for (const { host, pools } of hostPools) {
+    if (!Array.isArray(pools)) continue;
+    for (const pool of pools) {
+      if (!pool?.poolId) continue;
+      let item = merged.get(pool.poolId);
+      if (!item) {
+        item = {
+          poolId: pool.poolId,
+          models: new Set(),
+          headroom: null,
+          reserve: false,
+          availableAt: null,
+          availableAtMs: Number.NEGATIVE_INFINITY,
+          hosts: new Set(),
+        };
+        merged.set(pool.poolId, item);
+      }
+      for (const model of pool.models ?? []) item.models.add(model);
+      if (typeof pool.headroom === "number" && Number.isFinite(pool.headroom) &&
+          (item.headroom === null || pool.headroom < item.headroom)) {
+        item.headroom = pool.headroom;
+      }
+      if (pool.reserve === true) item.reserve = true;
+      if (typeof pool.availableAt === "string" && pool.availableAt) {
+        const parsed = Date.parse(pool.availableAt);
+        if (Number.isFinite(parsed) && parsed > item.availableAtMs) {
+          item.availableAtMs = parsed;
+          item.availableAt = pool.availableAt;
+        } else if (!Number.isFinite(parsed) && item.availableAt === null) {
+          item.availableAt = pool.availableAt;
+        }
+      }
+      if (host) item.hosts.add(host);
+    }
+  }
+  return [...merged.values()]
+    .map(({ models, hosts, availableAtMs: _, ...pool }) => ({
+      ...pool,
+      models: [...models].sort(),
+      hosts: [...hosts].sort(),
+    }))
+    .sort((a, b) => a.poolId < b.poolId ? -1 : a.poolId > b.poolId ? 1 : 0);
+}
+
 const validPolicy = is(ModelRoutingPolicy);
 
 // Seszat candidate IDs stringify option values. An offline exemption must also match their types.

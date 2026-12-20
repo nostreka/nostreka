@@ -782,7 +782,10 @@ export class Connect {
     // The roster can exclude an unavailable pin, never add a host or a role.
     // Pending withdrawals still occupy the route until the host confirms them.
     // Older vaults with multiple Tet pins need the owner's choice of home.
-    const homes = hosts.filter(h => h.services.includes("tet") && (!h.roles || h.roles.home === true));
+    // A pin missing from the roster must not make the remaining home ambiguous.
+    const { hosts: listed, unlistedHosts } = fleetHosts(hosts, status.devices);
+    const homes = unlistedHosts.some(h => h.roles?.home) ? [] :
+      listed.filter(h => h.services.includes("tet") && (!h.roles || h.roles.home === true));
     const home = homes.find(h => h.roles?.home) ?? (homes.length === 1 ? homes[0] : null);
     const selected = [];
     for (const { id: host, services } of hosts) {

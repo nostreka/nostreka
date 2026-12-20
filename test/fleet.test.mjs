@@ -431,6 +431,16 @@ test("owner content grants follow only the confirmed Tet home when several hosts
   assert.deepEqual(await enroll(), [[first.id, "host"], [second.id, "tet"]]);
 });
 
+// A stale Tet pin missing from Connect must not cost new devices their Tet grant before roles are confirmed.
+test("an unlisted Tet pin leaves the remaining Tet home unambiguous", async t => {
+  const { origin, phrase, devices, pins: [home, stale] } = await fleet(t, ["host", "tet"], [["tet"]]);
+  devices.splice(devices.findIndex(d => d.id === stale.id), 1);
+  const phone = await Connect.begin(origin, "Phone");
+  await phone.unlockFleet(phrase);
+  await phone.allowFleet({ recipient: phone.id, mobile: true });
+  assert.deepEqual(phone.mobileProfile().hosts, [{ id: home.id, name: "One", services: ["host", "tet"] }]);
+});
+
 // An orphan pin must not lead to an empty approval or an entry in the encrypted device list.
 test("enrollment waits for a verified content host in the roster", async t => {
   const setup = await fleet(t);

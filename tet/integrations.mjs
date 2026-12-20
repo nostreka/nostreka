@@ -1,20 +1,34 @@
 // SPDX-License-Identifier: MPL-2.0
-// Owner-configured MCP integrations for Tet: authorized read-only tools and an observed change feed.
-// Every operation opens its own short session, so nothing is shared between calls.
-import { createHash } from "node:crypto";
+// Personal MCP integrations for Tet: remote servers and built-ins that run inside the home. Every tool has a class
+// (read, act, confirm or off) that the home checks on every call. A confirm call becomes a pending action that runs
+// once, when the person approves it. Every operation opens its own short session, so nothing is shared between calls.
+import { createHash, randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { builtins as registry } from "./integration-builtins.mjs";
 
 const TIMEOUT_MS = 30_000; // One deadline for a whole operation, including every page.
-const MAX_RESPONSE_BYTES = 1_000_000; // Per HTTP response, error bodies included.
+const MAX_RESPONSE_BYTES = 2_000_000; // Per HTTP response from a remote server, error bodies included. Four images fit.
+const MAX_FETCH_BYTES = 4 * 1024 * 1024; // Per response body a built-in fetches.
 const MAX_TOOL_PAGES = 5;
 const MAX_CHANGE_PAGES = 5;
 const MAX_TEXT = 100_000;
 const MAX_ARGS = 16_000;
+const MAX_IMAGE_BYTES = 256 * 1024;
+const MAX_IMAGES = 4;
+const MAX_LINKS = 20;
+const MAX_STATE_BYTES = 64 * 1024;
+const MAX_RECEIPT = 2000;
+const ACTION_MS = 60 * 60_000; // A pending action expires after an hour.
+const RECEIPT_MS = 24 * 60 * 60_000; // Resolved actions stay listed for a day.
+const KEEP_MS = 30 * 24 * 60 * 60_000;
 const OVERLAP_MS = 60_000; // Consecutive change windows overlap to absorb clock skew and late records.
 const MAX_SEEN = 500; // Record versions remembered to drop repeats from the overlap.
 const OBSERVER_TOOLS = ["change_token", "read_changes"];
-const FIELDS = new Set(["id", "name", "url", "tokenEnv", "spaces", "readTools", "observer"]);
+const CLASSES = ["read", "act", "confirm", "off"];
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const FIELDS = new Set(["id", "name", "url", "tokenEnv", "builtin", "spaces", "tools", "readTools", "observer"]);
 
 class IntegrationError extends Error {
   constructor(status, message) {
@@ -29,6 +43,13 @@ function fail(status, message) {
 
 const short = (value, max) => typeof value === "string" && value.length > 0 && value.length <= max;
 const distinct = value => Array.isArray(value) && value.length <= 100 && new Set(value).size === value.length;
+const envName = value => short(value, 128) && /^[A-Z_][A-Z0-9_]*$/.test(value);
+const plain = value => !!value && typeof value === "object" && !Array.isArray(value);
+const hex = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const iso = ms => new Date(ms).toISOString();
+// Arguments are compared and stored with sorted keys, so the same call always has the same digest.
+const canonical = value => Array.isArray(value) ? value.map(canonical)
+  : plain(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
 
 // HTTPS, or plain HTTP to this machine's loopback only. Never resolve a supplied name.
 function trusted(url) {
@@ -36,39 +57,77 @@ function trusted(url) {
     (url.protocol === "https:" || (url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname)));
 }
 
-function declare(entry, index) {
-  const { id, name, url, tokenEnv, spaces = ["personal"], readTools = [], observer = false } = entry ?? {};
-  const target = URL.parse(url);
-  if (!entry || typeof entry !== "object" || Object.keys(entry).some(key => !FIELDS.has(key)) ||
-      !short(id, 40) || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(id) ||
-      !short(name?.trim?.(), 150) || !trusted(target) ||
-      (tokenEnv !== undefined && !(short(tokenEnv, 128) && /^[A-Z_][A-Z0-9_]*$/.test(tokenEnv))) ||
+function declare(entry, index, builtins) {
+  const { id, name, url, tokenEnv, builtin, spaces = ["personal"], tools = {}, readTools = [], observer = false } = entry ?? {};
+  const invalid = () => fail(400, `Integration ${index + 1} needs an id, a name and either an HTTPS or loopback MCP url ` +
+    "with optional tokenEnv or a builtin with its kind, plus optional spaces, tools, readTools (without observer tools) and observer only.");
+  if (!plain(entry) || Object.keys(entry).some(key => !FIELDS.has(key)) ||
+      !short(id, 40) || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(id) || !short(name?.trim?.(), 150) ||
+      (url === undefined) === (builtin === undefined) ||
       !distinct(spaces) || !spaces.length || !spaces.every(space => short(space, 200)) ||
-      !distinct(readTools) || !readTools.every(tool => short(tool, 128) && !OBSERVER_TOOLS.includes(tool)) ||
-      typeof observer !== "boolean") {
-    fail(400, `Integration ${index + 1} needs an id, a name and an HTTPS or loopback MCP url, ` +
-      "with optional tokenEnv, spaces, readTools (without observer tools) and observer only.");
+      !distinct(readTools) || !readTools.every(tool => short(tool, 128)) ||
+      !plain(tools) || Object.keys(tools).length > 200 ||
+      !Object.entries(tools).every(([tool, value]) => short(tool, 128) && CLASSES.includes(value)) ||
+      [...readTools, ...Object.keys(tools)].some(tool => OBSERVER_TOOLS.includes(tool)) ||
+      readTools.some(tool => Object.hasOwn(tools, tool) && tools[tool] !== "read") ||
+      typeof observer !== "boolean") invalid();
+  // The configuration overrides the class a server declares. readTools is the older form of read overrides.
+  const classes = new Map([...readTools.map(tool => [tool, "read"]), ...Object.entries(tools)]);
+  const bank = { id, name: name.trim(), spaces: [...spaces], classes, observer };
+  if (url !== undefined) {
+    const target = URL.parse(url);
+    if (!trusted(target) || (tokenEnv !== undefined && !envName(tokenEnv))) invalid();
+    return { ...bank, url: target.href, origin: target.origin, tokenEnv,
+      revision: hex([target.href, tokenEnv ?? null]).slice(0, 16) };
   }
-  const revision = createHash("sha256").update(JSON.stringify([target.href, tokenEnv ?? null])).digest("hex");
-  return { id, name: name.trim(), url: target.href, origin: target.origin, tokenEnv,
-    spaces: [...spaces], readTools: [...readTools], observer, revision: revision.slice(0, 16) };
+  if (tokenEnv !== undefined || !plain(builtin)) invalid();
+  const { kind, ...input } = builtin;
+  const module = typeof kind === "string" && Object.hasOwn(builtins, kind) ? builtins[kind] : undefined;
+  if (!module) fail(400, `Integration ${index + 1} names an unknown built-in kind.`);
+  let settings;
+  try {
+    settings = JSON.parse(JSON.stringify(module.settings(input)));
+  } catch (error) {
+    fail(400, `Integration ${index + 1} has invalid built-in settings: ${String(error?.message || "invalid").slice(0, 300)}`);
+  }
+  // Fields ending in Env name the service environment variables that hold its secrets.
+  if (!plain(settings) || Object.entries(settings).some(([field, value]) => field.endsWith("Env") && !envName(value))) {
+    fail(400, `Integration ${index + 1} has invalid built-in settings.`);
+  }
+  return { ...bank, kind, module, settings, revision: hex(["builtin", kind, settings]).slice(0, 16) };
 }
 
-// Removes the credential from anything that came back, in its plain, JSON-escaped and URL-encoded forms.
-function redactor(secret) {
-  if (!secret) return value => value;
-  const forms = new Set([secret, JSON.stringify(secret).slice(1, -1), encodeURIComponent(secret)]);
+// Removes every resolved secret from anything that came back, in its plain, JSON-escaped and URL-encoded forms.
+function redact(value, secrets) {
+  if (value === undefined || !secrets.size) return value;
+  const forms = new Set();
+  for (const secret of secrets) {
+    forms.add(secret).add(JSON.stringify(secret).slice(1, -1)).add(encodeURIComponent(secret));
+  }
   for (const form of [...forms]) forms.add(form.replace(/%[0-9A-F]{2}/g, code => code.toLowerCase()));
-  const ordered = [...forms].sort((a, b) => b.length - a.length);
-  return value => {
-    if (value === undefined) return value;
-    const json = ordered.reduce((text, form) => text.replaceAll(form, "[redacted]"), JSON.stringify(value));
-    try {
-      return JSON.parse(json);
-    } catch {
-      fail(502, "The integration answer was withheld because it could not be redacted.");
-    }
-  };
+  const json = [...forms].sort((a, b) => b.length - a.length)
+    .reduce((text, form) => text.replaceAll(form, "[redacted]"), JSON.stringify(value));
+  try {
+    return JSON.parse(json);
+  } catch {
+    fail(502, "The integration answer was withheld because it could not be redacted.");
+  }
+}
+
+// Caps a response body. A remote server's operation stops at once; a built-in sees its own read fail.
+function limited(response, max, over) {
+  if (!response.body || response.status === 204 || response.status === 205) return response;
+  let size = 0;
+  const body = response.body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      size += chunk.byteLength;
+      if (size <= max) return controller.enqueue(chunk);
+      const error = new IntegrationError(502, "The integration answer is too large.");
+      over?.(error);
+      controller.error(error);
+    },
+  }));
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
 }
 
 // Requests stay on the configured origin, carry the credential only there and never follow redirects.
@@ -88,37 +147,68 @@ function guardedFetch(origin, secret, scope, stop) {
       await response.body?.cancel().catch(() => {});
       refuse("The integration answered with a redirect.");
     }
-    if (!response.body || response.status === 204 || response.status === 205) return response;
-    let size = 0;
-    const body = response.body.pipeThrough(new TransformStream({
-      transform(chunk, controller) {
-        size += chunk.byteLength;
-        if (size <= MAX_RESPONSE_BYTES) return controller.enqueue(chunk);
-        stop.abort(new IntegrationError(502, "The integration answer is too large."));
-        controller.error(stop.signal.reason);
-      },
-    }));
-    return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+    return limited(response, MAX_RESPONSE_BYTES, error => stop.abort(error));
   };
 }
 
-async function session(bank, signal, work) {
+function remote(bank, scope, stop, secrets) {
   const secret = bank.tokenEnv ? process.env[bank.tokenEnv]?.trim() ?? "" : "";
   if (bank.tokenEnv && !secret) fail(401, "This integration needs sign-in.");
-  signal?.throwIfAborted();
-  const deadline = AbortSignal.timeout(TIMEOUT_MS);
-  const stop = new AbortController();
-  const scope = AbortSignal.any([deadline, stop.signal, ...(signal ? [signal] : [])]);
+  if (secret) secrets.add(secret);
   const transport = new StreamableHTTPClientTransport(new URL(bank.url), {
     fetch: guardedFetch(bank.origin, secret, scope, stop),
     reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, maxReconnectionDelay: 1000,
       reconnectionDelayGrowFactor: 1 },
   });
+  return {
+    transport,
+    close() {
+      // Abort a slow DELETE through guardedFetch without holding up the caller.
+      const cleanup = setTimeout(() => stop.abort(), 2000).unref();
+      return transport.terminateSession().catch(() => {}).finally(() => clearTimeout(cleanup));
+    },
+  };
+}
+
+// A built-in is the home's own code: a fresh MCP server for this operation, reached in memory.
+async function builtin(bank, scope, secrets, deps) {
+  const ctx = {
+    secret(field) {
+      if (typeof field !== "string" || !field.endsWith("Env") || !Object.hasOwn(bank.settings, field)) return undefined;
+      const value = process.env[bank.settings[field]]?.trim();
+      if (!value) return undefined;
+      secrets.add(value);
+      return value;
+    },
+    state: deps.state(bank.id),
+    lock: (name, fn) => deps.lock(bank.id, name, fn, scope),
+    async fetch(input, init = {}) {
+      const signal = init.signal ? AbortSignal.any([init.signal, scope]) : scope;
+      return limited(await fetch(input, { ...init, signal }), MAX_FETCH_BYTES);
+    },
+    now: deps.now,
+    timeZone: deps.timeZone,
+    signal: scope,
+  };
+  const server = bank.module.createServer(bank.settings, ctx);
+  const [transport, end] = InMemoryTransport.createLinkedPair();
+  await server.connect(end);
+  return { transport, close: () => server.close() };
+}
+
+async function session(bank, signal, deps, work) {
+  signal?.throwIfAborted();
+  const deadline = AbortSignal.timeout(TIMEOUT_MS);
+  const stop = new AbortController();
+  const scope = AbortSignal.any([deadline, stop.signal, ...(signal ? [signal] : [])]);
+  const secrets = new Set();
+  const hide = value => redact(value, secrets);
   const client = new Client({ name: "tet", version: "1.0.0" });
   const options = { signal: scope, timeout: TIMEOUT_MS };
-  const hide = redactor(secret);
+  let opened;
   try {
-    await client.connect(transport, options);
+    opened = bank.module ? await builtin(bank, scope, secrets, deps) : remote(bank, scope, stop, secrets);
+    await client.connect(opened.transport, options);
     return await work({
       hide,
       async tools() {
@@ -143,10 +233,7 @@ async function session(bank, signal, work) {
     if (deadline.aborted) fail(504, "The integration did not answer in time.");
     fail(502, "The integration did not answer.");
   } finally {
-    // Abort a slow DELETE through guardedFetch without holding up the caller.
-    const cleanup = setTimeout(() => stop.abort(), 2000).unref();
-    void transport.terminateSession().catch(() => {}).then(() => client.close())
-      .catch(() => {}).finally(() => clearTimeout(cleanup));
+    void Promise.resolve(opened?.close()).catch(() => {}).then(() => client.close()).catch(() => {});
   }
 }
 
@@ -156,17 +243,77 @@ function readOnly(tools, name) {
   return found.length === 1 && found[0].annotations?.readOnlyHint === true ? found[0] : null;
 }
 
-// A tool error is a failure, never an observation. Its (already redacted) text explains it briefly.
-function readResult(result) {
+// A tool Tet may call directly: listed exactly once and not part of the change feed.
+function offered(tools, name) {
+  const found = tools.filter(tool => tool.name === name);
+  return found.length === 1 && !OBSERVER_TOOLS.includes(name) ? found[0] : null;
+}
+
+// The configuration decides first. A read-only tool is a read. Only a built-in may declare act;
+// every other tool needs the person's confirmation.
+function classOf(bank, tool) {
+  if (bank.classes.has(tool.name)) return bank.classes.get(tool.name);
+  if (tool.annotations?.readOnlyHint === true) return "read";
+  return bank.module && tool._meta?.["nostreka/class"] === "act" ? "act" : "confirm";
+}
+
+function permit(kind, use) {
+  if (kind === "off") fail(403, "This tool is switched off for this integration.");
+  if (use === "read" && kind !== "read") fail(403, "This tool is not an authorized read for this integration. Use act_integration for it.");
+  if (use === "act" && kind === "read") fail(403, "This tool is a read. Use read_integration for it.");
+}
+
+function argument(args) {
+  args ??= {};
+  let json;
+  try {
+    if (plain(args)) json = JSON.stringify(canonical(args));
+  } catch {}
+  if (!json || json.length > MAX_ARGS) fail(400, "Tool arguments must be a small JSON object.");
+  return json;
+}
+
+const web = uri => short(uri, 2000) && ["https:", "http:"].includes(URL.parse(uri)?.protocol);
+
+// A tool error is a failure, never an observation. Its (already redacted) text explains it briefly. Images go to
+// show, which hands them to the person and returns small references for the model; without it they are omitted.
+async function readResult(result, show) {
   const blocks = Array.isArray(result.content) ? result.content : [];
   const texts = blocks.filter(block => block?.type === "text" && typeof block.text === "string").map(block => block.text);
   let text = texts.join("\n\n");
-  if (result.isError) fail(502, `The integration tool failed: ${text.slice(0, 300) || "no details"}`);
-  if (texts.length < blocks.length) text += `\n[${blocks.length - texts.length} non-text content blocks omitted]`;
+  if (result.isError) {
+    if (result._meta?.["nostreka/status"] === "needs_sign_in") fail(401, "This integration needs sign-in.");
+    fail(502, `The integration tool failed: ${text.slice(0, 300) || "no details"}`);
+  }
   if (text.length > MAX_TEXT) text = text.slice(0, MAX_TEXT) + "\n[truncated]";
+  const links = [], images = [];
+  let large = 0, extra = 0, other = 0;
+  for (const block of blocks) {
+    if (block?.type === "text" && typeof block.text === "string") continue;
+    if (block?.type === "resource_link" && web(block.uri) && links.length < MAX_LINKS) {
+      links.push({ uri: block.uri, name: String(block.name ?? "").slice(0, 200),
+        ...(short(block.mimeType, 100) && { mimeType: block.mimeType }) });
+    } else if (block?.type === "image" && typeof block.data === "string" && IMAGE_TYPES.includes(block.mimeType)) {
+      const bytes = Buffer.from(block.data, "base64");
+      if (bytes.length > MAX_IMAGE_BYTES) large++;
+      else if (images.length === MAX_IMAGES) extra++;
+      else if (bytes.length) images.push({ mime: block.mimeType, base64: bytes.toString("base64") });
+      else other++;
+    } else other++;
+  }
+  // The call already ran. Images that cannot be shown are reported as omitted, never as a failed call.
+  const shown = images.length && show ? await show(images).catch(() => null) : null;
+  const notes = [
+    large && `${large} images over 256 KiB omitted`,
+    extra && `${extra} images beyond the first ${MAX_IMAGES} omitted`,
+    images.length && !shown && `${images.length} images omitted because only a conversation can show them`,
+    other && `${other} other non-text content blocks omitted`,
+  ].filter(Boolean);
+  if (notes.length) text += `\n[${notes.join("; ")}]`;
   const structured = result.structuredContent;
   const keep = structured && typeof structured === "object" && JSON.stringify(structured).length <= MAX_TEXT;
-  return { content: [{ type: "text", text }], ...(keep ? { structuredContent: structured } : {}) };
+  return { content: [{ type: "text", text }], ...(keep && { structuredContent: structured }),
+    ...(links.length && { links }), ...(shown && { images: shown }) };
 }
 
 function feedData(result) {
@@ -212,10 +359,89 @@ function resumed(previous, revision) {
 
 const recordDigest = ({ id, version }) => createHash("sha256").update(`${id}\n${version}`).digest("hex").slice(0, 16);
 
-export function createIntegrations(config = []) {
+// A pending action is bound to the integration's current connection, the tool and its exact arguments.
+const actionDigest = (bank, tool, json) => hex([bank.id, bank.revision, tool, json]);
+
+function view(row) {
+  return { id: row.id, spaceId: row.spaceId, integration: row.integration, tool: row.tool, args: JSON.parse(row.args),
+    summary: row.summary, status: row.status, createdAt: iso(row.createdAt), expiresAt: iso(row.expiresAt),
+    ...(row.resolvedAt != null && { resolvedAt: iso(row.resolvedAt) }), ...(row.outcome && { outcome: JSON.parse(row.outcome) }),
+    origin: { threadId: row.threadId, runId: row.runId, messageId: row.messageId } };
+}
+
+export function createIntegrations(config = [], { db, builtins = registry, now = Date.now,
+  timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone } = {}) {
   if (!Array.isArray(config)) fail(400, "Integrations must be a list.");
-  const banks = config.map(declare);
+  const banks = config.map((entry, index) => declare(entry, index, builtins));
   if (new Set(banks.map(bank => bank.id)).size !== banks.length) fail(400, "Integration IDs must be unique.");
+  db.exec(`CREATE TABLE IF NOT EXISTS tet_integration_state (
+    integration TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(integration, key)
+  );
+  CREATE TABLE IF NOT EXISTS tet_integration_actions (
+    id TEXT PRIMARY KEY, integration TEXT NOT NULL, tool TEXT NOT NULL, args TEXT NOT NULL, digest TEXT NOT NULL,
+    summary TEXT NOT NULL, spaceId TEXT NOT NULL, threadId TEXT, runId TEXT, messageId TEXT,
+    createdAt INTEGER NOT NULL, expiresAt INTEGER NOT NULL, status TEXT NOT NULL, resolvedAt INTEGER, outcome TEXT
+  );
+  CREATE INDEX IF NOT EXISTS tet_integration_action_status ON tet_integration_actions(status, expiresAt)`);
+  const sql = db.createTagStore();
+  // A restart interrupted these calls, so nobody knows whether they ran. They are never retried.
+  sql.run`UPDATE tet_integration_actions SET status='unknown', resolvedAt=${now()},
+    outcome=${JSON.stringify({ error: "The home restarted during this action, so its outcome is unknown." })}
+    WHERE status='running'`;
+
+  const locks = new Map();
+  const deps = {
+    now, timeZone,
+    // Runs fn alone among the operations of one integration that lock the same name, for example a refresh with a
+    // rotating grant. The home is one process. The lock is released when fn settles or the operation is aborted.
+    async lock(integration, name, fn, signal) {
+      if (!short(name, 200) || typeof fn !== "function") throw new Error("An integration lock takes a name and a function.");
+      const key = JSON.stringify([integration, name]);
+      const previous = locks.get(key) ?? Promise.resolve();
+      let release;
+      const turn = new Promise(resolve => { release = resolve; });
+      // The next caller waits for this one, and through it for every caller before.
+      const tail = previous.then(() => turn);
+      locks.set(key, tail);
+      const stopped = new Promise((_, reject) => {
+        if (signal.aborted) reject(signal.reason);
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+      stopped.catch(() => {});
+      try {
+        await Promise.race([previous, stopped]);
+        const running = Promise.resolve().then(fn);
+        running.catch(() => {});
+        return await Promise.race([running, stopped]);
+      } finally {
+        release();
+        void tail.then(() => { if (locks.get(key) === tail) locks.delete(key); });
+      }
+    },
+    state(integration) {
+      const name = key => {
+        if (!short(key, 200)) throw new Error("Integration state keys are short strings.");
+        return key;
+      };
+      return {
+        get(key) {
+          const row = sql.get`SELECT value FROM tet_integration_state WHERE integration=${integration} AND key=${name(key)}`;
+          return row ? JSON.parse(row.value) : undefined;
+        },
+        set(key, value) {
+          if (value === undefined) {
+            sql.run`DELETE FROM tet_integration_state WHERE integration=${integration} AND key=${name(key)}`;
+            return;
+          }
+          const json = JSON.stringify(value);
+          if (json === undefined || Buffer.byteLength(json) > MAX_STATE_BYTES) {
+            throw new Error("Integration state values are JSON of at most 64 KiB.");
+          }
+          sql.run`INSERT OR REPLACE INTO tet_integration_state VALUES (${integration},${name(key)},${json})`;
+        },
+      };
+    },
+  };
 
   function find(spaceId, id) {
     const bank = banks.find(bank => bank.id === id);
@@ -223,21 +449,59 @@ export function createIntegrations(config = []) {
     return bank;
   }
 
+  // Refuses from the configuration alone before connecting.
+  function preset(bank, tool, use) {
+    if (typeof tool !== "string" || OBSERVER_TOOLS.includes(tool)) fail(403, "This tool is not offered for direct use.");
+    if (bank.classes.has(tool)) permit(bank.classes.get(tool), use);
+  }
+
+  const expire = () => sql.run`UPDATE tet_integration_actions SET status='expired', resolvedAt=expiresAt
+    WHERE status='pending' AND expiresAt<=${now()}`;
+  const row = id => typeof id === "string" ? sql.get`SELECT * FROM tet_integration_actions WHERE id=${id}` : undefined;
+
+  function propose(bank, spaceId, tool, json, origin) {
+    const digest = actionDigest(bank, tool.name, json);
+    const at = now();
+    expire();
+    sql.run`DELETE FROM tet_integration_actions WHERE status NOT IN ('pending','running') AND resolvedAt<${at - KEEP_MS}`;
+    // Asking again for the same call while it waits shows the same card.
+    let pending = sql.get`SELECT * FROM tet_integration_actions WHERE digest=${digest} AND spaceId=${spaceId} AND status='pending'`;
+    if (!pending) {
+      const label = [tool.title, tool.annotations?.title].find(title => short(title?.trim?.(), 200))?.trim() ?? tool.name;
+      let summary = `${bank.name} · ${label}${json === "{}" ? "" : " " + json}`;
+      if (summary.length > 500) summary = summary.slice(0, 499) + "…";
+      const id = randomUUID();
+      sql.run`INSERT INTO tet_integration_actions(id,integration,tool,args,digest,summary,spaceId,threadId,runId,messageId,
+          createdAt,expiresAt,status)
+        VALUES (${id},${bank.id},${tool.name},${json},${digest},${summary},${spaceId},${origin?.threadId ?? null},
+          ${origin?.runId ?? null},${origin?.messageId ?? null},${at},${at + ACTION_MS},'pending')`;
+      pending = row(id);
+    }
+    return { status: "pending", actionId: pending.id, summary: pending.summary, expiresAt: iso(pending.expiresAt) };
+  }
+
+  function settle(id, status, outcome) {
+    sql.run`UPDATE tet_integration_actions SET status=${status}, resolvedAt=${now()}, outcome=${JSON.stringify(outcome)}
+      WHERE id=${id} AND status='running'`;
+    return view(row(id));
+  }
+
   return {
     list(spaceId) {
       return banks.filter(bank => bank.spaces.includes(spaceId))
-        .map(({ id, name, observer, revision, readTools }) => ({ id, name, observer, revision, readTools }));
+        .map(({ id, name, observer, revision, classes }) => ({ id, name, observer, revision, tools: Object.fromEntries(classes) }));
     },
 
     async inspect(spaceId, id, signal) {
       const bank = find(spaceId, id);
       try {
-        return await session(bank, signal, async ({ tools, hide }) => {
+        return await session(bank, signal, deps, async ({ tools, hide }) => {
           const listed = await tools();
           return hide({
             status: "available",
-            tools: bank.readTools.map(name => readOnly(listed, name)).filter(Boolean)
-              .map(({ name, description, inputSchema }) => ({ name,
+            tools: listed.filter(tool => offered(listed, tool.name)).map(tool => [tool, classOf(bank, tool)])
+              .filter(([, kind]) => kind !== "off").slice(0, 100)
+              .map(([{ name, description, inputSchema }, kind]) => ({ name, class: kind,
                 description: typeof description === "string" ? description.slice(0, 2000) : "", inputSchema })),
           });
         });
@@ -247,20 +511,84 @@ export function createIntegrations(config = []) {
       }
     },
 
-    async read(spaceId, id, tool, args, signal) {
+    // show(images) hands images to the person and returns references; background reads leave it out.
+    async read(spaceId, id, tool, args, signal, show) {
       const bank = find(spaceId, id);
-      if (typeof tool !== "string" || !bank.readTools.includes(tool)) {
-        fail(403, "This tool is not an authorized read for this integration.");
+      preset(bank, tool, "read");
+      const json = argument(args);
+      return session(bank, signal, deps, async ({ tools, call }) => {
+        const found = offered(await tools(), tool);
+        if (!found) fail(403, "The integration does not offer this tool.");
+        permit(classOf(bank, found), "read");
+        return readResult(await call(tool, JSON.parse(json)), show);
+      });
+    },
+
+    // An act tool runs now. A confirm tool only records a pending action for the person.
+    async act(spaceId, id, tool, args, origin, signal, show) {
+      const bank = find(spaceId, id);
+      preset(bank, tool, "act");
+      const json = argument(args);
+      return session(bank, signal, deps, async ({ tools, call }) => {
+        const found = offered(await tools(), tool);
+        if (!found) fail(403, "The integration does not offer this tool.");
+        const kind = classOf(bank, found);
+        permit(kind, "act");
+        return kind === "act" ? readResult(await call(tool, JSON.parse(json)), show) : propose(bank, spaceId, found, json, origin);
+      });
+    },
+
+    // Pending actions and the receipts of those resolved in the last day, newest first.
+    actions() {
+      expire();
+      return sql.all`SELECT * FROM tet_integration_actions WHERE status IN ('pending','running') OR resolvedAt>${now() - RECEIPT_MS}
+        ORDER BY createdAt DESC, rowid DESC LIMIT 50`.map(view);
+    },
+
+    action(id) {
+      expire();
+      const found = row(id);
+      return found && view(found);
+    },
+
+    // Approving runs the exact call once. A second approval, an expired or a declined action returns the
+    // recorded state without running anything.
+    async resolve(id, approve, signal) {
+      expire();
+      const pending = row(id);
+      if (!pending) fail(404, "This action is unavailable.");
+      if (pending.status !== "pending") return view(pending);
+      if (!approve) {
+        sql.run`UPDATE tet_integration_actions SET status='declined', resolvedAt=${now()} WHERE id=${id} AND status='pending'`;
+        return view(row(id));
       }
-      args ??= {};
-      let json;
-      try {
-        if (typeof args === "object" && !Array.isArray(args)) json = JSON.stringify(args);
-      } catch {}
-      if (!json || json.length > MAX_ARGS) fail(400, "Read arguments must be a small JSON object.");
-      return session(bank, signal, async ({ tools, call }) => {
-        if (!readOnly(await tools(), tool)) fail(403, "The integration does not offer this tool as a read.");
-        return readResult(await call(tool, JSON.parse(json)));
+      const bank = banks.find(bank => bank.id === pending.integration);
+      if (!bank?.spaces.includes(pending.spaceId) || actionDigest(bank, pending.tool, pending.args) !== pending.digest) {
+        fail(409, "This integration changed since the action was proposed. Ask Tet again.");
+      }
+      preset(bank, pending.tool, "act");
+      return session(bank, signal, deps, async ({ tools, call }) => {
+        const found = offered(await tools(), pending.tool);
+        if (!found) fail(403, "The integration no longer offers this tool.");
+        permit(classOf(bank, found), "act");
+        // Only the approval that moves the action out of pending runs it.
+        if (!sql.run`UPDATE tet_integration_actions SET status='running'
+            WHERE id=${id} AND status='pending' AND expiresAt>${now()}`.changes) {
+          expire();
+          return view(row(id));
+        }
+        let result;
+        try {
+          result = await call(pending.tool, JSON.parse(pending.args));
+        } catch {
+          return settle(id, "unknown", { error: "The integration did not confirm the outcome. Check it before asking again." });
+        }
+        // The receipt keeps the start of the result. Clients list it with every pending action.
+        try {
+          return settle(id, "done", { text: (await readResult(result)).content[0].text.slice(0, MAX_RECEIPT) });
+        } catch (error) {
+          return settle(id, "failed", { error: error.message });
+        }
       });
     },
 
@@ -268,7 +596,7 @@ export function createIntegrations(config = []) {
       const bank = find(spaceId, id);
       if (!bank.observer) fail(403, "This integration is not observed.");
       const last = resumed(previous, bank.revision);
-      return session(bank, signal, async ({ tools, call }) => {
+      return session(bank, signal, deps, async ({ tools, call }) => {
         const listed = await tools();
         if (!OBSERVER_TOOLS.every(name => readOnly(listed, name))) {
           fail(502, "The integration does not offer a read-only change feed.");
@@ -290,11 +618,12 @@ export function createIntegrations(config = []) {
         const records = [];
         for (let page = 0; page < MAX_CHANGE_PAGES; page++) {
           const result = feedPage(feedData(await call("read_changes", { ...window, ...(cursor ? { cursor } : {}) })));
-          // Versions already returned (from the overlap) are skipped. Unavailable records always pass.
+          // Versions already returned (from the overlap) are skipped. A disappearance carries its own version,
+          // so it is reported once, and again only if the record comes back and disappears anew.
           for (const record of result.records) {
             const digest = recordDigest(record);
-            if (record.available && seen.has(digest)) continue;
-            if (record.available) seen.add(digest);
+            if (seen.has(digest)) continue;
+            seen.add(digest);
             records.push(record);
           }
           if (!(cursor = result.nextCursor)) break;

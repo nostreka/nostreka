@@ -790,7 +790,8 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
           canManageStorage: ownerRequest, guidanceSync: ownerRequest ? work.syncOptions() : undefined,
           routingHostVersion: ownerRequest ? work.routingHostVersion : undefined,
           waitingJobs, taskLinks: links?.flatMap(projectTask), decisions: waiting.flatMap(projectTask),
-          decisionsPartial: decisions?.partial, contact, contactLastMessageAt, contactWaiting,
+          decisionsPartial: decisions?.partial, integrationActions: assistant.integrationActions(visibleMatter),
+          contact, contactLastMessageAt, contactWaiting,
           pageRevision: ownerRequest ? assistant.pages.update : undefined,
           unreadEvents: watches.unreadEvents(), memoryRevisions, feeds: watches.feeds, available: home.ready };
       }
@@ -944,6 +945,9 @@ export function createHome(path, config, changed = () => {}, tasks = null) {
         return modified(await assistant.background.onCard(p, visibleMatter, signal));
       }
       case "respondTet": return modified(await readContact(method, space, p, signal, ownerRequest));
+      case "resolveIntegrationAction":
+        if (typeof p.id !== "string" || typeof p.approve !== "boolean") fail(400, "Choose an action to approve or decline.");
+        return assistant.resolveIntegrationAction(visibleMatter, p.id, p.approve);
       case "contactMemory": {
         const ref = conversation.contact();
         if (!ownerRequest || ref?.threadId !== p.targetThreadId) fail(403, "Use your own Tet conversation.");

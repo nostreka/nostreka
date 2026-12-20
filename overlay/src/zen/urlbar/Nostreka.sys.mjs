@@ -64,8 +64,12 @@ const uuid = () => Services.uuid.generateUUID().toString().slice(1, -1);
 
 function ownerOf(view) {
   if (!view || view.shared) return;
+  if (view.mode === "tet") {
+    const owner = homeHost();
+    return owner && view.environmentId === owner.environmentId && view.account === owner.account ? owner : undefined;
+  }
   if (contactOwner && view.environmentId === contactOwner.environmentId && view.account === contactOwner.account &&
-      (view.mode === "tet" || view.mode === "spaces" || view.mode === "space" || view.item || view.fileRef || view.originRef)) return contactOwner;
+      (view.mode === "spaces" || view.mode === "space" || view.item || view.fileRef || view.originRef)) return contactOwner;
   // A local draft made before the first handshake cannot move to a remote host.
   const owner = view.environmentId ? hostFor(view.environmentId) : host.enabled && host;
   if (owner && view.account === owner.account) return owner;
@@ -151,8 +155,8 @@ function saveView(tab, view) {
       endedAgent: view.endedAgent,
       sealedDocument: view.sealedDocument,
       fileTab: view.fileTab,
-      sealedDraft: view.sealedDraft,
-      sealedPending: view.sealedPending,
+      sealedDraft: view.mode === "tet" ? undefined : view.sealedDraft,
+      sealedPending: view.mode === "tet" ? undefined : view.sealedPending,
       mode: view.mode,
       spaceId: view.spaceId,
       originRef: view.originRef,
@@ -176,7 +180,7 @@ function setBrowserHistory(tab, enabled) {
 
 // A tab can navigate away or be reused. Restore the browser's own transparency setting.
 function setBrowserSurface(browser, view) {
-  const enabled = !!view && view.mode !== "tet" && !view.attachmentId;
+  const enabled = !!view && !panelViews.has(browser) && !view.attachmentId;
   if (enabled === browser.hasAttribute("nostreka-surface")) return;
   if (enabled) {
     const transparent = browser.hasAttribute("transparent");
@@ -193,7 +197,7 @@ function forget(tab) {
   const view = viewFor(tab);
   closeThreadTabs(tab, view);
   release(view);
-  if (view?.sealedDraft) {
+  if (view?.sealedDraft && view.mode !== "tet") {
     try { discardFiles(draft(view).files); } catch { /* Retry cleanup when the profile is unlocked. */ }
   }
   identities.delete(tab);
@@ -500,7 +504,7 @@ function mark(tab) {
     if (owner?.ready) scheduleThreadTabs(tab);
   }
   const unread = !!(owner?.ready && !view.attachmentId && thread?.unread);
-  tab.toggleAttribute("nostreka-thread", !view.attachmentId && view.mode !== "spaces" && view.mode !== "space");
+  tab.toggleAttribute("nostreka-thread", !view.attachmentId && !view.mode);
   tab.toggleAttribute("nostreka-unread", unread);
   tab.toggleAttribute("nostreka-pinned", !!thread?.pinned && !view.attachmentId);
   if (view.attachmentId) {
@@ -568,7 +572,8 @@ function mark(tab) {
       row.ref.threadId === source.threadId && row.ref.environmentId === source.environmentId);
     let title = thread?.title || (view.mode === "space" ? view.title || listedSpace(view.spaceId)?.name || "Space" : view.mode === "spaces" ? "Spaces" :
       source ? archive?.title || "History" : "New conversation");
-    if (view.threadId && !thread?.title && view.offlineLabel) title = view.offlineLabel;
+    if (view.mode === "tet") title = "Tet";
+    else if (view.threadId && !thread?.title && view.offlineLabel) title = view.offlineLabel;
     else if (!thread && view.sealedDraft) title = "Draft · " + hostName;
     if (hidden) title = state === "offline" ? "Unavailable" : descriptions[state] || (pl ? "Zakończono" : "Finished");
     if (tab.label !== title && (!tab.zenStaticLabel || hidden)) {
@@ -653,7 +658,10 @@ const localDocument = /\.(?:pdf|docx?|xlsx?|pptx?|od[pts]|png|jpe?g|gif|webp|avi
 function decorateState(entry, state) {
   const { view } = entry;
   if (view.threadTab?.kind === "tasks") return;
-  if (view.mode === "tet") view.jobPages = state.threadTabs;
+  if (view.mode === "tet") {
+    view.jobPages = state.threadTabs;
+    state.tetPopover = !entry.tab;
+  }
   if (view.threadTab && view.threadTab.kind !== "agent") {
     state.threadTab = threadTabDescriptor(view);
     state.separateThreadTab = !!view.separateThreadTab;
@@ -709,15 +717,20 @@ function key(view) {
 
 function persist(entry) {
   const { tab, view } = entry;
-  if (tab) remember(tab, view);
-  else {
-    const { sealedDraft, sealedPending } = view;
-    if (sealedDraft || sealedPending) Services.prefs.setStringPref(key(view), JSON.stringify({ sealedDraft, sealedPending }));
-    else Services.prefs.clearUserPref(key(view));
+  if (view.mode !== "tet") return remember(tab, view);
+  const { sealedDraft, sealedPending } = view;
+  const pref = key(view);
+  if (sealedDraft || sealedPending) Services.prefs.setStringPref(pref, JSON.stringify({ sealedDraft, sealedPending }));
+  else Services.prefs.clearUserPref(pref);
+  for (const other of sessions.values()) {
+    if (other.view === view || other.view.mode !== "tet" || key(other.view) !== pref) continue;
+    const changed = other.view.sealedDraft !== sealedDraft;
+    Object.assign(other.view, { sealedDraft, sealedPending });
+    if (changed) push(other, { type: "draft", draft: publicDraft(view) });
   }
 }
 
-function panelDraft(view) {
+function loadTetDraft(view) {
   const saved = JSON.parse(Services.prefs.getStringPref(key(view), "{}"));
   view.sealedDraft = saved.sealedDraft;
   view.sealedPending = saved.sealedPending;
@@ -865,8 +878,11 @@ async function native(frame) {
       const pending = view.sealedPending && readLocal(view.sealedPending);
       if (pending?.commandId !== frame.recovered) throw new Error("Send changed");
       if (pending.edited) frame.clearDraft = false;
+    } else if (view.mode === "tet" && entry.submitting?.draft !== view.sealedDraft) {
+      // The other composer may already hold the next message.
+      frame.clearDraft = false;
     }
-    if (frame.ref && !view.threadTab) {
+    if (frame.ref && !view.threadTab && view.mode !== "tet") {
       view.inspecting = false;
       view.threadId = frame.ref.threadId;
       view.environmentId = frame.ref.environmentId;
@@ -922,7 +938,7 @@ function modelPref(view, name) {
 }
 
 function ready(entry) {
-  const { view, win } = entry;
+  const { view } = entry;
   const owner = ownerOf(view);
   if (!owner || owner.denied) throw new Error("Host unavailable");
   const { id, threadId, mode, projectId, originRef, focusId, section, query, item } = view;
@@ -958,10 +974,10 @@ function ready(entry) {
   }
   const position = view.sealedDocument && readLocal(view.sealedDocument);
   if (position) view.title = position.name;
+  if (mode === "tet") loadTetDraft(view);
   const pending = view.sealedPending && readLocal(view.sealedPending);
-  const pinned = mode === "tet" && panels.get(win)?.pinned;
   return broker("open", { id, environmentId, threadId: threadTab?.childId ?? threadId,
-    parentThreadId: view.parentThreadId, mode, spaceId, projectId, pinned,
+    parentThreadId: view.parentThreadId, mode, spaceId, projectId,
     chatModes: JSON.parse(Services.prefs.getStringPref(modelPref(view, "chatModes"), "{}")),
     autoTiers: JSON.parse(Services.prefs.getStringPref(modelPref(view, "autoTiers"), "{}")),
     pending, choice: draft(view).choice ?? null, originRef, focusId, section: position || section, query }).then(state => {
@@ -1149,7 +1165,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "openGuidanceSettings":
       return openSettings(win, "guidance", { spaceId: spaceOf(view), work: entry.work });
     case "openProviderSettings":
-      if (!owner || !tab || view.mode === "tet") break;
+      if (!owner || !tab) break;
       return openSettings(win, "providers", { providerEnvironmentId: owner.environmentId });
     case "draft":
       if (!view.sending) {
@@ -1161,7 +1177,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       if (view.draftCheck && view.draftCheck.token === params.token) view.draftCheck.resolve({ entry, status: params.status });
       return;
     case "modelFavorites": {
-      if (!tab || view.mode === "tet") break;
+      if (!tab) break;
       const pref = modelPref(view, "modelFavorites");
       const ids = new Set(JSON.parse(Services.prefs.getStringPref(pref, "[]")));
       if (/^[A-Za-z0-9_-]{43}$/.test(params.id) && typeof params.favorite === "boolean") {
@@ -1196,12 +1212,13 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return;
     }
     case "send": {
+      const submitted = view.sealedDraft;
       const message = edited(draft(view), params, true);
       message.targetRunId = params.targetRunId;
       message.queue = params.queue;
       message.files = await Promise.all(message.files.map(selectedFile));
       if (!current()) throw new Error("View changed");
-      entry.submitting = true;
+      entry.submitting = { draft: submitted };
       try { return await call(method, message); }
       finally { entry.submitting = false; }
     }
@@ -1236,7 +1253,9 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return;
     }
     case "chooseProject": if (tab && !view.threadTab && !view.originRef) return chooseProject(owner, context, tab, view); break;
-    case "pin": if (!tab) tet.pin(!!params.pinned); return;
+    case "openTetTab":
+      if (!tab) await focusTab(win, tetTab(win, view));
+      return;
     case "dismiss": if (!tab) tet.dismiss(); return;
     case "openSpaces": return openSpaces(win, spaceOf(view), params.section);
     case "openSpace": return openSpace(win, params.spaceId);
@@ -1370,7 +1389,7 @@ function catalogChanged() {
   const previous = contactOwner;
   const executor = hostFor(catalog?.homeEnvironmentId);
   if (catalog && (catalog.remote || catalog.tetOnly || !executor || executor.denied)) {
-    if (contactOwner?.account !== catalog.account) {
+    if (contactOwner?.account !== catalog.account || contactOwner?.environmentId !== catalog.homeEnvironmentId) {
       contactOwner = { name: "Tet", account: catalog.account, environmentId: catalog.homeEnvironmentId,
         threads: new Map(), files: [], byVersion: new Map() };
     }
@@ -1380,25 +1399,47 @@ function catalogChanged() {
   const thread = owner?.threads.get(catalog?.contact?.threadId);
   for (const win of windows) {
     // Restored tabs can predate the first catalog from a remote home.
-    if (contactOwner && contactOwner !== previous) {
-      for (const tab of tabs(win)) if (viewFor(tab)?.mode === "space") restore(tab, contactOwner);
+    if (owner && !owner.denied) for (const tab of tabs(win)) {
+      const view = viewFor(tab);
+      if (view?.mode === "tet" && (!view.id || ownerOf(view) !== owner)) restore(tab);
+      if (view?.mode === "space" && contactOwner && contactOwner !== previous) restore(tab, contactOwner);
     }
     const tet = panels.get(win);
-    if (tet?.browser && owner && ownerOf(panelViews.get(tet.browser)) !== owner) mountTet(win, tet.browser);
+    const panel = panelViews.get(tet?.browser);
+    if (tet?.browser && owner && (!panel?.id || ownerOf(panel) !== owner)) mountTet(win, tet.browser);
     tet?.status({ offline: !catalog?.offlineTimer && !owner?.offlineTimer && (!owner?.ready || !catalog?.available),
       waiting: thread?.pendingRuntimeRequest ?? catalog?.contactWaiting, unread: catalog?.unread || 0, running: !!(thread && busy(thread)) });
     win.dispatchEvent(new win.CustomEvent("NostrekaFilesChanged"));
   }
 }
 
+function tetView(owner, spaceId = "personal", originRef, focusId) {
+  const view = { mode: "tet", environmentId: owner.environmentId, account: owner.account, spaceId, originRef, focusId };
+  loadTetDraft(view);
+  return view;
+}
+
+function tetTab(win, { spaceId, originRef, focusId }) {
+  const owner = homeHost();
+  if (!owner || owner.denied) throw new Error("Tet unavailable");
+  panels.get(win)?.dismiss();
+  const tab = tabs(win).find(tab => viewFor(tab)?.mode === "tet");
+  if (!tab) return openView(win, tetView(owner, spaceId, originRef, focusId), true);
+  const view = viewFor(tab);
+  if (ownerOf(view) !== owner || view.spaceId !== spaceId || view.originRef || originRef) {
+    release(view);
+    remember(tab, tetView(owner, spaceId, originRef, focusId));
+  }
+  restore(tab);
+  return tab;
+}
+
 function mountTet(win, browser, spaceId = "personal", ref) {
   const owner = homeHost();
-  if (!owner || !viewOrigin) return;
+  if (!owner || owner.denied || !viewOrigin) return;
   const previous = panelViews.get(browser);
   if (previous) release(previous);
-  const view = { mode: "tet", environmentId: owner.environmentId, account: owner.account, spaceId,
-    originRef: ref?.source === "tet" ? ref : undefined, focusId: ref?.messageId };
-  panelDraft(view);
+  const view = tetView(owner, spaceId, ref?.source === "tet" ? ref : undefined, ref?.messageId);
   panelViews.set(browser, view);
   load(browser, view);
 }
@@ -1450,14 +1491,8 @@ function installPanel(win) {
     opened(browser) {
       ensureClient();
       const view = panelViews.get(browser);
-      if (!view) return mountTet(win, browser);
-      if (view.environmentId !== homeHost()?.environmentId) return mountTet(win, browser);
+      if (!view?.id || ownerOf(view) !== homeHost()) return mountTet(win, browser);
       push(sessions.get(view.id), { type: "focus" });
-    },
-    dismissed() {},
-    pinChanged(browser, pinned) {
-      const id = panelViews.get(browser)?.id;
-      if (id) broker("update", { id, pinned }).catch(unavailable);
     },
   });
   panels.set(win, controller);
@@ -1488,6 +1523,12 @@ function clearView(view, tab) {
   delete view.lastPlacement;
   delete view.query;
   delete view.pendingComment;
+  if (view.mode === "tet") {
+    delete view.originRef;
+    delete view.focusId;
+    delete view.jobPages;
+    view.spaceId = "personal";
+  }
   try { discardFiles(draft(view).files); } catch { /* Clear access even if the draft cannot be decrypted. */ }
   delete view.sealedDraft;
   delete view.sealedPending;
@@ -1943,6 +1984,7 @@ function scheduleThreadTabs(parent, revealEnded = false) {
 const besideTabs = new WeakMap();
 function splitBeside(win, parent, tab) {
   if (win.gBrowser.selectedTab !== tab || parent === tab || tab.splitView ||
+      parent.getAttribute("zen-workspace-id") !== tab.getAttribute("zen-workspace-id") ||
       [parent, tab].some(t => !t.isConnected || t.closing || t.hidden || t.pinned)) return;
   if (parent.splitView) {
     const previous = besideTabs.get(parent);
@@ -1957,6 +1999,7 @@ async function openThreadTab(entry, { tab: requested, beside, pinned, focusId })
   const { win, view } = entry;
   if (requested === null && view.threadTab) return openThread(win, ownerOf(view), view.parentThreadId);
   let parent = view.threadTab ? threadParent(win, view) : entry.tab;
+  let tet;
   if (view.mode === "tet") {
     const page = view.jobPages?.find(t => t.tabId === requested?.tabId && t.kind === "preview");
     const owner = page && hostFor(page.job.environmentId);
@@ -1965,8 +2008,7 @@ async function openThreadTab(entry, { tab: requested, beside, pinned, focusId })
       throw new Error("Job page unavailable");
     requested = page;
     parent = openTabFor(win, owner, job.id) ?? openView(win, threadView(owner, job), true);
-    panels.get(win).pin(true);
-    beside = false;
+    tet = entry.tab || tetTab(win, view);
   }
   const root = parent && viewFor(parent);
   if (!root?.threadId || root.mode || !ownerOf(root)?.ready || !threadFor(root)) throw new Error("Missing thread");
@@ -1988,7 +2030,7 @@ async function openThreadTab(entry, { tab: requested, beside, pinned, focusId })
   root.dismissedTabs?.delete(key);
   const children = threadChildren(parent);
   let tab = children.find(child => threadTabKey(viewFor(child).threadTab) === key);
-  if (tab && viewFor(tab).separateThreadTab) return focusTab(win, tab, focusId);
+  if (tab && viewFor(tab).separateThreadTab && !tet) return focusTab(win, tab, focusId);
   parent.removeAttribute("nostreka-folded");
   if (descriptor?.kind === "agent" && !descriptor.live) {
     parent.setAttribute("nostreka-show-ended", "true");
@@ -2002,7 +2044,7 @@ async function openThreadTab(entry, { tab: requested, beside, pinned, focusId })
   else if (ref.kind === "file" || ref.kind === "changes") update = updateThreadTab(tab, ref, pinned);
   tab.removeAttribute("nostreka-fold-hidden");
   await focusTab(win, tab, focusId);
-  if (beside) splitBeside(win, parent, tab);
+  if (tet || beside) splitBeside(win, tet || parent, tab);
   return update;
 }
 
@@ -2159,7 +2201,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
   const panel = { account: home.account, environmentId: home.environmentId, spaceId };
   let sample;
   if (!waiting) {
-    try { panelDraft(panel); sample = draft(panel).text?.trim(); } catch { /* Locked profile. */ }
+    try { loadTetDraft(panel); sample = draft(panel).text?.trim(); } catch { /* Locked profile. */ }
   }
   rows.push({ spaceId, title: "Tet", tet: true, source: home.name, unread: !!catalog.unread,
     refs: [contact, ...earlier.map(row => row.ref)].filter(Boolean), draft: sample, preview: thread?.preview,
@@ -2215,10 +2257,28 @@ function restore(tab, reconnect) {
     }
     // An unscoped saved draft must never inherit a newly mapped person.
     view = { account: undefined, ...JSON.parse(saved) };
+    if (view.mode === "tet") {
+      const existing = tabs(win).find(other => other !== tab && viewFor(other)?.mode === "tet");
+      if (existing) {
+        allowClose.add(tab);
+        win.gBrowser.removeTab(tab, { animate: false, skipSessionStore: true });
+        if (reopening.delete(tab)) focusTab(win, existing).catch(unavailable);
+        return;
+      }
+    }
     if (view.threadTab?.kind !== "preview" || view.separateThreadTab !== true) delete view.separateThreadTab;
     remember(tab, view);
   }
   if (!viewOrigin) ensureClient();
+  if (view.mode === "tet") {
+    const home = homeHost();
+    if (!home || home.denied) return;
+    if (ownerOf(view) !== home) {
+      release(view);
+      view = tetView(home);
+      remember(tab, view);
+    } else loadTetDraft(view);
+  }
   // Only an incoming reference can wait for its first identity. A draft
   // created on this computer must keep the original account, even offline.
   if (view.shared && !view.sealedDraft && !view.sealedPending) {
@@ -2737,24 +2797,24 @@ function pickSelection(win, pick, browser, quote) {
         !isContactThread(owner, ref.threadId) && spaceOf(ref) === spaceId);
       if (!allowed()) return unavailable();
       // Open the draft, including a recently closed tab, never an archived search hit.
-      await row.open();
+      if (row.tet && beside) {
+        tab = tetTab(win, { spaceId });
+        await focusTab(win, tab);
+      } else await row.open();
       if (!currentPage() || !allowed()) return unavailable();
       const panel = panels.get(win);
-      if (row.tet) {
+      if (row.tet && !tab) {
         if (panelViews.get(panel.browser)?.originRef) mountTet(win, panel.browser, spaceId);
       } else {
-        tab = openTabFor(win, owner, ref.threadId);
+        tab ??= openTabFor(win, owner, ref.threadId);
         if (!tab || win.gBrowser.selectedTab !== tab) return unavailable();
       }
       const view = tab ? viewFor(tab) : panelViews.get(panel.browser);
       if (ownerOf(view) !== owner || spaceOf(view) !== spaceId || view.sending || view.sealedPending) return unavailable();
       addToDraft(tab, view, quote, source);
-      if (row.tet && beside) panel.pin(true);
     }
-    if (beside && tab && tab !== pageTab && win.gBrowser.selectedTab === tab &&
-        browser.browsingContext?.currentWindowGlobal === current &&
-        [pageTab, tab].every(t => t.isConnected && !t.hidden && !t.splitView && !t.pinned)) {
-      win.gZenViewSplitter.splitTabs([pageTab, tab], undefined, 1);
+    if (beside && tab && !pageTab.splitView && browser.browsingContext?.currentWindowGlobal === current) {
+      splitBeside(win, pageTab, tab);
     }
   });
 }

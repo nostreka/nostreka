@@ -277,7 +277,7 @@ export function Composer({ ref, state, sent, preview, onPoint, jump, onComposing
       flushDraft();
       await request("send", payload);
       setVersion(v => v + 1);
-      setDraft({ text: "" });
+      setDraft(current => current === draft ? { text: "" } : current);
       setInclude(false);
       sent();
     } catch (reason) {

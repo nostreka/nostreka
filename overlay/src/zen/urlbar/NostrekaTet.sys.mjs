@@ -2,7 +2,7 @@
 
 import { PrivateBrowsingUtils } from "resource://gre/modules/PrivateBrowsingUtils.sys.mjs";
 
-export function installTet(win, { created, removed, opened, dismissed, pinChanged }) {
+export function installTet(win, { created, removed, opened }) {
   if (PrivateBrowsingUtils.isWindowPrivate(win)) return null;
 
   const doc = win.document;
@@ -32,7 +32,6 @@ export function installTet(win, { created, removed, opened, dismissed, pinChange
 
   let browser = null;
   let previousFocus = null;
-  let pinned = false;
   let waiting = false;
   let unread = false;
   const listeners = new win.AbortController();
@@ -97,18 +96,9 @@ export function installTet(win, { created, removed, opened, dismissed, pinChange
     opened(browser);
   }
 
-  function pin(value) {
-    if (!browser || browser.hidden || pinned === value) return;
-    pinned = value;
-    // Moving the browser between parents would tear down its frame loader.
-    browser.toggleAttribute("data-pinned", pinned);
-    pinChanged(browser, pinned);
-  }
-
   function dismiss() {
     if (!browser || browser.hidden) return;
     const restore = doc.activeElement === browser;
-    pin(false);
     browser.hidden = true;
     browser.docShellIsActive = false;
     button.setAttribute("aria-expanded", "false");
@@ -117,7 +107,6 @@ export function installTet(win, { created, removed, opened, dismissed, pinChange
       target.focus({ preventScroll: true });
     }
     previousFocus = null;
-    dismissed(browser);
   }
 
   function toggle() {
@@ -137,7 +126,7 @@ export function installTet(win, { created, removed, opened, dismissed, pinChange
       if (!event.repeat) toggle();
     } else if (event.key === "Escape" && !event.ctrlKey && !event.metaKey) {
       // The remote client handles its own dialogs before requesting dismissal.
-      if (event.target === browser || pinned) return;
+      if (event.target === browser) return;
       if (browser && !browser.hidden) {
         event.preventDefault();
         event.stopPropagation();
@@ -159,7 +148,6 @@ export function installTet(win, { created, removed, opened, dismissed, pinChange
       browser = null;
     }
     previousFocus = null;
-    pinned = false;
   }
 
   // Keep the current page or address field focused until the user actually opens Tet.
@@ -175,7 +163,7 @@ export function installTet(win, { created, removed, opened, dismissed, pinChange
   win.addEventListener(
     "mousedown",
     (event) => {
-      if (!pinned && event.target !== browser && event.target !== button) dismiss();
+      if (event.target !== browser && event.target !== button) dismiss();
     },
     { capture: true, signal }
   );
@@ -183,7 +171,7 @@ export function installTet(win, { created, removed, opened, dismissed, pinChange
     "TabSelect",
     () => {
       previousFocus = null;
-      if (!pinned) dismiss();
+      dismiss();
     },
     { signal }
   );
@@ -194,13 +182,9 @@ export function installTet(win, { created, removed, opened, dismissed, pinChange
     get browser() {
       return browser;
     },
-    get pinned() {
-      return pinned;
-    },
     prepare,
     open,
     dismiss,
-    pin,
     status,
     destroy,
   };

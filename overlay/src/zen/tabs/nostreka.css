@@ -734,7 +734,7 @@ nostreka-files {
   background: #ffdf80;
   color: #412d0f;
 }
-#nostreka-tet-prompt, #nostreka-tet-browser:not([data-pinned]) {
+#nostreka-tet-prompt, #nostreka-tet-browser {
   position: absolute;
   z-index: 4;
   top: 8px;
@@ -743,7 +743,7 @@ nostreka-files {
   box-shadow: 0 8px 36px #09152833, 0 0 0 1px #151c2d20;
   background: light-dark(white, #12151b);
 }
-:root[zen-right-side="true"] :is(#nostreka-tet-prompt, #nostreka-tet-browser:not([data-pinned])) {
+:root[zen-right-side="true"] :is(#nostreka-tet-prompt, #nostreka-tet-browser) {
   left: auto;
   right: 8px;
 }
@@ -752,17 +752,10 @@ nostreka-files {
   padding: 4px;
   color: light-dark(#171c24, #edf1fa);
 }
-#nostreka-tet-browser:not([data-pinned]) {
+#nostreka-tet-browser {
   width: min(400px, 100% - 16px);
   height: min(560px, 100% - 16px);
 }
-#nostreka-tet-browser[data-pinned] {
-  flex: none;
-  width: min(52%, clamp(340px, 35%, 480px));
-  margin-left: var(--zen-element-separation);
-  border-radius: var(--zen-native-inner-radius);
-}
-#nostreka-tet-browser[data-pinned]:dir(rtl) { order: -1; }
 :root:not([zen-single-toolbar="true"]) #nostreka-tet-button,
 :root:is([inDOMFullscreen], [customizing]) :is(#nostreka-tet-browser, #nostreka-tet-prompt),
 #nostreka-tet-prompt[hidden], #nostreka-tet-browser[hidden] {

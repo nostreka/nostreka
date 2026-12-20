@@ -101,7 +101,9 @@ If the connection drops while editing, keep the tab open. The browser marks pend
 
 In the installed browser, unlock Fleet and choose **Share with an agent…** in Tet’s editor. Pick the entries, computer and provider instance. That agent receives the current versions when Tet sends it a new task from this Space. **Stop sharing…** removes access for future tasks. The provider may retain content it already received.
 
-Open **Tet** from the toolbar to talk to your personal assistant. Tet chooses a model automatically. The face on the toolbar shows when Tet is working, needs an answer or has an unread reply.
+Select **Tet** on the toolbar or press `Ctrl+.` or `⌘.` to open the popover. Click outside it or switch tabs to dismiss it. Tet chooses a model automatically. The face on the toolbar shows when Tet is working, needs an answer or has an unread reply.
+
+Choose **Open in tab** in the popover to open Tet in a regular tab. Each window has one Tet tab. If it’s already open, Zen switches to its saved tab set. The popover is available in every tab set and shares the same draft with the tab.
 
 After a reply, the host may suggest your next message in the empty composer. Press Tab or select the hint to edit it, or press Esc to dismiss it. You still choose when to send. Codex requires CLI 0.165 or later and makes an extra cached request on your plan when the host enables prompt suggestions.
 
@@ -115,7 +117,7 @@ Before a queued message starts, choose **Withdraw** to remove it or **Withdraw a
 
 Select text on a web page and choose **Ask about selection**. Choose **New thread**, Tet or an existing thread. You can search, use the arrow keys and press Enter, or press Escape to cancel. The selection joins the draft alongside existing text and files. Nothing is sent until you send the message. Check **Include** in the draft to share the page link without credentials, query strings or fragments.
 
-Leave **Open beside the page** checked for Split View or a pinned Tet panel. Zen keeps existing splits intact. If the tabs cannot share a split, the draft opens normally.
+Leave **Open beside the page** checked to open the draft in Zen Split View. For Tet, this opens the Tet tab. Uncheck it to use the Tet popover. Zen keeps existing splits intact. If the tabs are in different tab sets or cannot share a split, the draft opens normally.
 
 Pasting multiple lines into the new tab field opens a draft, even while the local host is starting. If the host is unavailable, the browser keeps the draft encrypted in this profile. Leave the tab open to recover it after a browser restart. When the host connects, check the project before sending. If the selected project is gone, copy the text from the offline tab.
 

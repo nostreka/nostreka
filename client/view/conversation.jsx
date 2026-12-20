@@ -2,7 +2,7 @@
 import { createRef, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { ArrowDown, ArrowLeft, ChevronDown, Ellipsis, Eye, Folder, Layers, MessageSquare, PanelRight, Server, SquareTerminal, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ChevronDown, Ellipsis, Eye, Folder, Layers, MessageSquare, PanelRight, SquareArrowOutUpRight, Server, SquareTerminal, X } from "lucide-react";
 import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
 import { useTimelineFollow } from "../t3/useTimelineFollow";
 import { report, request, run, t } from "./ui.js";
@@ -29,7 +29,7 @@ import tetWorking from "../../overlay/src/zen/images/tet-working.svg";
 import tetAsking from "../../overlay/src/zen/images/tet-asking.svg";
 
 function Header({ state, details, select, canDetail, preview, toggle, focus, panel, togglePanel, links, composer }) {
-  const { mode, title, recordKind, host, offline, pinned } = state;
+  const { mode, title, recordKind, host, offline, tetPopover } = state;
   const tet = mode === "tet";
   const web = state.platform === "web";
   const chat = t("Chat", "Czat");
@@ -97,10 +97,12 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
           <span className="tab-attention" aria-label={t("Needs attention", "Wymaga uwagi")} />}
       </Tool>}
     </>}
-    {tet && state.platform !== "web" && <Tool icon={PanelRight} aria-pressed={!!pinned}
-      label={pinned ? t("Return to small panel", "Wróć do małego panelu") : t("Pin beside page", "Przypnij obok strony")} action={() => request("pin", { pinned: !pinned })} />}
+    {tetPopover && <Tool icon={SquareArrowOutUpRight} label={t("Open in tab", "Otwórz w karcie")} action={() => {
+      composer.current?.flushDraft();
+      return request("openTetTab");
+    }} />}
     <Tool icon={Ellipsis} label={t("Conversation actions", "Opcje rozmowy")} action={() => menu(state, focus)} />
-    {tet && state.platform !== "web" && <Tool icon={X} label={t("Close Tet", "Zamknij Teta")} action={() => request("dismiss")} />}
+    {tetPopover && <Tool icon={X} label={t("Close Tet", "Zamknij Teta")} action={() => request("dismiss")} />}
   </header>;
 }
 

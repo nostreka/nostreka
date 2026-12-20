@@ -932,8 +932,10 @@ export function createMatters(db, {
           extra.push({ sourceId: integration, id: tool, version: hash(value), data: value });
         }
         if (!await unchanged()) throw new Error("Evidence changed.");
-        // The first inference's question may quote an idea that has since become unreadable. Try again later.
-        if (shown.some(idea => !readable(s, idea.evidence))) throw new Error("Access changed.");
+        // Right before the second inference, every source it will see and every idea the first one saw
+        // (its question may quote one) must still be readable here. Otherwise try again later.
+        const sources = [...records, ...extra].map(({ sourceId, id }) => ({ source: sourceId === origin.threadId ? "conversation" : sourceId, id }));
+        if (!readable(s, sources) || shown.some(idea => !readable(s, idea.evidence))) throw new Error("Access changed.");
         return extra;
       };
       const update = await investigate(home, { ...settings(s), now: iso(now()), reason: kind,
@@ -943,11 +945,11 @@ export function createMatters(db, {
           outcomes: outcomes.slice(-3).map(({ action, note }) => ({ action, ...(note && { note: note.slice(0, 300) }) })) })) },
       records, read, signal);
       // An evidence set an idea was already told with is that idea, whatever the model says. The idea it
-      // says this repeats, if any, must also be open to telling.
+      // says this repeats, if any, must also be open to telling. The ledger decides on its rows as they are now.
       const key = update && hash([s, sourceVersions(update.sources)]);
-      const same = update && ideas.read(s, key);
-      const repeated = update?.repeats ? shown[update.repeats - 1] : undefined;
-      if (update && (!update.repeats || repeated) && ideas.allows(same) && ideas.allows(repeated)) {
+      const repeated = update?.repeats ? shown[update.repeats - 1]?.id ?? key + "/unknown" : undefined;
+      const telling = update && ideas.open(s, key, repeated, { ...update, conversation: origin.threadId, reason: kind });
+      if (telling) {
         const verify = async () => {
           if (hash(await read(update.plan)) !== hash(update.extra)) return false;
           if (kind === "source") {
@@ -960,9 +962,13 @@ export function createMatters(db, {
         const link = update.sources.find(record => record.sourceId === origin.threadId);
         const message = link ? update.message + "\n\n[↩](t3-thread://v2/" + origin.environmentId + "/" +
           origin.threadId + "#" + link.id + ")" : update.message;
-        const { id, delivery } = ideas.open(s, same ?? repeated, key, { ...update, conversation: origin.threadId, reason: kind });
-        await post(delivery, message, verify);
-        ideas.told(id, delivery);
+        try { await post(telling.delivery, message, verify); }
+        catch (error) {
+          // Nothing was sent, so the suggestion is not kept.
+          if (error.message === "Delivery deferred.") ideas.reject(telling);
+          throw error;
+        }
+        ideas.told(telling.id, telling.delivery);
       }
       return finish();
     }

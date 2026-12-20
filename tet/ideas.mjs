@@ -40,31 +40,54 @@ export function createIdeas(db, now) {
   // No idea yet, one never told, or a snoozed one whose time has come may be told.
   const allows = idea => !idea || idea.status === "open" || (idea.status === "snoozed" && Date.parse(idea.until) <= now());
 
-  // Recorded before delivery, so an interrupted delivery leaves an open idea, never an unrecorded message.
-  // A retelling adds its evidence set as a key and its sources to the idea's evidence, never replacing them.
-  // Returns the delivery ID of this telling: the same on every retry, new for each permitted retelling.
-  function open(s, idea, key, { message, hypothesis, sources, conversation, reason }) {
+  // Every write below re-reads the row and runs without awaiting, so it acts on the row as it is now.
+  // A background check opens an idea only while the ledger allows it to be told: a stopped, resolved,
+  // told or still snoozed idea is changed only by the person.
+
+  // Recorded before delivery, with the delivery ID bound to the row, so a message whose acknowledgement
+  // was lost still resolves to its idea. A retelling adds its evidence set as a key and its sources to the
+  // idea's evidence, never replacing them. The delivery ID is the same on every retry and new for each
+  // permitted retelling. Returns nothing when the ledger refuses the telling.
+  function open(s, key, repeatedId, { message, hypothesis, sources, conversation, reason }) {
+    const same = read(s, key);
+    const repeated = repeatedId && read(s, repeatedId);
+    if ((repeatedId && !repeated) || !allows(same) || !allows(repeated)) return;
+    const idea = same ?? repeated;
     const id = idea?.id ?? key;
+    const before = sql.get`SELECT * FROM tet_ideas WHERE id=${id}`;
     const evidence = new Map((idea?.evidence ?? []).map(item => [JSON.stringify([item.source, item.id, item.version]), item]));
     for (const { sourceId, id: source, version } of sources) {
       const item = { source: sourceId === conversation ? "conversation" : sourceId, id: source, version };
       evidence.set(JSON.stringify([item.source, item.id, item.version]), item);
     }
-    const events = idea?.events ?? [];
+    const delivery = idea?.status === "open" && idea.pending ? idea.pending : "idea/" + hash([s, id, idea?.events.length ?? 0]);
     const data = { createdAt: idea?.createdAt ?? iso(now()), reason, message, hypothesis, evidence: [...evidence.values()],
-      keys: [...new Set([...idea?.keys ?? [], key])], outcomes: idea?.outcomes ?? [], events,
-      ...(idea?.toldAt && { toldAt: idea.toldAt }) };
+      keys: [...new Set([...idea?.keys ?? [], key])], outcomes: idea?.outcomes ?? [],
+      events: [...new Set([...idea?.events ?? [], delivery])], pending: delivery, ...(idea?.toldAt && { toldAt: idea.toldAt }) };
     sql.run`INSERT INTO tet_ideas VALUES (${id},${s},'open',${idea?.eventId ?? null},${JSON.stringify(data)},${now()})
       ON CONFLICT(id) DO UPDATE SET status='open',data=excluded.data,updatedAt=excluded.updatedAt`;
-    return { id, delivery: hash([s, id, events.length]) };
+    return { id, delivery, before };
   }
 
-  function told(id, eventId) {
-    const data = JSON.parse(sql.get`SELECT data FROM tet_ideas WHERE id=${id}`.data);
-    data.events = [...data.events, eventId];
-    data.toldAt = iso(now());
+  // Confirmed delivery. An idea the person stopped or resolved meanwhile keeps their decision.
+  function told(id, delivery) {
+    const row = sql.get`SELECT * FROM tet_ideas WHERE id=${id}`;
+    const data = row && JSON.parse(row.data);
+    if (row?.status !== "open" || data.pending !== delivery) return;
+    delete data.pending;
     delete data.until;
-    sql.run`UPDATE tet_ideas SET status='told',eventId=${eventId},data=${JSON.stringify(data)},updatedAt=${now()} WHERE id=${id}`;
+    data.toldAt = iso(now());
+    sql.run`UPDATE tet_ideas SET status='told',eventId=${delivery},data=${JSON.stringify(data)},updatedAt=${now()} WHERE id=${id}`;
+  }
+
+  // Delivery was rejected before anything was sent. The suggestion is not kept: a new idea is removed and
+  // a retold one returns to what it was, unless the person changed it meanwhile.
+  function reject({ id, delivery, before }) {
+    const row = sql.get`SELECT * FROM tet_ideas WHERE id=${id}`;
+    if (row?.status !== "open" || JSON.parse(row.data).pending !== delivery) return;
+    if (before && before.status !== "open") {
+      sql.run`UPDATE tet_ideas SET status=${before.status},eventId=${before.eventId},data=${before.data},updatedAt=${before.updatedAt} WHERE id=${id}`;
+    } else sql.run`DELETE FROM tet_ideas WHERE id=${id}`;
   }
 
   function save(idea, status, data) {
@@ -96,5 +119,5 @@ export function createIdeas(db, now) {
       matter, runId, status, ...(summary && { note: summary.slice(0, 300) }) }].slice(-8) });
   }
 
-  return { read, byEvent, outcomes, list, allows, open, told, change, report };
+  return { read, byEvent, outcomes, list, open, told, reject, change, report };
 }

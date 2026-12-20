@@ -134,7 +134,9 @@ test("conversation and heartbeat checks rotate Spaces within one durable allowan
 // An idea is one row forever. A snoozed idea must be told again only with a new delivery after its time, and once stopped it
 // must never return on any evidence set it was told with (A, then B as a repeat, then B alone), from the same message cited
 // twice with different text lengths, after a restart or among hundreds of refusals. It keeps only source references, and a
-// check whose first inference saw an idea that becomes unreadable before the second never runs the second.
+// check whose first inference saw an idea that becomes unreadable before the second never runs the second, nor does one
+// whose history search found a passage from a Space hidden meanwhile. A stop given during the second inference holds, and
+// a suggestion whose delivery is rejected is not kept for any later prompt.
 test("the ledger holds snoozes and refusals and keeps only references", async t => {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
@@ -143,7 +145,8 @@ test("the ledger holds snoozes and refusals and keeps only references", async t 
   const version = text => createHash("sha256").update(JSON.stringify(text)).digest("hex");
   const boards = "Zostały mi deski po ławce.";
   let now = Date.parse("2026-07-01T08:00:00Z");
-  let hidden = false, hiding = false;
+  const hidden = new Set();
+  let hiding = false, hideShed = false, rejecting = false;
   const plans = [], decisions = [], delivered = [];
   const feeder = { message: "Może zbudujecie ze Stasiem karmnik z desek po ławce?", evidence: [1, 2], hypothesis: "Wspólny poranny projekt.", repeats: 0 };
   const number = input => input.ideas.find(idea => idea.message.includes("karmnik")).number;
@@ -153,9 +156,10 @@ test("the ledger holds snoozes and refusals and keeps only references", async t 
   const hooks = {
     now: () => now, allowBackgroundInference: true, settings: () => ({}), updateWake: async () => {},
     initiativeSpaces: [{ spaceId: "home" }], integrations: { list: () => [] },
-    allowed: () => true, readable: (s, evidence) => !hidden || !evidence.some(item => item.id === "birds"),
+    allowed: () => true, readable: (s, evidence) => evidence.every(item => !hidden.has(item.id)),
     // The history search finds, in full, a message the recent conversation holds only in part.
-    lookup: () => [{ sourceId: "tet", id: "boards", version: version(boards), data: { role: "user", text: boards } }],
+    lookup: () => [{ sourceId: "tet", id: "boards", version: version(boards), data: { role: "user", text: boards } },
+      ...hideShed ? [(hidden.add("shed"), { sourceId: "tet", id: "shed", version: "shed", data: { role: "user", text: "Szopa jest pusta." } })] : []],
     recent: () => ({ lastAt: 0, messages: [
       { id: "boards", role: "user", text: boards.slice(-12), version: version(boards) },
       { id: "birds", role: "user", text: "Staś co rano patrzy na sikorki za oknem.", version: "birds" }] }),
@@ -168,11 +172,12 @@ test("the ledger holds snoozes and refusals and keeps only references", async t 
           return { output: typeof answer === "function" ? answer(input) : answer };
         }
         plans.push(input.ideas);
-        if (hiding) hidden = true;
+        if (hiding) hidden.add("birds");
         return { output: { question: hiding ? "Czy wrócić do karmnika z desek po ławce?" : "Co zrobić z deskami?", historyQuery: "deski", checkSource: false } };
       } } },
     async deliver(s, id, message, signal, current) {
-      if (await current()) delivered.push(id);
+      if (rejecting || !await current()) throw Object.assign(new Error("Delivery deferred."), { status: 409 });
+      delivered.push(id);
     },
   };
   let matters = createMatters(db, hooks);
@@ -215,7 +220,7 @@ test("the ledger holds snoozes and refusals and keeps only references", async t 
   await check();
   assert.equal(delivered.length, 3);
   for (let i = 0; i < 130; i++) {
-    matters.ideas.open("home", undefined, "old" + i, { message: "Pomysł " + i, hypothesis: "", conversation: "tet", reason: "conversation",
+    matters.ideas.open("home", "old" + i, undefined, { message: "Pomysł " + i, hypothesis: "", conversation: "tet", reason: "conversation",
       sources: [{ sourceId: "tet", id: "old" + i, version: "1" }] });
     matters.ideas.change("home", "old" + i, { action: "stop" });
   }
@@ -224,10 +229,36 @@ test("the ledger holds snoozes and refusals and keeps only references", async t 
   assert.ok(plans.at(-1).length <= 12);
   assert.deepEqual(plans.at(-1).find(idea => idea.message.includes("karmnik")).outcomes.at(-1), { action: "stop", note: "Nie wracaj już do tego." });
   assert.equal(answers.length, 0);
+  // A stop given while the second inference runs holds, although the model repeats the snoozed idea.
+  const tits = matters.ideas.open("home", "tits", undefined, { message: "Policzcie sikorki.", hypothesis: "", conversation: "tet",
+    reason: "conversation", sources: [{ sourceId: "tet", id: "birds", version: "birds" }] });
+  matters.ideas.told(tits.id, tits.delivery);
+  matters.ideas.change("home", tits.delivery, { action: "snooze", until: new Date(now + 1000).toISOString() });
+  answers.push(input => {
+    matters.ideas.change("home", "tits", { action: "stop" });
+    return { message: "Policzcie sikorki.", evidence: [2], hypothesis: "", repeats: input.ideas.find(idea => idea.message.includes("sikorki")).number };
+  });
+  await check(24 * hour);
+  assert.equal(matters.ideas.read("home", "tits").status, "stopped");
+  assert.equal(delivered.length, 3);
+  // A Space hidden while the history search runs keeps the passage it found from the second inference.
+  hideShed = true;
+  let seen = decisions.length;
+  await check();
+  assert.equal(decisions.length, seen);
+  hideShed = false;
+  // A suggestion whose delivery is rejected is not kept, so the next prompt never shows it.
+  rejecting = true;
+  answers.push({ message: "Zbudujcie budkę lęgową.", evidence: [2], hypothesis: "", repeats: 0 });
+  await check();
+  rejecting = false;
+  assert.equal(answers.length, 0);
+  assert.equal(delivered.length, 3);
   // The Space is hidden while the first inference, whose question quotes the idea, runs: the second never runs.
   hiding = true;
-  const seen = decisions.length;
+  seen = decisions.length;
   await check();
+  assert.ok(plans.at(-1).every(({ message }) => !message.includes("budkę")));
   assert.ok(plans.at(-1).some(({ message }) => message.includes("karmnik")));
   assert.equal(decisions.length, seen);
   assert.equal(delivered.length, 3);

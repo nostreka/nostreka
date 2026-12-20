@@ -239,7 +239,7 @@ test("Tet invalidations survive a queued warm turn and check only read Seszat th
   assert.equal(h.sends.at(-1).freshContext, true);
 });
 
-// A full current page must not swallow a suggestion or a matter update during warm delivery.
+// A full current page must not swallow an application event or a matter update during warm delivery.
 test("memory pages follow the prefix, warm tail and Space access", async t => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000);
@@ -277,10 +277,10 @@ test("memory pages follow the prefix, warm tail and Space access", async t => {
     arguments: { title: "Kupić kawę", at: new Date(Date.now() + 3_600_000).toISOString() } });
   for (let i = 0; i < 7; i++) {
     threadMessages.push({ id: "n" + i, threadId: last.threadId, role: "system", text: "Sugestia " + i + "ą".repeat(250),
-      applicationEvent: { agentId: "tet", eventId: "idea/" + i }, createdAt: "2026-12-18T14:26:30Z" });
+      applicationEvent: { agentId: "tet", eventId: "update/" + i }, createdAt: "2026-12-18T14:26:30Z" });
   }
   const first = await turn("warm");
-  assert.equal(first.newEvents[0].eventId, "idea/0");
+  assert.equal(first.newEvents[0].eventId, "update/0");
   assert.match(first.newEvents[0].text, /^Sugestia 0/);
   const pending = [first, await turn("warm"), await turn("warm"), await turn("warm")];
   assert.deepEqual(pending.flatMap(d => d.newEvents ?? []).map(e => e.eventId), threadMessages.map(m => m.applicationEvent.eventId));
@@ -405,14 +405,17 @@ test("memory preserves the selected claim through an outage and an unchanged pas
 });
 
 // An idea told on a private source must never show a passage or anything derived from it once that Space is hidden, even
-// after it was retold on other evidence alone, when access ends during the read or when it is replayed in a fresh turn. The
-// memory maintainer must get every outcome, a bounded number per pass and without the suggestion's text, and nothing then.
+// after it was retold on other evidence alone, when access ends during the read, when it is replayed in a fresh turn or when
+// its delivery acknowledgement was lost, and a suggestion event that resolves to no idea is never shown. The memory
+// maintainer must get every outcome, a bounded number per pass and without the suggestion's text, and nothing then.
 test("Tet reads an idea's sources with today's Space switches", async () => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000);
   const ref = { source: "seszat", environmentId: "home", threadId: "tet" };
   const threadMessages = [];
-  const h = makeHarness(db, { threadMessages, threads: new Map([["tet", { id: "tet", title: "Tet" }]]), config: { allowBackgroundInference: true } });
+  let now = Date.parse("2026-12-18T14:25:42Z");
+  const h = makeHarness(db, { threadMessages, clock: () => now, threads: new Map([["tet", { id: "tet", title: "Tet" }]]),
+    config: { allowBackgroundInference: true } });
   db.prepare("INSERT INTO tet_contact(id, threadId) VALUES (1, 'tet')").run();
   const agent = h.makeAgent();
   const garden = h.lib.createSpace({ name: "Ogród" });
@@ -425,26 +428,35 @@ test("Tet reads an idea's sources with today's Space switches", async () => {
   const suggestion = { message: "Karmnik?", hypothesis: "Szopa w ogrodzie jest pusta.", conversation: "tet", reason: "conversation" };
   const source = id => ({ sourceId: "tet", id, version: "1", data: "Pytanie" });
   const { ideas } = agent.background;
-  ideas.told(ideas.open("personal", undefined, "both", { ...suggestion, sources: [source("boards"), source("shed")] }).id, "event");
-  ideas.told(ideas.open("personal", ideas.read("personal", "event"), "boards", { ...suggestion, sources: [source("boards")] }).id, "retold");
-  for (const eventId of ["event", "retold"]) {
+  const first = ideas.open("personal", "both", undefined, { ...suggestion, sources: [source("boards"), source("shed")] });
+  ideas.told(first.id, first.delivery);
+  ideas.change("personal", first.delivery, { action: "snooze", until: new Date(now + 1000).toISOString() });
+  now += 1000;
+  const second = ideas.open("personal", "boards", first.id, { ...suggestion, sources: [source("boards")] });
+  ideas.told(second.id, second.delivery);
+  // Sent, but its acknowledgement was lost: the ledger never heard it was told.
+  const lost = ideas.open("personal", "lost", undefined, { ...suggestion, sources: [source("shed")] });
+  const event = first.delivery, retold = second.delivery, unknown = "idea/unknown";
+  for (const eventId of [event, retold, lost.delivery, unknown]) {
     threadMessages.push({ id: eventId, threadId: "tet", role: "system", text: "Karmnik? Szopa w ogrodzie jest pusta.",
       applicationEvent: { agentId: "tet", eventId }, createdAt: "2026-12-18T14:20:00Z" });
   }
   const replay = async () => JSON.parse((await h.invoke({ threadId: "tet", runId: "q", userMessageId: "q", name: "seszat_turn_context",
     arguments: { sessionState: "fresh" }, signal })).context).recentConversation.map(({ eventId, text }) => [eventId, text]);
-  assert.deepEqual(await replay(), [["event", "Karmnik? Szopa w ogrodzie jest pusta."], ["retold", "Karmnik? Szopa w ogrodzie jest pusta."]]);
-  agent.background.ideas.change("personal", "event", { action: "correct", note: "Szopa jest zajęta." });
+  const placeholder = "[A suggestion whose sources are no longer available here.]";
+  const told = "Karmnik? Szopa w ogrodzie jest pusta.";
+  assert.deepEqual(await replay(), [[event, told], [retold, told], [lost.delivery, told], [unknown, placeholder]]);
+  agent.background.ideas.change("personal", event, { action: "correct", note: "Szopa jest zajęta." });
   const facts = [];
   h.home.client.rpc = async (_, { prompt }) => {
     facts.push(JSON.parse(prompt.split("\n").at(-1)).records.map(r => r.data).filter(d => d.kind === "suggestion outcome"));
     return { output: { remove: [], add: [] } };
   };
   await agent.pages.sync();
-  assert.deepEqual(facts.flat(), [{ kind: "suggestion outcome", status: "told",
-    outcomes: [{ at: facts.flat()[0].outcomes[0].at, action: "correct", note: "Szopa jest zajęta." }] }]);
+  assert.deepEqual(facts.flat().map(({ status, outcomes }) => [status, outcomes.map(({ action, note }) => [action, note])]), [
+    ["told", [["snooze", undefined], ["correct", "Szopa jest zajęta."]]]]);
   for (let i = 0; i < 25; i++) {
-    agent.background.ideas.open("personal", undefined, "other" + i, { message: "Pomysł", hypothesis: "", conversation: "tet", reason: "conversation",
+    agent.background.ideas.open("personal", "other" + i, undefined, { message: "Pomysł", hypothesis: "", conversation: "tet", reason: "conversation",
       sources: [{ sourceId: "tet", id: "boards", version: "1" }] });
     agent.background.ideas.change("personal", "other" + i, { action: "correct", note: "Uwaga " + i });
   }
@@ -454,14 +466,14 @@ test("Tet reads an idea's sources with today's Space switches", async () => {
     await agent.pages.sync();
     assert.equal(facts.flat().length, expected);
   }
-  const read = () => h.invoke({ threadId: "tet", runId: "q", userMessageId: "q", name: "read_matter", arguments: { id: "retold" }, signal });
+  const read = () => h.invoke({ threadId: "tet", runId: "q", userMessageId: "q", name: "read_matter", arguments: { id: retold }, signal });
   const full = await read();
   assert.deepEqual(full.evidence.map(({ id, text }) => [id, text]), [["boards", "Pytanie"], ["shed", "Pytanie"]]);
   assert.equal(full.hypothesis, "Szopa w ogrodzie jest pusta.");
   const withheld = ({ message, hypothesis, outcomes, evidence }) => {
     assert.equal(message, undefined);
     assert.equal(hypothesis, undefined);
-    assert.equal(outcomes[0].note, undefined);
+    assert.ok(outcomes.every(outcome => outcome.note === undefined));
     assert.deepEqual(evidence, [{ source: "conversation", id: "boards", text: "Pytanie" }, { source: "conversation", id: "shed", available: false }]);
   };
   // The Space is hidden while its passage is being read.
@@ -472,9 +484,8 @@ test("Tet reads an idea's sources with today's Space switches", async () => {
   };
   withheld(await read());
   withheld(await read());
-  const placeholder = "[A suggestion whose sources are no longer available here.]";
-  assert.deepEqual(await replay(), [["event", placeholder], ["retold", placeholder]]);
-  agent.background.ideas.change("personal", "retold", { action: "stop", note: "Nie wracaj już do tego." });
+  assert.deepEqual(await replay(), [[event, placeholder], [retold, placeholder], [lost.delivery, placeholder], [unknown, placeholder]]);
+  agent.background.ideas.change("personal", retold, { action: "stop", note: "Nie wracaj już do tego." });
   facts.length = 0;
   db.prepare("UPDATE tet_memory SET requested=requested+1").run();
   await agent.pages.sync();

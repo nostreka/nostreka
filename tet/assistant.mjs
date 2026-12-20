@@ -369,10 +369,12 @@ export function createAssistant(db, { home, hosts, lib, catalog, conversation, m
         text = text.slice(0, request.length);
         if (digest(text) !== request.digest) continue;
       } else if (ownerOnly || (row.role !== "assistant" && row.applicationEvent?.agentId !== agentId)) continue;
-      // A suggestion whose sources this Space can no longer read keeps only its event ID.
-      const idea = row.applicationEvent?.agentId === agentId && row.applicationEvent.eventId &&
-        matters.ideas.byEvent(row.applicationEvent.eventId);
-      if (idea && !ideaReadable(s, idea.evidence)) text = "[A suggestion whose sources are no longer available here.]";
+      // A suggestion keeps only its event ID unless it resolves to an idea whose sources this Space can read.
+      const event = row.applicationEvent?.agentId === agentId ? row.applicationEvent.eventId : undefined;
+      if (event?.startsWith("idea/")) {
+        const idea = matters.ideas.byEvent(event);
+        if (!idea || !ideaReadable(s, idea.evidence)) text = "[A suggestion whose sources are no longer available here.]";
+      }
       if (row.applicationEvent?.agentId === agentId) {
         notifications.push({
           id: row.id,

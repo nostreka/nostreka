@@ -115,6 +115,15 @@ pub fn clear_cloexec(fd: RawFd) -> io::Result<()> {
     Ok(())
 }
 
+/// Report an operator-facing error on stderr and in the system log, since
+/// LaunchAgents and browser sessions may discard stderr.
+pub fn log_error(message: &str) {
+    eprintln!("{message}");
+    if let Ok(message) = CString::new(message) {
+        unsafe { libc::syslog(libc::LOG_ERR, c"%s".as_ptr(), message.as_ptr()) };
+    }
+}
+
 pub fn umask_private() {
     unsafe {
         libc::umask(0o077);

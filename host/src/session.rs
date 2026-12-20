@@ -155,14 +155,6 @@ fn is_engine_setting(key: &str) -> bool {
     key.starts_with("T3CODE_") || key.starts_with("SESZAT_") || key == "VITE_DEV_SERVER_URL"
 }
 
-fn log_agent_env_error(message: String) {
-    eprintln!("{message}");
-    // LaunchAgents and browser sessions may discard stderr.
-    if let Ok(message) = std::ffi::CString::new(message) {
-        unsafe { libc::syslog(libc::LOG_ERR, c"%s".as_ptr(), message.as_ptr()) };
-    }
-}
-
 fn apply_agent_env(cmd: &mut Command, path: &Path) -> io::Result<()> {
     // Follow operator-managed symlinks and check the same file we read.
     let mut file = match File::options()
@@ -202,7 +194,7 @@ fn apply_agent_env(cmd: &mut Command, path: &Path) -> io::Result<()> {
                 cmd.env(key, value);
             }
         } else {
-            log_agent_env_error(format!(
+            sys::log_error(&format!(
                 "{}:{}: skipping malformed assignment",
                 path.display(),
                 index + 1
@@ -220,7 +212,7 @@ fn apply_host_agent_env(cmd: &mut Command, config_path: Option<&Path>) -> AppRes
         None => crate::install::data_dir()?.join("agent.env"),
     };
     if let Err(err) = apply_agent_env(cmd, &agent_env) {
-        log_agent_env_error(format!("Ignoring {}: {err}", agent_env.display()));
+        sys::log_error(&format!("Ignoring {}: {err}", agent_env.display()));
     }
     Ok(())
 }

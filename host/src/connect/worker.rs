@@ -42,8 +42,8 @@ struct Process {
     started: Instant,
 }
 
-/// After a crash with a local host attached, wait at least this long before
-/// starting Node again, doubling after each quick exit up to `RESTART_MAX`.
+/// After a crash or a failed spawn with a local host attached, wait at least this
+/// long before starting Node again, doubling after each quick exit up to `RESTART_MAX`.
 const RESTART_MIN: Duration = Duration::from_secs(1);
 const RESTART_MAX: Duration = Duration::from_secs(60);
 
@@ -71,6 +71,7 @@ struct State {
     aborts: HashMap<(u64, u32), Arc<Stop>>,
     idle_since: Option<Instant>,
     restart_delay: Duration,
+    restarting: bool,
 }
 
 struct Inner {
@@ -214,12 +215,10 @@ impl Worker {
             if let Some(process) = state.process.take_if(|p| p.generation == generation)
                 && state.local_host.is_some()
             {
-                state.restart_delay = if process.started.elapsed() >= RESTART_MAX {
-                    RESTART_MIN
-                } else {
-                    (state.restart_delay * 2).clamp(RESTART_MIN, RESTART_MAX)
-                };
-                restart = Some(state.restart_delay);
+                if process.started.elapsed() >= RESTART_MAX {
+                    state.restart_delay = Duration::ZERO;
+                }
+                restart = Some(Self::backoff(&mut state));
             }
             state.aborts.retain(|(g, _), stop| {
                 if *g == generation {
@@ -237,15 +236,35 @@ impl Worker {
             slot.channel.close();
         }
         if let Some(delay) = restart {
-            let worker = self.clone();
-            tokio::spawn(async move {
+            self.restart_later(delay);
+        }
+    }
+
+    /// The next delay: 1 s after a long run, doubling after each quick exit up to 60 s.
+    fn backoff(state: &mut State) -> Duration {
+        state.restart_delay = (state.restart_delay * 2).clamp(RESTART_MIN, RESTART_MAX);
+        state.restart_delay
+    }
+
+    /// Start Node again while a local host is attached. A failed spawn counts as another
+    /// quick exit. One loop at a time.
+    fn restart_later(&self, delay: Duration) {
+        if std::mem::replace(&mut self.0.state.lock().unwrap().restarting, true) {
+            return;
+        }
+        let worker = self.clone();
+        tokio::spawn(async move {
+            let mut delay = delay;
+            loop {
                 tokio::time::sleep(delay).await;
                 let mut state = worker.0.state.lock().unwrap();
-                if state.process.is_none() && state.local_host.is_some() {
-                    let _ = worker.ensure(&mut state);
+                if state.process.is_some() || state.local_host.is_none() || worker.ensure(&mut state).is_some() {
+                    state.restarting = false;
+                    return;
                 }
-            });
-        }
+                delay = Self::backoff(&mut state);
+            }
+        });
     }
 
     async fn retire_when_idle(self) {
@@ -476,6 +495,13 @@ impl Worker {
                     stop.stop();
                 }
             }
+            "log" => {
+                drop(state);
+                if let Some(line) = message.get("line").and_then(Value::as_str) {
+                    let line: String = line.chars().filter(|c| !c.is_control()).take(300).collect();
+                    crate::sys::log_error(&format!("Nostreka AI worker: {line}"));
+                }
+            }
             "notify" => {
                 drop(state);
                 let event = message.get("message").unwrap_or(&Value::Null);
@@ -529,7 +555,11 @@ impl Worker {
         state.local_host = host.clone();
         if host.is_some() && !was_running {
             // ensure() replays state.local_host immediately after init; do not post twice.
-            let _ = self.ensure(&mut state);
+            if self.ensure(&mut state).is_none() {
+                let delay = Self::backoff(&mut state);
+                drop(state);
+                self.restart_later(delay);
+            }
             return;
         }
         self.post(&mut state, &json!({ "t": "local-host", "host": host }));

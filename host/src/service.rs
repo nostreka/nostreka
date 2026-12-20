@@ -1182,9 +1182,14 @@ fn run_storage(base: &Path, root: &Path, config: &ManagedConfig, attempt: bool) 
         .arg(root.join("storage/main.mjs"))
         .arg(&config.home)
         .spawn()?;
-    let exit = ProcessExit::open(storage.id() as i32)?;
+    let exit = match ProcessExit::open(storage.id() as i32) {
+        Ok(exit) => Some(exit),
+        // macOS cannot watch a process that already exited.
+        Err(_) if storage.try_wait()?.is_some() => None,
+        Err(err) => return Err(err.into()),
+    };
     let mut confirm_at = attempt.then(|| Instant::now() + update::CONFIRM_AFTER);
-    loop {
+    while let Some(exit) = &exit {
         let timeout = confirm_at.map(|at| {
             at.saturating_duration_since(Instant::now())
                 .as_millis()

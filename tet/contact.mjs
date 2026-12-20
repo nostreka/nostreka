@@ -32,7 +32,7 @@ export function createContactReader({ home, lib, conversation, assistant }) {
     return result;
   }
 
-  async function checkMessage({ threadId, messageId, fileId }, check) {
+  async function checkMessage({ threadId, messageId, fileId }, check, s) {
     let { projection, historyCursor } = await client.threads.getSnapshot(threadId, { bounded: true });
     check();
     available(projection.thread.id === threadId && !projection.thread.deletedAt && ownsThread(home, projection.thread));
@@ -46,7 +46,7 @@ export function createContactReader({ home, lib, conversation, assistant }) {
         check();
         const { messages } = transcript(entry, environmentId, home.person?.subject);
         const message = available(messages.find(row => row.id === messageId && row.ref.threadId === threadId));
-        if (fileId && message.eventId) return conversation.jobFile(threadId, message.eventId, fileId);
+        if (fileId && message.eventId) return conversation.jobFile(threadId, message.eventId, fileId, s);
         if (fileId) available(message.files.some(file => file.id === fileId));
         return;
       }
@@ -112,7 +112,7 @@ export function createContactReader({ home, lib, conversation, assistant }) {
       if (source === "seszat" && env === environmentId && id === ref?.threadId) {
         check();
         const target = { ...ref, messageId, fileId };
-        if (messageId && !result(messageId)) await checkMessage(target, check);
+        if (messageId && !result(messageId)) await checkMessage(target, check, s);
         check();
         return { ref: target, spaceId: s, contact: true };
       }
@@ -207,7 +207,7 @@ export function createContactReader({ home, lib, conversation, assistant }) {
       const { messageId, fileId } = params;
       const target = { ...ref, messageId, fileId };
       const file = result(messageId) ? conversation.jobFile(ref.threadId, messageId, fileId) : fileId?.startsWith("job-")
-        ? await checkMessage(target, check) : await readAttachment(home, target).catch(() => null);
+        ? await checkMessage(target, check, s) : await readAttachment(home, target).catch(() => null);
       check();
       return available(file);
     }

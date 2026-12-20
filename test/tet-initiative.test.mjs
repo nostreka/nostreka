@@ -20,7 +20,7 @@ test("the private check stays in its opted-in contact and rechecks the read befo
     quietHours: { start: "22:00", end: "06:00", timeZone: "UTC" },
     initiativeSpaces: [{ spaceId: "home", integration: "forecast", tool: "weather", args: { days: 2 }, heartbeat: true }],
     integrations: {
-      list: () => [{ id: "forecast", revision: "a", observer: true, readTools: ["weather"] }],
+      list: () => [{ id: "forecast", revision: "a", observer: true, tools: { weather: "read" } }],
       changes: () => ({ records: [], checkpoint: { token: "same" } }),
       read(space, id, tool, args) {
         assert.deepEqual([space, id, tool, args], ["home", "forecast", "weather", { days: 2 }]);

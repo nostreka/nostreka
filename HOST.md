@@ -403,7 +403,7 @@ Set `allowBackgroundInference` to `true` to let Tet use temporary models for mem
 
 With background inference enabled, the home sends your own messages and matter statuses from Spaces readable by Personal to its configured ephemeral model. The first pass includes imported conversations. A separate reader maintains two short pages in the home database. “O tobie” holds stable context and “Co u ciebie” covers current plans and questions. Tet reads the pages automatically. The reader runs overnight from 03:00 local time, after imports and when it recognizes a correction or a request to remember in Polish or English. Other phrasings wait for the nightly pass. What you said or confirmed stays until you change or retract it or its date passes. Hiding a Space or forgetting a conversation removes its claims before the next session.
 
-Optional `integrations` are personal read-only MCP connections. For example, add this array to the private configuration.
+Optional `integrations` connect your accounts to Tet. Each entry is one account at one MCP server: a remote server or a built-in that runs inside the home. For example, add this array to the private configuration.
 
 ```json
 [
@@ -413,13 +413,33 @@ Optional `integrations` are personal read-only MCP connections. For example, add
     "url": "https://weather.example.org/mcp",
     "tokenEnv": "FORECAST_MCP_TOKEN",
     "spaces": ["personal"],
-    "readTools": ["daily_forecast"],
+    "tools": { "delete_station": "off" },
     "observer": false
+  },
+  {
+    "id": "house",
+    "name": "House",
+    "builtin": { "kind": "<kind>", "tokenEnv": "HOUSE_TOKEN" },
+    "spaces": ["personal", "garden"],
+    "tools": { "open_gate": "confirm" }
   }
 ]
 ```
 
-Use Streamable HTTP over HTTPS or loopback. Supply a bearer token in the named service environment variable if required. The default Space is `personal` and the default tool list is empty. A read also requires the server's `readOnlyHint`. A successful tool listing alone cannot verify account access. Use a distinct integration ID for each account.
+Give each account a distinct `id`, and give the entry either a `url` or a `builtin`. A remote server uses Streamable HTTP over HTTPS or loopback. If it requires a bearer token, put the token in the service environment variable named by `tokenEnv`. A built-in names its `kind` and that kind's settings. Settings ending in `Env` name service environment variables that hold its secrets. Built-ins need no deployment of their own. The home runs them in-process, keeps each entry's state, such as change checkpoints and rotated sign-in grants, in `tet.sqlite` across restarts, and removes every secret they resolve from what reaches Tet. Tet uses an integration only in the Spaces it lists. The default is `personal`. A successful tool listing alone cannot verify account access.
+
+Every tool has a class, which the home checks on every call:
+
+- `read` runs whenever Tet needs it, through `read_integration`. Background checks, monitors and observers use only `read` tools.
+- `act` runs at your request through `act_integration`, without a separate confirmation, for example to switch on a light.
+- `confirm` runs nothing when Tet asks. The home records a pending action, bound to a digest of the exact arguments, that expires after an hour. Approving it runs exactly that call once. A declined or expired action never runs, and different arguments need a new action.
+- `off` hides the tool from Tet.
+
+A tool that advertises `readOnlyHint` is `read`, and any other tool is `confirm`. A built-in can declare a tool `act`. An entry that still has the older `readTools` list keeps its meaning: only the listed tools that advertise `readOnlyHint` are `read`, and every other tool is `off`. In either case, `tools` sets a tool's class by name.
+
+The home's `catalog` lists pending actions and the receipts of actions resolved in the last day as `integrationActions`, each with its summary, exact arguments, Space, status (`pending`, `running`, `done`, `failed`, `declined`, `expired` or `unknown`) and, once resolved, the start of its result or its error. A client approves or declines one with `resolveIntegrationAction` and `{ id, approve }`. Before running the call, the home checks again that the integration is still enabled in the action's Space, that the tool may still act and that the integration's connection is unchanged. A token for another account in the same variable is a new connection: actions proposed under the old token never run, and the observer starts a new baseline. A second approval returns the recorded outcome without running anything. If the home restarts during the call, the outcome is unknown and the call is never retried. Tet sees the outcome in its next turn.
+
+Images in a result, up to four of 256 KiB each, appear in the Tet conversation as a notice from the home. Tet gets only their names and the notice's ID, which it can use to stage them onto a matter. The images open, and stage onto a matter, only from Spaces that can read the Space of the turn that showed them. Larger images, and images in background reads, are reported as omitted. Links to originals reach Tet as links.
 
 Enable `observer` only for a trusted source that offers read-only `change_token` and `read_changes`. This authorizes reading its change feed separately from the interactive tool list. The first check saves a baseline. Subsequent checks normally run every two hours. Failed reads leave the previous checkpoint in place. The home checks access again before returning a finding to the same conversation.
 
@@ -460,7 +480,7 @@ To let Tet take initiative, set `allowBackgroundInference` to `true` and list th
 }
 ```
 
-The next message to Tet in each Space starts checks after ten quiet minutes and on changes from its enabled observers. Tet can search your own words within that Space’s access and rechecks the evidence before posting in your Tet conversation. Each suggestion is kept as an idea with its sources, Tet's guess at why it helps and what came of it, so Tet can say why it suggested something. Tell Tet to stop, postpone or close a suggestion, for example “nie wracaj już do tego”, and later checks won't bring it back. No integration is required. To offer one fixed read, enable that integration in the Space with `observer` set to `true` and include the tool in `readTools`. The tool must still advertise `readOnlyHint`.
+The next message to Tet in each Space starts checks after ten quiet minutes and on changes from its enabled observers. Tet can search your own words within that Space’s access and rechecks the evidence before posting in your Tet conversation. Each suggestion is kept as an idea with its sources, Tet's guess at why it helps and what came of it, so Tet can say why it suggested something. Tell Tet to stop, postpone or close a suggestion, for example “nie wracaj już do tego”, and later checks won't bring it back. No integration is required. To offer one fixed read, enable that integration in the Space with `observer` set to `true` and name one of its `read` tools.
 
 Set `heartbeat` to `true` and configure nonempty `quietHours` for a check even without a new event. Every two hours outside quiet hours the home picks one of those Spaces in rotation. Tet skips missed checks after sleep and starts a fresh baseline for overdue observers. All Spaces and all three triggers share at most eight opportunities in any 24 hours, at least ten minutes apart. Each uses up to two temporary model calls. Ask Tet to pause or resume initiative in the current Space. Explicit reminders, monitors and work continue independently.
 

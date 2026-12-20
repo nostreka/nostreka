@@ -120,7 +120,10 @@ export function createMatters(db, {
     const entry = spaces.get(s);
     if (!entry?.integration) return;
     const source = sourceFor(s, entry.integration);
-    if (source?.observer && source.readTools.includes(entry.tool)) return source.revision;
+    // The read itself checks the tool's class. Here only the configuration can rule it out.
+    if (source?.observer && (Object.hasOwn(source.tools, entry.tool) ? source.tools[entry.tool] === "read" : !source.allowlist)) {
+      return source.revision;
+    }
   }
   db.exec(`CREATE TABLE IF NOT EXISTS tet_matters (
     id TEXT PRIMARY KEY, spaceId TEXT, kind TEXT, origin TEXT, data TEXT, status TEXT,

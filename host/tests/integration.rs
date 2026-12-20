@@ -5,7 +5,7 @@ use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,27 +20,56 @@ fn bin_nostreka_install() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_nostreka-install"))
 }
 
+/// Serializes writing executable files against spawning child processes in this test binary.
+///
+/// On Linux, `fork`/`posix_spawn` in another test thread duplicates open file descriptors into
+/// the child until `execve` closes `O_CLOEXEC` descriptors. If a writable fd to a newly written
+/// or copied executable is inherited by a concurrent fork, `execve` on that executable fails
+/// with `ETXTBSY` ("Text file busy") even after the writer closed its fd.
+/// Holding the write lock while writing/copying executables and the read lock around `spawn`
+/// (not `wait`) ensures no child process can inherit a writable fd to any test executable.
+static EXEC_LOCK: RwLock<()> = RwLock::new(());
+
+fn write_executable(path: &Path, content: impl AsRef<[u8]>, mode: u32) {
+    let _guard = EXEC_LOCK.write().unwrap_or_else(|e| e.into_inner());
+    fs::write(path, content).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn copy_executable(src: &Path, dst: &Path, mode: Option<u32>) {
+    let _guard = EXEC_LOCK.write().unwrap_or_else(|e| e.into_inner());
+    fs::copy(src, dst).unwrap();
+    if let Some(mode) = mode {
+        fs::set_permissions(dst, fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+fn spawn(cmd: &mut Command) -> std::process::Child {
+    let _guard = EXEC_LOCK.read().unwrap_or_else(|e| e.into_inner());
+    cmd.spawn().unwrap()
+}
+
+fn status(cmd: &mut Command) -> std::process::ExitStatus {
+    spawn(cmd).wait().unwrap()
+}
+
+fn output(cmd: &mut Command) -> std::process::Output {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    spawn(cmd).wait_with_output().unwrap()
+}
+
 /// Catches regressions in CLI dispatch, signed browser install/update, ai-next staging, and tagless
 /// update asking a registered service to install a staged release now.
 #[test]
 fn cli_help_and_signed_browser_install_update() {
-    let help = Command::new(bin_nostreka_ai())
-        .arg("--help")
-        .output()
-        .unwrap();
+    let help = output(Command::new(bin_nostreka_ai()).arg("--help"));
     assert!(help.status.success());
     assert!(String::from_utf8_lossy(&help.stdout).contains("Usage: nostreka-ai install"));
 
-    let bad = Command::new(bin_nostreka_ai())
-        .arg("unknown-subcommand")
-        .output()
-        .unwrap();
+    let bad = output(Command::new(bin_nostreka_ai()).arg("unknown-subcommand"));
     assert_eq!(bad.status.code(), Some(2));
 
-    let bad_install = Command::new(bin_nostreka_install())
-        .arg("--bogus")
-        .output()
-        .unwrap();
+    let bad_install = output(Command::new(bin_nostreka_install()).arg("--bogus"));
     assert_eq!(bad_install.status.code(), Some(2));
 
     let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-int-").unwrap();
@@ -63,17 +92,20 @@ fn cli_help_and_signed_browser_install_update() {
             false,
         );
         // Stub node inside installed package so tagless `nostreka-ai update` returns up-to-date.
-        fs::write(pkg_root.join("node"), "#!/bin/sh\necho up-to-date\n").unwrap();
-        fs::set_permissions(pkg_root.join("node"), fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(
+            &pkg_root.join("node"),
+            "#!/bin/sh\necho up-to-date\n",
+            0o755,
+        );
         let archive = tmp.path().join(format!("nostreka-ai-{label}.tar.gz"));
-        let status = Command::new("/usr/bin/tar")
-            .args(["-czf"])
-            .arg(&archive)
-            .arg("-C")
-            .arg(&stage)
-            .arg("nostreka-ai")
-            .status()
-            .unwrap();
+        let status = status(
+            Command::new("/usr/bin/tar")
+                .args(["-czf"])
+                .arg(&archive)
+                .arg("-C")
+                .arg(&stage)
+                .arg("nostreka-ai"),
+        );
         assert!(status.success());
         fs::remove_dir_all(&stage).unwrap();
         archive
@@ -92,8 +124,7 @@ fn cli_help_and_signed_browser_install_update() {
     let client_dir = tmp.path().join("client");
     fs::create_dir_all(&client_dir).unwrap();
     let installer = client_dir.join("nostreka-install");
-    fs::copy(bin_nostreka_install(), &installer).unwrap();
-    fs::set_permissions(&installer, fs::Permissions::from_mode(0o755)).unwrap();
+    copy_executable(bin_nostreka_install(), &installer, Some(0o755));
     fs::write(client_dir.join("platform"), platform).unwrap();
     fs::write(client_dir.join("nostreka-ai.pub.pem"), pub_key).unwrap();
     fs::write(client_dir.join("ai-release.mjs"), "// stub\n").unwrap();
@@ -102,29 +133,28 @@ fn cli_help_and_signed_browser_install_update() {
     let node_stub = format!(
         "#!/bin/sh\nset -eu\ncmd=\"$2\"\ndir=\"$3\"\nmin=\"${{4:-0}}\"\nif [ \"$cmd\" = fetch ]; then\n  if [ \"$min\" -gt 0 ] && [ \"$TEST_BUILD\" -le \"$min\" ]; then\n    echo up-to-date\n    exit 0\n  fi\n  cp \"$TEST_ARCHIVE\" \"$dir/nostreka-ai-{platform}.tar.gz\"\n  echo \"$TEST_BUILD\"\n  exit 0\nfi\nexit 1\n"
     );
-    fs::write(client_dir.join("node"), node_stub).unwrap();
-    fs::set_permissions(client_dir.join("node"), fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&client_dir.join("node"), node_stub, 0o755);
 
     let xdg = tmp.path().join("xdg");
     fs::create_dir_all(&xdg).unwrap();
     fs::set_permissions(&xdg, fs::Permissions::from_mode(0o700)).unwrap();
 
     // Mismatched signing key inside extracted archive must fail.
-    let bad_key = Command::new(&installer)
-        .env("XDG_DATA_HOME", &xdg)
-        .env("TEST_ARCHIVE", &arc_wrong_key)
-        .env("TEST_BUILD", "103")
-        .output()
-        .unwrap();
+    let bad_key = output(
+        Command::new(&installer)
+            .env("XDG_DATA_HOME", &xdg)
+            .env("TEST_ARCHIVE", &arc_wrong_key)
+            .env("TEST_BUILD", "103"),
+    );
     assert!(!bad_key.status.success());
 
     // Fresh signed install (build 100).
-    let ok_install = Command::new(&installer)
-        .env("XDG_DATA_HOME", &xdg)
-        .env("TEST_ARCHIVE", &arc_100)
-        .env("TEST_BUILD", "100")
-        .output()
-        .unwrap();
+    let ok_install = output(
+        Command::new(&installer)
+            .env("XDG_DATA_HOME", &xdg)
+            .env("TEST_ARCHIVE", &arc_100)
+            .env("TEST_BUILD", "100"),
+    );
     assert!(
         ok_install.status.success(),
         "install stderr: {}",
@@ -137,13 +167,13 @@ fn cli_help_and_signed_browser_install_update() {
     assert!(Path::new(&installed_path).is_file());
 
     // Background --update when already on build 100 prints up-to-date.
-    let up_to_date = Command::new(&installer)
-        .arg("--update")
-        .env("XDG_DATA_HOME", &xdg)
-        .env("TEST_ARCHIVE", &arc_100)
-        .env("TEST_BUILD", "100")
-        .output()
-        .unwrap();
+    let up_to_date = output(
+        Command::new(&installer)
+            .arg("--update")
+            .env("XDG_DATA_HOME", &xdg)
+            .env("TEST_ARCHIVE", &arc_100)
+            .env("TEST_BUILD", "100"),
+    );
     assert!(up_to_date.status.success());
     assert_eq!(
         String::from_utf8_lossy(&up_to_date.stdout).trim(),
@@ -151,13 +181,13 @@ fn cli_help_and_signed_browser_install_update() {
     );
 
     // Background --update to build 101 flips ai symlink when unmanaged.
-    let updated = Command::new(&installer)
-        .arg("--update")
-        .env("XDG_DATA_HOME", &xdg)
-        .env("TEST_ARCHIVE", &arc_101)
-        .env("TEST_BUILD", "101")
-        .output()
-        .unwrap();
+    let updated = output(
+        Command::new(&installer)
+            .arg("--update")
+            .env("XDG_DATA_HOME", &xdg)
+            .env("TEST_ARCHIVE", &arc_101)
+            .env("TEST_BUILD", "101"),
+    );
     assert!(
         updated.status.success(),
         "update stderr: {}",
@@ -174,13 +204,13 @@ fn cli_help_and_signed_browser_install_update() {
 
     // Managed service (hosting.json present) stages build 102 into ai-next instead of flipping ai.
     fs::write(xdg.join("nostreka/hosting.json"), "{}\n").unwrap();
-    let staged = Command::new(&installer)
-        .arg("--update")
-        .env("XDG_DATA_HOME", &xdg)
-        .env("TEST_ARCHIVE", &arc_102)
-        .env("TEST_BUILD", "102")
-        .output()
-        .unwrap();
+    let staged = output(
+        Command::new(&installer)
+            .arg("--update")
+            .env("XDG_DATA_HOME", &xdg)
+            .env("TEST_ARCHIVE", &arc_102)
+            .env("TEST_BUILD", "102"),
+    );
     assert!(
         staged.status.success(),
         "staged stderr: {}",
@@ -203,13 +233,13 @@ fn cli_help_and_signed_browser_install_update() {
     );
 
     // Re-running --update sees pending ai-next build 102 and skips re-downloading.
-    let staged_noop = Command::new(&installer)
-        .arg("--update")
-        .env("XDG_DATA_HOME", &xdg)
-        .env("TEST_ARCHIVE", &arc_102)
-        .env("TEST_BUILD", "102")
-        .output()
-        .unwrap();
+    let staged_noop = output(
+        Command::new(&installer)
+            .arg("--update")
+            .env("XDG_DATA_HOME", &xdg)
+            .env("TEST_ARCHIVE", &arc_102)
+            .env("TEST_BUILD", "102"),
+    );
     assert!(staged_noop.status.success());
     assert_eq!(
         String::from_utf8_lossy(&staged_noop.stdout).trim(),
@@ -218,11 +248,11 @@ fn cli_help_and_signed_browser_install_update() {
 
     // With build 102 staged, a tagless `nostreka-ai update` on a registered service asks
     // the service to install it now instead of after 30 minutes of uptime.
-    let cli_upd = Command::new(&installed_path)
-        .arg("update")
-        .env("XDG_DATA_HOME", &xdg)
-        .output()
-        .unwrap();
+    let cli_upd = output(
+        Command::new(&installed_path)
+            .arg("update")
+            .env("XDG_DATA_HOME", &xdg),
+    );
     assert!(
         cli_upd.status.success(),
         "cli update stderr: {}",
@@ -284,14 +314,13 @@ fn session_readiness_framing_and_revoke_on_close() {
 
     // Fake seszat CLI that answers `auth session issue`.
     let fake_bin = tmp.path().join("seszat");
-    fs::write(
+    write_executable(
         &fake_bin,
         r#"#!/bin/sh
 echo '{"sessionId":"sess-1","token":"tok-1","expiresAt":"2099-01-01T00:00:00Z","scopes":["orchestration:read","orchestration:operate","preview:operate"]}'
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
 
     let revoked = Arc::new(Mutex::new(Vec::<String>::new()));
     let revoked_srv = Arc::clone(&revoked);
@@ -360,16 +389,16 @@ echo '{"sessionId":"sess-1","token":"tok-1","expiresAt":"2099-01-01T00:00:00Z","
     });
 
     // Spawn native browser session mode (`--host-only` via pipes).
-    let mut child = Command::new(bin_nostreka_ai())
-        .args(["session", "--host-only"])
-        .arg(&home)
-        .arg(&fake_bin)
-        .arg(&project)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = spawn(
+        Command::new(bin_nostreka_ai())
+            .args(["session", "--host-only"])
+            .arg(&home)
+            .arg(&fake_bin)
+            .arg(&project)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
 
     let mut stdout = child.stdout.take().unwrap();
     let mut len_buf = [0u8; 4];
@@ -407,16 +436,12 @@ fn stage_pkg(dest: &Path, release_json: &str, inputs: &str, ai_bin: Option<&Path
         fs::create_dir_all(dest.join(rel)).unwrap();
     }
     if let Some(bin) = ai_bin {
-        fs::copy(bin, dest.join("nostreka-ai")).unwrap();
+        copy_executable(bin, &dest.join("nostreka-ai"), None);
     } else {
-        let p = dest.join("nostreka-ai");
-        fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&dest.join("nostreka-ai"), "#!/bin/sh\nexit 0\n", 0o755);
     }
     for exe in ["node", "ntsk", "seszat"] {
-        let p = dest.join(exe);
-        fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&dest.join(exe), "#!/bin/sh\nexit 0\n", 0o755);
     }
     for file in [
         "tet/main.mjs",
@@ -492,8 +517,8 @@ fn registered_service_waits_for_slow_engine() {
     stage_pkg(&release, "null", "islow\n", Some(bin_nostreka_ai()), false);
     std::os::unix::fs::symlink("ai-slow", base.join("ai")).unwrap();
     // A fake engine that answers readiness only after 31 seconds.
-    fs::write(
-        release.join("seszat"),
+    write_executable(
+        &release.join("seszat"),
         format!(
             r#"#!/usr/bin/env node
 const fs = require("fs"), http = require("http"), crypto = require("crypto");
@@ -519,8 +544,8 @@ process.stdin.on("data", (chunk) => {{
 }});
 "#
         ),
-    )
-    .unwrap();
+        0o755,
+    );
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -541,12 +566,12 @@ process.stdin.on("data", (chunk) => {{
     )
     .unwrap();
     let service = || {
-        Command::new(base.join("ai/nostreka-ai"))
-            .arg("service-run")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap()
+        spawn(
+            Command::new(base.join("ai/nostreka-ai"))
+                .arg("service-run")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null()),
+        )
     };
     let stop = |child: &std::process::Child| unsafe {
         libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
@@ -621,20 +646,20 @@ fn legacy_upgrade_and_armed_release_attempts() {
 
     let bin_dir = tmp.path().join("bin");
     assert!(
-        !Command::new(pkg_dev.join("nostreka-ai"))
+        !status(
+            Command::new(pkg_dev.join("nostreka-ai"))
+                .arg("install")
+                .env("XDG_DATA_HOME", &xdg)
+                .env("NOSTREKA_BIN_DIR", &bin_dir),
+        )
+        .success()
+    );
+    let ok = output(
+        Command::new(pkg_95.join("nostreka-ai"))
             .arg("install")
             .env("XDG_DATA_HOME", &xdg)
-            .env("NOSTREKA_BIN_DIR", &bin_dir)
-            .status()
-            .unwrap()
-            .success()
+            .env("NOSTREKA_BIN_DIR", &bin_dir),
     );
-    let ok = Command::new(pkg_95.join("nostreka-ai"))
-        .arg("install")
-        .env("XDG_DATA_HOME", &xdg)
-        .env("NOSTREKA_BIN_DIR", &bin_dir)
-        .output()
-        .unwrap();
     assert!(
         ok.status.success(),
         "stderr: {}",
@@ -656,13 +681,13 @@ fn legacy_upgrade_and_armed_release_attempts() {
     assert_eq!(fs::read_link(base.join("ai")).unwrap(), Path::new(&cur95));
     assert!(base.join(&cur87).exists() && !base.join(&old68).exists() && decoy.exists());
     assert!(
-        !Command::new(pkg_96.join("nostreka-ai"))
-            .arg("install")
-            .env("XDG_DATA_HOME", &xdg)
-            .env("NOSTREKA_BIN_DIR", &bin_dir)
-            .status()
-            .unwrap()
-            .success()
+        !status(
+            Command::new(pkg_96.join("nostreka-ai"))
+                .arg("install")
+                .env("XDG_DATA_HOME", &xdg)
+                .env("NOSTREKA_BIN_DIR", &bin_dir),
+        )
+        .success()
     );
 
     // 2. Every start runs the known-good build 95 first. A clean stop of the armed
@@ -694,17 +719,21 @@ fn legacy_upgrade_and_armed_release_attempts() {
         cmd
     };
     let up97 = place(&m97, "i97\n", Some(bin_nostreka_ai()), false);
-    fs::write(base.join(&up97).join("node"), "#!/bin/sh\nexec sleep 30\n").unwrap();
+    write_executable(
+        &base.join(&up97).join("node"),
+        "#!/bin/sh\nexec sleep 30\n",
+        0o755,
+    );
     stage(&up97);
-    let mut armed = service().spawn().unwrap();
+    let mut armed = spawn(&mut service());
     let pid = armed.id().to_string();
     let deadline = Instant::now() + Duration::from_secs(30);
-    while !Command::new("pgrep")
-        .args(["-P", &pid])
-        .stdout(Stdio::null())
-        .status()
-        .unwrap()
-        .success()
+    while !status(
+        Command::new("pgrep")
+            .args(["-P", &pid])
+            .stdout(Stdio::null()),
+    )
+    .success()
     {
         assert!(Instant::now() < deadline, "the armed release did not start");
         thread::sleep(Duration::from_millis(50));
@@ -719,27 +748,26 @@ fn legacy_upgrade_and_armed_release_attempts() {
     //    build 96 is recorded as failed.
     let marker = tmp.path().join("exec.txt");
     let nxt_stub = tmp.path().join("nxt-bin");
-    fs::write(
+    write_executable(
         &nxt_stub,
         format!(
             "#!/bin/sh\necho \"$*\" >> \"{}\"\necho other > \"{}\"\nexit 1\n",
             marker.display(),
             userdata.join("environment-id").display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&nxt_stub, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     let nxt96 = place(&m96, "i96\n", Some(&nxt_stub), false);
     stage(&nxt96);
     for attempt in 1..=3 {
-        assert!(!service().status().unwrap().success());
+        assert!(!status(&mut service()).success());
         assert_eq!(record().attempts, attempt);
     }
     fs::write(userdata.join("environment-id"), format!("{env_id}\n")).unwrap();
     let up98 = place(&m98, "i98\n", Some(bin_nostreka_ai()), false);
     let _ = fs::remove_file(base.join("ai-next"));
     std::os::unix::fs::symlink(&up98, base.join("ai-next")).unwrap();
-    let next = service().stderr(Stdio::piped()).output().unwrap();
+    let next = output(service().stderr(Stdio::piped()));
     assert!(
         next.status.success(),
         "stderr: {}",
@@ -837,18 +865,17 @@ fn failed_migrating_release_restores_its_database_copies() {
         arm(&base, release);
     };
     let service = || {
-        Command::new(base.join("ai/nostreka-ai"))
-            .arg("service-run")
-            .stderr(Stdio::null())
-            .status()
-            .unwrap()
-            .success()
+        status(
+            Command::new(base.join("ai/nostreka-ai"))
+                .arg("service-run")
+                .stderr(Stdio::null()),
+        )
+        .success()
     };
 
     // A release without a higher migration head copies only the small databases.
     let crash = tmp.path().join("crash");
-    fs::write(&crash, "#!/bin/sh\nexit 1\n").unwrap();
-    fs::set_permissions(&crash, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&crash, "#!/bin/sh\nexit 1\n", 0o755);
     stage(&place(96, 5, &crash));
     assert!(!service());
     assert!(!copy(&engine).exists() && copy(&tet_db).exists());
@@ -856,7 +883,7 @@ fn failed_migrating_release_restores_its_database_copies() {
     // A migrating release staged in its place keeps those copies and adds the engine's.
     // Each attempt migrates the engine database, changes Tet and revokes a Connect grant.
     let migrate = tmp.path().join("migrate");
-    fs::write(
+    write_executable(
         &migrate,
         format!(
             "#!/bin/sh\ncp '{m}' '{e}'\n: > '{e}-wal'\ncp '{m}' '{t}'\necho revoked > '{f}'\nexit 1\n",
@@ -865,9 +892,8 @@ fn failed_migrating_release_restores_its_database_copies() {
             t = tet_db.display(),
             f = fleet.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&migrate, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     stage(&place(97, 6, &migrate));
     for _ in 0..3 {
         assert!(!service());
@@ -964,9 +990,9 @@ fn engine_reads_trusted_agent_env_at_start() {
     let root = tmp.path();
     let base = root.join("nostreka");
     fs::create_dir(&base).unwrap();
-    fs::copy(bin_nostreka_ai(), root.join("nostreka-ai")).unwrap();
+    copy_executable(bin_nostreka_ai(), &root.join("nostreka-ai"), None);
     let engine = root.join("seszat");
-    fs::write(
+    write_executable(
         &engine,
         r#"#!/bin/sh
 cat >/dev/null
@@ -975,20 +1001,19 @@ test -z "${NTSK_AUTH_TOKEN+x}${T3CODE_TEST+x}${SESZAT_PERSONAL_THREADS_DB+x}" ||
 test "$NOSTREKA_MCP_COMMAND" = "$(dirname "$0")/nostreka-ai" || exit 1
 printf '%s\n' "$GIT_SSH_COMMAND" "$NOSTREKA_AGENT_SESSION" "$NTSK_AUTHOR" > observed
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&engine, fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
     let run = || {
-        let output = Command::new(root.join("nostreka-ai"))
-            .args(["serve", "--host-only"])
-            .arg(root)
-            .env("XDG_DATA_HOME", root)
-            .env("NOSTREKA_HOME", base.join("host"))
-            .env("GIT_SSH_COMMAND", "inherited")
-            .env_remove("NOSTREKA_AGENT_SESSION")
-            .env("NTSK_AUTHOR", "caller")
-            .output()
-            .unwrap();
+        let output = output(
+            Command::new(root.join("nostreka-ai"))
+                .args(["serve", "--host-only"])
+                .arg(root)
+                .env("XDG_DATA_HOME", root)
+                .env("NOSTREKA_HOME", base.join("host"))
+                .env("GIT_SSH_COMMAND", "inherited")
+                .env_remove("NOSTREKA_AGENT_SESSION")
+                .env("NTSK_AUTHOR", "caller"),
+        );
         let observed = fs::read_to_string(root.join("observed")).unwrap();
         fs::remove_file(root.join("observed")).unwrap();
         (observed, String::from_utf8(output.stderr).unwrap())
@@ -1074,15 +1099,14 @@ fn connect_listener_reads_agent_env() {
     });
 
     let listener = bin.join("nostreka-ai");
-    fs::write(
+    write_executable(
         &listener,
         format!(
             "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$GIT_SSH_COMMAND\" \"${{NOSTREKA_TET_OPENAI_KEY-unset}}\" \"$NOSTREKA_HOME\" > {0}.tmp && mv {0}.tmp {0}\n",
             root.join("observed").display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&listener, fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
     let agent_env = root.join("nostreka/agent.env");
     fs::write(
         &agent_env,
@@ -1091,16 +1115,16 @@ fn connect_listener_reads_agent_env() {
     .unwrap();
     fs::set_permissions(&agent_env, fs::Permissions::from_mode(0o600)).unwrap();
 
-    let output = Command::new(bin_nostreka_ai())
-        .args(["session", "--headless", "--host-only"])
-        .arg(&home)
-        .arg(bin.join("seszat"))
-        .arg(root)
-        .env("XDG_DATA_HOME", root)
-        .env("NOSTREKA_HOME", &home)
-        .env("GIT_SSH_COMMAND", "inherited")
-        .output()
-        .unwrap();
+    let output = output(
+        Command::new(bin_nostreka_ai())
+            .args(["session", "--headless", "--host-only"])
+            .arg(&home)
+            .arg(bin.join("seszat"))
+            .arg(root)
+            .env("XDG_DATA_HOME", root)
+            .env("NOSTREKA_HOME", &home)
+            .env("GIT_SSH_COMMAND", "inherited"),
+    );
     assert!(
         output.status.success(),
         "{}",
@@ -1234,11 +1258,11 @@ fn update_cycle_waits_for_the_slot_and_reports_failures() {
             false,
         );
         // The feed has nothing newer. The storage process runs until the supervisor stops it.
-        fs::write(
-            d.join("node"),
+        write_executable(
+            &d.join("node"),
             "#!/bin/sh\n[ \"$2\" = download ] && echo up-to-date && exit 0\nexec sleep 30\n",
-        )
-        .unwrap();
+            0o755,
+        );
         let name = format!("ai-{}", &nostreka_host::install::digest(&d).unwrap()[..16]);
         fs::rename(&d, base.join(&name)).unwrap();
         name
@@ -1282,11 +1306,11 @@ fn update_cycle_waits_for_the_slot_and_reports_failures() {
     };
     // Run the service until `done` holds, or until it stops on its own.
     let run = |done: &dyn Fn() -> bool| {
-        let mut child = Command::new(base.join("ai/nostreka-ai"))
-            .arg("service-run")
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut child = spawn(
+            Command::new(base.join("ai/nostreka-ai"))
+                .arg("service-run")
+                .stderr(Stdio::null()),
+        );
         let deadline = Instant::now() + Duration::from_secs(30);
         while !done() && child.try_wait().unwrap().is_none() {
             assert!(Instant::now() < deadline, "the update cycle did not act");
@@ -1376,7 +1400,7 @@ fn fleet_update_control_rolls_back_at_the_next_start() {
             Some(bin_nostreka_ai()),
             false,
         );
-        fs::write(d.join("node"), "#!/bin/sh\nexec sleep 60\n").unwrap();
+        write_executable(&d.join("node"), "#!/bin/sh\nexec sleep 60\n", 0o755);
         let name = format!("ai-{}", &nostreka_host::install::digest(&d).unwrap()[..16]);
         fs::rename(&d, base.join(&name)).unwrap();
         name
@@ -1386,10 +1410,7 @@ fn fleet_update_control_rolls_back_at_the_next_start() {
     let broken = place(96);
     std::os::unix::fs::symlink(&good, base.join("ai")).unwrap();
     let control = |op: &str| -> Value {
-        let out = Command::new(base.join("ai/nostreka-ai"))
-            .args(["update-control", op])
-            .output()
-            .unwrap();
+        let out = output(Command::new(base.join("ai/nostreka-ai")).args(["update-control", op]));
         assert!(
             out.status.success(),
             "{}",
@@ -1412,21 +1433,21 @@ fn fleet_update_control_rolls_back_at_the_next_start() {
     .unwrap();
     let record = || nostreka_host::update::read(&base).unwrap();
     let service = || {
-        Command::new(base.join("ai/nostreka-ai"))
-            .arg("service-run")
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap()
+        spawn(
+            Command::new(base.join("ai/nostreka-ai"))
+                .arg("service-run")
+                .stderr(Stdio::null()),
+        )
     };
     // The storage process starts once the service handles a stop gracefully.
     let started = |child: &std::process::Child| {
         let deadline = Instant::now() + Duration::from_secs(30);
-        while !Command::new("pgrep")
-            .args(["-P", &child.id().to_string()])
-            .stdout(Stdio::null())
-            .status()
-            .unwrap()
-            .success()
+        while !status(
+            Command::new("pgrep")
+                .args(["-P", &child.id().to_string()])
+                .stdout(Stdio::null()),
+        )
+        .success()
         {
             assert!(Instant::now() < deadline, "the service did not start");
             thread::sleep(Duration::from_millis(50));

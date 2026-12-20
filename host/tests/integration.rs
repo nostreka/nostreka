@@ -920,3 +920,62 @@ fn rollback_disarms_or_switches_back_and_records_the_failure() {
     assert!(nostreka_host::update::roll_back(&base, &config).is_err());
     assert_eq!(fs::read_link(base.join("ai")).unwrap(), Path::new(&good));
 }
+
+/// Catches lost overrides, shell expansion and unsafe symlink targets when starting an engine.
+#[test]
+fn engine_reads_trusted_agent_env_at_start() {
+    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-env-").unwrap();
+    let root = tmp.path();
+    let base = root.join("nostreka");
+    fs::create_dir(&base).unwrap();
+    fs::copy(bin_nostreka_ai(), root.join("nostreka-ai")).unwrap();
+    let engine = root.join("seszat");
+    fs::write(
+        &engine,
+        r#"#!/bin/sh
+cat >/dev/null
+test "$SESZAT_PRIVATE_CONTEXT_KIND" = tet || exit 1
+test -z "${NTSK_AUTH_TOKEN+x}${T3CODE_TEST+x}${SESZAT_PERSONAL_THREADS_DB+x}" || exit 1
+printf '%s\n' "$GIT_SSH_COMMAND" "$NOSTREKA_AGENT_SESSION" "$NTSK_AUTHOR" > observed
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o700)).unwrap();
+    let run = || {
+        let output = Command::new(root.join("nostreka-ai"))
+            .args(["serve", "--host-only"])
+            .arg(root)
+            .env("XDG_DATA_HOME", root)
+            .env("NOSTREKA_HOME", base.join("host"))
+            .env("GIT_SSH_COMMAND", "inherited")
+            .env_remove("NOSTREKA_AGENT_SESSION")
+            .env("NTSK_AUTHOR", "caller")
+            .output()
+            .unwrap();
+        let observed = fs::read_to_string(root.join("observed")).unwrap();
+        fs::remove_file(root.join("observed")).unwrap();
+        (observed, String::from_utf8(output.stderr).unwrap())
+    };
+    let (observed, log) = run();
+    assert_eq!(observed, "inherited\n\n\n");
+    assert!(!log.contains("agent.env"));
+
+    let payload = root.join("payload");
+    fs::write(
+        &payload,
+        "# comment\n\nGIT_SSH_COMMAND=\"$HOME\" a=b # x \ninvalid\nNOSTREKA_AGENT_SESSION=1\n\
+         SESZAT_PRIVATE_CONTEXT_KIND=other\nSESZAT_PERSONAL_THREADS_DB=other\nT3CODE_TEST=other\n\
+         NTSK_AUTHOR=agent\nNTSK_AUTH_TOKEN=unused\n",
+    )
+    .unwrap();
+    fs::set_permissions(&payload, fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&payload, base.join("agent.env")).unwrap();
+    let (observed, log) = run();
+    assert_eq!(observed, "\"$HOME\" a=b # x \n1\nagent\n");
+    assert!(log.contains("agent.env:4:"));
+
+    fs::set_permissions(&payload, fs::Permissions::from_mode(0o620)).unwrap();
+    let (observed, log) = run();
+    assert_eq!(observed, "inherited\n\n\n");
+    assert!(log.contains("agent.env") && log.contains("writable"));
+}

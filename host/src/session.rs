@@ -139,6 +139,67 @@ pub struct LocalHost {
     pub scoped_guidance: bool,
 }
 
+fn is_engine_setting(key: &str) -> bool {
+    key.starts_with("T3CODE_") || key.starts_with("SESZAT_") || key == "VITE_DEV_SERVER_URL"
+}
+
+fn log_agent_env_error(message: String) {
+    eprintln!("{message}");
+    // LaunchAgents and browser sessions may discard stderr.
+    if let Ok(message) = std::ffi::CString::new(message) {
+        unsafe { libc::syslog(libc::LOG_ERR, c"%s".as_ptr(), message.as_ptr()) };
+    }
+}
+
+fn apply_agent_env(cmd: &mut Command, path: &Path) -> io::Result<()> {
+    // Follow operator-managed symlinks and check the same file we read.
+    let mut file = match File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    let info = file.metadata()?;
+    if !info.is_file() || info.uid() != sys::getuid() || info.mode() & 0o022 != 0 {
+        return Err(io::Error::other(
+            "expected a regular file owned by the current user and not writable by group or others",
+        ));
+    }
+
+    let mut contents = Vec::new();
+    file.read_to_end(&mut contents)?;
+    for (index, bytes) in contents.split(|&b| b == b'\n').enumerate() {
+        let line = bytes.strip_suffix(b"\r").unwrap_or(bytes);
+        let trimmed = line.trim_ascii_start();
+        if trimmed.is_empty() || trimmed.starts_with(b"#") {
+            continue;
+        }
+        let assignment = std::str::from_utf8(line)
+            .ok()
+            .and_then(|s| s.split_once('='));
+        if let Some((key, value)) = assignment
+            && key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !value.contains('\0')
+        {
+            // Preserve the launch environment prepared by run_session.
+            if !is_engine_setting(key) && !matches!(key, "PATH" | "NOSTREKA_HOME") {
+                cmd.env(key, value);
+            }
+        } else {
+            log_agent_env_error(format!(
+                "{}:{}: skipping malformed assignment",
+                path.display(),
+                index + 1
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl LocalHost {
     pub fn new(home: PathBuf, binary: PathBuf, project: PathBuf) -> Self {
         let state = home.join("service.json");
@@ -217,9 +278,19 @@ impl LocalHost {
         Err(AppError::internal("Local Tet did not stop"))
     }
 
-    fn start(&mut self, browser_tabs: bool) -> AppResult<HostDescriptor> {
+    fn start(&mut self, browser_tabs: bool, config_path: Option<&Path>) -> AppResult<HostDescriptor> {
         self.secret = sys::token_hex(32)?;
         let mut cmd = Command::new(&self.binary);
+        // An operator may set an agent-specific Tasks author. Never inherit the caller's.
+        cmd.env_remove("NTSK_AUTHOR");
+        let agent_env = match config_path {
+            Some(path) => path.with_file_name("agent.env"),
+            None => crate::install::data_dir()?.join("agent.env"),
+        };
+        if let Err(err) = apply_agent_env(&mut cmd, &agent_env) {
+            log_agent_env_error(format!("Ignoring {}: {err}", agent_env.display()));
+        }
+
         cmd.args([
             "serve",
             "--mode",
@@ -236,7 +307,6 @@ impl LocalHost {
         .env_remove("NOSTREKA_TET_OPENAI_KEY")
         .env_remove("NTSK_SERVER")
         .env_remove("NTSK_AUTH_TOKEN")
-        .env_remove("NTSK_AUTHOR")
         .env_remove("NOSTREKA_LOCAL_TASKS_FILE")
         .env("SESZAT_PRIVATE_CONTEXT_KIND", "tet")
         .current_dir(&self.project)
@@ -356,6 +426,7 @@ impl LocalHost {
         mode: SessionMode,
         host_only: bool,
         tet_only: bool,
+        config_path: Option<&Path>,
     ) -> AppResult<HostDescriptor> {
         let mut config = match read_json_file(&self.state) {
             Ok(Value::Object(map)) => map,
@@ -477,7 +548,7 @@ impl LocalHost {
             self.host_only = true;
         }
         self.scoped_guidance = !host_only && !self.host_only;
-        let result = self.start(mode != SessionMode::Headless);
+        let result = self.start(mode != SessionMode::Headless, config_path);
         if result.is_err() {
             sys::terminate_child(&mut self.process);
         }
@@ -1538,9 +1609,7 @@ pub fn run_session(
 
     let keys_to_remove: Vec<String> = std::env::vars()
         .map(|(k, _)| k)
-        .filter(|k| {
-            k.starts_with("T3CODE_") || k.starts_with("SESZAT_") || k == "VITE_DEV_SERVER_URL"
-        })
+        .filter(|k| is_engine_setting(k))
         .collect();
     for key in keys_to_remove {
         unsafe { std::env::remove_var(&key) };
@@ -1671,7 +1740,7 @@ pub fn run_session(
     };
     // Management attaches to the existing role without attaching a Tet contact or starting a worker.
     let tet_only = tet_only || (manage && read_json_file(&service.state)?.get("tetOnly") == Some(&Value::Bool(true)));
-    let host = service.ensure(effective_mode, host_only, tet_only)?;
+    let host = service.ensure(effective_mode, host_only, tet_only, config_path)?;
 
     if let Some(ref mut cfg) = managed {
         let check = (|| -> AppResult<()> {

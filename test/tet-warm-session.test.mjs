@@ -12,6 +12,7 @@ function makeHarness(db, {
   clock = () => Date.parse("2026-12-18T14:25:42Z"),
   usedTokens = () => 4_000,
   threadMessages = [],
+  runs = [], registration = {},
   openWatches = [],
   threads = new Map(),
   peerHost = null,
@@ -26,14 +27,14 @@ function makeHarness(db, {
     environmentId: "home", ready: true, generation: 1,
     config: { environment: { capabilities: { threadModelRouting: true, ephemeralGeneration: true } } },
     client: {
-      applicationAgents: { register(options, cb) { registeredOptions = options; invoke = cb; return { bind() {}, close() {} }; } },
+      applicationAgents: { register(options, cb) { registeredOptions = options; invoke = cb; return { bind() {}, close() {}, ...registration }; } },
       threads: {
         async list(opts) { listCalls.push(opts); return [...threads.values()]; },
         get: async id => ({ thread: { ...threads.get(id), activeProviderThreadId: "pt-1" }, runs: [], providerThreads: [] }),
         getSnapshot: async id => ({
           projection: {
             thread: { id, ...threads.get(id), activeProviderThreadId: "pt-1" },
-            runs: [], runtimeRequests: [], turnItems: [],
+            runs, runtimeRequests: [], turnItems: [],
             providerThreads: [{ id: "pt-1", contextUsage: { lastUsedTokens: usedTokens() } }],
             messages: [...threadMessages],
           },
@@ -462,7 +463,8 @@ test("Tet reads an idea's sources with today's Space switches", async () => {
   }
   await h.invoke({ threadId: "tet", runId: "q", userMessageId: "q", name: "seszat_turn_context", arguments: { sessionState: "fresh" }, signal });
   const suggestion = { message: "Karmnik?", hypothesis: "Szopa w ogrodzie jest pusta.", conversation: "tet", reason: "conversation" };
-  const source = id => ({ sourceId: "tet", id, version: "1", data: "Pytanie" });
+  const source = id => ({ sourceId: "tet", id, data: "Pytanie",
+    version: db.prepare("SELECT digest FROM tet_requests WHERE messageId=?").get(id).digest });
   const { ideas } = agent.background;
   const first = ideas.open("personal", "both", undefined, { ...suggestion, sources: [source("boards"), source("shed")] });
   ideas.told(first.id, first.delivery);
@@ -528,4 +530,76 @@ test("Tet reads an idea's sources with today's Space switches", async () => {
   assert.equal(db.prepare("SELECT requested FROM tet_memory").get().requested, 0);
   assert.deepEqual(facts.flat(), []);
   agent.close();
+});
+
+// A silent event must retry only once across a restart, never gain person authority, and never speak twice after a lost say acknowledgement.
+test("a private event has one disposition and one retry, bound to its registered run", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000);
+  let now = Date.parse("2026-12-18T21:40:00Z");
+  const runs = [], threadMessages = [];
+  const h = makeHarness(db, { clock: () => now, runs, threadMessages,
+    config: { allowBackgroundInference: true, initiativeSpaces: [{ spaceId: "personal" }],
+      quietHours: { start: "22:00", end: "06:00", timeZone: "UTC" } },
+    registration: {
+      startEventTurn(threadId, { eventId, kind }) {
+        runs.push({ threadId, id: randomUUID(), status: "running", applicationEvent: { agentId: "tet", eventId, kind } });
+      },
+      say(threadId, { eventId, text }) {
+        threadMessages.push({ id: randomUUID(), threadId, role: "assistant", text, createdAt: new Date(now).toISOString(),
+          applicationEvent: { agentId: "tet", eventId } });
+        throw Error("Lost acknowledgement.");
+      },
+    },
+  });
+  let agent = h.makeAgent();
+  const text = "Zostały deski.";
+  const { ref, messageId } = await h.conversation.submit("personal", "tet", { commandId: randomUUID(), text }, signal, agent);
+  const { threadId } = ref;
+  threadMessages.push({ id: messageId, threadId, role: "user", text, createdAt: new Date(now).toISOString() });
+  const person = (name, args) => h.invoke({ threadId, runId: messageId, userMessageId: messageId, name, arguments: args, signal });
+  await person("seszat_turn_context", { sessionState: "fresh" });
+  await assert.rejects(person("say", { text }), /Only an event/);
+  let calls = 0;
+  h.home.client.rpc = async () => ({ output: ++calls === 1 ? { question: "Deski?", historyQuery: "", checkSource: false }
+    : { message: "Karmnik?", evidence: [1], repeats: 0, hypothesis: "" } });
+  const check = () => agent.background.check(signal);
+  now += 11 * 60_000;
+  await Promise.all([check(), check()]);
+  assert.equal(runs.length, 1);
+  assert.equal(db.prepare("SELECT count(*) n FROM tet_posts").get().n, 1);
+  const use = (name, args, run = runs.at(-1)) => h.invoke({ threadId, runId: run.id, event: run.applicationEvent,
+    name, arguments: args, signal });
+  await use("seszat_turn_context", { sessionState: "warm" });
+  await assert.rejects(use("say", { text }, { ...runs[0], id: "another" }), /Unknown Tet run/);
+  for (const [name, args] of [["remind", { title: "Gaz" }], ["start_matter", { title: "Test", brief: "Test", environmentId: "home" }],
+    ["edit_guidance", { action: "save" }]]) await assert.rejects(use(name, args), /cannot authorize/);
+  const nextCheck = "2026-12-18T22:30:00Z";
+  await use("defer", { reason: "Później", nextCheck });
+  await assert.rejects(use("say", { text }), /no longer active/);
+  runs[0].status = "completed";
+  now = Date.parse(nextCheck);
+  await check();
+  assert.equal(runs.length, 1);
+  assert.equal(calls, 2);
+  now = Date.parse("2026-12-19T06:00:00Z");
+  await check();
+  assert.equal(runs.length, 2);
+  runs[1].status = "failed";
+  await agent.close();
+  agent = h.makeAgent();
+  await check();
+  assert.equal(runs.length, 3);
+  assert.equal(new Set(runs.map(run => run.applicationEvent.eventId)).size, 3);
+  await use("seszat_turn_context", { sessionState: "fresh" });
+  await assert.rejects(use("say", { text: "Zrób karmnik." }));
+  runs[2].status = "completed";
+  await check();
+  await check();
+  assert.equal(runs.length, 3);
+  assert.equal(threadMessages.length, 2);
+  const idea = agent.background.ideas.read("personal", threadMessages.at(-1).applicationEvent.eventId);
+  assert.equal(idea.status, "told");
+  assert.match(idea.message, /Zrób karmnik/);
+  await agent.close();
 });

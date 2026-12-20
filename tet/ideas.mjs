@@ -54,40 +54,39 @@ export function createIdeas(db, now) {
     if ((repeatedId && !repeated) || !allows(same) || !allows(repeated)) return;
     const idea = same ?? repeated;
     const id = idea?.id ?? key;
-    const before = sql.get`SELECT * FROM tet_ideas WHERE id=${id}`;
+    if (idea?.pending && idea.status === "open") return;
     const evidence = new Map((idea?.evidence ?? []).map(item => [JSON.stringify([item.source, item.id, item.version]), item]));
     for (const { sourceId, id: source, version } of sources) {
       const item = { source: sourceId === conversation ? "conversation" : sourceId, id: source, version };
       evidence.set(JSON.stringify([item.source, item.id, item.version]), item);
     }
-    const delivery = idea?.status === "open" && idea.pending ? idea.pending : "idea/" + hash([s, id, idea?.events.length ?? 0]);
+    const delivery = "idea/" + hash([s, id, idea?.events.length ?? 0]);
     const data = { createdAt: idea?.createdAt ?? iso(now()), reason, message, hypothesis, evidence: [...evidence.values()],
       keys: [...new Set([...idea?.keys ?? [], key])], outcomes: idea?.outcomes ?? [],
       events: [...new Set([...idea?.events ?? [], delivery])], pending: delivery, ...(idea?.toldAt && { toldAt: idea.toldAt }) };
-    sql.run`INSERT INTO tet_ideas VALUES (${id},${s},'open',${idea?.eventId ?? null},${JSON.stringify(data)},${now()})
-      ON CONFLICT(id) DO UPDATE SET status='open',data=excluded.data,updatedAt=excluded.updatedAt`;
-    return { id, delivery, before };
+    sql.run`INSERT INTO tet_ideas VALUES (${id},${s},'ready',${idea?.eventId ?? null},${JSON.stringify(data)},${now()})
+      ON CONFLICT(id) DO UPDATE SET status='ready',data=excluded.data,updatedAt=excluded.updatedAt`;
+    return { id, delivery };
   }
 
   // Confirmed delivery. An idea the person stopped or resolved meanwhile keeps their decision.
-  function told(id, delivery) {
+  function told(id, delivery, message) {
     const row = sql.get`SELECT * FROM tet_ideas WHERE id=${id}`;
     const data = row && JSON.parse(row.data);
-    if (row?.status !== "open" || data.pending !== delivery) return;
+    if (row?.status !== "ready" || data.pending !== delivery) return;
     delete data.pending;
     delete data.until;
+    if (message) data.message = message;
     data.toldAt = iso(now());
     sql.run`UPDATE tet_ideas SET status='told',eventId=${delivery},data=${JSON.stringify(data)},updatedAt=${now()} WHERE id=${id}`;
   }
 
-  // Delivery was rejected before anything was sent. The suggestion is not kept: a new idea is removed and
-  // a retold one returns to what it was, unless the person changed it meanwhile.
-  function reject({ id, delivery, before }) {
-    const row = sql.get`SELECT * FROM tet_ideas WHERE id=${id}`;
-    if (row?.status !== "open" || JSON.parse(row.data).pending !== delivery) return;
-    if (before && before.status !== "open") {
-      sql.run`UPDATE tet_ideas SET status=${before.status},eventId=${before.eventId},data=${before.data},updatedAt=${before.updatedAt} WHERE id=${id}`;
-    } else sql.run`DELETE FROM tet_ideas WHERE id=${id}`;
+  // A new turn gets its own idempotency key. A late outcome must never reopen a refusal.
+  function requeue(s, id, delivery, next, exhausted = false) {
+    const idea = read(s, id);
+    if (idea?.status !== "ready" || idea.pending !== delivery) return false;
+    save(idea, next ? "ready" : exhausted ? "seen" : "open", { pending: next, events: next ? [...idea.events, next] : idea.events });
+    return true;
   }
 
   function save(idea, status, data) {
@@ -104,13 +103,12 @@ export function createIdeas(db, now) {
     if (action === "correct" && !note) fail(400, "Say what to correct in note.");
     const status = statuses[action] ?? idea.status;
     const kept = action === "snooze" ? iso(Date.parse(until)) : action === "correct" ? idea.until : undefined;
-    save(idea, status, { until: kept, outcomes: [...idea.outcomes, { at: iso(now()), action, ...(note && { note }) }].slice(-8) });
+    save(idea, status, { ...(action !== "correct" && { pending: undefined }), until: kept, outcomes: [...idea.outcomes, { at: iso(now()), action, ...(note && { note }) }].slice(-8) });
     return { id: idea.id, kind: "idea", status, ...(kept && { until: kept }) };
   }
 
   // A matter started from a suggestion reports back. The home records its result itself, once per
-  // run, because the turn that handles a matter wake may only write to that matter. A completed
-  // matter resolves the idea; a refusal the person gave stands.
+  // run, even if the event turn stays silent. A completed matter resolves the idea; a refusal the person gave stands.
   function report(s, id, { matter, runId, status, summary }) {
     const idea = read(s, id);
     if (!idea || idea.outcomes.some(outcome => outcome.runId === runId)) return;
@@ -119,5 +117,5 @@ export function createIdeas(db, now) {
       matter, runId, status, ...(summary && { note: summary.slice(0, 300) }) }].slice(-8) });
   }
 
-  return { read, byEvent, outcomes, list, open, told, reject, change, report };
+  return { read, byEvent, outcomes, list, open, told, requeue, change, report };
 }

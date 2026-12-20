@@ -6,6 +6,12 @@ import test from "node:test";
 import { serveWork, workClient } from "../build/seszat/connect/work.mjs";
 import { createMatters } from "../build/seszat/tet/matters.mjs";
 
+function captureWake(matters, wakes, event, claim) {
+  if (!claim("tet")) return;
+  wakes.push(event);
+  return matters.events.respond(event, "tet", "say", { text: "Gotowe." }, () => {});
+}
+
 // Tet must be woken once per run by each deterministic trigger, even for a run that ended before the home read it or
 // while a write's acknowledgement was late, never for a question on the way to a requested result, never for a run its
 // answer continued, never while a stop is pending, and never through a post.
@@ -20,7 +26,7 @@ test("a matter wakes Tet for a stale revision, an earlier failed run or a reques
     allowed: () => true, jobInSpace: () => true, recent: () => ({}), storeFiles(_, eventId) { stored.push(eventId); },
     respondJob: () => closing,
     deliver() { posts++; },
-    wake(s, id, text) { wakes.push({ id, text }); },
+    startEvent: (s, event, signal, claim) => captureWake(matters, wakes, event, claim),
     jobResult: (_, __, ___, at) => at?.runId ? runs[at.runId] : result,
     control(_, action, params) {
       if (action === "stop") throw Object.assign(new Error("The run already ended."), { status: 409 });
@@ -75,7 +81,7 @@ test("a matter wakes Tet for a stale revision, an earlier failed run or a reques
   await check();
   assert.equal(wakes.length, 3);
   assert.match(wakes[2].text, /asked to be told/);
-  assert.equal(new Set(wakes.map(wake => wake.id)).size, 3);
+  assert.equal(new Set(wakes.map(wake => wake.eventId)).size, 3);
   // A run that asked and published a draft is continued by its answer: only the answer run delivers, and nothing wakes Tet.
   const question = { kind: "question", dismissible: true, questions: [{ id: "q", question: "Data?" }] };
   const pdf = name => [{ fileId: name, name: name + ".pdf", mime: "application/pdf", size: 1 }];
@@ -119,7 +125,7 @@ test("a final report Tet read after its correction wakes Tet no more and spends 
     allowed: () => true, jobInSpace: () => true, recent: () => ({}), deliver() {},
     // Tet reads the matter while the home stores the result's files, before the home decides on a wake.
     storeFiles() { if (reading) matters.read(space, id, true); },
-    wake(s, eventId, text) { wakes.push(text); },
+    startEvent: (s, event, signal, claim) => captureWake(matters, wakes, event, claim),
     jobResult: () => result,
     control: (_, action, params) => action === "write" ? (sent.push(params.commandId), { runId: "run-" + sent.length }) : null,
   });
@@ -141,8 +147,8 @@ test("a final report Tet read after its correction wakes Tet no more and spends 
   result = { runId: "run-2", status: "completed", userMessageId: sent[1], report: report(3) };
   await check();
   assert.equal(wakes.length, 1);
-  assert.match(wakes[0], /after your correction/);
-  assert.doesNotMatch(wakes[0], /asked to be told/);
+  assert.match(wakes[0].text, /after your correction/);
+  assert.doesNotMatch(wakes[0].text, /asked to be told/);
 });
 
 // A worker must get the actual inputs, and a contact must never answer a replaced request or fetch a different run's file.
@@ -191,7 +197,7 @@ test("a tools grant carries the brief, exact requests and finished files back to
     updateWake() { armed = matters.nextTimer(); return new Date(now + 60000).toISOString(); },
     allowed: () => true, jobInSpace: () => true, recent: () => ({}),
     jobResult: (_, __, ___, at) => call("result", { ...target, ...at }),
-    respondJob: (_, __, response) => call("answer", { ...target, response }), wake() {},
+    respondJob: (_, __, response) => call("answer", { ...target, response }), startEvent() {},
     storeFiles(_, eventId, delivery) { events.push({ eventId, ...delivery }); },
   });
   const text = "Compare and edit";
@@ -359,7 +365,7 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   const matters = createMatters(db, {
     home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
     allowed: () => true, jobInSpace: () => true, recent: () => ({}), deliver() {}, storeFiles() {},
-    wake(s, id, text) { wakes.push(text); },
+    startEvent: (s, event, signal, claim) => captureWake(matters, wakes, event, claim),
     jobResult: (_, __, ___, at) => call("result", { ...target, ...at }),
     respondJob: (_, __, response) => call("answer", { ...target, response }),
     async control(s, action, p) {
@@ -405,7 +411,7 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   await check();
   assert.equal(matters.read(space, id).runs[1].report.revision, 3);
   // Each run that finished after Tet's correction wakes Tet once to check compliance.
-  assert.equal(wakes.filter(text => /after your correction/.test(text)).length, 2);
+  assert.equal(wakes.filter(({ text }) => /after your correction/.test(text)).length, 2);
 
   // A turn the person writes in the matter thread updates the matter. Two that start and finish
   // between checks both reach its history, without a report Tet required.
@@ -457,14 +463,15 @@ test("a card returns a lost reply once and keeps approvals separate from text", 
   const signal = AbortSignal.timeout(5000);
   const spaceId = "personal", runId = "first", calls = [], responses = [], wakes = [];
   let now = 0;
+  let busy = true;
   const notices = [], published = [];
   let result = { runId, status: "waiting", request: { kind: "question", dismissible: true,
     questions: [{ id: "address", question: "Adres" }, { id: "notice", question: "Termin" }] } };
   const matters = createMatters(db, {
     home: { ready: true }, changed() { published.push(card()); }, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
-    allowed: () => true, jobInSpace: () => true, recent: () => ({ busy: true }), storeFiles() {},
+    allowed: () => true, jobInSpace: () => true, recent: () => ({ busy }), storeFiles() {},
     deliver(_, id) { notices.push(id); },
-    wake(s, id, text) { wakes.push(text); },
+    startEvent: (s, event, signal, claim) => captureWake(matters, wakes, event, claim),
     jobResult: () => result,
     respondJob(_, __, response) { responses.push(response); },
     control(_, action, params) {
@@ -507,7 +514,10 @@ test("a card returns a lost reply once and keeps approvals separate from text", 
   assert.equal(calls[1].lookup, true);
   assert.equal(calls[1].commandId, reply.commandId);
   assert.equal(card().missingReport, true);
-  assert.match(wakes[0], /without the required report/);
+  assert.deepEqual(wakes, []);
+  busy = false;
+  await check();
+  assert.match(wakes[0].text, /without the required report/);
   assert.equal(card().log[0].status, "returned");
   assert.equal(card().log[0].text, reply.text);
   assert.deepEqual(card().log[0].files, ["umowa.pdf"]);

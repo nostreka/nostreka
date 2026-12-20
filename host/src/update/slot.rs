@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
@@ -24,8 +24,9 @@ fn binding(config: &ManagedConfig) -> PathBuf {
     }
 }
 
-/// Whether the listener, Tet or storage recorded a successful Connect
-/// directory refresh since `since`. A host that is not paired needs none.
+/// Whether the listener, Tet or storage recorded a successful Connect directory
+/// refresh since `since` and within the last two minutes. A connected process
+/// records one every minute. A host that is not paired needs none.
 pub fn connected_since(config: &ManagedConfig, since: SystemTime) -> bool {
     let binding = binding(config);
     if !binding.exists() {
@@ -35,7 +36,12 @@ pub fn connected_since(config: &ManagedConfig, since: SystemTime) -> bool {
     mark.push(".connected");
     fs::metadata(mark)
         .and_then(|meta| meta.modified())
-        .is_ok_and(|modified| modified >= since)
+        .is_ok_and(|modified| {
+            modified >= since
+                && SystemTime::now()
+                    .duration_since(modified)
+                    .map_or(true, |age| age < Duration::from_secs(120))
+        })
 }
 
 pub(super) enum Pairing {

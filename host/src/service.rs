@@ -938,7 +938,7 @@ fn stop_service_hint() -> String {
 fn systemctl(args: &[&str]) -> AppResult<bool> {
     let mut cmd = Command::new("systemctl");
     cmd.arg("--user").args(args);
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+    if std::env::var_os("XDG_RUNTIME_DIR").is_none_or(|dir| dir.is_empty()) {
         cmd.env("XDG_RUNTIME_DIR", format!("/run/user/{}", sys::getuid()));
     }
     Ok(cmd.status()?.success())
@@ -956,18 +956,31 @@ fn agent_loaded() -> AppResult<bool> {
 
 /// Stop the registered service. A launch agent that is not loaded is not running.
 fn stop_service() -> AppResult<()> {
+    let failed = "Could not stop the user service. Check that its service manager runs, then retry. Nothing was changed.";
     #[cfg(target_os = "macos")]
-    let stopped = !agent_loaded()?
-        || Command::new("launchctl")
+    {
+        if !agent_loaded()? {
+            return Ok(());
+        }
+        // A KeepAlive agent can take seconds to stop: 36 (in progress) and 3 (already
+        // gone) also start the stop. launchd removes the label once it has stopped.
+        let code = Command::new("launchctl")
             .args(["bootout", &format!("gui/{}/{LABEL}", sys::getuid())])
             .status()?
-            .success();
+            .code();
+        require(matches!(code, Some(0 | 3 | 36)), failed)?;
+        let deadline = Instant::now() + Duration::from_secs(100);
+        while agent_loaded()? {
+            require(
+                Instant::now() < deadline,
+                "The service did not stop. Nothing was changed.",
+            )?;
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
     #[cfg(not(target_os = "macos"))]
-    let stopped = systemctl(&["stop", UNIT])?;
-    require(
-        stopped,
-        "Could not stop the user service. Check that its service manager runs, then retry. Nothing was changed.",
-    )
+    require(systemctl(&["stop", UNIT])?, failed)?;
+    Ok(())
 }
 
 /// Start the registered service again, loading the launch agent if needed.
@@ -981,11 +994,21 @@ fn start_service(base: &Path) -> AppResult<()> {
                 .status()?
                 .success()
         } else {
-            Command::new("launchctl")
-                .args(["bootstrap", &domain])
-                .arg(unit(base)?.0)
-                .status()?
-                .success()
+            // launchd can still be removing the old label for a moment.
+            let plist = unit(base)?.0;
+            let mut tries = 0;
+            loop {
+                let ok = Command::new("launchctl")
+                    .args(["bootstrap", &domain])
+                    .arg(&plist)
+                    .status()?
+                    .success();
+                tries += 1;
+                if ok || tries == 10 {
+                    break ok;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
         }
     };
     #[cfg(not(target_os = "macos"))]
@@ -1010,26 +1033,41 @@ pub fn run_rollback(root: &Path) -> AppResult<()> {
         .ok_or_else(|| AppError::internal("Missing installation directory"))?;
     let config = read_managed_config(&base.join("hosting.json"))?
         .ok_or_else(|| AppError::msg("No service registered by setup in this installation."))?;
+    update::check_rollback(base)?;
     stop_service()?;
-    let supervisor = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(base.join("supervisor.lock"))?;
-    let deadline = Instant::now() + Duration::from_secs(100);
-    while sys::flock_ex_nb(supervisor.as_raw_fd()).is_err() {
-        require(
-            Instant::now() < deadline,
-            "The service did not stop. Nothing was changed.",
-        )?;
-        std::thread::sleep(Duration::from_millis(250));
+    // From here on, start the service again whatever happens.
+    let rolled = (|| -> AppResult<String> {
+        let supervisor = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(base.join("supervisor.lock"))?;
+        let deadline = Instant::now() + Duration::from_secs(100);
+        while sys::flock_ex_nb(supervisor.as_raw_fd()).is_err() {
+            require(
+                Instant::now() < deadline,
+                "The service did not stop. Nothing was changed.",
+            )?;
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        update::roll_back(base, &config)
+    })();
+    if let Ok(report) = &rolled {
+        println!("{report}");
     }
-    let report = update::roll_back(base, &config)?;
-    println!("{report}");
-    drop(supervisor);
-    start_service(base)?;
-    println!("The service is starting.");
-    Ok(())
+    let started = start_service(base);
+    if started.is_ok() {
+        println!("The service is starting.");
+    }
+    match rolled {
+        Ok(_) => started,
+        Err(err) => {
+            if let Err(start) = started {
+                eprintln!("{start}");
+            }
+            Err(err)
+        }
+    }
 }
 
 fn check_unit_for_setup(base: &Path) -> AppResult<()> {

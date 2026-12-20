@@ -57,16 +57,21 @@ impl Databases {
     /// Whether `release` migrates the engine database: the migration head in its
     /// `release.json` is higher than any migration the database records.
     pub(super) fn migrates(&self, release: &Path) -> AppResult<bool> {
+        self.compare(release, false)
+    }
+
+    /// `migrates`, with `live` when the engine may be running.
+    fn compare(&self, release: &Path, live: bool) -> AppResult<bool> {
         let head = install::metadata(release)?
             .and_then(|m| m.migration_head)
             .unwrap_or(0);
-        Ok(head > recorded_head(&self.engine)?)
+        Ok(head > recorded_head(&self.engine, live)?)
     }
 
     /// Fails when `release` migrates the engine database and the free space next to
     /// it does not cover twice the database and its WAL plus 1 GiB.
     pub(super) fn check_room(&self, release: &Path) -> AppResult<()> {
-        if !self.migrates(release)? {
+        if !self.compare(release, true)? {
             return Ok(());
         }
         let size = len(&self.engine)? + len(&suffixed(&self.engine, "-wal"))?;
@@ -173,11 +178,18 @@ fn open(path: &Path) -> AppResult<Connection> {
 }
 
 /// The highest migration the engine database records, or 0 before its first migration.
-fn recorded_head(engine: &Path) -> AppResult<u64> {
+fn recorded_head(engine: &Path, live: bool) -> AppResult<u64> {
     if !engine.exists() {
         return Ok(0);
     }
-    let db = open(engine)?;
+    let db = if live {
+        // The engine may be writing: no immutable snapshot, and wait briefly for its locks.
+        let db = open_sqlite_ro(engine, false)?;
+        db.busy_timeout(Duration::from_secs(2))?;
+        db
+    } else {
+        open(engine)?
+    };
     let table: i64 = db.query_row(
         "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'effect_sql_migrations'",
         [],

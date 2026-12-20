@@ -57,32 +57,31 @@ test("a phone registers its notification key only where the host route offers it
     });
   }
   const stored = [];
-  const send = serve({ host, notifications: async key => { stored.push(key); } });
-  const call = (params, extra) => send({ call: { method: "notificationKey", params, ...extra } });
+  const call = serve({ host, notifications: async key => { stored.push(key); } });
   const { publicKey } = phone();
-  assert.equal((await send({ hello: true })).host.notifications, true);
-  assert.deepEqual(await call({ publicKey, kinds: ["question", "finished", "tet-message"] }),
-    { id: 2, status: 200, data: { value: { kinds: ["question", "finished"] } } });
+  assert.equal((await call({ hello: true })).host.notifications, true);
+  assert.equal((await call({ notificationKey: { publicKey, kinds: ["question", "finished", "tet-message"] } })).ok, true);
   assert.deepEqual(stored, [{ publicKey, kinds: ["question", "finished"] }]);
   const offCurve = Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 1)]).toString("base64url");
   const compressed = Buffer.concat([Buffer.from([2]), Buffer.from(publicKey, "base64url").subarray(1, 33)]).toString("base64url");
-  for (const [params, extra] of [
-    [{ publicKey: offCurve, kinds: ["question"] }],
-    [{ publicKey: compressed, kinds: ["question"] }],
-    [{ publicKey: publicKey + "=", kinds: ["question"] }],
-    [{ publicKey, kinds: ["everything"] }],
-    [{ publicKey, kinds: ["question", "question"] }],
-    [{ publicKey, kinds: "question" }],
-    [{ publicKey, kinds: ["question"], device: "another-phone" }],
-    [publicKey],
-    [{ publicKey, kinds: ["question"] }, { spaceId: "personal" }],
-    [{ publicKey, kinds: ["question"] }, { method: "send" }],
-  ]) assert.equal((await call(params, extra)).status, 400, JSON.stringify([params, extra]));
+  for (const notificationKey of [
+    { publicKey: offCurve, kinds: ["question"] },
+    { publicKey: compressed, kinds: ["question"] },
+    { publicKey: publicKey + "=", kinds: ["question"] },
+    { publicKey, kinds: ["everything"] },
+    { publicKey, kinds: ["question", "question"] },
+    { publicKey, kinds: "question" },
+    { publicKey, kinds: ["question"], device: "another-phone" },
+    publicKey,
+  ]) assert.equal((await call({ notificationKey })).error, true, JSON.stringify(notificationKey));
   assert.equal(stored.length, 1);
 
   const plain = serve({ host });
   assert.equal((await plain({ hello: true })).host.notifications, undefined);
-  assert.equal((await plain({ call: { method: "notificationKey", params: { publicKey, kinds: ["question"] } } })).status, 403);
+  assert.equal((await plain({ notificationKey: { publicKey, kinds: ["question"] } })).error, true);
+  const tet = serve({ tet: { owner: "owner", homeEnvironmentId: "home", request: async () => ({}) },
+    notifications: async key => { stored.push(key); } });
+  assert.equal((await tet({ notificationKey: { publicKey, kinds: ["question"] } })).error, true);
   assert.equal(stored.length, 1);
 });
 

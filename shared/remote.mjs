@@ -458,18 +458,12 @@ export function serveRemote(channel, { host, tet, client, current, notifications
         if (channel.active && current()) reply({ sample });
         else reply({ error: true });
       });
-    } else if (host && message.call !== undefined) {
-      // A phone registers its notification key as a remote call. No other call reaches a host.
-      const { method, params, ...rest } = message.call ?? {};
-      if (!notifications || !channel.active || !current?.()) {
-        return reply({ status: 403, data: { error: "Unavailable on this route." } });
-      }
-      const key = method === "notificationKey" && !Object.keys(rest).length &&
-        notificationKey(params, hostNotificationKinds);
-      if (!key) return reply({ status: 400, data: { error: "Invalid notification key." } });
+    } else if (message.notificationKey !== undefined) {
+      const key = host && notifications && notificationKey(message.notificationKey, hostNotificationKinds);
+      if (!key || !channel.active || !current?.()) return reply({ error: true });
       void request(id, reply, async () => {
         await notifications(key);
-        reply(channel.active && current() ? { status: 200, data: { value: { kinds: key.kinds } } } : { error: true });
+        reply(channel.active && current() ? { ok: true } : { error: true });
       });
     } else if (message.hello) {
       if (message.gzip === true) gzip = true;

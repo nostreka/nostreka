@@ -1000,21 +1000,27 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
 
   function search(s, query, { thread, limit = 30, before = 1, after = 1 } = {}) {
     check(typeof query === 'string' && !query.includes('\0') && Number.isSafeInteger(limit) && limit >= 0);
-    const phrase = fold(query.trim());
-    if (!phrase || !limit) return [];
+    // Every word must occur somewhere, like a Seszat message search.
+    const words = [...new Set(fold(query).split(/\s+/u).filter(Boolean))];
+    if (!words.length || !limit) return [];
+    const contains = text => words.every(word => text.includes(word));
+    // SQL narrows by the longest word and the rest are checked here.
+    const probe = words.reduce((a, b) => b.length > a.length ? b : a);
     const itemId = thread?.source === 'library' ? thread.threadId : null;
     if (thread?.source === 'library') check(valid(itemId) && thread.environmentId === 'home');
     const key = thread && !itemId ? json(threadRef(thread)) : null;
     const hits = [];
     // Trigram MATCH is literal substring search. For one or two characters use instr.
     // Rank only visible rows. Global FTS corpus statistics would include hidden Spaces.
-    const long = [...phrase].length >= 3;
-    const match = long ? 'lib_search MATCH ?' : 'instr(words,?)';
+    const long = words.filter(word => [...word].length >= 3);
+    const short = words.filter(word => [...word].length < 3);
+    const match = [...long.length ? ['lib_search MATCH ?'] : [], ...short.map(() => 'instr(words,?)')].join(' AND ');
     const rows = itemId ? [] : db.prepare(`SELECT t.info,t.spaceId,m.thread,m.body,m.position FROM lib_messages m
       JOIN lib_threads t ON t.key=m.thread JOIN lib_search ON lib_search.rowid=m.seq
       WHERE t.spaceId IN (SELECT source FROM lib_access WHERE reader=?) AND (? IS NULL OR t.key=?)
         AND ${match} ORDER BY m.body->>'createdAt' DESC LIMIT ?`)
-      .all(s, key, key, long ? `"${phrase.replaceAll('"', '""')}"` : phrase, limit);
+      .all(s, key, key, ...long.length ? [long.map(word => `"${word.replaceAll('"', '""')}"`).join(' ')] : [],
+        ...short, limit);
     const matched = new Set();
     for (const row of rows) {
       matched.add(row.thread);
@@ -1028,8 +1034,9 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
         reconcileSpaceFiles(s);
         for (const row of sql.iterate`SELECT * FROM lib_space_files
           WHERE deleted=0 AND dataless=0 AND spaceId IN (SELECT source FROM lib_access WHERE reader=${s})
-            AND instr(words,${phrase}) AND (${itemId} IS NULL OR itemId=${itemId})
+            AND instr(words,${probe}) AND (${itemId} IS NULL OR itemId=${itemId})
           ORDER BY updatedAt DESC`) {
+          if (!contains(row.words)) continue;
           const hit = searchSpaceFileRow(row);
           if (!hit) continue;
           hits.push(hit);
@@ -1040,11 +1047,11 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
         const migrated = spaceFiles?.enabled
           ? new Set(sql.all`SELECT itemId FROM lib_file_migrations WHERE status='done'`.map(r => r.itemId))
           : null;
-        for (const row of sql.iterate`SELECT seq,spaceId,data,id FROM lib_revisions
-          WHERE spaceId IN (SELECT source FROM lib_access WHERE reader=${s}) AND instr(words,${phrase})
+        for (const row of sql.iterate`SELECT seq,spaceId,data,id,words FROM lib_revisions
+          WHERE spaceId IN (SELECT source FROM lib_access WHERE reader=${s}) AND instr(words,${probe})
           AND (${itemId} IS NULL OR id=${itemId})
           ORDER BY seq DESC`) {
-          if (migrated?.has(row.id)) continue;
+          if (migrated?.has(row.id) || !contains(row.words)) continue;
           const hit = searchItem(row);
           if (!hit) continue;
           hits.push(hit);
@@ -1057,7 +1064,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     if (!itemId && hits.length < limit) {
       for (const summary of threads(s)) {
         const id = json(summary.ref);
-        if ((key && key !== id) || matched.has(id) || !fold(summary.title).includes(phrase)) continue;
+        if ((key && key !== id) || matched.has(id) || !contains(fold(summary.title))) continue;
         const row = sql.get`SELECT position,body FROM lib_messages WHERE thread=${id} ORDER BY position DESC LIMIT 1`;
         if (!row) continue;
         const message = JSON.parse(row.body);

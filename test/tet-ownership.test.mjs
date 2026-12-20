@@ -151,6 +151,42 @@ test("direct history finds Polish stems, context and later corrections up to Spa
   }
 });
 
+// A typed phrase used to match only verbatim, Search history never asked the meaning index,
+// and meaning results must not push word or title matches out of the list.
+test("a person's search matches every word despite a final case vowel and, on request, by meaning", async t => {
+  using db = new DatabaseSync(":memory:");
+  const lib = createLibrary(db);
+  const messages = ["Technik naprawił światłowód po awarii", "Światłowód działa", "Internet nie działał cały dzień"]
+    .map((text, i) => ({ id: String(i), text, author: "You", role: "user", createdAt: new Date(i).toISOString() }));
+  lib.importConversation({ source: "chatgpt", environmentId: "home", threadId: "net", title: "Dom", messages });
+  t.mock.method(globalThis, "fetch", async (_, { body }) => ({ ok: true, json: async () => ({
+    data: JSON.parse(body).input.map((text, index) => {
+      const embedding = Array(1024).fill(0);
+      embedding[/Internet|awaria/.test(text) ? 0 : 1] = 1;
+      return { index, embedding };
+    }),
+  }) }));
+  const embeddings = createEmbeddings(db, { lib, hosts: new Map(), home: {}, config: {} });
+  t.after(() => embeddings.close());
+  await embeddings.settings({ provider: "openai", apiKey: "test" });
+  await embeddings.sync();
+  const host = { environmentId: "work", ready: true, name: "Work",
+    config: { environment: { capabilities: { scopedThreadSearch: true } } },
+    client: { threads: {
+      list: () => [{ id: "fiber", title: "Awaria światłowodu", updatedAt: new Date().toISOString() }],
+      search: () => ({ matches: [] }),
+    } } };
+  const memory = createMemory({ lib, hosts: new Map([["work", host]]), embeddings });
+  const visibleThreads = [{ source: "seszat", environmentId: "work", threadId: "fiber" }];
+  const found = async options => {
+    const { hits, gaps } = await memory.search("personal", "awaria światłowodu", { visibleThreads, ...options });
+    assert.deepEqual(gaps, []);
+    return hits.map(hit => hit.ref.messageId ?? hit.ref.threadId);
+  };
+  assert.deepEqual(await found(), ["0", "fiber"]);
+  assert.deepEqual(await found({ meaning: true }), ["0", "fiber", "2", "1"]);
+});
+
 // A shared Tet thread must not leak a hidden matter as a hit, a reply or a neighbour.
 test("search_history applies the request Space and turn allowlist without generation", async t => {
   const db = new DatabaseSync(":memory:");

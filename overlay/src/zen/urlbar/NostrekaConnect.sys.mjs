@@ -205,6 +205,7 @@ function normalizeFleetDevices(rawDevices, hosts = [], { allowUnknownKind = fals
       requireValid(validId(id), 403);
       devices[id] = normalizeDeviceMeta(entry, { allowUnknownKind });
       if (validId(entry.computer)) devices[id].computer = entry.computer;
+      if (entry.household === true) devices[id].household = true;
     }
   }
   for (const host of hosts) {
@@ -714,7 +715,8 @@ export class Connect {
     const meta = normalizeDeviceMeta(entry);
     const current = fleet.devices?.[id];
     if (current?.computer) meta.computer = current.computer;
-    if (current && current.name === meta.name && current.kind === meta.kind) {
+    if ((entry.household ?? current?.household) === true) meta.household = true;
+    if (current && current.name === meta.name && current.kind === meta.kind && current.household === meta.household) {
       return {
         hosts: structuredClone(fleet.hosts),
         devices: structuredClone(fleet.devices),

@@ -20,11 +20,38 @@ ChromeUtils.registerWindowActor("NostrekaPage", {
 // Only the parent process assigns tab ids. Neither sync nor session restore can
 // create a grant. A document can relinquish its own grant, never acquire one.
 const pages = new Map();
+const updates = new WeakMap();
+function updateParent(parent) {
+  updates.get(parent.ownerDocument.defaultView)?.(parent);
+}
 const groups = new Set();
 const resuming = new Map();
 const offers = new Map();
 const requests = new Map();
 const requestKey = (owner, threadId) => JSON.stringify([owner.environmentId, threadId]);
+// Approval can outlive its prompt while the launcher or Fleet connects. A new
+// approval in the same run must never make an earlier one valid again.
+const grantEpochs = new Map();
+export function browserGrantEpoch(owner, threadId, runId) {
+  const key = requestKey(owner, threadId);
+  const previous = grantEpochs.get(key);
+  if (previous?.owner === owner && previous.runId === runId) return previous;
+  if (previous) revokePending(previous);
+  const epoch = { owner, threadId, runId, direct: owner === host && !owner.browserRouteId,
+    connecting: new Set(), current: () => grantEpochs.get(key) === epoch };
+  grantEpochs.set(key, epoch);
+  return epoch;
+}
+
+function revokePending({ owner, threadId, runId }) {
+  const key = requestKey(owner, threadId);
+  const epoch = grantEpochs.get(key);
+  if (epoch?.owner !== owner || epoch.runId !== runId) return;
+  grantEpochs.delete(key);
+  requests.get(key)?.();
+  for (const cancel of epoch.connecting) cancel();
+}
+
 const requestByTab = new WeakMap();
 const byTab = new WeakMap();
 const pl = /^pl\b/i.test(Services.locale.requestedLocale) || /-PL$/i.test(Services.locale.regionalPrefsLocales[0]);
@@ -49,7 +76,7 @@ function current(group) {
   const { owner, threadId, parent } = group;
   const thread = owner.threads.get(threadId);
   return groups.has(group) && owner.ready && hostFor(owner.environmentId) === owner &&
-    owner.account === group.account && owner.routeId === group.routeId &&
+    owner.account === group.account && (owner.browserRouteId ?? owner.routeId) === group.routeId &&
     (!group.browserId || activeBrowserRun(owner, threadId, group.runId)) &&
     thread?.activeRunId === group.runId && !thread.settledAt && !thread.archivedAt &&
     parent.isConnected && !parent.closing && threadOf(parent, owner) === threadId;
@@ -176,7 +203,17 @@ export function notice(tab, text, buttons) {
     });
     bar.append(button);
   }
-  tab.linkedBrowser.parentNode.before(bar);
+  const stack = tab.linkedBrowser.parentNode;
+  if (tab.hasAttribute("nostreka-view")) {
+    // Keep the status visible while consent or an error occupies the same grid row.
+    let notices = stack.parentNode.querySelector(":scope > .nostreka-agent-notices");
+    if (!notices) {
+      notices = node("div");
+      notices.className = "nostreka-agent-notices";
+      stack.before(notices);
+    }
+    notices.append(bar);
+  } else stack.before(bar);
   return bar;
 }
 
@@ -289,6 +326,7 @@ function stopActor(item) {
 }
 
 function hold(item) {
+  revokePending(item);
   if (item.held) return item.stopping;
   item.held = true;
   item.tab.removeAttribute("nostreka-current");
@@ -299,6 +337,7 @@ function hold(item) {
     if (item.personal) blockInput(item, false);
     if (attached(item) && !item.group?.login) showControls(item);
   });
+  updateParent(item.parent);
   return item.stopping;
 }
 
@@ -340,7 +379,6 @@ async function pauseForLogin(item) {
   for (const row of members(group)) releaseDevServer(row);
   showGroup(group);
   if (group.browserId) stopped.push(stopChannel(group));
-  else requests.get(requestKey(group.owner, group.threadId))?.();
   try {
     await Promise.all(stopped);
   } catch {
@@ -364,6 +402,7 @@ function returnTab(item) {
   blockInput(next, false);
   showControls(next);
   bindCurrent(next);
+  updateParent(next.parent);
 }
 
 async function giveBack(item) {
@@ -380,8 +419,9 @@ async function giveBack(item) {
   try {
     if (!group.browserId) {
       // Discard requests queued before handoff, including open without a tab ID.
+      const epoch = browserGrantEpoch(owner, threadId, runId);
       const ready = await broker("resumeBrowserTabs", { environmentId: owner.environmentId, threadId, runId });
-      if (ready !== true || !current(group) || group.login !== login || !tabs.every(attached)) {
+      if (ready !== true || !epoch.current() || !current(group) || group.login !== login || !tabs.every(attached)) {
         return endGroup(group);
       }
       delete group.login;
@@ -420,27 +460,35 @@ function release(item) {
   }
   tab.removeAttribute("nostreka-collapsed");
   tab.removeAttribute("aria-description");
+  updateParent(item.parent);
 }
 
 function endGroup(group, notify = true, settled = false) {
   if (!groups.delete(group)) return;
+  revokePending(group);
   for (const item of members(group)) {
     release(item);
     if (settled && !item.personal && !item.held && item.control)
       item.tab.ownerDocument.defaultView.gBrowser.removeTab(item.tab, { animate: false });
   }
+  updateParent(group.parent);
   if (notify && group.browserId && !group.login) stopChannel(group).catch(() => {});
 }
 
 function endAccess(item) {
   if (item.group) endGroup(item.group);
-  else release(item);
+  else if (pages.has(item.id)) {
+    revokePending(item);
+    release(item);
+  }
 }
 
 function createGroup(parent, owner, threadId, runId, access, browserId) {
-  const { account, routeId } = owner;
+  const { account } = owner;
+  const routeId = owner.browserRouteId ?? owner.routeId;
   const group = { parent, owner, threadId, runId, access, browserId, account, routeId };
   groups.add(group);
+  updateParent(parent);
   return group;
 }
 
@@ -578,8 +626,6 @@ function ask(parent, request, uri, existingOwner) {
       ? "Agent będzie mógł czytać i obsługiwać tę kartę" : "Let the agent read and interact with this tab";
     parent.setAttribute("nostreka-request", "true");
     const timer = setTimeout(cancel, Math.max(1, timeoutMs - 500));
-    cancel.owner = owner;
-    cancel.runId = thread.activeRunId;
     requests.set(key, cancel);
     requestByTab.set(parent, cancel);
     win.addEventListener("unload", cancel, { once: true });
@@ -744,7 +790,7 @@ export function browserStarted({ environmentId, browserId, scope, watchUrl, pers
   const owner = hostFor(environmentId);
   const { threadId, runId, access } = scope;
   const thread = owner?.threads.get(threadId);
-  if (!owner?.ready || owner === host || !browserId || !runId || thread?.activeRunId !== runId ||
+  if (!owner?.ready || (owner === host && !owner.browserRouteId) || !browserId || !runId || thread?.activeRunId !== runId ||
       thread.archivedAt || thread.settledAt || !["watch", "control"].includes(access)) return false;
   const existing = groupFor(owner, threadId);
   const offer = offers.get(browserId);
@@ -753,6 +799,7 @@ export function browserStarted({ environmentId, browserId, scope, watchUrl, pers
         offer.owner !== owner || offer.threadId !== threadId || offer.runId !== runId ||
         offer.access !== access || !offer.current()) return false;
     offers.delete(browserId);
+    offer.connected();
     const group = createGroup(offer.parent, owner, threadId, runId, access, browserId);
     group.personalTab = true;
     try {
@@ -783,17 +830,28 @@ export function browserStarted({ environmentId, browserId, scope, watchUrl, pers
 }
 
 export function browserAccess(environmentId, threadId) {
-  const group = groupFor(hostFor(environmentId), threadId);
-  if (!group?.browserId || !current(group)) return null;
-  return { browserId: group.browserId, access: group.access,
-    paused: !!group.login || !!(group.personalTab && members(group)[0]?.held) };
+  const owner = hostFor(environmentId);
+  const runId = owner?.threads.get(threadId)?.activeRunId;
+  if (!runId) return null;
+  const group = groupFor(owner, threadId);
+  // Launcher shares belong to the run, outside its isolated tab group.
+  const children = Array.from(pages.values()).filter(item =>
+    item.owner === owner && item.threadId === threadId && attached(item));
+  if (!children.length && (!group || !current(group))) return null;
+  return { access: group?.access ?? (children.some(item => item.control) ? "control" : "watch"),
+    personal: children.some(item => item.personal), isolated: !!group && !group.personalTab,
+    end: () => {
+      if (owner.threads.get(threadId)?.activeRunId === runId) endBrowserAccess(threadId, false, owner);
+    },
+    held: children.length === 1 && children[0].held,
+    paused: !!group?.login || (children.length > 0 && children.every(item => item.personal && item.held)) };
 }
 
 function stopChannel({ owner, threadId, browserId }) {
   return broker("stopBrowserTabs", { environmentId: owner.environmentId, threadId, browserId });
 }
 
-export function stopBrowserAccess(browserId) {
+function stopBrowserAccess(browserId) {
   if (!browserId) return;
   for (const group of groups) if (group.browserId === browserId) endGroup(group);
 }
@@ -812,12 +870,12 @@ export async function browserRequest(request, { environmentId, browserId }) {
     if (group?.browserId !== browserId ||
         (group.access !== "control" && !["status", "snapshot", "waitFor"].includes(operation)) ||
         input.profileId === "shared") failure();
-  } else if (owner !== host) failure();
+  } else if (owner !== host || owner.browserRouteId || group?.browserId) failure();
   const parent = group?.parent ?? findParent(threadId, owner);
   if (!parent) failure();
   const list = [];
   for (const page of pages.values()) {
-    if (page.owner !== owner || page.threadId !== threadId || !attached(page)) continue;
+    if (page.owner !== owner || page.threadId !== threadId || (browserId && page.group !== group) || !attached(page)) continue;
     if (page.session && page.session !== agentSessionId) {
       if (page.personal) endAccess(page);
       continue;
@@ -849,8 +907,9 @@ export async function browserRequest(request, { environmentId, browserId }) {
     if (newTab) {
       if (list.length >= 12 || pages.size >= 36) failure();
       if (shared) {
+        const epoch = browserGrantEpoch(owner, threadId, runId);
         const control = await ask(parent, request, uri);
-        if (control === null || owner.threads.get(threadId)?.activeRunId !== runId ||
+        if (control === null || !epoch.current() || owner.threads.get(threadId)?.activeRunId !== runId ||
             groupFor(owner, threadId) !== group || group?.login || (tabId && !live(item))) failure();
         item = openChild(parent, request, uri, control);
       } else {
@@ -922,6 +981,8 @@ export async function browserRequest(request, { environmentId, browserId }) {
 
 export function browserStopped(frame) {
   for (const group of groups) {
+    // The launcher stream can finish after a Fleet opening has taken its place.
+    if (frame?.direct && group.browserId) continue;
     if (frame?.browserId) {
       if (group.browserId !== frame.browserId) continue;
       // The stop we requested for sign-in ends the channel, not the held tabs.
@@ -929,9 +990,12 @@ export function browserStopped(frame) {
     } else if (frame && group.owner.environmentId !== frame.environmentId) continue;
     endGroup(group, false);
   }
-  if (!frame?.browserId) {
-    for (const cancel of requests.values()) {
-      if (!frame || cancel.owner.environmentId === frame.environmentId) cancel();
+  if (frame?.browserId) {
+    offers.delete(frame.browserId);
+  } else {
+    for (const epoch of grantEpochs.values()) {
+      if (frame?.direct && !epoch.direct) continue;
+      if (!frame || epoch.owner.environmentId === frame.environmentId) revokePending(epoch);
     }
   }
   if (!frame || (!frame.browserId && frame.environmentId === host.environmentId)) {
@@ -944,8 +1008,8 @@ export function endBrowserAccess(threadId, settled = false, owner = host, active
   const thread = owner.threads.get(threadId);
   settled ||= !!(thread?.settledAt || thread?.archivedAt);
   if (group && (settled || group.runId !== activeRunId)) endGroup(group, true, settled);
-  const cancel = requests.get(requestKey(owner, threadId));
-  if (cancel && (settled || cancel.runId !== activeRunId)) cancel();
+  const epoch = grantEpochs.get(requestKey(owner, threadId));
+  if (epoch?.owner === owner && (settled || epoch.runId !== activeRunId)) revokePending(epoch);
   if (owner !== host) return;
   for (const item of pages.values()) {
     if (!item.group && item.threadId === threadId && (settled || item.runId !== activeRunId)) release(item);
@@ -955,7 +1019,8 @@ export function endBrowserAccess(threadId, settled = false, owner = host, active
 export function detachBrowserTabs(tab) {
   for (const group of groups) if (group.parent === tab) endGroup(group);
   const ref = sharedReference(tab);
-  if (ref?.threadId) requests.get(requestKey(ref, ref.threadId))?.();
+  const epoch = ref?.threadId && grantEpochs.get(requestKey(ref, ref.threadId));
+  if (epoch) revokePending(epoch);
   for (const row of pages.values()) if (row.parent === tab) endAccess(row);
 }
 
@@ -987,7 +1052,7 @@ function shareTarget(parent) {
   if (!owner?.ready || !runId || thread.archivedAt || thread.settledAt ||
       requests.has(requestKey(owner, threadId))) return;
   const group = groupFor(owner, threadId);
-  if (group?.login || (owner !== host && (group || !activeBrowserRun(owner, threadId, runId)))) return;
+  if (group?.login || ((owner !== host || owner.browserRouteId) && (group || !activeBrowserRun(owner, threadId, runId)))) return;
   return { parent, owner, threadId, runId, title: thread.title };
 }
 
@@ -996,6 +1061,7 @@ function shareTab({ tab, parent, access }, group) {
   entry.origin = tab.linkedBrowser.currentURI.prePath;
   tab.setAttribute("nostreka-child", "true");
   refreshSyncedChildren(tab);
+  updateParent(parent);
   try {
     bind(entry).then(ok => { if (!ok) endAccess(entry); }, () => endAccess(entry));
   } catch (error) {
@@ -1006,7 +1072,8 @@ function shareTab({ tab, parent, access }, group) {
 
 async function offer(tab, target) {
   const { parent, owner, threadId, runId } = target;
-  const { account, routeId } = owner;
+  const { account } = owner;
+  const routeId = owner.browserRouteId ?? owner.routeId;
   const win = tab.ownerDocument.defaultView;
   const browser = tab.linkedBrowser;
   const document = browser.browsingContext?.currentWindowGlobal;
@@ -1015,14 +1082,16 @@ async function offer(tab, target) {
   const current = () => {
     const row = shareTarget(parent);
     return Date.now() < expires && row?.owner === owner && row.threadId === threadId && row.runId === runId &&
-      owner.account === account && owner.routeId === routeId && !win.closed && parent.ownerDocument === win.document &&
+      owner.account === account && (owner.browserRouteId ?? owner.routeId) === routeId && !win.closed && parent.ownerDocument === win.document &&
       tab.ownerDocument === win.document && tab.linkedBrowser === browser && canShare(tab) &&
       document === browser.browsingContext?.currentWindowGlobal && uri.equals(browser.currentURI);
   };
   if (!current()) return;
+  const epoch = browserGrantEpoch(owner, threadId, runId);
   win.gBrowser.selectedTab = tab;
   let pending, connecting;
   const cancel = () => {
+    epoch.connecting.delete(cancel);
     connecting.remove();
     requestByTab.delete(tab);
     if (!pending) return;
@@ -1031,13 +1100,14 @@ async function offer(tab, target) {
   };
   try {
     const control = await ask(tab, { threadId, timeoutMs: 60_000 }, uri, owner);
-    if (control === null || !current() || win.gBrowser.selectedTab !== tab) return;
+    if (control === null || !epoch.current() || !current() || win.gBrowser.selectedTab !== tab) return;
     const access = control ? "control" : "watch";
     connecting = notice(tab, pl ? "Łączę z agentem…" : "Connecting to agent…", [[pl ? "Anuluj" : "Cancel", cancel]]);
     requestByTab.set(tab, cancel);
-    const selected = () => requestByTab.get(tab) === cancel && current() && win.gBrowser.selectedTab === tab;
-    const offer = { ...target, tab, access, current: selected };
-    if (owner === host) {
+    epoch.connecting.add(cancel);
+    const selected = () => epoch.current() && requestByTab.get(tab) === cancel && current() && win.gBrowser.selectedTab === tab;
+    const offer = { ...target, tab, access, current: selected, connected: () => epoch.connecting.delete(cancel) };
+    if (owner === host && !owner.browserRouteId) {
       // Discard queued local requests from before the user chose the tab.
       const ready = await broker("resumeBrowserTabs", { environmentId: owner.environmentId, threadId, runId });
       if (ready !== true) failure();
@@ -1056,6 +1126,7 @@ async function offer(tab, target) {
       [["OK", () => bar.remove()]]);
     win.setTimeout(() => bar.remove(), 6000);
   } finally {
+    epoch.connecting.delete(cancel);
     if (requestByTab.get(tab) === cancel) requestByTab.delete(tab);
     connecting?.remove();
     offers.delete(pending);
@@ -1128,10 +1199,32 @@ function follow(parent, page) {
 function activePage(item) {
   if (!live(item)) failure();
   if (!item.tab.hasAttribute("nostreka-child")) return;
-  for (const other of childrenOf(item.parent))
-    other.tab.toggleAttribute("nostreka-current", other === item);
+  if (!item.tab.hasAttribute("nostreka-current")) {
+    for (const other of childrenOf(item.parent))
+      other.tab.toggleAttribute("nostreka-current", other === item);
+    updateParent(item.parent);
+  }
   const previous = followedTab(item.parent);
   if (previous && !byTab.get(previous)?.held) follow(item.parent, item.tab);
+}
+
+// Keep the target in chrome. A stale button cannot act on a replacement tab.
+export function browserActions(parent) {
+  const children = childrenOf(parent).filter(attached);
+  const target = children.find(p => p.tab.hasAttribute("nostreka-current")) || children.at(-1);
+  const watching = followedTab(parent);
+  const actions = {};
+  if (target && !parent.pinned && (!parent.splitView || watching)) {
+    const label = watching ? (pl ? "Przestań śledzić" : "Stop following") : (pl ? "Śledź agenta" : "Follow agent");
+    actions.follow = [label, () => {
+      if (attached(target)) follow(parent, watching ? null : target.tab);
+      updateParent(parent);
+    }];
+  }
+  if (target?.control && live(target)) {
+    actions.takeOver = [pl ? "Przejmij kartę" : "Take over tab", () => takeOver(target)];
+  }
+  return actions;
 }
 
 function sharingMenu(win, addRemoteWatch) {
@@ -1158,9 +1251,7 @@ function sharingMenu(win, addRemoteWatch) {
   stop.id = "nostreka-stop-sharing";
   const track = action(context, "Follow agent", () => {
     const parent = win.TabContextMenu.contextTab;
-    const children = childrenOf(parent);
-    const target = children.find((p) => p.tab.hasAttribute("nostreka-current")) || children.at(-1);
-    if (target) follow(parent, followedTab(parent) ? null : target.tab);
+    browserActions(parent).follow?.[1]();
   });
   track.id = "nostreka-follow-agent";
   const visible = (parent, children) => !parent.hasAttribute("nostreka-folded") &&
@@ -1184,9 +1275,9 @@ function sharingMenu(win, addRemoteWatch) {
       ? item.held ? (pl ? "Zakończ dostęp" : "End access") : (pl ? "Przejmij kartę" : "Take over tab")
       : (pl ? "Zakończ udostępnianie" : "Stop sharing");
     const children = childrenOf(tab);
-    const watching = followedTab(tab);
-    track.hidden = !children.length || (tab.splitView && !watching) || tab.pinned;
-    track.label = watching ? (pl ? "Przestań śledzić" : "Stop following") : (pl ? "Śledź agenta" : "Follow agent");
+    const tracking = browserActions(tab).follow;
+    track.hidden = !tracking;
+    if (tracking) track.label = tracking[0];
     collapse.hidden = !children.length || children.some((p) => p.tab.splitView);
     collapse.label = visible(tab, children)
       ? (pl ? "Ukryj karty agenta" : "Hide agent tabs")
@@ -1278,7 +1369,8 @@ function shareByDragging(win) {
 
 if (containers.size) SessionStore.promiseAllWindowsRestored.then(() => removeEmptyContainers());
 
-export function initBrowser(win, addRemoteWatch) {
+export function initBrowser(win, addRemoteWatch, onChange) {
+  updates.set(win, onChange);
   sharingMenu(win, addRemoteWatch);
   shareByDragging(win);
   // Cover input routed to the browser before a new document actor is ready.

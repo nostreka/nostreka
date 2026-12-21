@@ -17,11 +17,13 @@ export function stream(threadId, tab, canvas, handlers) {
   };
   let stopWatchingSize, watchSize, socketSize;
   const queue = [];
+  const viewer = handlers.viewer?.(send);
   const drop = () => call("threadMediaClose", { id }).catch(() => {});
   function close() {
     if (stopped) return;
     stopped = true;
     stopWatchingSize?.();
+    viewer?.detach();
     replies.clear();
     queue.length = 0;
     parts = [];
@@ -71,8 +73,10 @@ export function stream(threadId, tab, canvas, handlers) {
 
   async function draw(message) {
     if (message.start) parts = [];
-    parts.push(message.bytes ?? (Uint8Array.fromBase64 ? Uint8Array.fromBase64(message.base64) :
-      Uint8Array.from(atob(message.base64), c => c.charCodeAt(0))));
+    const bytes = message.bytes ?? (Uint8Array.fromBase64 ? Uint8Array.fromBase64(message.base64) :
+      Uint8Array.from(atob(message.base64), c => c.charCodeAt(0)));
+    if (message.gecko) return viewer.receive(message, new Uint8Array(bytes));
+    parts.push(bytes);
     if (message.more) return;
     const type = tab.kind === "device" ? "image/png" : "image/jpeg";
     const blob = new Blob(parts, { type });
@@ -99,7 +103,8 @@ export function stream(threadId, tab, canvas, handlers) {
 
   async function open() {
     socketSize = tab.kind === "preview" ? size() : undefined;
-    ({ id, pipelined } = await call("threadMediaOpen", { threadId, tab, size: socketSize }));
+    const render = viewer ? "gecko-v1" : undefined;
+    ({ id, pipelined } = await call("threadMediaOpen", { threadId, tab, size: socketSize, render }));
     if (stopped) return drop();
     // Capture limits are fixed at socket open. Reopen a watch after a substantial
     // resize, but never interrupt control (especially private sign-in) to do so.
@@ -135,7 +140,7 @@ export function stream(threadId, tab, canvas, handlers) {
   // Two outstanding reads overlap the round trip and image decode. Independent
   // web requests can finish out of order, including across a control change.
   const replies = new Map();
-  let next = 0, draining = false;
+  let next = 0, draining = false, lastControl = -1;
   function poll() {
     void request("threadMediaRead", { id, pipelined }).then(receive).catch(fail);
   }
@@ -152,7 +157,16 @@ export function stream(threadId, tab, canvas, handlers) {
         incoming.code === 4503 ? t("The host browser needs setup.", "Przeglądarka na hoście wymaga konfiguracji.") :
           disconnected);
     }
-    replies.set(pipelined ? reply.sequence : next, incoming);
+    // A revocation can overtake a large binary read. Retire the document
+    // immediately and ignore older grants when the missing read lands.
+    const sequence = pipelined ? reply.sequence : next;
+    if (incoming?.type === "control" && incoming.renderer === "gecko-v1" && sequence > lastControl) {
+      lastControl = sequence;
+      interactive = incoming.interactive;
+      watchSize(false);
+      handlers.control(incoming);
+    }
+    replies.set(sequence, incoming);
     if (draining) return;
     draining = true;
     while (!stopped && replies.has(next)) {
@@ -167,6 +181,7 @@ export function stream(threadId, tab, canvas, handlers) {
         case "frame": await draw(message); break;
         case "navigation": handlers.navigation(message); break;
         case "control":
+          if (message.renderer === "gecko-v1") break;
           if (!interactive && message.interactive) {
             // The new interaction socket may have attached to a different
             // document. Wait for its own pixels before accepting input.
@@ -194,5 +209,5 @@ export function stream(threadId, tab, canvas, handlers) {
     draining = false;
   }
   void open().catch(fail);
-  return { send, close, get id() { return id; } };
+  return { send, close, viewer, get id() { return id; } };
 }

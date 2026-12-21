@@ -10,6 +10,9 @@ export const previewPolicy = "sandbox allow-scripts; default-src 'none'; script-
   "style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob:; " +
   "frame-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
 
+export const geckoPolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; " +
+  "style-src 'unsafe-inline'; img-src data: blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
+
 const types = { js: "text/javascript", css: "text/css", html: "text/html", svg: "image/svg+xml", woff2: "font/woff2", txt: "text/plain" };
 const view = new URL("./view/", import.meta.url);
 
@@ -98,7 +101,7 @@ export async function pages() {
     const csp = file ? "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; " +
       "frame-src 'self' blob:; worker-src blob:; font-src data:; media-src blob: data:;" :
       "script-src 'self'; style-src 'self'; frame-src 'self' blob:; font-src 'self';";
-    response.setHeader("Content-Security-Policy", path === "/preview.html" ? previewPolicy :
+    response.setHeader("Content-Security-Policy", path === "/preview.html" ? previewPolicy : path === "/gecko.html" ? geckoPolicy :
       "default-src 'none'; img-src 'self' blob: data:; base-uri 'none'; " +
       "frame-ancestors 'none'; form-action 'none'; " + csp);
     response.setHeader("X-Content-Type-Options", "nosniff");

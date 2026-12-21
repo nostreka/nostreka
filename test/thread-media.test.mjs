@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
+import { geckoViewer } from "../client/view/gecko-viewer.js";
 import { bindInput } from "../client/view/thread-media-input.js";
 import { mediaSession } from "../client/thread-media.mjs";
 
@@ -217,4 +218,69 @@ test("preview keeps queued 1012 and 4404 close codes when a socket closes before
   assert.equal((await upgrade.read()).controller, "unclaimed");
   await upgrade.send({ type: "takeControl", private: false });
   assert.deepEqual(await upgrade.read(), { type: "closed", code: 4404 });
+});
+
+// A control update between two patches must neither overwrite a chunk nor let old input cross a grant.
+test("Gecko keeps every binary chunk and binds input to confirmed control", async t => {
+  const watch = channel(), input = channel();
+  const host = { openMedia(options) {
+    assert.equal(options.render, "gecko-v1");
+    return options.interactive ? input : watch;
+  } };
+  const session = await mediaSession(host, "thread", { kind: "preview", tabId: "tab" }, undefined, undefined, "gecko-v1");
+  t.after(() => session.close());
+  const control = { type: "control", renderer: "gecko-v1", generation: 1, controller: "agent", canOperate: false, private: false };
+  watch.receive(control);
+  const { epoch } = await session.read();
+  const attach = { type: "gecko", id: 1, command: { op: "attach" } };
+  await session.send({ ...attach, epoch });
+  await assert.rejects(session.send({ ...attach, epoch, command: { op: "sync", scroll: true } }));
+  const first = new Uint8Array(512 * 1024).fill(7);
+  watch.receive({ type: "gecko", id: 1, bytes: first.length + 1 });
+  watch.receive(first.buffer);
+  watch.receive({ ...control, newTabScope: "shared" });
+  watch.receive(Uint8Array.of(9).buffer);
+  assert.equal((await session.read()).epoch, epoch);
+  const head = await session.read(undefined, true), end = await session.read();
+  assert.deepEqual([head.gecko, head.start, head.more, end.gecko, end.start, end.more], [1, true, true, 1, false, false]);
+  assert.deepEqual(head.bytes, Buffer.from(first));
+  assert.equal(end.base64, "CQ==");
+  assert.deepEqual(watch.sent, [attach, { type: "ack" }, { type: "ack" }]);
+  await session.send({ type: "takeControl", private: true });
+  const profile = { type: "gecko", id: 2, command: { op: "profile", scope: "shared" } };
+  await session.send({ ...profile, epoch });
+  input.receive({ ...control, generation: 2, private: true, controller: "you", canOperate: true });
+  const grant = await session.read();
+  await session.send({ ...profile, epoch: grant.epoch });
+  input.receive({ ...control, generation: 3 });
+  await session.send({ ...profile, epoch: grant.epoch });
+  assert.deepEqual(input.sent, [{ type: "takeControl", private: true }, profile]);
+});
+
+// A replacement document may reuse the same local ID while the previous reply is still in flight.
+test("the sandbox receives only its own complete Gecko replies", { timeout: 3000 }, async t => {
+  const sent = [];
+  const viewer = geckoViewer(message => sent.shift().resolve(message));
+  t.after(() => viewer.detach());
+  let port;
+  const target = { postMessage(message, origin, ports) {
+    assert.deepEqual(message, { type: "remote-tabs", interactive: false });
+    assert.equal(ports.length, 1);
+    [port] = ports;
+  } };
+  async function attach(epoch) {
+    viewer.attach(target, epoch, false);
+    const ready = Promise.withResolvers();
+    sent.push(ready);
+    port.postMessage({ id: 1, command: { op: "attach" } });
+    return (await ready.promise).id;
+  }
+  const old = await attach(1), current = await attach(2);
+  const reply = () => new Promise(resolve => { port.onmessage = ({ data }) => resolve(data); });
+  port.postMessage({ id: 2, command: { op: "wheel" } });
+  assert.deepEqual(await reply(), { id: 2, error: "refused" });
+  viewer.receive({ gecko: old, total: 4, start: true }, Uint8Array.of(0, 0, 0, 0));
+  viewer.receive({ gecko: current, total: 7, start: true, more: true }, Uint8Array.of(0, 0, 0, 2));
+  viewer.receive({ gecko: current, total: 7 }, Uint8Array.of(123, 125, 255));
+  assert.deepEqual(await reply(), { id: 1, raw: Uint8Array.of(0, 0, 0, 2, 123, 125, 255).buffer });
 });

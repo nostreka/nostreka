@@ -159,8 +159,9 @@ test("Connect relays media in host order and closes the host socket on abort", {
   const { host: peer } = await remote(device.channel);
   const control = new AbortController();
   const socket = await peer.openMedia({ threadId: "thread", tabId: "tab", interactive: true,
-    maxWidth: 2560, maxHeight: 1600, quality: 100 }, control.signal);
+    maxWidth: 2560, maxHeight: 1600, quality: 100, render: "gecko-v1" }, control.signal);
   const [, , query] = host.log.find(([kind]) => kind === "WS");
+  assert.equal(query.render, "gecko-v1");
   assert.deepEqual([query.maxWidth, query.maxHeight, query.quality], ["1280", "800", "72"]);
   const events = collect(socket);
   await until(() => events.length >= 3);

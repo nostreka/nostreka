@@ -26,7 +26,7 @@
 
 dialog.guidance { width: min(520px, 100% - 24px); overflow-wrap: anywhere; }
 .guidance label { gap: 5px; font-size: 13px; font-weight: 550; }
-.guidance :is(input, textarea) { font-size: 15px; font-weight: 400; }
+.guidance :is(input, textarea, select) { font-size: 15px; font-weight: 400; }
 .guidance input:read-only { background: var(--fog); }
 .guidance textarea { min-height: 100px; }
 .guidance .guidance-share {
@@ -54,7 +54,6 @@ dialog.guidance { width: min(520px, 100% - 24px); overflow-wrap: anywhere; }
 .guidance-source .warning { border-inline-start: 2px solid currentColor; padding-inline-start: 10px; }
 .guidance-git > p:empty { display: none; }
 .guidance-git h3 { font-size: 15px; }
-.guidance-git select { font-weight: 400; font-size: 15px; }
 .guidance-section > .row { border-bottom: 1px solid var(--line); }
 .guidance-section h3 { font-size: 15px; }
 .guidance .guidance-entry { width: 100%; padding-inline: 5px; }

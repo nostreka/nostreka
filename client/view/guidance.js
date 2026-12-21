@@ -15,6 +15,56 @@ const applies = () => el("small", "", t("Changes apply from your next message. W
 const builtIn = t("Built-in", "wbudowane");
 const readOnly = t("Read only", "Tylko do odczytu");
 
+const recipients = t("Recipients", "Odbiorcy");
+const audiences = {
+  tet: t("Tet", "Tet"),
+  work: t("Work agents", "Agenci roboczy"),
+  all: t("Tet and work agents", "Tet i agenci roboczy"),
+};
+const modes = { always: t("Standing rule", "Stała zasada"), skill: t("On-demand skill", "Umiejętność na żądanie") };
+
+function audience(roles) {
+  if (typeof roles === "string") return roles;
+  return roles.tet && roles.work ? "all" : roles.tet ? "tet" : "work";
+}
+
+function roleLabel(roles, compact = false) {
+  if (!roles) return;
+  if (compact || typeof roles === "string") return audiences[audience(roles)];
+  return ["tet", "work"].filter(role => roles[role]).map(role =>
+    audiences[role] + " — " + modes[roles[role]]).join(" · ");
+}
+
+function rolePicker(fields, kind, initial) {
+  function select(options, value) {
+    return el("select", "", ...Object.entries(options).map(([key, label]) =>
+      Object.assign(el("option", "", label), { value: key, selected: key === value })));
+  }
+  const scope = select(audiences, audience(initial));
+  const defaultMode = kind === "skill" ? "skill" : "always";
+  const advanced = details(t("Delivery by recipient", "Sposób użycia dla każdego odbiorcy"));
+  const controls = ["tet", "work"].map(role => {
+    const mode = select(modes, initial[role] || defaultMode);
+    const label = el("label", "stack", audiences[role], mode);
+    advanced.append(label);
+    return { role, mode, label };
+  });
+  function update() {
+    for (const { role, label } of controls) label.hidden = scope.value !== "all" && scope.value !== role;
+  }
+  scope.onchange = update;
+  update();
+  advanced.open = typeof initial === "object";
+  fields.append(el("label", "stack", recipients, scope), advanced);
+  return () => {
+    const enabled = controls.filter(({ label }) => !label.hidden);
+    if (scope.value === audience(initial) && enabled.every(({ role, mode }) =>
+      mode.value === (initial[role] || defaultMode))) return initial;
+    if (enabled.every(({ mode }) => mode.value === defaultMode)) return scope.value;
+    return Object.fromEntries(enabled.map(({ role, mode }) => [role, mode.value]));
+  };
+}
+
 function sourceLabel(row, settings) {
   if (row.sourceKind === "bundled") return builtIn;
   if (row.sourceKind === "repo") return settings ? t("repo · read-only", "repo · tylko do odczytu") : readOnly;
@@ -53,8 +103,9 @@ function details(label, ...children) {
   return el("details", "guidance-preview", el("summary", "", label), ...children);
 }
 
-function entryText(row, label) {
+function entryText(row, label, showRoles = false) {
   const block = el("section", "guidance-text", label && el("small", "", label),
+    showRoles && row.forRoles && el("small", "", roleLabel(row.forRoles)),
     row.purpose && el("p", "passage", row.purpose), el("p", "passage", row.instructions));
   for (const [path, text] of Object.entries(row.files ?? {}))
     block.append(details(path, el("p", "passage", text)));
@@ -69,11 +120,15 @@ export function changeText({ before, after, action, status }, proposed = false) 
     return el("small", "", disable ? t("Enabled → Disabled", "Włączono → Wyłączono") :
       t("Disabled → Enabled", "Wyłączono → Włączono"));
   }
+  const previous = roleLabel(before?.forRoles);
+  const next = roleLabel(after?.forRoles ?? (proposed && after && (before ? before.forRoles : "all")));
+  const scope = previous && next && previous !== next ? previous + " → " + next : next ?? (!after && previous);
   if (before) parts.push(entryText(before, t("Before", "Przed zmianą")));
   if (after) parts.push(entryText(after, proposed ? t("Proposed", "Propozycja") : t("Saved", "Zapisano")));
   if (action === "remove") parts.push(el("p", "", proposed ? remove : t("Removed", "Usunięto")));
-  return !proposed && parts.some(p => p.textContent.length > 240 || p.querySelector("details")) ?
+  const body = !proposed && parts.some(p => p.textContent.length > 240 || p.querySelector("details")) ?
     details(t("Show changes", "Pokaż zmiany"), ...parts) : parts;
+  return scope ? [el("p", "", el("strong", "", recipients), " · ", scope), ...[body].flat()] : body;
 }
 
 function explanation(why, settings) {
@@ -81,8 +136,7 @@ function explanation(why, settings) {
   const source = repo ? settings ? t("Git repo", "Repozytorium Git") : readOnly :
     why.sourceKind === "bundled" ? builtIn : t("Personal", "Własne");
   const role = why.role === "tet" ? "Tet" : t("Work agent", "Agent roboczy");
-  const mode = why.deliveryMode === "skill" ? t("On-demand skill", "Umiejętność na żądanie") :
-    t("Standing rule", "Stała zasada");
+  const mode = modes[why.deliveryMode];
   const body = el("div", "guidance-why",
     el("p", "", [source, role, mode, why.invocation === "explicit" && t("Manual only", "Tylko ręcznie")].filter(Boolean).join(" · ")));
   if (repo && settings) body.append(repository(why));
@@ -174,7 +228,7 @@ export async function guidance(state, settings, intent, page) {
             opened = row;
             listScroll = box.scrollTop;
             inspect(row);
-          }, sourceLabel(row, settings));
+          }, [roleLabel(row.forRoles, true), sourceLabel(row, settings)].filter(Boolean).join(" · "));
         if (opened && sameEntry(row, opened)) returnFocus = entry;
         return entry;
       }));
@@ -211,6 +265,7 @@ export async function guidance(state, settings, intent, page) {
       entryText(row);
     const repo = row.sourceKind === "repo";
     show(back(), el("div", "", el("h3", "", row.name), label && el("small", "", label)),
+      row.forRoles && el("small", "", recipients, " · ", roleLabel(row.forRoles)),
       repo && (settings ? repository(row) : row.sourceHostName && el("small", "", row.sourceHostName)),
       body, !repo && applies(), controls.childElementCount && controls);
   }
@@ -241,8 +296,8 @@ export async function guidance(state, settings, intent, page) {
       t("The current version is read-only. You can’t apply this draft here.",
         "Obecna wersja jest tylko do odczytu. Nie możesz tu zastosować szkicu.") : changedLabel),
       el("div", "guidance-compare",
-        row ? entryText(row, t("Current version", "Obecna wersja")) : el("p", "", t("Removed", "Usunięto")),
-        change.action === "save" ? entryText(change, t("Your draft", "Twój szkic")) : el("p", "", action)),
+        row ? entryText(row, t("Current version", "Obecna wersja"), true) : el("p", "", t("Removed", "Usunięto")),
+        change.action === "save" ? entryText(change, t("Your draft", "Twój szkic"), true) : el("p", "", action)),
       el("div", "row wrap end", button(t("Discard draft", "Porzuć szkic"), () => {
         if (draft) session.discard(draft);
         list();
@@ -263,6 +318,7 @@ export async function guidance(state, settings, intent, page) {
     }
     const name = input(t("Name", "Nazwa"), original?.name, 160);
     name.readOnly = !!original;
+    const forRoles = rolePicker(fields, kind, original?.forRoles ?? (isSkill ? "work" : "all"));
     const purpose = isSkill && input(t("When to use", "Kiedy używać"), original?.purpose, 1024);
     const instructions = input(isSkill ? t("Steps", "Kroki") : t("Content", "Treść"), original?.instructions);
     const files = Object.entries(original?.files ?? {}).map(([path, text]) => {
@@ -271,7 +327,8 @@ export async function guidance(state, settings, intent, page) {
       return [path, node];
     });
     const submit = button(t("Save", "Zapisz"), () => {
-      const change = { action: "save", kind, name: name.value.trim(), instructions: instructions.value, baseRevision };
+      const change = { action: "save", kind, name: name.value.trim(), instructions: instructions.value,
+        forRoles: forRoles(), baseRevision };
       if (!original && session.snapshot().data.entries.some(row => sameEntry(row, change)))
         throw new Error(t("Edit the existing entry with this name.", "Edytuj istniejący wpis o tej nazwie."));
       if (isSkill) {
@@ -409,7 +466,7 @@ export async function guidance(state, settings, intent, page) {
     if (showAll) showAll.open = !!expanded;
     show(status && message, offline && el("small", "", cachedLabel(at)),
       ...drafts.map(draft => choice(draft.name, draft.id === conflict?.id ? changedLabel : pendingLabel, "file",
-        () => offline ? show(back(), el("h3", "", draft.name), entryText(draft), el("small", "", pendingLabel),
+        () => offline ? show(back(), el("h3", "", draft.name), entryText(draft, pendingLabel, true),
           button(t("Discard draft", "Porzuć szkic"), () => { session.discard(draft); list(); }, "secondary")) :
           compare(draft, draft))),
       ...(page ? (data.proposals ?? []).map(row => {

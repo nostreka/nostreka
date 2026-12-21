@@ -552,6 +552,7 @@ test("the contact lists inactive metadata and previews only applicable content",
   const data = contactSnapshot(wire);
   assert.deepEqual(data.entries.map(row => row.name), ["active", "coding", "disabled"]);
   assert.deepEqual(activeEntries(data, true).map(row => row.instructions), ["Use PLN"]);
+  assert.equal(data.entries[1].forRoles, "work");
   assert.equal(data.entries[2].enabled, false);
   assert.equal(data.entries[2].editable, true);
 });

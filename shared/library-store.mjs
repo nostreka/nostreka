@@ -1100,6 +1100,7 @@ export function createLibraryStore(db, options = {}) {
               instructions: beforeEffective.instructions,
               files: beforeEffective.files ?? {},
               enabled: beforeEffective.enabled !== false,
+              forRoles: beforeEffective.forRoles,
             }
           : undefined;
       const restoreToBundled = !beforeNative && beforeEffective?.sourceKind === "bundled" && action === "save";
@@ -1113,6 +1114,7 @@ export function createLibraryStore(db, options = {}) {
             instructions: afterNative.body,
             files: parseJsonOr(afterNative.files_json, {}),
             enabled: afterNative.enabled !== 0,
+            forRoles: parseForRoles(afterNative.for_roles),
           }
         : afterEffective?.sourceKind === "bundled" && (action === "enable" || action === "disable")
           ? {
@@ -1120,6 +1122,7 @@ export function createLibraryStore(db, options = {}) {
               instructions: afterEffective.instructions,
               files: afterEffective.files ?? {},
               enabled: afterEffective.enabled !== false,
+              forRoles: afterEffective.forRoles,
             }
           : undefined;
       sql.run`DELETE FROM tet_guide_undo WHERE spaceId=${s}`;

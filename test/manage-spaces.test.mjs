@@ -2,8 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-// A library refresh must not replace the expanded disclosure and drop keyboard focus.
-test("Manage Spaces keeps the focused search summary across library revisions", async t => {
+async function renderSpaces(t) {
   function node(tag) {
     return { tag, children: [], dataset: {}, isConnected: true, setAttribute() {}, addEventListener() {},
       get firstElementChild() { return this.children[0]; },
@@ -28,6 +27,12 @@ test("Manage Spaces keeps the focused search summary across library revisions", 
   const view = spacesView(main, state);
   t.after(() => { view.dispose(); delete globalThis.window; delete globalThis.document; });
   view.update(state);
+  return { main, state, view };
+}
+
+// A library refresh must not replace the expanded disclosure and drop keyboard focus.
+test("Manage Spaces keeps the focused search summary across library revisions", async t => {
+  const { main, state, view } = await renderSpaces(t);
   const details = main.querySelector("details");
   details.open = true;
   details.querySelector("summary").focus();
@@ -39,4 +44,15 @@ test("Manage Spaces keeps the focused search summary across library revisions", 
   const moved = main.querySelectorAll("details")[1];
   assert.equal(moved.open, true);
   assert.equal(moved.querySelector("summary"), document.activeElement);
+});
+
+// Catalog updates must show agent edits and remove the description line when cleared.
+test("Manage Spaces follows description changes without leaving an empty line", async t => {
+  const { main, state, view } = await renderSpaces(t);
+  const update = description => {
+    view.update({ ...state, spaces: [{ ...state.spaces[0], description }] });
+    return main.querySelector("h3").parentElement;
+  };
+  assert.deepEqual(update("Travel plans").querySelector("p").children, ["Travel plans"]);
+  assert.equal(update("").querySelector("p"), null);
 });

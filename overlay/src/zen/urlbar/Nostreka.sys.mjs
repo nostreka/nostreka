@@ -667,7 +667,7 @@ function decorateState(entry, state) {
   if (view.mode === "tet") {
     view.jobPages = state.threadTabs;
     state.tetPopover = !entry.tab;
-    if (!entry.tab) state.tetSplitBlocked = tetSplitBlocked(entry.win);
+    if (!entry.tab) state.tetSplitBlocked = panels.get(entry.win).splitBlocked();
   }
   if (view.threadTab && view.threadTab.kind !== "agent") {
     state.threadTab = threadTabDescriptor(view);
@@ -1263,7 +1263,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "openTetTab":
       if (!tab) {
         const page = win.gBrowser.selectedTab;
-        if (params.beside && tetSplitBlocked(win)) return;
+        if (params.beside && tet.splitBlocked()) return;
         const target = tetTab(win, view);
         await focusTet(win, target);
         if (params.beside && !page.splitView) splitBeside(win, page, target);
@@ -1447,15 +1447,6 @@ function existingTetTab(win) {
   return tabs(win).find(tab => viewFor(tab)?.mode === "tet");
 }
 
-function tetSplitBlocked(win) {
-  const page = win.gBrowser.selectedTab;
-  const tet = existingTetTab(win);
-  if (page.pinned || tet?.pinned) return "pinned";
-  if (page.splitView || tet?.splitView || tet === page) return "split";
-  if (tet && (tet.hidden || page.getAttribute("zen-workspace-id") !== tet.getAttribute("zen-workspace-id"))) return "workspace";
-  return null;
-}
-
 function tetTab(win, { spaceId, originRef, focusId }) {
   const owner = homeHost();
   if (!owner || owner.denied) throw new Error("Tet unavailable");
@@ -1553,7 +1544,7 @@ function installPanel(win, button, locale) {
       ensureClient();
       const view = panelViews.get(browser);
       if (!view?.id || ownerOf(view) !== homeHost()) return mountTet(win, browser);
-      push(sessions.get(view.id), { type: "focus", tetSplitBlocked: tetSplitBlocked(win) });
+      push(sessions.get(view.id), { type: "focus", tetSplitBlocked: controller.splitBlocked() });
     },
   });
   panels.set(win, controller);
@@ -2862,12 +2853,12 @@ function pickSelection(win, pick, browser, quote) {
         !isContactThread(owner, ref.threadId) && spaceOf(ref) === spaceId);
       if (!allowed()) return unavailable();
       // Open the draft, including a recently closed tab, never an archived search hit.
-      if (row.tet && (beside || panels.get(win).full)) {
+      const panel = panels.get(win);
+      if (row.tet && panel.fullForSelection(pageTab, beside)) {
         tab = tetTab(win, { spaceId });
         await focusTab(win, tab);
       } else await row.open();
       if (!currentPage() || !allowed()) return unavailable();
-      const panel = panels.get(win);
       if (row.tet && !tab) {
         if (panelViews.get(panel.browser)?.originRef) mountTet(win, panel.browser, spaceId);
       } else {

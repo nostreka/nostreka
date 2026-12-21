@@ -35,7 +35,11 @@ add_task(async function test_tet_button_remembers_full_view() {
     ok(!panel.browser, "No popover was created");
     gBrowser.removeTab(tab, { animate: false });
     tab = null;
+    ok(panel.fullForSelection({ pinned: true }, true), "Blocked splits keep full mode");
     panel.full = false;
+    ok(!panel.fullForSelection({ pinned: true }, true), "A pinned page keeps the popup");
+    ok(!panel.fullForSelection({ splitView: true }, true), "An existing split keeps the popup");
+    ok(panel.fullForSelection({}, true), "An eligible page can open Tet beside it");
     button.click();
     ok(panel.browser && !panel.browser.hidden, "Explicitly shrinking restores the popup");
   } finally {

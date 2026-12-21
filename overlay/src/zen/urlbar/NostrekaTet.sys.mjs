@@ -121,6 +121,14 @@ export function installTet(win, button, { locale, created, removed, opened, curr
     return !!tab || Services.prefs.getBoolPref(fullPref, false);
   }
 
+  function splitBlocked(page = win.gBrowser.selectedTab) {
+    const tet = currentTab();
+    if (page.pinned || tet?.pinned) return "pinned";
+    if (page.splitView || tet?.splitView || tet === page) return "split";
+    if (tet && (tet.hidden || page.getAttribute("zen-workspace-id") !== tet.getAttribute("zen-workspace-id"))) return "workspace";
+    return null;
+  }
+
   function toggle() {
     if (button.hidden) return;
     prompt.hidden = true;
@@ -210,6 +218,10 @@ export function installTet(win, button, { locale, created, removed, opened, curr
     get full() { return full(currentTab()); },
     set full(value) {
       Services.prefs.setBoolPref(fullPref, value);
+    },
+    splitBlocked,
+    fullForSelection(page, beside) {
+      return this.full || (beside && !splitBlocked(page));
     },
     selected,
     prepare,

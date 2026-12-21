@@ -119,7 +119,7 @@ Before a queued message starts, choose **Withdraw** to remove it or **Withdraw a
 
 Select text on a web page and choose **Ask about selection**. Choose **New thread**, Tet or an existing thread. You can search, use the arrow keys and press Enter, or press Escape to cancel. The selection joins the draft alongside existing text and files. Nothing is sent until you send the message. Check **Include** in the draft to share the page link without credentials, query strings or fragments.
 
-Leave **Open beside the page** checked to open the draft in Zen Split View. For Tet, this selects the full view, as does opening a helper page from Tet. Uncheck it to use your current Tet view. Zen keeps unrelated splits intact. If the tabs are pinned, in different tab sets or cannot share a split, the draft opens normally.
+Leave **Open beside the page** checked to open the draft in Zen Split View. A successful split with Tet selects the full view. If the page is pinned, already in a split or in a different tab set from Tet, the draft opens in your current Tet view, just as it does when you uncheck the option. Zen keeps unrelated splits intact. Opening a helper page from Tet also selects the full view.
 
 Pasting multiple lines into the new tab field opens a draft, even while the local host is starting. If the host is unavailable, the browser keeps the draft encrypted in this profile. Leave the tab open to recover it after a browser restart. When the host connects, check the project before sending. If the selected project is gone, copy the text from the offline tab.
 

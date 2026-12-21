@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useLayoutEffect, useRef, useState } from "react";
 import { ArrowUpRight, ChevronDown, Globe, Reply, Square } from "lucide-react";
+import { CollapsibleUserMessageBody } from "../t3/TimelineUserMessageRow.jsx";
 import { TimelineRowTimestamp } from "../t3/TimelineRowParts.jsx";
 import { Attachment } from "./artifacts.jsx";
 import { ComposerPendingApprovalActions } from "../t3/ComposerPendingApprovalActions.jsx";
@@ -48,7 +49,7 @@ const helperEditor = replyEditor(t("Reply to the helper…", "Odpowiedz pomocnik
 const agentEditor = replyEditor(t("Reply to the agent…", "Odpowiedz agentowi…"));
 
 export function HelperReply({ helper, reply, links }) {
-  return <article className="assistant helper-reply" data-message={reply.id}>
+  return <article className="assistant helper-reply" tabIndex={-1} data-message={reply.id}>
     <div className="row">
       <strong>{t("Helper → you", "Pomocnik → Ty")}</strong>
       <button className="grow" title={helper.title} disabled={links.offline}
@@ -57,53 +58,67 @@ export function HelperReply({ helper, reply, links }) {
       </button>
       <TimelineRowTimestamp createdAt={reply.at} />
     </div>
-    <div dir="auto" className="helper-text">{reply.text}{reply.question && <>{"\n\n"}{reply.question}</>}</div>
+    {reply.text && <CollapsibleUserMessageBody focus={false}>
+      <div dir="auto" className="helper-text">{reply.text}</div>
+    </CollapsibleUserMessageBody>}
+    {reply.question && <div dir="auto" className="helper-text">{reply.question}</div>}
     {reply.files?.length > 0 && <div className="media row wrap">
       {reply.files.map(file => <Attachment key={file.id} file={file} links={links} />)}
     </div>}
     <div className="row helper-actions">
-      <button className="accent" onClick={() => links.showHelper(helper.id)}>
-        <Reply aria-hidden />{t("Reply to helper", "Odpowiedz pomocnikowi")}</button>
-      {reply.text && <CopyText text={reply.text} />}
+      {helper.action !== "thread" && <button className="accent" disabled={links.offline}
+        onClick={() => links.showHelper(helper.id)}>
+        {helper.action === "reply" ? <><Reply aria-hidden />{t("Reply to helper", "Odpowiedz pomocnikowi")}</>
+          : t("View current status", "Zobacz, co się dzieje")}</button>}
+      {helper.action === "thread" && <button className="accent" disabled={links.offline}
+        onClick={e => run(e.currentTarget, () => links.openThread(helper.thread))}>
+        <ArrowUpRight aria-hidden />{t("Open conversation", "Zobacz rozmowę")}</button>}
+      {reply.text && <CopyText text={[reply.text, reply.question].filter(Boolean).join("\n\n")} />}
     </div>
   </article>;
 }
 
-export function Helpers({ helpers, waiting, state, links, openTab, visible, target }) {
+export function Helpers({ helpers, waiting, working, state, links, openTab, visible, target }) {
   const [selected, select] = useState();
-  const [onlyWaiting, setOnlyWaiting] = useState(false);
-  const filtered = onlyWaiting && waiting > 0;
+  const [filter, setFilter] = useState(null);
+  const jobs = state.libraryAvailable ? state.jobs ?? [] : [];
+  const filtered = filter === "waiting" && waiting > 0 || filter === "working" && working > 0;
+  const shownJobs = !filtered ? jobs : filter === "working" ? jobs.filter(job => job.running) : [];
   const list = useRef(null);
   // Opening a reply goes straight to its thread's current request, never a stale question.
   useLayoutEffect(() => {
     if (!visible) return;
-    setOnlyWaiting(false);
+    setFilter(null);
     select(target);
     list.current.scrollTop = 0;
   }, [visible, target]);
   useLayoutEffect(() => {
     if (visible && target && selected === target) {
-      list.current.querySelector(".matter-heading[aria-expanded=true]")?.scrollIntoView({ block: "start" });
+      const heading = list.current.querySelector(".matter-heading[aria-expanded=true]");
+      const input = heading?.parentElement.querySelector(".answer-dock textarea:enabled");
+      const focus = heading?.parentElement.dataset.state === "done" && input ? input : heading;
+      focus?.focus({ preventScroll: true });
+      heading?.scrollIntoView({ block: "start" });
     }
   }, [visible, target, selected]);
   return <section ref={list} className="helpers scroll" hidden={!visible} aria-label={t("Helpers", "Pomocnicy")}>
     <div className="column">
       <div className="row wrap">
         <h2 className="grow">{t("Helpers", "Pomocnicy")}</h2>
-        {waiting > 0 && <button className="accent" aria-pressed={filtered} onClick={() => setOnlyWaiting(!filtered)}>
-          {t("Waiting for you", "Czekają na Ciebie")} · {waiting}</button>}
+        {working > 0 && <button className="accent" aria-pressed={filter === "working"}
+          onClick={() => setFilter(filter === "working" ? null : "working")}>{t("In progress", "W toku")} · {working}</button>}
+        {waiting > 0 && <button className="accent" aria-pressed={filter === "waiting"}
+          onClick={() => setFilter(filter === "waiting" ? null : "waiting")}>{t("Waiting for you", "Czekają na Ciebie")} · {waiting}</button>}
       </div>
+      {state.libraryAvailable && state.jobsPartial && <small className="warning" role="status">{t("Some computers couldn’t report their jobs.",
+        "Nie udało się pobrać zadań ze wszystkich komputerów.")}</small>}
+      {shownJobs.length > 0 && <Record identity={JSON.stringify([shownJobs, state.offline])}
+        render={() => shownJobs.map(job => work(job, state.offline))} />}
       <div className="helper-list">{helpers.map(matter =>
         <MatterCard key={matter.id} matter={matter} state={state} links={links} openTab={openTab}
-          hidden={filtered && !needsReply(matter)} expanded={selected === matter.id}
+          hidden={filtered && (filter === "waiting" ? !needsReply(matter) : matter.state !== "working")} expanded={selected === matter.id}
           toggle={() => select(selected === matter.id ? null : matter.id)} />)}
       </div>
-      {state.libraryAvailable && <>
-        {!!state.jobs?.length && <Record identity={JSON.stringify([state.jobs, state.offline])}
-          render={() => state.jobs.map(job => work(job, state.offline))} />}
-        {state.jobsPartial && <small className="warning" role="status">{t("Some computers couldn’t report their jobs.",
-          "Nie udało się pobrać zadań ze wszystkich komputerów.")}</small>}
-      </>}
     </div>
   </section>;
 }
@@ -142,6 +157,7 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
   const tab = state.threadTabs?.find(t => t.job?.threadId === thread.threadId && t.job.environmentId === thread.environmentId);
   const { adopted } = matter;
   const editor = adopted ? agentEditor : helperEditor;
+  const lastReply = log.findLast(line => !line.tet);
   const problem = log.some(line => line.status === "returned");
   const unconfirmed = log.some(line => line.status === "unconfirmed");
   const recipient = adopted ? "agent" : t("helper", "pomocnik");
@@ -163,7 +179,9 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
         status === "working" && <p>{t("Preparing the result…", "Przygotowuje wynik…")}</p>}
       {matter.missingReport && <p className="warning" role="status">{t("The helper did not provide the required report. Check the result in the thread.",
         "Pomocnik nie przekazał wymaganego raportu. Sprawdź wynik w wątku.")}</p>}
-      {report?.summary && <div><small>{t("Helper’s report", "Raport pomocnika")}</small><p dir="auto">{report.summary}</p></div>}
+      {report?.summary && <div><small>{t("Helper’s report", "Raport pomocnika")}</small>
+        <CollapsibleUserMessageBody focus={false}><p dir="auto">{report.summary}</p></CollapsibleUserMessageBody>
+      </div>}
       {matter.files?.length > 0 && <div className="media row wrap">
         {matter.files.map(file => <Attachment key={file.id} file={file} links={links} />)}
       </div>}
@@ -194,8 +212,14 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
         }} />}
       {matter.driver !== "person" && !matter.stopping && status !== "cancelled" &&
         <small>{t("Your reply goes to the helper. Tet keeps leading.", "Odpowiedź trafi do pomocnika. Dalej prowadzi Tet.")}</small>}
+      {lastReply && <small className="last-reply" role="status">
+        <strong>{t("You", "Ty")} → {recipient}</strong> · {lastReply.status === "delivered"
+          ? t("Delivered", "Dostarczono") : lastReply.status === "returned"
+            ? t("Not delivered", "Nie dostarczono") : t("Awaiting confirmation", "Brak potwierdzenia")}
+        <bdi className="truncate">{lastReply.text}</bdi>
+      </small>}
       {log.length > 0 && <details className="matter-log">
-        <summary>{t("Messages sent", "Wysłane wiadomości")} · {log.length}</summary>
+        <summary>{t("Sent from Tet’s conversation", "Wysłane z rozmowy z Tetem")} · {log.length}</summary>
         {log.map((line, index) => <div key={index}>
           <strong>{line.tet ? "Tet" : t("You", "Ty")} → {recipient}</strong>
           <bdi>{line.text}</bdi>{line.files && " · " + line.files.join(", ")}
@@ -209,7 +233,7 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
       </details>}
       <div className="matter-actions row">
         <button className="accent" disabled={state.offline}
-          onClick={e => run(e.currentTarget, () => cardAction(() => links.openThread(thread)))}>{t("Open thread", "Otwórz wątek")}</button>
+          onClick={e => run(e.currentTarget, () => cardAction(() => links.openThread(thread)))}>{t("Full conversation", "Pełna rozmowa")}</button>
         {stop}
       </div>
     </div>}

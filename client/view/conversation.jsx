@@ -305,9 +305,25 @@ function Conversation({ ref, state }) {
   const liveWork = showWork && state.running && !offline && !requests.length && state.activity === "running" && state.activeTurn;
   const { rows, helpers, waiting } = conversationContent(
     showWork ? buildTimelineRows(allRows, open, liveWork) : foldWork(allRows, open), state);
+  // A result can arrive while the person is reading older messages. Keep their place
+  // and let the existing jump control take them to the first new answer.
+  const lastReplyAt = tet ? rows.findLast(row => row.helper)?.at ?? 0 : 0;
+  const [seenReplyAt, setSeenReplyAt] = useState(lastReplyAt);
+  useLayoutEffect(() => {
+    if (latest) setSeenReplyAt(lastReplyAt);
+  }, [latest, lastReplyAt]);
+  const nextReply = !latest && lastReplyAt > seenReplyAt && rows.find(row => row.helper && row.at > seenReplyAt);
+  function jumpToReply() {
+    const target = scroll.current.querySelector('[data-message="' + CSS.escape(nextReply.id) + '"]');
+    target?.scrollIntoView({ block: "start" });
+    target?.focus({ preventScroll: true });
+    setSeenReplyAt(nextReply.at);
+  }
   const [showHelpers, setShowHelpers] = useState(false);
   const jobs = libraryAvailable && !!(state.jobsPartial || state.jobs?.length);
   const hasHelpers = tet && !!(helpers.length || jobs);
+  const working = helpers.filter(m => m.state === "working").length +
+    (jobs ? state.jobs?.filter(job => job.running).length ?? 0 : 0);
   const updates = libraryAvailable && !!(remaining.length || (!tet && jobs));
   const empty = !rows.length && !requests.length && !state.running && !updates && !offline && !state.error;
   const flags = { offline, readOnly, libraryAvailable, spaceId, feeds, recordKind, isDocument,
@@ -555,13 +571,13 @@ function Conversation({ ref, state }) {
       }
     }}>
     <Header state={state} links={links} composer={composer} focus={focusComposer} details={detailed} select={select} canDetail={canDetail} preview={preview}
-      helpersOpen={helpersOpen} waiting={waiting} working={helpers.filter(m => m.state === "working").length}
+      helpersOpen={helpersOpen} waiting={waiting} working={working}
       toggleHelpers={hasHelpers && (() => { if (overlay) closePanel(false); setShowHelpers(!helpersOpen); })}
       panel={panelOpen} togglePanel={canInspect ? togglePanel : null}
       toggle={preview ? hidePreview : visuals.length && !offline ? () => showPreview(fileKey((selected || visuals[0]).ref)) : null} />
     <div className={"conversation-body" + (overlay ? " overlay-panel" : "")}>
       <div className="main-thread" inert={!!overlay}>
-        {hasHelpers && <Helpers key={state.accessRevision} visible={helpersOpen} target={typeof showHelpers === "string" ? showHelpers : null} helpers={helpers} waiting={waiting}
+        {hasHelpers && <Helpers key={state.accessRevision} visible={helpersOpen} target={typeof showHelpers === "string" ? showHelpers : null} helpers={helpers} waiting={waiting} working={working}
           state={state} links={links} openTab={openTab} />}
         <div className="workspace-area" inert={helpersOpen}>
           <div className="timeline" inert={!!preview} aria-hidden={!!preview}>
@@ -584,7 +600,9 @@ function Conversation({ ref, state }) {
             </div>
             {!isDocument && <TimelineMinimap scroll={scroll} rows={rows} />}
             {!readOnly && <ReplySelection scroll={scroll} reply={links.reply} />}
-            {!latest && !isDocument && <Tool label={t("Jump to latest", "Do ostatniej wiadomości")} className="latest" icon={ArrowDown} action={() => bottom(true)} />}
+            {nextReply ? <button className="latest new-helper-reply" aria-live="polite" onClick={jumpToReply}>
+              <ArrowDown aria-hidden />{t("New helper reply", "Nowa odpowiedź pomocnika")}</button> :
+              !latest && !isDocument && <Tool label={t("Jump to latest", "Do ostatniej wiadomości")} className="latest" icon={ArrowDown} action={() => bottom(true)} />}
           </div>
           {preview && <Preview file={selected} files={visuals} change={showPreview} links={links} position={selection.position}
             marking={!!selection.marking && !readOnly} setMarking={marking => setSelection({ ...selection, marking })}

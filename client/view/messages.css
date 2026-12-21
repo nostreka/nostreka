@@ -167,12 +167,21 @@
 .chat-markdown [data-markdown-alert-label] { color: var(--alert); gap: 6px; font-weight: 500; }
 .chat-markdown [data-markdown-alert-label] svg { width: 14px; height: 14px; }
 
+.timeline .latest.new-helper-reply { border-radius: 20px; font-size: 13px; white-space: nowrap; color: var(--blue); }
 .helper-reply > .row:first-child { font-size: 12px; color: light-dark(#11665f, #86e1d1); gap: 8px; margin-bottom: 4px; }
 .helper-reply > .row:first-child button { justify-content: start; color: var(--muted); font: inherit; gap: 3px; padding: 0; min-height: 24px; }
 .helper-reply button svg { width: 14px; height: 14px; }
 .helper-reply .helper-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.helper-reply > .helper-text { margin-top: 6px; font-weight: 550; }
 .helper-actions { margin-top: 5px; gap: 4px; }
 .helper-actions button { padding: 0 4px; min-height: 28px; gap: 5px; font-size: 12px; }
+.last-reply bdi { display: block; color: var(--ink); }
+@container message-lane (max-width: 460px) {
+  .helper-reply > .row:first-child { flex-wrap: wrap; gap: 2px 6px; justify-content: space-between; }
+  .helper-reply > .row:first-child button { order: 1; flex-basis: 100%; min-height: 32px; }
+  .helper-reply > .row:first-child bdi { white-space: normal; text-align: start; overflow-wrap: anywhere; }
+  .helper-actions button { min-height: 40px; }
+}
 .helper-speaker { display: block; font-size: 12px; font-weight: 600; margin-bottom: 4px; color: var(--muted); }
 .helper-route { font-size: 12px; color: var(--muted); margin: 0 12px 6px; }
 .request-stack.answering ~ .helper-route { display: none; }

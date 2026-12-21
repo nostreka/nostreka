@@ -8,11 +8,16 @@ export function needsReply(matter) {
 export function conversationContent(messages, { matters = [], integrationActions = [], hasOlder }) {
   const events = integrationActions.map(action => ({ id: "integration/" + action.id, action, at: Date.parse(action.createdAt) }));
   const start = hasOlder ? Date.parse(messages[0]?.createdAt) : -Infinity;
-  for (const { id, title, thread, replies } of matters) {
+  for (const matter of matters) {
+    const { id, title, thread, replies, driver, state, stopping } = matter;
     if (!thread) continue;
     for (const reply of replies ?? []) {
       if (reply.at < start) continue;
-      events.push({ id: reply.id, at: reply.at, reply, helper: { id, title, thread } });
+      // Only offer to reply to a current result. A new question must be read in its own context.
+      const current = reply.id === "matter/" + id + "/" + matter.runId;
+      const action = stopping || state === "cancelled" || driver === "person" ? "thread" :
+        !current || needsReply(matter) || state !== "done" ? "activity" : "reply";
+      events.push({ id: reply.id, at: reply.at, reply, helper: { id, title, thread, action } });
     }
   }
   const rows = events.length ? [] : messages;

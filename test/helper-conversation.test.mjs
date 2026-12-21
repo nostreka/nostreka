@@ -7,7 +7,7 @@ import { conversationContent, helperAuthors } from "../client/view/details.js";
 test("Tet keeps messages and approvals in place when a helper changes state", () => {
   const messages = [{ id: "ask", createdAt: "2026-01-01" }, { id: "reply", createdAt: "2026-01-03" }];
   const state = { integrationActions: [{ id: "approve", createdAt: "2026-01-02" }], matters: [
-    { id: "first", driver: "tet", thread: { threadId: "job" }, title: "Test",
+    { id: "first", driver: "tet", runId: "1", thread: { threadId: "job" }, title: "Test",
       replies: [{ id: "matter/first/1", at: Date.parse("2026-01-01T12:00Z"), text: "Result" }], log: [{ tet: true, text: "Old instructions", status: "delivered" }] },
     { id: "second", state: "question", report: { question: "Which date?" } },
   ] };
@@ -16,12 +16,18 @@ test("Tet keeps messages and approvals in place when a helper changes state", ()
     const { rows, helpers, waiting } = conversationContent(messages, state);
     assert.deepEqual(rows.map(row => row.id), ["ask", "matter/first/1", "integration/approve", "reply"]);
     assert.equal(rows[1].reply.text, "Result");
+    assert.equal(rows[1].helper.action, status === "working" ? "activity" : "thread");
     assert.equal(JSON.stringify(rows).includes("Old instructions"), false);
     assert.deepEqual(conversationContent(messages.slice(1), { ...state, hasOlder: true }).rows.map(row => row.id),
       ["integration/approve", "reply"]);
     assert.deepEqual(helpers.map(m => m.id), ["second", "first"]);
     assert.equal(helpers[1].log[0].text, "Old instructions");
     assert.equal(waiting, 1);
+  }
+  for (const [status, runId, action] of [["done", "1", "reply"], ["done", "2", "activity"],
+    ["question", "2", "activity"], ["cancelled", "1", "thread"]]) {
+    Object.assign(state.matters[0], { driver: "tet", state: status, runId });
+    assert.equal(conversationContent(messages, state).rows[1].helper.action, action);
   }
 });
 

@@ -40,7 +40,7 @@ export function Pending({ item, state, answers, expanded, show, hide, links, vis
   const blocked = state.offline || state.loading || state.readOnly || visible === false || sending;
   const files = questions.flatMap(question => fields[question.id].files);
   const header = q?.header || item.prompt;
-  const question = state.mode === "tet" && !item.job && header === "Question" ? t("Question", "Pytanie") : header;
+  const question = (state.helper || (state.mode === "tet" && !item.job)) && header === "Question" ? t("Question", "Pytanie") : header;
   const heading = (item.job ? item.job + " · " : "") + (approval ? t("Approval required", "Potrzebna zgoda") : question);
   const title = approval ? item.prompt : q?.question || item.prompt;
   const last = index === questions.length - 1;
@@ -169,6 +169,9 @@ export function Pending({ item, state, answers, expanded, show, hide, links, vis
           {!approval && item.dismissible && !confirm && <Tool icon={X} label={t("Dismiss question", "Odrzuć pytanie")}
             disabled={blocked} action={() => setConfirm(true)} />}
         </div>}
+        {!onReply && !confirm && !approval && item.dismissible && state.helper?.driver === "tet" &&
+          <div className="helper-route">{t("Sending this answer puts you in charge of the thread.",
+            "Gdy tu odpowiesz, przejmiesz prowadzenie wątku.")}</div>}
         {confirm ? <div className="discard-question" role="alert">
           <strong>{questions.length > 1 ? t("Dismiss all questions?", "Odrzucić całą serię?") :
             t("Dismiss without answering?", "Odrzucić bez odpowiedzi?")}</strong>

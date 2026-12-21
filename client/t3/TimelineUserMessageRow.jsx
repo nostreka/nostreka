@@ -27,7 +27,7 @@ function useTallEnoughToFold() {
   return { ref, tallEnough };
 }
 
-const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody({ focus, children }) {
+export const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody({ focus, children }) {
   const [expanded, setExpanded] = useState(focus);
   useLayoutEffect(() => { if (focus) setExpanded(true); }, [focus]);
   const { ref, tallEnough: canCollapse } = useTallEnoughToFold();

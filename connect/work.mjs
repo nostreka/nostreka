@@ -40,7 +40,7 @@ function normalizeResult(value, threadId) {
     result.asked = value.asked;
   }
   if (value.inputs !== undefined) {
-    if (!Array.isArray(value.inputs) || !value.inputs.every(id => validId(id, 1024))) return { runId, status: "unknown" };
+    if (!Array.isArray(value.inputs) || !value.inputs.every(input => validId(input?.id, 1024) && typeof input.asked === "boolean")) return { runId, status: "unknown" };
     result.inputs = value.inputs;
   }
   if (value.continues !== undefined) {

@@ -383,18 +383,19 @@ export async function workResult(host, target = {}, signal) {
     const previous = runs[runs.indexOf(run) - 1];
     const continues = run.restartContinuationOfRunId ?? (run.userMessageId?.startsWith("async-answer:") ? previous?.id : undefined);
     // Include direct steers and live answers, which do not start a run. A restart is a system notice.
-    const inputs = new Set();
+    const inputs = new Map();
     if (!target.runId && !target.statusOnly) {
       const messages = Map.groupBy((projection.messages ?? []).filter(message =>
         message.threadId === threadId && message.role === "user"), message => message.runId);
       for (const turn of runs) {
-        if (!turn.restartContinuationOfRunId && turn.userMessageId) inputs.add(turn.userMessageId);
+        if (!turn.restartContinuationOfRunId && turn.userMessageId) inputs.set(turn.userMessageId, !!turn.outputSchema);
         for (const message of messages.get(turn.id) ?? []) {
-          if (message.id !== turn.userMessageId) inputs.add(message.id);
+          if (message.id !== turn.userMessageId) inputs.set(message.id, false);
         }
       }
     }
-    const identity = { ...(inputs.size && { inputs: [...inputs] }), runId: run.id, userMessageId: run.userMessageId, asked: !!run.outputSchema, ...(report && { report }),
+    const identity = { ...(inputs.size && { inputs: Array.from(inputs, ([id, asked]) => ({ id, asked })) }),
+      runId: run.id, userMessageId: run.userMessageId, asked: !!run.outputSchema, ...(report && { report }),
       ...(continues && { continues }),
       ...(!target.runId && !target.statusOnly && { runs: runs.slice(known + 1).map(candidate => candidate.id) }) };
     // Message-mode questions can survive the provider turn. They don't make a

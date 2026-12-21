@@ -117,6 +117,45 @@ test("a matter wakes Tet for a stale revision, an earlier failed run or a reques
   assert.equal(posts, 0);
 });
 
+// A standing matter that a scheduled review writes to must wake Tet with each report the review asks for, even after a
+// week of rest, while the person's own turns and the quiet days in between stay silent.
+test("a report another agent asks for in the matter's thread wakes Tet once, even after the matter rested", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000);
+  const space = "personal", wakes = [], report = revision => ({ summary: "Nowe propozycje.", verified: [], notVerified: [], files: [], revision });
+  let now = 0, result = { runId: "one", status: "working" };
+  const matters = createMatters(db, {
+    home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+    allowed: () => true, jobInSpace: () => true, recent: () => ({}), storeFiles() {}, deliver() {},
+    startEvent: (s, event, signal, claim) => captureWake(matters, wakes, event, claim),
+    jobResult: () => result,
+  });
+  const origin = { source: "seszat", environmentId: "home", threadId: "tet", messageId: "ask" };
+  const ref = { source: "seszat", threadId: "work", environmentId: "worker" };
+  await matters.launch(space, origin, { commandId: crypto.randomUUID(), title: "Dziennik" }, signal, () => ({ ref, messageId: "brief" }));
+  const check = async () => { now += 60_000; await matters.check(signal, true); await matters.check(signal, true); };
+  result = { runId: "one", status: "completed", userMessageId: "brief", asked: true, report: report(3) };
+  await check();
+  assert.equal(wakes.length, 0);
+  // The person's own turn in the thread asks for no report and wakes nobody.
+  result = { runId: "person", status: "completed", userMessageId: "typed", asked: false };
+  await check();
+  assert.equal(wakes.length, 0);
+  // The matter rests past its week; the review's turn settles and the work host says so.
+  now += 8 * 86400_000;
+  await check();
+  await check();
+  assert.equal(matters.contactWork(() => true).matters[0].state, "done");
+  result = { runId: "review", status: "completed", userMessageId: "review-message", asked: true, report: report(1) };
+  matters.jobSettled(space, ref);
+  await check();
+  assert.equal(wakes.length, 1);
+  assert.match(wakes[0].text, /Another agent asked the helper for this report/);
+  assert.doesNotMatch(wakes[0].text, /acknowledges revision/);
+  await check();
+  assert.equal(wakes.length, 1);
+});
+
 // Another matter's open question must not hold a failure check, and its corrective write must retire the old check.
 test("an unrelated question lets the failed helper retry once and supersede its deferred check", async () => {
   using db = new DatabaseSync(":memory:");

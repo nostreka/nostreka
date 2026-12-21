@@ -79,11 +79,16 @@ const resultEvent = (id, runId) => resultPrefix(id) + runId;
 // The home wakes Tet only when a settled run needs its judgment. Every other result reaches
 // Tet in its next turn's context. A stopped or cancelled run never wakes it. A correction is
 // checked, and the person's wish to be told is spent, only on the matter's final result.
+// A report another agent asked for in the matter's thread, such as a scheduled review, is new to Tet and wakes it.
 function wakeReasons(data, run, status, stopping, final) {
   if (stopping || status === "cancelled") return [];
   const tell = "You or the person asked to be told when it finishes.";
-  if (data.driver === "person") return final && data.tell ? [tell] : [];
   const reasons = [];
+  if (run.outside && run.report && status === "completed") reasons.push("Another agent asked the helper for this report in its thread.");
+  if (data.driver === "person") {
+    if (final && data.tell) reasons.push(tell);
+    return reasons;
+  }
   if (status === "failed") reasons.push("The helper's turn failed.");
   else if (run.reportRequired && !run.report) reasons.push("The helper's turn ended without the required report.");
   // A delivered write reaches the run it was bound to and every later one. The brief is revision 1.
@@ -95,7 +100,7 @@ function wakeReasons(data, run, status, stopping, final) {
   for (let at = run; at?.continues && !chain.has(at.continues); at = data.runs.find(entry => entry.runId === at.continues)) {
     chain.add(at.continues);
   }
-  if (run.report && run.report.revision < latest) {
+  if (run.report && !run.outside && run.report.revision < latest) {
     reasons.push("Its report acknowledges revision " + run.report.revision + ", but revision " + latest + " reached it.");
   } else if (final && status === "completed" && writes.some(change => change.origin && !change.answer && chain.has(change.runId))) {
     reasons.push("It finished after your correction. A matching revision proves receipt, not compliance: check the result against it.");
@@ -506,20 +511,20 @@ export function createMatters(db, {
   // Only an explicit hand-back can undo a takeover. Re-reading old runs cannot change the driver.
   function observeDriver(data, result) {
     const inputs = result.inputs ?? (result.userMessageId && (!result.continues || result.userMessageId.startsWith("async-answer:"))
-      ? [result.userMessageId] : []);
-    const last = inputs.at(-1);
+      ? [{ id: result.userMessageId, asked: result.asked }] : []);
+    const last = inputs.at(-1)?.id;
     if (!last || last === data.lastInput) return false;
     const sends = new Map((data.changes ?? []).filter(change => !change.returned)
       .map(change => [change.messageId ?? change.commandId, change]));
     // On upgrade only a direct message after the last home send counts.
-    const previous = data.driver ? inputs.lastIndexOf(data.lastInput) :
-      inputs.findLastIndex(id => id === data.work.messageId || sends.has(id));
+    const previous = data.driver ? inputs.findLastIndex(input => input.id === data.lastInput) :
+      inputs.findLastIndex(({ id }) => id === data.work.messageId || sends.has(id));
     data.driver ??= "tet";
-    for (const id of inputs.slice(previous + 1)) {
+    for (const { id, asked } of inputs.slice(previous + 1)) {
       if (id === data.work.messageId) continue;
       const change = sends.get(id);
-      if (!change) data.driver = "person";
-      else if (change.handBack) data.driver = "tet";
+      if (!change && !asked) data.driver = "person";
+      else if (change?.handBack) data.driver = "tet";
     }
     data.lastInput = last;
     return true;
@@ -540,10 +545,12 @@ export function createMatters(db, {
       const answered = (data.changes ?? []).some(change => change.answer && change.commandId === item.userMessageId);
       const continues = item.continues ?? (answered ? runs[runs.indexOf(run) - 1]?.runId : undefined);
       const owed = !!runs.find(entry => entry.runId === continues)?.reportRequired;
+      // A scheduled report from another agent does not transfer control.
+      const outside = !!item.asked && !!item.userMessageId && !sent.has(item.userMessageId) && !continues;
       const next = { ...run, status: item.status, reportRequired: data.driver !== "person" &&
           (!!item.asked || sent.has(item.userMessageId) || owed),
         ...(data.driver === "person" && item.answer && { answer: item.answer.slice(0, 4000) }),
-        ...(continues && { continues }),
+        ...(continues && { continues }), ...(outside && { outside }),
         ...(item.files && { files: item.files.map(({ fileId, name, mime, size }) => ({ fileId, name, mime, size })) }),
         ...(item.report && { report: item.report }) };
       if (JSON.stringify(next) !== JSON.stringify(run)) {
@@ -711,7 +718,7 @@ export function createMatters(db, {
         sourceFor(s, data.integration)?.revision === data.revision;
       // A retry or deferral is for the same result. Once someone continues the matter,
       // its new run owns the next check. Let the turn that wrote the correction finish.
-      if (status === "ready" && (data.driver === "person" && !check.tell || data.runId !== check.currentRun ||
+      if (status === "ready" && (data.driver === "person" && !check.tell && !check.outside || data.runId !== check.currentRun ||
           data.changes?.slice(check.writes).some(change => !change.returned))) return false;
       return data.seen !== check.runId && jobInSpace(s, data.work.ref) && !stoppedRun(data, check.runId) &&
         data.runs.some(run => run.runId === check.runId && run.delivered);
@@ -1010,7 +1017,7 @@ export function createMatters(db, {
       if (!current(row)) return false;
       atomic(() => {
         if (reasons.length) events.queue(s, "matter", row.id, "matter/" + hash([row.id, subject.runId]),
-          { origin, tell: final && data.tell, runId: subject.runId, currentRun: data.runId, writes: data.changes?.length ?? 0,
+          { origin, tell: final && data.tell, outside: run.outside, runId: subject.runId, currentRun: data.runId, writes: data.changes?.length ?? 0,
             text: wakeText(data.title, reasons, data.driver) });
         if (final && (reasons.length || seen)) data.tell = false;
         if (final && data.idea) ideas.report(s, data.idea, { matter: row.id, runId: subject.runId, status: subject.status, summary: run.report?.summary });
@@ -1231,9 +1238,14 @@ export function createMatters(db, {
       }
       return result;
     },
+    // A resting matter checks its thread again when a turn there settles, so a turn another agent
+    // or the person started after its week of rest still reaches the ledger.
     jobSettled(space, ref) {
       const row = jobRow(space, ref);
-      if (row?.status === "active") soon(row.id);
+      if (row?.status === "delivered") {
+        sql.run`UPDATE tet_matters SET status='active',revision=revision+1 WHERE id=${row.id} AND revision=${row.revision} AND status='delivered'`;
+      }
+      if (row) soon(row.id);
     },
     // Tet explains its helper with the first three matters, until the person uses a card directly.
     explainHelper: () => !sql.get`SELECT 1 FROM tet_card_use` && sql.get`SELECT count(*) AS n FROM tet_matters WHERE kind='job'`.n <= 3,

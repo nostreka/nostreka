@@ -315,6 +315,8 @@ test("memory rechecks the owner and sources before committing a pass", async t =
   ];
   let now = Date.parse("2026-04-04T12:00:00Z");
   const h = makeHarness(db, { threads, threadMessages, clock: () => now, config: { allowBackgroundInference: true } });
+  // Adopting the local thread must leave the person's own notes visible to memory.
+  db.exec("INSERT INTO tet_work VALUES ('home','notes',NULL); INSERT INTO tet_posts VALUES ('adopt','personal','work','notes',NULL,1)");
   const snapshot = h.home.client.threads.getSnapshot;
   h.home.client.threads.getSnapshot = id => id === "offline" ? Promise.reject(Error("timeout")) : snapshot(id);
   const assistant = h.makeAgent();

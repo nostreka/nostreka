@@ -3,17 +3,17 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile } from "@seszat/contracts";
 import { publishRouting, routingCatalog, routingDocument, routingSnapshot } from "../client/model-routing.mjs";
-import { outgoing } from "../client/transcript.mjs";
+import { outgoing, pendingRequests } from "../client/transcript.mjs";
 import { receiveFiles, sendFile } from "../shared/remote.mjs";
 import { fail, granted, liveRef, send } from "../shared/seszat.mjs";
 import { readBackup } from "../tet/backup-read.mjs";
 import { listed, listThreads, ownsThread } from "../tet/lineage.mjs";
 import {
-  answerWork, jobRows, jobSummary, reportSchema, settledJob, stopWork, validId, validRequestId, verifyAccess, workBrief, workDocument, workFile,
+  adoptWork, answerWork, jobRows, jobSummary, personMessage, reportSchema, settledJob, stopWork, validId, validRequestId, verifyAccess, workBrief, workDocument, workFile,
   workReport, workResult, writeWork, writtenMessage,
 } from "../tet/jobs.mjs";
 
-const RESULT_STATUSES = new Set(["working", "waiting", "completed", "failed", "cancelled", "deleted", "unknown"]);
+const RESULT_STATUSES = new Set(["working", "waiting", "completed", "failed", "cancelled", "deleted", "unknown", "idle"]);
 
 function validCommandId(value) {
   return typeof value === "string" && /^[\da-f-]{36}$/i.test(value);
@@ -23,11 +23,12 @@ function normalizeResult(value, threadId) {
   if (!value || typeof value !== "object" || !RESULT_STATUSES.has(value.status)) {
     return { runId: null, status: "unknown" };
   }
+  if (value.status === "idle") return { runId: null, status: "idle" };
   if (value.status === "deleted") return { runId: null, status: "deleted" };
   const runId = validId(value.runId) ? value.runId : null;
   if (value.status !== "unknown" && !runId) return { runId: null, status: "unknown" };
   const result = { runId, status: value.status };
-  if (value.status === "waiting" && validRequestId(value.requestId)) result.requestId = value.requestId;
+  if (validRequestId(value.requestId)) result.requestId = value.requestId;
   if (result.requestId && value.request?.id === result.requestId) result.request = value.request;
   if (value.report !== undefined) {
     const report = workReport(value.report);
@@ -38,6 +39,10 @@ function normalizeResult(value, threadId) {
     if (!validId(value.userMessageId, 1024) || typeof value.asked !== "boolean") return { runId, status: "unknown" };
     result.userMessageId = value.userMessageId;
     result.asked = value.asked;
+  }
+  if (value.inputs !== undefined) {
+    if (!Array.isArray(value.inputs) || !value.inputs.every(input => validId(input?.id, 1024) && (input.at == null || Number.isFinite(input.at)))) return { runId, status: "unknown" };
+    result.inputs = value.inputs;
   }
   if (value.continues !== undefined) {
     if (!validId(value.continues)) return { runId, status: "unknown" };
@@ -76,16 +81,21 @@ function normalizeResult(value, threadId) {
 
 // Tet's memory reads the person's own threads here as it reads an SDK host: a list, a search,
 // a message with its neighbours, and a bounded snapshot with older pages for the index.
-// Only the fields memory reads cross the channel: text only for user and assistant messages.
+// Only the person's own messages, agent replies and pending requests cross the channel.
 // Other items and messages keep only their kind and streaming state.
 const HISTORY_ACTIONS = new Set(["historyThreads", "historySearch", "historyContext", "historySnapshot", "historyPage"]);
 const MESSAGE_ITEMS = new Set(["user_message", "assistant_message"]);
 const MESSAGE_ROLES = new Set(["user", "assistant"]);
-const historyItems = (rows, threadId) => rows.filter(row => row.sourceThreadId === threadId).map(({ sourceThreadId, item }) =>
-  ({ sourceThreadId, item: MESSAGE_ITEMS.has(item.type) ? { type: item.type, messageId: item.messageId, runId: item.runId,
-    inputIntent: item.inputIntent, text: item.text, streaming: item.streaming } : { type: item.type, streaming: item.streaming } }));
-const historyMessages = (rows, threadId) => (rows ?? []).filter(row => row.threadId === threadId)
-  .map(({ id, role, text, streaming }) => ({ id, threadId, role, streaming, ...(MESSAGE_ROLES.has(role) && { text }) }));
+function historyWindow(rows, messages, threadId) {
+  const visible = (messages ?? []).filter(row => row.threadId === threadId && (row.role !== "user" || personMessage(row)));
+  const users = new Set(visible.filter(personMessage).map(row => row.id));
+  const items = rows.filter(({ sourceThreadId, item }) => sourceThreadId === threadId &&
+    (item.type !== "user_message" || users.has(item.messageId))).map(({ sourceThreadId, item }) =>
+    ({ sourceThreadId, item: MESSAGE_ITEMS.has(item.type) ? { type: item.type, messageId: item.messageId, runId: item.runId,
+      inputIntent: item.inputIntent, text: item.text, streaming: item.streaming } : { type: item.type, streaming: item.streaming } }));
+  return { items, messages: visible.map(({ id, role, text, streaming, createdBy }) =>
+    ({ id, threadId, role, streaming, createdBy, ...(MESSAGE_ROLES.has(role) && { text }) })) };
+}
 const contextRow = ({ messageId, runId, turnItemId, role, text, author, createdAt, streaming, attachments }) =>
   ({ messageId, runId, turnItemId, role, text, author, createdAt, streaming,
     attachments: (attachments ?? []).map(({ id, name, mimeType }) => ({ id, name, mimeType })) });
@@ -108,8 +118,10 @@ async function readHistory(host, action, { threadId, messageId, query, threadIds
   };
   let result;
   if (action === "historyThreads") {
-    result = (await listThreads(host)).map(({ id, title, createdAt, updatedAt, archivedAt, itemCount, lineage, delegatedFrom }) => ({
-      id, title, createdAt, updatedAt, archivedAt, itemCount,
+    result = (await listThreads(host)).map(({ id, title, createdAt, updatedAt, archivedAt, itemCount, lineage, delegatedFrom,
+      applicationAgent, activeRunId, status, pendingRuntimeRequest }) => ({
+      id, title, createdAt, updatedAt, archivedAt, itemCount, applicationAgent: !!applicationAgent,
+      activeRunId, status, pendingRuntimeRequest: !!pendingRuntimeRequest,
       lineage: lineage && { relationshipToParent: lineage.relationshipToParent, parentThreadId: lineage.parentThreadId,
         sideChat: !!lineage.sideChat, workflowStep: !!lineage.workflowStep },
       delegatedFrom: delegatedFrom && { environmentId: delegatedFrom.environmentId, threadId: delegatedFrom.threadId },
@@ -134,15 +146,17 @@ async function readHistory(host, action, { threadId, messageId, query, threadIds
     await own(threadId);
     const { projection, historyCursor, hasMoreHistory } = await client.threads.getSnapshot(threadId, { bounded: true });
     checkThread(projection.thread);
+    const { items, messages } = historyWindow(projection.visibleTurnItems, projection.messages, threadId);
     result = { projection: { thread: historyThread(projection.thread),
+      requests: projection.runtimeRequests?.length ? pendingRequests(projection) : [],
       runs: projection.runs.map(({ id, userMessageId }) => ({ id, userMessageId })),
-      visibleTurnItems: historyItems(projection.visibleTurnItems, threadId), messages: historyMessages(projection.messages, threadId) },
+      visibleTurnItems: items, messages },
     historyCursor: historyCursor ?? null, hasMoreHistory: hasMoreHistory === true };
   } else if (action === "historyPage") {
     if (typeof cursor !== "string" || !cursor || cursor.length > 4096) fail(400, "Invalid history page.");
     await own(threadId);
     const page = await client.threads.getHistoryPage(threadId, { cursor, view: "conversation" });
-    result = { items: historyItems(page.items, threadId), messages: historyMessages(page.messages, threadId),
+    result = { ...historyWindow(page.items, page.messages, threadId),
       nextCursor: page.nextCursor ?? null, hasMoreHistory: page.hasMoreHistory === true };
   }
   if (await verifyAccess(host, generation, signal) == null) fail(503, "Work access changed.");
@@ -248,9 +262,9 @@ export function serveWork(channel, path, grant, host) {
   }
   async function handle({ id, action, space, text, commandId, threadId, messageId, runId, after, requireResult, files, fileId, response, lookup, report, ...rest }) {
     if (signal.aborted) fail(503, "Connection closed.");
-    // Result 3: matters with a write action and reports through the run output schema.
+    // Result 3 stays compatible with homes that predate thread adoption.
     // History 1: the read-only history actions below for Tet's memory.
-    if (action === "hello") return { name, environmentId, result: 3, prepare: true, guidanceSync: true,
+    if (action === "hello") return { name, environmentId, result: 3, adopt: true, prepare: true, guidanceSync: true,
       modelRouting: routing, gitSources: typeof host.gitSources === "function", history: 1 };
     if (action === "routingCatalog" && routing) {
       const config = await client.getConfig();
@@ -294,11 +308,21 @@ export function serveWork(channel, path, grant, host) {
     if (typeof space !== "string" || !space.trim() || space.length > 200 || space.includes("\0")) {
       fail(400, "Invalid Space.");
     }
+    if (action === "adopt") {
+      if (!validCommandId(commandId) || !validId(threadId)) fail(400, "Invalid work.");
+      const agent = await adoptWork(host, threadId, signal);
+      // No initial message was sent. A retry may recover this grant’s receipt, never another grant’s.
+      db.prepare("INSERT OR IGNORE INTO jobs VALUES (?,?,?,?,NULL)").run(grant, commandId, space, threadId);
+      const row = db.prepare("SELECT messageId FROM jobs WHERE grantId=? AND space=? AND threadId=?").get(grant, space, threadId);
+      if (!row) fail(403, "Work unavailable.");
+      return { ...agent, messageId: row.messageId };
+    }
     if (action === "start" || action === "prepare") {
       if (!validCommandId(commandId) || (action === "start" && (typeof text !== "string" || !text.trim()))) {
         fail(400, "Invalid work.");
       }
       const row = db.prepare("SELECT * FROM jobs WHERE grantId=? AND commandId=?").get(grant, commandId);
+      if (row && row.messageId === null) fail(409, "This command already adopted a thread.");
       if (row && row.space !== space) fail(409, "Space changed.");
       const ref = liveRef(environmentId, row?.threadId);
       const initialMessageId = row?.messageId ?? randomUUID();
@@ -316,16 +340,16 @@ export function serveWork(channel, path, grant, host) {
       return { ref, messageId: initialMessageId };
     }
     if (["result", "file", "answer"].includes(action)) {
-      if (!validId(threadId) || !validId(messageId) || (runId != null && !validId(runId)) || (after != null && !validId(after))) {
+      if (!validId(threadId) || (messageId !== null && !validId(messageId)) || (runId != null && !validId(runId)) || (after != null && !validId(after))) {
         fail(400, "Invalid work.");
       }
-      const record = db.prepare("SELECT * FROM jobs WHERE grantId=? AND space=? AND threadId=? AND messageId=?")
+      const record = db.prepare("SELECT * FROM jobs WHERE grantId=? AND space=? AND threadId=? AND messageId IS ?")
         .get(grant, space, threadId, messageId);
       if (!record) fail(403, "Work unavailable.");
       const target = { environmentId, threadId, messageId };
       if (action === "answer") return answerWork(host, target, response, signal);
       if (action === "file") return sendFile(channel, id, await workFile(host, { ...target, runId, fileId }, signal), signal);
-      return workResult(host, { ...target, ...(runId != null && { runId }), ...(after != null && { after }) }, signal);
+      return workResult(host, { ...target, inputsOnly: rest.inputsOnly === true, ...(runId != null && { runId }), ...(after != null && { after }) }, signal);
     }
     // A lost acknowledgement is resolved by looking the command up, never by sending it again.
     // A refusal (4xx) always comes before anything is sent; after that only 503 is possible.

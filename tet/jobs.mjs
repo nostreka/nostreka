@@ -106,13 +106,19 @@ export function workBrief(text, messageId, files) {
       messageId + " and its zero-based index." : "");
 }
 
-function pendingRequest(projection, run) {
+// Seszat also delivers system notices, scheduled tasks and other agents' messages with role "user".
+export function personMessage(message) {
+  return message.role === "user" && message.createdBy === "user" && !message.senderThreadId && !message.scheduledTaskId;
+}
+
+function pendingRequest(projection, run, current) {
+  let earlier;
   for (const request of projection.runtimeRequests ?? []) {
     if (request?.status !== "pending" || request.resolvedAt != null || !validRequestId(request.id)) continue;
     const mode = request.responseCapability?.type;
     if (run.status === "completed" && mode !== "message") continue;
     const item = projection.turnItems?.find(item => item.threadId === run.threadId &&
-      item.runId === run.id && item.requestId === request.id);
+      (item.runId === run.id || (current && mode === "message")) && item.requestId === request.id);
     if (!item || (item.nodeId && request.nodeId !== item.nodeId) ||
         (item.providerTurnId && request.providerTurnId !== item.providerTurnId)) continue;
     if (item.questionAnswer || (mode !== "live" && mode !== "message") ||
@@ -127,8 +133,10 @@ function pendingRequest(projection, run) {
       return first.trim() === "Takeover" && rest.join("\n").trim()
         ? { ...question, header: "Takeover", question: rest.join("\n").trim() } : question;
     });
-    return card;
+    if (item.runId === run.id) return { request: card };
+    earlier ??= { request: card, carried: true };
   }
+  return earlier ?? {};
 }
 
 // Interrupt the run, then dismiss its question asked in message mode. Such a question outlives
@@ -150,7 +158,8 @@ export function requestKey(result) {
 
 // Re-read on the worker, even when the home just saw the same question.
 export async function answerWork(host, target, response, signal) {
-  const result = await workResult(host, target, signal);
+  const result = await workResult(host, { ...target, inputsOnly: true }, signal);
+  if (result.status === "unknown") fail(503, "Work unavailable.");
   const card = result.request;
   if (!card || response.key !== requestKey(result)) fail(409, "This job request changed.");
   const { threadId } = target;
@@ -173,6 +182,20 @@ export async function answerWork(host, target, response, signal) {
   return { answered: true };
 }
 
+// Adoption records a grant, never a message or a change to the thread.
+export async function adoptWork(host, threadId, signal) {
+  const generation = await verifyAccess(host, undefined, signal);
+  if (generation == null) fail(503, "Reconnect to the work host.");
+  const { thread } = await interruptible(host.client.threads.get(threadId), signal);
+  if (thread.id !== threadId || thread.deletedAt || thread.applicationAgent || !ownsThread(host, thread)) {
+    fail(403, "Agent thread unavailable.");
+  }
+  if (await verifyAccess(host, generation, signal) == null) fail(503, "Work access changed.");
+  const instance = thread.modelSelection?.instanceId ?? thread.providerInstanceId;
+  const provider = host.config?.providers?.find(row => row.instanceId === instance);
+  return { title: thread.title, agent: provider?.displayName || instance || thread.modelSelection?.model };
+}
+
 // A write's message ID is its command ID, so finding the message proves the write landed
 // and tells which run it joined. A lookup never sends anything.
 export async function writtenMessage(host, threadId, commandId, signal) {
@@ -191,7 +214,8 @@ export async function writtenMessage(host, threadId, commandId, signal) {
 // joins the active run and applies it when the steer comes too late and starts a new run.
 // Only the message read back afterwards says where the write went.
 export async function writeWork(host, threadId, { text, attachments, commandId, report, signal }) {
-  const { runs } = await interruptible(host.client.threads.get(threadId), signal);
+  const { thread, runs } = await interruptible(host.client.threads.get(threadId), signal);
+  if (thread.id !== threadId || !ownsThread(host, thread) || thread.applicationAgent) fail(403, "Work unavailable.");
   const ref = liveRef(host.environmentId, threadId);
   const deliver = running => send(host, ref, { text, attachments, ...(report && { outputSchema: reportSchema }) },
     { delivery: running ? "steer" : "auto", targetRunId: running?.id, commandId, messageId: commandId, signal });
@@ -334,7 +358,7 @@ export async function workResult(host, target = {}, signal) {
   const { source, environmentId, threadId, messageId } = target ?? {};
   if ((source !== undefined && source !== "seszat") ||
       (environmentId !== undefined && environmentId !== host?.environmentId) ||
-      !validId(threadId) || !validId(messageId)) {
+      !validId(threadId) || (messageId !== null && !validId(messageId))) {
     return unknown();
   }
   try {
@@ -358,7 +382,9 @@ export async function workResult(host, target = {}, signal) {
         !ownsThread(host, projection.thread) || !Array.isArray(projection.runs)) {
       return unknown();
     }
-    if (projection.runs.filter(run => run?.threadId === threadId && run.userMessageId === messageId).length !== 1) return unknown();
+    // A null receipt is a thread adopted without sending an initial message.
+    if (messageId === null ? projection.thread.applicationAgent :
+        projection.runs.filter(run => run?.threadId === threadId && run.userMessageId === messageId).length !== 1) return unknown();
     // A matter is the whole thread: its current run is the live one, otherwise the latest.
     // Every turn counts, including those the person writes in the thread itself.
     const runs = projection.runs.filter(run => run?.threadId === threadId && validId(run.id) && run.status !== "rolled_back" &&
@@ -366,6 +392,9 @@ export async function workResult(host, target = {}, signal) {
     // A named run is found even when it was cancelled before it started or rolled back.
     const run = target.runId ? projection.runs.find(run => run?.threadId === threadId && run.id === target.runId)
       : runs.findLast(run => run.status === "waiting" || (ACTIVE_STATUSES.has(run.status) && run.status !== "queued")) ?? runs.at(-1);
+    if (!run && messageId === null && !target.runId && await verifyAccess(host, generation, signal) != null) {
+      return { runId: null, status: "idle" };
+    }
     if (!run) return unknown();
     // Only the newest run asked for a report can owe it, and the report belongs to exactly one
     // run: the one executing when it was submitted, which is the asked run or a later turn
@@ -382,17 +411,32 @@ export async function workResult(host, target = {}, signal) {
     // A run Seszat resumes after a restart, or one that answers the previous run's question, continues that run.
     const previous = runs[runs.indexOf(run) - 1];
     const continues = run.restartContinuationOfRunId ?? (run.userMessageId?.startsWith("async-answer:") ? previous?.id : undefined);
-    const identity = { runId: run.id, userMessageId: run.userMessageId, asked: !!run.outputSchema, ...(report && { report }),
+    // Include direct steers and live answers, which do not start a run. A restart is a system notice.
+    const inputs = [];
+    if (!target.runId && !target.statusOnly) {
+      const messages = Map.groupBy((projection.messages ?? []).filter(message =>
+        message.threadId === threadId && personMessage(message)), message => message.runId);
+      for (const turn of runs) {
+        for (const message of messages.get(turn.id) ?? []) {
+          inputs.push({ id: message.id, at: time(message.createdAt) });
+        }
+      }
+    }
+    const identity = { ...(inputs.length && { inputs }),
+      runId: run.id, userMessageId: run.userMessageId, asked: !!run.outputSchema, ...(report && { report }),
       ...(continues && { continues }),
-      ...(!target.runId && !target.statusOnly && { runs: runs.slice(known + 1).map(candidate => candidate.id) }) };
+      ...(!target.runId && !target.statusOnly && { runs: messageId === null && !target.after ? [run.id] : runs.slice(known + 1).map(candidate => candidate.id) }) };
     // Message-mode questions can survive the provider turn. They don't make a
     // completed run steerable via the status-only job controls.
     const canWait = run.status === "waiting" || ACTIVE_STATUSES.has(run.status) ||
       (!target.statusOnly && run.status === "completed");
-    const request = canWait && !projection.thread.archivedAt ? pendingRequest(projection, run) : undefined;
-    const requestId = request?.id;
+    // An older question stays on the card, but never changes this run's status or stop action.
+    const current = !target.runId && !target.statusOnly;
+    const { request, carried } = !projection.thread.archivedAt && (canWait || current)
+      ? pendingRequest(projection, run, current) : {};
+    if (request) Object.assign(identity, { requestId: request.id, request });
     let status;
-    if (run.status === "waiting" || requestId) {
+    if (run.status === "waiting" || (canWait && request && !carried)) {
       status = "waiting";
     } else if (ACTIVE_STATUSES.has(run.status)) {
       status = "working";
@@ -403,7 +447,7 @@ export async function workResult(host, target = {}, signal) {
     } else if (run.status !== "completed") {
       return unknown(run.id);
     }
-    if (target.statusOnly && run.status === "completed") status = "completed";
+    if ((target.statusOnly || target.inputsOnly && !status) && run.status === "completed") status = "completed";
     if (status) {
       if (await verifyAccess(host, generation, signal) === null) return unknown();
       if (target.statusOnly) {
@@ -412,7 +456,7 @@ export async function workResult(host, target = {}, signal) {
         // The request lets a stop dismiss a question that would outlive the run. Lists keep only the summary.
         return { runId: run.id, status, title, ...(request && { request }) };
       }
-      return { ...identity, status, ...(requestId && { requestId, request }) };
+      return { ...identity, status };
     }
 
     // Load older pages when newer runs pushed this completed run out of the bounded window.

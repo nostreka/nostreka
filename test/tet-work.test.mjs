@@ -393,11 +393,12 @@ test("Tet rechecks direct input on the host before an automatic retry", async ()
 test("taking a thread over ends Tet's promise, and an unreadable earlier turn never holds back newer ones", async () => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000), wakes = [], read = [];
-  let now = 0, result = { runId: "one", userMessageId: "brief", status: "working" };
+  let now = 0, partial, result = { runId: "one", userMessageId: "brief", status: "working" };
   const matters = createMatters(db, {
     home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
-    allowed: () => true, jobInSpace: () => true, recent: () => ({}),
-    jobResult: (_, __, ___, { runId, inputsOnly } = {}) => runId ? (read.push([runId, !!inputsOnly]),
+    allowed: () => true, jobInSpace: () => true, recent: () => ({}), control: () => ({ runId: "later" }),
+    jobResult: async (_, __, ___, { runId, inputsOnly } = {}) => inputsOnly && !runId && partial ? partial : runId === "lost" && !inputsOnly && now % 7
+      ? Promise.reject(new Error("RPC")) : runId ? (read.push([runId, !!inputsOnly]),
       { runId, status: runId === "lost" && !inputsOnly ? "unknown" : "completed" }) : result,
     startEvent: (s, event, signal, claim) => captureWake(matters, wakes, event, claim),
   });
@@ -425,6 +426,20 @@ test("taking a thread over ends Tet's promise, and an unreadable earlier turn ne
   await poll();
   await poll();
   assert.equal(wakes.length, 1);
+  // An older work host names only the message that opened the turn. The promise made before the home saw that turn holds.
+  result = { runId: "later", userMessageId: "typed-3", status: "working", runs: ["later"], inputs: [{ id: "typed-3" }] };
+  await matters.write("personal", { id, text: "Daj znać", tell: true }, { messageId: "ask" }, signal);
+  await poll();
+  assert.equal(ledger().runs.at(-1).own, true);
+  assert.equal(ledger().tell, true);
+  // The newest turn itself cannot be read. Its status is enough after a while.
+  const readable = { ...result, status: "completed" };
+  result = { runId: "later", status: "unknown" };
+  await poll();
+  partial = readable;
+  await poll(11 * 60000);
+  await poll();
+  assert.equal(wakes.length, 2);
 });
 
 // A finished turn more than 1,000 items back comes on a page cut off from the newer ones. It read as unknown for good.

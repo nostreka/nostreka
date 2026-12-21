@@ -543,7 +543,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     const { passages } = await memory.history(s, terms, { signal, question: query, visibleThreads: [thread], workHosts: true,
       contact: thread, canReadPost: readablePost(s, thread.threadId) });
     const found = [];
-    for (const { ref, role, text, title, createdAt } of passages.filter(row => row.match && row.ref.messageId && row.ref.source !== "library")) {
+    for (const { ref, role: from, author, text, title, createdAt } of passages.filter(row => row.match && row.ref.messageId && row.ref.source !== "library")) {
+      // Another agent or a guest can write into the person's threads. Only their own words are theirs.
+      const role = from === "user" && author && !["User", "You"].includes(author) ? "other" : from;
       if (!conversation.isContact(ref)) {
         found.push({ sourceId: "history", id: JSON.stringify(ref), version: digest([ref, createdAt]), data: { role, title, at: createdAt, text } });
         continue;
@@ -568,12 +570,15 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     return found?.target?.text;
   }
 
+  // An assignment to a Space outlives the grant of the computer it is on, so check both.
+  const readableHistory = (s, ref) => lib.canRead(s, ref) && (ref.source !== "seszat" || granted(readers.get(ref.environmentId)));
+
   // Whether Space s may read an idea's sources now: Tet conversation messages by the Space each was
   // posted in, other messages with the same switches as search, and integrations by their current grant.
   function ideaReadable(s, evidence) {
     const thread = conversation.contact()?.threadId;
     return evidence.every(({ source, id }) => source === "conversation" ? !!thread && readablePost(s, thread)(id)
-      : source === "history" ? lib.canRead(s, JSON.parse(id))
+      : source === "history" ? readableHistory(s, JSON.parse(id))
       : integrations.list(s).some(row => row.id === source));
   }
 

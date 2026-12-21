@@ -205,8 +205,8 @@ export function tetNotifier({ file, home, contact, cards, visible, isEventRun, s
   const stuck = new Map();
   let seenContact = new Map();
   let seenCards = new Map();
-  // Subjects that came up in quiet hours. Their latest event goes out when quiet hours end.
-  const held = new Set();
+  // What came up in quiet hours, by subject. Its latest state goes out when quiet hours end.
+  const held = new Map();
   let lastInput = 0;
   let logged = new Set();
 
@@ -224,7 +224,7 @@ export function tetNotifier({ file, home, contact, cards, visible, isEventRun, s
     // At night only what the person arranged or is waiting for right now reaches the phone: a reminder,
     // an answer to their message, and anything within an hour of their last message to Tet.
     if (event.kind !== "tet-reminder" && !event.subject.startsWith("reply:") && now() - lastInput > awake && quiet()) {
-      held.add(event.subject);
+      held.set(event.subject, event);
       return;
     }
     const eventId = notificationEventId(store.secret, home.environmentId, threadId, event.kind, event.key);
@@ -296,7 +296,9 @@ export function tetNotifier({ file, home, contact, cards, visible, isEventRun, s
     const ref = contact?.();
     if (!ref?.threadId || !store.keys().length) return;
     if (held.size && !quiet()) {
-      const waiting = [...held].map(subject => seenContact.get(subject) ?? seenCards.get(subject));
+      // A question or a card that is gone was settled meanwhile. A message only left the recent window.
+      const waiting = [...held].map(([subject, event]) => seenContact.get(subject) ?? seenCards.get(subject) ??
+        (subject.startsWith("event:") ? event : null));
       held.clear();
       for (const event of waiting) if (event) void check(ref.threadId, event);
     }

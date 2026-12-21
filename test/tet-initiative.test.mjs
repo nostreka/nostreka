@@ -276,14 +276,14 @@ test("observers share a check and every change waits until one considers it", as
   const signal = new AbortController().signal, hour = 3600000;
   let now = Date.parse("2026-07-01T10:00:00Z");
   const version = { mail: 0, calendar: 0, weather: 0 }, considered = [], told = [];
-  let answer = { message: "" }, warning, input;
+  let answer = { message: "" }, warning, input, changes;
   const matters = createMatters(db, {
     now: () => now, allowBackgroundInference: true, changed() {}, settings: () => ({ memory: { "O tobie": ["Masz działkę."] } }),
     quietHours: { start: "22:00", end: "06:00", timeZone: "UTC" }, initiativeSpaces: [{ spaceId: "home" }],
     integrations: {
       list: () => Object.keys(version).map(id => ({ id, revision: "a", observer: true, tools: {}, ...(id === "weather" && { alerts: true }) })),
       changes: (s, id, previous) => ({ checkpoint: { token: version[id] }, records: !previous || previous.token === version[id] ? []
-        : [{ id, version: String(version[id]), data: id === "weather" ? warning : id + " " + version[id] }] }),
+        : changes ?? [{ id, version: String(version[id]), data: id === "weather" ? warning : id + " " + version[id] }] }),
     },
     updateWake: async () => new Date(now + 60000).toISOString(), allowed: () => true, readable: () => true, lookup: () => [],
     recent: () => ({ messages: [{ id: "m", role: "user", text: "hej" }], start: 1, lastAt: 0 }),
@@ -322,4 +322,12 @@ test("observers share a check and every change waits until one considers it", as
   await pass(4 * 24 * hour);
   assert.equal(told.length, 2);
   assert.match(told[1], /set this idea aside.*Zapytaj o termin/s);
+  // A flood of long changes is shortened, never dropped, and a warning withdrawn in the same batch is not passed on.
+  answer = { message: "" };
+  changes = Array.from({ length: 100 }, (_, i) => ({ id: "m" + i, version: "1", data: "x".repeat(5000) }))
+    .concat({ id: "w", version: "1", data: warning }, { id: "w", version: "1:expired", available: false, data: null });
+  version.mail = 3;
+  await pass(12 * hour);
+  assert.equal(considered.at(-1).length, 100);
+  assert.equal(told.length, 2);
 });

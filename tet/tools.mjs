@@ -83,7 +83,7 @@ const actions = {
     action: z.enum(["save", "read", "test", "share", "propose_delete"]), name: key, to: key.optional(),
     draft: helperDraft.optional(),
   }),
-  remind: tool("Set a fixed message in the person's language. Use at for one delivery or repeat for the selected days each week. Confirm the local schedule and zone.",
+  remind: tool("Set a fixed message in the person's language. Use at for one delivery or repeat for the selected days each week. Name the weekday and local time you saved. After midnight, before the person has slept, \"tomorrow morning\" usually means the morning just ahead.",
     reminder.shape, true),
   postpone_reminder: tool("Move the just-delivered reminder card to a future instant. Copy the full eventId beginning with reminder/ from the application event. Keep the agreed text and resume any weekly schedule afterwards.",
     { eventId: key, at: instant, duringQuietHours }, true),

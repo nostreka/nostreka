@@ -76,8 +76,9 @@ idea's number, otherwise 0. In hypothesis, say briefly why you guess it would he
   { ...context, question: plan.question,
     evidence: sources.map(({ data }, i) => ({ number: i + 1, data })) }, suggestion, signal);
   if (!message.trim() || evidence.some(id => !sources[id - 1]) || /(?:https?:|t3-thread:|\]\()/iu.test(message)) return;
-  // What an assistant once said gives context. Only the person's words and observed facts support an idea.
-  const cited = [...new Set(evidence)].map(id => sources[id - 1]).filter(({ data }) => data?.role !== "assistant");
+  // What an assistant or someone else once said gives context. Only the person's words and observed facts support an idea.
+  const cited = [...new Set(evidence)].map(id => sources[id - 1])
+    .filter(({ sourceId, data }) => data?.role !== "assistant" && (sourceId !== "history" || data?.role === "user"));
   if (!cited.length) return;
   return { message: message.trim(), hypothesis: hypothesis.trim(), repeats, later, sources: cited, extra };
 }

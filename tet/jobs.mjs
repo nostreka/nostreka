@@ -416,10 +416,12 @@ export async function workResult(host, target = {}, signal) {
     if (!target.runId && !target.statusOnly) {
       const messages = Map.groupBy((projection.messages ?? []).filter(message =>
         message.threadId === threadId && personMessage(message)), message => message.runId);
-      for (const turn of runs) {
+      for (const [index, turn] of runs.entries()) {
         for (const message of messages.get(turn.id) ?? []) {
-          // An answer continues the turn that asked. Any other message that opens a turn starts work of its own.
-          const starts = message.id === turn.userMessageId && !message.id.startsWith("async-answer:");
+          // An answer, to a request or to a question in the last report, continues the turn that asked.
+          // Any other message that opens a turn starts work of its own.
+          const starts = message.id === turn.userMessageId && !message.id.startsWith("async-answer:") &&
+            !workReport(runs[index - 1]?.output?.value)?.question;
           inputs.push({ id: message.id, at: time(message.createdAt), ...(starts && { starts: turn.id }) });
         }
       }
@@ -520,6 +522,14 @@ export async function workResult(host, target = {}, signal) {
     const ordered = finals.length
       ? [...finals.toReversed(), ...eligible.filter(row => row.item.phase !== "final_answer").toReversed()]
       : eligible.toReversed();
+
+    // The message that opened this run can sit on an older page than the snapshot the inputs came from.
+    const opening = messagesById.get(run.userMessageId);
+    if (current && opening && personMessage(opening) && !opening.id.startsWith("async-answer:") && !workReport(previous?.output?.value)?.question &&
+        !inputs.some(input => input.id === opening.id)) {
+      inputs.push({ id: opening.id, at: time(opening.createdAt), starts: run.id });
+      identity.inputs = inputs;
+    }
 
     async function completed(answer, messageId) {
       const result = { ...identity, status: "completed", ...(answer && { answer, messageId }) };

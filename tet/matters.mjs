@@ -17,8 +17,9 @@ const checkable = row => !["conversation", "source", "heartbeat"].includes(row.k
 const period = 120 * minute;
 // Private background checks in any 24 hours, over all Spaces.
 const allowance = 16;
-// What one check reads of the changes. More of them would not fit the model's input.
-const maxChangeBytes = 60_000;
+// What one check reads of the changes, in characters. Many changes are shortened so that each of them is seen.
+const maxChangeText = 60_000;
+const minChangeText = 300;
 
 // Rebuild each wall time from the agreed clock, including after a DST gap.
 function occurrence({ days, time, timeZone }, now) {
@@ -514,6 +515,8 @@ export function createMatters(db, {
           fail(403, "Only the person can request this write.");
       }
       const report = delegated(data);
+      // The person may have started their own turn since the last check. This promise is newer than that turn.
+      if (latest.status !== "unknown") learn(data, latest);
       if (tell) data.tell = true;
       const answering = params.answer || answers !== undefined;
       const question = answering && card?.kind === "question" && card;
@@ -630,25 +633,38 @@ export function createMatters(db, {
     return updated;
   }
 
-  // A direct steer keeps the original run ID. A new conversation in the same
-  // thread has its own ID and cannot inherit an earlier delivery destination.
-  function record(data, result, subject) {
+  // Bring the ledger up to the thread's newest turn and see which turns the person started.
+  function learn(data, result) {
     let updated = false;
+    const direct = directInputs(data, result);
     // A bounded snapshot may later lose the person's steer. It must not re-enable a retry.
-    if (!data.intervened && hasDirectInput(data, result)) data.intervened = updated = true;
+    if (!data.intervened && direct.length) data.intervened = updated = true;
     const runs = data.runs ??= data.runId ? [{ runId: data.runId }] : [];
-    const entry = runId => runs.find(run => run.runId === runId) ?? (updated = true, runs[runs.push({ runId }) - 1]);
-    for (const runId of result.runs ?? []) entry(runId);
+    for (const runId of [...result.runs ?? [], ...(result.runId ? [result.runId] : [])]) {
+      if (!runs.some(run => run.runId === runId)) updated = !!runs.push({ runId });
+    }
+    // Older work hosts name only the message that opened the current turn.
+    const opened = new Set(direct.map(input => input.starts));
+    if (result.userMessageId && !result.userMessageId.startsWith("async-answer:") &&
+        direct.some(input => input.id === result.userMessageId)) opened.add(result.runId);
     // A turn the person starts here themselves is their own conversation with the agent. It ends
     // Tet's promise to report; asking Tet again later covers the turn running then.
-    for (const { starts } of directInputs(data, result)) {
-      const run = starts && runs.find(run => run.runId === starts);
-      if (!run || run.own || run.delivered) continue;
+    for (const [index, run] of runs.entries()) {
+      // A message after a report that asked something is its answer.
+      if (!opened.has(run.runId) || run.own || run.delivered || runs[index - 1]?.report?.question) continue;
       run.own = updated = true;
       if (!data.adopted || runs.length > 1) data.tell = false;
     }
+    return updated;
+  }
+
+  // A direct steer keeps the original run ID. A new conversation in the same
+  // thread has its own ID and cannot inherit an earlier delivery destination.
+  function record(data, result, subject) {
+    let updated = learn(data, result);
+    const { runs } = data;
     for (const item of [subject, result]) {
-      const run = entry(item.runId);
+      const run = runs.find(run => run.runId === item.runId) ?? (updated = true, runs[runs.push({ runId: item.runId }) - 1]);
       if (run.delivered) continue;
       const change = data.changes?.find(c => !c.stop && !c.returned && c.commandId === item.userMessageId);
       const prior = runs[runs.indexOf(run) - 1];
@@ -904,9 +920,9 @@ export function createMatters(db, {
       }
       // An official warning is current until it ends. An idea set aside for later is judged by Tet itself, which
       // can look again with its own tools. startEvent rechecks the signed originals of every idea.
-      if (check.until) return Date.parse(check.until) > now();
-      if (check.later) return true;
-      if (now() - check.observed > day) return false;
+      // The reason is what Tet said when it put the idea off.
+      if (check.later || check.reason) return true;
+      if (check.until ? Date.parse(check.until) <= now() : now() - check.observed > day) return false;
       if (check.legacy) {
         for (const item of ideas.read(s, subject).evidence) {
           if (item.source === "conversation") continue;
@@ -1051,7 +1067,9 @@ export function createMatters(db, {
   // Observers of one Space that are due about now share one check, so none takes the allowance from another.
   async function readSources(row, data, previous, watched, signal) {
     async function read(row, data, previous) {
-      const { records, checkpoint } = await integrations.changes(row.spaceId, data.integration, previous, signal);
+      const { records: all, checkpoint } = await integrations.changes(row.spaceId, data.integration, previous, signal);
+      // Only the latest word on each record counts, so a withdrawn warning is never passed on.
+      const records = all.filter((record, i) => !all.some((other, j) => j > i && other.id === record.id));
       const usable = records.filter(record => record.available !== false && record.data != null);
       return { row, integration: data.integration, revision: data.revision, previous, checkpoint,
         delay: checkpoint.cursor ? minute : sourceFor(row.spaceId, data.integration)?.alerts ? 30 * minute : period,
@@ -1068,6 +1086,10 @@ export function createMatters(db, {
       if (source) sources.push(source);
     }
     return sources;
+  }
+  function shorten(record, limit) {
+    const text = JSON.stringify(record.data);
+    return text.length <= limit ? record : { ...record, data: text.slice(0, limit) + "…" };
   }
   const observers = sources => sources && { sources: sources.filter(source => source.records.length)
     .map(({ integration, revision, previous }) => ({ integration, revision, previous })) };
@@ -1161,7 +1183,20 @@ export function createMatters(db, {
         changed();
       }
       // The host names every run after the last one the ledger knows, so none is skipped between checks.
-      const result = await jobResult(s, data.work, signal, { after: data.runs?.at(-1)?.runId ?? data.runId });
+      const after = data.runs?.at(-1)?.runId ?? data.runId;
+      let result = await jobResult(s, data.work, signal, { after });
+      if (result.status === "unknown") {
+        // The newest turn ended but its text cannot be read. After ten minutes its status and report have to do.
+        data.unreadSince ??= now();
+        if (now() - data.unreadSince > 10 * minute) result = await jobResult(s, data.work, signal, { after, inputsOnly: true });
+        else {
+          sql.run`UPDATE tet_matters SET data=json_set(data,'$.unreadSince',${data.unreadSince}) WHERE id=${row.id}`;
+          throw new Error("Missing work result.");
+        }
+      } else if (data.unreadSince) {
+        delete data.unreadSince;
+        sql.run`UPDATE tet_matters SET data=json_remove(data,'$.unreadSince') WHERE id=${row.id}`;
+      }
       // A deleted matter thread takes its result copies and card with it.
       if (result.status === "deleted") {
         forgetFiles(row.id);
@@ -1193,7 +1228,9 @@ export function createMatters(db, {
           // An earlier turn that cannot be read never holds back the newer ones. After ten minutes its status and
           // report have to do, without its text and files, and after twenty the home stops asking.
           const unread = past.unreadSince == null ? 0 : now() - past.unreadSince;
-          const ended = await jobResult(s, data.work, signal, { runId: past.runId, ...((own || unread > 10 * minute) && { inputsOnly: true }) });
+          let ended = {};
+          try { ended = await jobResult(s, data.work, signal, { runId: past.runId, ...((own || unread > 10 * minute) && { inputsOnly: true }) }); }
+          catch { signal.throwIfAborted(); }
           if (ended.runId !== past.runId || !runStatuses.includes(ended.status)) {
             past.unreadSince ??= now();
             if (own || unread > 20 * minute) past.delivered = true;
@@ -1288,9 +1325,7 @@ export function createMatters(db, {
     let records, checkpoint, delay, sources;
     if (kind === "source") {
       sources = await readSources(row, data, previous, observedSource, signal);
-      // The newest changes matter most when they do not all fit.
-      let room = maxChangeBytes;
-      records = sources.flatMap(source => source.records).reverse().filter(record => (room -= bytes(record)) > 0).reverse();
+      records = sources.flatMap(source => source.records);
     } else if (kind === "monitor") {
       const value = await integrations.read(s, data.integration, data.tool, data.args, signal);
       if (value == null) throw new Error("Missing observation.");
@@ -1331,6 +1366,9 @@ export function createMatters(db, {
         records = records.filter(record => !alerts.includes(record));
       }
       if (!records.length && !heartbeat) return finish();
+      // After days away there can be more changes than fit even shortened. Then the newest count.
+      const omitted = Math.max(0, records.length - maxChangeText / minChangeText);
+      if (sources) records = records.slice(omitted).map((record, _, all) => shorten(record, Math.floor(maxChangeText / all.length)));
       if (!await valid() || quiet()) return heartbeat ? finish() : wait(5 * minute);
       if (!reserve()) return heartbeat ? finish() : wait(untilOpportunity());
       const unchanged = async () => {
@@ -1361,6 +1399,7 @@ export function createMatters(db, {
       const update = await investigate(home, { ...settings(s), now: iso(now()), reason: kind,
         conversation: (kind === "conversation" ? excerpt : requests).map(({ version, ...item }) => item), availableRead: configured?.tool ?? null,
         underway: list(s).slice(0, 25).map(({ title, kind, state, status, at }) => ({ title: title.slice(0, 200), kind, status: state ?? status, at })),
+        ...(omitted && { olderChangesLeftOut: omitted }),
         ideas: shown.map(({ status, message, hypothesis, outcomes, until }, i) => ({ number: i + 1, status,
           message: message.slice(0, 600), hypothesis: hypothesis.slice(0, 400), until,
           outcomes: outcomes.slice(-3).map(({ action, note }) => ({ action, ...(note && { note: note.slice(0, 300) }) })) })) },
@@ -1381,7 +1420,8 @@ export function createMatters(db, {
           // Keep references and fingerprints only. The gate rechecks the observations whenever the idea is offered.
           events.queue(s, "idea", ready.id, ready.delivery, { origin, scope: data.scope, observed: seenAt, revision,
             source: hash([s, update.sources.map(({ sourceId, id }) => [sourceId, id]).sort()]),
-            read: configuredRead?.version, ...(later && { later: true }), ...observers(sources),
+            read: configuredRead?.version, ...(later && { later: true }),
+            ...observers(sources?.filter(source => update.sources.some(cited => cited.sourceId === source.integration))),
             link: link && "t3-thread://v2/" + origin.environmentId + "/" + origin.threadId + "#" + link.id,
             text: later ? reminder(update.message) : proposal(update.message) }, later);
         });

@@ -72,7 +72,7 @@ function stateOf(result) {
   return result.status;
 }
 
-// A run's files are kept at home under this ID, so its card opens them after the work host goes offline.
+// A run's files are kept at home under this ID so they still open when the work host is offline.
 export const resultPrefix = id => "matter/" + id + "/";
 const resultEvent = (id, runId) => resultPrefix(id) + runId;
 
@@ -114,10 +114,10 @@ function wakeText(title, reasons, driver, survivesTakeover) {
     (driver === "person" ? ' Read the result with read_matter using id "current". The person leads this thread. Do not write to it. ' :
       survivesTakeover ? ' Read the result with read_matter using id "current". If the person leads, do not write to the thread. ' :
       ' Check it with read_matter and fix what you can with write_to_matter. Use id "current" for both in this event turn. ') +
-    "If you promised the person an answer that needed this result, give it now. Otherwise tell the person only what needs them, " +
-    "in at most two sentences. " + (driver === "person"
-      ? "Give the requested answer directly. The agent's reply is in its thread. Do not refer the person to the card."
-      : "Name the task and tell the person what the helper needs or found. Leave the full report in Helpers.");
+    (driver === "person"
+      ? "The agent's reply is in its thread. Give the requested answer directly in at most two sentences."
+      : "The person receives the helper's report directly in your conversation. Do not repeat it or announce completion. " +
+        "Only add a separate answer you promised, a correction, or something the person still needs to know. Otherwise defer.");
 }
 
 // Leave room for the tool envelope under Seszat's 128 KiB limit, including escaped and multibyte text.
@@ -175,7 +175,7 @@ export function createMatters(db, {
       ...(kind === "monitor" && sourceFor(row.spaceId, integration)?.revision !== revision &&
         { risk: "This integration changed or disconnected. Set up the check again." }),
       ...(kind === "job" && { driver, state: state ?? (status === "delivered" ? "done" : "working") }),
-      // The person reads the whole report on the card. Tet's context carries its gist; read_matter has the rest.
+      // The person receives the full summary. Tet's context carries its gist and read_matter has the rest.
       ...(report && { report: { summary: report.summary.slice(0, 280), revision: report.revision, ...(report.question && { question: true }) } }),
       nextCheck: status === "active" ? iso(row.nextCheck) : null };
   }
@@ -251,7 +251,13 @@ export function createMatters(db, {
       const { environmentId, threadId } = work.ref;
       if (canStop) jobThreads.push({ environmentId, threadId });
       const current = runs?.find(run => run.runId === runId);
-      Object.assign(card, { title, thread: work.ref, runId, stopping, driver: data.driver ?? "tet", adopted: data.adopted, request,
+      // Only a published answer has a place in the conversation. Older runs have no reliable delivery time.
+      const replies = (runs ?? []).filter(run => run.publishedAt != null).map(run => {
+        const event = resultEvent(id, run.runId);
+        return { id: event, at: run.publishedAt, text: run.report?.summary, question: run.report?.question,
+          ...(run.files?.length && { result: event }) };
+      });
+      Object.assign(card, { title, replies, thread: work.ref, runId, stopping, driver: data.driver ?? "tet", adopted: data.adopted, request,
         report: current?.report, result: current?.delivered && current.files?.length ? resultEvent(id, runId) : undefined,
         // A stopped run owes nothing; only a run that ended on its own can miss its report.
         missingReport: data.driver !== "person" && ["completed", "failed"].includes(current?.status) && current.reportRequired && !current.report,
@@ -592,8 +598,8 @@ export function createMatters(db, {
           (!!item.asked || sent.has(item.userMessageId) || owed),
         ...(data.driver === "person" && item.answer && { answer: item.answer.slice(0, 4000) }),
         ...(continues && { continues }), ...(outside && { outside }),
-        ...(item.files && { files: item.files.map(({ fileId, name, mime, size }) => ({ fileId, name, mime, size })) }),
-        ...(item.report && { report: item.report }) };
+        ...(!run.delivered && item.files && { files: item.files.map(({ fileId, name, mime, size }) => ({ fileId, name, mime, size })) }),
+        ...(!run.delivered && item.report && { report: item.report }) };
       if (JSON.stringify(next) !== JSON.stringify(run)) {
         Object.assign(run, next);
         updated = true;
@@ -1071,7 +1077,7 @@ export function createMatters(db, {
           past.delivered = updated = true;
         }
       }
-      // The card is the only place a matter's requests and results appear. Publish the current request with its state.
+      // The current request is independent of previously delivered replies.
       const requestChanged = pending?.card.id !== previous?.card?.id;
       if (requestChanged && pending) data.cardAt = now();
       if (updated || requestChanged || subject !== result) {
@@ -1115,7 +1121,11 @@ export function createMatters(db, {
             text: wakeText(data.title, reasons, data.driver, final && data.tell || run.outside) });
         if ((final && (reasons.length || seen)) || (data.adopted && stopping && subject.runId === data.runId)) data.tell = false;
         if (final && data.idea) ideas.report(s, data.idea, { matter: row.id, runId: subject.runId, status: subject.status, summary: run.report?.summary });
-        if (subject.runId === data.runId) data.cardAt = now();
+        const at = now();
+        if (subject.runId === data.runId) data.cardAt = at;
+        // A later poll, follow-up or takeover can change the status, never the position of a reply.
+        if (!stopping && data.driver !== "person" && !run.outside && subject.status === "completed" &&
+            (run.report || (run.reportRequired && run.files?.length))) run.publishedAt = at;
         run.delivered = true;
         Object.assign(row, saveJob(row, data, row.risk));
         advance(row, "active", 0, pending, row.risk);

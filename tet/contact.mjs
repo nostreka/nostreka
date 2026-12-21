@@ -102,9 +102,10 @@ export function createContactReader({ home, lib, conversation, assistant }) {
       if (!granted(home) || !home.ready || home.generation !== generation) fail(503, "Reconnect to Tet.");
       available(ref && conversation.contact()?.threadId === ref.threadId);
     }
-    // A card's result files belong to its matter, not to a message in this conversation.
+    // Every published reply keeps its own files while the matter remains readable.
     const result = messageId => messageId?.startsWith("matter/") && assistant.background.contactWork(() => true).matters
-      .some(matter => matter.result === messageId && lib.canRead(s, matter.thread));
+      .some(matter => (matter.result === messageId || matter.replies?.some(reply => reply.result === messageId)) &&
+        lib.canRead(s, matter.thread));
     // Resolve links to Tet without opening ordinary conversations on a dual-role host.
     if (method === "contactReference") {
       const { source, environmentId: env, threadId: id, messageId, fileId } = params.ref ?? {};

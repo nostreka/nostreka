@@ -99,7 +99,8 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
         title={t("Helpers", "Pomocnicy")}>
         {helpersOpen ? <><ArrowLeft aria-hidden />{t("Back to Tet", "Wróć do Teta")}</> : <>
           <MessagesSquare aria-hidden /><span>{t("Helpers", "Pomocnicy")}</span>
-          {!!(waiting || working) && <strong role="status">{waiting ? waiting + t(" waiting", " czeka") : working + t(" working", " w toku")}</strong>}
+          {!!working && <strong role="status">{working + t(" working", " w toku")}</strong>}
+          {!!waiting && <strong role="status">{waiting + t(" waiting", " czeka")}</strong>}
         </>}
       </button>}
       {state.inspectable && <ProResults state={state} links={links} details={details} />}
@@ -310,10 +311,13 @@ function Conversation({ ref, state }) {
   const updates = libraryAvailable && !!(remaining.length || (!tet && jobs));
   const empty = !rows.length && !requests.length && !state.running && !updates && !offline && !state.error;
   const flags = { offline, readOnly, libraryAvailable, spaceId, feeds, recordKind, isDocument,
-    helper: state.helper, threadId: state.threadId, canFork: state.canFork };
+    tet, helper: state.helper, threadId: state.threadId, canFork: state.canFork };
   const signature = JSON.stringify(flags);
   const artifacts = useMemo(() => messages.flatMap(m => m.historical ? [] : m.files || [])
-    .concat(state.matters?.flatMap(m => m.files ?? []) ?? []), [messages, state.matters]);
+    .concat(state.matters?.flatMap(m => [
+      ...(m.replies ?? []).flatMap(reply => reply.files ?? []),
+      ...(m.result && !m.replies?.some(reply => reply.result === m.result) ? m.files ?? [] : []),
+    ]) ?? []), [messages, state.matters]);
   const visuals = artifacts.filter(canPreview).reverse();
   const selected = visuals.find(f => fileKey(f.ref) === selection.key);
   const original = tab?.original && visuals.find(f => fileKey(f.ref) === tab.original);
@@ -374,6 +378,7 @@ function Conversation({ ref, state }) {
     ...tabLinks(state, openTab, current),
     messages: () => current.current.messages,
     guidanceState: () => current.current.state,
+    showHelper: id => setShowHelpers(id),
     reply: !readOnly && (reply => {
       requestList.current?.hide();
       composer.current?.reply(reply);
@@ -556,7 +561,7 @@ function Conversation({ ref, state }) {
       toggle={preview ? hidePreview : visuals.length && !offline ? () => showPreview(fileKey((selected || visuals[0]).ref)) : null} />
     <div className={"conversation-body" + (overlay ? " overlay-panel" : "")}>
       <div className="main-thread" inert={!!overlay}>
-        {hasHelpers && <Helpers key={state.accessRevision} visible={helpersOpen} helpers={helpers} waiting={waiting}
+        {hasHelpers && <Helpers key={state.accessRevision} visible={helpersOpen} target={typeof showHelpers === "string" ? showHelpers : null} helpers={helpers} waiting={waiting}
           state={state} links={links} openTab={openTab} />}
         <div className="workspace-area" inert={helpersOpen}>
           <div className="timeline" inert={!!preview} aria-hidden={!!preview}>

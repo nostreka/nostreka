@@ -5,6 +5,7 @@
 import { createContext, use } from "react";
 import { TurnFoldTimelineRow, WorkGroupTimelineRow, WorkingTimelineRow } from "./TimelineWorkGroupRows.jsx";
 import { Plan, WorkLog } from "../view/work.jsx";
+import { HelperReply } from "../view/matters.jsx";
 import { IntegrationCard } from "../view/integration-card.jsx";
 import { Message } from "../view/messages.jsx";
 
@@ -17,6 +18,7 @@ export function keyExtractor(row) {
 
 function TimelineRowContent({ row }) {
   const { open, toggle, team, plan, flags, links, signature, focusId, state } = use(TimelineRowCtx);
+  if (row.helper && row.reply) return <HelperReply helper={row.helper} reply={row.reply} links={links} />;
   if (row.action) return <IntegrationCard action={row.action} state={state} />;
   if (row.kind === "working") return <WorkingTimelineRow row={row} />;
   if (row.divider) return <TurnFoldTimelineRow row={row.divider} expanded={open.has(row.id)} toggle={toggle} />;

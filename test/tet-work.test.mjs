@@ -422,6 +422,7 @@ test("a tools grant carries the brief, exact requests and finished files back to
   const delivery = events.at(-1);
   assert.equal(delivery.files.length, 3);
   assert.equal(card().result, delivery.eventId);
+  assert.equal(card().replies.at(-1).result, delivery.eventId);
   assert.equal((await call("result", target)).answer, "Reviewed the sources.");
   for (const { fileId } of delivery.files) {
     const result = await call("file", { ...target, fileId, runId: next.id });
@@ -540,6 +541,13 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   assert.equal(matters.read(space, id).state, "done");
   assert.equal(matters.read(space, id).runs[0].report.revision, 2);
 
+  // A new turn must never replace yesterday's reply, republish it, or move it after a takeover.
+  const replies = () => matters.contactWork(() => true).matters[0].replies;
+  const [original] = replies();
+  assert.equal(original.at, now);
+  assert.equal(original.text, matters.read(space, id).runs[0].report.summary);
+  assert.equal(matters.contactWork(() => false).matters[0].replies, undefined);
+
   // A follow-up after it finished starts a new run with the report schema. Its acknowledgement is
   // lost, so the next check looks the write up instead of sending it again.
   const follow = crypto.randomUUID();
@@ -554,6 +562,10 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   finish(projection.runs[1], 3);
   await check();
   assert.equal(matters.read(space, id).runs[1].report.revision, 3);
+  assert.equal(replies().length, 2);
+  assert.deepEqual(replies()[0], original);
+  assert.notEqual(replies()[1].id, original.id);
+  const published = replies();
   // Each run that finished after Tet's correction wakes Tet once to check compliance.
   assert.equal(wakes.filter(({ text }) => /after your correction/.test(text)).length, 2);
 
@@ -578,6 +590,7 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   assert.equal(matters.contactWork(() => true).matters[0].missingReport, false);
   assert.equal(wakes.length, 2);
   assert.equal(matters.read(space, id).runs[2].continues, "run-2");
+  assert.deepEqual(replies(), published);
 
   // An answer to a live question is recorded with its command, so a retry never sends it again.
   await check();

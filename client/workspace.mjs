@@ -442,8 +442,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     return matter.files?.map(({ id, name, mime }) => ({ id, name, mime, ref: { ...v.ref, messageId: matter.result, fileId: id } }));
   }
   function matterResult(v, messageId) {
-    const matter = contactWork(v)?.matters?.find(matter => matter.result === messageId);
-    if (matter) return { id: messageId, ref: { ...v.ref, messageId }, files: matterFiles(v, matter) };
+    for (const matter of contactWork(v)?.matters ?? []) {
+      const result = matter.result === messageId ? matter : matter.replies?.find(reply => reply.result === messageId);
+      if (result) return { id: messageId, ref: { ...v.ref, messageId }, files: matterFiles(v, result) };
+    }
   }
 
   function canManageStorage(v) {
@@ -478,8 +480,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     v.lastTabs = host?.threads.get(v.ref?.threadId)?.tabs;
     // A Tet grant names the jobs. Only an independent work-host session
     // supplies their live pages and opens the viewer.
-    const matters = contactWork(v)?.matters?.map(matter => matter.result
-      ? { ...matter, files: matterFiles(v, matter) } : matter);
+    const withFiles = item => item.result ? { ...item, files: matterFiles(v, item) } : item;
+    const matters = contactWork(v)?.matters?.map(matter => ({
+      ...withFiles(matter), replies: matter.replies?.map(withFiles),
+    }));
     const jobThreads = !homeOffline && !v.contactOffline && !readOnly(v) && contactWork(v)?.jobThreads;
     const pages = native && jobThreads && jobThreads.flatMap(job => {
       const worker = hosts.get(job.environmentId);

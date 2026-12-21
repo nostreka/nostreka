@@ -1,17 +1,30 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// Only integration decisions have a fixed place in the conversation. The home supplies
-// matters in creation order. A result or a takeover must never move a thread.
+// Mutable job state belongs in Helpers. Only a delivered reply joins the conversation.
 export function needsReply(matter) {
   return !matter.stopping && ["question", "approval", "takeover"].includes(matter.state);
 }
 
-export function conversationContent(messages, { matters = [], integrationActions = [] }) {
-  const rows = integrationActions.length ? [...messages] : messages;
-  for (const action of integrationActions.toSorted((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))) {
-    const at = Date.parse(action.createdAt);
-    const after = rows.findLastIndex(row => row.action || Date.parse(row.createdAt) <= at);
-    rows.splice(after + 1, 0, { id: "integration/" + action.id, action, at });
+export function conversationContent(messages, { matters = [], integrationActions = [], hasOlder }) {
+  const events = integrationActions.map(action => ({ id: "integration/" + action.id, action, at: Date.parse(action.createdAt) }));
+  const start = hasOlder ? Date.parse(messages[0]?.createdAt) : -Infinity;
+  for (const { id, title, thread, replies } of matters) {
+    if (!thread) continue;
+    for (const reply of replies ?? []) {
+      if (reply.at < start) continue;
+      events.push({ id: reply.id, at: reply.at, reply, helper: { id, title, thread } });
+    }
+  }
+  const rows = events.length ? [] : messages;
+  if (events.length) {
+    events.sort((a, b) => a.at - b.at);
+    let next = 0;
+    for (const message of messages) {
+      const at = Date.parse(message.createdAt);
+      while (next < events.length && events[next].at < at) rows.push(events[next++]);
+      rows.push(message);
+    }
+    rows.push(...events.slice(next));
   }
   return { rows, helpers: matters.toReversed(), waiting: matters.filter(needsReply).length };
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, Globe, Square } from "lucide-react";
+import { ArrowUpRight, ChevronDown, Globe, Reply, Square } from "lucide-react";
+import { TimelineRowTimestamp } from "../t3/TimelineRowParts.jsx";
 import { Attachment } from "./artifacts.jsx";
 import { ComposerPendingApprovalActions } from "../t3/ComposerPendingApprovalActions.jsx";
 import { needsReply } from "./details.js";
@@ -46,19 +47,45 @@ const replyEditor = reply => ({ id: "reply", reply, questions: [{ id: "text", qu
 const helperEditor = replyEditor(t("Reply to the helper…", "Odpowiedz pomocnikowi…"));
 const agentEditor = replyEditor(t("Reply to the agent…", "Odpowiedz agentowi…"));
 
-export function Helpers({ helpers, waiting, state, links, openTab, visible }) {
+export function HelperReply({ helper, reply, links }) {
+  return <article className="assistant helper-reply" data-message={reply.id}>
+    <div className="row">
+      <strong>{t("Helper → you", "Pomocnik → Ty")}</strong>
+      <button className="grow" title={helper.title} disabled={links.offline}
+        onClick={e => run(e.currentTarget, () => links.openThread(helper.thread))}>
+        <bdi className="truncate">{helper.title}</bdi><ArrowUpRight aria-hidden />
+      </button>
+      <TimelineRowTimestamp createdAt={reply.at} />
+    </div>
+    <div dir="auto" className="helper-text">{reply.text}{reply.question && <>{"\n\n"}{reply.question}</>}</div>
+    {reply.files?.length > 0 && <div className="media row wrap">
+      {reply.files.map(file => <Attachment key={file.id} file={file} links={links} />)}
+    </div>}
+    <div className="row helper-actions">
+      <button className="accent" onClick={() => links.showHelper(helper.id)}>
+        <Reply aria-hidden />{t("Reply to helper", "Odpowiedz pomocnikowi")}</button>
+      {reply.text && <CopyText text={reply.text} />}
+    </div>
+  </article>;
+}
+
+export function Helpers({ helpers, waiting, state, links, openTab, visible, target }) {
   const [selected, select] = useState();
   const [onlyWaiting, setOnlyWaiting] = useState(false);
   const filtered = onlyWaiting && waiting > 0;
   const list = useRef(null);
-  // Reveal waiting work only on entry. Live updates must leave the current selection alone.
+  // Opening a reply goes straight to its thread's current request, never a stale question.
   useLayoutEffect(() => {
     if (!visible) return;
-    if (waiting === 1) select(helpers.find(needsReply).id);
-    setOnlyWaiting(waiting > 1);
+    setOnlyWaiting(false);
+    select(target);
     list.current.scrollTop = 0;
-    if (waiting === 1) list.current.querySelector("[data-waiting]")?.scrollIntoView({ block: "nearest" });
-  }, [visible]);
+  }, [visible, target]);
+  useLayoutEffect(() => {
+    if (visible && target && selected === target) {
+      list.current.querySelector(".matter-heading[aria-expanded=true]")?.scrollIntoView({ block: "start" });
+    }
+  }, [visible, target, selected]);
   return <section ref={list} className="helpers scroll" hidden={!visible} aria-label={t("Helpers", "Pomocnicy")}>
     <div className="column">
       <div className="row wrap">
@@ -120,7 +147,7 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
   const recipient = adopted ? "agent" : t("helper", "pomocnik");
   const question = status === "question" && pending?.kind === "question" ? pending : editor;
   const liveQuestion = pending?.kind === "question" && !pending.dismissible;
-  return <article hidden={hidden} className="matter stack" data-state={status} data-waiting={needsReply(matter) || undefined}>
+  return <article hidden={hidden} className="matter stack" data-state={status}>
     <button className="matter-heading row" aria-expanded={expanded} onClick={toggle}>
       <span className="grow"><strong dir="auto">{title}</strong>
         <small>{matter.driver === "person" ? t("You lead", "Ty prowadzisz") : t("Tet leads", "Prowadzi Tet")}

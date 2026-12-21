@@ -93,7 +93,7 @@ export let viewOrigin = "";
 export let catalog;
 export let catalogPending = false;
 const credentials = new WeakMap();
-let selectedHome;
+export let selectedHome;
 let verified;
 let reserved = [];
 const pinned = id => verified?.hosts.some(h => h.environmentId === id);
@@ -480,8 +480,8 @@ function disconnected(owner, denied = false) {
   notify();
 }
 
-function catalogChanged() {
-  callbacks.catalog();
+function catalogChanged(previous) {
+  callbacks.catalog(previous);
   Services.obs.notifyObservers(null, catalogTopic);
 }
 
@@ -647,7 +647,7 @@ function receive(frame) {
       cancelOffline(previous);
       catalog = frame.catalog;
       if (!catalog) callbacks.homeRemoved(previous);
-      catalogChanged();
+      catalogChanged(previous);
       break;
     }
     case "homeOffline":

@@ -50,7 +50,7 @@
 }
 
 .tabbrowser-tab[nostreka-status] {
-  &:not([nostreka-thread-tab]) .tab-close-button {
+  &:not([nostreka-thread-tab],[nostreka-helper]) .tab-close-button {
     visibility: hidden;
   }
 

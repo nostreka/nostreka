@@ -100,6 +100,8 @@ function threadRows(strip, parentOf, disclosure) {
   const pinned = [], first = [], rest = [];
   for (const [row, { parent, rows, ended }] of families) {
     disclosure(parent, rows.length + ended.length, ended.length);
+    // An explicitly opened helper remains accessible under Tabs, with its children.
+    if (parent.hasAttribute("nostreka-helper")) continue;
     (pinnedRows.has(row) ? pinned : waiting.has(row) ? first : rest).push(row, ...rows, ...ended);
   }
   return new Set([...pinned, ...first, ...rest, ...unbound]);
@@ -310,7 +312,7 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
       strip.before(door);
       observer.observe(strip, {
         subtree: true, childList: true,
-        attributeFilter: ["nostreka-thread", "nostreka-child", "nostreka-thread-tab", "nostreka-separate", "nostreka-collapsed",
+        attributeFilter: ["nostreka-thread", "nostreka-helper", "nostreka-child", "nostreka-thread-tab", "nostreka-separate", "nostreka-collapsed",
           "nostreka-folded", "nostreka-fold-hidden", "nostreka-show-ended", "nostreka-ended", "nostreka-finished-count", "nostreka-has-tabs",
           "nostreka-status", "nostreka-pinned", "nostreka-offline-host", "hidden", "closing", "split-view", "split-view-group"],
       });

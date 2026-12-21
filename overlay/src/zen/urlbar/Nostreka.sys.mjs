@@ -12,6 +12,7 @@ import {
   viewOrigin,
   catalog,
   catalogPending,
+  selectedHome,
   host,
   hostFor,
   hostRoutes,
@@ -215,6 +216,7 @@ function forget(tab) {
   tab.removeAttribute("nostreka-tet");
   if (tab.selected) panels.get(tab.ownerDocument.defaultView)?.selected();
   tab.removeAttribute("nostreka-thread");
+  tab.removeAttribute("nostreka-helper");
   tab.removeAttribute("nostreka-thread-tab");
   tab.removeAttribute("nostreka-separate");
   tab.removeAttribute("nostreka-temporary");
@@ -511,6 +513,8 @@ function mark(tab) {
   }
   const unread = !!(owner?.ready && !view.attachmentId && thread?.unread);
   tab.toggleAttribute("nostreka-thread", !view.attachmentId && !view.mode);
+  tab.toggleAttribute("nostreka-helper", !!(view.threadId && !view.mode && !view.attachmentId &&
+    catalog?.hiddenHelpers?.[JSON.stringify([view.environmentId, view.threadId])]));
   tab.toggleAttribute("nostreka-unread", unread);
   tab.toggleAttribute("nostreka-pinned", !!thread?.pinned && !view.attachmentId);
   if (view.attachmentId) {
@@ -1661,6 +1665,25 @@ function changed(owner, threads) {
   }
 }
 
+// A worker snapshot can precede Tet's placement. Recheck active work when it
+// arrives, including a finished helper just added from Tet without an open tab.
+function refreshWork(previous) {
+  if (!catalog || catalogPending) return;
+  for (const owner of allHosts()) {
+    if (!owner.ready || owner.denied) continue;
+    for (const thread of owner.threads.values()) {
+      if (busy(thread) || thread.runningSubagentCount) showWork(owner, thread);
+    }
+  }
+  if (!previous?.hiddenHelpers || previous.account !== catalog.account) return;
+  for (const { ref, helper } of catalog.assignments) {
+    if (!helper?.added || !previous.hiddenHelpers[JSON.stringify([ref.environmentId, ref.threadId])]) continue;
+    const owner = hostFor(ref.environmentId);
+    const thread = owner?.threads.get(ref.threadId);
+    if (thread && !owner.denied && !thread.archivedAt && !thread.settledAt) showWork(owner, thread);
+  }
+}
+
 // A host can keep working through a browser restart or navigation away from the thread.
 function showWork(owner, thread) {
   if (
@@ -1680,6 +1703,9 @@ function showWork(owner, thread) {
       if (ownerOf(view) === owner && (view.threadId === thread.id || view.sending === thread.id)) return;
     }
   }
+  const key = JSON.stringify([owner.environmentId, thread.id]);
+  if (catalogPending || (!catalog && selectedHome) || catalog?.hiddenHelpers?.[key] ||
+      (catalog?.threadSpaces && !catalog.threadSpaces[key])) return;
   const win = Array.from(windows).find((w) => !w.closed);
   if (win) {
     const tab = win.gBrowser.addTrustedTab(placeholder, {
@@ -2581,7 +2607,8 @@ async function openResult(win, id, owner, { view, latest = false } = {}) {
 
 export function keepVisible(tab) {
   const view = viewFor(tab);
-  return Boolean((view?.sending || view?.threadId) && !view.threadTab && !allowClose.has(tab));
+  return Boolean((view?.sending || (view?.threadId && !tab.hasAttribute("nostreka-helper"))) &&
+    !view.threadTab && !allowClose.has(tab));
 }
 
 function closeSettled(owner, thread, { includeInspectors = false, skipSessionStore = false } = {}) {
@@ -3490,13 +3517,14 @@ export function initWindow(win) {
       listening,
       event,
       native,
-      catalog() {
+      catalog(previous) {
         for (const window of windows) for (const tab of tabs(window)) {
           if (!tab.hasAttribute("nostreka-thread") && !tab.hasAttribute("nostreka-thread-tab")) continue;
           mark(tab);
           if (viewFor(tab)?.threadId && !catalogPending) scheduleThreadTabs(tab);
         }
         catalogChanged();
+        refreshWork(previous);
       },
       homeRemoved,
       files: refreshFiles,

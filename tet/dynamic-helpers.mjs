@@ -8,7 +8,10 @@ import { documentType } from "./library.mjs";
 
 const key = z.string().min(1).max(160);
 const json = z.record(z.string(), z.unknown());
-const resource = { space: key, name: key.refine(name => documentType(name) === "text/markdown") };
+const resource = {
+  space: key.describe("Project Space ID from home.helperSpaces"),
+  name: key.refine(name => documentType(name) === "text/markdown"),
+};
 const grant = z.strictObject({ op: z.literal("document.append"), ...resource });
 const append = z.strictObject({ ...resource, text: z.string().min(1) });
 // Keep untrusted patterns, references and combinators out of the host schema converter.
@@ -108,6 +111,13 @@ export function createDynamicHelpers(db, { home, lib, projectDocumentOp, changed
     if (!other) fail(403, "Helper unavailable in this Space.");
     return other;
   }
+  function checkGrants(s, grants) {
+    const spaces = visible(s);
+    for (const [i, grant] of grants.entries()) {
+      if (!spaces.some(row => row.id === grant.space && row.kataProject))
+        fail(403, `grants[${i}].space must be a visible project Space ID from home.helperSpaces.`);
+    }
+  }
   function read(s, name, version) {
     access(s);
     if (typeof name !== "string") fail(400, "Invalid helper name.");
@@ -129,7 +139,7 @@ export function createDynamicHelpers(db, { home, lib, projectDocumentOp, changed
       .map(({ data: { code, tests, ...details }, ...item }) => ({ ...item, ...details }));
   }
   function save(s, name, draft, shared = false) {
-    access(s);
+    checkGrants(s, draft.grants);
     const data = bounded(draft, 131072);
     if (shared) {
       if (!sql.run`INSERT OR IGNORE INTO tet_helpers(spaceId,name,definition) VALUES (${s},${name},${data})`.changes)
@@ -183,7 +193,7 @@ export function createDynamicHelpers(db, { home, lib, projectDocumentOp, changed
       }
       await samples(data);
       signal.throwIfAborted();
-      for (const g of data.grants) if (!access(s, g.space).kataProject) fail(403, "Select an active project Space.");
+      checkGrants(s, data.grants);
       read(s, name, version);
       const text = bounded(data, 131072);
       sql.run`UPDATE tet_helpers SET definition=${text},approvedHash=${hash(s, name, text)} WHERE spaceId=${s} AND name=${name}`;

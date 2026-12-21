@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
-export function installTet(win, button, { locale, created, removed, opened, focusVisible }) {
+const fullPref = "nostreka.tetFullView";
+
+export function installTet(win, button, { locale, created, removed, opened, currentTab, focusFull, closeBar }) {
   const doc = win.document;
   const area = doc.getElementById("zen-tabbox-wrapper");
   const mac = win.AppConstants.platform === "macosx";
@@ -8,7 +10,6 @@ export function installTet(win, button, { locale, created, removed, opened, focu
   const badge = button.querySelector(".badge");
   badge.setAttribute("aria-hidden", "true");
   button.setAttribute("aria-expanded", "false");
-  button.setAttribute("aria-controls", "nostreka-tet-browser");
 
   const prompt = doc.createElement("div");
   prompt.id = "nostreka-tet-prompt";
@@ -26,6 +27,15 @@ export function installTet(win, button, { locale, created, removed, opened, focu
   let waiting = false;
   const listeners = new win.AbortController();
   const { signal } = listeners;
+  // A restored Tet tab can predate the profile's first mode choice.
+  if (!Services.prefs.prefHasUserValue(fullPref) && currentTab()) Services.prefs.setBoolPref(fullPref, true);
+
+  function selected() {
+    const tab = win.gBrowser.selectedTab;
+    const active = tab?.hasAttribute("nostreka-tet");
+    button.setAttribute("aria-current", String(!!active));
+    if (active) prompt.hidden = true;
+  }
 
   function position() {
     const popup = prompt.hidden ? browser : prompt;
@@ -48,7 +58,7 @@ export function installTet(win, button, { locale, created, removed, opened, focu
       state.offline ? "offline" : state.running ? "working" : "idle";
     badge.dataset.count = state.unread > 9 ? "9+" : state.unread || 0;
     if (button.hidden || !state.waiting) prompt.hidden = true;
-    else if (!waiting && (!browser || browser.hidden)) {
+    else if (!waiting && (!browser || browser.hidden) && button.getAttribute("aria-current") !== "true") {
       prompt.hidden = false;
       position();
     }
@@ -83,6 +93,7 @@ export function installTet(win, button, { locale, created, removed, opened, focu
           : active;
     }
     prompt.hidden = true;
+    button.setAttribute("aria-controls", "nostreka-tet-browser");
     button.setAttribute("aria-expanded", "true");
     prepare();
     browser.hidden = false;
@@ -97,6 +108,7 @@ export function installTet(win, button, { locale, created, removed, opened, focu
     const restore = doc.activeElement === browser;
     browser.hidden = true;
     browser.docShellIsActive = false;
+    button.removeAttribute("aria-controls");
     button.setAttribute("aria-expanded", "false");
     if (restore) {
       const target = previousFocus?.isConnected ? previousFocus : win.gBrowser.selectedBrowser;
@@ -105,12 +117,20 @@ export function installTet(win, button, { locale, created, removed, opened, focu
     previousFocus = null;
   }
 
+  function full(tab) {
+    return !!tab || Services.prefs.getBoolPref(fullPref, false);
+  }
+
   function toggle() {
-    if (browser && !browser.hidden) dismiss();
-    else if (!button.hidden) {
-      prompt.hidden = true;
-      if (!focusVisible()) open();
-    }
+    if (button.hidden) return;
+    prompt.hidden = true;
+    if (win.gURLBar.hasAttribute("zen-newtab")) closeBar(win);
+    const tab = currentTab();
+    if (full(tab)) {
+      dismiss();
+      focusFull(tab);
+    } else if (browser && !browser.hidden) dismiss();
+    else open();
   }
 
   function onKey(event) {
@@ -154,7 +174,7 @@ export function installTet(win, button, { locale, created, removed, opened, focu
   for (const element of [button, prompt]) {
     element.addEventListener("mousedown", (event) => event.preventDefault());
   }
-  button.addEventListener("click", toggle);
+  button.addEventListener("click", toggle, { signal });
   review.addEventListener("click", () => button.click());
   close.addEventListener("click", () => {
     prompt.hidden = true;
@@ -176,15 +196,22 @@ export function installTet(win, button, { locale, created, removed, opened, focu
     () => {
       previousFocus = null;
       dismiss();
+      selected();
     },
     { signal }
   );
   win.addEventListener("unload", destroy, { once: true, signal });
+  selected();
 
   return {
     get browser() {
       return browser;
     },
+    get full() { return full(currentTab()); },
+    set full(value) {
+      Services.prefs.setBoolPref(fullPref, value);
+    },
+    selected,
     prepare,
     open,
     dismiss,

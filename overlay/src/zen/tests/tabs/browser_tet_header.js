@@ -2,6 +2,48 @@
 
 "use strict";
 
+// Closing the full view or recreating the window must not route the button back to the popup.
+add_task(async function test_tet_button_remembers_full_view() {
+  const { installTet } = ChromeUtils.importESModule("resource:///modules/NostrekaTet.sys.mjs");
+  await window.gZenWorkspaces.promiseInitialized;
+  await SpecialPowers.pushPrefEnv({ set: [["nostreka.tetFullView", false]] });
+  const button = document.querySelector("#nostreka-conversations .tet").cloneNode(true);
+  button.hidden = false;
+  const page = gBrowser.selectedTab;
+  let tab;
+  const options = {
+    locale: "en", closeBar() {}, created() {}, removed() {}, opened() {},
+    currentTab: () => tab,
+    focusFull(target) {
+      tab = target || gBrowser.addTrustedTab("about:blank", { skipAnimation: true, inBackground: true });
+      tab.setAttribute("nostreka-tet", "true");
+      gBrowser.selectedTab = tab;
+    },
+  };
+  let panel = installTet(window, button, options);
+  try {
+    panel.full = true;
+    panel.destroy();
+    panel = installTet(window, button, options);
+    button.click();
+    is(gBrowser.selectedTab, tab, "The button recreates a closed full view");
+    const first = tab;
+    gBrowser.selectedTab = page;
+    button.click();
+    is(gBrowser.selectedTab, first, "A background Tet tab is reused");
+    is(button.getAttribute("aria-current"), "true", "The button indicates the current view");
+    ok(!panel.browser, "No popover was created");
+    gBrowser.removeTab(tab, { animate: false });
+    tab = null;
+    panel.full = false;
+    button.click();
+    ok(panel.browser && !panel.browser.hidden, "Explicitly shrinking restores the popup");
+  } finally {
+    panel.destroy();
+    if (tab?.isConnected) gBrowser.removeTab(tab, { animate: false });
+  }
+});
+
 // A percentage mask position used to drift from Tet, and the two hover boxes had different heights.
 add_task(async function test_tet_header_geometry() {
   await window.gZenWorkspaces.promiseInitialized;

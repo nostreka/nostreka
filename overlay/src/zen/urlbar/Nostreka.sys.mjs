@@ -112,6 +112,8 @@ function remember(tab, view) {
     tabs(win).some(other => other !== tab && viewFor(other)?.fileTab === view.fileTab)))) view.fileTab = uuid();
   views.set(tab, view);
   tab.setAttribute("nostreka-view", "true");
+  tab.toggleAttribute("nostreka-tet", view.mode === "tet");
+  if (tab.selected) panels.get(tab.ownerDocument.defaultView)?.selected();
   if (tab.hasAttribute("zen-developer-mode")) {
     tab.removeAttribute("zen-developer-mode");
     tab.ownerDocument.defaultView.gZenBrowserToolbar?.toggle(tab.linkedBrowser, "developer", false);
@@ -208,6 +210,8 @@ function forget(tab) {
   notice(tab, null, false);
   tab.linkedBrowser.removeAttribute("nostreka-new-thread");
   tab.removeAttribute("nostreka-view");
+  tab.removeAttribute("nostreka-tet");
+  if (tab.selected) panels.get(tab.ownerDocument.defaultView)?.selected();
   tab.removeAttribute("nostreka-thread");
   tab.removeAttribute("nostreka-thread-tab");
   tab.removeAttribute("nostreka-separate");
@@ -1209,7 +1213,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     }
     case "curateModels": {
       await call(method, params);
-      if (valid(entry)) openTet(win, spaceOf(view));
+      if (valid(entry)) await openTet(win, spaceOf(view));
       return;
     }
     case "send": {
@@ -1259,8 +1263,18 @@ async function handle(entry, method, params, current = () => valid(entry)) {
         const page = win.gBrowser.selectedTab;
         if (params.beside && tetSplitBlocked(win)) return;
         const target = tetTab(win, view);
-        await focusTab(win, target);
+        await focusTet(win, target);
         if (params.beside && !page.splitView) splitBeside(win, page, target);
+      }
+      return;
+    case "shrinkTet":
+      if (tab && view.mode === "tet") {
+        const companion = tab.splitView && tab.group?.tabs.find(other => other !== tab && !other.closing);
+        if (companion) win.gBrowser.selectedTab = companion;
+        allowClose.add(tab);
+        win.gBrowser.removeTab(tab, { animate: false, skipSessionStore: true, closeWindowWithLastTab: false });
+        tet.full = false;
+        openTetPopup(win, spaceOf(view), view.originRef);
       }
       return;
     case "dismiss": if (!tab) tet.dismiss(); return;
@@ -1443,9 +1457,14 @@ function tetSplitBlocked(win) {
 function tetTab(win, { spaceId, originRef, focusId }) {
   const owner = homeHost();
   if (!owner || owner.denied) throw new Error("Tet unavailable");
-  panels.get(win)?.dismiss();
+  const tet = panels.get(win);
+  tet.dismiss();
   const tab = existingTetTab(win);
-  if (!tab) return openView(win, tetView(owner, spaceId, originRef, focusId), true);
+  if (!tab) {
+    const target = openView(win, tetView(owner, spaceId, originRef, focusId), true);
+    tet.full = true;
+    return target;
+  }
   const view = viewFor(tab);
   if (ownerOf(view) !== owner || view.spaceId !== spaceId || view.originRef || originRef) {
     release(view);
@@ -1465,13 +1484,27 @@ function mountTet(win, browser, spaceId = "personal", ref) {
   load(browser, view);
 }
 
-function openTet(win, spaceId = "personal", ref) {
+async function focusTet(win, tab, focusId) {
+  await focusTab(win, tab, focusId);
+  if (!focusId && tab.selected) push(sessions.get(viewFor(tab)?.id), { type: "focus" });
+}
+
+async function openTet(win, spaceId = "personal", ref) {
   const tet = panels.get(win);
-  if (!tet) return;
+  const owner = homeHost();
+  if (!tet || !owner || owner.denied) return;
+  if (!tet.full) return openTetPopup(win, spaceId, ref);
+  const tab = tetTab(win, { spaceId, originRef: ref?.source === "tet" ? ref : undefined, focusId: ref?.messageId });
+  await focusTet(win, tab, ref?.messageId);
+}
+
+function openTetPopup(win, spaceId = "personal", ref) {
+  const tet = panels.get(win);
   tet.open();
   const browser = tet.browser;
   const previous = panelViews.get(browser);
-  if (!previous || previous.spaceId !== spaceId || ref || previous.environmentId !== homeHost()?.environmentId) {
+  if (!previous || previous.spaceId !== spaceId || ref || previous.originRef || previous.sealedPending ||
+      ownerOf(previous) !== homeHost()) {
     mountTet(win, browser, spaceId, ref);
   }
 }
@@ -1486,9 +1519,10 @@ export function openGuidanceSettings(win) {
 
 export async function reviewModels(win) {
   if (!windows.has(win) || !homeHost()) return;
-  openTet(win);
-  const view = panelViews.get(panels.get(win)?.browser);
-  if (!view || view.sending || view.sealedPending) return;
+  await openTet(win, "personal");
+  const tet = panels.get(win);
+  const view = tet?.full ? viewFor(win.gBrowser.selectedTab) : panelViews.get(tet?.browser);
+  if (view?.mode !== "tet" || view.sending || view.sealedPending) return;
   const { entry, status } = await checkDraft(win, view);
   if (!status || !valid(entry) || view.sending || view.sealedPending) return;
   const prompt = /^pl\b/i.test(Services.locale.requestedLocale)
@@ -1505,16 +1539,9 @@ export async function reviewModels(win) {
 function installPanel(win, button, locale) {
   const controller = installTet(win, button, {
     locale,
-    focusVisible() {
-      if (win.gURLBar.hasAttribute("zen-newtab")) closeBar(win);
-      const tab = existingTetTab(win);
-      const selected = win.gBrowser.selectedTab;
-      if (!tab || (tab !== selected && !(tab.splitView && tab.group === selected.group))) return false;
-      win.gBrowser.selectedTab = tab;
-      tab.linkedBrowser.focus();
-      push(sessions.get(viewFor(tab).id), { type: "focus" });
-      return true;
-    },
+    closeBar,
+    currentTab: () => existingTetTab(win),
+    focusFull: tab => (tab ? focusTet(win, tab) : openTet(win)).catch(unavailable),
     created: browser => mountTet(win, browser),
     removed(browser) {
       release(panelViews.get(browser));
@@ -2242,9 +2269,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
     async open(ref) {
       if (ref) await broker("resolve", { ref, spaceId, contact: true });
       if (home !== homeHost() || home.denied) return;
-      if (!ref) return openTet(win, spaceId);
-      const tab = tetTab(win, { spaceId, originRef: ref.source === "tet" ? ref : undefined, focusId: ref.messageId });
-      await focusTab(win, tab, ref.messageId);
+      return openTet(win, spaceId, ref);
     } });
   return rows;
 }
@@ -2295,9 +2320,10 @@ function restore(tab, reconnect) {
     if (view.mode === "tet") {
       const existing = tabs(win).find(other => other !== tab && viewFor(other)?.mode === "tet");
       if (existing) {
+        const focus = reopening.delete(tab) || tab.selected;
         allowClose.add(tab);
         win.gBrowser.removeTab(tab, { animate: false, skipSessionStore: true });
-        if (reopening.delete(tab)) focusTab(win, existing).catch(unavailable);
+        if (focus) focusTet(win, existing).catch(unavailable);
         return;
       }
     }
@@ -2787,7 +2813,7 @@ function screenshotTargets(win, browser) {
       },
       open() {
         if (!live() || ownerOf(view) !== owner) return;
-        if (row?.tet) openTet(win, spaceId);
+        if (row?.tet) return openTet(win, spaceId);
         else if (tab.isConnected && !tab.closing && viewFor(tab) === view) return focusTab(win, tab);
       },
     };
@@ -2832,7 +2858,7 @@ function pickSelection(win, pick, browser, quote) {
         !isContactThread(owner, ref.threadId) && spaceOf(ref) === spaceId);
       if (!allowed()) return unavailable();
       // Open the draft, including a recently closed tab, never an archived search hit.
-      if (row.tet && beside) {
+      if (row.tet && (beside || panels.get(win).full)) {
         tab = tetTab(win, { spaceId });
         await focusTab(win, tab);
       } else await row.open();
@@ -3526,7 +3552,11 @@ export function initWindow(win) {
     win.addEventListener("TabClose", (event) => {
       const tab = event.target;
       const view = viewFor(tab);
-      if (!event.detail?.adoptedBy) {
+      const target = event.detail?.adoptedBy;
+      if (target && view?.mode === "tet") {
+        // The docshell swap transfers SessionStore data after TabClose, without SSTabRestored.
+        target.ownerDocument.defaultView.setTimeout(() => restore(target), 0);
+      } else if (!target) {
         if (view?.threadTab && threadTabDescriptor(view)) {
           const parent = threadParent(win, view);
           if (parent) (viewFor(parent).dismissedTabs ??= new Set()).add(threadTabKey(view.threadTab));

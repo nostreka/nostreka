@@ -28,6 +28,10 @@
   }
 }
 
+.tabbrowser-tab[nostreka-tet] .tab-icon-stack::after {
+  background-image: url("chrome://browser/content/zen-images/tet-small.svg");
+}
+
 .tabbrowser-tab[nostreka-unread] {
   & .tab-label { font-weight: 650; }
   & .tab-icon-stack::before {
@@ -612,12 +616,12 @@ nostreka-files {
     box-shadow: inset 0 0 0 1px #bad6ff4a, 0 1px 4px #08163238;
   }
   & .tet:hover { filter: brightness(1.13); }
-  & .tet[aria-expanded=true] { box-shadow: inset 0 0 0 2px var(--blue), 0 0 16px #75bdff70; }
+  & .tet:is([aria-expanded=true], [aria-current=true]) { box-shadow: inset 0 0 0 2px var(--blue), 0 0 16px #75bdff70; }
   & .avatar {
     width: 45px; height: 45px; filter: drop-shadow(0 2px 3px #00225836);
     background: center / contain no-repeat var(--face);
   }
-  & .tet[data-status=idle][aria-expanded=true] { --face: url("chrome://browser/content/zen-images/tet-looking.svg"); }
+  & .tet[data-status=idle]:is([aria-expanded=true], [aria-current=true]) { --face: url("chrome://browser/content/zen-images/tet-looking.svg"); }
   & .tet[data-status=working] { --face: url("chrome://browser/content/zen-images/tet-working.svg"); }
   & .tet[data-status=unread] { --face: url("chrome://browser/content/zen-images/tet-message.svg"); }
   & .tet[data-status=waiting] { --face: url("chrome://browser/content/zen-images/tet-asking.svg"); }
@@ -643,6 +647,11 @@ nostreka-files {
     &::before { inset: 0; mask: none; }
     & .threadbar { left: 6px; bottom: 6px; height: 42px; display: flex; }
   }
+}
+/* Keep the real tab available to Zen's switcher and split groups. */
+#nostreka-conversations:has(.tet:not([hidden])) + .zen-workspace-normal-tabs-section
+  > .tabbrowser-tab[nostreka-tet]:not([pinned], [split-view]) {
+  display: none !important;
 }
 #nostreka-conversations + .zen-workspace-normal-tabs-section {
   background: linear-gradient(to bottom, color-mix(in srgb, var(--floor) 64%, transparent), transparent 145px);
@@ -720,8 +729,8 @@ nostreka-files {
     background: none; box-shadow: none; --face: url("chrome://browser/content/zen-images/tet-small.svg");
   }
   & .tet:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
-  & .tet[aria-expanded=true] { box-shadow: inset 0 0 0 1px var(--blue); }
-  & .tet[data-status=idle][aria-expanded=true] { --face: url("chrome://browser/content/zen-images/tet-looking-small.svg"); }
+  & .tet:is([aria-expanded=true], [aria-current=true]) { box-shadow: inset 0 0 0 1px var(--blue); }
+  & .tet[data-status=idle]:is([aria-expanded=true], [aria-current=true]) { --face: url("chrome://browser/content/zen-images/tet-looking-small.svg"); }
   & .tet[data-status=working] { --face: url("chrome://browser/content/zen-images/tet-working-small.svg"); }
   & .tet[data-status=unread] { --face: url("chrome://browser/content/zen-images/tet-message-small.svg"); }
   & .tet[data-status=waiting] { --face: url("chrome://browser/content/zen-images/tet-asking-small.svg"); }

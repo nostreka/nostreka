@@ -69,6 +69,23 @@ test("owner approves a tested version and only the granted project document chan
   assert.deepEqual(await read(), saved);
 });
 
+// A name or inaccessible Space ID must never create a draft or replace a working helper.
+test("saving a helper requires exact visible project Space IDs for every grant", async t => {
+  using db = new DatabaseSync(":memory:");
+  const lib = createLibrary(db);
+  lib.linkProjects([{ id: space, name: project.name }]);
+  const helpers = createDynamicHelpers(db, { home: { ready: true }, lib, changed() {} });
+  const save = (...grants) => helpers.edit("personal", { action: "save", name, draft: { ...draft, grants } });
+  await assert.rejects(save({ ...grant, space: project.name }), { status: 403 });
+  assert.deepEqual(helpers.list("personal"), []);
+  const { version } = await save(grant);
+  await helpers.manage("personal", { action: "approve", name, version }, t.signal);
+  await assert.rejects(save(grant, { ...grant, space: "personal" }), { status: 403 });
+  lib.updateSpace(space, { visibleToOthers: false });
+  await assert.rejects(save(grant), { status: 403 });
+  assert.equal(helpers.approved("personal", name).version, version);
+});
+
 // A microagent must never acquire implicit grants or bypass sandbox failures and revision checks.
 test("run_skill checks the offer and approval before applying a sandboxed append", async t => {
   using db = new DatabaseSync(":memory:");

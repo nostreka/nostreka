@@ -29,6 +29,10 @@ and callees, reuse, unnecessary complexity, performance, test seams, and
 security or lifecycle risks. For skills, also check selector precision,
 context cost, conditional references, authority, completion, and portability.
 
+For changes to permissions or safeguards, does the product honor the scope
+and duration the person chose? Flag unnecessary friction and silent changes
+to access with a concrete user journey.
+
 Read the cited lines before reporting a finding. Distinguish defects from
 uncertain concerns and optional suggestions. A stylistic preference does not
 block a sound result.

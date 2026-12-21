@@ -440,6 +440,7 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     expiryTimer = pending.timer;
     const count = pending.count + (partial ? "+" : "");
     waitingButton.hidden = pending.count === 0;
+    waitingToggle.hidden = !!picking || (!waiting && pending.count === 0);
     for (const b of [waitingButton, waitingToggle]) {
       b.replaceChildren(icon("waiting"), b === waitingButton && pending.count > 9 ? "9+" : count);
       b.setAttribute("aria-label", waitingLabel + " · " + count);
@@ -452,7 +453,6 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
 
   function refresh(id = select.value, preserve = false) {
     const pending = updateCount();
-    waitingToggle.hidden = !!picking;
     const all = spaces();
     const choices = all.length ? all.filter(s => !s.archived) : [{ id: "personal", name: "Personal" }];
     if (sharing && choices.length > 1) choices.unshift({ id: "", name: pl ? "Wszystkie Spaces" : "All Spaces" });
@@ -736,7 +736,7 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
   function choose(row) {
     const pick = picking;
     const id = select.value;
-    hide(false);
+    hide(!!sharing);
     pick(id, row, beside.checked).catch(onError);
   }
 

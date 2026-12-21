@@ -68,19 +68,21 @@ test("a matter wakes Tet for a stale revision, an earlier failed run or a reques
   // A run that failed before the home read it, with a newer turn already running, still wakes Tet once.
   await tet("Dodaj podpis");
   runs["run-2"] = { runId: "run-2", status: "failed", userMessageId: sent[1] };
-  result = { runId: "person", status: "working", userMessageId: "person", runs: ["run-2", "person"] };
+  const cardFollowUp = crypto.randomUUID();
+  await matters.write(space, { id, commandId: cardFollowUp, text: "Jeszcze raz" }, undefined, signal);
+  result = { runId: "card", status: "working", userMessageId: cardFollowUp, runs: ["run-2", "card"] };
   await check();
-  result = { ...result, status: "completed" };
+  result = { ...result, status: "completed", report: report(4) };
   await check();
   assert.equal(wakes.length, 2);
   assert.match(wakes[1].text, /turn failed/);
   // The person asked to be told: a question on the way does not spend that, the final result does.
   await tet("Dodaj datę", { tell: true });
-  result = { runId: "run-3", status: "completed", userMessageId: sent[2], report: { ...report(4), question: "Która data?" } };
+  result = { runId: "run-4", status: "completed", userMessageId: sent[3], report: { ...report(5), question: "Która data?" } };
   await check();
   assert.equal(wakes.length, 2);
-  await tet("20 grudnia");
-  result = { runId: "run-4", status: "completed", userMessageId: sent[3], report: report(5) };
+  await tet("20 grudnia", { answer: true });
+  result = { runId: "run-5", status: "completed", userMessageId: sent[4], report: report(6) };
   await check();
   assert.equal(wakes.length, 3);
   assert.match(wakes[2].text, /asked to be told/);
@@ -89,22 +91,22 @@ test("a matter wakes Tet for a stale revision, an earlier failed run or a reques
   const question = { kind: "question", dismissible: true, questions: [{ id: "q", question: "Data?" }] };
   const pdf = name => [{ fileId: name, name: name + ".pdf", mime: "application/pdf", size: 1 }];
   await matters.write(space, { id, text: "Przygotuj szkic", commandId: crypto.randomUUID() }, undefined, signal);
-  result = { runId: "run-5", status: "waiting", userMessageId: sent[4], request: question };
+  result = { runId: "run-6", status: "waiting", userMessageId: sent[5], request: question };
   await check();
   await tet("22 grudnia", { answers: { q: "22 grudnia" } });
-  runs["run-5"] = { runId: "run-5", status: "completed", userMessageId: sent[4], files: pdf("draft") };
-  result = { runId: "run-6", status: "completed", userMessageId: sent[5], report: report(7), files: pdf("final"), runs: ["run-6"] };
+  runs["run-6"] = { runId: "run-6", status: "completed", userMessageId: sent[5], files: pdf("draft") };
+  result = { runId: "run-7", status: "completed", userMessageId: sent[6], report: report(8), files: pdf("final"), runs: ["run-7"] };
   await check();
   assert.equal(wakes.length, 3);
-  assert.deepEqual(stored.map(eventId => eventId.split("/").at(-1)), ["run-6"]);
+  assert.deepEqual(stored.map(eventId => eventId.split("/").at(-1)), ["run-7"]);
   // A Stop whose question closes while the home polls: the run looks finished without a report, yet nothing wakes Tet.
   await tet("Jeszcze jedno");
-  result = { runId: "run-7", status: "waiting", userMessageId: sent[6], request: question };
+  result = { runId: "run-8", status: "waiting", userMessageId: sent[7], request: question };
   await check();
   let closed;
   closing = new Promise(resolve => closed = resolve);
   const stop = matters.onCard({ id, spaceId: space, stop: true, commandId: crypto.randomUUID() }, () => true, signal);
-  result = { runId: "run-7", status: "completed", userMessageId: sent[6] };
+  result = { runId: "run-8", status: "completed", userMessageId: sent[7] };
   await check();
   assert.equal(wakes.length, 3);
   closed();
@@ -113,6 +115,51 @@ test("a matter wakes Tet for a stale revision, an earlier failed run or a reques
   assert.equal(matters.contactWork(() => true).matters[0].state, "cancelled");
   assert.equal(wakes.length, 3);
   assert.equal(posts, 0);
+});
+
+// Two simultaneous adoptions must not create two cards, replay an old result or issue two receipts.
+test("an existing thread has one person-led matter even when adopted twice", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000), space = "personal", wakes = [];
+  const ref = { source: "seszat", environmentId: "work", threadId: "plan" };
+  let receipts = 0, now = 0;
+  let result = { runId: "done", userMessageId: "direct", status: "completed", asked: true, answer: "Old result" };
+  const matters = createMatters(db, {
+    home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+    allowed: () => true, jobInSpace: () => true, recent: () => ({}), startEvent: (_, event) => wakes.push(event),
+    jobResult: () => result,
+    control: (_, action) => action === "write" ? { runId: "next" } : {},
+  });
+  const adopt = () => matters.adopt(space, { messageId: crypto.randomUUID() }, ref, "Worker", false, signal, () => {
+    receipts++;
+    return { title: "Plan", agent: "Codex", messageId: null };
+  });
+  const [first, second] = await Promise.all([adopt(), adopt()]);
+  assert.equal(first.id, second.id);
+  assert.equal(receipts, 1);
+  assert.equal(first.driver, "person");
+  assert.equal(matters.contactWork(() => true).matters.length, 1);
+  assert.equal(matters.read(space, first.id).runs[0].reportRequired, false);
+  assert.equal(matters.threadMatters("work").get("plan").id, first.id);
+  assert.equal(wakes.length, 0);
+
+  // Stopping a run must leave its thread reachable through the same receipt, even on a later day.
+  result = { runId: "working", status: "working" };
+  await adopt();
+  await matters.stop(space, { id: first.id }, {}, signal);
+  result.status = "cancelled";
+  for (let i = 0; i < 2; i++) {
+    now += 60000;
+    await matters.check(signal, true);
+  }
+  assert.equal(matters.read(space, first.id).state, "cancelled");
+  now += 86400000;
+  const again = await adopt();
+  assert.equal(again.id, first.id);
+  assert.equal(again.driver, "person");
+  assert.notEqual(again.status, "cancelled");
+  assert.equal(receipts, 1);
+  assert.equal((await matters.write(space, { id: again.id, text: "Dalej" }, {}, signal)).accepted, true);
 });
 
 // A standing matter that a scheduled review writes to must wake Tet with each report the review asks for, even after a
@@ -136,7 +183,7 @@ test("a report another agent asks for in the matter's thread wakes Tet once, eve
   await check();
   assert.equal(wakes.length, 0);
   // The person's own turn in the thread asks for no report and wakes nobody.
-  result = { runId: "person", status: "completed", userMessageId: "typed", asked: false };
+  result = { runId: "person", status: "completed", userMessageId: "typed", asked: false, inputs: [{ id: "typed", at: now }] };
   await check();
   assert.equal(wakes.length, 0);
   // The matter rests past its week; the review's turn settles and the work host says so.
@@ -263,6 +310,10 @@ test("a tools grant carries the brief, exact requests and finished files back to
     } });
   t.after(() => server.onclose());
   const call = workClient(peer, (s, id) => matters.jobSettled(s, { ...ref, threadId: id }));
+  // An older home checks result === 3 even when this host can also adopt threads.
+  const hello = await call("hello");
+  assert.equal(hello.result, 3);
+  assert.equal(hello.adopt, true);
   const { ref, messageId } = await call("prepare", { space, commandId });
   const { threadId } = ref;
   const target = { space, threadId, messageId };
@@ -391,7 +442,7 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
       userMessageId: messageId, status: "running", requestedAt: instant(), startedAt: instant(),
       ...(outputSchema && { outputSchema }) };
     projection.runs.push(run);
-    projection.messages.push({ id: messageId, threadId: run.threadId, role: "user", runId: run.id, text: "" });
+    projection.messages.push({ id: messageId, threadId: run.threadId, role: "user", createdBy: "user", createdAt: instant(), runId: run.id, text: "" });
   };
   const finish = (run, revision) => {
     run.status = "completed";
@@ -414,7 +465,7 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
       send(threadId, message) {
         sent.push(message);
         if (message.delivery !== "steer") return begin(message.messageId, message.outputSchema);
-        projection.messages.push({ id: message.messageId, threadId, role: "user", runId: message.targetRunId, text: message.text });
+        projection.messages.push({ id: message.messageId, threadId, role: "user", createdBy: "user", createdAt: instant(), runId: message.targetRunId, text: message.text });
       },
       readMessageContext({ messageId }) {
         const target = projection.messages.find(message => message.id === messageId);
@@ -463,6 +514,14 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   await check();
   assert.equal(matters.read(space, id).state, "working");
 
+  // Child completions, other agents, PR wakes and schedules all use role user but never take over.
+  for (const author of [{ createdBy: "system" }, { createdBy: "agent" }, { createdBy: "user", senderThreadId: "peer" },
+    { createdBy: "user", scheduledTaskId: "daily" }]) {
+    projection.messages.push({ id: crypto.randomUUID(), threadId: first.threadId, runId: first.id, role: "user", ...author });
+  }
+  await check();
+  assert.equal(matters.read(space, id).driver, "tet");
+
   // A correction while the run works steers it, carrying the schema for a late arrival; its report acknowledges the revision.
   assert.deepEqual(await matters.write(space, { id, text: "Zmień adres" }, { ...origin, messageId: "fix" }, signal),
     { accepted: true, revision: 2, runId: first.id });
@@ -493,7 +552,10 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   // A turn the person writes in the matter thread updates the matter. Two that start and finish
   // between checks both reach its history, without a report Tet required.
   await check();
-  begin("person-1");
+  // A direct async answer must drop the continued run’s report obligation before an event can write.
+  begin("async-answer:question");
+  await assert.rejects(matters.write(space, { id, text: "Raport?", event: true }, origin, signal), { status: 403 });
+  assert.equal(matters.read(space, id).driver, "person");
   await check(60_000);
   assert.equal(matters.read(space, id).state, "working");
   finish(projection.runs[2]);
@@ -506,10 +568,13 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
     [["run-1", "completed", 2, true], ["run-2", "completed", 3, true], ["run-3", "completed", undefined, false],
       ["run-4", "completed", undefined, false], ["run-5", "completed", undefined, false]]);
   assert.equal(matters.contactWork(() => true).matters[0].missingReport, false);
+  assert.equal(wakes.length, 2);
+  assert.equal(matters.read(space, id).runs[2].continues, "run-2");
 
   // An answer to a live question is recorded with its command, so a retry never sends it again.
   await check();
   await matters.write(space, { id, text: "Jeszcze jedno" }, origin, signal);
+  assert.equal(sent.at(-1).outputSchema, undefined);
   const asking = projection.runs.at(-1);
   asking.status = "waiting";
   projection.runtimeRequests = [{ id: "tone", kind: "user_input", status: "pending", responseCapability: { type: "live" } }];
@@ -519,10 +584,48 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   assert.equal(matters.read(space, id).state, "question");
   const reply = crypto.randomUUID(), before = sent.length;
   for (let attempt = 0; attempt < 2; attempt++) {
-    assert.deepEqual(await matters.write(space, { id, text: "Tak", commandId: reply }, origin, signal), { accepted: true, answered: true });
+    assert.deepEqual(await matters.write(space, { id, text: "Tak", commandId: reply, answer: true }, origin, signal), { accepted: true, answered: true });
   }
   assert.deepEqual(answered.map(response => response.answers), [{ tone: "Tak" }]);
   assert.equal(sent.length, before);
+
+  // A previous run's open question must not prevent a journal entry from finishing and spending tell.
+  projection.runtimeRequests = [{ id: "sort", kind: "user_input", status: "pending", responseCapability: { type: "message" } }];
+  projection.turnItems.push({ threadId: asking.threadId, runId: asking.id, requestId: "sort", type: "user_input_request",
+    questions: [{ id: "sort", question: "Sortowanie?" }] });
+  finish(asking);
+  await check();
+  await matters.write(space, { id, text: "Wpis do dziennika", tell: true }, origin, signal);
+  await check();
+  assert.equal(matters.read(space, id).state, "working");
+  finish(projection.runs.at(-1));
+  await check();
+  assert.equal(sent.at(-1).text, "Wpis do dziennika");
+  assert.deepEqual(stops, []);
+  await check();
+  assert.equal(matters.read(space, id).state, "done");
+  assert.equal(matters.read(space, id).runs.at(-1).delivered, true);
+  assert.equal(matters.read(space, id).request.questions[0].id, "sort");
+  assert.equal(matters.contactWork(() => true).matters[0].request.questions[0].id, "sort");
+  assert.equal(wakes.length, 3);
+  assert.match(wakes.at(-1).text, /asked to be told/);
+  projection.runtimeRequests = [];
+  await check();
+
+  // A hand-back restores the schema, but a direct steer during that same run takes over again.
+  await matters.write(space, { id, text: "Dokończ", handBack: true, tell: true }, origin, signal);
+  assert.equal(matters.read(space, id).driver, "tet");
+  assert.deepEqual(sent.at(-1).outputSchema, sent[0].outputSchema);
+  const handed = projection.runs.at(-1);
+  projection.messages.push({ id: "direct", threadId: handed.threadId, role: "user", createdBy: "user", createdAt: instant(), runId: handed.id, text: "Zmiana" });
+  finish(handed);
+  await check();
+  await check();
+  assert.equal(matters.read(space, id).driver, "person");
+  assert.equal(wakes.length, 4);
+  assert.match(wakes.at(-1).text, /asked to be told/);
+  assert.doesNotMatch(wakes.at(-1).text, /required report|after your correction/);
+  await matters.write(space, { id, text: "Data?" }, origin, signal);
 
   // Stopping a run whose question waits in message mode closes that question first, then interrupts the run.
   const asked = projection.runs.at(-1);
@@ -608,6 +711,58 @@ test("a card returns a lost reply once and keeps approvals separate from text", 
   assert.equal(responses.length, 1);
   await matters.onCard({ ...approval, decision: "accept", commandId: crypto.randomUUID() }, visible, signal);
   assert.equal(responses[1].decision, "accept");
+});
+
+// A resting poll must not reject a queued reply or replay a direct message older than the last home send,
+// and an upgrade must not read a card answer that older homes recorded without its message ID as a takeover.
+test("a reply survives a resting poll that lost the upgraded matter's input cursor", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000);
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  let now = 0, checking = false;
+  const result = { runId: "one", status: "completed", userMessageId: "brief",
+    inputs: [{ id: "old", at: 1 }, { id: "brief", at: 2 }, { id: "async-answer:question", at: 3 }],
+    report: { summary: "Done", verified: [], notVerified: [], files: [], revision: 1 } };
+  const matters = createMatters(db, {
+    home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+    allowed: () => true, jobInSpace: () => true, recent: () => ({}),
+    async jobResult(_, work, signal, options) {
+      if (options.inputsOnly) return { status: "unknown" };
+      if (checking) {
+        started.resolve();
+        await resume.promise;
+      }
+      return result;
+    },
+    control: () => ({ runId: "two" }),
+  });
+  const spaceId = "personal", ref = { source: "seszat", environmentId: "worker", threadId: "work" };
+  const { id } = await matters.launch(spaceId, {}, { commandId: crypto.randomUUID(), title: "Test" }, signal,
+    () => ({ ref, messageId: "brief" }));
+  db.exec("UPDATE tet_matters SET data=json_remove(data,'$.driver')");
+  now += 60000;
+  await matters.check(signal, true);
+  assert.equal(matters.read(spaceId, id).driver, "tet");
+  result.inputs.splice(-2);
+  checking = true;
+  now += 60000;
+  const poll = matters.check(signal, true);
+  await started.promise;
+  const reply = matters.onCard({ id, spaceId, runId: "one", text: "Next", commandId: crypto.randomUUID() }, () => true, signal);
+  resume.resolve();
+  await poll;
+  assert.equal((await reply).accepted, true);
+  assert.equal(matters.read(spaceId, id).driver, "tet");
+
+  // A long thread with large writes must keep its newest report within the tool result limit.
+  const text = "語".repeat(64000);
+  const runs = Array.from({ length: 60 }, (_, i) => ({ runId: String(i), answer: text.slice(0, 4000), report: result.report }));
+  db.prepare("UPDATE tet_matters SET data=json_set(data,'$.runs',json(?),'$.brief',?,'$.changes[0].text',?)")
+    .run(JSON.stringify(runs), text, text);
+  const read = matters.read(spaceId, id);
+  assert.ok(Buffer.byteLength(JSON.stringify(read)) < 96000);
+  assert.equal(read.olderRuns + read.runs.length, runs.length);
+  assert.deepEqual(read.runs.at(-1), runs.at(-1));
 });
 
 // A matter resting past its week was never asked about again, so its kept files outlived a purge of its thread forever.

@@ -1,9 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import http from "node:http";
+import { createConnection, createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { geckoPath } from "../build/seszat/connect/gecko.mjs";
+import { serveWork, workClient } from "../build/seszat/connect/work.mjs";
+import { workHosts } from "../build/seszat/tet/work-hosts.mjs";
 import { encryptedChannel } from "../build/seszat/shared/channel.mjs";
 import { openMedia } from "../build/seszat/shared/media.mjs";
 import { remote, serveRemote } from "../build/seszat/shared/remote.mjs";
@@ -102,8 +111,8 @@ function assertOpening(events) {
 }
 
 // Pair the real AES-GCM endpoints over in-memory links, as in connect-transport.test.mjs.
-async function pair(t) {
-  const grant = { id: random(), host: random(), device: random(), service: "host", secret: random() };
+async function pair(t, service = "host") {
+  const grant = { id: random(), host: random(), device: random(), service, secret: random() };
   const host = {}, device = {};
   function start(link, peer, side) {
     const ready = Promise.withResolvers();
@@ -123,8 +132,103 @@ async function pair(t) {
   await both;
   host.relayed(true);
   device.relayed(true);
-  return { host, device };
+  return { host, device, route: { id: grant.id, host: grant.host, service, mode: "control", side: "device" } };
 }
+
+// A tools grant must carry simultaneous tabs without crossing streams or keeping an old binding alive on disconnect.
+test("only paired work hosts can reach Tet's dedicated Firefox", { timeout: 10000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), "gecko-"));
+  const path = join(dir, "host.sock"), relay = join(dir, "work.sock");
+  const sessions = [];
+  const firefox = createServer(socket => {
+    const lines = createInterface({ input: socket });
+    const data = [];
+    sessions.push({ socket, data });
+    lines.on("line", line => data.push(JSON.parse(line)));
+  });
+  firefox.listen(path);
+  await once(firefox, "listening");
+  t.after(() => {
+    firefox.close();
+    for (const { socket } of sessions) socket.destroy();
+    return rm(dir, { recursive: true, force: true });
+  });
+  const { host, device, route } = await pair(t, "tools");
+  const env = { NOSTREKA_GECKO_GRANTS: route.id, NOSTREKA_GECKO_SOCKET: path, NOSTREKA_GECKO_RELAY: relay };
+  assert.equal(geckoPath({ ...route, service: "host" }, env), undefined);
+  assert.equal(geckoPath({ ...route, id: "another" }, env), undefined);
+  assert.equal(geckoPath({ ...route, web: true }, env), undefined);
+  const multiple = { ...env, NOSTREKA_GECKO_GRANTS: "other, " + route.id };
+  assert.equal(geckoPath(route, multiple), path);
+  assert.equal(geckoPath({ ...route, side: "host" }, multiple), undefined);
+  host.channel.onclose = () => {};
+  serveWork(host.channel, ":memory:", route.id, { environmentId: "work", personal: true, name: "Work", client: {},
+    geckoRelay: geckoPath({ ...route, side: "host" }, env) });
+  let open;
+  const work = workHosts(null, { environmentId: "home" }, () => {}, null, null, null, null, callback => {
+    open = callback;
+  }, { browserPath: spec => geckoPath(spec, env) });
+  t.after(() => work.close());
+  await open(route, device.channel, () => true);
+  assert.equal((await stat(relay)).mode & 0o777, 0o600);
+  async function bind(tab, environment = "work") {
+    const peer = createConnection({ path: relay });
+    await once(peer, "connect");
+    const line = JSON.stringify({ op: "bind", environment, thread: "thread", tab });
+    peer.write(line.slice(0, 9));
+    peer.write(line.slice(9) + '\n{"op":"inspect"}\n');
+    return peer;
+  }
+  const denied = await bind("bad", "someone-else");
+  await once(denied, "close");
+  assert.equal(sessions.length, 0);
+  const a = await bind("a"), b = await bind("b");
+  await until(() => sessions.length === 2 && sessions.every(s => s.data.length === 2));
+  for (const { data } of sessions) {
+    assert.equal(data[0].environment, JSON.stringify([route.host, "work"]));
+    assert.deepEqual(data[1], { op: "inspect" });
+  }
+  const seen = [[], []];
+  a.on("data", bytes => seen[0].push(bytes));
+  b.on("data", bytes => seen[1].push(bytes));
+  for (const { socket, data } of sessions) socket.write(data[0].tab === "a" ? image : Buffer.from("ok"));
+  assert.equal((await work.call("work", "hello", {})).environmentId, "work");
+  await until(() => Buffer.concat(seen[0]).length === image.length && seen[1].length);
+  assert.deepEqual(Buffer.concat(seen[0]), image);
+  assert.equal(Buffer.concat(seen[1]).toString(), "ok");
+  a.destroy();
+  await until(() => sessions.find(s => s.data[0].tab === "a").socket.destroyed);
+  assert.equal(b.destroyed, false);
+  const closed = once(b, "close");
+  host.channel.close();
+  await closed;
+  await assert.rejects(stat(relay), { code: "ENOENT" });
+});
+
+// A failed relay start must neither replace an existing socket nor break other work RPCs.
+test("a busy Firefox relay leaves the paired work channel usable", { timeout: 5000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), "gecko-"));
+  const path = join(dir, "busy.sock");
+  const existing = createServer(socket => socket.end());
+  existing.listen(path);
+  await once(existing, "listening");
+  t.after(() => {
+    if (existing.listening) existing.close();
+    return rm(dir, { recursive: true, force: true });
+  });
+  const { host, device, route } = await pair(t, "tools");
+  host.channel.onclose = () => {};
+  serveWork(host.channel, ":memory:", route.id, { environmentId: "work", client: {}, geckoRelay: path });
+  const request = workClient(device.channel);
+  const original = (await stat(path)).ino;
+  await assert.rejects(request("gecko"), { status: 503 });
+  assert.equal((await stat(path)).ino, original);
+  assert.equal((await request("hello")).environmentId, "work");
+  await new Promise(resolve => existing.close(resolve));
+  assert.equal(await request("gecko"), true);
+  host.channel.close();
+  await assert.rejects(stat(path), { code: "ENOENT" });
+});
 
 // The preview host waits for an ack of each frame, so a frame lost before the caller listens stalls the view.
 test("a preview keeps the frames sent with its upgrade and never puts the bearer in a URL", { timeout: 10000 }, async t => {

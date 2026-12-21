@@ -77,6 +77,14 @@ def package(engine, app, dmg, release):
         keychain = os.getenv("NOSTREKA_MAC_KEYCHAIN")
         if keychain and not (Path(keychain).is_absolute() and Path(keychain).is_file()):
             raise SystemExit("NOSTREKA_MAC_KEYCHAIN must point to an existing absolute path")
+        if keychain:
+            # Notarizing the app can outlast an auto-lock timeout, and signing the disk image
+            # afterwards then fails with errSecInternalComponent. A locked keychain fails here too.
+            settings = subprocess.run(["security", "show-keychain-info", keychain],
+                                      capture_output=True, text=True)
+            if settings.returncode or "no-timeout" not in settings.stderr:
+                raise SystemExit("NOSTREKA_MAC_KEYCHAIN must be unlocked and must not lock automatically: "
+                                 "run security set-keychain-settings on it first")
         identity = developer_identity(os.getenv("NOSTREKA_MAC_IDENTITY", ""), [keychain] if keychain else [])
         credentials = ["--keychain-profile", profile]
         signing.extend([identity, "--timestamp"])

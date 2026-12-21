@@ -37,7 +37,7 @@ Default builds use an ad hoc signature and disable updates. For a release, confi
 
 - `NOSTREKA_MAC_IDENTITY` selects a valid Developer ID Application certificate by full identity name or SHA-1 fingerprint. The job must already have access to its signing key.
 - `NOSTREKA_NOTARY_PROFILE` names the existing `notarytool` keychain profile.
-- `NOSTREKA_MAC_KEYCHAIN` optionally gives the absolute path to the unlocked keychain containing both. Otherwise the system keychain search list and default notary keychain apply.
+- `NOSTREKA_MAC_KEYCHAIN` optionally gives the absolute path to the unlocked keychain containing both. Otherwise the system keychain search list and default notary keychain apply. The keychain must not lock automatically, because notarizing the app can take longer than the 5-minute timeout of a new keychain. Run `security set-keychain-settings` on it before packaging. Packaging refuses a keychain with a timeout.
 
 Packaging signs nested Mach-O files, frameworks and helpers before the application, with hardened runtime and secure timestamps. It uses Firefox’s production entitlements without Mozilla’s application identifier or restricted passkey entitlement. The client’s Node executable needs JIT. Packaging submits the app to Apple, staples and validates the ticket, and checks Gatekeeper. The disk image and complete MAR use that same stapled app. The disk image also gets its own signature, notarization and Gatekeeper check.
 

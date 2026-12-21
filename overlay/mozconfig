@@ -2,7 +2,6 @@ ac_add_options --enable-release
 ac_add_options --disable-debug
 ac_add_options --disable-debug-symbols
 ac_add_options --disable-debug-js-modules
-ac_add_options --disable-tests
 ac_add_options --disable-rust-tests
 ac_add_options --disable-geckodriver
 ac_add_options --enable-optimize
@@ -20,6 +19,7 @@ fi
 
 case "${SURFER_PLATFORM:-$(uname -s)}" in
   darwin|Darwin)
+    ac_add_options --disable-tests
     case "${SURFER_COMPAT:-$(uname -m)}" in
       aarch64|arm64)
         case " ${CFLAGS:-} " in

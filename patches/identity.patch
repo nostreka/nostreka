@@ -127,10 +127,10 @@ index 62d8923..b467bde 100644
 +  "binaryName": "nostreka",
    "version": {
      "product": "firefox",
--    "version": "162.0",
--    "candidate": "162.0",
+-    "version": "162.0.1",
+-    "candidate": "162.0.1",
 -    "candidateBuild": 1
-+    "version": "162.0"
++    "version": "162.0.1"
    },
    "buildOptions": {
      "generateBranding": true

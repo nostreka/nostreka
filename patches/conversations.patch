@@ -1,13 +1,13 @@
 diff --git a/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch b/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch
-index 27e41ec..66cc2cf 100644
+index 416d4df..1d59553 100644
 --- a/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch
 +++ b/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch
-@@ -763,10 +763,13 @@ index 6787ab6028bebbf2df58f41134e91ecc600d2852..50161afac00793894e902cb8e689a4e2
+@@ -775,10 +775,13 @@ index 6787ab6028bebbf2df58f41134e91ecc600d2852..50161afac00793894e902cb8e689a4e2
   
         if (closedTabCount > 0) {
           this.recordTabMetrics(
--@@ -6513,6 +6765,14 @@ export class Tabbrowser {
-+@@ -6513,6 +6765,17 @@ export class Tabbrowser {
+-@@ -6513,6 +6777,14 @@ export class Tabbrowser {
++@@ -6513,6 +6777,17 @@ export class Tabbrowser {
         return;
       }
   
@@ -17,12 +17,12 @@ index 27e41ec..66cc2cf 100644
  +    if (this.documentGlobal.gZenWorkspaces.workspaceEnabled) {
  +      let newTab = this.documentGlobal.gZenWorkspaces.handleTabBeforeClose(aTab, closeWindowWithLastTab);
  +      if (newTab) {
-@@ -990,12 +993,15 @@ index 6787ab6028bebbf2df58f41134e91ecc600d2852..50161afac00793894e902cb8e689a4e2
+@@ -1002,12 +1005,15 @@ index 6787ab6028bebbf2df58f41134e91ecc600d2852..50161afac00793894e902cb8e689a4e2
   
       this.setTabTitle(aOurTab);
   
--@@ -7806,10 +8086,10 @@ export class Tabbrowser {
-+@@ -7806,10 +8086,13 @@ export class Tabbrowser {
+-@@ -7806,10 +8098,10 @@ export class Tabbrowser {
++@@ -7806,10 +8098,13 @@ export class Tabbrowser {
       }
     }
   
@@ -35,18 +35,18 @@ index 27e41ec..66cc2cf 100644
         aTab.hidden ||
  -      aTab.pinned ||
 diff --git a/src/zen/browser-toolbar/ZenBrowserToolbar.sys.mjs b/src/zen/browser-toolbar/ZenBrowserToolbar.sys.mjs
-index 4d00f21..5041cb3 100644
+index 839455f..c36291c 100644
 --- a/src/zen/browser-toolbar/ZenBrowserToolbar.sys.mjs
 +++ b/src/zen/browser-toolbar/ZenBrowserToolbar.sys.mjs
 @@ -365,6 +365,7 @@ export class ZenBrowserToolbar extends ZenUIComponent {
-     const active =
+     const allowed =
        Services.prefs.getBoolPref(ENABLED_PREF, false) &&
        !Services.prefs.getBoolPref(POLICY_DISABLED_PREF, false) &&
 +      !this.window.gBrowser.getTabForBrowser(browser)?.hasAttribute("nostreka-view") &&
        isDeveloperModeAllowed(uri);
      if (
-       active &&
-@@ -590,7 +591,7 @@ export class ZenBrowserToolbar extends ZenUIComponent {
+       allowed &&
+@@ -623,7 +624,7 @@ export class ZenBrowserToolbar extends ZenUIComponent {
          exposable &&
            /^https?$/.test(exposable.scheme) &&
            !Services.prefs.getBoolPref("zen.browser-toolbar.full-url", false)
@@ -56,7 +56,7 @@ index 4d00f21..5041cb3 100644
        );
      toolbar
 diff --git a/src/zen/common/modules/ZenUIManager.mjs b/src/zen/common/modules/ZenUIManager.mjs
-index e2d5213..0971f76 100644
+index 73d2df5..4770409 100644
 --- a/src/zen/common/modules/ZenUIManager.mjs
 +++ b/src/zen/common/modules/ZenUIManager.mjs
 @@ -54,6 +54,8 @@ class nsZenUIManager {
@@ -81,7 +81,7 @@ index 1ef60f4..c19a55e 100644
  #zen-tabbox-wrapper {
    position: relative;
 diff --git a/src/zen/urlbar/ZenUBActionsProvider.sys.mjs b/src/zen/urlbar/ZenUBActionsProvider.sys.mjs
-index 97e77a1..a4ea5ef 100644
+index 5e7531b..a7220d3 100644
 --- a/src/zen/urlbar/ZenUBActionsProvider.sys.mjs
 +++ b/src/zen/urlbar/ZenUBActionsProvider.sys.mjs
 @@ -9,6 +9,7 @@ import {
@@ -92,165 +92,86 @@ index 97e77a1..a4ea5ef 100644
  import { zenUrlbarResultsLearner } from "./ZenUBResultsLearner.sys.mjs";
  
  const lazy = {};
-@@ -160,8 +161,7 @@ export class ZenUrlbarProviderGlobalActions extends UrlbarProvider {
+@@ -378,6 +379,7 @@ export class ZenUrlbarProviderGlobalActions extends UrlbarProvider {
     */
    async isActive(queryContext) {
      return (
--      queryContext.searchMode?.source ==
--        UrlbarShared.RESULT_SOURCE.WORKSPACES ||
 +      isConversationQuery(queryContext, lazy.BrowserWindowTracker.getTopWindow()) ||
        queryContext.searchMode?.source ==
          UrlbarShared.RESULT_SOURCE.ZEN_ACTIONS ||
        (lazy.enabledPref &&
-@@ -172,37 +172,6 @@ export class ZenUrlbarProviderGlobalActions extends UrlbarProvider {
-     );
-   }
- 
--  #getWorkspaceActions(window) {
--    if (window.gZenWorkspaces.privateWindowOrDisabled) {
--      return [];
--    }
--    const workspaces = window.gZenWorkspaces.getWorkspaces();
--    if (!workspaces?.length) {
--      return [];
--    }
--    let actions = [];
--    const activeSpaceUUID = window.gZenWorkspaces.activeWorkspace;
--    for (const workspace of workspaces) {
--      if (workspace.uuid !== activeSpaceUUID) {
--        const accentColor = window.gZenWorkspaces
--          .workspaceElement(workspace.uuid)
--          ?.style.getPropertyValue("--zen-primary-color");
--        actions.push({
--          label: labelFor("zen-action-focus-on"),
--          extraPayload: {
--            workspaceId: workspace.uuid,
--            prettyName: workspace.name,
--            prettyIcon: workspace.icon,
--            accentColor,
--          },
--          commandId: `zen:workspace-${workspace.uuid}`,
--          icon: "chrome://browser/skin/zen-icons/forward.svg",
--        });
--      }
--    }
--    return actions;
--  }
--
-   async #getExtensionActions(window) {
-     const addons = await lazy.AddonManager.getAddonsByTypes(["extension"]);
-     if (window.gBrowser.selectedTab.hasAttribute("zen-empty-tab")) {
-@@ -239,7 +208,6 @@ export class ZenUrlbarProviderGlobalActions extends UrlbarProvider {
-   async #getAvailableActions(window) {
-     return globalActions
-       .filter(a => a.isAvailable(window))
--      .concat(this.#getWorkspaceActions(window))
-       .concat(await this.#getExtensionActions(window));
-   }
- 
-@@ -248,13 +216,10 @@ export class ZenUrlbarProviderGlobalActions extends UrlbarProvider {
-    *
-    * @param {string} query The user's search query.
-    * @param {boolean} isPrefixed Whether the query is prefixed.
--   * @param {boolean} isWorkspaceSearch Whether this is a workspace search query
-    */
--  async #findMatchingActions(query, isPrefixed, isWorkspaceSearch) {
-+  async #findMatchingActions(query, isPrefixed) {
-     const window = lazy.BrowserWindowTracker.getTopWindow();
--    const actions = isWorkspaceSearch
--      ? this.#getWorkspaceActions(window)
--      : await this.#getAvailableActions(window);
-+    const actions = await this.#getAvailableActions(window);
-     let results = [];
-     for (let action of actions) {
-       if (isPrefixed && query.length < 1) {
-@@ -351,21 +316,21 @@ export class ZenUrlbarProviderGlobalActions extends UrlbarProvider {
- 
-   async startQuery(queryContext, addCallback) {
-     const query = queryContext.trimmedLowerCaseSearchString;
--    const isWorkspaceSearch =
--      queryContext.searchMode?.source == UrlbarShared.RESULT_SOURCE.WORKSPACES;
+@@ -459,42 +461,48 @@ export class ZenUrlbarProviderGlobalActions extends UrlbarProvider {
      const isPrefixed =
--      isWorkspaceSearch ||
        queryContext.searchMode?.source == UrlbarShared.RESULT_SOURCE.ZEN_ACTIONS;
  
 -    if (!query && !isPrefixed) {
-+    const win = lazy.BrowserWindowTracker.getTopWindow();
-+    const local = isConversationQuery(queryContext, win);
++    const ownerGlobal = lazy.BrowserWindowTracker.getTopWindow();
++    const local = isConversationQuery(queryContext, ownerGlobal);
 +    if (!query && !isPrefixed && !local) {
        return;
      }
  
+-    const ownerGlobal = lazy.BrowserWindowTracker.getTopWindow();
 -    const actionsResults = await this.#findMatchingActions(
+-      ownerGlobal,
 -      query,
--      isPrefixed,
--      isWorkspaceSearch
+-      isPrefixed
 -    );
-+    const { actions: actionsResults, priority } = local ? conversationActions(queryContext, win) : { actions: [], priority: 0 };
++    const { actions: actionsResults, priority } = local
++      ? conversationActions(queryContext, ownerGlobal)
++      : { actions: [], priority: 0 };
 +    if (!local || (query.length > 2 && priority === 0)) {
-+      const menu = (!queryContext.searchMode || isPrefixed) && browserMenuAction(query, win);
++      const menu = (!queryContext.searchMode || isPrefixed) &&
++        browserMenuAction(query, ownerGlobal);
 +      if (menu) actionsResults.unshift(menu);
-+      actionsResults.push(...await this.#findMatchingActions(query, isPrefixed));
++      actionsResults.push(...await this.#findMatchingActions(ownerGlobal, query, isPrefixed));
 +    }
      if (!actionsResults.length) {
        return;
      }
-@@ -379,12 +344,7 @@ export class ZenUrlbarProviderGlobalActions extends UrlbarProvider {
-         zenCommand: action.command,
-         dynamicType: DYNAMIC_TYPE_NAME,
-         zenAction: true,
--        // eslint-disable-next-line no-nested-ternary
--        query: isWorkspaceSearch
--          ? action.extraPayload.prettyName
--          : isPrefixed
--            ? action.label.trimStart()
--            : queryContext.searchString,
-+        query: isPrefixed ? action.label.trimStart() : queryContext.searchString,
-         icon: action.icon,
-         shortcutContent:
-           lazy.ZenKeyboardShortcuts.getShortcutDisplayFromCommand(
-@@ -396,22 +356,20 @@ export class ZenUrlbarProviderGlobalActions extends UrlbarProvider {
-       });
  
-       const shouldBePrioritized =
--        zenUrlbarResultsLearner.shouldPrioritize(action.commandId) &&
--        !isPrefixed;
-+        action.exact || (!local && !isPrefixed &&
-+          zenUrlbarResultsLearner.shouldPrioritize(action.commandId));
-       let result = new lazy.UrlbarResult({
-         type: UrlbarShared.RESULT_TYPE.DYNAMIC,
--        source: isWorkspaceSearch
--          ? UrlbarShared.RESULT_SOURCE.WORKSPACES
--          : UrlbarShared.RESULT_SOURCE.ZEN_ACTIONS,
-+        source: UrlbarShared.RESULT_SOURCE.ZEN_ACTIONS,
-         payload,
-         highlights: payloadHighlights,
-         heuristic: shouldBePrioritized,
-         suggestedIndex: !shouldBePrioritized
--          ? zenUrlbarResultsLearner.getDeprioritizeIndex(action.commandId)
-+          ? local && !query ? 0 : zenUrlbarResultsLearner.getDeprioritizeIndex(action.commandId)
-           : undefined,
+-    await zenUrlbarResultsLearner.load();
+-    const ranked = actionsResults
+-      .map(action => ({
+-        action,
+-        ...zenUrlbarResultsLearner.rank(action.commandId, query),
+-      }))
+-      .sort((a, b) => b.score - a.score);
++    let ranked;
++    if (local) {
++      ranked = actionsResults.map(action => ({ action }));
++    } else {
++      await zenUrlbarResultsLearner.load();
++      ranked = actionsResults
++        .map(action => ({
++          action,
++          ...zenUrlbarResultsLearner.rank(action.commandId, query),
++        }))
++        .sort((a, b) => b.score - a.score);
++    }
+ 
+-    let shown = 0;
++    let shown = local && !query ? 0 : 1;
+     ranked.forEach(({ action, habitual }, index) => {
+-      // eslint-disable-next-line no-nested-ternary
+-      const heuristic = index
+-        ? false
+-        : isPrefixed
+-          ? query.length > 1
+-          : habitual;
++      const heuristic = action.exact ||
++        (!local && index === 0 && (isPrefixed ? query.length > 1 : habitual));
+       let result = makeActionResult(ownerGlobal, action, {
+         query: isPrefixed
+           ? action.label.trimStart()
+           : queryContext.searchString,
+         heuristic,
+-        suggestedIndex: heuristic ? undefined : 1 + shown++,
++        suggestedIndex: heuristic ? undefined : shown++,
        });
        result.commandId = action.commandId;
--      if (!(isPrefixed && query.length < 2)) {
-+      if (action.commandId && !(isPrefixed && query.length < 2)) {
-         // We dont want to record prefixed results, as the user explicitly asked for them.
-         // Selecting other results would de-prioritize these actions unfairly.
-         this.#seenCommands.add(action.commandId);
-@@ -420,10 +378,9 @@ export class ZenUrlbarProviderGlobalActions extends UrlbarProvider {
-     }
-     let i = 0;
-     let shown = 0;
--    zenUrlbarResultsLearner
--      .sortCommandsByPriority(finalResults)
-+    (local ? finalResults : zenUrlbarResultsLearner.sortCommandsByPriority(finalResults))
-       .forEach(result => {
--        if (isPrefixed && !isWorkspaceSearch && i === 0 && query.length > 1) {
-+        if (isPrefixed && i === 0 && query.length > 1) {
-           result.heuristic = true;
-           delete result.suggestedIndex;
-         } else if (typeof result.suggestedIndex === "number") {
-@@ -440,8 +397,8 @@ export class ZenUrlbarProviderGlobalActions extends UrlbarProvider {
+       addCallback(this, result);
+@@ -506,8 +514,8 @@ export class ZenUrlbarProviderGlobalActions extends UrlbarProvider {
     *
     * @returns {number} The provider's priority for the given query.
     */
@@ -261,20 +182,116 @@ index 97e77a1..a4ea5ef 100644
    }
  
    /**
-@@ -567,11 +524,6 @@ export class ZenUrlbarProviderGlobalActions extends UrlbarProvider {
-       command(ownerGlobal);
+diff --git a/src/zen/urlbar/ZenUBSpacesProvider.sys.mjs b/src/zen/urlbar/ZenUBSpacesProvider.sys.mjs
+index 8edfdb9..e98346a 100644
+--- a/src/zen/urlbar/ZenUBSpacesProvider.sys.mjs
++++ b/src/zen/urlbar/ZenUBSpacesProvider.sys.mjs
+@@ -30,8 +30,7 @@ XPCOMUtils.defineLazyPreferenceGetter(
+ );
+ 
+ /**
+- * A provider that matches the urlbar input to spaces to switch to and folders
+- * to pin the selected tab into.
++ * Matches the urlbar input to folders to pin the selected tab into.
+  */
+ export class ZenUrlbarProviderSpaces extends UrlbarProvider {
+   get name() {
+@@ -50,8 +49,6 @@ export class ZenUrlbarProviderSpaces extends UrlbarProvider {
+    */
+   async isActive(queryContext) {
+     return (
+-      queryContext.searchMode?.source ==
+-        UrlbarShared.RESULT_SOURCE.WORKSPACES ||
+       queryContext.searchMode?.source ==
+         UrlbarShared.RESULT_SOURCE.ZEN_ACTIONS ||
+       (lazy.enabledPref &&
+@@ -71,19 +68,13 @@ export class ZenUrlbarProviderSpaces extends UrlbarProvider {
+     const window =
+       controller?.browserWindow ?? lazy.BrowserWindowTracker.getTopWindow();
+     const query = queryContext.trimmedLowerCaseSearchString;
+-    const isSpaceSearch =
+-      queryContext.searchMode?.source == UrlbarShared.RESULT_SOURCE.WORKSPACES;
+     const isPrefixed =
+-      isSpaceSearch ||
+       queryContext.searchMode?.source == UrlbarShared.RESULT_SOURCE.ZEN_ACTIONS;
+     if (!query && !isPrefixed) {
        return;
      }
--    // Switch workspace if theres a workspaceId in the payload.
--    if (payload.workspaceId) {
--      ownerGlobal.gZenWorkspaces.changeWorkspaceWithID(payload.workspaceId);
+ 
+-    const entries = this.#spaceEntries(window);
+-    if (!isSpaceSearch) {
+-      entries.push(...this.#folderEntries(window));
+-    }
++    const entries = this.#folderEntries(window);
+     let matches = [];
+     for (const entry of entries) {
+       const score = scoreActionMatch(
+@@ -101,47 +92,16 @@ export class ZenUrlbarProviderSpaces extends UrlbarProvider {
+     }
+ 
+     matches.forEach(({ entry }, index) => {
+-      // eslint-disable-next-line no-nested-ternary
+-      const resultQuery = isSpaceSearch
+-        ? entry.extraPayload.prettyName
+-        : isPrefixed
+-          ? entry.label
+-          : queryContext.searchString;
+       addCallback(
+         this,
+         makeActionResult(window, entry, {
+-          query: resultQuery,
+-          source: isSpaceSearch
+-            ? UrlbarShared.RESULT_SOURCE.WORKSPACES
+-            : UrlbarShared.RESULT_SOURCE.ZEN_ACTIONS,
++          query: isPrefixed ? entry.label : queryContext.searchString,
+           suggestedIndex: 1 + index,
+         })
+       );
+     });
+   }
+ 
+-  #spaceEntries(window) {
+-    if (window.gZenWorkspaces.privateWindowOrDisabled) {
+-      return [];
+-    }
+-    const label = labelFor("zen-action-focus-on");
+-    const activeSpaceId = window.gZenWorkspaces.activeWorkspace;
+-    return (window.gZenWorkspaces.getWorkspaces() ?? [])
+-      .filter(space => space.uuid !== activeSpaceId)
+-      .map(space => ({
+-        label,
+-        icon: "chrome://browser/skin/zen-icons/forward.svg",
+-        extraPayload: {
+-          workspaceId: space.uuid,
+-          prettyName: space.name,
+-          prettyIcon: space.icon,
+-          accentColor: window.gZenWorkspaces
+-            .workspaceElement(space.uuid)
+-            ?.style.getPropertyValue("--zen-primary-color"),
+-        },
+-      }));
+-  }
+-
+   #folderEntries(window) {
+     const folders =
+       window.gZenFolders?.getPinTargetsForTab(window.gBrowser.selectedTab) ??
+@@ -175,13 +135,9 @@ export class ZenUrlbarProviderSpaces extends UrlbarProvider {
+   }
+ 
+   onEngagement(_queryContext, controller, details) {
+-    const { workspaceId, folderId } = details.result.payload;
++    const { folderId } = details.result.payload;
+     const window = controller.browserWindow;
+     window.gBrowser.selectedBrowser.focus();
+-    if (workspaceId) {
+-      window.gZenWorkspaces.changeWorkspaceWithID(workspaceId);
 -      return;
 -    }
-     if (payload.extensionId) {
-       const action = ownerGlobal.gUnifiedExtensions.browserActionFor(
-         ownerGlobal.WebExtensionPolicy.getByID(payload.extensionId)
+     const folder = window.gBrowser.getTabGroupById(folderId);
+     if (folder) {
+       window.gZenFolders.pinTabToFolder(window.gBrowser.selectedTab, folder);
 diff --git a/src/zen/urlbar/moz.build b/src/zen/urlbar/moz.build
-index 6b9f3ee..51e6b8f 100644
+index 8d3670e..6661674 100644
 --- a/src/zen/urlbar/moz.build
 +++ b/src/zen/urlbar/moz.build
 @@ -3,6 +3,24 @@
@@ -299,6 +316,6 @@ index 6b9f3ee..51e6b8f 100644
 +  "NostrekaSignIn.sys.mjs",
 +  "NostrekaSync.sys.mjs",
 +  "NostrekaTet.sys.mjs",
+   "ZenNewTabPreload.sys.mjs",
    "ZenSiteDataPanel.sys.mjs",
-   "ZenUBActionsProvider.sys.mjs",
-   "ZenUBGlobalActions.sys.mjs",
+   "ZenSiteSearch.sys.mjs",

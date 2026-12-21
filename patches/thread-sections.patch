@@ -1,38 +1,38 @@
 diff --git a/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch b/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch
-index 66cc2cf..38e7f6c 100644
+index 1d59553..344fa98 100644
 --- a/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch
 +++ b/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch
-@@ -699,5 +699,5 @@ index 6787ab6028bebbf2df58f41134e91ecc600d2852..50161afac00793894e902cb8e689a4e2
+@@ -711,5 +711,5 @@ index 6787ab6028bebbf2df58f41134e91ecc600d2852..50161afac00793894e902cb8e689a4e2
             elementIndex = 0;
           }
--@@ -5588,15 +5833,15 @@ export class Tabbrowser {
-+@@ -5588,15 +5833,16 @@ export class Tabbrowser {
+-@@ -5588,15 +5845,15 @@ export class Tabbrowser {
++@@ -5588,15 +5845,16 @@ export class Tabbrowser {
       }
       // Ensure index is within bounds.
-@@ -717,4 +717,5 @@ index 6787ab6028bebbf2df58f41134e91ecc600d2852..50161afac00793894e902cb8e689a4e2
+@@ -729,4 +729,5 @@ index 6787ab6028bebbf2df58f41134e91ecc600d2852..50161afac00793894e902cb8e689a4e2
  +        this.documentGlobal.gZenGlanceManager.getTabOrGlanceParent(allItems.at(index))
         );
 ++    itemAfter = this.documentGlobal.Nostreka?.sidebarInsertionPoint(itemAfter) ?? itemAfter;
   
       if (pinned && !itemAfter?.pinned) {
-@@ -1010,5 +1011,5 @@ index 6787ab6028bebbf2df58f41134e91ecc600d2852..50161afac00793894e902cb8e689a4e2
+@@ -1022,5 +1023,5 @@ index 6787ab6028bebbf2df58f41134e91ecc600d2852..50161afac00793894e902cb8e689a4e2
         aTab.closing ||
         // Tabs that are sharing the screen, microphone or camera cannot be hidden.
--@@ -7868,7 +8148,7 @@ export class Tabbrowser {
-+@@ -7868,7 +8148,8 @@ export class Tabbrowser {
+-@@ -7868,7 +8160,7 @@ export class Tabbrowser {
++@@ -7868,7 +8160,8 @@ export class Tabbrowser {
      *   The context for the operation for telemetry purposes.
      */
-@@ -1016,4 +1017,5 @@ index 6787ab6028bebbf2df58f41134e91ecc600d2852..50161afac00793894e902cb8e689a4e2
+@@ -1028,4 +1029,5 @@ index 6787ab6028bebbf2df58f41134e91ecc600d2852..50161afac00793894e902cb8e689a4e2
  -    let tabs = this.visibleTabs;
  +    let tabs = this.visibleTabs.filter(tab => !tab.hasAttribute("zen-glance-tab"));
 ++    this.documentGlobal.Nostreka?.sortSidebarRows(tabs);
   
       // count backwards for aIndex < 0
 diff --git a/src/zen/spaces/ZenSpace.mjs b/src/zen/spaces/ZenSpace.mjs
-index b56ccee..f986e69 100644
+index 867805c..3463d49 100644
 --- a/src/zen/spaces/ZenSpace.mjs
 +++ b/src/zen/spaces/ZenSpace.mjs
-@@ -208,4 +208,7 @@ export class nsZenWorkspace extends MozXULElement {
+@@ -214,4 +214,7 @@ export class nsZenWorkspace extends MozXULElement {
          }
        }
 +      if (this.tabsContainer.hasAttribute("nostreka-tabs-label")) {
@@ -41,7 +41,7 @@ index b56ccee..f986e69 100644
        return Array.prototype.filter.call(
          children,
 diff --git a/src/zen/spaces/ZenSpaceManager.mjs b/src/zen/spaces/ZenSpaceManager.mjs
-index d3b57bd..f823ac5 100644
+index be7c9d3..475e18b 100644
 --- a/src/zen/spaces/ZenSpaceManager.mjs
 +++ b/src/zen/spaces/ZenSpaceManager.mjs
 @@ -299,7 +299,11 @@ class nsZenWorkspaces {

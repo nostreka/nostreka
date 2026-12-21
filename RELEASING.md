@@ -96,6 +96,14 @@ changing the host archive.
    `updates/ai/latest.json` on the `browser-updates` branch (verifying monotonic
    `build` increase and readback).
 
+### Browser runtime for remote tabs
+
+The optional Linux x86-64 Browser runtime uses a separate build sequence. Follow the [worker assembly and qualification instructions](browser/README.md) to prepare a pinned Remote Tabs worker, verify Mozilla's signed checksums, test the pair with the release sandbox and produce a signed manifest. Set the supported AI build interval to releases tested with this worker. The desktop renderer and Browser wire version must match. Verify the final files without access to the private signing key.
+
+Publish the worker archive with its notices at the exact Remote Tabs release URL in the manifest. Verify the downloaded bytes against the signed size and digest before publishing the monotonically newer manifest to `updates/browser/latest.json` on `browser-updates`. Read it back and verify the signature. Firefox remains hosted by Mozilla.
+
+For managed images, stage the exact signed manifest with `node browser/runtime.mjs stage-pinned DEST AI_BUILD SIGNED_MANIFEST_FILE` from the signed AI package. Run `node browser/runtime.mjs qualify DEST AI_BUILD TEMP_PARENT` as an unprivileged user on the target platform. Set `NOSTREKA_BROWSER_RUNTIME` to the absolute runtime directory and `NOSTREKA_HOME` to a private per-person persistent volume. Use `nostreka-ai serve --browser-only` and pair the installation once with `nostreka-ai connect pair --browser --origin https://connect.example.org`, substituting the deployment's Connect origin. Before replacing an image, check `nostreka-ai maintenance status` and acquire `nostreka-ai maintenance drain`. If busy, defer replacement. Release the hold with `nostreka-ai maintenance release` after verification or cancellation.
+
 ## 3. Releasing the browser (local builds + GitHub publication)
 
 The packaged browser bundles `ai-release.mjs` and the Ed25519 public key

@@ -7,10 +7,11 @@
 // Pin the trusted Mozilla release keyring outside INPUTS. No network or upload.
 import { createHash, sign } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { extract, qualify, validate } from "./runtime.mjs";
+import { extract, qualify, sandbox, validate } from "./runtime.mjs";
+import { verifyWorker } from "./assemble-worker.mjs";
 
 function check(ok, message) {
   if (!ok) throw new Error(message);
@@ -47,10 +48,12 @@ async function main(mode, spec, input, output) {
   const worker = resolve(output, workerName);
   const manifest = resolve(output, "latest.json");
   if (mode === "sign") {
+    verifyWorker(resolve(input, "worker"));
     mkdirSync(output, { recursive: true });
     check(!existsSync(worker) && !existsSync(manifest), "Choose a fresh output directory.");
     execFileSync("/usr/bin/tar", ["--sort=name", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner",
-      "--exclude=__pycache__", "--exclude=*.pyc", "-czf", worker, "-C", resolve(input), "worker"]);
+      "--format=gnu", "--mode=u=rwX,go=rX", "--exclude=__pycache__", "--exclude=*.pyc",
+      "-czf", worker, "-C", resolve(input), "worker"], { env: { PATH: "/usr/bin:/bin", LC_ALL: "C" } });
   }
   const data = { component: "browser", build, platform: "linux-x64", abi: "glibc-2.35", ai, wire: 1, renderer: "1",
     worker: await artifact(worker, workerUrl),
@@ -59,14 +62,17 @@ async function main(mode, spec, input, output) {
   const temp = mkdtempSync(join(tmpdir(), "browser-release-"));
   try {
     extract(worker, temp, "worker");
+    verifyWorker(join(temp, "worker"));
     extract(firefox, temp, "firefox");
-    for (const required of ["NOTICES", "bin/python3", "remote_tabs/libpixels.so", "remote_tabs/home.py", "bench/fixture.html"]) {
-      check(statSync(join(temp, "worker", required)).size > 0, "Missing " + required);
-    }
-    const libs = readdirSync(join(temp, "worker/lib"));
-    for (const lib of ["libdeflate.so.", "liblz4.so.1", "libjxl.so."]) {
-      check(libs.some(file => file.startsWith(lib)), "Missing " + lib);
-    }
+    // The offline page uses Tab directly. Also exercise the actual service
+    // import and interpreter from the relocated archive before signing.
+    const state = mkdtempSync(join(temp, "state-"));
+    execFileSync("/usr/bin/bwrap", [...sandbox(temp, state), "-c", [
+      "import sys, remote_tabs.service",
+      "if sys.implementation.name != 'cpython' or sys.version_info < (3, 11) or sys.base_prefix != '/runtime/worker':",
+      "    raise RuntimeError('Relocatable CPython 3.11+ required')",
+    ].join("\n")],
+      { timeout: 30000, stdio: ["ignore", "inherit", "inherit"] });
     qualify(temp, resolve(tmpdir()), firefoxVersion);
   } finally {
     rmSync(temp, { recursive: true, force: true });

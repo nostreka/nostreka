@@ -1,6 +1,6 @@
 # Conversation hosts
 
-Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.18](https://github.com/nostreka/seszat/releases/tag/v1.2.18) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
+Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.30](https://github.com/nostreka/seszat/releases/tag/v1.2.30) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
 
 Closing the browser disconnects the client. Jobs can continue on the host. Ordinary browsing needs neither a host nor an AI account.
 
@@ -153,7 +153,7 @@ On hosts with image previews, open PNG, JPEG, GIF and WebP files up to 1 MiB in 
 
 Select **Changes this turn** under a reply to review its edits. In **Changes**, open **Git changes** to see work by scripts and other people too. **Working tree** shows changes since the last commit. Choose **Commits** to compare recorded revisions. For a large comparison, open a file to load its diff. Select a line to quote it in your draft.
 
-The host checks who controls the conversation and the permissions of its Codex or Claude Code agent. Full access can include files outside the project, even in a thread without a project. With restricted access, the reader stays inside the working folders. A policy the reader cannot enforce can make previews unavailable. Sharing a conversation alone gives no access to the computer. Changing permissions or locking the connection closes live previews.
+The host checks who controls the conversation and the permissions of its Codex, Claude Code or Antigravity agent. Full access can include files outside the project, even in a thread without a project. With restricted access, the reader stays inside the working folders. Files that Claude Code's `Read(...)` deny or ask rules cover stay closed, and Git changes leave them out. A policy the reader cannot enforce, such as a Read rule without a path, can make previews unavailable. Sharing a conversation alone gives no access to the computer. Changing permissions or locking the connection closes live previews.
 
 ## Find a saved result
 

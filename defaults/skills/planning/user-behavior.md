@@ -20,6 +20,8 @@ Prefer concrete walkthroughs over abstractions — mentally simulate a user
 taking the path, pausing, making a mistake, retrying, abandoning:
 
 - Trace the journey end to end: entry, action, response, exit
+- On the hundredth use, which steps could disappear while still protecting
+  against a concrete harm and respecting choices the person already made?
 - Check states and transitions cohere from the user's perspective
 - Look for moments where the user loses context
 - Check whether a technically convenient choice creates a confusing

@@ -27,7 +27,7 @@ function normalizeResult(value, threadId) {
   const runId = validId(value.runId) ? value.runId : null;
   if (value.status !== "unknown" && !runId) return { runId: null, status: "unknown" };
   const result = { runId, status: value.status };
-  if (value.status === "waiting" && validRequestId(value.requestId)) result.requestId = value.requestId;
+  if (validRequestId(value.requestId)) result.requestId = value.requestId;
   if (result.requestId && value.request?.id === result.requestId) result.request = value.request;
   if (value.report !== undefined) {
     const report = workReport(value.report);
@@ -40,7 +40,7 @@ function normalizeResult(value, threadId) {
     result.asked = value.asked;
   }
   if (value.inputs !== undefined) {
-    if (!Array.isArray(value.inputs) || !value.inputs.every(input => validId(input?.id, 1024) && typeof input.asked === "boolean")) return { runId, status: "unknown" };
+    if (!Array.isArray(value.inputs) || !value.inputs.every(input => validId(input?.id, 1024) && (input.at == null || Number.isFinite(input.at)))) return { runId, status: "unknown" };
     result.inputs = value.inputs;
   }
   if (value.continues !== undefined) {
@@ -329,7 +329,7 @@ export function serveWork(channel, path, grant, host) {
       const target = { environmentId, threadId, messageId };
       if (action === "answer") return answerWork(host, target, response, signal);
       if (action === "file") return sendFile(channel, id, await workFile(host, { ...target, runId, fileId }, signal), signal);
-      return workResult(host, { ...target, ...(runId != null && { runId }), ...(after != null && { after }) }, signal);
+      return workResult(host, { ...target, inputsOnly: rest.inputsOnly === true, ...(runId != null && { runId }), ...(after != null && { after }) }, signal);
     }
     // A lost acknowledgement is resolved by looking the command up, never by sending it again.
     // A refusal (4xx) always comes before anything is sent; after that only 503 is possible.

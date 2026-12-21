@@ -109,12 +109,27 @@ function wakeReasons(data, run, status, stopping, final) {
   return reasons;
 }
 
-function wakeText(title, reasons, driver) {
+function wakeText(title, reasons, driver, survivesTakeover) {
   return "Matter check: " + JSON.stringify(title) + ". " + reasons.join(" ") +
     (driver === "person" ? ' Read the result with read_matter using id "current". The person leads this thread. Do not write to it. ' :
+      survivesTakeover ? ' Read the result with read_matter using id "current". If the person leads, do not write to the thread. ' :
       ' Check it with read_matter and fix what you can with write_to_matter. Use id "current" for both in this event turn. ') +
     "If you promised the person an answer that needed this result, give it now. Otherwise tell the person only what needs them, " +
     "in at most two sentences. Never repeat the card; point to it.";
+}
+
+// Leave room for the tool envelope under Seszat's 128 KiB limit, including escaped and multibyte text.
+const bytes = value => Buffer.byteLength(JSON.stringify(value));
+function recentEntries(entries, budget, compact) {
+  const kept = [];
+  for (let i = entries.length - 1; i >= 0 && kept.length < 24; i--) {
+    let entry = entries[i];
+    if (!kept.length && bytes(entry) >= budget) entry = compact(entry);
+    budget -= bytes(entry) + 1;
+    if (budget < 0) break;
+    kept.push(entry);
+  }
+  return kept.reverse();
 }
 
 export function createMatters(db, {
@@ -212,7 +227,7 @@ export function createMatters(db, {
     return sql.all`SELECT * FROM tet_matters WHERE kind='job' AND status='active' ORDER BY rowid DESC`
       .filter(row => {
         const data = JSON.parse(row.data);
-        return data.work && running(data) && !stopped(data) && jobInSpace(row.spaceId, data.work.ref);
+        return data.work && JSON.parse(row.checkpoint)?.card && !stopped(data) && jobInSpace(row.spaceId, data.work.ref);
       });
   }
   // A hidden Space must not leak its title, requests, files, log or page subscription.
@@ -223,7 +238,9 @@ export function createMatters(db, {
       const data = JSON.parse(row.data);
       const { work, title, runs, changes = [], runId, cardAt } = data;
       if (!work || !jobInSpace(spaceId, work.ref)) continue;
-      const state = data.state ?? (row.status === "active" ? "working" : "done");
+      const request = !stopped(data) ? JSON.parse(row.checkpoint)?.card : undefined;
+      // A question left open by an earlier turn belongs on the card, independently of the latest result.
+      const state = request ? stateOf({ status: "waiting", request }) : data.state ?? (row.status === "active" ? "working" : "done");
       const stopping = stopped(data);
       const canStop = row.status === "active" && running(data) && !stopping;
       const card = { id, spaceId, state, cardAt, canStop };
@@ -232,9 +249,7 @@ export function createMatters(db, {
       const { environmentId, threadId } = work.ref;
       if (canStop) jobThreads.push({ environmentId, threadId });
       const current = runs?.find(run => run.runId === runId);
-      const waiting = ["approval", "question", "takeover"].includes(state);
-      Object.assign(card, { title, thread: work.ref, runId, stopping, driver: data.driver ?? "tet",
-        request: waiting && !stopping ? JSON.parse(row.checkpoint)?.card : undefined,
+      Object.assign(card, { title, thread: work.ref, runId, stopping, driver: data.driver ?? "tet", request,
         report: current?.report, result: current?.delivered && current.files?.length ? resultEvent(id, runId) : undefined,
         // A stopped run owes nothing; only a run that ended on its own can miss its report.
         missingReport: data.driver !== "person" && ["completed", "failed"].includes(current?.status) && current.reportRequired && !current.report,
@@ -256,18 +271,18 @@ export function createMatters(db, {
     if (!stopping && !visible(spaceId)) fail(403, "Open the matter’s Space first.");
     const previous = data.changes?.find(c => c.commandId === commandId);
     if (previous) return receipt(previous);
-    const cardRevision = row.revision;
+    const cardTarget = { runId: stopping ? runId ?? data.runId : runId, requestId: stopping ? card?.id : requestId };
     // Once the person uses a card directly, Tet stops explaining its helper.
     sql.run`INSERT OR IGNORE INTO tet_card_use VALUES (1)`;
-    if (stopping) return stop(spaceId, { id, commandId, cardRevision }, undefined, signal);
+    if (stopping) return stop(spaceId, { id, commandId, cardTarget }, undefined, signal);
     if (runId !== data.runId || requestId !== card?.id)
       fail(409, "This matter changed.");
     if (decision !== undefined) {
       if (card?.kind !== "approval" || !["accept", "decline"].includes(decision) || text || answers || files?.length)
         fail(409, "This approval changed.");
-      return serial(id, () => respond({ requestId, decision }, signal));
+      return command(spaceId, { id, cardTarget }, commandId, null, () => respond({ requestId, decision }, signal));
     }
-    return write(spaceId, { id, commandId, cardRevision, text, answers, files, answer: card?.kind === "question" }, undefined, signal);
+    return write(spaceId, { id, commandId, cardTarget, text, answers, files, answer: card?.kind === "question" }, undefined, signal);
   }
   // Only called within its matter's serial queue, so one request is never answered twice at once.
   async function respond(params, signal) {
@@ -291,7 +306,7 @@ export function createMatters(db, {
     sql.run`UPDATE tet_matters SET data=json_set(data,${path},json(${JSON.stringify(value)})),revision=revision+1 WHERE id=${id}`;
   }
 
-  // What Tet and the matter card read: the ledger's state, every run with its report and every write.
+  // Keep the full ledger at home. Tet reads the latest reports and writes, with counts for the rest.
   // Tet has read the current run's result once it settled with no write after it, so that run never wakes Tet.
   function read(s, id, tet = false) {
     const row = matterRow(s, id);
@@ -299,11 +314,21 @@ export function createMatters(db, {
     const { title, brief, work, runs = [], changes = [] } = data;
     const run = runs.find(entry => entry.runId === data.runId);
     if (tet && run && settled(run.status) && !openWrites(data) && data.seen !== run.runId) note(id, "$.seen", run.runId);
-    return { id, title, brief, driver: data.driver ?? "tet", state: view(row).state, thread: work.ref, risk: row.risk,
-      request: JSON.parse(row.checkpoint)?.card ?? null, runs,
-      writes: changes.map(({ revision, text, stop, answer, acknowledged, returned, runId }) =>
-        ({ ...(revision && !stop && { revision }), ...(stop ? { stop: true } : { text }), ...(answer && { answer: true }),
-          status: acknowledged ? "delivered" : returned ? "returned" : "unconfirmed", ...(runId && { runId }) })) };
+    const latest = recentEntries(runs, 56000, ({ report, files, ...run }) => ({ ...run, truncated: true,
+      ...(report && { report: { summary: report.summary, question: report.question, revision: report.revision } }) }));
+    const writes = recentEntries(changes.slice(-24).map(({ revision, text, stop, answer, acknowledged, returned, runId }) =>
+      ({ ...(revision && !stop && { revision }), ...(stop ? { stop: true } : { text }), ...(answer && { answer: true }),
+        status: acknowledged ? "delivered" : returned ? "returned" : "unconfirmed", ...(runId && { runId }) })),
+    16000, write => ({ ...write, text: write.text?.slice(0, 2000), truncated: true }));
+    let request = JSON.parse(row.checkpoint)?.card ?? null;
+    if (bytes(request) > 12000) {
+      const first = request.questions?.[0];
+      request = { id: request.id, kind: request.kind, truncated: true,
+        ...(first && { questions: [{ id: first.id.slice(0, 300), question: first.question.slice(0, 1400) }] }) };
+    }
+    return { id, title, brief: brief && bytes(brief) > 8000 ? brief.slice(0, 1200) + "…" : brief,
+      driver: data.driver ?? "tet", state: view(row).state, thread: work.ref, risk: row.risk, request,
+      runs: latest, olderRuns: runs.length - latest.length, writes, olderWrites: changes.length - writes.length };
   }
 
   // Tet waits for a running matter within its turn: the home tells it when the matter settles instead.
@@ -364,7 +389,9 @@ export function createMatters(db, {
       const data = JSON.parse(row.data);
       const previous = (data.changes ??= []).find(change => change.commandId === commandId);
       if (previous) return receipt(previous);
-      if (params.cardRevision !== undefined && (params.cardRevision !== row.revision ||
+      // Polling can advance the revision while a reply waits. Bind it to the same run and request.
+      const target = params.cardTarget;
+      if (target && (target.runId !== data.runId || target.requestId !== JSON.parse(row.checkpoint)?.card?.id ||
           !await allowed(s, JSON.parse(row.origin)) || !current(row))) fail(409, "This matter changed.");
       return act(row, data, data.changes);
     });
@@ -382,8 +409,9 @@ export function createMatters(db, {
       }
       if (!supports(data.work.ref.environmentId)) fail(503, "Update the work host to run matters.");
       // A direct reply may have arrived after the last poll, including during an event turn.
-      const latest = await jobResult(s, data.work, signal, { after: data.runId });
-      if (!current(row) || !latest.runId || !runStatuses.includes(latest.status)) fail(409, "Work changed.");
+      const latest = await jobResult(s, data.work, signal, { inputsOnly: true });
+      if (!current(row) || latest.status === "deleted") fail(409, "Work changed.");
+      if (latest.status === "unknown" && (params.event || params.answer || answers !== undefined)) fail(503, "Work unavailable.");
       if (observeDriver(data, latest)) {
         row = saveJob(row, data, row.risk);
         changed();
@@ -510,23 +538,30 @@ export function createMatters(db, {
   // The host names user messages in thread order, including steers and answers inside a run.
   // Only an explicit hand-back can undo a takeover. Re-reading old runs cannot change the driver.
   function observeDriver(data, result) {
-    const inputs = result.inputs ?? (result.userMessageId && (!result.continues || result.userMessageId.startsWith("async-answer:"))
-      ? [{ id: result.userMessageId, asked: result.asked }] : []);
-    const last = inputs.at(-1)?.id;
-    if (!last || last === data.lastInput) return false;
+    const inputs = result.inputs ?? [];
+    const last = inputs.at(-1);
+    if (!last || (last.id === data.lastInput && (data.lastInputAt != null || last.at == null))) return false;
     const sends = new Map((data.changes ?? []).filter(change => !change.returned)
       .map(change => [change.messageId ?? change.commandId, change]));
     // On upgrade only a direct message after the last home send counts.
-    const previous = data.driver ? inputs.findLastIndex(input => input.id === data.lastInput) :
-      inputs.findLastIndex(({ id }) => id === data.work.messageId || sends.has(id));
+    let previous = inputs.findLastIndex(input => input.id === data.lastInput);
+    if (!data.driver) {
+      previous = inputs.findLastIndex(({ id }) => id === data.work.messageId || sends.has(id));
+      if (previous < 0) previous = inputs.length - 1;
+    } else if (data.lastInput && previous < 0) {
+      // A rollback or a bounded snapshot can remove the cursor. Never replay older direct messages.
+      previous = inputs.findLastIndex(input => input.at == null || data.lastInputAt == null || input.at <= data.lastInputAt);
+      if (previous === inputs.length - 1 && data.lastInputAt != null) return false;
+    }
     data.driver ??= "tet";
-    for (const { id, asked } of inputs.slice(previous + 1)) {
+    for (const { id } of inputs.slice(previous + 1)) {
       if (id === data.work.messageId) continue;
       const change = sends.get(id);
-      if (!change && !asked) data.driver = "person";
-      else if (change?.handBack) data.driver = "tet";
+      if (!change) data.driver = "person";
+      else if (change.handBack) data.driver = "tet";
     }
-    data.lastInput = last;
+    data.lastInput = last.id;
+    data.lastInputAt = last.at;
     return true;
   }
 
@@ -942,7 +977,7 @@ export function createMatters(db, {
         return advance(row, "deleted", 0, null);
       }
       if (!result.runId || !runStatuses.includes(result.status)) throw new Error("Missing work result.");
-      const key = result.status === "waiting" && result.request && requestKey(result);
+      const key = result.request && requestKey(result);
       const waitingId = key ? hash([row.id, key]) : null;
       let updated = await reconcile(s, data, signal, waitingId);
       updated = record(data, result, result) || updated;
@@ -994,8 +1029,8 @@ export function createMatters(db, {
       if (run.delivered) {
         // Settled and delivered: rest until the person or Tet writes again, asked about daily while it keeps files.
         if (subject.status === "cancelled" && data.changes?.some(stopFor)) return advance(row, "cancelled", day, null);
-        const delay = idle(data);
-        return delay == null ? advance(row, "delivered", day, null) : advance(row, "active", delay, null, openWrites(data) ? row.risk : null);
+        const delay = pending ? minute : idle(data);
+        return delay == null ? advance(row, "delivered", day, null) : advance(row, "active", delay, pending, openWrites(data) ? row.risk : null);
       }
       // A result is judged against every write and stop it concerns, so it waits until they settle.
       if (subject.status === "working" || subject.status === "waiting" || openChanges(data)) {
@@ -1018,7 +1053,7 @@ export function createMatters(db, {
       atomic(() => {
         if (reasons.length) events.queue(s, "matter", row.id, "matter/" + hash([row.id, subject.runId]),
           { origin, tell: final && data.tell, outside: run.outside, runId: subject.runId, currentRun: data.runId, writes: data.changes?.length ?? 0,
-            text: wakeText(data.title, reasons, data.driver) });
+            text: wakeText(data.title, reasons, data.driver, final && data.tell || run.outside) });
         if (final && (reasons.length || seen)) data.tell = false;
         if (final && data.idea) ideas.report(s, data.idea, { matter: row.id, runId: subject.runId, status: subject.status, summary: run.report?.summary });
         if (subject.runId === data.runId) data.cardAt = now();
@@ -1249,7 +1284,7 @@ export function createMatters(db, {
     },
     // Tet explains its helper with the first three matters, until the person uses a card directly.
     explainHelper: () => !sql.get`SELECT 1 FROM tet_card_use` && sql.get`SELECT count(*) AS n FROM tet_matters WHERE kind='job'`.n <= 3,
-    waitingJobs: () => contactJobs().filter(row => JSON.parse(row.checkpoint)?.card).map(row => {
+    waitingJobs: () => contactJobs().map(row => {
       const { work, title } = JSON.parse(row.data);
       const { environmentId, threadId } = work.ref;
       return { environmentId, threadId, spaceId: row.spaceId, title };

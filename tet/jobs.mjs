@@ -106,7 +106,13 @@ export function workBrief(text, messageId, files) {
       messageId + " and its zero-based index." : "");
 }
 
+// Seszat also delivers system notices, scheduled tasks and other agents' messages with role "user".
+export function personMessage(message) {
+  return message.role === "user" && message.createdBy === "user" && !message.senderThreadId && !message.scheduledTaskId;
+}
+
 function pendingRequest(projection, run, current) {
+  let earlier;
   for (const request of projection.runtimeRequests ?? []) {
     if (request?.status !== "pending" || request.resolvedAt != null || !validRequestId(request.id)) continue;
     const mode = request.responseCapability?.type;
@@ -127,8 +133,10 @@ function pendingRequest(projection, run, current) {
       return first.trim() === "Takeover" && rest.join("\n").trim()
         ? { ...question, header: "Takeover", question: rest.join("\n").trim() } : question;
     });
-    return card;
+    if (item.runId === run.id) return { request: card };
+    earlier ??= { request: card, carried: true };
   }
+  return earlier ?? {};
 }
 
 // Interrupt the run, then dismiss its question asked in message mode. Such a question outlives
@@ -150,7 +158,8 @@ export function requestKey(result) {
 
 // Re-read on the worker, even when the home just saw the same question.
 export async function answerWork(host, target, response, signal) {
-  const result = await workResult(host, target, signal);
+  const result = await workResult(host, { ...target, inputsOnly: true }, signal);
+  if (result.status === "unknown") fail(503, "Work unavailable.");
   const card = result.request;
   if (!card || response.key !== requestKey(result)) fail(409, "This job request changed.");
   const { threadId } = target;
@@ -383,18 +392,17 @@ export async function workResult(host, target = {}, signal) {
     const previous = runs[runs.indexOf(run) - 1];
     const continues = run.restartContinuationOfRunId ?? (run.userMessageId?.startsWith("async-answer:") ? previous?.id : undefined);
     // Include direct steers and live answers, which do not start a run. A restart is a system notice.
-    const inputs = new Map();
+    const inputs = [];
     if (!target.runId && !target.statusOnly) {
       const messages = Map.groupBy((projection.messages ?? []).filter(message =>
-        message.threadId === threadId && message.role === "user"), message => message.runId);
+        message.threadId === threadId && personMessage(message)), message => message.runId);
       for (const turn of runs) {
-        if (!turn.restartContinuationOfRunId && turn.userMessageId) inputs.set(turn.userMessageId, !!turn.outputSchema);
         for (const message of messages.get(turn.id) ?? []) {
-          if (message.id !== turn.userMessageId) inputs.set(message.id, false);
+          inputs.push({ id: message.id, at: time(message.createdAt) });
         }
       }
     }
-    const identity = { ...(inputs.size && { inputs: Array.from(inputs, ([id, asked]) => ({ id, asked })) }),
+    const identity = { ...(inputs.length && { inputs }),
       runId: run.id, userMessageId: run.userMessageId, asked: !!run.outputSchema, ...(report && { report }),
       ...(continues && { continues }),
       ...(!target.runId && !target.statusOnly && { runs: runs.slice(known + 1).map(candidate => candidate.id) }) };
@@ -402,10 +410,13 @@ export async function workResult(host, target = {}, signal) {
     // completed run steerable via the status-only job controls.
     const canWait = run.status === "waiting" || ACTIVE_STATUSES.has(run.status) ||
       (!target.statusOnly && run.status === "completed");
-    const request = canWait && !projection.thread.archivedAt ? pendingRequest(projection, run, !target.runId) : undefined;
-    const requestId = request?.id;
+    // An older question stays on the card, but never changes this run's status or stop action.
+    const current = !target.runId && !target.statusOnly;
+    const { request, carried } = !projection.thread.archivedAt && (canWait || current)
+      ? pendingRequest(projection, run, current) : {};
+    if (request) Object.assign(identity, { requestId: request.id, request });
     let status;
-    if (run.status === "waiting" || requestId) {
+    if (run.status === "waiting" || (canWait && request && !carried)) {
       status = "waiting";
     } else if (ACTIVE_STATUSES.has(run.status)) {
       status = "working";
@@ -416,7 +427,7 @@ export async function workResult(host, target = {}, signal) {
     } else if (run.status !== "completed") {
       return unknown(run.id);
     }
-    if (target.statusOnly && run.status === "completed") status = "completed";
+    if ((target.statusOnly || target.inputsOnly && !status) && run.status === "completed") status = "completed";
     if (status) {
       if (await verifyAccess(host, generation, signal) === null) return unknown();
       if (target.statusOnly) {
@@ -425,7 +436,7 @@ export async function workResult(host, target = {}, signal) {
         // The request lets a stop dismiss a question that would outlive the run. Lists keep only the summary.
         return { runId: run.id, status, title, ...(request && { request }) };
       }
-      return { ...identity, status, ...(requestId && { requestId, request }) };
+      return { ...identity, status };
     }
 
     // Load older pages when newer runs pushed this completed run out of the bounded window.

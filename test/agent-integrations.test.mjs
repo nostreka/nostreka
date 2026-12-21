@@ -15,6 +15,7 @@ import { z } from "../build/seszat/node_modules/zod/index.js";
 import { createTasksBridge } from "../build/seszat/connect/tasks-bridge.mjs";
 import { guidanceGrant } from "../build/seszat/shared/guidance.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
+import { createTasksClient } from "../build/seszat/tet/tasks.mjs";
 
 const CLI_SCRIPT = new URL("../build/seszat/storage/files-cli.mjs", import.meta.url).pathname;
 const TOKEN_ENV = "NOSTREKA_TEST_INTEGRATION_TOKEN";
@@ -45,7 +46,7 @@ async function fakeIntegration(t) {
 }
 
 // A Tet home with one integration in Personal and one only elsewhere, reached from a paired host's bridge.
-async function setup(t) {
+async function setup(t, tasks) {
   const root = fs.mkdtempSync(join(tmpdir(), "nostreka-agent-integrations-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const pairedHome = join(root, "paired-host");
@@ -63,7 +64,7 @@ async function setup(t) {
       { id: "house", name: "House", url: fake.url, tokenEnv: TOKEN_ENV, spaces: ["personal"] },
       { id: "office", name: "Office", url: fake.url, tokenEnv: TOKEN_ENV, spaces: ["elsewhere"] },
     ],
-  }, () => {});
+  }, () => {}, tasks);
   t.after(() => home.close());
 
   const homeMethods = [];
@@ -92,7 +93,8 @@ async function setup(t) {
       env: { NOSTREKA_HOME: pairedHome, SESZAT_THREAD_ID: "thread-owner", ...env } }));
     t.after(() => client.close());
     const names = (await client.listTools()).tools.map(tool => tool.name).sort();
-    assert.deepEqual(names, ["call_integration", "find_integration_tools", "list_documents", "read_document", "write_document"]);
+    assert.deepEqual(names, ["call_integration", "edit_space", "find_integration_tools", "list_documents", "list_spaces",
+      "read_document", "write_document"]);
     return async (name, args) => {
       const result = await client.callTool({ name, arguments: args });
       responses.push(JSON.stringify(result));
@@ -141,16 +143,73 @@ test("a turn without the owner bridge environment is refused integrations and ke
   const { homeMethods, connect } = await setup(t);
   const call = await connect({});
 
-  for (const [name, args] of [["find_integration_tools", {}], ["call_integration", { integration: "house", tool: "forecast", args: { city: "Jasionna" } }]]) {
+  for (const [name, args] of [["find_integration_tools", {}], ["call_integration", { integration: "house", tool: "forecast", args: { city: "Jasionna" } }],
+    ["list_spaces", {}], ["edit_space", { space: null, name: "Intruder" }]]) {
     const refused = await call(name, args);
     assert.equal(refused.isError, true);
     assert.match(refused.content[0].text, /only in the owner's own conversations/);
   }
   assert.equal((await call("list_documents", { space: "personal" })).isError, undefined);
-  assert.ok(!homeMethods.some(method => method.startsWith("integrations")));
+  assert.ok(!homeMethods.some(method => /^(integrations|agent)/.test(method)));
 
   const started = await connect({ NOSTREKA_MCP_OWNER_TURN: "1" });
   const documents = await started("list_documents", { space: "personal" });
   assert.equal(documents.isError, true);
   assert.match(documents.content[0].text, /only in the owner's own conversations/);
+});
+
+// Catches an agent that cannot tidy Spaces, renames a project only on one side, loses an archived Space's documents
+// or reaches a hidden Space.
+test("an owner turn describes, renames and archives Spaces and still reads the archived ones", { timeout: 20000 }, async t => {
+  const project = { id: 1, uid: "01H00000000000000000000001", name: "legacy", stats: { open: 3, closed: 9, last_event_at: "2026-08-15T10:00:00Z" } };
+  const ledger = createServer(async (req, res) => {
+    const { pathname } = new URL(req.url, "http://127.0.0.1");
+    const reply = body => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
+    if (pathname === "/api/v1/projects") return reply({ projects: [project] });
+    if (pathname === "/api/v1/projects/1") {
+      if (req.method === "PATCH") {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        project.name = JSON.parse(Buffer.concat(chunks)).name;
+      }
+      return reply({ project, aliases: [{ alias_kind: "git", alias_identity: "git.example/legacy" },
+        { alias_kind: "local", alias_identity: "local:///tmp/legacy" }] });
+    }
+    return reply({ issues: [] });
+  });
+  ledger.listen(0, "127.0.0.1");
+  await once(ledger, "listening");
+  t.after(() => { ledger.closeAllConnections(); ledger.close(); });
+  const tasks = createTasksClient(() => ({ baseUrl: `http://127.0.0.1:${ledger.address().port}`, token: "" }));
+  const { home, descriptor, connect } = await setup(t, tasks);
+  home.start();
+  const id = "kata-" + project.uid.toLowerCase();
+  while (!home.getSpace(id)) await new Promise(resolve => setTimeout(resolve, 10));
+  const call = await connect({ NTSK_SERVER: descriptor.url, NTSK_AUTH_TOKEN: descriptor.token });
+  const edit = async args => parsed(await call("edit_space", args));
+  const list = async args => parsed(await call("list_spaces", args ?? {})).spaces;
+  const refused = async (args, reason) => {
+    const result = await call("edit_space", args);
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, reason);
+  };
+
+  assert.equal((await call("write_document", { space: "legacy", name: "decisions.md", text: "Kept", baseRevisionId: null })).isError, undefined);
+  const about = "Legacy, superseded by studio.";
+  assert.deepEqual(await edit({ space: "legacy", name: "old-studio", description: about, archived: true }),
+    { id, name: "old-studio", description: about, archived: true, project: "old-studio" });
+  assert.equal(project.name, "old-studio");
+  assert.deepEqual((await list()).map(row => row.name), ["Personal"]);
+  assert.deepEqual((await list({ includeArchived: true })).find(row => row.id === id), { id, name: "old-studio", description: about,
+    archived: true, project: "old-studio", openTasks: 3, lastTaskActivity: project.stats.last_event_at, repositories: ["git.example/legacy"] });
+  assert.equal(parsed(await call("read_document", { space: "old-studio", name: "decisions.md" })).text, "Kept");
+  assert.equal((await edit({ space: "old-studio", archived: false })).archived, false);
+
+  const created = await edit({ space: null, name: "Renovation" });
+  assert.equal((await edit({ space: "Renovation", name: "House" })).id, created.id);
+  await refused({ space: null, name: "house" }, /already exists/);
+  await refused({ space: "personal", archived: true }, /always stays available/);
+  await home.call("editSpace", "personal", { id: created.id, visibleToOthers: false }, t.signal, true);
+  assert.ok(!(await list({ includeArchived: true })).some(row => row.id === created.id));
+  await refused({ space: created.id, description: "Seen" }, /not visible/);
 });

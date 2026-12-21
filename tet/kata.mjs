@@ -55,15 +55,15 @@ async function recent(tasks, project, show, signal) {
 export function createKata(tasks) {
   let linked = new Map();
 
-  async function activeProjects(signal) {
-    const { data } = await tasks.request("GET", "/api/v1/projects", { signal });
+  async function activeProjects(signal, query = "") {
+    const { data } = await tasks.request("GET", "/api/v1/projects" + query, { signal });
     if (!Array.isArray(data?.projects)) fail(502, "Invalid Tasks projects list.");
     return data.projects.filter(p => !p.deleted_at && !p.archived).map(p => {
       if (!Number.isSafeInteger(p.id) || p.id <= 0 || !/^[a-z0-9]{26}$/i.test(p.uid) ||
           typeof p.name !== "string" || !p.name.trim()) {
         fail(502, "Invalid Tasks project.");
       }
-      return { id: p.id, uid: p.uid, name: p.name };
+      return { id: p.id, uid: p.uid, name: p.name, stats: p.stats };
     });
   }
 
@@ -154,6 +154,26 @@ export function createKata(tasks) {
   }
 
   return {
+    // What helps recognize an idle or legacy project, by Space ID.
+    async overview(spaceIds, signal) {
+      const active = (await activeProjects(signal, "?include=stats")).filter(p => spaceIds.has(spaceId(p.uid)));
+      return new Map(await Promise.all(active.map(async ({ id, uid, stats }) => {
+        const { data } = await tasks.request("GET", `/api/v1/projects/${id}`, { signal });
+        return [spaceId(uid), {
+          openTasks: stats?.open ?? 0,
+          lastTaskActivity: stats?.last_event_at ?? null,
+          repositories: (data?.aliases ?? []).filter(row => row.alias_kind === "git").map(row => row.alias_identity),
+        }];
+      })));
+    },
+    async rename(space, name, signal) {
+      const project = await resolveProject(space, signal);
+      if ((await activeProjects(signal)).some(p => p.id !== project.id && p.name === name)) {
+        fail(409, "Another Tasks project already has this name.");
+      }
+      const { status } = await tasks.request("PATCH", `/api/v1/projects/${project.id}`, { body: { name, actor: "nostreka" }, signal });
+      if (status === 404) fail(404, "Tasks project unavailable.");
+    },
     async resolveIssue(uid, signal) {
       if (typeof uid !== "string" || !/^[a-z0-9]{26}$/i.test(uid)) fail(400, "Invalid task reference.");
       const res = await tasks.request("GET", `/api/v1/issues/${encodeURIComponent(uid)}`, { signal });

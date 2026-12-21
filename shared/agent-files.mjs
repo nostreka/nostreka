@@ -118,6 +118,13 @@ async function streamUploadChunks(readable, chunkSize, onChunk, signal) {
   return { sha256: hash.digest("hex"), size: offset };
 }
 
+const HOME_ROUTES = new Map([
+  ["/integrations/find", ["integrationsFind", ["query", "integration"]]],
+  ["/integrations/call", ["integrationsCall", ["integration", "tool", "args"]]],
+  ["/spaces/list", ["agentListSpaces", ["includeArchived"]]],
+  ["/spaces/edit", ["agentEditSpace", ["space", "name", "description", "archived"]]],
+]);
+
 export function createAgentFilesBackend({
   resolveSpace,
   listSpaces,
@@ -125,8 +132,8 @@ export function createAgentFilesBackend({
   localSpaceFiles = null,
   homeOp = null,
   onLocalMutate = null,
-  // (method, params, signal) => the home's answer to integrationsFind or integrationsCall.
-  integrations = null,
+  // (method, params, signal) => the home's answer to a method in HOME_ROUTES.
+  callHome = null,
 }) {
   async function resolveTarget(space, ctx, signal) {
     if (typeof space !== "string" || !space.trim()) fail(400, "Space is required.");
@@ -184,6 +191,7 @@ export function createAgentFilesBackend({
       ...(includeConflicts && Array.isArray(conflicts) ? { conflicts } : {}),
       space: binding.kataProject || binding.name || binding.id,
       spaceId: binding.id,
+      ...(binding.archived && { archived: true }),
       entries: filterAgentEntries(result.entries, { includeConflicts }),
     };
   }
@@ -451,7 +459,7 @@ export function createAgentFilesBackend({
     remove,
     readDocument,
     writeDocument,
-    integrations,
+    callHome,
   };
 }
 
@@ -558,14 +566,17 @@ export async function handleAgentFilesHttp(request, response, backend, { signal 
       }
       return;
     }
-    // The home resolves the thread's Space and checks it and the tool class on every call.
-    if (url.pathname === "/integrations/find" || url.pathname === "/integrations/call") {
+    // The home resolves the thread's Space and checks its access on every call.
+    const homeRoute = HOME_ROUTES.get(url.pathname);
+    if (homeRoute) {
       if (request.method !== "POST") return sendJson(response, 405, { error: "Method not allowed." });
-      if (!backend.integrations) fail(503, "Integrations are unavailable here.");
-      const { query, integration, tool, args } = (await readJsonBody(request, signal)) ?? {};
-      const method = url.pathname === "/integrations/find" ? "integrationsFind" : "integrationsCall";
-      return sendJson(response, 200, await backend.integrations(method,
-        { query, integration, tool, args, threadId: ctx.threadId, parentThreadId: ctx.parentThreadId }, signal));
+      if (!backend.callHome) fail(503, "Your Tet home is unavailable here.");
+      const [method, fields] = homeRoute;
+      const body = (await readJsonBody(request, signal)) ?? {};
+      return sendJson(response, 200, await backend.callHome(method, {
+        ...Object.fromEntries(fields.map(field => [field, body[field]])),
+        threadId: ctx.threadId, parentThreadId: ctx.parentThreadId,
+      }, signal));
     }
     if (url.pathname === "/files/spaces" && request.method === "GET") {
       return sendJson(response, 200, await backend.listSpaces({ ctx, signal }));

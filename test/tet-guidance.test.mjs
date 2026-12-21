@@ -44,8 +44,9 @@ test("Tet previews the next instruction and reads the selected skill only on dem
     },
   } };
   const lib = { spaces: () => [{ id: "work", name: "Work" }], spaceOf: () => "work" };
+  const calls = [];
   const agent = createAssistant(db, { home, hosts: new Map([["home", home]]), lib, config: {}, changed() {}, work: { list: () => [] },
-    conversation: { contact: () => ref } });
+    conversation: { contact: () => ref }, call: async (...args) => { calls.push(args.slice(0, 3)); return {}; } });
   agent.attach({ feeds: [], list: async () => [] });
   t.after(async () => { await agent.close(); db.close(); });
   async function send(messageId, owner = false, beforeStart = () => {}) {
@@ -75,7 +76,12 @@ test("Tet previews the next instruction and reads the selected skill only on dem
   const change = id => invoke({ threadId: "tet", runId: id, userMessageId: id,
     name: "edit_guidance", arguments: skill, signal });
   await assert.rejects(change("second"), /Only the owner/);
+  const archive = { space: "Old shop", archived: true };
+  const tidy = id => invoke({ threadId: "tet", runId: id, userMessageId: id, name: "edit_space", arguments: archive, signal });
+  await assert.rejects(tidy("second"), /Only the owner/);
   await send("owner", true);
+  await tidy("owner");
+  assert.deepEqual(calls, [["agentEditSpace", "work", archive]]);
   home.config = { environment: { capabilities: { ephemeralGeneration: true } } };
   home.client.rpc = async () => ({ output: { allowed: true } });
   const savedEdit = await change("owner");

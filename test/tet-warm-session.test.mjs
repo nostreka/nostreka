@@ -613,7 +613,7 @@ test("queued messages, events and choice answers rotate Spaces and only an unint
   await use("seszat_turn_context", { sessionState: "fresh" });
   await assert.rejects(use("say", { text }, { ...runs[0], id: "another" }), /Unknown Tet run/);
   for (const [name, args] of [["remind", { title: "Gaz" }], ["start_matter", { title: "Test", brief: "Test", environmentId: "home" }],
-    ["edit_guidance", { action: "save" }]]) await assert.rejects(use(name, args), /cannot authorize/);
+    ["edit_guidance", { action: "save" }], ["edit_space", { space: null, name: "Ogród" }]]) await assert.rejects(use(name, args), /cannot authorize/);
   const nextCheck = "2026-12-18T22:30:00Z";
   await use("defer", { reason: "Później", nextCheck });
   await assert.rejects(use("say", { text }), /no longer active/);

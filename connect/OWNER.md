@@ -41,18 +41,17 @@ For a terminal manager, continue with steps 3 and 4 above. For a trusted Nostrek
 
 A paired service reconnects when it starts. Its private binding stays on the offering computer. Keep the directory containing a standalone Tet configuration private and use a separate directory for each home. Connect uses an outbound encrypted channel, so the receiving computer needs no host address or session file.
 
-## Share a dedicated Firefox with work hosts
+## Add Browser to a personal Fleet
 
-This optional setup needs a compatible Seszat server, a Nostreka client with the embedded viewer, and one [Remote Tabs service](https://github.com/nostreka/remote-tabs#dedicated-firefox-for-thread-tabs) per owner next to their Tet home. Use the same revision as the [viewer](../client/remote-tabs.sha256). Check the pairing first using **Tet may run agents here**.
+Install the Browser role on a supported Linux x86-64 computer. Use the same Connect origin as your installed Nostreka client.
 
-1. Find the work host's tools grant in the Tet home's `tet.sqlite` with the read-only query `SELECT name, environmentId, routeId FROM tet_work_hosts`. Match the environment ID to the intended host. Use the `routeId` for the grant settings below.
-2. On the Tet service set `NOSTREKA_GECKO_SOCKET` to the absolute path of the Firefox service's private `gecko.sock`. Set `NOSTREKA_GECKO_GRANTS` to the selected grant ID or a comma-separated list for several work hosts.
-3. On each work host set `NOSTREKA_GECKO_GRANTS` to its **one** selected grant ID on the Connect listener. Set `NOSTREKA_GECKO_RELAY` to the same absolute path on the listener and Seszat server, for example `/home/alex/.local/state/nostreka-browser/relay.sock`. Leave `SESZAT_GECKO_SOCKET` unset there. It selects a directly attached browser and takes precedence.
-4. Start the services with these settings. Connect creates the relay socket when both ends agree. Its parent directory must be private to the service account (mode `0700`). Keep both sockets outside workspaces. Any process with access to one can operate the browser.
+```sh
+./nostreka-ai setup --role browser --origin https://connect.example.org
+```
 
-Open a public HTTPS page from a thread, then select the tab under that thread. **Take over** and **Hand back** change who can act on the same document. Logins start isolated per work host and thread. Sharing logins affects new tabs across all connected work hosts for this owner. Existing tabs retain their original setting. This version does not support local development ports, file pickers or password and one-time code fields.
+Unlock Fleet in the installed app, add the Browser using its full operator ID, review which personal agent hosts can use it and confirm the owner ID in the terminal. Give each person a separate installation. The app connects to Browser for the view and human input. Personal Seszat hosts connect independently for scoped commands and inspection. The first Browser is the default for new pages. Selecting another leaves open pages where they are. Excluding a host or installed client withdraws its Browser access across installations, independently of Tet.
 
-Revoking the tools grant disconnects the route. To disable only the browser, remove the grant from the Tet configuration and unset the relay on the work host for the next service start. A disconnect leaves the remote documents in Firefox. Close unwanted tabs before removing access.
+Select a page under the conversation to watch it. **Take over** and **Hand back** change who can act on that document. Closing the view detaches it. Closing the tab ends the document. Logins start isolated per work host and thread. Sharing logins affects new tabs on that Browser. This version supports public HTTPS pages. Passwords, one-time codes, passkeys and file pickers are unsupported.
 
 ## Connect two people’s Tets
 

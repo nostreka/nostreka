@@ -632,7 +632,10 @@ class SidebarSync {
       if (this.localPair?.id === host.id) delete this.#local.pair;
       const devices = this.#client.fleetDevices ?? fleet.devices;
       this.#fleet = { ...fleet, hosts: hosts.filter(h => !fleet.unlistedHosts.some(u => u.id === h.id)), devices };
-      if (fleet.roles?.proposal) await this.#reconcileFleetRoles();
+      if (fleet.roles?.proposal || hosts.some(h => h.services.includes("browser"))) {
+        await this.#reconcileFleetRoles();
+        await this.#members(await this.#client.status());
+      }
       const row = this.#roster.find(d => d.id === host.id);
       if (row && devices?.[host.id]) {
         row.name = devices[host.id].name;
@@ -771,7 +774,7 @@ class SidebarSync {
     }
     try {
       const { signal } = this.#unlock;
-      const fleet = await this.#client.unlockFleet(undefined, signal, { remembered, localOperators });
+      const fleet = await this.#client.unlockFleet(undefined, signal, { remembered, localOperators, installed: true });
       const status = await this.#enroll(fleet, signal);
       this.#remembered = null;
       return status;
@@ -821,7 +824,7 @@ class SidebarSync {
     this.#fleet = fleet;
     await this.#reconcileFleetRoles();
     signal.throwIfAborted();
-    return status;
+    return fleet.hosts.some(h => h.services.includes("browser")) ? this.#client.status(signal) : status;
   }
 
   async #unlockFleet(passphrase, remember, signal) {
@@ -832,7 +835,7 @@ class SidebarSync {
     let fleet;
     try {
       fleet = await this.#client.unlockFleet(passphrase, signal, {
-        localOperators,
+        localOperators, installed: true,
         remember: remember ? key => { saved = protectLocal(key); } : undefined,
       });
     } catch (error) {
@@ -922,6 +925,26 @@ class SidebarSync {
     if (this.fleet) return this.#client.fleetUpdates();
   }
 
+  async browserAdmin(fleet, host, action, target = {}) {
+    const route = this.#routes.find(r => !r.pending && r.host === host && r.service === "browser" &&
+      r.device === this.#client.id);
+    const valid = () => fleet && fleet === this.fleet && !managed && this.#attached && !this.routeError &&
+      route && this.#routes.some(r => r.id === route.id && !r.pending && r.host === host && r.device === fleet.recipient);
+    if (!valid()) throw new Error("Browser access unavailable.");
+    const args = { host, routeId: route.id };
+    let result;
+    switch (action) {
+      case "status": result = await broker("browserStatus", args); break;
+      case "update": result = await broker("browserUpdate", args); break;
+      case "restart": result = await broker("browserRestart", { ...args, tabSet: target.tabSet, liveTabs: target.liveTabs }); break;
+      case "close": result = await broker("browserCloseTab", { ...args, tab: target.tab, worker: target.worker,
+        generation: target.generation }); break;
+      default: throw new Error("Invalid Browser action.");
+    }
+    if (!valid()) throw new Error("Browser access changed.");
+    return result;
+  }
+
   async hostLoad(routeId) {
     const fleet = this.fleet;
     const valid = () => fleet && fleet === this.fleet && this.#attached && !this.routeError &&
@@ -989,7 +1012,12 @@ class SidebarSync {
   saveFleetRoles(fleet, selection) {
     return this.#run(async () => {
       if (!fleet || fleet !== this.fleet) throw new Error("Access changed.");
-      const pins = await this.#client.saveFleetRoles(selection);
+      const pins = selection.browser
+        ? await this.#client.saveBrowserAccess(selection.browser)
+        : await this.#client.saveFleetRoles(selection);
+      if (selection.browser) {
+        pins.hosts = pins.hosts.filter(h => !fleet.unlistedHosts.some(u => u.id === h.id));
+      }
       if (fleet !== this.fleet) return;
       this.#fleet = { ...fleet, ...pins };
       await this.#reconcileFleetRoles();

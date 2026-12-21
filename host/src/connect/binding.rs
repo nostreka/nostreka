@@ -42,7 +42,9 @@ pub fn require_binding(saved: &Value) -> Result<(), ApiError> {
     let credential = |name| saved.get("credentials").and_then(|c| c.get(name));
     let account = saved.get("accountId");
     let person = saved.get("person");
-    if !id_value(saved.get("managerId"))
+    if truthy(saved.get("browserOnly"))
+        && ["storageOnly", "owner", "person", "home", "hostOnly"].iter().any(|key| truthy(saved.get(key)))
+        || !id_value(saved.get("managerId"))
         || !truthy(credential("instance"))
         || !truthy(credential("salt"))
         || !truthy(credential("origin"))
@@ -57,7 +59,9 @@ pub fn require_binding(saved: &Value) -> Result<(), ApiError> {
 
 /// `offeredServices(owner, hostOnly, storageOnly)`.
 fn offered_services(saved: &Value) -> &'static [&'static str] {
-    if truthy(saved.get("storageOnly")) {
+    if truthy(saved.get("browserOnly")) {
+        &["browser"]
+    } else if truthy(saved.get("storageOnly")) {
         &["storage"]
     } else if truthy(saved.get("owner")) {
         &["tet"]

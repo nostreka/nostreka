@@ -236,8 +236,9 @@ impl Listener {
             && route.guidance.as_ref().and_then(|g| g.get("environmentId")).and_then(Value::as_str) == Some(self.environment_id())
     }
 
-    fn receives_storage(&self, route: &Route) -> bool {
-        route.side == "device" && route.service == "storage"
+    fn receives_outbound(&self, route: &Route) -> bool {
+        route.side == "device"
+            && (route.service == "storage" || (route.service == "browser" && !truthy(self.saved.get("person"))))
     }
 
     fn owner_library_needs_attach(&self) -> bool {
@@ -480,12 +481,12 @@ impl Service for ListenerService {
     fn open(&self, route: Route, channel: Channel, events: mpsc::UnboundedReceiver<ChannelEvent>, current: Current) -> BoxFuture<'static, bool> {
         let listener = self.0.clone();
         Box::pin(async move {
-            if route.service == "storage" {
-                if !listener.receives_storage(&route) || !current.get() {
+            if matches!(route.service.as_str(), "storage" | "browser") {
+                if !listener.receives_outbound(&route) || !current.get() {
                     channel.close();
                     return false;
                 }
-                return listener.worker.open_storage(&route, channel, events).await;
+                return listener.worker.open_outbound(&route, channel, events).await;
             }
             if route.service != "guidance" {
                 return listener.serve(route, channel, events, current).await;
@@ -504,6 +505,10 @@ impl Service for ListenerService {
     }
 
     fn down(&self, route: &Route, removed: bool) {
+        if route.service == "browser" {
+            // Closing the channel invalidates the run bindings in the worker.
+            return;
+        }
         if route.service == "storage" {
             self.0.worker.storage_down(&route.id, removed);
         } else if route.service == "guidance" {
@@ -593,7 +598,7 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
     let Some(saved) = read_binding(&path).map_err(denied)? else { return Ok(()) };
     // On a personal host the local Tet process owns the whole binding;
     // storage-only bindings are owned exclusively by storage/main.mjs.
-    if !truthy(saved.get("hostOnly")) || truthy(saved.get("storageOnly")) {
+    if !truthy(saved.get("hostOnly")) || truthy(saved.get("storageOnly")) || truthy(saved.get("browserOnly")) {
         return Ok(());
     }
     require_binding(&saved).map_err(denied)?;
@@ -662,7 +667,7 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
             if r.side == "host" {
                 r.service == "manage" || services.contains(&r.service)
             } else {
-                listener.receives_guidance(r) || listener.receives_storage(r)
+                listener.receives_guidance(r) || listener.receives_outbound(r)
             }
         })
     };
@@ -753,7 +758,32 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
 }
 
 /// Entry point for `nostreka-ai listen HOME [--seszat]`.
+// The JS listener passes the accepted Unix connection as stdin. A process
+// with the same uid as Seszat is not necessarily the authenticated server.
+fn check_browser_peer(home: &Path) -> AppResult<()> {
+    #[cfg(target_os = "linux")]
+    let (level, option, mut value) = (libc::SOL_SOCKET, libc::SO_PEERCRED, libc::ucred { pid: 0, uid: 0, gid: 0 });
+    #[cfg(target_os = "macos")]
+    let (level, option, mut value) = (libc::SOL_LOCAL, libc::LOCAL_PEERPID, 0 as libc::pid_t);
+    let mut size = std::mem::size_of_val(&value) as libc::socklen_t;
+    // SAFETY: value is writable and size matches the platform's getsockopt payload.
+    let result = unsafe {
+        libc::getsockopt(0, level, option, std::ptr::addr_of_mut!(value).cast(), &mut size)
+    };
+    #[cfg(target_os = "linux")]
+    let pid = value.pid;
+    #[cfg(target_os = "macos")]
+    let pid = value;
+    if result != 0 || pid <= 0 || runtime_pid(home) != Some(i64::from(pid)) {
+        return Err(AppError::msg("Browser connection requires the local Seszat server."));
+    }
+    Ok(())
+}
+
 pub fn main(root: &Path, args: &[String]) -> AppResult<()> {
+    if let [operation, home] = args && operation == "--check-browser-peer" {
+        return check_browser_peer(Path::new(home));
+    }
     let (home, external) = match args {
         [home] => (home, false),
         [home, flag] if flag == "--seszat" => (home, true),

@@ -185,15 +185,33 @@ Choose **Open a device** in **Thread tabs** to select a simulator or emulator on
 
 ## Browse with an agent
 
-The host runs its browser even when you switch tabs. Pages opened by the agent appear under the conversation without changing your current view. Select one to watch it. A page opened by a subagent carries its name.
+### Install Browser on a dedicated host
 
-Choose **Take over** to use the page and **Hand back** to return control. The address bar, history buttons and zoom controls act on the remote browser. On hosts that retain control, switching tabs or disconnecting keeps the agent paused until you take control again and hand it back. Closing the browser tab ends the session on the host for everyone.
+Use a signed Nostreka AI release that supports Browser. Run this as the account that will own the service on Linux x86-64 with glibc 2.35 or later, a systemd user manager and at least 3 GiB free.
 
-On a supported host, take control and choose **Point out a change** to quote an element in the main conversation. The draft identifies the tab, site, position and element without copying the page text. Check the draft before sending it. The page can change after you select an element.
+```sh
+nostreka-ai setup --role browser
+```
 
-**Private sign-in** requires a host that confirms private control. Wait for that confirmation and check the site before entering anything. The agent and other viewers cannot see the private tab. If you disconnect, take control again and choose **Share again** to resume. Sharing lets the agent act on the signed-in account. Other pages can still use any login state they share with this page. The remote browser cannot use your local extensions, passkeys or USB security keys.
+Setup checks the system libraries, fonts, bubblewrap and bsdtar. On supported Debian and Ubuntu hosts it can install missing packages with your approval. The optional Browser download contains a worker with Python and the image codecs. The installer fetches the matching unmodified Firefox from Mozilla, verifies both downloads against the signed Browser release and tests an offline page inside the sandbox. It installs `nostreka-browser.service` separately from your conversation host. Use `--always-on` to keep the service running after logout.
 
-In the desktop browser, choose **Keep as separate tab** during private control to move the page out of the conversation. **Return to thread** puts the same page back. The page still runs on the host. Moving it leaves control and sign-in state unchanged.
+Enter your Connect origin during setup or supply `--origin` and an optional `--name`. Approve **Browser** in Fleet on an unlocked desktop, check which personal hosts and clients will have access, then confirm the owner ID in the terminal. If you skip pairing, run `nostreka-ai-browser pair --origin https://connect.example.org` later with your own origin. Browser accepts no remote requests until paired. The host needs outbound access to Connect, without an incoming public port.
+
+Use one Browser installation and profile per person. Enabled personal Seszat hosts share that person's default Browser. Switching the default sends future opens to it and keeps earlier tabs on their original Browser. A desktop connects directly to that Browser through Connect. A web session has no Browser grant.
+
+Run `nostreka-ai-browser status` for service and update state. `nostreka-ai-browser update` checks for verified updates. Normal restarts wait for live pages and pending opens, including pages with a disconnected viewer. In Fleet, check the affected tabs before requesting an immediate restart. This discards live pages and unsaved input. A managed image uses its deployment system for updates. For a user installation use `nostreka-ai-browser repair` to repair setup or `nostreka-ai-browser remove` to unpair and disable the service while retaining the profile. Adding `--delete-profile` to removal also deletes the stored profile.
+
+### Work on a remote page
+
+The Browser service keeps pages alive when you switch tabs or disconnect. Pages opened by the agent appear under the conversation without changing your current view. Select one to watch it. A page opened by a subagent carries its name. Each agent can access only its own thread's remote tabs.
+
+Choose **Take over** to use the page and **Hand back** to return control. Wait for confirmation before typing. The agent stays paused across turns and reconnects until you hand control back. A second owner device can watch or explicitly take over. Closing the remote tab ends the session for everyone.
+
+Browser supports public HTTPS pages. Each thread starts with separate site storage. During takeover you can choose to share logins across your threads for new tabs. Existing tabs keep their original setting. Storage never carries over from the desktop profile. Remote password and one-time code entry, passkeys, USB security keys and private network sites are unsupported. Use a local tab if the site needs them.
+
+Private control hides the page from agents and other viewers. It does not isolate storage from tabs that already share it. A second owner device must take over before it can see the page. If you disconnect, take control again and choose **Share again** to resume. Sharing lets the agent act on the signed-in account.
+
+In the desktop browser, choose **Keep as separate tab** during private control to move the page out of the conversation. **Return to thread** puts the same page back. Moving it leaves control and sign-in state unchanged.
 
 ### Use tabs on this computer
 

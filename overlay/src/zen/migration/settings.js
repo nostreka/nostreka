@@ -17,6 +17,7 @@ const collections = { bookmarks: t("Bookmarks", "Zakładki"), history: t("Browsi
 const serviceNames = {
   host: t("Conversations and agents", "Rozmowy i agenci"), tet: "Tet",
   tools: t("Tools for Tet", "Narzędzia dla Teta"),
+  browser: t("Remote browser", "Zdalna przeglądarka"),
   storage: t("Space files", "Pliki Spaces"),
   manage: t("Provider management", "Zarządzanie dostawcami"),
   guidance: t("Sync Rules, Skills and Tasks with Tet home",
@@ -651,13 +652,25 @@ window.addEventListener("DOMContentLoaded", () => {
     code.setAttribute("aria-label", "Host ID");
     pairPanel.append(code, label, element("p", t("Your devices will get access the next time they unlock Fleet.",
       "Twoje urządzenia uzyskają dostęp przy następnym odblokowaniu Floty.")));
-    pairPanel.append(element("p", storageAccess));
+    const browserHosts = new Map();
+    if (services.includes("browser")) {
+      pairPanel.append(element("p", t("Your installed Nostreka clients can view and control remote tabs. Choose which personal agent hosts can use them.",
+        "W zainstalowanej Nostrece możesz oglądać i przejmować zdalne karty. Wybierz, z których komputerów agenci mogą ich używać.")));
+      if (!fleet.hosts.some(h => h.services.includes("browser"))) {
+        for (const host of fleet.hosts.filter(h => h.services.includes("host") && !fleet.devices[h.id]?.household)) {
+          browserHosts.set(host.id, roleSwitch(pairPanel, fleet.devices[host.id]?.browserAccess !== false, host.name));
+        }
+      }
+    } else pairPanel.append(element("p", storageAccess));
+    const browser = services.includes("host") && fleet.hosts.some(h => h.services.includes("browser"))
+      ? roleSwitch(pairPanel, true, browserHere) : null;
     const agents = services.includes("tools") ? roleSwitch(pairPanel, true, agentsHere) : null;
     const add = pairActions(t("Add computer", "Dodaj komputer"), () => {
       const privateName = name.value.trim();
       run(async () => {
         if (!privateName || sync.fleet !== fleet || (local && sync.localPair?.id !== id)) return;
-        await sync.addFleetHost({ id, name: privateName, services, agents: !!agents?.checked });
+        await sync.addFleetHost({ id, name: privateName, services, agents: !!agents?.checked,
+          browser: browser?.checked ?? true, exclude: [...browserHosts].filter(([, toggle]) => !toggle.checked).map(([id]) => id) });
         if (controller.signal.aborted) return;
         renderFleet();
         if (pairFleet?.owner !== fleet.owner || pairFleet.recipient !== fleet.recipient || !fleetHost(id)) return;
@@ -717,6 +730,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const storageAccess = t("Hosts running Tet, conversations or tools can read and write Space files on all storage hosts.",
     "Hosty obsługujące Teta, rozmowy lub narzędzia mogą czytać i zapisywać pliki Spaces na wszystkich hostach z magazynem plików.");
 
+  const browserHere = t("Agents can use the remote browser", "Agenci mogą korzystać ze zdalnej przeglądarki");
   const agentsHere = t("Tet may run agents here", "Tet może tu uruchamiać agentów");
   const sharedLabel = t("Shared with household", "Wspólny dla domowników");
   const tetHome = t("Tet home", "Dom Teta");
@@ -870,6 +884,26 @@ window.addEventListener("DOMContentLoaded", () => {
     const fleet = pairFleet;
     const hosts = group.map(d => fleetHost(d.id)).filter(Boolean);
     const has = id => group.some(d => d.id === id);
+    if (fleet.hosts.some(h => h.services.includes("browser"))) {
+      for (const device of group) {
+        const pin = fleetHost(device.id), meta = fleet.devices[device.id];
+        if (device.blocked || meta?.household) continue;
+        if (pin?.services.includes("browser")) {
+          if (pin.placement === "open") body.append(line(t("Default for new tabs", "Domyślna dla nowych kart")));
+          else body.append(line(button(t("Use for new tabs", "Używaj dla nowych kart"),
+            () => saveRoles(fleet, { browser: { primary: device.id } }))));
+        } else if (pin?.services.includes("host") || meta?.native) {
+          const label = device.operator ? browserHere : t("View and control remote tabs", "Podgląd i sterowanie zdalnymi kartami");
+          const toggle = roleSwitch(body, meta.browserAccess !== false, label);
+          toggle.dataset.focus = "browser:" + device.id;
+          toggle.addEventListener("change", () => {
+            const enabled = toggle.checked;
+            toggle.checked = !enabled;
+            saveRoles(fleet, { browser: { peer: device.id, enabled } });
+          });
+        }
+      }
+    }
     const workers = hosts.filter(h => h.services.includes("tools") && h.roles && !fleet.roles?.proposal);
     for (const worker of workers) {
       if (group.some(d => d.id === worker.id && d.blocked)) continue;
@@ -885,7 +919,9 @@ window.addEventListener("DOMContentLoaded", () => {
     const operators = group.filter(d => d.operator);
     for (const [index, device] of operators.entries()) {
       const label = operators.length > 1 ? privateName(device) || t(`Host ${index + 1}`, `Host ${index + 1}`) : "";
-      releaseRow(body, details, device, names.get(device.id), label);
+      if (fleetHost(device.id)?.services.includes("browser")) {
+        browserRow(body, details, device, label || names.get(device.id));
+      } else releaseRow(body, details, device, names.get(device.id), label);
     }
     const stores = new Set(), readers = new Set();
     for (const route of routes) {
@@ -982,6 +1018,10 @@ window.addEventListener("DOMContentLoaded", () => {
   const noRollbackTarget = "Nothing to roll back: no armed release and no previous release.";
   function updateReason(reason) {
     switch (reason) {
+      case "live-tabs": return t("Waiting for tabs to close", "Oczekiwanie na zamknięcie kart");
+      case "worker-unavailable": return t("Browser unavailable", "Przeglądarka niedostępna");
+      case "incompatible-runtime": return t("Waiting for a compatible runtime", "Oczekiwanie na zgodne środowisko");
+      case "No newer compatible release is available.": return t(reason, "Brak nowszej zgodnej wersji.");
       case "This host has no service registered by setup.":
         return t(reason, "Na tym hoście nie zarejestrowano usługi.");
       case "A rollback is pending.":
@@ -1023,6 +1063,85 @@ window.addEventListener("DOMContentLoaded", () => {
     if (status?.waiting) parts.push(updateReason(status.waiting));
     else if (status?.now) parts.push(t("Update requested", "Zlecono aktualizację"));
     return parts.join(" · ");
+  }
+
+  function browserRow(body, details, device, name) {
+    const fleet = pairFleet;
+    const panel = element("div");
+    const summary = element("small");
+    const notice = element("small");
+    notice.setAttribute("role", "status");
+    const refresh = button(t("Refresh", "Odśwież"), () => read());
+    const content = element("div");
+    panel.append(line(info(serviceNames.browser, name), refresh), summary, notice, content);
+    body.append(panel);
+    const available = () => panel.isConnected && details.open && signedIn() && !offline() &&
+      !device.blocked && fleet === sync.fleet && !sync.routeError && !Hosts.managed;
+    async function read(action = "status", target) {
+      if (refresh.disabled || !details.open || !panel.isConnected) return;
+      refresh.disabled = true;
+      content.replaceChildren();
+      notice.textContent = t("Checking…", "Sprawdzam…");
+      let feedback = "";
+      try {
+        if (!available()) throw new Error();
+        if (action !== "status") {
+          try {
+            const result = await sync.browserAdmin(fleet, device.id, action, target);
+            if (action === "restart") feedback = result.accepted
+              ? t("Restart requested", "Zlecono restart")
+              : t("Restart skipped. Review the refreshed list.", "Pominięto restart. Sprawdź odświeżoną listę.");
+            if (action === "update") feedback = result.accepted
+              ? t("Update requested", "Zlecono aktualizację")
+              : updateReason(result.reason || t("Update unavailable", "Aktualizacja niedostępna"));
+          } catch {
+            feedback = t("Couldn’t confirm the request.", "Nie udało się potwierdzić żądania.");
+          }
+        }
+        if (!available()) return;
+        const status = await sync.browserAdmin(fleet, device.id, "status");
+        if (!available()) return;
+        const { ai, runtime, tabs, liveTabs, managedImage } = status;
+        const since = seconds => new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
+        const parts = [status.ready && !status.offline ? t("Ready", "Gotowa") : t("Unavailable", "Niedostępna"),
+          "AI · " + releaseText(ai), runtime.active && "Firefox " + runtime.active.firefox.version + " · " + runtime.active.build,
+          managedImage && t("Managed image", "Obraz zarządzany"),
+          ai.pendingSince && t(`AI update waiting since ${since(ai.pendingSince)}`, `Aktualizacja AI czeka od ${since(ai.pendingSince)}`),
+          runtime.pendingSince && t(`Browser update waiting since ${since(runtime.pendingSince)}`, `Aktualizacja przeglądarki czeka od ${since(runtime.pendingSince)}`),
+          runtime.failed?.length > 0 && t(`Failed Browser build ${runtime.failed.at(-1)}`, `Nieudana aktualizacja przeglądarki do wersji ${runtime.failed.at(-1)}`),
+          runtime.staged != null && t(`Runtime update pending: ${runtime.staged}`, `Oczekująca aktualizacja środowiska: ${runtime.staged}`),
+          runtime.armed != null && t(`Runtime ready to start: ${runtime.armed}`, `Środowisko do uruchomienia: ${runtime.armed}`),
+          t(`Open tabs: ${liveTabs ?? tabs.length}`, `Otwarte karty: ${liveTabs ?? tabs.length}`)];
+        summary.textContent = parts.filter(Boolean).join(" · ");
+        notice.textContent = feedback;
+        if (managedImage === false) {
+          const update = button(t("Update when idle", "Aktualizuj po zamknięciu kart"), () => read("update"));
+          update.disabled = !canUpdateNow(ai) || ai.now;
+          const restart = button(t("Restart…", "Uruchom ponownie…"), () => {
+            if (available() && window.confirm(t(`Restart the browser on ${name}? All open tabs will close (${liveTabs}).`,
+              `Uruchomić ponownie przeglądarkę na komputerze ${name}? Wszystkie otwarte karty zostaną zamknięte (${liveTabs}).`)))
+              read("restart", status);
+          });
+          restart.disabled = !status.tabSet || status.pendingOpens !== 0 || status.draining !== false || ai.armed != null;
+          content.append(line(update, restart));
+          if (!status.tabSet && !status.offline) content.append(element("small",
+            t("Tabs changed. Refresh before restarting.", "Lista kart się zmieniła. Odśwież ją przed restartem.")));
+        }
+        for (const tab of tabs) {
+          const title = tab.title || tab.origin || tab.tab;
+          const peer = fleet.devices[tab.peer]?.name || tab.peer;
+          const close = button(t("Close tab", "Zamknij kartę"), () => read("close", tab));
+          close.ariaLabel = close.textContent + " · " + title;
+          content.append(line(info(title, [tab.origin !== title && tab.origin, peer, tab.thread].filter(Boolean).join(" · ")), close));
+        }
+      } catch {
+        summary.textContent = t("Browser unavailable", "Przeglądarka niedostępna");
+        notice.textContent = feedback;
+      } finally {
+        refresh.disabled = false;
+      }
+    }
+    details.addEventListener("toggle", () => read());
   }
 
   function manageRoute(device) {
@@ -1174,6 +1293,7 @@ window.addEventListener("DOMContentLoaded", () => {
     browser: t("Browser", "Przeglądarka"),
     mobile: t("Mobile app", "Aplikacja mobilna"),
     host: "Host",
+    "browser-host": serviceNames.browser,
     storage: t("Storage", "Magazyn plików"),
   };
   function deviceEditor(id, name, kind) {
@@ -1275,7 +1395,7 @@ window.addEventListener("DOMContentLoaded", () => {
       if (route.pending) {
         box.append(line(element("bdi", label), element("small", t("Revocation pending", "Trwa cofanie dostępu"))));
       } else if (route.service !== "manage" && route.service !== "tools" &&
-          !(route.service === "storage" && fleetHost(route.device))) {
+          route.service !== "browser" && !(route.service === "storage" && fleetHost(route.device))) {
         box.append(line(element("bdi", label), sync.canApprove ? revokeButton(route, label, id)
           : element("small", t("Granted", "Dostęp nadany"))));
       }
@@ -1302,6 +1422,7 @@ window.addEventListener("DOMContentLoaded", () => {
       services.has("host") && t("Runs agents", "Uruchamia agentów"),
       hosts.some(h => h.roles?.home) && tetHome,
       services.has("tools") && !services.has("host") && serviceNames.tools,
+      services.has("browser") && serviceNames.browser,
       services.has("storage") && t("Stores Space files", "Przechowuje pliki Spaces"),
       meta?.household && sharedLabel,
     ].filter(Boolean);

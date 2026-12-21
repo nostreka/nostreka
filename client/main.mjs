@@ -181,6 +181,12 @@ async function command(method, args, transfer) {
       return (args.browserId ? host?.tabs?.resume(args) : host?.resumeBrowserTabs?.(args)) ?? false;
     }
     case "closeDevServer": return closeDevServer(args.id);
+    case "browserStatus":
+    case "browserUpdate":
+    case "browserRestart":
+    case "browserCloseTab":
+      if (managed) fail(403, "Fleet unavailable.");
+      return app.browserAdmin(method, args);
     case "hostLoad": return updateRoutes.hostLoad(args.routeId);
     case "localOperator":
       if (managed) throw new Error();

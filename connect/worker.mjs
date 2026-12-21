@@ -17,6 +17,7 @@ const channels = new Map();
 const pending = new Map();
 let sequence = 0;
 let receiver;
+let browser;
 let init;
 let ownerLibrary;
 let ownerLibraryDb;
@@ -291,6 +292,24 @@ async function open({ ch, route, host, tet }) {
   }
 }
 
+async function openBrowser({ ch, route }) {
+  const channel = shim(ch);
+  try {
+    if (init.saved.person) throw new Error("Personal host required.");
+    const { executorBridge } = await import("./gecko.mjs");
+    if (!channel.active) return;
+    browser ??= executorBridge(init.saved.home ?? init.home, init.saved.environmentId);
+    await browser.open(route, channel, () => channel.active);
+    post({ t: "opened", ch, ok: channel.active });
+  } catch {
+    const entry = channels.get(ch);
+    if (entry?.channel === channel) {
+      entry.finish();
+      post({ t: "failed", ch });
+    }
+  }
+}
+
 async function openStorage({ ch, route }) {
   const channel = shim(ch);
   try {
@@ -360,6 +379,7 @@ async function handle(message) {
       receiver = (await import("../shared/guidance.mjs")).guidanceReceiver(init.saved.environmentId);
       break;
     case "open": void open(message); break;
+    case "browser-open": void openBrowser(message); break;
     case "storage-open": void openStorage(message); break;
     case "storage-down":
       if (tasksBridge || tasksBridgePromise) {

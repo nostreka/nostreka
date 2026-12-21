@@ -293,6 +293,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
     });
     host.threads = resuming ? existing.threads : new Map();
     host.routeId = routeId;
+    host.browserOperator = spec.browserOperator;
     host.loopback = spec.loopback;
     host.onReady = spec.onReady;
     host.onSnapshot = spec.onSnapshot;

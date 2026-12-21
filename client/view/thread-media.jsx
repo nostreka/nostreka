@@ -168,7 +168,7 @@ function Surface({ threadId, tab, host, close, retry, readOnly, native, separate
   const mine = control?.controller === "you" && control.canOperate && (device || control.interactive);
   const locked = mine && control.private === true;
   const granted = device ? control?.canOperate : !control?.interactive || control.canOperate;
-  const available = !!control && !error && !readOnly && granted && control.controller !== "another-viewer";
+  const available = !!control && !error && !readOnly && granted && (control.remoteBrowser || control.controller !== "another-viewer");
   const enabled = available && !pending;
   const act = enabled && mine;
   const input = !gecko && act && painted && !confirm && !menu && !control.dialog;

@@ -20,7 +20,7 @@ async function installationAt(root) {
   const { home, operator, environmentId, external } = installation;
   const file = bindingPath(operator, external);
   const saved = binding(file);
-  if (!saved || saved.owner || saved.storageOnly || saved.environmentId !== environmentId ||
+  if (!saved || saved.owner || saved.storageOnly || saved.browserOnly || saved.environmentId !== environmentId ||
       (external ? saved.home !== home : saved.home || saved.person || operator !== home)) return;
   requireBinding(saved);
   const host = operatorId(saved);
@@ -138,5 +138,5 @@ export async function localRoute(root, profile) {
       throw error;
     }
   }
-  return { id, environmentId, online, authorized, open, url, personalHome: external ? undefined : home, browserSocket };
+  return { id, environmentId, online, authorized, open, url, browserOperator: host, personalHome: external ? undefined : home, browserSocket };
 }

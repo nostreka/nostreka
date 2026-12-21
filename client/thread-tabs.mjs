@@ -5,7 +5,7 @@ import { PREVIEW_ZOOM_LEVELS, WS_METHODS } from "@seszat/contracts";
 import { isEnvironmentAuthorizationError } from "@seszat/sdk";
 import { fail } from "../shared/seszat.mjs";
 
-function previewTab({ tabId, navStatus, revealRequest }, seen) {
+function previewTab({ tabId, navStatus, revealRequest, remoteBrowser, remoteBrowserState }, seen) {
   // URLs can contain login challenges or tokens. Do not copy them into the
   // sidebar, search index or saved view when a site has no title yet.
   let origin;
@@ -14,7 +14,7 @@ function previewTab({ tabId, navStatus, revealRequest }, seen) {
     if (url.protocol === "https:" || url.protocol === "http:") origin = url.origin;
   } catch {}
   const title = navStatus.title;
-  return { kind: "preview", tabId, origin,
+  return { kind: "preview", tabId, origin, ...(remoteBrowser && { remoteBrowser, remoteBrowserState }),
     title: title && !/^https?:\/\//i.test(title) ? title : origin || "Browser",
     attention: revealRequest?.force === true && revealRequest.id !== seen };
 }
@@ -70,7 +70,7 @@ export function threadTabs(host, notify) {
     for (const preview of previews.values()) {
       if (preview.runtime !== "server") continue;
       // Background automation belongs in the list without taking focus.
-      if (preview.reveal === false && !preview.automationOwner) {
+      if (preview.reveal === false && !preview.automationOwner && !preview.remoteBrowser) {
         const opener = previews.get(preview.openerTabId);
         if (!opener || opener.threadId !== preview.threadId || opener.reveal === false) continue;
       }

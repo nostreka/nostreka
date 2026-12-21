@@ -500,6 +500,7 @@ mod tests {
             side: "device".into(),
             web: None,
             guidance: None,
+            browser: None,
             tet_route_id: None,
             mode: "control".into(),
             origin: "https://connect.example".into(),

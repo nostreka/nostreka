@@ -2,7 +2,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import * as DateTime from "effect/DateTime";
 import { fail, granted } from "../shared/seszat.mjs";
-import { createEvents } from "./events.mjs";
+import { createEvents, requeued } from "./events.mjs";
 import { createIdeas } from "./ideas.mjs";
 import { requestKey } from "./jobs.mjs";
 import { investigate, review } from "./observer.mjs";
@@ -924,9 +924,10 @@ export function createMatters(db, {
       }
       // An official warning is current until it ends. An idea set aside for later is judged by Tet itself, which
       // can look again with its own tools. startEvent rechecks the signed originals of every idea.
-      if (check.until ? Date.parse(check.until) <= now() : now() - check.observed > day && !check.later && !check.reason) return false;
-      // The reason is what Tet said when it put the idea off.
-      if (!check.until && (check.later || check.reason)) return true;
+      // Tet's own reason marks an idea it put off, also one stored before such ideas were marked as later.
+      const later = !check.until && (check.later || (check.reason && !requeued.has(check.reason)));
+      if (later) return true;
+      if (check.until ? Date.parse(check.until) <= now() : now() - check.observed > day) return false;
       if (check.legacy) {
         for (const item of ideas.read(s, subject).evidence) {
           if (item.source === "conversation") continue;
@@ -1148,7 +1149,6 @@ export function createMatters(db, {
     if (quiet() && kind !== "job") {
       // A missed reminder waits for the next minute, not a tight overdue timer.
       if (kind === "reminder") return advance(row, "active", minute - now() % minute, previous, row.risk);
-      if (optional) sql.run`UPDATE tet_matters SET nextCheck=${quietEnd(now())} WHERE id=${row.id} AND revision=${row.revision}`;
       return;
     }
     if (!await valid()) return advance(row, "active", heartbeat ? period : 5 * minute, heartbeat ? now() : previous, unknown);
@@ -1191,16 +1191,23 @@ export function createMatters(db, {
       const after = data.runs?.at(-1)?.runId ?? data.runId;
       // A thread so long that its host cannot answer in time counts as unreadable too.
       let result = { status: "unknown" };
-      try { result = await jobResult(s, data.work, signal, { after }); }
-      catch (error) {
+      // The turn the home already settled needs no second full read, only a look at whether a new one began.
+      const settledRun = data.runs?.find(run => run.runId === data.runId)?.delivered && data.runId;
+      try {
+        if (settledRun) result = await jobResult(s, data.work, signal, { after, inputsOnly: true });
+        if (!settledRun || result.runId !== settledRun) result = await jobResult(s, data.work, signal, { after });
+      } catch (error) {
         signal.throwIfAborted();
         if (!supports(data.work.ref.environmentId)) throw error;
+        result = { status: "unknown" };
       }
       if (result.status === "unknown") {
         // The newest turn ended but its text cannot be read. After ten minutes its status and report have to do.
         data.unreadSince ??= now();
-        if (now() - data.unreadSince > 10 * minute) result = await jobResult(s, data.work, signal, { after, inputsOnly: true });
-        else {
+        if (now() - data.unreadSince > 10 * minute) {
+          result = await jobResult(s, data.work, signal, { after, inputsOnly: true });
+          delete data.unreadSince;
+        } else {
           sql.run`UPDATE tet_matters SET data=json_set(data,'$.unreadSince',${data.unreadSince}) WHERE id=${row.id}`;
           throw new Error("Missing work result.");
         }
@@ -1253,6 +1260,8 @@ export function createMatters(db, {
           if (own) past.delivered = updated = true;
           else earlier.push([past, ended]);
         }
+        // With an older work host the turns before have to be settled to tell whether the person started this one.
+        updated = learn(data, result) || updated;
         for (const [past, ended] of earlier) {
           // A run another one continues is judged and delivered only through that one.
           const continued = data.runs.some(run => run.continues === past.runId);
@@ -1365,7 +1374,8 @@ export function createMatters(db, {
       : advance(row, delay ? "active" : "closed", delay, checkpoint ?? null, risk);
     // Come back with the same cursor. Observers without a change have nothing to wait for.
     const wait = time => sources
-      ? sources.map(source => source.records.length ? advance(source.row, "active", time, source.previous, source.risk)
+      // An observer with more pages lets one that has waited go first.
+      ? sources.map(source => source.records.length ? advance(source.row, "active", time + (source.checkpoint.cursor ? minute : 0), source.previous, source.risk)
         : advance(source.row, "active", source.delay, source.checkpoint, source.risk)).some(Boolean)
       : advance(row, "active", time, previous, risk);
     if (optional) {
@@ -1375,6 +1385,8 @@ export function createMatters(db, {
       if (alerts.length && await valid() && !quiet()) {
         for (const alert of alerts) warn(s, origin, data.scope, revision, sources, alert);
         records = records.filter(record => !alerts.includes(record));
+        // The warnings are on their way, so they hold back neither their observer nor the next warning.
+        for (const source of sources) source.records = source.records.filter(record => !alerts.includes(record));
       }
       if (!records.length && !heartbeat) return finish();
       if (sources) records = records.map((record, _, all) => shorten(record, Math.floor(maxChangeText / all.length)));
@@ -1523,9 +1535,13 @@ export function createMatters(db, {
     // Resting matters count for their daily sweep.
     const due = timed ? sql.get`SELECT MIN(nextCheck) AS due FROM tet_matters
         WHERE kind IN ('job','reminder') AND status='active' OR kind='job' AND status IN ('delivered','cancelled')`.due
-      : sql.get`SELECT MIN(nextCheck) AS due FROM tet_matters WHERE status='active' OR kind='job' AND status IN ('delivered','cancelled')`.due;
-    const event = events.nextDue();
-    return due == null ? event : event == null ? due : Math.min(due, event);
+      : sql.get`SELECT MIN(nextCheck) AS due FROM tet_matters WHERE status='active' AND kind NOT IN ('source','conversation')
+          OR kind='job' AND status IN ('delivered','cancelled')`.due;
+    // Private checks wait for the end of quiet hours as they are set now.
+    const checks = timed ? null : sql.get`SELECT MIN(nextCheck) AS due FROM tet_matters WHERE status='active' AND kind IN ('source','conversation')`.due;
+    const start = checks == null ? null : Math.max(now(), checks);
+    const times = [due, events.nextDue(), start != null && isQuietTime(quietHours, start) ? quietEnd(start) : checks].filter(at => at != null);
+    return times.length ? Math.min(...times) : null;
   }
 
   // The host records both Tet and the person as user messages. Only attach IDs

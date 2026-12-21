@@ -566,8 +566,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     return found.slice(0, 8);
   }
 
+  // A restored conversation sits in Personal, and each message keeps the Space it was written in.
   function backupWords(s, ref) {
-    const { post, text } = lib.open(s, ref, { before: 0, after: 0 })?.messages[0] ?? {};
+    const { post, text } = lib.open("personal", ref, { before: 0, after: 0 })?.messages[0] ?? {};
     const words = post && spaceOpen(s, post.spaceId) ? text.slice(0, post.length) : undefined;
     return words && digest(words) === post.digest ? words : undefined;
   }
@@ -588,13 +589,18 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   // An assignment to a Space outlives the grant of the computer it is on, so check both. A computer that is
   // away cannot confirm a thread without an assignment, which belongs to Personal. That alone withdraws nothing.
   function readableHistory(s, ref) {
-    if (ref.source === "backup") return lib.canRead(s, ref) && backupWords(s, ref) !== undefined;
+    if (ref.source === "backup") return backupWords(s, ref) !== undefined;
     if (ref.source !== "seszat") return lib.canRead(s, ref);
     const host = readers.get(ref.environmentId);
     if (!granted(host)) return false;
-    if (host.ready && host.lineage) return lib.canRead(s, ref);
-    const removed = sql.get`SELECT 1 FROM lib_removed WHERE key IN (${JSON.stringify(liveRef(ref.environmentId, ref.threadId))},${JSON.stringify(ref)})`;
-    return !removed && spaceOpen(s, lib.spaceOf(ref, { requireAssignment: true }) ?? "personal");
+    // Just after a reconnect the list of threads is still the one from the old connection.
+    if (host.ready && host.lineage?.config === host.config) return lib.canRead(s, ref);
+    const thread = JSON.stringify(liveRef(ref.environmentId, ref.threadId));
+    if (sql.get`SELECT 1 FROM lib_removed WHERE key IN (${thread},${JSON.stringify(ref)})`) return false;
+    // A delegated thread follows its parent, which this home remembers from indexing.
+    let root = thread;
+    for (let depth = 0, parent; depth < 20 && (parent = sql.get`SELECT parent FROM tet_delegations WHERE thread=${root}`?.parent); depth++) root = parent;
+    return spaceOpen(s, lib.spaceOf(JSON.parse(root), { requireAssignment: true }) ?? "personal");
   }
 
   // Whether Space s may read an idea's sources now: Tet conversation messages by the Space each was

@@ -4,6 +4,9 @@ import { fail, granted } from "../shared/seszat.mjs";
 import { isQuietTime } from "./watch-guidance.mjs";
 
 const minute = 60_000;
+// Why the home itself queued a check again. Any other reason is Tet's own.
+const silent = "Turn ended silently", overtaken = "A person message took priority", broken = "Turn failed";
+export const requeued = new Set([silent, overtaken, broken]);
 
 // One conversation, one outstanding event turn. Queue writes are synchronous with the
 // subject's ledger write. Only dispatch and speech cross the SDK boundary, both by event ID.
@@ -117,15 +120,15 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
       if (result.runId) return waitForTurn(row.threadId, result.runId, signal);
       const data = JSON.parse(row.data);
       if (result === "said") finish(row, "said", null);
-      else if (result === "completed") finish(row, "seen", "Turn ended silently", data.seen ? null : now());
-      else if (result === "interrupted") finish(row, "interrupted", "A person message took priority", now());
+      else if (result === "completed") finish(row, "seen", silent, data.seen ? null : now());
+      else if (result === "interrupted") finish(row, "interrupted", overtaken, now());
       else {
         const delay = Math.min(15 * minute, (data.delay ?? 30_000) * 2);
         if (result === "missing" && row.status === "running") {
           // No accepted run. Keep its exact private input and idempotency key.
           sql.run`UPDATE tet_events SET status='ready',due=${now() + delay},data=json_set(data,'$.delay',${delay})
             WHERE eventId=${row.eventId}`;
-        } else finish(row, "failed", "Turn failed", now() + delay, { delay });
+        } else finish(row, "failed", broken, now() + delay, { delay });
       }
     }
     if (quiet()) return;

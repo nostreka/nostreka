@@ -320,14 +320,19 @@ test("observers share a check and every change waits until one considers it", as
   assert.equal(considered.length, 1);
   assert.equal(told.length, 1);
   assert.match(told[0], /Burze z gradem/);
+  // The mail still waits for the allowance. The next warning does not wait with it.
+  warning = { ...warning, event: "Silny wiatr" };
+  version.weather = 2;
+  await pass(hour);
+  assert.match(told[1], /Silny wiatr/);
   answer = { message: "Zapytaj o termin", later: "2026-07-05T09:00:00Z" };
   await pass(24 * hour);
   assert.deepEqual(considered.slice(1), [["mail 2"]]);
   // An idea kept for later reaches Tet on its day, not before.
-  assert.equal(told.length, 1);
-  await pass(4 * 24 * hour);
   assert.equal(told.length, 2);
-  assert.match(told[1], /set this idea aside.*Zapytaj o termin/s);
+  await pass(4 * 24 * hour);
+  assert.equal(told.length, 3);
+  assert.match(told[2], /set this idea aside.*Zapytaj o termin/s);
   // A flood of long changes is shortened, never dropped, and a warning withdrawn in the same batch is not passed on.
   answer = { message: "" };
   changes = Array.from({ length: 100 }, (_, i) => ({ id: "m" + i, version: "1", data: "x".repeat(5000) }))
@@ -335,5 +340,5 @@ test("observers share a check and every change waits until one considers it", as
   version.mail = 3;
   await pass(12 * hour);
   assert.equal(considered.at(-1).length, 100);
-  assert.equal(told.length, 2);
+  assert.equal(told.length, 3);
 });

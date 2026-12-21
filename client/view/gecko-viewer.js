@@ -37,9 +37,14 @@ export function geckoViewer(send) {
   }
   function receive({ gecko, total, start, more }, bytes) {
     if (!pending.has(gecko)) return;
-    if (start) packet = { wire: gecko, raw: new Uint8Array(total), offset: 0 };
+    if (start) {
+      // Transfer a complete, dedicated buffer directly. A web response may
+      // share its backing store with headers that must stay outside the iframe.
+      const whole = !more && bytes.byteLength === total && bytes.buffer.byteLength === total;
+      packet = { wire: gecko, raw: whole ? bytes : new Uint8Array(total), offset: 0 };
+    }
     if (packet?.wire !== gecko) return;
-    packet.raw.set(bytes, packet.offset);
+    if (packet.raw !== bytes) packet.raw.set(bytes, packet.offset);
     packet.offset += bytes.byteLength;
     if (more) return;
     if (packet.offset !== total) throw new Error("Incomplete viewer reply.");

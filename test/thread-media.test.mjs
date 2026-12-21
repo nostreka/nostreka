@@ -289,6 +289,17 @@ test("the sandbox receives only its own complete Gecko replies", { timeout: 3000
   assert.deepEqual(await reply(), { type: "refresh" });
   viewer.receive({ gecko: current, total: 7 }, Uint8Array.of(123, 125, 255));
   assert.deepEqual(await reply(), { id: 1, raw: Uint8Array.of(0, 0, 0, 2, 123, 125, 255).buffer });
+
+  // Transferring a small patch must neither copy a standalone buffer nor expose adjacent bytes.
+  const patch = Uint8Array.of(0, 0, 0, 2, 123, 125);
+  viewer.receive({ gecko: await attach(3), total: 6, start: true }, patch);
+  assert.equal(patch.byteLength, 0);
+  const expected = { id: 1, raw: Uint8Array.of(0, 0, 0, 2, 123, 125).buffer };
+  assert.deepEqual(await reply(), expected);
+  const envelope = Uint8Array.of(99, 0, 0, 0, 2, 123, 125, 99);
+  viewer.receive({ gecko: await attach(4), total: 6, start: true }, envelope.subarray(1, 7));
+  assert.deepEqual(await reply(), expected);
+  assert.equal(envelope.byteLength, 8);
 });
 
 // Expiry must overtake delayed reads, credit unread bytes and leave the next watch request usable.

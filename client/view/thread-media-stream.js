@@ -75,7 +75,7 @@ export function stream(threadId, tab, canvas, handlers) {
     if (message.start) parts = [];
     const bytes = message.bytes ?? (Uint8Array.fromBase64 ? Uint8Array.fromBase64(message.base64) :
       Uint8Array.from(atob(message.base64), c => c.charCodeAt(0)));
-    if (message.gecko) return viewer.receive(message, new Uint8Array(bytes));
+    if (message.gecko) return viewer.receive(message, bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
     parts.push(bytes);
     if (message.more) return;
     const type = tab.kind === "device" ? "image/png" : "image/jpeg";

@@ -20,7 +20,7 @@ import { serveContact } from "../web/channel.mjs";
 // Memory reads the person's own threads on each work host as a reader in `readers`. With `db` the home
 // remembers each reader's grant, so a host asleep after a restart still reports a gap and keeps its vectors.
 export function workHosts(file, home, changed, tet, people, onImportGrants, onStorageEvent, connectRoutes = routes,
-  { readers = new Map(), db, jobSettled, onStatus, notifications, browserPath = geckoPath } = {}) {
+  { readers = new Map(), db, jobSettled, onStatus, notifications, browserEnv } = {}) {
   const targets = new Map();
   let routingHostVersion = 0;
   // Storage-only and remote storage hosts live in their own registry and NEVER appear in workHosts.list().
@@ -237,7 +237,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     if (target.environmentId !== environmentId) return channel.close();
     // Reserve the environment before a second grant can complete its hello.
     targets.set(route.id, target);
-    const path = gecko === 1 && browserPath(route);
+    const path = gecko === 1 && geckoPath(route, browserEnv);
     let browser = false;
     if (path) {
       // Install the receiver before the work host starts accepting tabs.

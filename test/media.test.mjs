@@ -167,7 +167,7 @@ test("only paired work hosts can reach Tet's dedicated Firefox", { timeout: 1000
   let open;
   const work = workHosts(null, { environmentId: "home" }, () => {}, null, null, null, null, callback => {
     open = callback;
-  }, { browserPath: spec => geckoPath(spec, env) });
+  }, { browserEnv: env });
   t.after(() => work.close());
   await open(route, device.channel, () => true);
   assert.equal((await stat(relay)).mode & 0o777, 0o600);

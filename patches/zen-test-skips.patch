@@ -124,6 +124,16 @@ diff --git a/src/zen/tests/performance/browser.toml b/src/zen/tests/performance/
  
  ["browser_windowopen.js"]
 +skip-if = ["true"] # Upstream: The test measures a Firefox bookmarks toolbar that Zen does not render.
+diff --git a/src/zen/tests/pinned/browser.toml b/src/zen/tests/pinned/browser.toml
+--- a/src/zen/tests/pinned/browser.toml
++++ b/src/zen/tests/pinned/browser.toml
+@@ -27,4 +27,6 @@
+ 
+ ["browser_pinned_unload_changed.js"]
++skip-if = ["true"] # Upstream: The 100ms check races async unload before reset completes, covered by test_unload_pinned_tab.
+ 
+ ["browser_pinned_unload_noreset.js"]
++skip-if = ["true"] # Upstream: The 100ms check races async unload before discard finishes, covered by test_unload_pinned_tab.
 diff --git a/src/zen/tests/share/browser.toml b/src/zen/tests/share/browser.toml
 --- a/src/zen/tests/share/browser.toml
 +++ b/src/zen/tests/share/browser.toml
@@ -193,6 +203,16 @@ diff --git a/src/zen/tests/split_view/browser.toml b/src/zen/tests/split_view/br
 +skip-if = ["true"] # Upstream: The test sends two mousedowns without mouseup and expects clicks to preserve the active Essential pane.
  
  ["browser_split_inset_checks.js"]
+diff --git a/src/zen/tests/tabs/browser.toml b/src/zen/tests/tabs/browser.toml
+--- a/src/zen/tests/tabs/browser.toml
++++ b/src/zen/tests/tabs/browser.toml
+@@ -4,4 +4,6 @@
+ 
+ [DEFAULT]
++# Keep folder animations from racing the scroll-to-selected-tab indicator.
++prefs = ["ui.prefersReducedMotion=1"]
+ support-files = [
+   "head.js",
 diff --git a/src/zen/tests/ub-actions/browser.toml b/src/zen/tests/ub-actions/browser.toml
 --- a/src/zen/tests/ub-actions/browser.toml
 +++ b/src/zen/tests/ub-actions/browser.toml

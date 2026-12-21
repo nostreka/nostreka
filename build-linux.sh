@@ -28,7 +28,7 @@ if [[ ${1-} == --test ]]; then
   # Drag tests need GTK's drag service. Use a virtual display and audio device.
   exec dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' \
     ./mach mochitest --flavor browser --setpref=media.cubeb.force_mock_context=true \
-    --setpref=ui.prefersReducedMotion=1 "${manifests[@]%/browser.toml}"
+    "${manifests[@]%/browser.toml}"
 fi
 
 # Surfer records the unpacked Firefox sources in a local, generated repository.

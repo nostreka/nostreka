@@ -71,3 +71,30 @@ add_task(async function test_move_tab_in_active_set() {
     await gZenWorkspaces.removeWorkspace(other.uuid);
   }
 });
+
+// Zen's two unload tests sample the result after 100ms, before the async close may finish.
+add_task(async function test_unload_pinned_tab() {
+  for (const behavior of ["reset-unload-switch", "unload-switch"]) {
+    await SpecialPowers.pushPrefEnv({
+      set: [["zen.pinned-tab-manager.close-shortcut-behavior", behavior]],
+    });
+    await BrowserTestUtils.withNewTab("https://example.com/1", async browser => {
+      const tab = gBrowser.getTabForBrowser(browser);
+      gBrowser.pinTab(tab);
+      const next = "https://example.com/2";
+      const loaded = BrowserTestUtils.browserLoaded(browser, false, next);
+      BrowserTestUtils.startLoadingURIString(browser, next);
+      await loaded;
+      await gBrowser.TabStateFlusher.flush(browser);
+      await TestUtils.waitForCondition(() => tab.hasAttribute("zen-pinned-changed"),
+                                       "The pin has navigated away from its saved page");
+      document.getElementById("cmd_close").doCommand();
+      await TestUtils.waitForCondition(() => !tab.linkedPanel && !tab.hasAttribute("discarded"),
+                                       "The pin has finished unloading");
+      ok(tab.isConnected && tab.pinned && !tab.selected, "Closing leaves an inactive pin");
+      is(tab.hasAttribute("zen-pinned-changed"), behavior === "unload-switch",
+         "Only reset-unload-switch restores the original page");
+    });
+    await SpecialPowers.popPrefEnv();
+  }
+});

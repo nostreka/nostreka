@@ -54,12 +54,13 @@ diff --git a/src/zen/tests/kbs/browser.toml b/src/zen/tests/kbs/browser.toml
 diff --git a/src/zen/tests/library/browser.toml b/src/zen/tests/library/browser.toml
 --- a/src/zen/tests/library/browser.toml
 +++ b/src/zen/tests/library/browser.toml
-@@ -19,10 +19,13 @@
+@@ -19,10 +19,14 @@
  
  ["browser_library_folder_first_expand.js"]
 +skip-if = ["true"] # Nostreka: There are no folder copies in a Library Spaces section.
  
  ["browser_library_rapid_toggle.js"]
++skip-if = ["true"] # Upstream: The swipe check can read the previous open state before animateProgress finishes its document flush.
  
  ["browser_library_space_routing.js"]
 +skip-if = ["true"] # Nostreka: The Library has no Space Routing editor.

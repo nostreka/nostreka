@@ -713,14 +713,15 @@ test("a card returns a lost reply once and keeps approvals separate from text", 
   assert.equal(responses[1].decision, "accept");
 });
 
-// A resting poll must not reject a queued reply or replay a direct message older than the last home send.
+// A resting poll must not reject a queued reply or replay a direct message older than the last home send,
+// and an upgrade must not read a card answer that older homes recorded without its message ID as a takeover.
 test("a reply survives a resting poll that lost the upgraded matter's input cursor", async () => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000);
   const started = Promise.withResolvers(), resume = Promise.withResolvers();
   let now = 0, checking = false;
   const result = { runId: "one", status: "completed", userMessageId: "brief",
-    inputs: [{ id: "old", at: 1 }, { id: "brief", at: 2 }],
+    inputs: [{ id: "old", at: 1 }, { id: "brief", at: 2 }, { id: "async-answer:question", at: 3 }],
     report: { summary: "Done", verified: [], notVerified: [], files: [], revision: 1 } };
   const matters = createMatters(db, {
     home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
@@ -742,7 +743,7 @@ test("a reply survives a resting poll that lost the upgraded matter's input curs
   now += 60000;
   await matters.check(signal, true);
   assert.equal(matters.read(spaceId, id).driver, "tet");
-  result.inputs.pop();
+  result.inputs.splice(-2);
   checking = true;
   now += 60000;
   const poll = matters.check(signal, true);

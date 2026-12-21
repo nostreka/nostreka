@@ -551,12 +551,10 @@ export function createMatters(db, {
     if (!last || (last.id === data.lastInput && (data.lastInputAt != null || last.at == null))) return false;
     const sends = new Map((data.changes ?? []).filter(change => !change.returned)
       .map(change => [change.messageId ?? change.commandId, change]));
-    // On upgrade only a direct message after the last home send counts.
+    // On upgrade no earlier message counts: older homes recorded card answers without their message IDs.
     let previous = inputs.findLastIndex(input => input.id === data.lastInput);
-    if (!data.driver) {
-      previous = inputs.findLastIndex(({ id }) => id === data.work.messageId || sends.has(id));
-      if (previous < 0) previous = inputs.length - 1;
-    } else if (data.lastInput && previous < 0) {
+    if (!data.driver) previous = inputs.length - 1;
+    else if (data.lastInput && previous < 0) {
       // A rollback or a bounded snapshot can remove the cursor. Never replay older direct messages.
       previous = inputs.findLastIndex(input => input.at == null || data.lastInputAt == null || input.at <= data.lastInputAt);
       if (previous === inputs.length - 1 && data.lastInputAt != null) return false;

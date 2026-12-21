@@ -2,6 +2,9 @@
 import { z } from "zod";
 import { role, temporary, text } from "./skills.mjs";
 
+// Marks a passage from a conversation other than Tet's. No integration can have this ID.
+export const historySource = "@history";
+
 const research = `What could genuinely help this person now? Look for an error, a threat to a plan,
 a forgotten loose end or a useful development in something they care about. Several similar requests
 can support offering a shortcut. Never infer a new standing instruction or duty. An ordinary exchange
@@ -78,7 +81,7 @@ idea's number, otherwise 0. In hypothesis, say briefly why you guess it would he
   if (!message.trim() || evidence.some(id => !sources[id - 1]) || /(?:https?:|t3-thread:|\]\()/iu.test(message)) return;
   // What an assistant or someone else once said gives context. Only the person's words and observed facts support an idea.
   const cited = [...new Set(evidence)].map(id => sources[id - 1])
-    .filter(({ sourceId, data }) => data?.role !== "assistant" && (sourceId !== "history" || data?.role === "user"));
+    .filter(({ sourceId, data }) => data?.role !== "assistant" && (sourceId !== historySource || data?.role === "user"));
   if (!cited.length) return;
   return { message: message.trim(), hypothesis: hypothesis.trim(), repeats, later, sources: cited, extra };
 }

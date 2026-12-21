@@ -106,6 +106,14 @@ export function workBrief(text, messageId, files) {
       messageId + " and its zero-based index." : "");
 }
 
+// An answer, to a request or to a question in the last report, continues the turn that asked.
+// Any other message that opens a turn starts work of its own.
+function opens(messageId, turn, previous) {
+  if (messageId !== turn.userMessageId) return;
+  const answer = messageId.startsWith("async-answer:") || !!workReport(previous?.output?.value)?.question;
+  return answer ? { answers: true } : { starts: turn.id };
+}
+
 // Seszat also delivers system notices, scheduled tasks and other agents' messages with role "user".
 export function personMessage(message) {
   return message.role === "user" && message.createdBy === "user" && !message.senderThreadId && !message.scheduledTaskId;
@@ -418,11 +426,17 @@ export async function workResult(host, target = {}, signal) {
         message.threadId === threadId && personMessage(message)), message => message.runId);
       for (const [index, turn] of runs.entries()) {
         for (const message of messages.get(turn.id) ?? []) {
-          // An answer, to a request or to a question in the last report, continues the turn that asked.
-          // Any other message that opens a turn starts work of its own.
-          const starts = message.id === turn.userMessageId && !message.id.startsWith("async-answer:") &&
-            !workReport(runs[index - 1]?.output?.value)?.question;
-          inputs.push({ id: message.id, at: time(message.createdAt), ...(starts && { starts: turn.id }) });
+          inputs.push({ id: message.id, at: time(message.createdAt), ...opens(message.id, turn, runs[index - 1]) });
+        }
+      }
+      // A long turn can push the message that opened it out of the snapshot.
+      if (run.userMessageId && !(projection.messages ?? []).some(message => message.id === run.userMessageId)) {
+        let found;
+        try { found = await interruptible(client.threads.readMessageContext({ threadId, messageId: run.userMessageId, before: 0, after: 0 }), signal); }
+        catch { if (signal?.aborted) return unknown(); }
+        // Only messages someone else wrote name an author.
+        if (found?.target?.role === "user" && !found.target.author && found.target.runId === run.id && found.target.turnItemId) {
+          inputs.push({ id: run.userMessageId, at: time(found.target.createdAt), ...opens(run.userMessageId, run, runs[runs.indexOf(run) - 1]) });
         }
       }
     }
@@ -522,14 +536,6 @@ export async function workResult(host, target = {}, signal) {
     const ordered = finals.length
       ? [...finals.toReversed(), ...eligible.filter(row => row.item.phase !== "final_answer").toReversed()]
       : eligible.toReversed();
-
-    // The message that opened this run can sit on an older page than the snapshot the inputs came from.
-    const opening = messagesById.get(run.userMessageId);
-    if (current && opening && personMessage(opening) && !opening.id.startsWith("async-answer:") && !workReport(previous?.output?.value)?.question &&
-        !inputs.some(input => input.id === opening.id)) {
-      inputs.push({ id: opening.id, at: time(opening.createdAt), starts: run.id });
-      identity.inputs = inputs;
-    }
 
     async function completed(answer, messageId) {
       const result = { ...identity, status: "completed", ...(answer && { answer, messageId }) };

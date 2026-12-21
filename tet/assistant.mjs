@@ -23,6 +23,7 @@ import {
   migrateLegacyLocalGuidance,
 } from "../shared/owner-library.mjs";
 import { createSkills, evaluateAgentGuidanceEdit, remembering, role } from "./skills.mjs";
+import { historySource } from "./observer.mjs";
 import { parseCall, tools } from "./tools.mjs";
 
 const agentId = "tet";
@@ -547,7 +548,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       // Another agent or a guest can write into the person's threads. Only their own words are theirs.
       const role = from === "user" && author && !["User", "You"].includes(author) ? "other" : from;
       if (!conversation.isContact(ref)) {
-        found.push({ sourceId: "history", id: JSON.stringify(ref), version: digest([ref, createdAt]), data: { role, title, at: createdAt, text } });
+        // A restored Tet conversation mixes Spaces. Only the person's signed words from a Space open to this one count.
+        const words = ref.source === "backup" ? backupWords(s, ref)?.slice(0, 1100) : text;
+        if (words) found.push({ sourceId: historySource, id: JSON.stringify(ref), version: digest([ref, createdAt]), data: { role, title, at: createdAt, text: words } });
         continue;
       }
       // Only the person's signed words from the Tet conversation, as they wrote them.
@@ -560,8 +563,15 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     return found.slice(0, 8);
   }
 
+  function backupWords(s, ref) {
+    const { post, text } = lib.open(s, ref, { before: 0, after: 0 })?.messages[0] ?? {};
+    const words = post && spaceOpen(s, post.spaceId) ? text.slice(0, post.length) : undefined;
+    return words && digest(words) === post.digest ? words : undefined;
+  }
+
   // The words of a cited message outside the Tet conversation. Undefined while its computer is away.
   async function historyText(s, ref, signal) {
+    if (ref.source === "backup") return backupWords(s, ref);
     if (ref.source !== "seszat") return lib.open(s, ref, { before: 0, after: 0 })?.messages[0]?.text;
     const host = readers.get(ref.environmentId);
     if (!host?.ready || !granted(host)) return;
@@ -570,15 +580,26 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     return found?.target?.text;
   }
 
-  // An assignment to a Space outlives the grant of the computer it is on, so check both.
-  const readableHistory = (s, ref) => lib.canRead(s, ref) && (ref.source !== "seszat" || granted(readers.get(ref.environmentId)));
+  const spaceOpen = (s, source) => !!sql.get`SELECT 1 FROM lib_access WHERE reader=${s} AND source=${source}`;
+
+  // An assignment to a Space outlives the grant of the computer it is on, so check both. A computer that is
+  // away cannot confirm a thread without an assignment, which belongs to Personal. That alone withdraws nothing.
+  function readableHistory(s, ref) {
+    if (ref.source === "backup") return lib.canRead(s, ref) && backupWords(s, ref) !== undefined;
+    if (ref.source !== "seszat") return lib.canRead(s, ref);
+    const host = readers.get(ref.environmentId);
+    if (!granted(host)) return false;
+    if (host.ready && host.lineage) return lib.canRead(s, ref);
+    const removed = sql.get`SELECT 1 FROM lib_removed WHERE key IN (${JSON.stringify(liveRef(ref.environmentId, ref.threadId))},${JSON.stringify(ref)})`;
+    return !removed && spaceOpen(s, lib.spaceOf(ref, { requireAssignment: true }) ?? "personal");
+  }
 
   // Whether Space s may read an idea's sources now: Tet conversation messages by the Space each was
   // posted in, other messages with the same switches as search, and integrations by their current grant.
   function ideaReadable(s, evidence) {
     const thread = conversation.contact()?.threadId;
     return evidence.every(({ source, id }) => source === "conversation" ? !!thread && readablePost(s, thread)(id)
-      : source === "history" ? readableHistory(s, JSON.parse(id))
+      : source === historySource ? readableHistory(s, JSON.parse(id))
       : integrations.list(s).some(row => row.id === source));
   }
 
@@ -597,7 +618,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
           if (post && found.role === "user" && digest(words) === post.digest && item.version === post.digest) text = words.slice(0, 2000);
         } catch { signal.throwIfAborted(); }
       }
-      if (item.source === "history" && ideaReadable(s, [item])) text = (await historyText(s, JSON.parse(item.id), signal))?.slice(0, 2000);
+      if (item.source === historySource && ideaReadable(s, [item])) text = (await historyText(s, JSON.parse(item.id), signal))?.slice(0, 2000);
       sources.push({ source: item.source, id: item.id, ...(item.source !== "conversation" || text ? text && { text } : { available: false }) });
     }
     // Decide on access as it is now, just before returning.

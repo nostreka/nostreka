@@ -18,8 +18,9 @@ const period = 120 * minute;
 // Private background checks in any 24 hours, over all Spaces.
 const allowance = 16;
 // What one check reads of the changes, in characters. Many changes are shortened so that each of them is seen.
+// One observer returns at most 500 changes at a time. Others that no longer fit wait for the next check.
 const maxChangeText = 60_000;
-const minChangeText = 300;
+const maxChanges = 500;
 
 // Rebuild each wall time from the agreed clock, including after a DST gap.
 function occurrence({ days, time, timeZone }, now) {
@@ -643,10 +644,13 @@ export function createMatters(db, {
     for (const runId of [...result.runs ?? [], ...(result.runId ? [result.runId] : [])]) {
       if (!runs.some(run => run.runId === runId)) updated = !!runs.push({ runId });
     }
-    // Older work hosts name only the message that opened the current turn.
+    // An older work host does not say whether the message that opened the current turn was an answer.
+    // Then the turn before has to be read first, in case it asked something.
     const opened = new Set(direct.map(input => input.starts));
-    if (result.userMessageId && !result.userMessageId.startsWith("async-answer:") &&
-        direct.some(input => input.id === result.userMessageId)) opened.add(result.runId);
+    const opening = direct.find(input => input.id === result.userMessageId);
+    const before = runs[runs.findIndex(run => run.runId === result.runId) - 1];
+    if (opening && !opening.starts && !opening.answers && !opening.id.startsWith("async-answer:") && !result.continues &&
+        (!before || before.delivered)) opened.add(result.runId);
     // A turn the person starts here themselves is their own conversation with the agent. It ends
     // Tet's promise to report; asking Tet again later covers the turn running then.
     for (const [index, run] of runs.entries()) {
@@ -920,9 +924,9 @@ export function createMatters(db, {
       }
       // An official warning is current until it ends. An idea set aside for later is judged by Tet itself, which
       // can look again with its own tools. startEvent rechecks the signed originals of every idea.
+      if (check.until ? Date.parse(check.until) <= now() : now() - check.observed > day && !check.later && !check.reason) return false;
       // The reason is what Tet said when it put the idea off.
-      if (check.later || check.reason) return true;
-      if (check.until ? Date.parse(check.until) <= now() : now() - check.observed > day) return false;
+      if (!check.until && (check.later || check.reason)) return true;
       if (check.legacy) {
         for (const item of ideas.read(s, subject).evidence) {
           if (item.source === "conversation") continue;
@@ -1083,7 +1087,7 @@ export function createMatters(db, {
       // Its own turn reports a failure and retries it.
       const source = await read(other, observer, now() - other.nextCheck > 3 * day ? null : JSON.parse(other.checkpoint)).catch(() => null);
       signal.throwIfAborted();
-      if (source) sources.push(source);
+      if (source && sources.concat(source).flatMap(({ records }) => records).length <= maxChanges) sources.push(source);
     }
     return sources;
   }
@@ -1184,7 +1188,13 @@ export function createMatters(db, {
       }
       // The host names every run after the last one the ledger knows, so none is skipped between checks.
       const after = data.runs?.at(-1)?.runId ?? data.runId;
-      let result = await jobResult(s, data.work, signal, { after });
+      // A thread so long that its host cannot answer in time counts as unreadable too.
+      let result = { status: "unknown" };
+      try { result = await jobResult(s, data.work, signal, { after }); }
+      catch (error) {
+        signal.throwIfAborted();
+        if (!supports(data.work.ref.environmentId)) throw error;
+      }
       if (result.status === "unknown") {
         // The newest turn ended but its text cannot be read. After ten minutes its status and report have to do.
         data.unreadSince ??= now();
@@ -1366,9 +1376,7 @@ export function createMatters(db, {
         records = records.filter(record => !alerts.includes(record));
       }
       if (!records.length && !heartbeat) return finish();
-      // After days away there can be more changes than fit even shortened. Then the newest count.
-      const omitted = Math.max(0, records.length - maxChangeText / minChangeText);
-      if (sources) records = records.slice(omitted).map((record, _, all) => shorten(record, Math.floor(maxChangeText / all.length)));
+      if (sources) records = records.map((record, _, all) => shorten(record, Math.floor(maxChangeText / all.length)));
       if (!await valid() || quiet()) return heartbeat ? finish() : wait(5 * minute);
       if (!reserve()) return heartbeat ? finish() : wait(untilOpportunity());
       const unchanged = async () => {
@@ -1399,7 +1407,6 @@ export function createMatters(db, {
       const update = await investigate(home, { ...settings(s), now: iso(now()), reason: kind,
         conversation: (kind === "conversation" ? excerpt : requests).map(({ version, ...item }) => item), availableRead: configured?.tool ?? null,
         underway: list(s).slice(0, 25).map(({ title, kind, state, status, at }) => ({ title: title.slice(0, 200), kind, status: state ?? status, at })),
-        ...(omitted && { olderChangesLeftOut: omitted }),
         ideas: shown.map(({ status, message, hypothesis, outcomes, until }, i) => ({ number: i + 1, status,
           message: message.slice(0, 600), hypothesis: hypothesis.slice(0, 400), until,
           outcomes: outcomes.slice(-3).map(({ action, note }) => ({ action, ...(note && { note: note.slice(0, 300) }) })) })) },

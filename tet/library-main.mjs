@@ -132,6 +132,7 @@ async function main() {
           name: input.name,
           purpose: input.purpose,
           instructions: input.instructions,
+          forRoles: input.forRoles,
           reason: input.reason,
         },
         signal: input.signal,

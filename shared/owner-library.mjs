@@ -463,6 +463,7 @@ export function createOwnerLibraryController({
         name: input.name,
         purpose: input.purpose,
         instructions: input.instructions,
+        forRoles: input.forRoles,
         reason: input.reason,
         message: "Tet home is offline. Review and queue this edit as a local draft in Rules & Skills.",
       };
@@ -482,6 +483,7 @@ export function createOwnerLibraryController({
           name: input.name,
           purpose: input.purpose,
           instructions: input.instructions,
+          forRoles: input.forRoles,
           reason: input.reason,
           userMessageText: input.userMessageText,
         },

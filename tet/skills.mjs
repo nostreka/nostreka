@@ -128,7 +128,8 @@ export async function evaluateAgentGuidanceEdit(
   },
 ) {
   const action = args?.action;
-  const visibleEntries = skills.listForRole
+  // Tet manages the owner's whole library, including entries only work agents receive.
+  const visibleEntries = role !== "tet" && skills.listForRole
     ? skills.listForRole(spaceId, role, filter)
     : skills.snapshot(spaceId).entries;
   if (action === "list") {
@@ -207,6 +208,7 @@ export async function evaluateAgentGuidanceEdit(
         purpose: args.purpose,
         instructions: args.instructions,
         ...(args.files !== undefined ? { files: args.files } : {}),
+        ...(args.forRoles !== undefined ? { forRoles: args.forRoles } : {}),
       },
       subject,
     },
@@ -219,13 +221,15 @@ export async function evaluateAgentGuidanceEdit(
     return skills.edit(spaceId, messageId ?? runId ?? "agent-edit", args, capturedBaseRevision, turn);
   }
   const before = subject
-    ? { purpose: subject.purpose, instructions: subject.instructions, files: subject.files, enabled: subject.enabled }
+    ? { purpose: subject.purpose, instructions: subject.instructions, files: subject.files, enabled: subject.enabled,
+        forRoles: subject.forRoles }
     : undefined;
   const after = action === "save"
     ? {
         purpose: args.purpose ?? "",
         instructions: args.instructions,
         ...(args.files ? { files: args.files } : {}),
+        ...(args.forRoles !== undefined ? { forRoles: args.forRoles } : {}),
       }
     : undefined;
   const proposalId = skills.createProposal({
@@ -238,6 +242,7 @@ export async function evaluateAgentGuidanceEdit(
     purpose: args.purpose,
     instructions: args.instructions,
     files: args.files,
+    forRoles: args.forRoles,
     reason: args.reason,
     before,
     baseRevision: capturedBaseRevision,

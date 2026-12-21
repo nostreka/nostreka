@@ -80,7 +80,7 @@ function normalizeForRoles(value, fallback = "all") {
       const mode = value[role];
       if (mode === "always" || mode === "skill" || mode === false) out[role] = mode;
     }
-    if (Object.keys(out).length) return out;
+    if (Object.values(out).some(Boolean)) return out;
   }
   fail(400, "Invalid role filter.");
 }
@@ -1190,13 +1190,14 @@ export function createLibraryStore(db, options = {}) {
     );
   }
 
-  function createProposal({ spaceId = DEFAULT_SPACE, environmentId, threadId = null, runId = null, messageId, kind, name, action, purpose, instructions, files, reason, before, baseRevision }) {
+  function createProposal({ spaceId = DEFAULT_SPACE, environmentId, threadId = null, runId = null, messageId, kind, name, action, purpose, instructions, files, forRoles, reason, before, baseRevision }) {
     const id = randomBytes(16).toString("hex");
     const payload = {
       environmentId, messageId,
       purpose: purpose ?? "",
       instructions: instructions ?? "",
       ...(files ? { files } : {}),
+      ...(forRoles !== undefined ? { forRoles } : {}),
       ...(before ? { before } : {}),
     };
     sql.run`INSERT INTO tet_guide_proposals(id, spaceId, threadId, runId, kind, name, action, payload_json, reason, base_revision, created_at)
@@ -1228,6 +1229,7 @@ export function createLibraryStore(db, options = {}) {
             purpose: payload.purpose,
             instructions: payload.instructions,
             ...(payload.files ? { files: payload.files } : {}),
+            ...(payload.forRoles !== undefined ? { forRoles: payload.forRoles } : {}),
           }
         : {}),
     };

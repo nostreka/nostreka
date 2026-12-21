@@ -210,6 +210,7 @@ function formatWarningChangeData(warning, cfg, change) {
     place: cfg.place,
     teryt: cfg.imgw.teryt,
     change,
+    ...(change !== "expired" && { alert: true }),
     event: warning.event,
     level: warning.level,
     startsAt: warning.startsAt,

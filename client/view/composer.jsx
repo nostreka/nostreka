@@ -131,11 +131,10 @@ export function GuidanceButton({ state, disabled, editor = guidanceAction(state)
   </button>;
 }
 
-export function Composer({ ref, state, sent, preview, onPoint, jump, onComposing }) {
+export function Composer({ ref, state, history, sent, preview, onPoint, jump }) {
   const prompt = useRef(null);
   const models = useRef(null);
   const [draft, setDraft] = useState(state.draft || { text: "" });
-  useLayoutEffect(() => onComposing(!!draft.text), [!!draft.text, onComposing]);
   const [version, setVersion] = useState(0);
   const [include, setInclude] = useState(false);
   const [sending, setSending] = useState(false);
@@ -332,7 +331,8 @@ export function Composer({ ref, state, sent, preview, onPoint, jump, onComposing
   const suggestion = !busy && !state.requests.length && !disabled && !draft.text && !hasContext && !draft.source && !point
     ? state.promptSuggestion : null;
   useLayoutEffect(() => { onPoint(point); }, [point, onPoint]);
-  const placeholder = tet ? t("Message Tet…", "Napisz do Teta…") : t("Ask anything…", "Zapytaj o cokolwiek…");
+  const placeholder = tet ? t("Message Tet…", "Napisz do Teta…") :
+    t("Ask anything…", "Zapytaj o cokolwiek…");
   const showModels = !tet && !!state.modelOptions && !state.modelLocked;
   const guidance = !tet && guidanceAction(state);
   const commands = [];
@@ -380,7 +380,7 @@ export function Composer({ ref, state, sent, preview, onPoint, jump, onComposing
       ref: prompt, text: draft.text, cursor: state.draftCursor, placeholder, commands: commands.length ? commands : null,
       ariaLabel: state.title ? t("Message ", "Wiadomość · ") + state.title : placeholder,
       readOnly: sending, suggestion, edit: text => change({ text }), submit, add, files, offline: state.offline,
-      history: !tet && !hasContext && !point && !draft.source && !state.requests.length ? state.messages : null,
+      history: !tet && !hasContext && !point && !draft.source && !state.requests.length ? history : null,
     }}
     leading={{
       disabled: blocked || adding > 0,

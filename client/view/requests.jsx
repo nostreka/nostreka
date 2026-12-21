@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronLeft, FileText, Plus, Shield, X } from "lucide-react";
+import { ArrowUp, ChevronDown, ChevronLeft, FileText, Plus, Shield, X } from "lucide-react";
 import { ComposerPendingApprovalActions } from "../t3/ComposerPendingApprovalActions.jsx";
 import { ComposerPendingUserInputPanel } from "../t3/ComposerPendingUserInputPanel.jsx";
 import {
@@ -22,7 +22,7 @@ function start(item) {
   }])) };
 }
 
-export function Pending({ item, state, answers, expanded, show, hide, links, visible, onReply, textOnly }) {
+export function Pending({ item, state, answers, expanded, show, hide, links, visible, onReply, textOnly, sendLabel }) {
   const { questions = [] } = item;
   const approval = item.kind === "approval";
   const [draft, setDraft] = useState(() => answers?.get(item.id) ?? start(item));
@@ -40,7 +40,7 @@ export function Pending({ item, state, answers, expanded, show, hide, links, vis
   const blocked = state.offline || state.loading || state.readOnly || visible === false || sending;
   const files = questions.flatMap(question => fields[question.id].files);
   const header = q?.header || item.prompt;
-  const question = state.mode === "tet" && !item.job && header === "Question" ? t("Question", "Pytanie") : header;
+  const question = (state.helper || (state.mode === "tet" && !item.job)) && header === "Question" ? t("Question", "Pytanie") : header;
   const heading = (item.job ? item.job + " · " : "") + (approval ? t("Approval required", "Potrzebna zgoda") : question);
   const title = approval ? item.prompt : q?.question || item.prompt;
   const last = index === questions.length - 1;
@@ -115,7 +115,7 @@ export function Pending({ item, state, answers, expanded, show, hide, links, vis
     if (!expanded) { setConfirm(false); setAnswerBoxFocused(false); return; }
     const box = panel.current;
     const target = !q?.options.length && input.current ? input.current : box;
-    if (!onReply || index) target.focus({ preventScroll: true });
+    if (!onReply || index || item.addressed) target.focus({ preventScroll: true });
     const list = box.querySelector(".question-scroll");
     if (list) list.scrollTop = field?.scroll ?? 0;
     if (input.current && field?.selection) input.current.setSelectionRange(...field.selection);
@@ -143,7 +143,7 @@ export function Pending({ item, state, answers, expanded, show, hide, links, vis
     }
   }
   const dirty = draft.feedback || Object.values(fields).some(f => f.files.length || f.selectedOptionValues?.length || f.customAnswer);
-  const caption = onReply && last ? t("Send", "Wyślij") : last ? t("Send answer", "Wyślij odpowiedź") : t("Next", "Dalej");
+  const caption = last ? sendLabel || t("Send answer", "Wyślij odpowiedź") : t("Next", "Dalej");
   const count = questions.length > 1 && <span className="question-count">{index + 1}/{questions.length}</span>;
   return <>
     <button className={approval ? "request-link approval" : "request-link"} hidden={expanded}
@@ -218,7 +218,9 @@ export function Pending({ item, state, answers, expanded, show, hide, links, vis
           {selected && field.displaced && <button className="recover-answer" onClick={() =>
             update({ selectedOptionValues: undefined, customAnswer: field.displaced, displaced: undefined })}>
             {t("Restore draft", "Przywróć szkic")}</button>}
-          <button className="primary" disabled={!canAdvance} onClick={advance}>{caption}</button>
+          <button className="primary" disabled={!canAdvance} onClick={advance} aria-label={caption}>
+            {item.addressed ? <ArrowUp aria-hidden /> : caption}
+          </button>
         </div>
       </fieldset>}
       {error && <p role="alert" className="warning">{error}</p>}
@@ -272,9 +274,9 @@ function RequestList({ ref, requests, scope, drafts, state, composer, preview, v
     if (!d?.text && !d?.files?.length && !d?.reply && !d?.quote && !d?.source && !d?.point &&
         document.activeElement === document.body && !document.querySelector("dialog[open]")) select(next.id);
   }, [requests, state.loading, state.offline, visible]);
-  function hide() {
+  function hide(refocus = true) {
     select(null);
-    requestAnimationFrame(() => composer.current?.focus());
+    if (refocus) requestAnimationFrame(() => composer.current?.focus());
   }
   useImperativeHandle(ref, () => ({ hide }));
   if (!requests.length) return null;

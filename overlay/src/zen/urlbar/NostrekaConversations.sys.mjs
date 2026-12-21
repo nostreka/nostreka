@@ -561,6 +561,7 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     }
     const seesOthers = spaces().find(s => s.id === select.value)?.seesOthers !== false;
     for (const row of index) {
+      if (!query && !picking && !waiting && row.hiddenHelper) continue;
       if (query && !sharing && row.spaceId !== select.value && !seesOthers) continue;
       if (row.private) {
         if (!query) yield { row };

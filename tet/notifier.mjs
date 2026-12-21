@@ -170,7 +170,7 @@ export function matterCardEvent(card, canSee = true) {
       body: withTitle(detail),
     };
   }
-  if ((card.state === "done" && card.run?.delivered && (card.run.report || card.run.files?.length || !card.run.reportRequired)) ||
+  if ((card.state === "done" && card.run?.delivered && (card.run.report || card.run.publishedAt != null || card.run.files?.length || !card.run.reportRequired)) ||
       (card.state === "failed" && card.run?.delivered)) {
     const fallback = card.state === "failed" ? "The helper run failed." : "Result ready.";
     const detail = canSee ? (card.run.report?.summary || fallback) : fallback;

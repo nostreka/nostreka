@@ -516,9 +516,9 @@ test("agent history and adoption share ownership and Space limits", async t => {
   const { threads: visible } = await threads.list("personal", {}, signal);
   assert.deepEqual(visible.map(row => row.threadId), ["mine"]);
   // A helper disappears from the list while an adopted thread keeps its matter ID.
-  known.set("mine", { id: "matter", spaceId: "personal", adopted: false });
+  known.set("mine", { id: "matter", spaceId: "personal", added: false });
   assert.equal((await threads.list("personal", {}, signal)).threads.length, 0);
-  known.get("mine").adopted = true;
+  known.get("mine").added = true;
   assert.equal((await threads.list("personal", {}, signal)).threads[0].matterId, "matter");
   const mine = { environmentId: "work", threadId: "mine" };
   // A system wake in a user_message must never appear as the person's words.

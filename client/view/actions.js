@@ -130,6 +130,8 @@ async function searchSettings() {
   update();
 }
 
+export const addToChatsLabel = t("Add to chats", "Dodaj do czatów");
+
 export function menu(state, focus) {
   const actions = el("div", "choices");
   const { spaceId } = state;
@@ -140,6 +142,10 @@ export function menu(state, focus) {
     return fn();
   }, "choice", symbol));
   add(t("New thread", "Nowy wątek"), "add", () => request("newThread"));
+  if (state.helper?.matterId && !state.helper.added && !state.helper.adopted && !state.offline && !state.readOnly) {
+    add(addToChatsLabel, "add", () => request("respond", { addToChats: true, matterId: state.helper.matterId,
+      threadId: state.threadId, commandId: crypto.randomUUID() }));
+  }
   if (state.multipleHosts) {
     add(t("New thread on…", "Nowy wątek na…"), "panel", () => request("newOnComputer"));
   }

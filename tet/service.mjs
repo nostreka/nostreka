@@ -792,12 +792,12 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         const ref = available(conversation.contact());
         available(home.ready && ref.threadId === targetThreadId && Array.isArray(eventIds));
         const work = assistant.background.contactWork(visibleMatter);
-        // Only older notifications name their files here. A card's result files come with the card,
-        // which carries a result only in a Space visible here.
+        // Resolve files only for results the home made visible, never for a client-supplied matter ID.
         const legacy = eventIds.filter(id => typeof id === "string" && !id.startsWith("matter/"));
-        return { ...work, files: conversation.jobFiles(targetThreadId, legacy, s),
-          matters: work.matters.map(matter => matter.result
-            ? { ...matter, files: conversation.jobFiles(targetThreadId, [matter.result]) } : matter) };
+        const results = work.matters.flatMap(m => [m, ...(m.replies ?? [])]).filter(item => item.result);
+        const files = Map.groupBy(conversation.jobFiles(targetThreadId, results.map(item => item.result)), f => f.eventId);
+        for (const item of results) item.files = files.get(item.result) ?? [];
+        return { ...work, files: conversation.jobFiles(targetThreadId, legacy, s) };
       }
       case "contact": case "contactFile": case "contactSearch": case "stopTet": return readContact(method, space, p, signal);
       case "catalog": {
@@ -813,6 +813,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           if (spaceId !== "personal" || lib.spaceOf(ref, { requireAssignment: true }) === "personal")
             assignments.push({ ref, spaceId });
         }
+        assistant.background.labelHelpers(assignments, visibleMatter);
         const history = lib.threads(s);
         const files = lib.items(s).map(({ id, spaceId, name, createdAt, kind, revisionId }) =>
           ({ id, spaceId, name, createdAt, kind, revisionId }));
@@ -1003,7 +1004,12 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       case "writeMatter": {
         const ref = available(conversation.contact());
         available(home.ready && ref.threadId === p.targetThreadId);
-        return modified(await assistant.background.onCard(p, visibleMatter, signal));
+        return modified(await assistant.background.onCard(p, id => {
+          const spaces = lib.spaces();
+          return granted(home) && home.ready && conversation.contact()?.threadId === ref.threadId &&
+            spaces.some(space => space.id === s && !space.archived && (id === s ||
+              (space.seesOthers && spaces.some(other => other.id === id && other.visibleToOthers))));
+        }, signal));
       }
       case "respondTet": return modified(await readContact(method, space, p, signal, ownerRequest));
       case "resolveIntegrationAction":

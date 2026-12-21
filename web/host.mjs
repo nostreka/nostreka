@@ -115,8 +115,9 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
     if (catalog?.contact?.environmentId === environmentId) linked.add(catalog.contact.threadId);
     for (const row of host.threads.values()) {
       if (row.nested || linked.has(row.id)) continue;
-      const spaceId = catalog?.threadSpaces[JSON.stringify([environmentId, row.id])];
-      add({ environmentId, threadId: row.id, spaceId, title: row.title, date: row.lastMessageAt,
+      const key = JSON.stringify([environmentId, row.id]);
+      const spaceId = catalog?.threadSpaces[key];
+      add({ environmentId, threadId: row.id, spaceId, hiddenHelper: catalog?.hiddenHelpers?.[key], title: row.title, date: row.lastMessageAt,
         agents: row.tabs?.filter(tab => tab.kind === "agent").map(tab => ({ threadId: tab.childId, title: tab.title })),
         waiting: row.pendingRuntimeRequest, running: busy(row) || !!row.runningSubagentCount,
         unread: row.unread, archived: !!row.archivedAt });
@@ -214,7 +215,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       taskLinks: catalog?.taskLinks, decisions: catalog?.decisions, decisionsPartial: catalog?.decisionsPartial,
       contactWaiting: waiting ?? catalog?.contactWaiting };
     if (homeOnly) return { environments: [], threads: [], home: !!catalog, homeId: catalog?.homeEnvironmentId, ...inbox,
-      contact: catalog?.contact, spaces: catalog?.spaces, assignments: catalog?.assignments,
+      contact: catalog?.contact, spaces: catalog?.spaces, assignments: catalog?.assignments, hiddenHelpers: catalog?.hiddenHelpers,
       history: catalog?.history, files: catalog?.files, feeds: catalog?.feeds };
     return { ...threadNavigation(pool.hosts, primary, catalog, !!tet), ...inbox };
   }
@@ -359,6 +360,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     const { spaceId, threadId, mode, readOnly, environmentId } = v.state;
     const host = pool.hosts.get(environmentId);
     const call = (name, input) => app.call(id, name, input, transfer ?? { signal, operationId: data.operationId });
+    if (homeOnly && mode === "spaces" && method === "addToChats") return call(method, params);
     if (!v.pagesOnly && method === "resolveIntegrationAction") return call(method, params);
     if (!v.pagesOnly && method === "stopListedThread") return app.stopListedThread(params);
     if (mode === "space") {

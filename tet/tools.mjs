@@ -101,12 +101,11 @@ const actions = {
       offset: z.int().nonnegative().optional(), cursor: z.string().min(1).max(4096).optional() }),
   start_matter: tool("For an existing agent thread, pass environmentId and threadId instead of title and brief. This links the thread without sending anything. Then use write_to_matter or stop_matter with the returned id. For a new helper, supply title and brief. Hand work that needs a computer, takes more than a minute or two, waits on the outside world or produces a document to a helper on a ready work host. The brief carries the facts you already know that the work needs, the required result, constraints, sources and limits. Files attached to this message go with it; name earlier attachments of this conversation in files instead. Language is the person's, for the helper's reports.",
     { environmentId: key, threadId: key.optional(), title: text.max(160).optional(), brief: text.optional(),
-      handover: z.boolean().optional().describe("True when the person asks you to open a thread they will lead themselves, for example 'odpal mi wątek'."),
+      threadOnly: z.boolean().optional().describe("True when the person asks you to open a separate thread for them, for example 'odpal mi wątek'."),
       language: z.enum(["pl", "en"]).optional(), files, tell,
       idea: key.optional().describe("The eventId of your suggestion when the person asked for this work because of it. Its result is then recorded on the suggestion.") }, true),
   write_to_matter: tool("Write to a matter's helper by matter ID. Only set answer when passing the person's answer to an open question. Other messages leave the question open. Otherwise it is a correction to the running turn or a new turn. It never answers an approval. Name attachments of this conversation in files.",
     { id: key, text, answer: z.boolean().optional(),
-      handBack: z.boolean().optional().describe("True only when the person asks you to take over and finish the work for them."),
       answers: z.record(z.string(), z.union([z.string().max(4000), z.array(z.string().max(4000)).max(16)])).optional(), files, tell }, true),
   read_matter: tool("Read a matter by ID: its state, pending question, recent runs with their reports, recent writes with revisions, and counts of older entries. For one of your suggestions, pass the eventId of its message to read its idea: the sources, your guess at why it helps and what came of it.",
     { id: key }),
@@ -127,7 +126,7 @@ export function parseCall(name, input) {
   if (!result.success || JSON.stringify(result.data).length > 256_000) fail(400, "Invalid Tet tool arguments.");
   const args = result.data;
   if (name === "start_matter" && (args.threadId ? args.title || args.brief || args.files || args.idea || args.language ||
-      args.handover !== undefined : !args.title || !args.brief)) {
+      args.threadOnly !== undefined : !args.title || !args.brief)) {
     fail(400, "Provide either a threadId or a new title and brief.");
   }
   if (name === "threads" && (args.threadId ? !args.environmentId || args.status : args.cursor)) {

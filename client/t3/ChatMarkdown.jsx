@@ -140,9 +140,29 @@ export const CHAT_MARKDOWN_COMPONENTS = {
     return <ol {...props} start={start} style={orderedListGutterStyle(itemValues, start)} />;
   },
   pre: MarkdownCodeBlock,
-  table: ({ children }) => <div className="md-table chat-markdown-table-container" role="region"
-    aria-label={t("Table", "Tabela")} tabIndex={0}><table>{children}</table></div>,
+  table: MarkdownTable,
 };
+
+function MarkdownTable({ children }) {
+  const box = useRef(null);
+  useEffect(() => {
+    const node = box.current;
+    const update = () => {
+      node.classList.toggle("more-left", node.scrollLeft > 1);
+      node.classList.toggle("more-right", node.scrollWidth - node.clientWidth - node.scrollLeft > 1);
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    observer.observe(node.firstChild);
+    node.addEventListener("scroll", update);
+    return () => {
+      observer.disconnect();
+      node.removeEventListener("scroll", update);
+    };
+  }, []);
+  return <div ref={box} className="md-table chat-markdown-table-container" role="region"
+    aria-label={t("Table", "Tabela")} tabIndex={0}><table>{children}</table></div>;
+}
 
 const WRITTEN_NUMBER = /[ \t]*(\d{1,9})[.)]/y;
 function keepListNumbers() {

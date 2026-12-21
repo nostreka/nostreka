@@ -2,18 +2,18 @@
 import { createRef, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { ArrowDown, ArrowLeft, ChevronDown, Columns2, Ellipsis, Eye, Folder, Layers, MessageSquare, Minimize2, PanelRight, SquareArrowOutUpRight, Server, SquareTerminal, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ChevronDown, Columns2, Ellipsis, Eye, Folder, Layers, MessageSquare, MessagesSquare, Minimize2, PanelRight, SquareArrowOutUpRight, Server, SquareTerminal, X } from "lucide-react";
 import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
 import { useTimelineFollow } from "../t3/useTimelineFollow";
 import { report, request, run, t } from "./ui.js";
 import { chooseSpace, currentSpace, notifications } from "./spaces.js";
 import { withGuidance } from "./guidance-data.js";
 import { GuidanceRequests } from "./guidance-cards.jsx";
-import { useMatterRows } from "./matters.jsx";
+import { FollowUp, Helpers } from "./matters.jsx";
 import { Requests } from "./requests.jsx";
 import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
-import { foldWork, switchView, withWorkLog } from "./details.js";
+import { conversationContent, foldWork, helperAuthors, switchView, withWorkLog } from "./details.js";
 import { linkedFile } from "./file-links.js";
 import { openReference, Record, Tool, useOfflineGrace } from "./controls.jsx";
 import { MessagesTimeline, keyExtractor as rowKey } from "../t3/MessagesTimeline.jsx";
@@ -28,7 +28,7 @@ import tetIdle from "../../overlay/src/zen/images/tet.svg";
 import tetWorking from "../../overlay/src/zen/images/tet-working.svg";
 import tetAsking from "../../overlay/src/zen/images/tet-asking.svg";
 
-function Header({ state, details, select, canDetail, preview, toggle, focus, panel, togglePanel, links, composer }) {
+function Header({ state, details, select, canDetail, preview, toggle, focus, panel, togglePanel, links, composer, helpersOpen, toggleHelpers, waiting, working }) {
   const { mode, title, recordKind, host, offline, tetPopover } = state;
   const tet = mode === "tet";
   const web = state.platform === "web";
@@ -49,7 +49,8 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
   const showOffline = offline && !state.quiet;
   const subtitle = tet ? showOffline ? "Offline" : state.loading && !state.quiet ? t("Connecting…", "Łączenie…") :
     state.requests.length ? t("Waiting for you", "Czeka na Ciebie") :
-    state.running ? t("Working…", "Pracuję…") : t("Online", "Dostępny") : [source || host, details && state.readOnly && state.model,
+    state.running ? t("Working…", "Pracuję…") : t("Online", "Dostępny") : [source || host,
+    details && state.readOnly && state.model,
     state.archived && t("Archived", "Archiwum")].filter(Boolean).join(" · ");
   const space = !tet && state.libraryAvailable && state.spaces.filter(s => !s.archived).length > 1 && currentSpace(state);
   const busy = state.running || state.requests.length > 0;
@@ -94,6 +95,14 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
       {tet && <GuidanceButton state={state} />}
     </div>
     {preview ? <button className="return" onClick={toggle}><MessageSquare />{t("Thread", "Wątek")}</button> : <>
+      {toggleHelpers && <button className="helpers-toggle" aria-pressed={helpersOpen} onClick={toggleHelpers}
+        title={t("Helpers", "Pomocnicy")}>
+        {helpersOpen ? <><ArrowLeft aria-hidden />{t("Back to Tet", "Wróć do Teta")}</> : <>
+          <MessagesSquare aria-hidden /><span>{t("Helpers", "Pomocnicy")}</span>
+          {!!working && <strong role="status">{working + t(" working", " w toku")}</strong>}
+          {!!waiting && <strong role="status">{waiting + t(" waiting", " czeka")}</strong>}
+        </>}
+      </button>}
       {state.inspectable && <ProResults state={state} links={links} details={details} />}
       {toggle && <button className="view-preview" onClick={toggle} aria-label={t("Preview", "Podgląd")}><Eye /><span>{t("Preview", "Podgląd")}</span></button>}
       {canDetail && <div className="views" role="group" aria-label={t("Conversation view", "Widok rozmowy")}>
@@ -217,7 +226,7 @@ function Conversation({ ref, state }) {
   const container = useRef(null);
   const { requests, offline, readOnly, libraryAvailable, spaceId, feeds, recordKind } = state;
   const snapshot = useSyncExternalStore(state.guidance?.subscribe ?? noSubscription, state.guidance?.snapshot ?? emptyGuidance);
-  const messages = withGuidance(state.messages, snapshot?.data?.writes);
+  const messages = withGuidance(helperAuthors(state.messages, state), snapshot?.data?.writes);
   const scroll = useRef(null);
   const composer = useRef(null);
   const requestList = useRef(null);
@@ -294,20 +303,71 @@ function Conversation({ ref, state }) {
     if (folds.length) setOpen(new Set([...open, ...folds.map(fold => fold.id)]));
   }
   const liveWork = showWork && state.running && !offline && !requests.length && state.activity === "running" && state.activeTurn;
-  const [composing, setComposing] = useState(!!state.draft?.text);
-  const rows = useMatterRows(showWork ? buildTimelineRows(allRows, open, liveWork) : foldWork(allRows, open),
-    state.matters, state.integrationActions, composing || state.running || messages.some(m => m.streaming));
-  const updates = libraryAvailable && !!(state.jobsPartial || state.jobs?.length || remaining.length);
+  const { rows, helpers, waiting } = conversationContent(
+    showWork ? buildTimelineRows(allRows, open, liveWork) : foldWork(allRows, open), state);
+  // A result can arrive while the person is reading older messages. Keep their place
+  // and let the existing jump control take them to the first new answer.
+  const [unseen, setUnseen] = useState([]);
+  const lastDelivery = useRef(null);
+  const nextReply = unseen.find(id => rows.some(row => row.id === id && !row.helper?.added));
+  const resultNode = id => {
+    const card = scroll.current.querySelector('[data-message="' + CSS.escape(id) + '"]');
+    return card?.querySelector(".followups:not([hidden]) [data-result]:last-child") ?? card;
+  };
+  useLayoutEffect(() => {
+    if (!tet || state.loading || !state.matters) return;
+    const replies = rows.filter(row => row.helper);
+    const previous = lastDelivery.current;
+    lastDelivery.current = new Map(replies.map(row => [row.id, row.latestAt]));
+    if (!previous) return;
+    const last = Math.max(0, ...previous.values());
+    const fresh = replies.filter(row => !row.helper.added &&
+      (previous.has(row.id) ? previous.get(row.id) < row.latestAt : !latest && row.latestAt > last));
+    if (fresh.length) setUnseen(ids => [...new Set([...ids, ...fresh.map(row => row.id)])]);
+  }, [state.matters, state.loading, latest]);
+  useLayoutEffect(() => {
+    if (!nextReply) return;
+    const node = resultNode(nextReply);
+    if (!node) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setUnseen(ids => ids.filter(id => id !== nextReply));
+    }, { root: scroll.current });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [nextReply, state.matters]);
+  function jumpToReply() {
+    const target = resultNode(nextReply);
+    target?.scrollIntoView({ block: "start" });
+    target?.closest("article")?.focus({ preventScroll: true });
+    scrolled();
+    setUnseen(ids => ids.filter(id => id !== nextReply));
+  }
+  const [address, setAddress] = useState(null);
+  const drafts = useMemo(() => new Map(), [state.threadId, state.spaceId, state.accessRevision]);
+  const recipient = address?.drafts === drafts ? address.helper : null;
+  const [showHelpers, setShowHelpers] = useState(false);
+  const jobs = libraryAvailable && !!(state.jobsPartial || state.jobs?.length);
+  const hasHelpers = tet && !!(helpers.length || jobs);
+  const working = helpers.filter(m => m.state === "working").length +
+    (jobs ? state.jobs?.filter(job => job.running).length ?? 0 : 0);
+  const updates = libraryAvailable && !!(remaining.length || (!tet && jobs));
   const empty = !rows.length && !requests.length && !state.running && !updates && !offline && !state.error;
   const flags = { offline, readOnly, libraryAvailable, spaceId, feeds, recordKind, isDocument,
-    threadId: state.threadId, canFork: state.canFork };
+    tet, threadId: state.threadId, canFork: state.canFork };
   const signature = JSON.stringify(flags);
   const artifacts = useMemo(() => messages.flatMap(m => m.historical ? [] : m.files || [])
-    .concat(state.matters?.flatMap(m => m.files ?? []) ?? []), [messages, state.matters]);
+    .concat(state.matters?.flatMap(m => [
+      ...(m.replies ?? []).flatMap(reply => reply.own ? [] : reply.files ?? []),
+      ...(m.result && !m.replies?.some(reply => reply.result === m.result) ? m.files ?? [] : []),
+    ]) ?? []), [messages, state.matters]);
   const visuals = artifacts.filter(canPreview).reverse();
   const selected = visuals.find(f => fileKey(f.ref) === selection.key);
   const original = tab?.original && visuals.find(f => fileKey(f.ref) === tab.original);
   const preview = !!selected && !!selection.shown && selection.access === state.accessRevision && !offline;
+  const helpersOpen = hasHelpers && showHelpers && !preview;
+  useLayoutEffect(() => {
+    if (!hasHelpers || state.focusId) setShowHelpers(false);
+  }, [hasHelpers, state.focusId, state.accessRevision]);
   const overlay = panelOpen && !preview && (full || !wide);
   useLayoutEffect(() => {
     if (overlay) container.current.querySelector(".pro-panel .panel-bar button:enabled:not(.maximize)")?.focus();
@@ -360,8 +420,24 @@ function Conversation({ ref, state }) {
     ...tabLinks(state, openTab, current),
     messages: () => current.current.messages,
     guidanceState: () => current.current.state,
+    showHelper: id => setShowHelpers(id),
+    askHelper(helper) {
+      composer.current?.flushDraft();
+      requestList.current?.hide(false);
+      setAddress({ helper, drafts });
+    },
+    resizeMessage(node, resize) {
+      const row = node.closest("[data-result], article");
+      const pane = scroll.current;
+      const inset = row.hasAttribute("data-result") ? row.closest("article").querySelector(".reply-header").offsetHeight : 0;
+      const top = Math.max(row.getBoundingClientRect().top, pane.getBoundingClientRect().top + inset);
+      flushSync(resize);
+      pane.scrollTop += row.getBoundingClientRect().top - top;
+      scrolled();
+    },
     reply: !readOnly && (reply => {
       requestList.current?.hide();
+      setAddress(null);
       composer.current?.reply(reply);
     }),
     restore: (message, withdrawOnly) => composer.current?.restore(message, withdrawOnly),
@@ -378,7 +454,7 @@ function Conversation({ ref, state }) {
       }
       showPreview(key, point);
     },
-  }), [state.guidance, state.environmentId, state.threadId, state.host, state.accessRevision, state.readRevision, !!state.threadTabs, readOnly, offline, openTab]);
+  }), [state.guidance, state.environmentId, state.threadId, state.host, state.accessRevision, state.readRevision, !!state.threadTabs, readOnly, offline, openTab, drafts, scrolled]);
   function select(show) {
     if (show === details) return;
     position.current = switchView(scroll.current, position.current, () => flushSync(() => setDetails(show)));
@@ -471,7 +547,7 @@ function Conversation({ ref, state }) {
     draft(next) { composer.current?.replace(next); },
     comment,
     flushDraft() { composer.current?.flushDraft(); },
-    draftStatus() { return composer.current?.draftStatus(); },
+    draftStatus() { return recipient ? null : composer.current?.draftStatus(); },
     currentDraft() { return composer.current?.currentDraft(); },
   }));
 
@@ -489,9 +565,9 @@ function Conversation({ ref, state }) {
   const fresh = state.platform === "web" && empty && !tet && !state.threadId && !recordKind && !state.loading && !readOnly;
   const scene = preview ? " previewing" : showWork ? " detailed" : "";
   return <div ref={container} className={"conversation" + scene + (isDocument ? " document" : "") + (empty ? " blank" : "") + (fresh ? " new-thread" : "")}
-    onDragEnter={e => { if (!e.target.closest(".pro-panel, .request-stack, .matter") && !container.current.querySelector("footer .answering")) drop.onDragEnter(e); }}
+    onDragEnter={e => { if (!e.target.closest(".pro-panel, .request-stack, .helpers, .matter") && !container.current.querySelector("footer .answering")) drop.onDragEnter(e); }}
     onDragOver={e => {
-      if (e.target.closest(".pro-panel, .matter") || container.current.querySelector("footer .answering")) {
+      if (e.target.closest(".pro-panel, .helpers, .matter") || container.current.querySelector("footer .answering")) {
         if (e.dataTransfer.types.includes("Files")) e.preventDefault();
       } else drop.onDragOver(e);
     }} onDragLeave={drop.onDragLeave}
@@ -499,7 +575,7 @@ function Conversation({ ref, state }) {
       if (e.dataTransfer.types.includes("Files")) {
         if (e.target.closest(".request-stack, .matter .answer-dock")) { setDrag(false); return; }
         e.stopPropagation();
-        if (e.target.closest(".pro-panel, .matter") || container.current.querySelector("footer .answering")) {
+        if (e.target.closest(".pro-panel, .helpers, .matter") || container.current.querySelector("footer .answering")) {
           e.preventDefault();
           setDrag(false);
           return;
@@ -525,38 +601,49 @@ function Conversation({ ref, state }) {
       }
     }}
     onKeyDown={event => {
+      if (helpersOpen && !overlay && event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+        event.preventDefault();
+        setShowHelpers(false);
+        container.current.querySelector(".helpers-toggle")?.focus();
+      }
       if (preview && !event.defaultPrevented && event.key === "Escape" && !event.nativeEvent.isComposing) {
         event.preventDefault();
         hidePreview();
       }
     }}>
     <Header state={state} links={links} composer={composer} focus={focusComposer} details={detailed} select={select} canDetail={canDetail} preview={preview}
+      helpersOpen={helpersOpen} waiting={waiting} working={working}
+      toggleHelpers={hasHelpers && (() => { if (overlay) closePanel(false); setShowHelpers(!helpersOpen); })}
       panel={panelOpen} togglePanel={canInspect ? togglePanel : null}
       toggle={preview ? hidePreview : visuals.length && !offline ? () => showPreview(fileKey((selected || visuals[0]).ref)) : null} />
     <div className={"conversation-body" + (overlay ? " overlay-panel" : "")}>
       <div className="main-thread" inert={!!overlay}>
-        <div className="workspace-area">
+        {hasHelpers && <Helpers key={state.accessRevision} visible={helpersOpen} target={typeof showHelpers === "string" ? showHelpers : null} helpers={helpers} waiting={waiting} working={working}
+          state={state} links={links} openTab={openTab} />}
+        <div className="workspace-area" inert={helpersOpen}>
           <div className="timeline" inert={!!preview} aria-hidden={!!preview}>
             <div className="scroll" ref={scroll} onScroll={scrolled} tabIndex={0} role="region"
               aria-label={isDocument ? t("Document", "Dokument") : t("Conversation", "Rozmowa")}>
               <div className="column">
                 {state.hasOlder && <button className="older" disabled={offline}
                   onClick={e => run(e.currentTarget, () => request("older"))}>{t("Load earlier messages", "Pokaż wcześniejsze wiadomości")}</button>}
-                <MessagesTimeline rows={rows} matterProps={{ state, openTab }} open={open} toggle={toggle} flags={flags} links={links}
+                <MessagesTimeline rows={rows} state={state} open={open} toggle={toggle} flags={flags} links={links}
                   team={canInspect ? openTeam : null} plan={state.workspace?.plan} signature={signature} focusId={state.focusId} />
                 {empty && <div className="empty" role="status">{state.loading ? t("Loading conversation…", "Wczytywanie rozmowy…") :
                   isDocument ? t("Empty document", "Pusty dokument") : readOnly ? t("No messages available.", "Brak dostępnych wiadomości.") :
                   tet ? t("What’s on your mind?", "O czym myślisz?") : t("Send a message to start the conversation.", "Napisz wiadomość, żeby rozpocząć rozmowę.")}</div>}
                 {updates && <div className="updates">
-                  {state.jobsPartial && <small className="warning" role="status">{t("Some computers couldn’t report their jobs.", "Nie udało się pobrać zadań ze wszystkich komputerów.")}</small>}
+                  {!tet && state.jobsPartial && <small className="warning" role="status">{t("Some computers couldn’t report their jobs.", "Nie udało się pobrać zadań ze wszystkich komputerów.")}</small>}
                   <Record identity={JSON.stringify([state.jobs, state.notifications, offline])}
-                    render={() => [...notifications({ notifications: remaining }), ...(state.jobs || []).map(job => work(job, offline))]} />
+                    render={() => [...notifications({ notifications: remaining }), ...(tet ? [] : state.jobs || []).map(job => work(job, offline))]} />
                 </div>}
               </div>
             </div>
             {!isDocument && <TimelineMinimap scroll={scroll} rows={rows} />}
             {!readOnly && <ReplySelection scroll={scroll} reply={links.reply} />}
-            {!latest && !isDocument && <Tool label={t("Jump to latest", "Do ostatniej wiadomości")} className="latest" icon={ArrowDown} action={() => bottom(true)} />}
+            {nextReply ? <button className="latest new-helper-reply" aria-live="polite" onClick={jumpToReply}>
+              <ArrowDown aria-hidden />{t("New helper reply", "Nowa odpowiedź pomocnika")}</button> :
+              !latest && !isDocument && <Tool label={t("Jump to latest", "Do ostatniej wiadomości")} className="latest" icon={ArrowDown} action={() => bottom(true)} />}
           </div>
           {preview && <Preview file={selected} files={visuals} change={showPreview} links={links} position={selection.position}
             marking={!!selection.marking && !readOnly} setMarking={marking => setSelection({ ...selection, marking })}
@@ -565,16 +652,22 @@ function Conversation({ ref, state }) {
               composer.current?.mark(p);
             }} readOnly={readOnly} />}
         </div>
-        <footer className="column">
+        <footer className="column" inert={helpersOpen}>
           <Status state={state} focus={focusComposer} isDocument={isDocument} live={liveWork && !preview} />
           <Queue key={"queue-" + state.accessRevision} messages={queue} state={state} composer={composer} />
           <Requests ref={requestList} key={state.accessRevision} state={state} composer={composer} preview={preview} links={links}
-            visible={visible} showThread={() => {
+            visible={visible && !helpersOpen} showThread={() => {
+              setAddress(null);
               if (preview) hidePreview();
               if (overlay) closePanel(false);
             }} />
           {state.guidance && <GuidanceRequests state={state} />}
-          {!readOnly && <Composer ref={composer} onComposing={setComposing} state={state} sent={bottom} onPoint={setPoint} jump={links.jump}
+          {!readOnly && recipient && <FollowUp key={recipient.id} helper={recipient} state={state} drafts={drafts}
+            close={() => {
+              setAddress(value => value === address ? null : value);
+              requestAnimationFrame(focusComposer);
+            }} />}
+          {!readOnly && <Composer ref={composer} state={state} history={messages} sent={bottom} onPoint={setPoint} jump={links.jump}
             preview={ref => showPreview(fileKey(ref))} />}
         </footer>
       </div>

@@ -1,5 +1,55 @@
 // SPDX-License-Identifier: MPL-2.0
 
+// Mutable job state belongs in Helpers. Only a delivered reply joins the conversation.
+export function needsReply(matter) {
+  return !matter.stopping && ["question", "approval", "takeover"].includes(matter.state);
+}
+
+export function conversationContent(messages, { matters = [], integrationActions = [], hasOlder }) {
+  const events = integrationActions.map(action => ({ id: "integration/" + action.id, action, at: Date.parse(action.createdAt) }));
+  const start = hasOlder ? Date.parse(messages[0]?.createdAt) : -Infinity;
+  for (const matter of matters) {
+    const { id, title, thread, replies = [], state, stopping, added, adopted, runId } = matter;
+    // The first delivery anchors the whole exchange. A follow-up never moves it past Tet's later answers.
+    const first = replies.findIndex(r => !r.own);
+    if (!thread || first < 0 || replies[first].at < start) continue;
+    const reply = replies[first];
+    const last = replies.findLast(r => !r.own);
+    const current = last.id === "matter/" + id + "/" + runId;
+    const action = added || stopping || state === "cancelled" ? "thread" :
+      !current || needsReply(matter) || state !== "done" ? "activity" : "reply";
+    events.push({ id: reply.id, at: reply.at, reply: added ? { id: reply.id, at: reply.at } : reply,
+      followups: added ? [] : replies.slice(first + 1), latestAt: added ? reply.at : last.at,
+      helper: { id, title, thread, action, added, adopted, runId, requestId: matter.request?.id } });
+  }
+  const rows = events.length ? [] : messages;
+  if (events.length) {
+    events.sort((a, b) => a.at - b.at);
+    let next = 0;
+    for (const message of messages) {
+      const at = Date.parse(message.createdAt);
+      while (next < events.length && events[next].at < at) rows.push(events[next++]);
+      rows.push(message);
+    }
+    rows.push(...events.slice(next));
+  }
+  return { rows, helpers: matters.toReversed(), waiting: matters.filter(needsReply).length };
+}
+
+export function helperAuthors(messages, { helper, environmentId, threadId }) {
+  if (!helper) return messages;
+  const sent = new Set(helper.tetMessages);
+  const replies = new Set(helper.replyIds);
+  return messages.map(message => {
+    if (message.role !== "user" || message.ref?.source !== "seszat" ||
+        message.ref.environmentId !== environmentId || message.ref.threadId !== threadId) return message;
+    if (replies.has(message.id)) return { ...message, text: message.text?.replace(/^Revision \d+\.\r?\n/, "") };
+    if (!sent.has(message.answerMessageId ?? message.id)) return message;
+    const text = message.text?.replace(/^(?:Revision \d+ from Tet\. Keep the existing limits\.|Tet delegated this matter\. This brief is revision 1 and the full scope\.(?: Write your reports for the person in (?:Polish|English)\.)?)\r?\n/, "");
+    return { ...message, text, agent: true, author: "Tet", fromTet: true };
+  });
+}
+
 export function withWorkLog(messages, groups) {
   if (!groups?.length) return messages;
   const rows = [];

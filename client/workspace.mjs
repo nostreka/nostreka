@@ -439,11 +439,13 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   }
   // A card's result files come with the card. The home keeps them under its result ID.
   function matterFiles(v, matter) {
-    return matter.files?.map(({ id, name, mime }) => ({ id, name, mime, ref: { ...v.ref, messageId: matter.result, fileId: id } }));
+    return matter.files?.map(file => ({ ...file, ref: { ...v.ref, messageId: matter.result, fileId: file.id } }));
   }
   function matterResult(v, messageId) {
-    const matter = contactWork(v)?.matters?.find(matter => matter.result === messageId);
-    if (matter) return { id: messageId, ref: { ...v.ref, messageId }, files: matterFiles(v, matter) };
+    for (const matter of contactWork(v)?.matters ?? []) {
+      const result = matter.result === messageId && matter.files?.length ? matter : matter.replies?.find(reply => reply.result === messageId);
+      if (result) return { id: messageId, ref: { ...v.ref, messageId }, files: matterFiles(v, result) };
+    }
   }
 
   function canManageStorage(v) {
@@ -478,8 +480,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     v.lastTabs = host?.threads.get(v.ref?.threadId)?.tabs;
     // A Tet grant names the jobs. Only an independent work-host session
     // supplies their live pages and opens the viewer.
-    const matters = contactWork(v)?.matters?.map(matter => matter.result
-      ? { ...matter, files: matterFiles(v, matter) } : matter);
+    const withFiles = item => item.result ? { ...item, files: matterFiles(v, item) } : item;
+    const matters = contactWork(v)?.matters?.map(matter => ({
+      ...withFiles(matter), replies: matter.replies?.map(withFiles),
+    }));
     const jobThreads = !homeOffline && !v.contactOffline && !readOnly(v) && contactWork(v)?.jobThreads;
     const pages = native && jobThreads && jobThreads.flatMap(job => {
       const worker = hosts.get(job.environmentId);
@@ -497,6 +501,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       threadTabs, threadTab: v.threadTab, parentThreadId: v.parentThreadId, nativeTabs: !!native, jobThreads: jobThreads || undefined,
       readRevision: threadRead(v)?.revision,
       matters,
+      helper: direct(v) && !homeOffline ? catalog?.assignments.find(a => a.spaceId === spaceId && same(a.ref, v.ref))?.helper : undefined,
       integrationActions: v.mode === "tet" && catalog?.contact && !homeOffline ?
         catalog.integrationActions?.filter(a => a.origin?.threadId === catalog.contact.threadId) : undefined,
       pageRevision: v.mode === "tet" ? catalog?.pageRevision : undefined,
@@ -731,7 +736,13 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     homeOffline = false;
     const { owner, unreadEvents = [], ...metadata } = next;
     placement.clear();
-    for (const { ref, spaceId } of next.assignments) placement.set(threadKey(ref), spaceId);
+    // Keep every helper in the access and search indexes. Only the default chat list uses this flag.
+    const hiddenHelpers = {};
+    for (const { ref, spaceId, helper, hiddenHelper } of next.assignments) {
+      const key = threadKey(ref);
+      placement.set(key, spaceId);
+      if (helper || hiddenHelper !== undefined) hiddenHelpers[key] = helper ? !helper.adopted && !helper.added : hiddenHelper;
+    }
     // A shell snapshot can arrive before the catalog. Only a thread included in
     // this lookup can safely inherit Personal in a mixed list.
     listed = Object.fromEntries(threads.map(ref => {
@@ -746,7 +757,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       return { ...space, hue: space.id === "personal" ? 215 : hue };
     });
     emit("catalog", { catalog: { ...metadata, unread: unreadEvents.length, remote: homeConfig.remote, spaces,
-      threadSpaces: listed, account: hash([owner, next.homeEnvironmentId]) } });
+      threadSpaces: listed, hiddenHelpers, account: hash([owner, next.homeEnvironmentId]) } });
     for (const v of views.values()) {
       resolveContact(v);
       if (v.mode !== "space" && !next.spaces.some(space => space.id === currentSpace(v))) {
@@ -1388,6 +1399,17 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     }
   }
 
+  // A split portal uses a temporary home view because the worker has no Tet catalog.
+  async function addHelper(space, ref, { matterId, commandId }, signal) {
+    const helper = catalog?.assignments.find(a => a.spaceId === space && same(a.ref, ref))?.helper;
+    if (homeOffline || !catalog?.contact || !matterId || helper?.matterId !== matterId ||
+        !catalog.spaces.some(s => s.id === space && !s.archived)) fail(409, "This matter changed.");
+    const result = await library("writeMatter", space, { targetThreadId: catalog.contact.threadId,
+      id: matterId, spaceId: space, commandId, addToChats: true }, signal);
+    await refresh();
+    return result;
+  }
+
   async function respond(v, params, cancel) {
     const { requestId, threadId, answers, decision, feedback, files = [], questionIds = [], dismiss } = params;
     const space = currentSpace(v);
@@ -1409,6 +1431,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       return row;
     }
     check();
+    if (params.addToChats === true && direct(v)) return addHelper(space, v.ref, params, signal);
     if (params.matterId) {
       const card = contactWork(v)?.matters?.find(m => m.id === params.matterId);
       if (!card || (!card.thread && !params.stop) || !Array.isArray(files) || files.length > 100)
@@ -1418,7 +1441,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       check();
       const result = await library("writeMatter", space, { targetThreadId: threadId, id: card.id, spaceId: card.spaceId,
         commandId: params.commandId, runId: params.runId, requestId, decision, stop: params.stop,
-        text: params.text, answers, files: uploads }, signal);
+        addToChats: params.addToChats === true, text: params.text, answers, files: uploads }, signal);
+      if (params.addToChats === true) await refresh();
       clearTimeout(v.workSync?.retry);
       v.workSync = null;
       push(v);
@@ -1582,6 +1606,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   async function call(id, method, params = {}, transfer) {
     const v = views.get(id);
     if (!v) fail(409, "Reopen this view.");
+    if (method === "addToChats" && v.mode === "spaces") {
+      const signal = AbortSignal.any([v.cancel.signal, access.signal, ...(transfer?.signal ? [transfer.signal] : [])]);
+      return addHelper(currentSpace(v), liveRef(params.environmentId, params.threadId), params, signal);
+    }
     if (method === "resolveIntegrationAction") {
       const signals = [v.cancel.signal, access.signal];
       if (transfer?.signal) signals.push(transfer.signal);

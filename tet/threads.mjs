@@ -86,7 +86,7 @@ export function agentThreads({ readers, work, lib, conversation, matters }) {
         const { host, ref } = entry;
         if (host.lineage.parents.get(ref.threadId) !== false || (status && entry.status !== status)) continue;
         const matter = known.get(ref.threadId);
-        if (matter && (!matter.adopted || matter.spaceId !== lib.spaceOf(ref))) continue;
+        if (matter && (!matter.added || matter.spaceId !== lib.spaceOf(ref))) continue;
         rows.push({ ...entry, matterId: matter?.id });
       }
     }

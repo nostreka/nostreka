@@ -93,6 +93,11 @@ test("an answer keeps its message ID and file without exposing a provider path",
   assert.equal(messages[0].files[0].id, file.id);
   projection.visibleTurnItems.shift();
   assert.doesNotMatch(transcript(projection, "host").messages[0].text, /userdata/);
+  // A synchronous reply still needs its sender ID without changing its navigation target.
+  projection.visibleTurnItems = [{ sourceThreadId: thread.id, sourceItemId: "question-item", item: { ...question, updatedAt: at } }];
+  const [reply] = transcript(projection, "host").messages;
+  assert.equal(reply.id, "question-item");
+  assert.equal(reply.answerMessageId, message.messageId);
 });
 
 // A matter check the home sends to Tet must never show as the person's message.

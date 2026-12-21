@@ -39,6 +39,8 @@ import {
   browserStarted,
   browserRequest,
   browserStopped,
+  browserConnected,
+  updateBrowserAccess,
   endBrowserAccess,
   browserAccess,
   browserGrantEpoch,
@@ -1532,6 +1534,7 @@ function installPanel(win, button, locale) {
 }
 
 function connected(owner) {
+  browserConnected(owner);
   refreshFiles(owner, true);
   catalogChanged();
   for (const win of windows) {
@@ -1619,7 +1622,7 @@ function changed(owner, threads) {
   cancelBrowserPrompts();
   let refresh = false;
   for (const thread of threads.values()) {
-    endBrowserAccess(thread.id, false, owner, thread.activeRunId);
+    updateBrowserAccess(thread.id, owner);
     if (busy(thread) || thread.runningSubagentCount) showWork(owner, thread);
     else if (thread.settledAt || thread.archivedAt) closeSettled(owner, thread);
     else if (thread.latestRunId) refresh = true;
@@ -1634,7 +1637,7 @@ function changed(owner, threads) {
       }
       if (!view?.threadId || ownerOf(view) !== owner) continue;
       const removed = !owner.threads.has(view.threadId);
-      if (removed) endBrowserAccess(view.threadId, false, owner);
+      if (removed) updateBrowserAccess(view.threadId, owner);
       if (removed || threads.has(view.threadId)) mark(tab);
     }
   }
@@ -2181,6 +2184,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
       const saved = local.get(key);
       rows.push({ spaceId, title: past?.title || thread.title, source: owner.name, refs: past ? [ref, past.ref] : [ref],
         time: Date.parse(thread.lastMessageAt) || 0, preview: thread.preview, draft: saved?.draft,
+        shareUnavailable: !!(past || thread.archivedAt || thread.settledAt),
         closedId: saved?.closedId,
         status: owner.ready ? status(thread) : "offline", unread: thread.unread,
         async open(hit) {
@@ -2563,7 +2567,7 @@ export function keepVisible(tab) {
 
 function closeSettled(owner, thread, { includeInspectors = false, skipSessionStore = false } = {}) {
   if (!owner.ready || busy(thread)) return;
-  endBrowserAccess(thread.id, true, owner);
+  endBrowserAccess(thread.id, owner);
   for (const win of windows) {
     for (const other of tabs(win)) {
       const view = viewFor(other);
@@ -2997,12 +3001,12 @@ function browserReason(owner, threadId) {
     !route.pending && route.device === fleet.recipient) ? null : "no-route";
 }
 
-// Only a user action in browser chrome can start a scoped browser channel.
+// Each run needs a fresh scoped channel for the tabs the user attached.
 export function activeBrowserRun(owner, threadId, runId) {
   return !!runId && !browserReason(owner, threadId) && owner.threads.get(threadId).activeRunId === runId;
 }
 
-export async function startBrowserAccess(owner, threadId, runId, access, watchUrl, onPrepared, personalTab = false) {
+export async function startBrowserAccess(owner, threadId, runId, access, onPrepared, personalTab = false) {
   const { environmentId, account } = owner;
   const routeId = owner.browserRouteId ?? owner.routeId;
   const fleet = sync.fleet;
@@ -3011,7 +3015,7 @@ export async function startBrowserAccess(owner, threadId, runId, access, watchUr
     (owner.browserRouteId ?? owner.routeId) === routeId && owner.account === account &&
     activeBrowserRun(owner, threadId, runId);
   if (!current()) throw new Error("Inactive browser request");
-  const grant = await broker("prepareBrowserTabs", { environmentId, routeId, threadId, runId, access, watchUrl, personalTab });
+  const grant = await broker("prepareBrowserTabs", { environmentId, routeId, threadId, runId, access, personalTab });
   const { browserId } = grant;
   const target = { environmentId, threadId, browserId };
   let started = false;
@@ -3023,7 +3027,7 @@ export async function startBrowserAccess(owner, threadId, runId, access, watchUr
     if ((await onPrepared(browserId)) !== true || !current()) return false;
     startingBrowsers.set(browserId, frame => current() && frame.environmentId === environmentId &&
       frame.scope?.threadId === threadId && frame.scope.runId === runId && frame.scope.access === access &&
-      frame.watchUrl === watchUrl && frame.personalTab === personalTab);
+      frame.personalTab === personalTab);
     await broker("startBrowserTabs", target);
     started = startingBrowsers.has(browserId) && current();
     return started;
@@ -3259,7 +3263,7 @@ function installThreadMenu(win, locale) {
   });
 }
 
-function installBrowserAccess(win, locale) {
+function installBrowserAccess(win, locale, pickThread) {
   const pl = /^pl\b|-PL$/i.test(locale);
   const doc = win.document;
   const headingText = pl ? "Karty agenta" : "Agent tabs";
@@ -3284,13 +3288,12 @@ function installBrowserAccess(win, locale) {
     return { tab, owner, threadId, runId: thread.activeRunId, title: thread.title };
   }
 
-  async function request({ tab, owner, threadId, runId, title }, source, watchUrl) {
+  async function request({ tab, owner, threadId, runId, title }) {
     if (browserPrompts.has(tab) || browserAccess(owner.environmentId, threadId)) return;
     if (!activeBrowserRun(owner, threadId, runId)) return;
     const epoch = browserGrantEpoch(owner, threadId, runId);
     const current = () => epoch.current() && !win.closed && tab.isConnected && !tab.closing && ownerOf(viewFor(tab)) === owner &&
-      sharedReference(tab)?.threadId === threadId && activeBrowserRun(owner, threadId, runId) &&
-      (!source || (source.isConnected && !source.closing && source.linkedBrowser.currentURI.spec === watchUrl));
+      sharedReference(tab)?.threadId === threadId && activeBrowserRun(owner, threadId, runId);
     if (!current()) return;
     const { promise, resolve } = Promise.withResolvers();
     const cancel = () => resolve(false);
@@ -3299,20 +3302,16 @@ function installBrowserAccess(win, locale) {
     const { signal } = listeners;
     win.addEventListener("unload", cancel, { signal });
     tab.addEventListener("TabClose", cancel, { signal });
-    source?.addEventListener("TabClose", cancel, { signal });
     const timer = win.setTimeout(cancel, 60000);
     let bar;
     try {
       await focusTab(win, tab);
       if (!current()) return;
-      await startBrowserAccess(owner, threadId, runId, source ? "watch" : "control", watchUrl, async () => {
+      await startBrowserAccess(owner, threadId, runId, "control", async () => {
         if (!current() || !tab.linkedPanel || win.gBrowser.selectedTab !== tab) return false;
-        const scope = source
-          ? (pl ? "Agent zobaczy stronę w osobnej karcie bez Twojej sesji" : "The agent can view this page in a separate tab without your session") +
-            " · " + watchUrl
-          : pl ? "Agent może otwierać i obsługiwać własne karty do końca tej tury."
-            : "The agent can open and control its own tabs until this turn ends.";
-        const allow = source ? (pl ? "Pokaż adres" : "Share URL") : (pl ? "Zezwól na karty" : "Allow tabs");
+        const scope = pl ? "Agent może otwierać własne karty i obsługiwać je w kolejnych turach."
+          : "The agent can open its own tabs and use them across turns.";
+        const allow = pl ? "Zezwól na karty" : "Allow tabs";
         bar = browserNotice(tab, owner.name + " · " + title + " · " + scope, [
           [pl ? "Anuluj" : "Cancel", cancel],
           [allow, () => resolve(true)],
@@ -3368,7 +3367,7 @@ function installBrowserAccess(win, locale) {
       else if (access.personal && access.isolated) destination += pl
         ? " · Profil agenta i udostępnione karty" : " · Agent profile and shared tabs";
       else if (access.personal) destination += pl ? " · Udostępniona karta" : " · Shared tab";
-      else destination += pl ? " · Profil agenta do końca tury" : " · Agent profile for this turn";
+      else destination += pl ? " · Profil agenta" : " · Agent profile";
       actions.push([pl ? "Zakończ dostęp" : "End access", access.end]);
     } else {
       destination = !reason || reason === "no-route" || reason === "stale"
@@ -3392,20 +3391,32 @@ function installBrowserAccess(win, locale) {
     }
   });
 
-  // A remote host can watch a fresh isolated tab, never the source tab.
-  return (popup, source) => {
-    const watchUrl = source.linkedBrowser.currentURI.spec;
-    let offered = false;
-    for (const parent of tabs(win)) {
-      const row = target(parent);
-      if (!row || browserPrompts.has(parent) || browserAccess(row.owner.environmentId, row.threadId)) continue;
-      const item = doc.createXULElement("menuitem");
-      item.label = (pl ? "Pokaż adres · " : "Share URL · ") + row.owner.name + " · " + row.title;
-      item.addEventListener("command", () => request(row, source, watchUrl));
-      popup.append(item);
-      offered = true;
-    }
-    return offered;
+  return (source, onPick) => {
+    const failed = () => {
+      if (!source.isConnected || source.closing || win.closed) return;
+      const error = browserNotice(source, pl ? "Wątek jest niedostępny." : "Thread unavailable.",
+        [["OK", () => error.remove()]]);
+      win.setTimeout(() => error.remove(), 6000);
+    };
+    if (!pickThread || catalogPending) return failed();
+    const accounts = new Map(allHosts().map(owner => [owner, owner.account]));
+    pickThread(async row => {
+      if (!windows.has(win) || !source.isConnected || source.closing) return;
+      const { environmentId, threadId } = row.refs[0];
+      const owner = hostFor(environmentId);
+      const thread = owner?.threads.get(threadId);
+      if (catalogPending || !owner?.ready || owner.denied || !accounts.has(owner) || accounts.get(owner) !== owner.account ||
+          !thread || thread.nested || thread.createdBy === "system" || thread.archivedAt || thread.settledAt ||
+          isContactThread(owner, threadId) || spaceOf(row.refs[0]) !== row.spaceId ||
+          catalog?.spaces.some(space => space.id === row.spaceId && space.archived)) return failed();
+      const key = JSON.stringify([environmentId, threadId]);
+      if (catalog?.threadSpaces && catalog.threadSpaces[key] !== row.spaceId) return failed();
+      const view = threadView(owner, thread);
+      if (view.originRef) return failed();
+      const parent = openTabFor(win, owner, threadId) ?? openView(win, view, true);
+      if (sharedReference(parent)?.threadId !== threadId) return failed();
+      return onPick(parent);
+    });
   };
 }
 
@@ -3471,6 +3482,7 @@ export function initWindow(win) {
       homeRemoved,
       files: refreshFiles,
       changed,
+      browserConnected,
       browserStarted: frame => !!startingBrowsers.get(frame.browserId)?.(frame) && browserStarted(frame),
       browserRequest,
       browserStopped(frame) {
@@ -3572,7 +3584,7 @@ export function initWindow(win) {
       onError: unavailable,
     });
     if (conversations) installPanel(win, conversations.tetButton, locale);
-    initBrowser(win, installBrowserAccess(win, locale));
+    initBrowser(win, installBrowserAccess(win, locale, conversations?.pickThread));
     installThreadMenu(win, locale);
     keepSectionOrder(win);
     // A document title change must respect both offline labels and private Spaces.

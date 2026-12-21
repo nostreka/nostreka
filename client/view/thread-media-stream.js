@@ -165,6 +165,7 @@ export function stream(threadId, tab, canvas, handlers) {
       }
       switch (message.type) {
         case "frame": await draw(message); break;
+        case "navigation": handlers.navigation(message); break;
         case "control":
           if (!interactive && message.interactive) {
             // The new interaction socket may have attached to a different

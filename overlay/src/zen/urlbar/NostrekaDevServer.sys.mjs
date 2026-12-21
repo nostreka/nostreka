@@ -18,7 +18,7 @@ function authorize(subject) {
   if (!isDevServerURI(uri)) return;
   const route = active.get(uri.hostPort);
   const info = channel.loadInfo;
-  if (!route || route.group.login || !route.current(route.group) ||
+  if (!route || !route.current(route.group) ||
       !route.tab.isConnected || route.tab.closing ||
       info.targetBrowsingContext?.top !== route.tab.linkedBrowser.browsingContext ||
       info.originAttributes.userContextId !== route.container) {

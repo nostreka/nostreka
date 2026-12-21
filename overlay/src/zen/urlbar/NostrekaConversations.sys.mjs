@@ -358,7 +358,7 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
   area.append(shade);
   toggle.setAttribute("aria-controls", shade.id);
   toggle.setAttribute("aria-expanded", "false");
-  let picking;
+  let picking, sharing;
   let generation = 0, timer, update, results, index, active, limit;
   let previous, byThread, formats;
 
@@ -371,7 +371,7 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     shade.hidden = true;
     selectedActions.clear();
     showChoices(false);
-    picking = undefined;
+    picking = sharing = undefined;
     selection.hidden = true;
     excerpt.textContent = "";
     newThread.hidden = false;
@@ -455,6 +455,7 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     waitingToggle.hidden = !!picking;
     const all = spaces();
     const choices = all.length ? all.filter(s => !s.archived) : [{ id: "personal", name: "Personal" }];
+    if (sharing && choices.length > 1) choices.unshift({ id: "", name: pl ? "Wszystkie Spaces" : "All Spaces" });
     const byId = new Map(all.map(space => [space.id, space]));
     for (const id of selected) if (!byId.has(id)) selected.delete(id);
     const filtered = !waiting && selected.size || "";
@@ -477,7 +478,11 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     }
     select.hidden = !picking || choices.length < 2;
     if (choices.some(s => s.id === id)) select.value = id;
-    if (picking) index = entries(select.value, select.value).filter(row =>
+    if (sharing) {
+      const scope = select.value || undefined;
+      index = entries(scope, scope).filter(row => !row.tet && row.refs[0]?.source === "seszat" &&
+        (!all.length || byId.has(row.spaceId) && (scope || byId.get(row.spaceId).visibleToOthers !== false)));
+    } else if (picking) index = entries(select.value, select.value).filter(row =>
       row.status !== "offline" && (row.tet || row.refs[0]?.source === "seszat"));
     else if (waiting) index = pending;
     else index = entries(undefined, select.value).filter(row =>
@@ -492,6 +497,7 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
       row.private = !picking && row.space?.visibleToOthers === false;
       if (row.private) continue;
       row.searchTitle = normalized(row.title || compose);
+      if (sharing) row.searchSource = normalized([row.source, row.space?.name].join(" "));
       row.searchDraft = normalized(row.draft || "");
       row.searchPreview = normalized(row.preview || "");
       for (const ref of row.refs) current.set(keyOf(ref), row);
@@ -520,7 +526,7 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     if (query.length < 2) return;
     timer = win.setTimeout(async () => {
       try {
-        const { hits, partial } = await search(select.value, query);
+        const { hits, partial } = await search(select.value || "personal", query);
         if (generation !== current) return;
         results = { hits, partial };
       } catch {
@@ -555,12 +561,12 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     }
     const seesOthers = spaces().find(s => s.id === select.value)?.seesOthers !== false;
     for (const row of index) {
-      if (query && row.spaceId !== select.value && !seesOthers) continue;
+      if (query && !sharing && row.spaceId !== select.value && !seesOthers) continue;
       if (row.private) {
         if (!query) yield { row };
         continue;
       }
-      const byTitle = query && row.searchTitle.includes(query);
+      const byTitle = query && (row.searchTitle.includes(query) || row.searchSource?.includes(query));
       const draft = (!query || byTitle || row.searchDraft.includes(query)) && row.draft;
       if (query && !byTitle && !draft && (matched.has(row) || !row.searchPreview.includes(query))) continue;
       yield { row, draft };
@@ -620,26 +626,32 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
       const heading = element("span", "sheet-title clip");
       highlight(heading, name, query, hit || row.tet ? undefined : row.searchTitle);
       const line = element("span", "sheet-line", heading, element("time", "", time));
-      if (!picking && row.space) heading.after(marker(row.space));
+      if ((!picking || sharing) && row.space) heading.after(marker(row.space));
       if (!hit && row.unread) {
         const dot = element("span", "unread");
         dot.setAttribute("aria-label", pl ? "Nowa wiadomość" : "Unread message");
         line.prepend(dot);
       }
       const sample = element("span", hit ? "passage" : "clip");
-      highlight(sample, hit ? hit.text : draft || row.preview || row.source || "", query,
+      highlight(sample, hit ? hit.text : draft || row.preview || (sharing ? "" : row.source) || "", query,
         hit ? undefined : draft ? row.searchDraft : row.preview ? row.searchPreview : undefined);
       const excerpt = hit ? sample : element("span", "excerpt", sample);
+      const unavailable = sharing && (row.shareUnavailable || row.space?.archived || row.status === "offline");
       const state = draft ? "draft" : row.status;
-      if (!hit && labels[state]) excerpt.prepend(element("span", "prefix " + state, labels[state]));
+      if (sharing) {
+        const prefix = row.status === "offline" ? labels.offline : unavailable ? (pl ? "Niedostępny" : "Unavailable") : "";
+        const source = [prefix, row.source].filter(Boolean).join(" · ");
+        excerpt.prepend(element("span", "prefix", source + (sample.textContent ? " · " : "")));
+      } else if (!hit && labels[state]) excerpt.prepend(element("span", "prefix " + state, labels[state]));
       const glyph = element("span", "glyph " + (row.tet ? "tet" : row.status || ""));
       if (!row.tet) glyph.append(icon(["waiting", "running"].includes(row.status) ? row.status : "chat"));
       const b = element("button", "sheet-row", glyph, element("span", "words", line, excerpt));
       b.type = "button";
+      b.disabled = !!unavailable;
       b.dataset.key = key || (row.refs.length ? keyOf(row.refs[0]) : row.tet ? "tet" : "draft-" + count);
       b.setAttribute("tooltiptext", [name, row.source].filter(Boolean).join(" · "));
       b.onclick = async () => {
-        if (!list.contains(b)) return;
+        if (b.disabled || !list.contains(b)) return;
         if (picking) return choose(row);
         hide(false);
         try { await row.open(hit?.ref); } catch { onError(); }
@@ -657,7 +669,7 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     list.scrollTop = top;
     active = -1;
     if (pointed || focused) {
-      const rows = [...list.querySelectorAll(".sheet-row")];
+      const rows = [...list.querySelectorAll(".sheet-row:enabled")];
       if (pointed) {
         active = rows.findIndex(b => b.dataset.key === pointed);
         rows[active]?.classList.add("pointed");
@@ -671,9 +683,10 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
   input.addEventListener("keydown", e => {
     if (e.isComposing || !["Enter", "ArrowUp", "ArrowDown"].includes(e.key)) return;
     e.preventDefault();
-    const rows = [...list.querySelectorAll(".sheet-row")];
+    const rows = [...list.querySelectorAll(".sheet-row:enabled")];
     if (!rows.length) return;
-    if (e.key === "Enter") return rows[Math.max(0, active)].click();
+    // Never redirect Enter from an offline first match to another thread.
+    if (e.key === "Enter") return (rows[active] || list.querySelector(".sheet-row"))?.click();
     rows[active]?.classList.remove("pointed");
     const delta = e.key === "ArrowUp" ? -1 : 1;
     active = ((active < 0 && delta < 0 ? 0 : active) + delta + rows.length) % rows.length;
@@ -737,5 +750,13 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     selection.hidden = false;
     show();
   }
-  return { pickSelection, tetButton };
+  function pickThread(pick) {
+    hide(false);
+    sharing = true;
+    picking = (_, row) => pick(row);
+    heading.textContent = pl ? "Udostępnij wątkowi" : "Share with thread";
+    newThread.hidden = true;
+    show("");
+  }
+  return { pickSelection, pickThread, tetButton };
 }

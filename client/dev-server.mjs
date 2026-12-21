@@ -47,7 +47,7 @@ export function closeDevServer(id) {
   servers.get(id)?.();
 }
 
-export async function openDevServer(client, { threadId, requestId, input }, lifetime) {
+export async function openDevServer(client, { threadId, requestId, input }, lifetime, onClose) {
   const { port, protocol = "http" } = input.target;
   const route = { threadId, requestId };
   const id = randomUUID();
@@ -63,6 +63,7 @@ export async function openDevServer(client, { threadId, requestId, input }, life
     server.close();
     for (const socket of connections) socket.destroy();
     void client.rpc(WS_METHODS.closeBrowserDevServer, route, AbortSignal.timeout(5000)).catch(() => {});
+    onClose?.(id);
   }
   servers.set(id, close);
   lifetime.addEventListener("abort", close, { once: true });

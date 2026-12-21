@@ -121,7 +121,7 @@ index 6275c7b08b..8c684a5e61 100644
      resolveClaudeModeAvailability({
        settings: adapterOptions.settings,
 diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeModeAvailability.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeModeAvailability.ts
-index cc53041bfb..ea804038a1 100644
+index c25ec1369f..16d40f517a 100644
 --- a/apps/server/src/orchestration-v2/Adapters/ClaudeModeAvailability.ts
 +++ b/apps/server/src/orchestration-v2/Adapters/ClaudeModeAvailability.ts
 @@ -1,12 +1,13 @@
@@ -137,9 +137,9 @@ index cc53041bfb..ea804038a1 100644
  
 +import { claudeSdk } from "../../provider/claudeSdk.ts";
  import { claudeLaunchArgParseOptions } from "../../provider/Drivers/ClaudeSkills.ts";
+ import { claudeReadRulePattern } from "./ClaudeReadRules.ts";
  import {
-   ClaudeAgentSdkQueryRunnerError,
-@@ -96,7 +97,8 @@ export const resolveClaudeModeAvailability = Effect.fn("ClaudeAdapter.resolveMod
+@@ -100,7 +101,8 @@ export const resolveClaudeModeAvailability = Effect.fn("ClaudeAdapter.resolveMod
      readonly resolveSettings?: typeof resolveClaudeSettings;
    }) {
      const { fileSystem, path, homePath, customHome, cwd } = input;

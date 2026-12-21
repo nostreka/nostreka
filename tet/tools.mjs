@@ -104,7 +104,7 @@ const actions = {
     { id: key, text, answer: z.boolean().optional(),
       handBack: z.boolean().optional().describe("True only when the person asks you to take over and finish the work for them."),
       answers: z.record(z.string(), z.union([z.string().max(4000), z.array(z.string().max(4000)).max(16)])).optional(), files, tell }, true),
-  read_matter: tool("Read a matter by ID: its state, pending question, every run with the helper's report, and your writes with their revisions. For one of your suggestions, pass the eventId of its message to read its idea: the sources, your guess at why it helps and what came of it.",
+  read_matter: tool("Read a matter by ID: its state, pending question, recent runs with their reports, recent writes with revisions, and counts of older entries. For one of your suggestions, pass the eventId of its message to read its idea: the sources, your guess at why it helps and what came of it.",
     { id: key }),
   stop_matter: tool("Stop the running turn of a matter. A stopped matter is cancelled; continue with a new matter.", { id: key }, true),
   model_routing: tool("Inspect connected Seszat harnesses, live model catalogs, usage pools, saved Fleet policy and each host's effective routing (action: 'inspect'), or save a validated ModelRoutingPolicy after owner confirmation (action: 'update'). Inspect the Fleet first. Supply its revision as expectedRevision (null for the first save), and use only slugs and options in its live catalog.",

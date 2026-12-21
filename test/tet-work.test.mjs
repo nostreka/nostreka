@@ -162,7 +162,7 @@ test("a report another agent asks for in the matter's thread wakes Tet once, eve
   await check();
   assert.equal(wakes.length, 0);
   // The person's own turn in the thread asks for no report and wakes nobody.
-  result = { runId: "person", status: "completed", userMessageId: "typed", asked: false };
+  result = { runId: "person", status: "completed", userMessageId: "typed", asked: false, inputs: [{ id: "typed", at: now }] };
   await check();
   assert.equal(wakes.length, 0);
   // The matter rests past its week; the review's turn settles and the work host says so.
@@ -417,7 +417,7 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
       userMessageId: messageId, status: "running", requestedAt: instant(), startedAt: instant(),
       ...(outputSchema && { outputSchema }) };
     projection.runs.push(run);
-    projection.messages.push({ id: messageId, threadId: run.threadId, role: "user", runId: run.id, text: "" });
+    projection.messages.push({ id: messageId, threadId: run.threadId, role: "user", createdBy: "user", createdAt: instant(), runId: run.id, text: "" });
   };
   const finish = (run, revision) => {
     run.status = "completed";
@@ -440,7 +440,7 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
       send(threadId, message) {
         sent.push(message);
         if (message.delivery !== "steer") return begin(message.messageId, message.outputSchema);
-        projection.messages.push({ id: message.messageId, threadId, role: "user", runId: message.targetRunId, text: message.text });
+        projection.messages.push({ id: message.messageId, threadId, role: "user", createdBy: "user", createdAt: instant(), runId: message.targetRunId, text: message.text });
       },
       readMessageContext({ messageId }) {
         const target = projection.messages.find(message => message.id === messageId);
@@ -488,6 +488,14 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   const [first] = projection.runs;
   await check();
   assert.equal(matters.read(space, id).state, "working");
+
+  // Child completions, other agents, PR wakes and schedules all use role user but never take over.
+  for (const author of [{ createdBy: "system" }, { createdBy: "agent" }, { createdBy: "user", senderThreadId: "peer" },
+    { createdBy: "user", scheduledTaskId: "daily" }]) {
+    projection.messages.push({ id: crypto.randomUUID(), threadId: first.threadId, runId: first.id, role: "user", ...author });
+  }
+  await check();
+  assert.equal(matters.read(space, id).driver, "tet");
 
   // A correction while the run works steers it, carrying the schema for a late arrival; its report acknowledges the revision.
   assert.deepEqual(await matters.write(space, { id, text: "Zmień adres" }, { ...origin, messageId: "fix" }, signal),
@@ -556,18 +564,26 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   assert.deepEqual(answered.map(response => response.answers), [{ tone: "Tak" }]);
   assert.equal(sent.length, before);
 
-  // A journal entry in a new run must leave the previous run's async question open.
+  // A previous run's open question must not prevent a journal entry from finishing and spending tell.
   projection.runtimeRequests = [{ id: "sort", kind: "user_input", status: "pending", responseCapability: { type: "message" } }];
   projection.turnItems.push({ threadId: asking.threadId, runId: asking.id, requestId: "sort", type: "user_input_request",
     questions: [{ id: "sort", question: "Sortowanie?" }] });
   finish(asking);
   await check();
-  await matters.write(space, { id, text: "Wpis do dziennika" }, origin, signal);
+  await matters.write(space, { id, text: "Wpis do dziennika", tell: true }, origin, signal);
+  await check();
+  assert.equal(matters.read(space, id).state, "working");
   finish(projection.runs.at(-1));
   await check();
   assert.equal(sent.at(-1).text, "Wpis do dziennika");
   assert.deepEqual(stops, []);
+  await check();
+  assert.equal(matters.read(space, id).state, "done");
+  assert.equal(matters.read(space, id).runs.at(-1).delivered, true);
   assert.equal(matters.read(space, id).request.questions[0].id, "sort");
+  assert.equal(matters.contactWork(() => true).matters[0].request.questions[0].id, "sort");
+  assert.equal(wakes.length, 3);
+  assert.match(wakes.at(-1).text, /asked to be told/);
   projection.runtimeRequests = [];
   await check();
 
@@ -576,12 +592,12 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   assert.equal(matters.read(space, id).driver, "tet");
   assert.deepEqual(sent.at(-1).outputSchema, sent[0].outputSchema);
   const handed = projection.runs.at(-1);
-  projection.messages.push({ id: "direct", threadId: handed.threadId, role: "user", runId: handed.id, text: "Zmiana" });
+  projection.messages.push({ id: "direct", threadId: handed.threadId, role: "user", createdBy: "user", createdAt: instant(), runId: handed.id, text: "Zmiana" });
   finish(handed);
   await check();
   await check();
   assert.equal(matters.read(space, id).driver, "person");
-  assert.equal(wakes.length, 3);
+  assert.equal(wakes.length, 4);
   assert.match(wakes.at(-1).text, /asked to be told/);
   assert.doesNotMatch(wakes.at(-1).text, /required report|after your correction/);
   await matters.write(space, { id, text: "Data?" }, origin, signal);
@@ -670,6 +686,57 @@ test("a card returns a lost reply once and keeps approvals separate from text", 
   assert.equal(responses.length, 1);
   await matters.onCard({ ...approval, decision: "accept", commandId: crypto.randomUUID() }, visible, signal);
   assert.equal(responses[1].decision, "accept");
+});
+
+// A resting poll must not reject a queued reply or replay a direct message older than the last home send.
+test("a reply survives a resting poll that lost the upgraded matter's input cursor", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000);
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  let now = 0, checking = false;
+  const result = { runId: "one", status: "completed", userMessageId: "brief",
+    inputs: [{ id: "old", at: 1 }, { id: "brief", at: 2 }],
+    report: { summary: "Done", verified: [], notVerified: [], files: [], revision: 1 } };
+  const matters = createMatters(db, {
+    home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+    allowed: () => true, jobInSpace: () => true, recent: () => ({}),
+    async jobResult(_, work, signal, options) {
+      if (options.inputsOnly) return { status: "unknown" };
+      if (checking) {
+        started.resolve();
+        await resume.promise;
+      }
+      return result;
+    },
+    control: () => ({ runId: "two" }),
+  });
+  const spaceId = "personal", ref = { source: "seszat", environmentId: "worker", threadId: "work" };
+  const { id } = await matters.launch(spaceId, {}, { commandId: crypto.randomUUID(), title: "Test" }, signal,
+    () => ({ ref, messageId: "brief" }));
+  db.exec("UPDATE tet_matters SET data=json_remove(data,'$.driver')");
+  now += 60000;
+  await matters.check(signal, true);
+  assert.equal(matters.read(spaceId, id).driver, "tet");
+  result.inputs.pop();
+  checking = true;
+  now += 60000;
+  const poll = matters.check(signal, true);
+  await started.promise;
+  const reply = matters.onCard({ id, spaceId, runId: "one", text: "Next", commandId: crypto.randomUUID() }, () => true, signal);
+  resume.resolve();
+  await poll;
+  assert.equal((await reply).accepted, true);
+  assert.equal(matters.read(spaceId, id).driver, "tet");
+
+  // A long thread with large writes must keep its newest report within the tool result limit.
+  const text = "語".repeat(64000);
+  const runs = Array.from({ length: 60 }, (_, i) => ({ runId: String(i), answer: text.slice(0, 4000), report: result.report }));
+  db.prepare("UPDATE tet_matters SET data=json_set(data,'$.runs',json(?),'$.brief',?,'$.changes[0].text',?)")
+    .run(JSON.stringify(runs), text, text);
+  const read = matters.read(spaceId, id);
+  assert.ok(Buffer.byteLength(JSON.stringify(read)) < 96000);
+  assert.equal(read.olderRuns + read.runs.length, runs.length);
+  assert.deepEqual(read.runs.at(-1), runs.at(-1));
 });
 
 // A matter resting past its week was never asked about again, so its kept files outlived a purge of its thread forever.

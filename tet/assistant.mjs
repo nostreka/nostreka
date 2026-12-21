@@ -641,10 +641,10 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   }
 
   // The matter's current run with every run after the one named by after, or the run named by runId.
-  async function jobResult(s, { ref, messageId }, signal, { runId, after } = {}) {
+  async function jobResult(s, { ref, messageId }, signal, { runId, after, inputsOnly } = {}) {
     if (lib.spaceOf(ref) !== s) fail(403, "Job moved.");
     if (home.tetOnly && ref.environmentId === home.environmentId) fail(403, "This home serves Tet only.");
-    const target = { threadId: ref.threadId, messageId, ...(runId && { runId }), ...(after && { after }) };
+    const target = { threadId: ref.threadId, messageId, inputsOnly, ...(runId && { runId }), ...(after && { after }) };
     const result = ref.environmentId === home.environmentId
       ? await workResult(home, target, signal)
       : await work.call(ref.environmentId, "result", { space: s, ...target }, signal);

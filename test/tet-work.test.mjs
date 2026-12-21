@@ -486,11 +486,6 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
     questions: [{ id: "tone", header: "Ton", question: "Formalnie?" }] });
   await check();
   assert.equal(matters.read(space, id).state, "question");
-  // A journal entry must leave a pending question available for an explicit answer.
-  await matters.write(space, { id, text: "Wpis do dziennika" }, origin, signal);
-  await check();
-  assert.equal(answered.length, 0);
-  assert.equal(matters.read(space, id).request.questions[0].id, "tone");
   const reply = crypto.randomUUID(), before = sent.length;
   for (let attempt = 0; attempt < 2; attempt++) {
     assert.deepEqual(await matters.write(space, { id, text: "Tak", commandId: reply, answer: true }, origin, signal), { accepted: true, answered: true });
@@ -498,9 +493,22 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   assert.deepEqual(answered.map(response => response.answers), [{ tone: "Tak" }]);
   assert.equal(sent.length, before);
 
-  // A hand-back restores the schema, but a direct steer during that same run takes over again.
+  // A journal entry in a new run must leave the previous run's async question open.
+  projection.runtimeRequests = [{ id: "sort", kind: "user_input", status: "pending", responseCapability: { type: "message" } }];
+  projection.turnItems.push({ threadId: asking.threadId, runId: asking.id, requestId: "sort", type: "user_input_request",
+    questions: [{ id: "sort", question: "Sortowanie?" }] });
   finish(asking);
   await check();
+  await matters.write(space, { id, text: "Wpis do dziennika" }, origin, signal);
+  finish(projection.runs.at(-1));
+  await check();
+  assert.equal(sent.at(-1).text, "Wpis do dziennika");
+  assert.deepEqual(stops, []);
+  assert.equal(matters.read(space, id).request.questions[0].id, "sort");
+  projection.runtimeRequests = [];
+  await check();
+
+  // A hand-back restores the schema, but a direct steer during that same run takes over again.
   await matters.write(space, { id, text: "Dokończ", handBack: true, tell: true }, origin, signal);
   assert.equal(matters.read(space, id).driver, "tet");
   assert.deepEqual(sent.at(-1).outputSchema, sent[0].outputSchema);

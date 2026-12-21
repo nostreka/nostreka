@@ -388,6 +388,68 @@ test("Tet rechecks direct input on the host before an automatic retry", async ()
   assert.deepEqual(sent, []);
 });
 
+// A person who took a helper's thread over worked in it for 19 turns. Tet kept its old promise, could not read a turn
+// far back and stopped following the thread, checking it every 15 seconds.
+test("taking a thread over ends Tet's promise, and an unreadable earlier turn never holds back newer ones", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000), wakes = [], read = [];
+  let now = 0, result = { runId: "one", userMessageId: "brief", status: "working" };
+  const matters = createMatters(db, {
+    home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+    allowed: () => true, jobInSpace: () => true, recent: () => ({}),
+    jobResult: (_, __, ___, { runId, inputsOnly } = {}) => runId ? (read.push([runId, !!inputsOnly]),
+      { runId, status: runId === "lost" && !inputsOnly ? "unknown" : "completed" }) : result,
+    startEvent: (s, event, signal, claim) => captureWake(matters, wakes, event, claim),
+  });
+  const ref = { source: "seszat", environmentId: "worker", threadId: "work" };
+  const { id } = await matters.launch("personal", {}, { commandId: crypto.randomUUID(), title: "Karta", tell: true }, signal,
+    () => ({ ref, messageId: "brief" }));
+  const poll = (after = 60000) => { now += after; return matters.check(signal, true); };
+  const ledger = () => JSON.parse(db.prepare("SELECT data FROM tet_matters WHERE id=?").get(id).data);
+  await poll();
+  matters.unavailable();
+  assert.equal(matters.list("personal")[0].risk, null, "an unconfirmed wake says nothing about work that is not due");
+  const inputs = [{ id: "typed", starts: "mine" }];
+  result = { runId: "mine", userMessageId: "typed", status: "working", runs: ["lost", "agent", "mine"], inputs };
+  await poll();
+  assert.deepEqual(ledger().runs.map(run => run.runId), ["one", "lost", "agent", "mine"]);
+  assert.equal(ledger().tell, false);
+  result = { ...result, runId: "next", userMessageId: "typed-2", runs: ["next"], inputs: [...inputs, { id: "typed-2", starts: "next" }] };
+  await poll();
+  assert.deepEqual(read.filter(([runId]) => runId === "mine"), [["mine", true]]);
+  await poll(11 * 60000);
+  assert.deepEqual(ledger().runs.slice(1, 3).map(run => [run.status, run.delivered]), [["completed", true], ["completed", true]]);
+  // Asked again in the middle of the person's own turn, Tet reports that turn.
+  await matters.adopt("personal", {}, ref, "Worker", true, signal, () => assert.fail("already linked"));
+  result = { ...result, status: "completed", answer: "Gotowe." };
+  await poll();
+  await poll();
+  assert.equal(wakes.length, 1);
+});
+
+// A finished turn more than 1,000 items back comes on a page cut off from the newer ones. It read as unknown for good.
+test("a result far back in a long thread is still read", async () => {
+  const run = (id, ordinal, status) => ({ id, threadId: "t", ordinal, status, userMessageId: "ask-" + id, startedAt: "2026-01-01T00:00:00Z" });
+  const item = (id, runId, type, more) => ({ sourceItemId: id, sourceThreadId: "t", visibility: "local",
+    item: { id, threadId: "t", runId, type, messageId: id, status: "completed", ...more } });
+  const calls = [];
+  const threads = {
+    getSnapshot: async () => ({ hasMoreHistory: true, historyCursor: "top", projection: { thread: { id: "t", lineage: {} },
+      runs: [run("old", 1, "completed"), run("new", 2, "running")], messages: [], turnItems: [], visibleTurnItems: [item("ask-new", "new", "user_message")] } }),
+    getHistoryPage: async (_, { cursor, throughEntryId }) => {
+      calls.push([cursor, !!throughEntryId]);
+      if (throughEntryId) return { items: [item("ask-old", "old", "user_message")], messages: [], detached: true, hasMoreHistory: false };
+      return { items: [item("ask-old", "old", "user_message"), item("answer", "old", "assistant_message", { text: "Gotowe." })], messages: [], hasMoreHistory: false };
+    },
+  };
+  const host = { environmentId: "e", ready: true, generation: 1, client: { threads, getDescriptor: async () => ({ environmentId: "e" }),
+    getState: async () => ({ phase: "connected", environmentId: "e", generation: 1 }),
+    getSessionState: async () => ({ authenticated: true, scopes: ["orchestration:read"], permissions: ["orchestration:read"] }) } };
+  const result = await workResult(host, { threadId: "t", messageId: "ask-old", runId: "old" }, AbortSignal.timeout(5000));
+  assert.deepEqual([result.status, result.answer], ["completed", "Gotowe."]);
+  assert.deepEqual(calls, [["top", true], ["top", false]]);
+});
+
 // Another matter's open question must not hold a failure check, and its corrective write must retire the old check.
 test("an unrelated question lets the failed helper retry once and supersede its deferred check", async () => {
   using db = new DatabaseSync(":memory:");

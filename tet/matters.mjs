@@ -131,12 +131,15 @@ function added(data) {
   return !!data.addCommandId || !delegated(data);
 }
 
-function hasDirectInput(data, result) {
-  if (!result.inputs?.length) return false;
+// What the person wrote in the thread itself, without Tet or the card.
+function directInputs(data, result) {
+  if (!result.inputs?.length) return [];
   const known = new Set([data.work.messageId]);
   for (const change of data.changes ?? []) if (!change.returned && !change.stop) known.add(change.messageId ?? change.commandId);
-  return result.inputs.some(input => !known.has(input.id));
+  return result.inputs.filter(input => !known.has(input.id));
 }
+
+const hasDirectInput = (data, result) => directInputs(data, result).length > 0;
 
 // Leave room for the tool envelope under Seszat's 128 KiB limit, including escaped and multibyte text.
 const bytes = value => Buffer.byteLength(JSON.stringify(value));
@@ -631,6 +634,14 @@ export function createMatters(db, {
     const runs = data.runs ??= data.runId ? [{ runId: data.runId }] : [];
     const entry = runId => runs.find(run => run.runId === runId) ?? (updated = true, runs[runs.push({ runId }) - 1]);
     for (const runId of result.runs ?? []) entry(runId);
+    // A turn the person starts here themselves is their own conversation with the agent. It ends
+    // Tet's promise to report; asking Tet again later covers the turn running then.
+    for (const { starts } of directInputs(data, result)) {
+      const run = starts && runs.find(run => run.runId === starts);
+      if (!run || run.own || run.delivered) continue;
+      run.own = updated = true;
+      if (!data.adopted || runs.length > 1) data.tell = false;
+    }
     for (const item of [subject, result]) {
       const run = entry(item.runId);
       if (run.delivered) continue;
@@ -690,8 +701,9 @@ export function createMatters(db, {
           data.tell = false;
         }
         if (existing.status === "active" || existing.status === "delivered") {
-          if (tellResult) data.tell = true;
           await checkOne(saveJob(existing, data, existing.risk), signal);
+          // Catch up first, so the promise covers the turn that is running now.
+          if (tellResult && running(JSON.parse(get(existing.id).data))) note(existing.id, "$.tell", true);
           await confirmWake();
         }
         return view(get(existing.id));
@@ -1001,9 +1013,9 @@ export function createMatters(db, {
     return { enabled: initiative(s) };
   }
 
+  // The next wake is unconfirmed. Only work that is already due is late because of it.
   function unavailable() {
-    sql.run`UPDATE tet_matters SET risk=${unknown} WHERE status='active'`;
-    changed();
+    if (sql.run`UPDATE tet_matters SET risk=${unknown} WHERE status='active' AND risk IS NULL AND nextCheck<=${now()}`.changes) changed();
   }
 
   function advance(row, status, delay = 0, checkpoint = JSON.parse(row.checkpoint), risk = null) {
@@ -1114,10 +1126,22 @@ export function createMatters(db, {
       if (!openChanges(data)) {
         const earlier = [];
         for (const past of data.runs.slice(0, data.runs.findIndex(run => run.runId === result.runId)).filter(run => !run.delivered)) {
-          const ended = await jobResult(s, data.work, signal, { runId: past.runId });
-          if (ended.runId !== past.runId || !runStatuses.includes(ended.status)) throw new Error("Missing work result.");
+          // The person was there for their own turns, and only the newest turn of an adopted thread concerns Tet.
+          const own = past.own || data.adopted;
+          // An earlier turn that cannot be read never holds back the newer ones. After ten minutes its status and
+          // report have to do, without its text and files, and after twenty the home stops asking.
+          const unread = past.unreadSince == null ? 0 : now() - past.unreadSince;
+          const ended = await jobResult(s, data.work, signal, { runId: past.runId, ...((own || unread > 10 * minute) && { inputsOnly: true }) });
+          if (ended.runId !== past.runId || !runStatuses.includes(ended.status)) {
+            past.unreadSince ??= now();
+            if (own || unread > 20 * minute) past.delivered = true;
+            updated = true;
+            continue;
+          }
+          delete past.unreadSince;
           record(data, result, ended);
-          earlier.push([past, ended]);
+          if (own) past.delivered = updated = true;
+          else earlier.push([past, ended]);
         }
         for (const [past, ended] of earlier) {
           // A run another one continues is judged and delivered only through that one.
@@ -1152,9 +1176,11 @@ export function createMatters(db, {
       }
       // A result is judged against every write and stop it concerns, so it waits until they settle.
       if (subject.status === "working" || subject.status === "waiting" || openChanges(data)) {
-        if (row.risk && !openChanges(data)) return advance(row, "active", jobInterval, pending);
+        // The work host reports a settled turn itself, so the person's own turn needs no close watch.
+        const delay = run.own && !data.tell ? minute : jobInterval;
+        if (row.risk && !openChanges(data)) return advance(row, "active", delay, pending);
         // Polling must not invalidate an in-flight answer.
-        sql.run`UPDATE tet_matters SET nextCheck=${now() + jobInterval} WHERE id=${row.id} AND revision=${row.revision}`;
+        sql.run`UPDATE tet_matters SET nextCheck=${now() + delay} WHERE id=${row.id} AND revision=${row.revision}`;
         return;
       }
       if (!await valid()) return false;
@@ -1338,8 +1364,10 @@ export function createMatters(db, {
         const result = row.kind === "job" ? await serial(row.id, () => current(row) && checkOne(row, checkSignal)) :
           await checkOne(row, checkSignal);
         if (result) mutated = true;
-      } catch {
+      } catch (error) {
         if (signal.aborted) break;
+        // Messages can carry private text. The kind and a code are enough to find a stuck check.
+        if (!row.risk) console.warn("Tet check failed:", row.kind, error.status ?? error.name);
         if (row.kind === "heartbeat") {
           if (advance(row, "active", period, now())) mutated = true;
           continue;

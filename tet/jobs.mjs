@@ -418,7 +418,9 @@ export async function workResult(host, target = {}, signal) {
         message.threadId === threadId && personMessage(message)), message => message.runId);
       for (const turn of runs) {
         for (const message of messages.get(turn.id) ?? []) {
-          inputs.push({ id: message.id, at: time(message.createdAt) });
+          // An answer continues the turn that asked. Any other message that opens a turn starts work of its own.
+          const starts = message.id === turn.userMessageId && !message.id.startsWith("async-answer:");
+          inputs.push({ id: message.id, at: time(message.createdAt), ...(starts && { starts: turn.id }) });
         }
       }
     }
@@ -478,7 +480,10 @@ export async function workResult(host, target = {}, signal) {
       if (pages >= MAX_HISTORY_PAGES || visited.has(cursor)) return unknown(run.id);
       visited.add(cursor);
       pages += 1;
-      const page = await interruptible(client.threads.getHistoryPage(threadId, { cursor, throughEntryId: run.userMessageId }), signal);
+      const older = through => interruptible(client.threads.getHistoryPage(threadId, { cursor, ...through }), signal);
+      let page = await older({ throughEntryId: run.userMessageId });
+      // For a run more than 1,000 items back the engine jumps to a page with a gap before this one. Walk there instead.
+      if (page?.detached) page = await older();
       if (!page || !Array.isArray(page.items) || page.detached || page.nextCursor === cursor) return unknown(run.id);
       if (page.hasMoreHistory && !page.nextCursor) return unknown(run.id);
       rows = prependUnique(localRows(page.items, threadId), rows);

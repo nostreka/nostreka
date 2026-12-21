@@ -1,0 +1,11 @@
+diff --git a/src/zen/tests/moz.build b/src/zen/tests/moz.build
+--- a/src/zen/tests/moz.build
++++ b/src/zen/tests/moz.build
+@@ -16,6 +16,7 @@ BROWSER_CHROME_MANIFESTS += [
+     "live-folders/browser.toml",
+     "media/browser.toml",
+     "migration/browser.toml",
++    "nostreka/browser.toml",
+     "performance/browser.toml",
+     "pinned/browser.toml",
+     "popover/browser.toml",

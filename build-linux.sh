@@ -20,6 +20,17 @@ fi
 export NOSTREKA_JOBS
 
 export SURFER_PLATFORM=linux SURFER_COMPAT=x86_64 MACH_TELEMETRY_DISABLE=1
+if [[ ${1-} == --test ]]; then
+  # Use Zen's preference exemptions and only its own browser chrome suites.
+  PYTHONPATH=scripts python3 -c 'from run_tests import copy_ignore_prefs; copy_ignore_prefs()'
+  cd engine
+  manifests=(zen/tests/*/browser.toml)
+  # Drag tests need GTK's drag service. Use a virtual display and audio device.
+  exec dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' \
+    ./mach mochitest --flavor browser --setpref=media.cubeb.force_mock_context=true \
+    "${manifests[@]%/browser.toml}"
+fi
+
 # Surfer records the unpacked Firefox sources in a local, generated repository.
 export GIT_AUTHOR_NAME=Builder GIT_AUTHOR_EMAIL=build@example.invalid
 export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"

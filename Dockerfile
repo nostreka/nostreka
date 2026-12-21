@@ -5,7 +5,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     build-essential libgtk2.0-dev m4 uuid libasound2-dev libcurl4-openssl-dev libdbus-1-dev \
     libdrm-dev libdbus-glib-1-dev libgtk-3-dev libpulse-dev libx11-xcb-dev libxt-dev xvfb \
     xauth lld llvm clang pkg-config libx11-dev libnotify-dev libxss1 libnss3 libgbm-dev \
-    libvpx-dev libpci-dev unzip zip zstd rsync gettext locales ca-certificates dbus-x11 \
+    libvpx-dev libpci-dev libavcodec59 unzip zip zstd rsync gettext locales ca-certificates dbus-x11 \
     && rm -rf /var/lib/apt/lists/*
 ADD --checksum=sha256:b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55 --chmod=755 \
     https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/rustup-init /usr/local/bin/rustup-init

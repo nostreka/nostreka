@@ -12,8 +12,8 @@ if [[ -n ${NOSTREKA_JOBS-} && ! $NOSTREKA_JOBS =~ ^[1-9][0-9]*$ ]]; then
   exit 1
 fi
 case "${1-}" in
-  ""|--prepare) ;;
-  *) echo "Usage: ./build.sh [--prepare]" >&2; exit 2 ;;
+  ""|--prepare|--test) ;;
+  *) echo "Usage: ./build.sh [--prepare|--test]" >&2; exit 2 ;;
 esac
 
 update_args=()
@@ -29,6 +29,10 @@ fi
 revision=$(cat zen.rev)
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
 zen="$PWD/build/zen-$revision"
+if [[ ${1-} == --test && ! -x $zen/engine/obj-nostreka/dist/bin/nostreka ]]; then
+  echo "Run ./build.sh before ./build.sh --test." >&2
+  exit 1
+fi
 icons=browser/themes/shared/zen-icons
 manifest="overlay/src/$icons/jar.inc.mn"
 if [[ ! -s $manifest ]] || grep -Eq '/(nucleo|sf)/' "$manifest"; then
@@ -125,7 +129,10 @@ docker run --rm --init --user "$(id -u):$(id -g)" \
   -e MOZBUILD_STATE_PATH="/home/dev/.mozbuild-$revision" \
   -v "$zen:/src" -v "$PWD/build/home:/home/dev" \
   -v "$PWD/build-linux.sh:/build-linux.sh:ro" \
-  nostreka-build:local bash /build-linux.sh
+  nostreka-build:local bash /build-linux.sh "$@"
+if [[ ${1-} == --test ]]; then
+  exit 0
+fi
 
 image="$zen/engine/obj-nostreka/dist/nostreka"
 if [[ -n ${NOSTREKA_UPDATE_BASE_URL-} ]]; then

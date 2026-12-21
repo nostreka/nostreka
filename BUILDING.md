@@ -67,7 +67,7 @@ To update a test installation, quit all browser windows and replace the old appl
 1. Choose a stable [Zen release](https://github.com/zen-browser/desktop/releases) and put the full commit ID in [zen.rev](zen.rev).
 2. Review [the branding patch](patches/identity.patch) against the new `surfer.json`. Surfer can choose a newer release candidate for custom brands when both are present. Update [the Firefox source checksum](overlay/nostreka/firefox.sha512) from Mozilla’s `SHA512SUMS` for the intended release.
 3. Run `./build.sh --prepare`. Resolve conflicts and check the overlay against the new tree. Rebuild the browser, then run `./package.sh` with the current client archive.
-4. Launch alongside Zen using an isolated profile. Check ordinary navigation, pins, folders, Essentials, Split View and Nostreka Spaces. Check that there is no sidebar switcher. Only profiles with multiple saved tab sets should list them under Menu → History, including after import, sync and restart. For protected tabs, test cancellation, retry and relocking on macOS and verify they remain locked on Linux. Test replacing an older build at its original path and reconnecting to its existing host.
+4. On Linux, run `./build.sh --test` after `./build.sh`. It runs the Zen and Nostreka browser chrome mochitests headlessly in the build container and exits nonzero on failure.
 
 ## Distribution
 

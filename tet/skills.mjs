@@ -257,21 +257,35 @@ export async function evaluateAgentGuidanceEdit(
 const finding = z.strictObject({
   answer: text, sources: z.array(z.int().positive()).max(24), uncertainty: z.string().max(1200),
 });
+const withHelper = finding.extend({ call: z.strictObject({ name: key, args: z.string().max(65536) }).nullable() });
 
 export function createSkills(db, home, options) {
   const store = createLibraryStore(db, options);
   return {
     ...store,
-    async run(skill, { question, evidence }, signal) {
+    async run(skill, { question, evidence, helpers: names }, signal, { helpers, space, beforeCall } = {}) {
+      const offered = names?.map(name => {
+        const { data: { description, inputSchema }, version } = helpers.approved(space, name, true);
+        return { name, description, inputSchema, version };
+      });
       const result = await temporary(
         home,
         `Apply the selected procedure to one question using only the supplied evidence.
-Cite the supporting item numbers. Return any uncertainty that could change the answer. Do not act or claim external access.`,
-        { procedure: skill.instructions, question, evidence: evidence.map((item, i) => ({ id: i + 1, ...item })) },
-        finding,
+Cite the supporting item numbers. Return any uncertainty that could change the answer. Do not act or claim external access.` +
+          (offered ? " Return call=null unless the question requests one listed helper. For a call, encode args as a JSON object string." : ""),
+        { procedure: skill.instructions, question, evidence: evidence.map((item, i) => ({ id: i + 1, ...item })), helpers: offered },
+        offered ? withHelper : finding,
         signal,
       );
       if (result.sources.some(id => id > evidence.length)) fail(502, "Unrecognized evidence.");
+      if (result.call) {
+        const match = offered.find(h => h.name === result.call.name);
+        if (!match) fail(403, "Helper not offered to this microagent.");
+        let args;
+        try { args = JSON.parse(result.call.args); } catch { fail(502, "Invalid helper arguments."); }
+        beforeCall();
+        result.helperResult = await helpers.call(space, match.name, args, signal, match.version);
+      }
       return { ...result, sources: [...new Set(result.sources)].map(id => evidence[id - 1].source) };
     },
   };

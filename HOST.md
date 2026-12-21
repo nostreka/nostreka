@@ -394,7 +394,7 @@ To manage the choice on the home, set `embeddings.provider` to `local` or `opena
 
 A Space always reads its own history and saved items. To search another Space, turn on **Sees other Spaces** here and **Visible to other Spaces** there. Both are on for new Spaces. On upgrade, a Space stays visible only if every other Space could already read it. If Personal was the only Space, it stays visible to future projects. Hiding a Space stops future lookups, including direct links. Quotes already saved elsewhere stay there.
 
-Ask Tet or a coding agent on your own thread to save a standing rule, teach a procedure (multi-file skill), or show what applies. Rules and skills live in one unified home store (`tet.sqlite`, or `standalone-library.sqlite` on an unpaired `--host-only` host) shared by Tet and coding workers. Standing rules are delivered through Seszat's developer-authority owner instructions and skills are read on demand with `read_skill`, without resetting provider sessions or dropping attachments on edit. Tet can still consult permitted history and the library, apply a procedure in conversation or pass selected evidence to a temporary model without host tools. Without `server.runEphemeral`, Tet cannot synthesize answers from memory, run microagents, evaluate observations, write helpers or apply rule and skill edits directly; those edits become proposals for you to confirm. Reminders, watches and jobs from the conversation work without it. On shared hosts a person's grant may lack access to this operation or to schedules.
+Ask Tet or a coding agent on your own thread to save a standing rule, teach a procedure (multi-file skill), or show what applies. Rules and skills live in one unified home store (`tet.sqlite`, or `standalone-library.sqlite` on an unpaired `--host-only` host) shared by Tet and coding workers. Standing rules are delivered through Seszat's developer-authority owner instructions and skills are read on demand with `read_skill`, without resetting provider sessions or dropping attachments on edit. Tet can still consult permitted history and the library, apply a procedure in conversation or pass selected evidence to a temporary model without host tools. Without `server.runEphemeral`, Tet cannot synthesize answers from memory, run microagents, evaluate observations, generate a saved release comparison or apply rule and skill edits directly. Those edits become proposals for you to confirm. Reminders, watches, jobs and approved Space helpers work without it. On shared hosts a person's grant may lack access to this operation or to schedules.
 
 From a paired Nostreka desktop app, web tab, or coding thread, explicit owner requests to add, update or remove a native rule or skill pass through Tet home's isolated `authorize` check and apply immediately with cross-device Undo (keeping one previous version per Space until the next edit). Unsolicited agent ideas, generalizations or multi-entry refactors return a pending proposal requiring explicit owner confirmation before mutating the store. Built-in procedures and attached external sources stay read-only. Forgetting removes the entry from future instructions while leaving conversation history intact.
 
@@ -419,6 +419,32 @@ Ask Tet for a fixed reminder once or on selected weekdays at a local time, for e
 Set `allowBackgroundInference` to `true` to let Tet use temporary models for memory pages, the release helper writer and agreed monitors. For unsolicited follow-up, also select Spaces below.
 
 With background inference enabled, the home sends your own messages and matter statuses from Spaces readable by Personal to its configured ephemeral model. The first pass includes imported conversations. A separate reader maintains two short pages in the home database. “O tobie” holds stable context and “Co u ciebie” covers current plans and questions. Tet reads the pages automatically. The reader runs overnight from 03:00 local time, after imports and when it recognizes a correction or a request to remember in Polish or English. Other phrasings wait for the nightly pass. What you said or confirmed stays until you change or retract it or its date passes. Hiding a Space or forgetting a conversation removes its claims before the next session.
+
+#### Space helpers
+
+Ask Tet to draft and test a short JavaScript helper. In **Spaces → Watches → Helpers**, review the code, sample tests, exact document permissions and microagent access. Only you can approve, revoke or delete a helper. Approval runs the samples against in-memory documents and binds the entire definition to its Space and name. Saving a replacement makes it a draft again. Sharing to another visible Space in the same home copies the definition and requested operations as a draft without grants. Choose your own project and document when approving the copy. The separate release comparison (`compare_releases`) keeps its existing checks and switch.
+
+Each call gets a fresh QuickJS sandbox with a 100 ms interrupt deadline, 8 MiB of memory and 64 KiB each for JSON input and output, including any requested write. It has no access to files, network, processes, timers, models or other helpers. Return a JSON value from a synchronous function body. `input` holds the validated arguments and `now` is a UTC timestamp. The only host operation is `host.document.append({text, space, name})`, once per call. You can omit `space` and `name` for a single grant. The home checks the exact Space ID and Markdown filename, reads the existing document and writes against that revision. The script never sees the contents. A concurrent edit returns a conflict (409). Check the new version before retrying.
+
+Owner clients use `helper` on the active Space without starting a Tet turn. Send `action`, `name` and the fields for that action. For example, save this draft with the ID of your project Space.
+
+```json
+{
+  "action": "save", "name": "append_note",
+  "draft": {
+    "description": "Append a timestamped note", "microagents": false,
+    "inputSchema": { "type": "object", "properties": { "note": { "type": "string" } }, "required": ["note"], "additionalProperties": false },
+    "code": "host.document.append({text: now + ' ' + input.note + '\\n'}); return true;",
+    "grants": [{ "op": "document.append", "space": "<project Space ID>", "name": "notes.md" }],
+    "tests": [{ "input": { "note": "Hello" }, "now": "2026-01-02T03:04:05.000Z", "expected": true,
+      "document": { "before": "# Notes\n", "after": "# Notes\n2026-01-02T03:04:05.000Z Hello\n" } }]
+  }
+}
+```
+
+Input schemas support object properties of type string, number, integer or boolean, string length limits, `required` and `additionalProperties`. Provide one to eight tests. Use `read` to inspect, `test` to run samples, `share` with `to` for the destination Space ID, or `propose_delete` to flag the helper for review. `approve`, `revoke` and `delete` require the `version` from `save` or `panel.helpers`. When approving an unbound copy, include a `grant` object. Invoke the approved helper with `{"action":"call","name":"append_note","args":{"note":"Hello"}}`.
+
+Tet uses `edit_helper` for drafts, tests, sharing and deletion proposals, `find_helper` for discovery and `call_helper` for execution. `run_skill` can offer named helpers in `helpers` only when approved with `microagents: true`. The temporary model can request one call. The home checks that it was offered and is still approved at the same version before executing it.
 
 #### Personal integrations
 

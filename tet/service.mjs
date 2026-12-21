@@ -8,6 +8,7 @@ import { chunkSize } from "../client/space-download.mjs";
 import { available, createCatalog } from "./catalog.mjs";
 import { createBackup } from "./backup.mjs";
 import { createAssistant } from "./assistant.mjs";
+import { createDynamicHelpers } from "./dynamic-helpers.mjs";
 import { createContactReader } from "./contact.mjs";
 import { createConversations, memoryContext } from "./conversations.mjs";
 import { createLibrary, documentType, projectDocument } from "./library.mjs";
@@ -225,7 +226,8 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     contact: () => conversation.contact() });
   const memory = createMemory({ lib, hosts: readers, home, embeddings });
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed });
-  assistant = createAssistant(db, { home, hosts, readers, lib, catalog, conversation, memory, work, config, changed, call, control, tasks, homeDir: config.homeDir ?? dirname(path) });
+  const helpers = createDynamicHelpers(db, { home, lib, projectDocumentOp, changed });
+  assistant = createAssistant(db, { home, hosts, readers, lib, helpers, catalog, conversation, memory, work, config, changed, call, control, tasks, homeDir: config.homeDir ?? dirname(path) });
   updates = createUpdateMonitor(db, {
     home,
     work,
@@ -305,7 +307,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     return lib.spaceFiles;
   }
 
-  async function projectDocumentOp(sp, op, args = {}, signal) {
+  async function projectDocumentOp(sp, op, args = {}, signal, recheck) {
     if (!sp?.kataProject || sp.archived) fail(404, "Library entry unavailable");
     if (lib.spaceFiles?.enabled) {
       const binding = lib.spaceFiles.effectiveBinding(sp);
@@ -334,11 +336,14 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         if (op === "read") {
           const result = await work.storage.call(
             binding.storageHostId,
-            client => client.read(spaceRef, name, {
-              revisionId: args.revisionId ?? null,
-              allowHydrate: false,
-              asBase64: binary,
-            }, signal),
+            client => {
+              recheck?.(); // Acquiring a remote storage connection can outlive a helper grant.
+              return client.read(spaceRef, name, {
+                revisionId: args.revisionId ?? null,
+                allowHydrate: false,
+                asBase64: binary,
+              }, signal);
+            },
           );
           if (binary) return { name, revisionId: result.revisionId, mime, base64: result.base64 };
           const text = result.text ?? (typeof result.base64 === "string" ? Buffer.from(result.base64, "base64").toString("utf8") : "");
@@ -354,7 +359,10 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           }
           const written = await work.storage.call(
             binding.storageHostId,
-            client => client.write(spaceRef, name, { text, base64, baseRevisionId }, signal),
+            client => {
+              recheck?.();
+              return client.write(spaceRef, name, { text, base64, baseRevisionId }, signal);
+            },
           );
           scheduleStorageSync(binding.storageHostId);
           return modified({ name, revisionId: written.revisionId });
@@ -846,11 +854,11 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       }
       case "reminders": return reminders();
       case "panel": {
-        const [panel, local, helpers, remote] = await Promise.all([
+        const [panel, local, releaseHelpers, remote] = await Promise.all([
           watches.panel(s), home.tetOnly ? { jobs: [] } : conversation.jobs(s, signal), watches.helpers.status(s), work.jobs(s, signal),
         ]);
         return { ...panel, reminders: reminders(), jobs: local.jobs.concat(remote.jobs), jobsPartial: local.partial || remote.partial,
-          helpers, workHosts: work.list() };
+          helpers: ownerRequest && !space.archived ? releaseHelpers.concat(helpers.list(s)) : releaseHelpers, workHosts: work.list() };
       }
       case "history": {
         const page = conversation.history(s, p);
@@ -987,7 +995,10 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       case "watch": return watches.create({ spaceId: s, ref: p.ref, feedId: p.feedId,
         agreement: p.agreement, confirmed: p.confirmed });
       case "resume": return watches.resume(p.id, s);
-      case "helper": return watches.helpers.enable(s, p.enabled);
+      case "helper":
+        if (p.action === undefined) return watches.helpers.enable(s, p.enabled);
+        if (!ownerRequest) fail(403, "Use your own Tet home.");
+        return helpers.manage(s, p, signal);
       case "cancelQueuedTet": return readContact(method, space, p, signal);
       case "writeMatter": {
         const ref = available(conversation.contact());

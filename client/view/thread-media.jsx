@@ -187,7 +187,7 @@ function Surface({ threadId, tab, host, close, retry, readOnly, native, separate
     let hide;
     const cursor = pointer.current;
     session.current = stream(threadId, tab, canvas.current, {
-      viewer: import.meta.geckoViewer && !device ? geckoViewer : undefined,
+      viewer: device ? undefined : geckoViewer,
       stage: stage.current, viewport, ready: setPainted, waiting: () => setDelayed(true), retry, menu: setMenu, reply: setReply,
       // Paint the address and canvas together, including redirects during sign-in.
       origin: value => flushSync(() => setOrigin(value)),

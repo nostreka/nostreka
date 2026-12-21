@@ -5,6 +5,7 @@ import test from "node:test";
 // Exercise the native AI package staged by ./build-seszat.sh --package, including its SDK dependencies.
 import { serveWork, workClient } from "../build/seszat/connect/work.mjs";
 import { createMatters } from "../build/seszat/tet/matters.mjs";
+import { createConversations } from "../build/seszat/tet/conversations.mjs";
 import { workResult } from "../build/seszat/tet/jobs.mjs";
 import { EnvironmentResourceNotFoundError } from "../build/seszat/node_modules/@seszat/contracts/dist/index.js";
 import { SeszatHttpError } from "../build/seszat/node_modules/@seszat/sdk/dist/index.js";
@@ -77,8 +78,12 @@ test("a matter wakes Tet for a stale revision, an earlier failed run or a reques
   const other = { spaceId: space, ref: { environmentId: "other", threadId: "work" } };
   matters.labelHelpers([assignment], () => false);
   assert.equal(assignment.helper, undefined);
+  assert.equal(assignment.hiddenHelper, true);
   matters.labelHelpers([assignment, other], () => true);
+  assert.equal(assignment.helper.matterId, id);
+  assert.equal(assignment.helper.added, false);
   assert.deepEqual(assignment.helper.tetMessages, ["brief", sent[0], sent[1]]);
+  assert.deepEqual(assignment.helper.replyIds, [cardFollowUp]);
   assert.equal(other.helper, undefined);
   result = { runId: "card", status: "working", userMessageId: cardFollowUp, runs: ["run-2", "card"] };
   await check();
@@ -151,6 +156,8 @@ test("an existing thread has one linked matter even when adopted twice", async (
   assert.equal(matters.contactWork(() => true).matters.length, 1);
   assert.equal(matters.read(space, first.id).runs[0].reportRequired, false);
   assert.equal(matters.threadMatters("work").get("plan").id, first.id);
+  assert.equal(matters.contactWork(() => true).matters[0].added, true);
+  assert.equal(matters.threadMatters("work").get("plan").added, true);
   assert.equal(wakes.length, 0);
 
   // Stopping a run must leave its thread reachable through the same receipt, even on a later day.
@@ -232,14 +239,18 @@ test("direct answers complete a delegation, but new work in the thread stays the
   const card = () => matters.contactWork(() => true).matters[0];
   await poll();
   assert.equal(card().state, "question");
-  result = { runId: "two", userMessageId: "async-answer:q", continues: "one", status: "working" };
+  result = { runId: "two", userMessageId: "async-answer:q", continues: "one", status: "working", inputs: [{ id: "async-answer:q" }] };
   await poll();
-  result = { ...result, status: "completed", answer: "Gotowe na piątek." };
+  result = { ...result, status: "completed", report: { summary: "Na piątek.", question: "Na którą godzinę?", revision: 1 } };
+  await poll();
+  assert.equal(card().added, false);
+  assert.equal(card().replies[0].question, "Na którą godzinę?");
+  result = { runId: "time", userMessageId: "typed", inputs: [{ id: "typed" }], status: "completed", answer: "Gotowe na piątek." };
   await poll();
   const delivered = card().replies;
-  assert.deepEqual(delivered.map(r => r.text), ["Gotowe na piątek."]);
+  assert.deepEqual(delivered.map(r => r.text), ["Na piątek.", "Gotowe na piątek."]);
   assert.equal(card().missingReport, false);
-  assert.equal(matters.list("personal")[0].report.summary, delivered[0].text);
+  assert.equal(matters.list("personal")[0].report.summary, delivered[1].text);
   result = { runId: "three", userMessageId: "direct", status: "completed", answer: "Private follow-up" };
   await poll();
   await poll();
@@ -247,6 +258,108 @@ test("direct answers complete a delegation, but new work in the thread stays the
   assert.deepEqual(card().replies, delivered);
   assert.deepEqual(wakes, []);
   assert.deepEqual(sent, []);
+});
+
+// Adding a thread must survive restart without changing its open question, delivering a stale draft or scheduling a retry.
+test("Add to chats shares the same thread, leaves its request open and suppresses automatic writes", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000), spaceId = "work", seen = [], wakes = [];
+  const ref = { source: "seszat", environmentId: "worker", threadId: "job" };
+  let now = 0, assigned = true;
+  let result = { runId: "one", userMessageId: "brief", status: "waiting", request: { kind: "question", id: "q",
+    questions: [{ id: "date", question: "Termin?" }] } };
+  const reopen = () => createMatters(db, {
+    home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+    allowed: () => true, jobInSpace: s => assigned && s === spaceId, recent: () => ({}), jobResult: () => result,
+    startEvent: (s, event, signal, claim) => captureWake(matters, wakes, event, claim),
+    control: (_, action) => seen.push(action), respondJob: (_, __, response) => seen.push(response.answers),
+  });
+  let matters = reopen();
+  const { id } = await matters.launch(spaceId, {}, { commandId: crypto.randomUUID(), title: "Plan" }, signal,
+    () => ({ ref, messageId: "brief" }));
+  const poll = () => { now += 60000; return matters.check(signal, true); };
+  const card = () => matters.contactWork(() => true).matters[0];
+  const add = { id, spaceId, commandId: crypto.randomUUID(), addToChats: true };
+  const submit = (params, visible = true) => matters.onCard(params, () => visible, signal);
+  await poll();
+  const waiting = card();
+  assert.equal(waiting.added, false);
+  await assert.rejects(submit(add, false), { status: 403 });
+  await assert.rejects(submit({ ...add, spaceId: "personal" }), { status: 404 });
+  await assert.rejects(submit({ ...add, text: "Nie wysyłaj" }), { status: 400 });
+  await assert.rejects(submit({ ...add, commandId: "bad" }), { status: 400 });
+  const queued = submit(add);
+  assigned = false;
+  await assert.rejects(queued, { status: 404 });
+  assigned = true;
+  assert.deepEqual(card(), waiting);
+  const accepted = { accepted: true, added: true };
+  assert.deepEqual(await Promise.all([submit(add), submit({ ...add, runId: "stale" })]), [accepted, accepted]);
+  matters = reopen();
+  assert.deepEqual(card(), { ...waiting, added: true });
+  assert.deepEqual(seen, []);
+  const assignment = { ref, spaceId };
+  matters.labelHelpers([assignment], () => true);
+  assert.deepEqual(assignment.helper, { matterId: id, adopted: false, added: true, tetMessages: ["brief"] });
+  assert.equal(matters.threadMatters(ref.environmentId).get(ref.threadId).added, true);
+  const answer = { id, spaceId, commandId: crypto.randomUUID(), runId: "one", requestId: waiting.request.id, text: "Piątek" };
+  await assert.rejects(submit({ ...answer, requestId: "stale" }), { status: 409 });
+  await Promise.all([submit(answer), submit(answer)]);
+  assert.deepEqual(seen, [{ date: "Piątek" }]);
+  result = { runId: "one", userMessageId: "brief", status: "failed", inputs: [{ id: "brief" }] };
+  await poll();
+  assert.deepEqual(wakes, []);
+  await assert.rejects(submit({ ...answer, commandId: crypto.randomUUID(), requestId: undefined }), { status: 409 });
+  assert.deepEqual(card().replies.map(r => [r.own, r.text]), [[true, "Piątek"]]);
+  assert.equal(matters.read(spaceId, id).runs[0].status, "failed");
+});
+
+// A lost acknowledgment must not duplicate a follow-up, publish Tet's private instructions or change the first delivery.
+test("reconciled follow-ups are published once in order, even when the answer arrives on the same tick", async () => {
+  using db = new DatabaseSync(":memory:");
+  const spaceId = "personal", signal = AbortSignal.timeout(5000), writes = [], wakes = [];
+  let now = 0, result = { runId: "one", userMessageId: "brief", status: "completed", answer: "First" };
+  const reopen = () => createMatters(db, {
+    home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+    allowed: () => true, jobInSpace: () => true, recent: () => ({}), jobResult: () => result,
+    startEvent: (s, event, signal, claim) => captureWake(matters, wakes, event, claim),
+    control(_, __, p) {
+      if (p.lookup) return { runId: "two" };
+      writes.push(p);
+      if (writes.length === 1) throw new Error("Lost confirmation");
+      return { runId: "three" };
+    },
+  });
+  let matters = reopen();
+  const { id } = await matters.launch(spaceId, {}, { commandId: crypto.randomUUID(), title: "Test" }, signal,
+    () => ({ ref: { environmentId: "work", threadId: "job" }, messageId: "brief" }));
+  const replies = () => matters.contactWork(() => true).matters[0].replies;
+  const poll = () => { now += 60000; return matters.check(signal, true); };
+  await poll();
+  const [first] = replies();
+  const params = { id, spaceId, commandId: crypto.randomUUID(), runId: "one", text: "Next", files: [{ name: "file.pdf" }] };
+  const followup = () => matters.onCard(params, () => true, signal);
+  assert.equal((await followup()).pending, true);
+  assert.deepEqual(replies(), [first]);
+  matters = reopen();
+  result = { runId: "two", userMessageId: params.commandId, status: "completed", answer: "Second" };
+  await poll();
+  assert.equal((await followup()).accepted, true);
+  assert.equal(writes.length, 1);
+  const published = replies();
+  assert.deepEqual(published[0], first);
+  assert.deepEqual(published.map(r => [!!r.own, r.text]), [[false, "First"], [true, "Next"], [false, "Second"]]);
+  assert.deepEqual(published[1].files, ["file.pdf"]);
+  assert.ok(published[1].at < published[2].at);
+  await matters.write(spaceId, { id, text: "Private instructions" }, { messageId: "tet" }, signal);
+  result = { runId: "three", userMessageId: writes[1].commandId, status: "working", inputs: [{ id: "steer" }] };
+  await poll();
+  matters = reopen();
+  result = { ...result, status: "failed", inputs: [{ id: "brief" }] };
+  await poll();
+  assert.deepEqual(wakes, []);
+  assert.deepEqual(replies(), published);
+  assert.equal(matters.read(spaceId, id).writes.at(-1).text, "Private instructions");
 });
 
 // A stale failure check must not send anything after the person has already dealt with it on the worker.
@@ -461,7 +574,22 @@ test("a tools grant carries the brief, exact requests and finished files back to
   const createdAt = new Date().toISOString();
   projection.messages.push({ id: next.userMessageId, threadId, role: "user", text: "Blue", createdAt },
     { id: "summary", threadId, role: "assistant", runId: next.id, text: "Reviewed the sources.", createdAt });
+  // Only an actual rendered page carries an interactive height through the worker and home cache.
+  function publishPage(title, fileId) {
+    const attachmentId = threadId + "-" + crypto.randomUUID() + "-html";
+    outputs.set(attachmentId, Buffer.from("<html><body><script>1</script>Page</body></html>"));
+    projection.visibleTurnItems.push({ visibility: "local", sourceItemId: title, sourceThreadId: threadId, item: {
+      id: title, threadId, runId: next.id, type: "dynamic_tool", status: "completed", updatedAt: createdAt,
+      toolName: "mcp__seszat__html_render", output: { htmlRender: { attachmentId, fileId: fileId ?? attachmentId,
+        version: fileId ? 2 : 1, title, height: 320.6 } },
+    } });
+    return attachmentId;
+  }
+  const draft = publishPage("Draft");
+  publishPage("Chart");
+  const pageId = publishPage("Page", draft);
   for (const [name, mimeType] of [["edit.png", "image/png"], ["letter.pdf", "application/pdf"],
+    ["upload.html", "text/html"],
     ["letter.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"]]) {
     const id = threadId + "-" + crypto.randomUUID() + (name === "edit.png" ? "" : "-" + name.split(".")[1]);
     const bytes = Buffer.alloc(55000, outputs.size);
@@ -486,14 +614,26 @@ test("a tools grant carries the brief, exact requests and finished files back to
   await shell.close();
   assert.equal(matters.nextTimer(), idleDue);
   const delivery = events.at(-1);
-  assert.equal(delivery.files.length, 3);
+  assert.equal(delivery.files.length, 6);
+  assert.equal(delivery.files.some(file => file.fileId === draft), false);
   assert.equal(card().result, delivery.eventId);
   assert.equal(card().replies.at(-1).result, delivery.eventId);
   assert.equal((await call("result", target)).answer, "Reviewed the sources.");
+  db.exec(`CREATE TABLE lib_removed(key TEXT PRIMARY KEY);
+    CREATE TABLE tet_job_files (threadId TEXT, eventId TEXT, id TEXT, name TEXT, mime TEXT, bytes BLOB, PRIMARY KEY(threadId,eventId,id));
+    INSERT INTO tet_job_files VALUES ('tet','old','job-old','old.html','text/html',X'61')`);
+  const conversations = () => createConversations(db, { home: { environmentId: "home" } });
+  const cache = conversations();
   for (const { fileId } of delivery.files) {
     const result = await call("file", { ...target, fileId, runId: next.id });
     assert.deepEqual(Buffer.from(result.base64, "base64"), outputs.get(fileId));
+    cache.storeFile("tet", delivery.eventId, result, ref);
   }
+  const reopened = conversations();
+  const html = reopened.jobFiles("tet", [delivery.eventId, "old"]).filter(file => file.mime === "text/html");
+  assert.deepEqual(html.map(file => [file.name, file.publishedHeight, file.version]),
+    [["old.html", undefined, undefined], ["Page.html", 321, 2], ["Chart.html", 321, 1], ["upload.html", undefined, undefined]]);
+  assert.equal(reopened.jobFile("tet", delivery.eventId, "job-" + pageId).publishedHeight, 321);
   const fileId = delivery.files[0].fileId;
   await assert.rejects(call("file", { ...target, fileId, runId: run.id }), { status: 409 });
   await assert.rejects(call("file", { ...target, fileId, runId: next.id, space: "other" }), { status: 403 });
@@ -771,6 +911,7 @@ test("a card returns a lost reply once and keeps approvals separate from text", 
   assert.equal(responses[0].dismiss, true);
   assert.equal(card().state, "working");
   assert.equal(card().request, undefined);
+  assert.deepEqual(card().replies, []);
   assert.equal(calls[0].report, true);
   assert.equal(calls[0].text, "Revision 2.\nAdres: Lipowa 8\nTermin: Miesiąc");
   assert.deepEqual(calls[0].files, reply.files);
@@ -784,6 +925,7 @@ test("a card returns a lost reply once and keeps approvals separate from text", 
   await check();
   assert.deepEqual(wakes, []);
   assert.equal(card().log[0].status, "returned");
+  assert.deepEqual(card().replies, []);
   assert.equal(card().log[0].text, reply.text);
   assert.deepEqual(card().log[0].files, ["umowa.pdf"]);
   assert.equal((await matters.onCard(reply, visible, signal)).returned, true);
@@ -836,13 +978,14 @@ test("a reply survives a resting poll with a shorter input history", async () =>
   resume.resolve();
   await poll;
   assert.equal((await reply).accepted, true);
-  assert.equal(matters.contactWork(() => true).matters[0].replies.length, 1);
+  assert.deepEqual(matters.contactWork(() => true).matters[0].replies.map(r => [!!r.own, r.text]), [[false, "Done"], [true, "Next"]]);
 
   // Upgrading a private thread must never insert its old answer into Tet, even on a fresh poll.
-  db.exec("UPDATE tet_matters SET data=json_set(json_remove(data,'$.runs[0].publishedAt'),'$.driver','person')");
+  db.exec("UPDATE tet_matters SET data=json_set(json_remove(data,'$.runs[0].publishedAt','$.changes[0].publishedAt'),'$.driver','person')");
   now += 60000;
   await matters.check(signal, true);
   assert.deepEqual(matters.contactWork(() => true).matters[0].replies, []);
+  assert.equal(matters.contactWork(() => true).matters[0].added, true);
   assert.equal(matters.read(spaceId, id).runs[0].report.summary, "Done");
 
   // A long thread with large writes must keep its newest report within the tool result limit.

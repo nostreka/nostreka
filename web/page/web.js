@@ -389,6 +389,7 @@ function recent() {
     const latest = t("Recent", "Ostatnie");
     const groups = new Map([pending, running, latest, archived].map(label => [label, []]));
     for (const row of nav.threads.filter(included)) {
+      if (row.hiddenHelper) continue;
       groups.get(row.waiting ? pending : row.archived ? archived : row.running ? running : latest).push(row);
     }
     for (const [label, rows] of groups) {

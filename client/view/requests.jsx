@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronLeft, FileText, Plus, Shield, X } from "lucide-react";
+import { ArrowUp, ChevronDown, ChevronLeft, FileText, Plus, Shield, X } from "lucide-react";
 import { ComposerPendingApprovalActions } from "../t3/ComposerPendingApprovalActions.jsx";
 import { ComposerPendingUserInputPanel } from "../t3/ComposerPendingUserInputPanel.jsx";
 import {
@@ -115,7 +115,7 @@ export function Pending({ item, state, answers, expanded, show, hide, links, vis
     if (!expanded) { setConfirm(false); setAnswerBoxFocused(false); return; }
     const box = panel.current;
     const target = !q?.options.length && input.current ? input.current : box;
-    if (!onReply || index) target.focus({ preventScroll: true });
+    if (!onReply || index || item.addressed) target.focus({ preventScroll: true });
     const list = box.querySelector(".question-scroll");
     if (list) list.scrollTop = field?.scroll ?? 0;
     if (input.current && field?.selection) input.current.setSelectionRange(...field.selection);
@@ -143,8 +143,7 @@ export function Pending({ item, state, answers, expanded, show, hide, links, vis
     }
   }
   const dirty = draft.feedback || Object.values(fields).some(f => f.files.length || f.selectedOptionValues?.length || f.customAnswer);
-  const recipient = state.helper && (state.helper.adopted ? t("Send to agent", "Wyślij do agenta") : t("Send to helper", "Wyślij do pomocnika"));
-  const caption = last ? sendLabel || recipient || t("Send answer", "Wyślij odpowiedź") : t("Next", "Dalej");
+  const caption = last ? sendLabel || t("Send answer", "Wyślij odpowiedź") : t("Next", "Dalej");
   const count = questions.length > 1 && <span className="question-count">{index + 1}/{questions.length}</span>;
   return <>
     <button className={approval ? "request-link approval" : "request-link"} hidden={expanded}
@@ -169,8 +168,6 @@ export function Pending({ item, state, answers, expanded, show, hide, links, vis
           {!approval && item.dismissible && !confirm && <Tool icon={X} label={t("Dismiss question", "Odrzuć pytanie")}
             disabled={blocked} action={() => setConfirm(true)} />}
         </div>}
-        {!onReply && !confirm && !approval && state.helper && !state.helper.adopted &&
-          <div className="helper-route">{t("Your answer goes to the helper", "Odpowiadasz pomocnikowi")}</div>}
         {confirm ? <div className="discard-question" role="alert">
           <strong>{questions.length > 1 ? t("Dismiss all questions?", "Odrzucić całą serię?") :
             t("Dismiss without answering?", "Odrzucić bez odpowiedzi?")}</strong>
@@ -221,7 +218,9 @@ export function Pending({ item, state, answers, expanded, show, hide, links, vis
           {selected && field.displaced && <button className="recover-answer" onClick={() =>
             update({ selectedOptionValues: undefined, customAnswer: field.displaced, displaced: undefined })}>
             {t("Restore draft", "Przywróć szkic")}</button>}
-          <button className="primary" disabled={!canAdvance} onClick={advance}>{caption}</button>
+          <button className="primary" disabled={!canAdvance} onClick={advance} aria-label={caption}>
+            {item.addressed ? <ArrowUp aria-hidden /> : caption}
+          </button>
         </div>
       </fieldset>}
       {error && <p role="alert" className="warning">{error}</p>}
@@ -275,9 +274,9 @@ function RequestList({ ref, requests, scope, drafts, state, composer, preview, v
     if (!d?.text && !d?.files?.length && !d?.reply && !d?.quote && !d?.source && !d?.point &&
         document.activeElement === document.body && !document.querySelector("dialog[open]")) select(next.id);
   }, [requests, state.loading, state.offline, visible]);
-  function hide() {
+  function hide(refocus = true) {
     select(null);
-    requestAnimationFrame(() => composer.current?.focus());
+    if (refocus) requestAnimationFrame(() => composer.current?.focus());
   }
   useImperativeHandle(ref, () => ({ hide }));
   if (!requests.length) return null;

@@ -1004,7 +1004,12 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       case "writeMatter": {
         const ref = available(conversation.contact());
         available(home.ready && ref.threadId === p.targetThreadId);
-        return modified(await assistant.background.onCard(p, visibleMatter, signal));
+        return modified(await assistant.background.onCard(p, id => {
+          const spaces = lib.spaces();
+          return granted(home) && home.ready && conversation.contact()?.threadId === ref.threadId &&
+            spaces.some(space => space.id === s && !space.archived && (id === s ||
+              (space.seesOthers && spaces.some(other => other.id === id && other.visibleToOthers))));
+        }, signal));
       }
       case "respondTet": return modified(await readContact(method, space, p, signal, ownerRequest));
       case "resolveIntegrationAction":

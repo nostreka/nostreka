@@ -273,7 +273,7 @@ export function portalNavigation(executors, homes, names) {
       }
       // Older unassigned threads are still visible in the Personal list.
       const id = key(row);
-      add({ ...row, spaceId: placement.has(id) ? placement.get(id) : "personal" });
+      add({ ...row, hiddenHelper: home.nav.hiddenHelpers?.[id], spaceId: placement.has(id) ? placement.get(id) : "personal" });
     }
   }
   // Imported history is opened through the home, independently of live host grants.

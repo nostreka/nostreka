@@ -2,7 +2,9 @@
 // Copyright (c) 2026 T3 Tools Inc. Adapted from T3 Code v0.1.16, apps/web/src/components/chat/TimelineUserMessageRow.tsx and useTallEnoughToFold.ts.
 // See seszat/T3-LICENSE.
 import { memo, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUpRightIcon, ChevronDownIcon, MessagesSquareIcon } from "lucide-react";
+import { ArrowUpRightIcon, MessagesSquareIcon } from "lucide-react";
+import tet from "../../overlay/src/zen/images/tet.svg";
+import { useMessageFold } from "../view/message-fold.jsx";
 import { openReference } from "../view/controls.jsx";
 import { Markdown } from "../view/markdown.jsx";
 import { run, t } from "../view/ui.js";
@@ -46,51 +48,42 @@ export const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBo
   </div>;
 });
 
-function FoldedMessageHeader({ message, expanded, toggleAgent }) {
-  const senderRef = message.agentRef;
-  const senderLabel = message.author;
-  const lines = (message.text || "").split(/\r?\n/);
-  if (message.fromTet && lines.length > 1 && /^(Revision \d+ from Tet\. Keep the existing limits\.$|Tet delegated this matter\. This brief is revision 1 and the full scope\.)/.test(lines[0])) lines.shift();
-  const foldSummary = lines.find(line => line.trim().length > 0)?.trim()
-    || message.files?.[0]?.name || message.quote || t("Message", "Wiadomość");
-  return <>
+function PeerMessage({ message, links, focus, before, media, after }) {
+  const { agentRef, author, fromTet, text } = message;
+  const fold = useMessageFold(text, links, { peer: true, focus });
+  return <div data-user-message-bubble="">
     <div className="peer-author row">
-      <MessagesSquareIcon aria-hidden="true" />
-      {!message.fromTet && senderLabel !== "Agent" && <span>{t("Agent from thread", "Agent z wątku")}</span>}
-      {message.fromTet ? <strong>Tet → {message.adopted ? "agent" : t("helper", "pomocnik")}</strong> : senderRef ? <button type="button" onClick={e => run(e.currentTarget, () => openReference(senderRef))}>
-        <span className="truncate">{senderLabel}</span><ArrowUpRightIcon aria-hidden="true" />
-      </button> : <strong className="truncate">{senderLabel}</strong>}
-    </div>
-    <button type="button" aria-label={`${senderLabel} · ${foldSummary.slice(0, 180)}`}
-      aria-expanded={expanded} data-scroll-anchor-ignore="" onClick={toggleAgent} className="peer-summary">
+      {fromTet ? <img src={tet} alt="" width="18" height="18" /> : <MessagesSquareIcon aria-hidden />}
+      {agentRef ? <button type="button" title={author} onClick={e => run(e.currentTarget, () => openReference(agentRef))}>
+        <span className="truncate">{author}</span><ArrowUpRightIcon aria-hidden />
+      </button> : <strong className="truncate">{author}</strong>}
       <TimelineRowTimestamp createdAt={message.createdAt} />
-      <span className="grow truncate">{!expanded && foldSummary.normalize("NFC")}</span>
-      <ChevronDownIcon aria-hidden="true" />
-    </button>
-  </>;
+      {fold.close}
+    </div>
+    <div className="body" dir="auto">
+      {media}{before}
+      {text && fold.body(<Markdown text={text} streaming={message.streaming} links={links} source={message.ref} user />)}
+      {after}
+    </div>
+  </div>;
 }
 
 export function UserTimelineRow({ message, links, focus, before, media, after, status, actions }) {
-  const folded = message.agent;
-  const [expanded, setExpanded] = useState(focus);
-  useLayoutEffect(() => { if (focus) setExpanded(true); }, [focus]);
-  const text = message.text?.trim() && <Markdown text={message.text} streaming={message.streaming}
-    links={links} source={message.ref} user />;
-  const showBody = text || before || after;
+  const text = message.text?.trim();
   return <>
     <MessageAuthorHeading>{message.author || t("You", "Ty")}</MessageAuthorHeading>
-    {!folded && media}
-    {folded ? <div data-user-message-bubble="">
-      <FoldedMessageHeader message={message} expanded={expanded} toggleAgent={() => setExpanded(value => !value)} />
-      {expanded && <div className="body" dir="auto">{media}{before}{text}{after}</div>}
-    </div> : showBody && <div className="body" data-user-message-bubble="" dir="auto">
-      {before}
-      {text && <CollapsibleUserMessageBody focus={focus}>{text}</CollapsibleUserMessageBody>}
-      {after}
-    </div>}
+    {!message.agent && media}
+    {message.agent ? <PeerMessage {...{ message, links, focus, before, media, after }} /> :
+      (text || before || after) && <div className="body" data-user-message-bubble="" dir="auto">
+        {before}
+        {text && <CollapsibleUserMessageBody focus={focus}>
+          <Markdown text={message.text} streaming={message.streaming} links={links} source={message.ref} user />
+        </CollapsibleUserMessageBody>}
+        {after}
+      </div>}
     {status}
-    {(!folded || expanded) && !message.streaming && <div className="row meta">
-      {!folded && <TimelineRowTimestamp createdAt={message.createdAt} />}
+    {!message.streaming && <div className="row meta">
+      {!message.agent && <TimelineRowTimestamp createdAt={message.createdAt} />}
       <div className="row message-actions">
         {text && <MessageCopyButton text={message.text} />}
         {actions}

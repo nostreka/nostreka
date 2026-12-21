@@ -332,8 +332,7 @@ export function Composer({ ref, state, history, sent, preview, onPoint, jump }) 
     ? state.promptSuggestion : null;
   useLayoutEffect(() => { onPoint(point); }, [point, onPoint]);
   const placeholder = tet ? t("Message Tet…", "Napisz do Teta…") :
-    !state.helper ? t("Ask anything…", "Zapytaj o cokolwiek…") :
-      state.helper.adopted ? t("Message the agent…", "Napisz do agenta…") : t("Message the helper…", "Napisz do pomocnika…");
+    t("Ask anything…", "Zapytaj o cokolwiek…");
   const showModels = !tet && !!state.modelOptions && !state.modelLocked;
   const guidance = !tet && guidanceAction(state);
   const commands = [];

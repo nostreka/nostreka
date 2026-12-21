@@ -236,7 +236,10 @@ export async function workFile(host, target, signal) {
   if (!file || result.runId !== runId) fail(409, "This file is no longer a job result.");
   const ref = { source: "seszat", environmentId: host.environmentId, threadId: target.threadId,
     messageId: file.messageId, fileId };
-  return readAttachment(host, ref, { signal });
+  const attachment = await readAttachment(host, ref, { signal, version: file.version });
+  // Only a verified html_render publication is interactive. An uploaded .html
+  // file, even one whose name or attachment ID looks like a page, stays a file.
+  return file.publishedHeight ? { ...attachment, version: file.version, publishedHeight: file.publishedHeight } : attachment;
 }
 
 // Only static body text is evidence. Never execute a page, use tool input as
@@ -270,32 +273,29 @@ export function workDocument(threadId, value) {
   return doc;
 }
 
-async function publishedDocument(host, projection, run, rows, signal) {
-  // Never fall back to an older publication when the latest one is unavailable.
-  const row = rows.findLast(row => renderedPage(row.item) !== undefined);
-  if (!row || row.sourceItemId !== row.item.id || row.visibility !== "local") return;
+async function publishedDocument(host, run, row, signal) {
   const { threadId } = run;
-  const { client, environmentId } = host;
-  const expanded = await interruptible(expandTranscript(client, { ...projection, visibleTurnItems: [row] }), signal);
-  const { item } = expanded.visibleTurnItems[0];
-  const page = renderedPage(item);
-  if (item.runId !== run.id || !page || !validId(page.fileId) || !belongsToThread(page.fileId, threadId) ||
+  const { environmentId } = host;
+  const page = renderedPage(row.item);
+  if (row.item.runId !== run.id || !validId(page?.fileId) || !belongsToThread(page.fileId, threadId) ||
       (page.version === 1) !== (page.fileId === page.attachmentId)) return;
   const doc = workDocument(threadId, { messageId: row.sourceItemId, attachmentId: page.attachmentId, version: page.version });
   if (!doc) return;
   const chunks = [];
   let size = 0;
   const ref = { source: "seszat", environmentId, threadId, messageId: doc.messageId, fileId: doc.attachmentId };
-  await interruptible(readAttachment(host, ref, { version: doc.version, signal, write(chunk) {
+  const attachment = await interruptible(readAttachment(host, ref, { version: doc.version, signal, write(chunk) {
     size += chunk.length;
     if (size <= MAX_DOCUMENT_BYTES) chunks.push(chunk);
   } }), signal);
-  if (!size) return;
+  if (!size || !Number.isFinite(page.height) || attachment.mime !== "text/html") return;
+  const file = { messageId: doc.messageId, fileId: doc.attachmentId, name: attachment.name, mime: attachment.mime, size,
+    version: doc.version, publishedHeight: Math.min(2000, Math.max(80, Math.round(page.height))) };
   if (size <= MAX_DOCUMENT_BYTES) {
-    try { return workDocument(threadId, { ...doc, text: documentText(Buffer.concat(chunks)) }); }
+    try { return { document: workDocument(threadId, { ...doc, text: documentText(Buffer.concat(chunks)) }), file }; }
     catch { /* The exact page is still openable without a safe text representation. */ }
   }
-  return doc;
+  return { document: doc, file };
 }
 
 function prependUnique(older, newer) {
@@ -519,25 +519,37 @@ export async function workResult(host, target = {}, signal) {
     async function completed(answer, messageId) {
       const result = { ...identity, status: "completed", ...(answer && { answer, messageId }) };
       if (!projection.thread.delegatedFrom && isListedThreadLineage(projection.thread.lineage ?? {})) {
-        const document = await publishedDocument(host, projection, run, runRows, signal).catch(() => undefined);
-        if (document) result.document = document;
         const publications = runRows.filter(row => row.visibility === "local" && row.sourceItemId === row.item.id &&
-          row.item.type === "dynamic_tool" && (row.item.outputOmitted || publishedFile(row.item, threadId)));
-        const files = [];
+          row.item.type === "dynamic_tool" && (row.item.outputOmitted || renderedPage(row.item) !== undefined || publishedFile(row.item, threadId)));
+        const expanded = publications.length ? (await interruptible(expandTranscript(client,
+          { ...projection, visibleTurnItems: publications }), signal)).visibleTurnItems : [];
+        // Keep the last publication of each page. Only the very last one can be
+        // read as evidence, even when it is unavailable or has no static text.
+        const pages = new Map(), files = [];
+        let latest;
+        for (const row of expanded) {
+          const page = renderedPage(row.item);
+          if (page !== undefined) latest = row;
+          if (page) pages.set(page.fileId, row);
+        }
+        for (const row of pages.values()) {
+          if (target.fileId && target.fileId !== renderedPage(row.item).attachmentId) continue;
+          const page = await publishedDocument(host, run, row, signal).catch(() => undefined);
+          if (!page) continue;
+          if (row === latest) result.document = page.document;
+          files.push(page.file);
+        }
         for (const message of runAssistantMessages) {
           for (const file of message.attachments ?? []) {
-            if (belongsToThread(file.id, threadId, false)) files.push({
+            if (belongsToThread(file.id, threadId, false) && !files.some(f => f.fileId === file.id)) files.push({
               messageId: message.id, fileId: file.id, name: file.name, mime: file.mimeType, size: file.sizeBytes,
             });
           }
         }
-        if (publications.length) {
-          const expanded = await interruptible(expandTranscript(client, { ...projection, visibleTurnItems: publications }), signal);
-          for (const { sourceItemId, item } of expanded.visibleTurnItems) {
-            const file = publishedFile(item, threadId);
-            if (file && item.runId === run.id && !files.some(f => f.fileId === file.id))
-              files.push({ messageId: sourceItemId, fileId: file.id, name: file.name, mime: file.mimeType, size: file.sizeBytes });
-          }
+        for (const { sourceItemId, item } of expanded) {
+          const file = publishedFile(item, threadId);
+          if (file && item.runId === run.id && !files.some(f => f.fileId === file.id))
+            files.push({ messageId: sourceItemId, fileId: file.id, name: file.name, mime: file.mimeType, size: file.sizeBytes });
         }
         if (files.length) result.files = files;
       }

@@ -41,6 +41,37 @@ test("only the home’s matching sender IDs mark messages from Tet", () => {
   assert.equal(result[0].agent, true);
   assert.deepEqual(result.slice(1), rows.slice(1));
   assert.equal(helperAuthors(rows, ref), rows);
+  const own = { ...message, text: "Revision 3.\nPrzeczytaj jeszcze raz." };
+  const brief = { ...message, id: "brief", text: "Tet delegated this matter. This brief is revision 1 and the full scope. Write your reports for the person in Polish.\nSprawdź." };
+  const shown = helperAuthors([own, { ...own, id: "copy" }, brief], { ...ref, helper: { replyIds: ["sent"], tetMessages: ["brief"] } });
+  assert.deepEqual(shown.map(m => m.text), ["Przeczytaj jeszcze raz.", own.text, "Sprawdź."]);
   const answer = { ...message, id: "question-item", answerMessageId: "async-answer:request" };
   assert.equal(helperAuthors([answer], { ...ref, helper: { tetMessages: [answer.answerMessageId] } })[0].author, "Tet");
+});
+
+// A new follow-up or adding to Chats must never reinsert an old card under a different Tet message.
+test("one delivery anchors the exchange and becomes a link to the same conversation", () => {
+  const messages = [{ id: "after", createdAt: new Date(500).toISOString() }];
+  const thread = { environmentId: "host", threadId: "job" };
+  const matter = { id: "m", title: "Journal", thread, state: "done", runId: "2", replies: [
+    { id: "prior", own: true, at: 90, text: "Early answer" },
+    { id: "matter/m/1", at: 100, text: "First answer" },
+    { id: "own", own: true, at: 700, text: "Follow-up", files: ["input.pdf"] },
+    { id: "matter/m/2", at: 900, text: "Second answer", files: [{ id: "page", publishedHeight: 420 }] },
+  ] };
+  const timeline = () => conversationContent(messages, { matters: [matter] }).rows;
+  assert.deepEqual(timeline().map(row => row.id), ["matter/m/1", "after"]);
+  const [row] = timeline();
+  assert.equal(row.latestAt, 900);
+  assert.equal(row.helper.action, "reply");
+  assert.deepEqual(row.followups, matter.replies.slice(2));
+  matter.added = true;
+  const [link] = timeline();
+  assert.equal(link.at, row.at);
+  assert.equal(link.id, row.id);
+  assert.equal(link.helper.thread, thread);
+  assert.equal(link.helper.action, "thread");
+  assert.deepEqual(link.followups, []);
+  assert.equal(link.reply.text, undefined);
+  assert.equal(matter.replies.length, 4);
 });

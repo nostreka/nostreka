@@ -17,7 +17,20 @@
   font-size: 12px;
   line-height: 16px;
 }
-.request-stack.answering ~ .composer { display: none; }
+.answering ~ .composer, .request-stack.answering ~ .followup-editor { display: none; }
+.followup-editor {
+  background: light-dark(#effaf6, #1b3036); border: 1.5px solid light-dark(#168060, #60cfaa);
+  box-shadow: 0 0 0 3px #68e9bd16; border-radius: 23px; padding: 0 6px 5px;
+}
+.followup-editor > .row {
+  border-bottom: 1px solid light-dark(#11745730, #94e4cf2e); color: light-dark(#07674e, #9ce8d1);
+  margin-inline: 9px; padding-block: 4px; font-size: 13px; font-weight: 600;
+}
+.followup-editor > .row svg { width: 16px; height: 16px; }
+.followup-editor .answer-editor { background: none; box-shadow: none; border: 0; padding: 6px 2px 0; }
+.followup-editor .answer-actions .primary { border-radius: 50%; width: 35px; min-height: 35px; padding: 0; color: #12382d; background: #96e0c3; }
+.followup-editor .answer-actions .primary:disabled { opacity: .55; }
+.followup-editor small, .followup-editor .warning { display: block; padding: 6px 12px; }
 .request-stack:not(.answering) { margin-bottom: 5px; max-height: min(20cqh, 116px); }
 .request-stack .request-link, .question-card {
   flex: none;

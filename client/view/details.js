@@ -9,16 +9,18 @@ export function conversationContent(messages, { matters = [], integrationActions
   const events = integrationActions.map(action => ({ id: "integration/" + action.id, action, at: Date.parse(action.createdAt) }));
   const start = hasOlder ? Date.parse(messages[0]?.createdAt) : -Infinity;
   for (const matter of matters) {
-    const { id, title, thread, replies, state, stopping } = matter;
-    if (!thread) continue;
-    for (const reply of replies ?? []) {
-      if (reply.at < start) continue;
-      // Only offer to reply to a current result. A new question must be read in its own context.
-      const current = reply.id === "matter/" + id + "/" + matter.runId;
-      const action = stopping || state === "cancelled" ? "thread" :
-        !current || needsReply(matter) || state !== "done" ? "activity" : "reply";
-      events.push({ id: reply.id, at: reply.at, reply, helper: { id, title, thread, action } });
-    }
+    const { id, title, thread, replies = [], state, stopping, added, adopted, runId } = matter;
+    // The first delivery anchors the whole exchange. A follow-up never moves it past Tet's later answers.
+    const first = replies.findIndex(r => !r.own);
+    if (!thread || first < 0 || replies[first].at < start) continue;
+    const reply = replies[first];
+    const last = replies.findLast(r => !r.own);
+    const current = last.id === "matter/" + id + "/" + runId;
+    const action = added || stopping || state === "cancelled" ? "thread" :
+      !current || needsReply(matter) || state !== "done" ? "activity" : "reply";
+    events.push({ id: reply.id, at: reply.at, reply: added ? { id: reply.id, at: reply.at } : reply,
+      followups: added ? [] : replies.slice(first + 1), latestAt: added ? reply.at : last.at,
+      helper: { id, title, thread, action, added, adopted, runId, requestId: matter.request?.id } });
   }
   const rows = events.length ? [] : messages;
   if (events.length) {
@@ -37,9 +39,15 @@ export function conversationContent(messages, { matters = [], integrationActions
 export function helperAuthors(messages, { helper, environmentId, threadId }) {
   if (!helper) return messages;
   const sent = new Set(helper.tetMessages);
-  return messages.map(message => message.role === "user" && message.ref?.source === "seszat" &&
-    message.ref.environmentId === environmentId && message.ref.threadId === threadId && sent.has(message.answerMessageId ?? message.id)
-    ? { ...message, agent: true, author: "Tet", fromTet: true, adopted: helper.adopted } : message);
+  const replies = new Set(helper.replyIds);
+  return messages.map(message => {
+    if (message.role !== "user" || message.ref?.source !== "seszat" ||
+        message.ref.environmentId !== environmentId || message.ref.threadId !== threadId) return message;
+    if (replies.has(message.id)) return { ...message, text: message.text?.replace(/^Revision \d+\.\r?\n/, "") };
+    if (!sent.has(message.answerMessageId ?? message.id)) return message;
+    const text = message.text?.replace(/^(?:Revision \d+ from Tet\. Keep the existing limits\.|Tet delegated this matter\. This brief is revision 1 and the full scope\.(?: Write your reports for the person in (?:Polish|English)\.)?)\r?\n/, "");
+    return { ...message, text, agent: true, author: "Tet", fromTet: true };
+  });
 }
 
 export function withWorkLog(messages, groups) {

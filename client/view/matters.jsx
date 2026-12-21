@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useLayoutEffect, useRef, useState } from "react";
-import { ArrowUpRight, ChevronDown, Globe, Reply, Square } from "lucide-react";
+import { ArrowUpRight, ChevronDown, ChevronUp, Ellipsis, Globe, MessageSquareMore, MessagesSquare, Plus, Reply, Square, X } from "lucide-react";
 import { CollapsibleUserMessageBody } from "../t3/TimelineUserMessageRow.jsx";
 import { TimelineRowTimestamp } from "../t3/TimelineRowParts.jsx";
-import { Attachment } from "./artifacts.jsx";
+import { Markdown } from "./markdown.jsx";
+import { linkedFile } from "./file-links.js";
+import { useMessageFold } from "./message-fold.jsx";
+import { Attachment, InlinePage } from "./artifacts.jsx";
 import { ComposerPendingApprovalActions } from "../t3/ComposerPendingApprovalActions.jsx";
 import { needsReply } from "./details.js";
-import { CopyText, Record } from "./controls.jsx";
-import { work } from "./actions.js";
+import { CopyText, Record, Tool } from "./controls.jsx";
+import { addToChatsLabel, work } from "./actions.js";
 import { Pending } from "./requests.jsx";
-import { report as showError, request, run, t } from "./ui.js";
+import { flash, report as showError, request, run, t } from "./ui.js";
 
 const changed = "Sprawa się zmieniła. Spróbuj jeszcze raz.";
 const cardErrors = new Map([
@@ -48,34 +51,125 @@ const replyEditor = reply => ({ id: "reply", reply, questions: [{ id: "text", qu
 const helperEditor = replyEditor(t("Reply to the helper…", "Odpowiedz pomocnikowi…"));
 const agentEditor = replyEditor(t("Reply to the agent…", "Odpowiedz agentowi…"));
 
-export function HelperReply({ helper, reply, links }) {
-  return <article className="assistant helper-reply" tabIndex={-1} data-message={reply.id}>
-    <div className="row">
-      <strong>{t("Helper → you", "Pomocnik → Ty")}</strong>
-      <button className="grow" title={helper.title} disabled={links.offline}
-        onClick={e => run(e.currentTarget, () => links.openThread(helper.thread))}>
-        <bdi className="truncate">{helper.title}</bdi><ArrowUpRight aria-hidden />
+function sendMatter(state, matter, params) {
+  return cardAction(() => request("respond", { matterId: matter.id, threadId: state.threadId, runId: matter.runId,
+    requestId: matter.request?.id, commandId: crypto.randomUUID(), ...params }));
+}
+
+function ThreadMenu({ state, helper, open }) {
+  const menu = useRef(null);
+  const label = t("Thread options", "Opcje wątku");
+  return <details className="thread-options" ref={menu}
+    onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}
+    onKeyDown={e => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        menu.current.open = false;
+        menu.current.firstChild.focus();
+      }
+    }}>
+    <summary title={label} aria-label={label}><Ellipsis /></summary>
+    <div onClick={() => { menu.current.open = false; }}>
+      <button onClick={open}><MessagesSquare />{t("Full conversation", "Cała rozmowa")}</button>
+      {!state.readOnly && !helper.adopted && <button disabled={state.offline || state.loading}
+        onClick={e => run(e.currentTarget, () => sendMatter(state, helper, { addToChats: true }))}>
+        <Plus />{addToChatsLabel}</button>}
+    </div>
+  </details>;
+}
+
+function ResultFiles({ files, links }) {
+  return files?.map(file => file.publishedHeight && !file.missing ?
+    <InlinePage key={file.id} file={file} links={links} /> :
+    <div className="media row wrap" key={file.id}><Attachment file={file} links={links} /></div>);
+}
+
+function ResultText({ reply, links, thread }) {
+  const source = { ...thread, messageId: reply.id };
+  const local = { ...links, environmentId: thread.environmentId, askFile: null,
+    findFile: (ref, path) => linkedFile([{ ref: source, files: reply.files }], ref, path) };
+  return <div dir="auto">
+    {reply.text && <Markdown text={reply.text} links={local} source={source} />}
+    {reply.question && <Markdown text={reply.question} links={local} source={source} />}
+  </div>;
+}
+
+function FollowUpResult({ reply, links, thread }) {
+  const fold = useMessageFold(reply.text, links);
+  return <div className="followup" data-result={reply.id}>
+    <span className="reply-icon"><MessageSquareMore aria-hidden /></span>
+    {fold.body(<ResultText reply={reply} links={links} thread={thread} />)}
+    <ResultFiles files={reply.files} links={links} />
+  </div>;
+}
+
+export function HelperReply({ row, links, state }) {
+  const { helper, reply, followups } = row;
+  const { thread, title, action, added } = helper;
+  const fold = useMessageFold(reply.text, links);
+  const [hiddenThrough, setHiddenThrough] = useState(null);
+  const last = followups.at(-1);
+  const expanded = last && hiddenThrough !== last.id;
+  const open = e => run(e.currentTarget, () => links.openThread(thread));
+  return <article className="helper-reply" tabIndex={-1} data-message={reply.id} aria-label={title}>
+    <div className="reply-header row">
+      <span className="reply-icon"><MessageSquareMore aria-hidden /></span>
+      <button className="thread-link" title={title} disabled={links.offline} onClick={open}>
+        <bdi>{title}</bdi><ArrowUpRight aria-hidden />
       </button>
       <TimelineRowTimestamp createdAt={reply.at} />
+      {!added && fold.close}
+      {!added && <ThreadMenu state={state} helper={helper} open={open} />}
     </div>
-    {reply.text && <CollapsibleUserMessageBody focus={false}>
-      <div dir="auto" className="helper-text">{reply.text}</div>
-    </CollapsibleUserMessageBody>}
-    {reply.question && <div dir="auto" className="helper-text">{reply.question}</div>}
-    {reply.files?.length > 0 && <div className="media row wrap">
-      {reply.files.map(file => <Attachment key={file.id} file={file} links={links} />)}
-    </div>}
-    <div className="row helper-actions">
-      {helper.action !== "thread" && <button className="accent" disabled={links.offline}
-        onClick={() => links.showHelper(helper.id)}>
-        {helper.action === "reply" ? <><Reply aria-hidden />{t("Reply to helper", "Odpowiedz pomocnikowi")}</>
-          : t("View current status", "Zobacz, co się dzieje")}</button>}
-      {helper.action === "thread" && <button className="accent" disabled={links.offline}
-        onClick={e => run(e.currentTarget, () => links.openThread(helper.thread))}>
-        <ArrowUpRight aria-hidden />{t("Open conversation", "Zobacz rozmowę")}</button>}
-      {reply.text && <CopyText text={[reply.text, reply.question].filter(Boolean).join("\n\n")} />}
-    </div>
+    {!added && <>
+      {fold.body(<ResultText reply={reply} links={links} thread={thread} />)}
+      <ResultFiles files={reply.files} links={links} />
+      {last && <div className="followups" hidden={!expanded}>
+        {followups.map(m => m.own ? <div key={m.id} className="user">
+          <div className="body" dir="auto"><CollapsibleUserMessageBody focus={false}>
+            <Markdown text={m.text} user />
+          </CollapsibleUserMessageBody>{m.files?.length > 0 && <small>{m.files.join(", ")}</small>}</div>
+        </div> : <FollowUpResult key={m.id} reply={m} links={links} thread={thread} />)}
+      </div>}
+      <div className="row helper-actions">
+        {action === "reply" && !state.readOnly && <button className="ask" disabled={links.offline || state.loading}
+          onClick={() => { setHiddenThrough(null); links.askHelper(helper); }}>
+          <Reply aria-hidden />{t("Follow up", "Dopytaj")}</button>}
+        {action === "activity" && <button onClick={() => links.showHelper(helper.id)}>
+          {t("View current status", "Zobacz, co się dzieje")}</button>}
+        {last && <button aria-expanded={!!expanded}
+          onClick={e => links.resizeMessage(e.currentTarget, () => setHiddenThrough(expanded ? last.id : null))}>
+          {expanded ? <><ChevronUp />{t("Collapse conversation", "Zwiń rozmowę")}</> :
+            <><ChevronDown />{t("Messages", "Wiadomości")} · {followups.length}</>}
+        </button>}
+        {reply.text && <CopyText text={[reply.text, reply.question].filter(Boolean).join("\n\n")} />}
+      </div>
+    </>}
   </article>;
+}
+
+// Keep the Tet editor mounted. Follow-ups have their own drafts, including local File objects.
+export function FollowUp({ helper, state, drafts, close }) {
+  const current = state.matters?.find(m => m.id === helper.id);
+  const stale = !current || current.added || current.runId !== helper.runId || current.request || current.stopping ||
+    current.state !== "done";
+  const item = { ...replyEditor(t("Write a message…", "Napisz wiadomość…")), id: helper.id, addressed: true };
+  return <div className="followup-editor answering" onKeyDown={e => {
+    if (e.key === "Escape" && !e.nativeEvent.isComposing) { e.preventDefault(); close(); }
+  }}>
+    <div className="row"><Reply /><bdi className="grow truncate">{helper.title}</bdi>
+      <Tool icon={X} label={t("Back to Tet", "Wróć do Teta")} action={close} /></div>
+    {stale && <small role="alert">{t("The conversation changed. Reopen it before sending.",
+      "Rozmowa się zmieniła. Sprawdź ją przed wysłaniem.")}</small>}
+    <Pending item={item} state={state} expanded answers={drafts} visible={!stale}
+      sendLabel={t("Send", "Wyślij") + " · " + helper.title} onReply={async ({ answers, files }) => {
+        const text = answerText(item, answers) || files.map(f => f.name).join(", ");
+        const receipt = await sendMatter(state, helper, { text, files });
+        if (receipt?.pending) flash(t("Delivery unconfirmed. Check the conversation before sending again.",
+          "Brak potwierdzenia. Przed ponowną wysyłką sprawdź rozmowę."));
+        close();
+      }} />
+  </div>;
 }
 
 export function Helpers({ helpers, waiting, working, state, links, openTab, visible, target }) {
@@ -132,7 +226,7 @@ function answerText(item, answers) {
 }
 
 function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle }) {
-  const { id, title, thread, report, request: pending, log, canStop, runId, spaceId } = matter;
+  const { title, thread, report, request: pending, log, canStop, spaceId } = matter;
   const status = matter.state;
   const [drafts] = useState(() => new Map());
   const [sending, setSending] = useState(false);
@@ -143,8 +237,7 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
     if (disabled) throw new DOMException("Unavailable", "AbortError");
     setSending(true);
     try {
-      return await cardAction(() => request("respond", { matterId: id, threadId: state.threadId, runId,
-        requestId: pending?.id, commandId: crypto.randomUUID(), ...params }));
+      return await sendMatter(state, matter, params);
     } finally { setSending(false); }
   }
   const stop = canStop && <button disabled={disabled} onClick={e => run(e.currentTarget, () => send({ stop: true }))}>
@@ -160,7 +253,6 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
   const lastReply = log.findLast(line => !line.tet);
   const problem = log.some(line => line.status === "returned");
   const unconfirmed = log.some(line => line.status === "unconfirmed");
-  const recipient = adopted ? "agent" : t("helper", "pomocnik");
   const question = status === "question" && pending?.kind === "question" ? pending : editor;
   const liveQuestion = pending?.kind === "question" && !pending.dismissible;
   return <article hidden={hidden} className="matter stack" data-state={status}>
@@ -173,7 +265,6 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
       <span role="status">{label}</span><ChevronDown />
     </button>
     {expanded && <div className="stack">
-      {needsReply(matter) && <strong>{adopted ? t("Agent → you", "Agent → Ty") : t("Helper → you", "Pomocnik → Ty")}</strong>}
       {matter.stopping && !finished ? <p>{t("Stopping…", "Zatrzymywanie…")}</p> :
         status === "working" && <p>{t("Preparing the result…", "Przygotowuje wynik…")}</p>}
       {matter.missingReport && <p className="warning" role="status">{t("The helper finished without an answer. See the thread for details.",
@@ -202,7 +293,7 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
         {tab && <small>{t("Release control on the page first, then hand it back here.",
           "Najpierw oddaj sterowanie na stronie, potem wróć tutaj i przekaż ją z powrotem.")}</small>}
       </>}
-      {!matter.stopping && status !== "cancelled" && <Pending key={question.id} expanded item={question}
+      {(!matter.added || needsReply(matter)) && !matter.stopping && status !== "cancelled" && <Pending key={question.id} expanded item={question}
         sendLabel={adopted ? t("Send to agent", "Wyślij do agenta") : t("Send to helper", "Wyślij do pomocnika")}
         answers={drafts} state={state} links={links}
         visible={!disabled} textOnly={liveQuestion} onReply={({ answers, files }) => {
@@ -210,7 +301,7 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
           return send({ text, files, ...(question !== editor && { answers }) });
         }} />}
       {lastReply && <small className="last-reply" role="status">
-        <strong>{t("You", "Ty")} → {recipient}</strong> · {lastReply.status === "delivered"
+        <strong>{t("You", "Ty")}</strong> · {lastReply.status === "delivered"
           ? t("Delivered", "Dostarczono") : lastReply.status === "returned"
             ? t("Not delivered", "Nie dostarczono") : t("Awaiting confirmation", "Brak potwierdzenia")}
         <bdi className="truncate">{lastReply.text}</bdi>
@@ -218,7 +309,7 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
       {log.length > 0 && <details className="matter-log">
         <summary>{t("Sent from Tet’s conversation", "Wysłane z rozmowy z Tetem")} · {log.length}</summary>
         {log.map((line, index) => <div key={index}>
-          <strong>{line.tet ? "Tet" : t("You", "Ty")} → {recipient}</strong>
+          <strong>{line.tet ? "Tet" : t("You", "Ty")}</strong>
           <bdi>{line.text}</bdi>{line.files && " · " + line.files.join(", ")}
           {line.status === "unconfirmed" && <small role="status">{t("Waiting for confirmation…", "Czekam na potwierdzenie…")}</small>}
           {line.status === "returned" && <div className="row">
@@ -231,6 +322,8 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
       <div className="matter-actions row">
         <button className="accent" disabled={state.offline}
           onClick={e => run(e.currentTarget, () => cardAction(() => links.openThread(thread)))}>{t("Full conversation", "Pełna rozmowa")}</button>
+        {!adopted && !matter.added && <button disabled={disabled}
+          onClick={e => run(e.currentTarget, () => send({ addToChats: true }))}>{addToChatsLabel}</button>}
         {stop}
       </div>
     </div>}

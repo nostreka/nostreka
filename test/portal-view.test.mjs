@@ -514,6 +514,69 @@ test("web navigation lists all Spaces and redacts private live and imported thre
   assert.deepEqual(stopped, ["same"]);
 });
 
+// A helper must stay searchable before adding, and opening an older result must fetch that reply’s own page.
+test("Tet keeps helper replies and the original thread through Add to chats", { timeout: 5000 }, async t => {
+  const contact = { source: "seszat", environmentId: "home", threadId: "tet" };
+  const ref = { ...contact, environmentId: "work", threadId: "job" };
+  const helper = { matterId: "task", added: false, adopted: false, tetMessages: [] };
+  const page = { id: "job-page", name: "page.html", mime: "text/html", publishedHeight: 420, version: 3 };
+  const result = "matter/task/one";
+  const replies = [{ id: result, result, files: [page] }, { id: "reply", own: true, text: "Next", files: ["input.pdf"] }];
+  const writes = [];
+  const ok = value => ({ status: 200, data: { value } });
+  const request = webContact(t, { homeEnvironmentId: "home", async request({ method, params }) {
+    if (method === "catalog") return ok({ homeEnvironmentId: "home", available: true, tetQuestions: true, contact,
+      spaces: [{ id: "personal" }, { id: "private", visibleToOthers: false }],
+      assignments: [{ ref, spaceId: "personal", helper },
+        { ref: { ...ref, threadId: "private" }, spaceId: "private", hiddenHelper: true },
+        { ref: { ...ref, threadId: "adopted" }, spaceId: "personal", helper: { adopted: true } }] });
+    if (method === "history") return ok({ messages: [], live: contact });
+    if (method === "panel") return ok({ notifications: [] });
+    if (method === "contact" && !params.after) return ok({ ref: contact, version: 1, messages: [], requests: [] });
+    if (method === "contactWork") return ok({ files: [], matters: [
+      { id: "task", thread: ref, runId: "two", spaceId: "personal", replies, added: helper.added }] });
+    if (method === "contactReference" && params.ref.messageId === result) return ok({ contact: true, spaceId: "personal" });
+    if (method === "contactFile" && params.messageId === result && params.fileId === page.id) return ok({ ...page, base64: "YWJj" });
+    if (method === "writeMatter") {
+      writes.push(wire(params));
+      if (params.addToChats) helper.added = true;
+      return ok({ added: helper.added });
+    }
+    return new Promise(() => {});
+  } });
+  const host = { route: { service: "host" }, nav: { environments: [], threads: [ref,
+    { ...ref, threadId: "private" }, { ...ref, threadId: "adopted" }] } };
+  const navigation = async () => portalNavigation([host], [{ nav: await request("navigation", {}), route: {} }], new Map());
+  const nav = await navigation();
+  assert.deepEqual(nav.threads.map(row => row.hiddenHelper), [true, true, false]);
+  const hit = { ref: { ...ref, messageId: "answer" }, text: "found" };
+  const outside = { ref: { ...hit.ref, threadId: "private" } };
+  assert.deepEqual(searchResults({ values: [{ host, value: { hits: [hit, outside] } }] }, nav, true).hits, [hit]);
+  const { id } = await request("open", { mode: "tet" });
+  await setImmediate();
+  const { state } = await request("poll", { id });
+  const [answer, own] = state.matters[0].replies;
+  assert.deepEqual(own, replies[1]);
+  assert.deepEqual(answer.files[0], { ...page, ref: { ...contact, messageId: result, fileId: page.id } });
+  const call = (method, params) => request("call", { id, method, params });
+  const file = { ref: answer.files[0].ref };
+  assert.deepEqual((await call("reference", file)).ref, file.ref);
+  assert.deepEqual(await call("openFile", file), { ...page, bytes: Uint8Array.of(97, 98, 99), size: 3 });
+  const params = { matterId: "task", threadId: "tet", runId: "two", commandId: randomUUID() };
+  await call("respond", { ...params, text: "Next" });
+  assert.equal(helper.added, false);
+  await call("respond", { ...params, commandId: randomUUID(), addToChats: true });
+  assert.equal(writes[1].targetThreadId, "tet");
+  assert.equal(writes[1].text, undefined);
+  assert.deepEqual((await navigation()).threads[0], { ...ref, spaceId: "personal", hiddenHelper: false });
+  const home = await request("open", { mode: "spaces" });
+  const add = threadId => request("call", { id: home.id, method: "addToChats",
+    params: { environmentId: "work", threadId, matterId: "task", commandId: randomUUID() } });
+  await assert.rejects(add("other"), { status: 409 });
+  await add("job");
+  assert.equal(writes[2].id, "task");
+});
+
 // A host response arriving first must not flash a private title while the home is loading.
 test("portal waits for the home before defaulting unassigned threads to Personal", () => {
   const thread = { environmentId: "laptop", threadId: "task", title: "Task" };

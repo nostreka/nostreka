@@ -2193,14 +2193,16 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
     if (owner.denied) continue;
     for (const thread of owner.threads.values()) {
       if (waiting && !thread.pendingRuntimeRequest) continue;
-      if (thread.nested || thread.createdBy === "system" || isContactThread(owner, thread.id)) continue;
+      if (thread.nested || isContactThread(owner, thread.id)) continue;
       const ref = { source: "seszat", environmentId: owner.environmentId, threadId: thread.id };
       const key = id(ref);
+      const hiddenHelper = catalog?.hiddenHelpers?.[key];
+      if (thread.createdBy === "system" && hiddenHelper === undefined) continue;
       const past = linked.get(key);
       const spaceId = homes ? homes[key] : "personal";
       if (!spaceId || (scope && spaceId !== scope)) continue;
       const saved = local.get(key);
-      rows.push({ spaceId, title: past?.title || thread.title, source: owner.name, refs: past ? [ref, past.ref] : [ref],
+      rows.push({ spaceId, hiddenHelper, title: past?.title || thread.title, source: owner.name, refs: past ? [ref, past.ref] : [ref],
         time: Date.parse(thread.lastMessageAt) || 0, preview: thread.preview, draft: saved?.draft,
         shareUnavailable: !!(past || thread.archivedAt || thread.settledAt),
         closedId: saved?.closedId,
@@ -3785,7 +3787,11 @@ function localMatches(query, win) {
   }
   for (const owner of owners)
     for (const thread of owner.threads.values()) {
-      if (!thread.nested && thread.title.toLowerCase().includes(text) && thread.createdBy !== "system" &&
+      const key = JSON.stringify([owner.environmentId, thread.id]);
+      const hidden = catalog?.hiddenHelpers?.[key];
+      if (hidden === undefined ? thread.createdBy === "system" : hidden && !text) continue;
+      if (hidden !== undefined && !catalog.spaces.some(s => s.id === catalog.threadSpaces[key] && s.visibleToOthers !== false)) continue;
+      if (!thread.nested && thread.title.toLowerCase().includes(text) &&
           owner.environmentId + "/" + thread.id !== contactKey) {
         const group = threadGroup(thread, cutoff);
         matches.push({

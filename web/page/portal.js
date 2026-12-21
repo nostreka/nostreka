@@ -350,6 +350,18 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   async function post(action, data, signal) {
     const { operator, contact, grant, background, ...body } = data;
     const view = views.get(data.id);
+    if (action === "call" && body.method === "respond" && body.params.addToChats === true && view?.host.route.service === "host") {
+      const [home, other] = grants("tet");
+      if (other || !home?.request || !home.nav?.homeId) throw offline();
+      const { environmentId, threadId } = view;
+      const { matterId, commandId } = body.params;
+      const space = guidanceSpace(navigation(), { mode: "thread", environmentId, threadId });
+      if (!space || view.readOnly || !threadId || body.params.threadId !== threadId) throw ended();
+      const value = await callHome(home, view, space.id, "addToChats", { environmentId, threadId, matterId, commandId }, signal);
+      readNavigation(home);
+      if (views.get(data.id) !== view) throw ended();
+      return { value };
+    }
     if (action === "call" && ["resolveTask", "resolveIntegrationAction"].includes(body.method) && view?.host.route.service === "host") {
       const [home, other] = grants("tet");
       if (other || !home?.request || !home.nav?.homeId) throw offline();

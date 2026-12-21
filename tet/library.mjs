@@ -67,6 +67,8 @@ function attachment(ref, file) {
     bytes, text: searchable ? bytes.toString('utf8') : '' };
 }
 
+export const MAX_DESCRIPTION = 500;
+
 export function createLibrary(db, sourceThread = ref => ref, options = {}) {
   const sql = db.createTagStore();
   atomic(() => {
@@ -96,6 +98,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     if (!spaceCols.has('storageHostId')) db.exec('ALTER TABLE lib_spaces ADD COLUMN storageHostId TEXT');
     if (!spaceCols.has('storageRootId')) db.exec('ALTER TABLE lib_spaces ADD COLUMN storageRootId TEXT');
     if (!spaceCols.has('folderCreated')) db.exec('ALTER TABLE lib_spaces ADD COLUMN folderCreated INTEGER NOT NULL DEFAULT 0');
+    if (!spaceCols.has('description')) db.exec("ALTER TABLE lib_spaces ADD COLUMN description TEXT NOT NULL DEFAULT ''");
   });
   db.exec(`
     CREATE TABLE IF NOT EXISTS lib_threads(
@@ -200,6 +203,15 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return true;
   }
 
+  // Tasks owns a project's name. Show a completed rename before the next discovery.
+  function renameProject(id, name) {
+    check(projects.has(id) && valid(name));
+    sql.run`UPDATE lib_spaces SET name=${name} WHERE id=${id}`;
+    projects.set(id, name);
+  }
+
+  const validDescription = value => typeof value === 'string' && value.trim().length <= MAX_DESCRIPTION;
+
   function spaceInfo(row) {
     const { folderCreated: _folderCreated, ...rest } = row;
     return { ...rest, archived: Boolean(row.archived), seesOthers: Boolean(row.seesOthers),
@@ -238,24 +250,24 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return atomic(() => {
       const current = space(id);
       const { name = current.name, archived = current.archived, seesOthers = current.seesOthers,
-        visibleToOthers = current.visibleToOthers,
+        visibleToOthers = current.visibleToOthers, description = current.description,
         storageHostId = current.storageHostId, storageRootId = current.storageRootId } = changes;
       check(valid(name) && typeof archived === 'boolean' && !(id === 'personal' && archived));
       check(!current.kataProject || name === current.name);
-      check(typeof seesOthers === 'boolean' && typeof visibleToOthers === 'boolean');
+      check(typeof seesOthers === 'boolean' && typeof visibleToOthers === 'boolean' && validDescription(description));
       check(storageHostId === null || valid(storageHostId));
       check(storageRootId === null || valid(storageRootId));
       conflict(storageHostId === current.storageHostId && storageRootId === current.storageRootId,
         "Changing a Space's storage location requires moving its files.");
       // Display-name updates never rename or move the Space's immutable folderName.
       sql.run`UPDATE lib_spaces SET name=${name.trim()}, archived=${Number(archived)},
-        seesOthers=${Number(seesOthers)}, visibleToOthers=${Number(visibleToOthers)} WHERE id=${id}`;
+        seesOthers=${Number(seesOthers)}, visibleToOthers=${Number(visibleToOthers)}, description=${description.trim()} WHERE id=${id}`;
       return space(id);
     });
   }
 
-  function createSpace({ name, seesOthers = true, visibleToOthers = true, storageHostId = null, storageRootId = null }) {
-    check(valid(name) && typeof seesOthers === 'boolean' && typeof visibleToOthers === 'boolean');
+  function createSpace({ name, description = '', seesOthers = true, visibleToOthers = true, storageHostId = null, storageRootId = null }) {
+    check(valid(name) && validDescription(description) && typeof seesOthers === 'boolean' && typeof visibleToOthers === 'boolean');
     check(storageHostId === null || valid(storageHostId));
     check(storageRootId === null || valid(storageRootId));
     const id = randomUUID();
@@ -274,8 +286,8 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       const probe = { id, name: trimmed, folderName, storageHostId, storageRootId };
       if (spaceFiles.ensureSpaceFolder(probe)) created = 1;
     }
-    sql.run`INSERT INTO lib_spaces(id,name,seesOthers,visibleToOthers,folderName,storageHostId,storageRootId,folderCreated)
-      VALUES (${id},${trimmed},${Number(seesOthers)},${Number(visibleToOthers)},${folderName},${storageHostId},${storageRootId},${created})`;
+    sql.run`INSERT INTO lib_spaces(id,name,description,seesOthers,visibleToOthers,folderName,storageHostId,storageRootId,folderCreated)
+      VALUES (${id},${trimmed},${description.trim()},${Number(seesOthers)},${Number(visibleToOthers)},${folderName},${storageHostId},${storageRootId},${created})`;
     const result = space(id);
     if (spaceFiles?.enabled && created) spaceFiles.watchSpace(result);
     return result;
@@ -1133,7 +1145,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return { space: space(id), status: storageStatus(id, { all: true }) };
   }
 
-  return { spaces, space, allSpaces, assignments, linkProjects, createSpace, updateSpace, deleteSpace, move, assign, spaceOf, canRead, page,
+  return { spaces, space, allSpaces, assignments, linkProjects, renameProject, createSpace, updateSpace, deleteSpace, move, assign, spaceOf, canRead, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file,
     search, readHit, items, item, documents, versions, versionHistory, note, save, undo,
     spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage, recreateSpaceFolder, uncreatedSpaces, markSpaceFolderCreated };

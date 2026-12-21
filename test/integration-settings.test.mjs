@@ -59,33 +59,38 @@ async function editor(t) {
 test("a saved built-in secret is write-only across settings edits", async t => {
   const { integrations, root, find } = await editor(t);
   const entry = { id: "mail", name: "Mail", source: "builtin", kind: "mail", secrets: { tokenEnv: "set" },
-    spaces: ["personal"], tools: {}, status: { state: "connected" }, revision: "a" };
+    spaces: ["personal", "past"], tools: {}, status: { state: "connected" }, revision: "a" };
   const fields = [{ name: "tokenEnv", type: "secret", required: true, label: { en: "Token", pl: "Token" } }];
   let update;
   const spaces = [{ id: "work", name: "Project" }, { id: "old", name: "Archive", archived: true },
-    { id: "personal", name: "Personal" }];
+    { id: "past", name: "Past", archived: true }, { id: "personal", name: "Personal" }];
   integrations(root, { spaces, signal: new AbortController().signal, async call(params) {
     if (params.op === "list") return { entries: [entry], builtins: [{ kind: "mail", fields }] };
     update = params;
+    entry.spaces = params.spaces;
   } });
   await setImmediate();
   const form = find(root, "form");
-  // Display only active Spaces by name, Personal first, and submit their IDs.
-  const choices = find(form, "fieldset").children[1].children;
-  assert.deepEqual(choices.map(label => label.children[1]), ["Personal", "Project"]);
+  // Saving other settings must preserve assigned archived Spaces until explicitly unchecked.
+  const spaceChoices = form => find(form, "fieldset").children[1].children;
+  const choices = spaceChoices(form);
+  const { t: translate } = await import("../client/view/ui.js");
+  assert.deepEqual(choices.map(label => label.children[1]), ["Personal", "Project", translate("Past · Archived", "Past · W archiwum")]);
   find(choices[1], "checkbox").checked = true;
   const password = find(form, "password");
   assert.equal(password.value, "");
   assert.equal(password.required, false);
   form.onsubmit({ preventDefault() {} });
   await setImmediate();
-  assert.deepEqual(update.spaces, ["personal", "work"]);
+  assert.deepEqual(update.spaces, ["personal", "work", "past"]);
   assert.deepEqual(Object.keys(update.secrets), []);
   const next = find(root, "form");
+  find(spaceChoices(next)[2], "checkbox").checked = false;
   const replacement = find(next, "password");
   replacement.value = "fixture";
   next.onsubmit({ preventDefault() {} });
   await setImmediate();
+  assert.deepEqual(update.spaces, ["personal", "work"]);
   assert.equal(update.secrets.tokenEnv, "fixture");
   assert.equal(replacement.value, "");
   assert.equal(find(root, "password").value, "");

@@ -41,6 +41,19 @@ For a terminal manager, continue with steps 3 and 4 above. For a trusted Nostrek
 
 A paired service reconnects when it starts. Its private binding stays on the offering computer. Keep the directory containing a standalone Tet configuration private and use a separate directory for each home. Connect uses an outbound encrypted channel, so the receiving computer needs no host address or session file.
 
+## Share a dedicated Firefox with work hosts
+
+This optional setup needs a compatible Seszat server, a Nostreka client with the embedded viewer, and one [Remote Tabs service](https://github.com/nostreka/remote-tabs#dedicated-firefox-for-thread-tabs) per owner next to their Tet home. Use the same revision as the [viewer](../client/remote-tabs.sha256). Check the pairing first using **Tet may run agents here**.
+
+1. Find the work host's tools grant in the Tet home's `tet.sqlite` with the read-only query `SELECT name, environmentId, routeId FROM tet_work_hosts`. Match the environment ID to the intended host. Use the `routeId` for the grant settings below.
+2. On the Tet service set `NOSTREKA_GECKO_SOCKET` to the absolute path of the Firefox service's private `gecko.sock`. Set `NOSTREKA_GECKO_GRANTS` to the selected grant ID or a comma-separated list for several work hosts.
+3. On each work host set `NOSTREKA_GECKO_GRANTS` to its **one** selected grant ID on the Connect listener. Set `NOSTREKA_GECKO_RELAY` to the same absolute path on the listener and Seszat server, for example `/home/alex/.local/state/nostreka-browser/relay.sock`. Leave `SESZAT_GECKO_SOCKET` unset there. It selects a directly attached browser and takes precedence.
+4. Start the services with these settings. Connect creates the relay socket when both ends agree. Its parent directory must be private to the service account (mode `0700`). Keep both sockets outside workspaces. Any process with access to one can operate the browser.
+
+Open a public HTTPS page from a thread, then select the tab under that thread. **Take over** and **Hand back** change who can act on the same document. Logins start isolated per work host and thread. Sharing logins affects new tabs across all connected work hosts for this owner. Existing tabs retain their original setting. This version does not support local development ports, file pickers or password and one-time code fields.
+
+Revoking the tools grant disconnects the route. To disable only the browser, remove the grant from the Tet configuration and unset the relay on the work host for the next service start. A disconnect leaves the remote documents in Firefox. Close unwanted tabs before removing access.
+
 ## Connect two people’s Tets
 
 Both owners need a verified Tet home in Fleet on the same Connect installation, under separate accounts. Choose someone you trust with answers based on your Personal memory. Each owner runs the following command on their own trusted computer.

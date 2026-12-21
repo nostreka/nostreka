@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: MPL-2.0
+// A new document can start numbering requests at 1 again. Keep wire IDs
+// unique for the entire media session so late patches never cross grants.
+export function geckoViewer(send) {
+  let next = 0, port, packet;
+  const pending = new Map();
+  function detach() {
+    port?.close();
+    port = packet = null;
+    pending.clear();
+  }
+  function request(epoch, command, id) {
+    const wire = ++next;
+    if (id !== undefined) pending.set(wire, id);
+    send({ type: "gecko", epoch, id: wire, command });
+  }
+  function attach(target, epoch, interactive) {
+    detach();
+    const { port1, port2 } = new MessageChannel();
+    port = port1;
+    port.onmessage = ({ data }) => {
+      if (port !== port1) return;
+      const { id, command } = data ?? {};
+      if (!Number.isSafeInteger(id) || id < 1 || typeof command?.op !== "string" || command.op === "profile" ||
+          !interactive && !(command.op === "attach" || command.op === "sync" && !command.scroll)) {
+        return port.postMessage({ id, error: "refused" });
+      }
+      request(epoch, command, id);
+    };
+    target.postMessage({ type: "remote-tabs", interactive }, "*", [port2]);
+  }
+  function expire(wire) {
+    if (packet?.wire === wire) packet = null;
+    if (!pending.has(wire)) return;
+    port.postMessage({ id: pending.get(wire), error: "expired" });
+    pending.delete(wire);
+  }
+  function receive({ gecko, total, start, more }, bytes) {
+    if (!pending.has(gecko)) return;
+    if (start) {
+      // Transfer a complete, dedicated buffer directly. A web response may
+      // share its backing store with headers that must stay outside the iframe.
+      const whole = !more && bytes.byteLength === total && bytes.buffer.byteLength === total;
+      packet = { wire: gecko, raw: whole ? bytes : new Uint8Array(total), offset: 0 };
+    }
+    if (packet?.wire !== gecko) return;
+    if (packet.raw !== bytes) packet.raw.set(bytes, packet.offset);
+    packet.offset += bytes.byteLength;
+    if (more) return;
+    if (packet.offset !== total) throw new Error("Incomplete viewer reply.");
+    const raw = packet.raw.buffer;
+    port.postMessage({ id: pending.get(gecko), raw }, [raw]);
+    pending.delete(gecko);
+    packet = null;
+  }
+  return {
+    attach, detach, expire, receive,
+    refresh: () => port?.postMessage({ type: "refresh" }),
+    profile: (epoch, scope) => request(epoch, { op: "profile", scope }),
+  };
+}

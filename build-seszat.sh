@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
-# --upstream downloads the pinned Seszat release for both packages.
+# --upstream downloads the pinned Seszat, Tasks and Remote Tabs sources and packages.
 # --bump [version] pins the latest (or specified) Seszat release and verifies standalone.patch.
 # SESZAT_TARGET=darwin-arm64 cross-stages a Mac runtime on Linux.
 set -euo pipefail
@@ -109,10 +109,15 @@ export CI=1 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 COPYFILE_DISABLE=1
 input_dir=${SESZAT_INPUTS:-upstream}
 unset "${!SESZAT_@}" "${!T3CODE_@}" "${!VITE_@}"
 export VITE_PLUS_TELEMETRY_DISABLED=1
+read -r _ viewer_archive < client/remote-tabs.sha256
+viewer_revision=${viewer_archive#remote-tabs-}
+viewer_revision=${viewer_revision%.tar.gz}
+[[ $viewer_revision =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid Remote Tabs revision' >&2; exit 1; }
 if [[ $mode == --upstream ]]; then
   temp=''
   tasks_temp=''
-  trap 'rm -rf -- "${temp:-}" "${tasks_temp:-}"' EXIT
+  viewer_temp=''
+  trap 'rm -rf -- "${temp:-}" "${tasks_temp:-}" "${viewer_temp:-}"' EXIT
   if ! ([[ -f "$input_dir/SHA256SUMS" ]] && cmp -s seszat/SHA256SUMS "$input_dir/SHA256SUMS" &&
      (cd "$input_dir" && "${sha[@]}" -c "$root/seszat/SHA256SUMS" >/dev/null 2>&1)); then
     url=https://github.com/nostreka/seszat/releases/download/v$release
@@ -142,6 +147,13 @@ if [[ $mode == --upstream ]]; then
     mkdir -p "$input_dir/tasks"
     rm -f "$input_dir/tasks"/ntsk-*.tar.gz "$input_dir/tasks"/tasks-source.tar.gz "$input_dir/tasks"/SHA256SUMS
     cp "$tasks_temp"/* tasks/SHA256SUMS "$input_dir/tasks/"
+  fi
+  if ! (cd "$input_dir" && "${sha[@]}" -c "$root/client/remote-tabs.sha256" >/dev/null 2>&1); then
+    viewer_temp=$(mktemp -d "$lab/.remote-tabs.XXXXXXXX")
+    curl --fail --location --retry 2 -o "$viewer_temp/$viewer_archive" \
+      "https://codeload.github.com/nostreka/remote-tabs/tar.gz/$viewer_revision"
+    (cd "$viewer_temp" && "${sha[@]}" -c "$root/client/remote-tabs.sha256")
+    cp "$viewer_temp/$viewer_archive" "$input_dir/"
   fi
   exit 0
 fi
@@ -287,7 +299,11 @@ if [[ ! -d client/node_modules || "$(cat client/node_modules/.ci-lock.sha256 2>/
   npm ci --prefix client --ignore-scripts --include=optional --no-fund --no-audit --prefer-offline
   printf '%s\n' "$client_lock_sum" > client/node_modules/.ci-lock.sha256
 fi
-node client/build-view.js "$stage/client/view"
+(cd "$input_dir" && "${sha[@]}" -c "$root/client/remote-tabs.sha256")
+viewer=$(mktemp -d "$lab/.viewer.XXXXXXXX")
+trap 'rm -rf -- "$viewer"' EXIT
+tar -xzf "$input_dir/$viewer_archive" -C "$viewer" --strip-components=1
+node client/build-view.js "$stage/client/view" "$viewer/remote_tabs/static" "$viewer_revision"
 if [[ $mode != --client ]]; then
   {
     printf 'Nostreka AI web client · Mozilla Public License 2.0\n'
@@ -301,7 +317,7 @@ fi
 echo "Staged $stage"
 if [[ -z $mode ]]; then exit 0; fi
 test -x "$stage/node"
-for file in client/{main,workspace,transcript}.mjs client/view/{index.html,app.js,view.css,preview.html} \
+for file in client/{main,workspace,transcript}.mjs client/view/{index.html,app.js,view.css,preview.html,gecko.html} \
     client/NOTICES shared/{seszat,providers,answer,remote,notify,media,routes,transport,control,channel}.mjs node_modules/@seszat/{sdk,contracts}/package.json; do
   test -s "$stage/$file" || { echo "Missing $file" >&2; exit 1; }
 done
@@ -312,7 +328,7 @@ if [[ $mode == --client ]]; then
 else
   test -x "$stage/nostreka-ai"
   test -x "$stage/ntsk"
-  for file in tasks/{LICENSE,NOTICE} web/main.mjs web/page/{index.html,portal.js,exchange.js} connect/{owner.mjs,directory.mjs,OWNER.md} overlay/src/zen/urlbar/NostrekaConnect.sys.mjs \
+  for file in tasks/{LICENSE,NOTICE} web/main.mjs web/page/{index.html,portal.js,exchange.js} connect/{owner.mjs,directory.mjs,gecko.mjs,OWNER.md} overlay/src/zen/urlbar/NostrekaConnect.sys.mjs \
       shared/{host-grant,library-parser,library-store,git-sources,owner-library}.mjs tet/{main,tasks,devices,library-main}.mjs node_modules/@seszat/server/dist/bin.mjs; do
     test -s "$stage/$file" || { echo "Missing $file" >&2; exit 1; }
   done

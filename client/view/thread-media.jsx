@@ -5,6 +5,7 @@ import { ArrowLeft, ArrowRight, Copy, Crosshair, House, Keyboard, LockKeyhole, M
 import { Tool } from "./controls.jsx";
 import { flash, request, run, t } from "./ui.js";
 import { bindInput, screenPoint } from "./thread-media-input.js";
+import { geckoViewer } from "./gecko-viewer.js";
 import { stream } from "./thread-media-stream.js";
 
 const privateLogin = t("Private sign-in", "Prywatne logowanie");
@@ -137,6 +138,17 @@ function ownerLabel(control, device) {
   return t("Watching", "Podgląd");
 }
 
+function GeckoFrame({ session, epoch, interactive, title, inert }) {
+  const bound = useRef(false);
+  useLayoutEffect(() => session.viewer.detach, [session]);
+  return <iframe className="media-gecko" title={title} src="./gecko.html" sandbox="allow-scripts"
+    referrerPolicy="no-referrer" inert={inert} onLoad={event => {
+      if (bound.current) return session.viewer.detach();
+      bound.current = true;
+      session.viewer.attach(event.currentTarget.contentWindow, epoch, interactive);
+    }} />;
+}
+
 function Surface({ threadId, tab, host, close, retry, readOnly, native, separate, comment }) {
   const device = tab.kind === "device" && tab.platform;
   const canvas = useRef(), stage = useRef(), viewport = useRef(), session = useRef(), pointer = useRef();
@@ -152,13 +164,14 @@ function Surface({ threadId, tab, host, close, retry, readOnly, native, separate
   const [keyboard, setKeyboard] = useState(false);
   const [gesture, setGesture] = useState();
   const [reply, setReply] = useState();
+  const gecko = control?.renderer === "gecko-v1";
   const mine = control?.controller === "you" && control.canOperate && (device || control.interactive);
   const locked = mine && control.private === true;
   const granted = device ? control?.canOperate : !control?.interactive || control.canOperate;
   const available = !!control && !error && !readOnly && granted && control.controller !== "another-viewer";
   const enabled = available && !pending;
   const act = enabled && mine;
-  const input = act && painted && !confirm && !menu && !control.dialog;
+  const input = !gecko && act && painted && !confirm && !menu && !control.dialog;
   const shared = input && !device && control.private === false && Number.isSafeInteger(control.generation);
   const picking = gesture?.type === "element";
   const canTake = enabled && !mine;
@@ -174,13 +187,17 @@ function Surface({ threadId, tab, host, close, retry, readOnly, native, separate
     let hide;
     const cursor = pointer.current;
     session.current = stream(threadId, tab, canvas.current, {
+      viewer: device ? undefined : geckoViewer,
       stage: stage.current, viewport, ready: setPainted, waiting: () => setDelayed(true), retry, menu: setMenu, reply: setReply,
       // Paint the address and canvas together, including redirects during sign-in.
       origin: value => flushSync(() => setOrigin(value)),
       navigation: setNavigation,
       error(message) { setPending(""); setError(message); },
       control(next) {
-        setControl(next);
+        // Unmount the old document and close its port before another reply
+        // can be delivered, including when a private grant is revoked.
+        if (next.renderer === "gecko-v1") flushSync(() => setControl(next));
+        else setControl(next);
         if (next.private) setNavigation(null);
         if (next.controller !== "you") {
           setMenu(null);
@@ -282,7 +299,7 @@ function Surface({ threadId, tab, host, close, retry, readOnly, native, separate
   }
 
   useLayoutEffect(() => {
-    if (!act || device) return;
+    if (!act || device || gecko) return;
     let timer;
     const observer = new ResizeObserver(([entry]) => {
       const { width, height } = entry.contentRect;
@@ -292,7 +309,7 @@ function Surface({ threadId, tab, host, close, retry, readOnly, native, separate
     });
     observer.observe(stage.current);
     return () => { clearTimeout(timer); observer.disconnect(); };
-  }, [act, device]);
+  }, [act, device, gecko]);
 
   function take(privateMode) {
     setPending(privateMode ? "private" : "take");
@@ -326,11 +343,18 @@ function Surface({ threadId, tab, host, close, retry, readOnly, native, separate
     t("Keep as separate tab", "Zachowaj jako osobną kartę");
   return <>
     {device ? <DeviceBar tab={tab} enabled={act} send={send} native={native} /> :
-      <BrowserBar key={String(locked)} url={page?.url ?? address} navigation={page} send={send} enabled={act} />}
+      !gecko && <BrowserBar key={String(locked)} url={page?.url ?? address} navigation={page} send={send} enabled={act} />}
     <div className="media-bar row wrap">
       <small className={"grow" + (locked ? " accent" : "")} role="status">
         {!device && host && <bdi>{host}</bdi>}{!device && host && !error && " · "}{pending ? pendingLabel : !error && watching}
       </small>
+      {gecko && mine && !readOnly && !error && control.loginScope && control.newTabScope && <>
+        <span>{control.loginScope === "shared" ? t("Shared logins in this tab", "W tej karcie wspólne logowania") :
+          t("Logins for this thread only", "Logowania tylko w tym wątku")}</span>
+        <label className="row"><input type="checkbox" checked={control.newTabScope === "shared"} disabled={!act || !!confirm}
+          onChange={event => session.current.viewer.profile(control.epoch, event.target.checked ? "shared" : "thread")} />
+          {t("Share logins across threads for new tabs", "W nowych kartach współdziel logowania między wątkami")}</label>
+      </>}
       {native && locked && <button className="secondary" disabled={!act} onClick={event => run(event.currentTarget, () =>
         request("separateThreadTab", { id: session.current.id, separate: !separate }))}>{place}</button>}
       {!device && !locked && !readOnly && <button className="secondary" disabled={!enabled || !privateAvailable}
@@ -342,13 +366,13 @@ function Surface({ threadId, tab, host, close, retry, readOnly, native, separate
         onClick={() => !mine ? take(false) : device || control.private === false ? release() : setConfirm("release")}>{action}</button>}
     </div>
     {locked && !error && <small className="media-privacy"><LockKeyhole /><span>
-      <strong><bdi>{origin || t("Page origin unavailable", "Adres strony niedostępny")}</bdi></strong>
+      {!gecko && <strong><bdi>{origin || t("Page origin unavailable", "Adres strony niedostępny")}</bdi></strong>}
       {t("Hidden from agents and other viewers until you share again.",
         "Karta pozostanie ukryta przed agentami i innymi osobami, dopóki jej ponownie nie udostępnisz.")}
     </span></small>}
     {keyboard && input && <KeyboardInput key={String(locked)} send={send} locked={locked} device={device} />}
     <div ref={stage} className="media-stage">
-      <div className={"media-display" + (!painted ? " waiting" : "")} hidden={!!error}>
+      <div className={"media-display" + (!painted ? " waiting" : "")} hidden={gecko || !!error}>
         <canvas ref={canvas} aria-label={screenLabel} tabIndex={input ? 0 : -1}
           className={picking ? "pick" : input ? "active" : ""}
           onClick={event => {
@@ -359,7 +383,10 @@ function Surface({ threadId, tab, host, close, retry, readOnly, native, separate
           }} />
         <span ref={pointer} hidden className="media-pointer"><MousePointer2 /></span>
       </div>
-      {(error || !painted) && <div className="preview-message" role="status">
+      {gecko && !error && !pending && (!control.private || locked && !readOnly) ?
+        <GeckoFrame key={`${control.epoch}:${!!act}`} session={session.current} epoch={control.epoch}
+          interactive={!!act} title={screenLabel} inert={!!confirm} /> :
+      (error || !painted) && <div className="preview-message" role="status">
         <p>{error || awaiting}</p>
         {reconnect && <button className="secondary" onClick={retry}>{retryLabel}</button>}
       </div>}

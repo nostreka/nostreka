@@ -381,6 +381,17 @@ export function serveRemote(channel, { host, tet, client, current, notifications
     function forward(data) {
       if (!channel.active || !current()) return end(1008);
       const text = typeof data === "string";
+      // Control changes and refresh hints must arrive even if an image has
+      // exhausted its binary window. Give them their own ordering key on
+      // Connect's control lane. Keep image headers and bytes together.
+      if (text && input.render === "gecko-v1" && data.length <= 4096) {
+        let message;
+        try { message = JSON.parse(data); } catch { return end(1002); }
+        if (message?.type === "geckoRefresh" || (message?.type === "control" && message.renderer === "gecko-v1")) {
+          reply({ request: "gecko-control:" + id, mediaControl: data });
+          return;
+        }
+      }
       const bytes = text ? Buffer.from(data) : new Uint8Array(data);
       if ((queued += 5 + bytes.length) > mediaLimit) return end(1006);
       const head = new Uint8Array(5 + Math.min(bytes.length, binaryPiece - 5));
@@ -742,6 +753,8 @@ export async function remote(channel) {
           });
           return resolve(view.socket);
         }
+        if (view && input.render === "gecko-v1" && typeof reply?.mediaControl === "string")
+          return view.receive(reply.mediaControl);
         const { code, reason } = reply?.close ?? {};
         end(Number.isSafeInteger(code) ? code : 1006, typeof reason === "string" ? reason : "");
       }

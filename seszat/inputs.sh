@@ -8,7 +8,7 @@ if [[ ${1-} == --client ]]; then
   "${sha[@]}" build-seszat.sh seszat/{SHA256SUMS,inputs.sh,stage.py,T3-LICENSE,werift-LICENSE,client/package{,-lock}.json} \
     LICENSE TRADEMARK.md ai-release.mjs updates/nostreka-ai.pub.pem \
     host/notices.py host/licenses/*/* host/Cargo.{toml,lock} host/src/*.rs host/src/connect/*.rs host/src/bin/*.rs \
-    client/*.mjs client/build-view.js client/package{,-lock}.json client/t3/* client/view/* \
+    client/*.mjs client/build-view.js client/remote-tabs.sha256 client/package{,-lock}.json client/t3/* client/view/* \
     overlay/src/zen/images/tet*.svg shared/{seszat,providers,answer,remote,notify,media,routes,transport,control,channel,storage-protocol}.mjs
   exit 0
 fi
@@ -22,7 +22,7 @@ if [[ ${1-} != --engine ]]; then
   fi
   "${sha[@]}" LICENSE TRADEMARK.md seszat/{T3-LICENSE,werift-LICENSE,COPYING,COPYING.LESSER} \
     host/notices.py host/licenses/*/* host/Cargo.{toml,lock} host/src/*.rs host/src/connect/*.rs host/src/bin/*.rs ai-release.mjs HOST.md \
-    client/*.mjs client/build-view.js client/package{,-lock}.json client/t3/* client/view/* \
+    client/*.mjs client/build-view.js client/remote-tabs.sha256 client/package{,-lock}.json client/t3/* client/view/* \
     web/*.mjs web/page/* overlay/nostreka/nostreka.svg overlay/src/zen/images/tet*.svg \
     connect/{*.mjs,OWNER.md,README.md} \
     overlay/src/zen/urlbar/NostrekaConnect.sys.mjs shared/*.mjs storage/*.mjs tet/{*.mjs,LICENSE-Nod,NOTICE} \

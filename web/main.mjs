@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 import { fail } from "../shared/seszat.mjs";
 import { sessions } from "./access.mjs";
 import { attach, connect } from "./host.mjs";
-import { previewPolicy, publicAsset, serveAsset } from "../client/pages.mjs";
+import { geckoPolicy, previewPolicy, publicAsset, serveAsset } from "../client/pages.mjs";
 
 function assets() {
   const result = new Map();
@@ -45,7 +45,7 @@ function listen(origin, clients, host, authorized) {
     res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
     res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
     res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("Content-Security-Policy", req.url === "/preview.html" ? previewPolicy :
+    res.setHeader("Content-Security-Policy", req.url === "/preview.html" ? previewPolicy : req.url === "/gecko.html" ? geckoPolicy :
       "default-src 'none'; script-src 'self'; style-src 'self'; " +
       "connect-src 'self'; img-src 'self' blob: data:; frame-src blob: 'self'; font-src 'self'; " +
       "form-action 'none'; base-uri 'none'; frame-ancestors 'none'");

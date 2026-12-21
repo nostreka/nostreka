@@ -28,6 +28,7 @@ function route(input, remote) {
     if (!name(threadId, 2048) || !name(tabId, 128) || typeof interactive !== "boolean" ||
         hostId !== undefined || deviceId !== undefined) fail(400, "Invalid media stream.");
     const query = { threadId, tabId, interactive: String(interactive) };
+    if (input.render === "gecko-v1") query.render = input.render;
     // Keep Connect's half-scale scroll frames small enough for its 96 KiB window.
     const { maxWidth, maxHeight } = input;
     if ([maxWidth, maxHeight].every(n => Number.isSafeInteger(n) && n > 0)) {

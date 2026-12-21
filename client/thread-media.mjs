@@ -9,7 +9,7 @@ const ack = JSON.stringify({ type: "ack" });
 const previewInput = new Set(["mouse", "wheel", "key", "text", "resize", "navigate", "history",
   "reload", "stopLoading", "selectMenu", "dialog"]);
 
-export async function mediaSession(host, threadId, tab, signal, size) {
+export async function mediaSession(host, threadId, tab, signal, size, render) {
   signal?.throwIfAborted();
   const controller = new AbortController();
   const life = controller.signal;
@@ -20,10 +20,12 @@ export async function mediaSession(host, threadId, tab, signal, size) {
   const events = new Map();
   let socket, waiting, terminal, active, latest, offset, control, admission, origin;
   let admitted = false, unavailable = false, interactive = false, opening = false;
+  const chunks = [];
+  let packet, epoch = 0;
   let screen, previous, timer, capturing = false;
 
-  function update(data) {
-    events.set(data.type, data);
+  function update(data, key = data.type) {
+    events.set(key, data);
     waiting?.resolve();
   }
 
@@ -36,6 +38,8 @@ export async function mediaSession(host, threadId, tab, signal, size) {
     admitted = unavailable = false;
     const old = socket;
     socket = null;
+    chunks.length = 0;
+    packet = null;
     old?.close();
   }
 
@@ -88,7 +92,7 @@ export async function mediaSession(host, threadId, tab, signal, size) {
   async function read(cancelRead, binary = false) {
     cancelRead?.throwIfAborted();
     if (waiting) throw new Error("A media read is already in progress.");
-    if (!terminal && !events.size && !active && !latest) {
+    if (!terminal && !events.size && !chunks.length && !active && !latest) {
       waiting = Promise.withResolvers();
       const { resolve, promise } = waiting;
       const timeout = setTimeout(resolve, 8000);
@@ -108,6 +112,13 @@ export async function mediaSession(host, threadId, tab, signal, size) {
       const [type, message] = events.entries().next().value;
       events.delete(type);
       return message;
+    }
+    // Gecko patches are incremental. Keep every piece in order, and return
+    // the host's credit only when the bridge consumes it.
+    if (chunks.length) {
+      const { bytes, ...metadata } = chunks.shift();
+      transmit(ack);
+      return { type: "frame", ...metadata, ...(binary ? { bytes } : { base64: bytes.toString("base64") }) };
     }
     if (!active && !latest) return null;
     if (!active) {
@@ -150,19 +161,47 @@ export async function mediaSession(host, threadId, tab, signal, size) {
   function previewMessage(data) {
     if (typeof data !== "string") {
       if (data.byteLength === 0) transmit(ack); // latency probe
+      else if (packet) {
+        if (data.byteLength > 512 * 1024 || data.byteLength > packet.left) return close(1002);
+        const start = packet.left === packet.total;
+        packet.left -= data.byteLength;
+        chunks.push({ gecko: packet.id, total: packet.total, start, more: packet.left > 0, bytes: Buffer.from(data) });
+        if (!packet.left) packet = null;
+        waiting?.resolve();
+      } else if (control?.renderer === "gecko-v1") close(1002);
       else frame(Buffer.from(data));
       return;
     }
     if (Buffer.byteLength(data) > chunkBytes) return close(1009);
     const message = JSON.parse(data);
-    if (message.type === "origin") {
+    if (message.type === "geckoRefresh" && control?.renderer === "gecko-v1")
+      return update({ type: "geckoRefresh" });
+    if (message.type === "gecko" && control?.renderer === "gecko-v1") {
+      const { id, bytes } = message;
+      if (!Number.isSafeInteger(id) || id < 1) return close(1002);
+      if (message.error === "expired") {
+        if (packet?.id === id) packet = null;
+        // Credit even unread chunks, but never forward revoked pixels.
+        for (let i = chunks.length - 1; i >= 0; i--) {
+          if (chunks[i].gecko !== id) continue;
+          chunks.splice(i, 1);
+          transmit(ack);
+        }
+        return update({ type: "gecko", id, error: "expired" }, `expired:${id}`);
+      }
+      if (packet || !Number.isSafeInteger(bytes) || bytes < 4 || bytes > frameLimit) return close(1002);
+      packet = { id, total: bytes, left: bytes };
+    } else if (message.type === "origin") {
       const url = typeof message.origin === "string" && message.origin.length <= 2048 && URL.parse(message.origin);
       origin = url && (url.protocol === "https:" || url.protocol === "http:") && url.origin === message.origin ? url.origin : null;
     } else if (message.type === "control") {
       origin = undefined;
       // Watch-only attachment deliberately asks for no input scope. The
       // interactive socket's reply is authoritative about the user's grant.
+      if (message.renderer === "gecko-v1" && render !== message.renderer) return close(1002);
+      if (!control || ["generation", "private", "controller", "canOperate", "renderer"].some(key => control[key] !== message[key])) epoch++;
       control = { ...message, interactive };
+      if (control.renderer === "gecko-v1") control.epoch = epoch;
       if (control.controller !== "you" || control.private !== false) {
         events.delete("element");
         events.delete("clipboard");
@@ -188,6 +227,7 @@ export async function mediaSession(host, threadId, tab, signal, size) {
     try {
       const next = await host.openMedia(device ? target : {
         threadId: sessionThreadId, tabId: tab.tabId, interactive: !!take,
+        ...(render === "gecko-v1" && { render }),
         ...(dimensions && { maxWidth: dimensions.maxWidth, maxHeight: dimensions.maxHeight }),
       }, life);
       if (life.aborted) {
@@ -233,6 +273,18 @@ export async function mediaSession(host, threadId, tab, signal, size) {
 
   async function send(data) {
     life.throwIfAborted();
+    if (!device && data?.type === "gecko") {
+      // A command already in flight when the iframe was detached must not
+      // run under the next grant, even if the same person takes over again.
+      if (opening || control?.renderer !== "gecko-v1" || data.epoch !== epoch) return;
+      const { id, command } = data;
+      const mine = interactive && control.controller === "you" && control.canOperate;
+      if (!Number.isSafeInteger(id) || id < 1 || !command || typeof command.op !== "string" ||
+          !mine && (control.private || !(command.op === "attach" || command.op === "sync" && !command.scroll)))
+        throw new Error("Invalid viewer command.");
+      socket.send(JSON.stringify({ type: "gecko", id, command }));
+      return;
+    }
     if (opening || !control) throw new Error("Media is connecting.");
     if (data?.type === "takeControl") {
       if (control.controller === "another-viewer") throw new Error("Another viewer has control.");

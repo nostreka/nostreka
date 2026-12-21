@@ -8,6 +8,7 @@ import { requireWorkHost } from "../shared/host-grant.mjs";
 import { operator } from "../connect/directory.mjs";
 import { routingDocument } from "../client/model-routing.mjs";
 import { workClient } from "../connect/work.mjs";
+import { geckoPath, serveGecko } from "../connect/gecko.mjs";
 import { routes } from "../shared/routes.mjs";
 import { storageClient } from "../shared/storage-protocol.mjs";
 import { readHosts } from "../shared/transport.mjs";
@@ -19,7 +20,7 @@ import { serveContact } from "../web/channel.mjs";
 // Memory reads the person's own threads on each work host as a reader in `readers`. With `db` the home
 // remembers each reader's grant, so a host asleep after a restart still reports a gap and keeps its vectors.
 export function workHosts(file, home, changed, tet, people, onImportGrants, onStorageEvent, connectRoutes = routes,
-  { readers = new Map(), db, jobSettled, onStatus, notifications } = {}) {
+  { readers = new Map(), db, jobSettled, onStatus, notifications, browserEnv } = {}) {
   const targets = new Map();
   let routingHostVersion = 0;
   // Storage-only and remote storage hosts live in their own registry and NEVER appear in workHosts.list().
@@ -228,20 +229,30 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       const target = targets.get(route.id);
       if (current() && target?.request === request) jobSettled?.(space, liveRef(target.environmentId, threadId));
     });
-    const { environmentId, name, result, adopt, prepare, guidanceSync, gitSources, modelRouting, history } = await request("hello");
+    const { environmentId, name, result, adopt, prepare, guidanceSync, gitSources, modelRouting, history, gecko } = await request("hello");
     if (!current()) return;
     if (!environmentId || environmentId === home.environmentId ||
         [...targets].some(([id, t]) => id !== route.id && t.environmentId === environmentId)) return channel.close();
     const target = targets.get(route.id) ?? { id: route.id, environmentId, device: route.host, users: 0 };
     if (target.environmentId !== environmentId) return channel.close();
+    // Reserve the environment before a second grant can complete its hello.
+    targets.set(route.id, target);
+    const path = gecko === 1 && geckoPath(route, browserEnv);
+    let browser = false;
+    if (path) {
+      // Install the receiver before the work host starts accepting tabs.
+      serveGecko(channel, path, environmentId, route.host);
+      browser = await request("gecko").catch(() => false);
+      if (!current()) return;
+      if (!browser) console.warn("Could not start the Firefox relay. Check the work host's private socket directory.");
+    }
     const reconnect = !target.ready;
     const refresh = reconnect || target.name !== name || target.result !== (result >= 3) || target.adopt !== (adopt === true) ||
       target.guidanceSync !== (guidanceSync === true) || target.gitSources !== (gitSources === true) ||
       target.modelRouting !== (modelRouting === true) || target.history !== (history === 1);
-    Object.assign(target, { name, request, ready: true, lazy: route.mode === "control", result: result >= 3, adopt: adopt === true, prepare,
+    Object.assign(target, { name, request, ready: true, lazy: !browser && route.mode === "control", result: result >= 3, adopt: adopt === true, prepare,
       modelRouting: modelRouting === true, guidanceSync: guidanceSync === true, gitSources: gitSources === true,
       history: history === 1 });
-    targets.set(route.id, target);
     connectReader(target, route.id);
     if (reconnect && target.modelRouting && home.ready) {
       void pushRouting(target).catch(() => {}).then(() => {

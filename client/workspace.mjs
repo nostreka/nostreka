@@ -1575,7 +1575,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const signal = AbortSignal.any([...signals, stop.signal]);
     const next = v.viewer = { id: randomUUID(), tab, signal, stop, reads: 0, sequence: 0, tail: Promise.resolve() };
     try {
-      next.session = await mediaSession(host, threadId, tab, signal, params.size);
+      next.session = await mediaSession(host, threadId, tab, signal, params.size, params.render);
       signal.throwIfAborted();
       if (v.viewer !== next || !matchMediaTab(current(), tab)) fail(409, "Viewer changed.");
       if (tab.attention) host.threadTabs?.viewed(tab.tabId);

@@ -5,11 +5,31 @@ import { join, resolve } from "node:path";
 import { compress } from "./pages.mjs";
 
 const outdir = resolve(process.argv[2]);
+const viewer = resolve(process.argv[3]);
 process.chdir(import.meta.dirname);
 mkdirSync(outdir, { recursive: true });
 copyFileSync("../overlay/src/zen/images/tet-small.svg", join(outdir, "tet-small.svg"));
 for (const name of ["index.html", "file.html", "file.css", "file.js", "preview.html", "integration.js", "ui.js", "bridge.js"]) {
   copyFileSync(join("view", name), join(outdir, name));
+}
+
+// The sandbox has an opaque origin and no network access. Bundle the
+// viewer's relative imports here so it needs neither CORS nor our bridge.
+const embedded = join(outdir, "gecko.html");
+{
+  const html = readFileSync(join(viewer, "embedded.html"), "utf8");
+  const script = html.match(/<script [^>]*src="(?:\.\/)?([\w.-]+\.js)"[^>]*><\/script>/);
+  const style = html.match(/<link [^>]*href="(?:\.\/)?([\w.-]+\.css)"[^>]*>/);
+  if (!script || !style) throw new Error("Expected a local viewer script and stylesheet");
+  const { outputFiles } = await build({
+    absWorkingDir: viewer, entryPoints: [script[1], style[1]], outdir, write: false,
+    bundle: true, format: "esm", minify: true, loader: { ".svg": "dataurl" },
+  });
+  const asset = ext => outputFiles.find(file => file.path.endsWith(ext)).text;
+  const icon = "data:image/svg+xml;base64," + readFileSync(join(viewer, "tabs.svg"), "base64");
+  writeFileSync(embedded, html.replaceAll("./tabs.svg", icon)
+    .replace(script[0], () => `<script type="module">${asset(".js")}</script>`)
+    .replace(style[0], () => `<style>${asset(".css")}</style>`));
 }
 
 // The web shell supplies its own bridge. Both entry points must share one dialog and access lifecycle.
@@ -33,7 +53,10 @@ for (const input of Object.keys(metafile.inputs)) {
   const match = input.match(/^(.+\/)?node_modules\/(?:@[^/]+\/)?[^/]+/);
   if (match) packages.add(match[0]);
 }
-const notices = ["T3 Code v0.1.16\n" + readFileSync("../seszat/T3-LICENSE", "utf8")];
+const notices = [
+  "T3 Code v0.1.16\n" + readFileSync("../seszat/T3-LICENSE", "utf8"),
+  "Remote Tabs · Mozilla Public License 2.0\nhttps://github.com/nostreka/remote-tabs/tree/" + process.argv[4],
+];
 for (const dir of [...packages].sort()) {
   const { name, version } = JSON.parse(readFileSync(join(dir, "package.json")));
   const files = readdirSync(dir).filter(file => /^(licen[cs]e|copying|notice)(\..*)?$/i.test(file));

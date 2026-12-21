@@ -19,13 +19,13 @@ Edit the inputs in this repository. Generated sources and caches live under `bui
 
 ## Seszat release inputs
 
-Use Bash and curl to download the pinned [Seszat v1.2.31 release](https://github.com/nostreka/seszat/releases/tag/v1.2.31) for the browser client and the optional host.
+Use Bash and curl to download the pinned Seszat release, Nostreka Tasks and [Remote Tabs](https://github.com/nostreka/remote-tabs) for the browser client and the optional host.
 
 ```sh
 ./build-seszat.sh --upstream
 ```
 
-The script checks the source archive and the contracts, SDK and server packages against [the pinned manifest](seszat/SHA256SUMS) before copying all four files and `SHA256SUMS` to `upstream/`. Skip this step if you already have those files. Set `SESZAT_INPUTS` to use another directory throughout the build.
+The script checks the source archive and the contracts, SDK and server packages against [the pinned manifest](seszat/SHA256SUMS) before copying all four files and `SHA256SUMS` to `upstream/`. It also verifies the [Tasks release](tasks/SHA256SUMS) and the [Remote Tabs source archive](client/remote-tabs.sha256). Both the client and host bundle the viewer from this archive. Skip the download if these inputs are already present. Set `SESZAT_INPUTS` to use another directory throughout the build.
 
 ## Nostreka AI service
 
@@ -44,7 +44,7 @@ Staging runs `npm ci` with [the client lockfile](client/package-lock.json). [The
 
 ## Browser package
 
-Build the browser and stage the conversation client for the same platform. The client uses tar, Rust (`cargo`, `rustc` and `rust-docs`), Node.js 24.13.1 or later, npm 11, Python 3.9+ and just the `seszat-sdk` and `seszat-contracts` archives from the [Seszat release inputs](#seszat-release-inputs). It verifies both files with [the pinned manifest](seszat/SHA256SUMS). The server and its source are unnecessary for this step.
+Build the browser and stage the conversation client for the same platform. The client uses tar, Rust (`cargo`, `rustc` and `rust-docs`), Node.js 24.13.1 or later, npm 11, Python 3.9+, the `seszat-sdk` and `seszat-contracts` archives and the pinned Remote Tabs archive from the [release inputs](#seszat-release-inputs). It verifies all three files before bundling. The server and its source are unnecessary for this step.
 
 ```sh
 ./build-seszat.sh --client
@@ -78,7 +78,7 @@ Build from a clean release commit. Run the matching command from that commit for
 - For Nostreka AI, run `python3 sources.py --ai`. Check that `nostreka-ai-<commit>-source.tar` matches the name in `nostreka-ai/NOTICE`. This step requires no browser build.
 - For the browser, run `python3 sources.py` after building the browser. Check that `nostreka-<commit>-source.tar` matches the name in `nostreka-client/NOTICE` and that the commit matches `SourceStamp` in the packaged `application.ini`.
 
-Both archives include the committed tree with the standalone Seszat patch. Their `upstream/` directories contain the verified Seszat release files and manifest and the checksum-verified lamejs source. The browser archive also includes the pinned Zen tree and verified Firefox source. Set `SESZAT_INPUTS` as for the service build when the release files are outside `upstream/`.
+Both archives include the committed tree with the standalone Seszat patch. Their `upstream/` directories contain the verified Seszat release files and manifest, the Remote Tabs source archive and the checksum-verified lamejs source. The browser archive also includes the pinned Zen tree and verified Firefox source. Set `SESZAT_INPUTS` as for the service build when the release files are outside `upstream/`.
 
 To build from an unpacked archive, export `NOSTREKA_REVISION` with the 40-character commit from its name before running the build commands above. Browser preparation uses tar and gzip to unpack `upstream/zen-<Zen revision>.tar.gz`, which retains upstream notices and omits the excluded SVGs. It creates a local commit in the generated directory for Surfer. After preparation, you can copy the included Firefox tarball into `build/zen-<Zen revision>/.surfer/engine/`. Dependencies and toolchains still require network access.
 

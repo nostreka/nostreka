@@ -43,7 +43,11 @@ def build(ai):
     pinned = git("show", revision + ":seszat/SHA256SUMS")
     if not sums.is_file() or sums.read_bytes() != (pinned + "\n").encode():
         raise SystemExit("Unexpected Seszat release manifest")
-    sources = [sums]
+    viewer_hash, viewer_name = git("show", revision + ":client/remote-tabs.sha256").split()
+    viewer = inputs / viewer_name
+    if not viewer.is_file() or digest(viewer) != viewer_hash:
+        raise SystemExit("Unexpected Remote Tabs source archive")
+    sources = [sums, viewer]
     for line in pinned.splitlines():
         checksum, filename = line.split()
         archive = inputs / filename

@@ -164,8 +164,9 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
     row = <UserTimelineRow message={message} links={links} focus={focus} before={before} media={media}
       after={after} status={status} actions={actions} />;
   } else if (active && kind === "assistant") {
-    row = <AssistantTimelineRow message={message} links={links} before={before} media={media} after={after}
-      onReplyToResponse={canReply ? links.reply : undefined} status={status} actions={actions} />;
+    row = <>{flags.helper && <small className="helper-speaker">{flags.helper.adopted ? "Agent" : t("Helper", "Pomocnik")}</small>}
+      <AssistantTimelineRow message={message} links={links} before={before} media={media} after={after}
+      onReplyToResponse={canReply ? links.reply : undefined} status={status} actions={actions} /></>;
   } else {
     row = <>
       <div className={"body" + (streaming ? " streaming" : "")} dir="auto">

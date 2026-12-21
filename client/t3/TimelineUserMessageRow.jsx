@@ -49,13 +49,15 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody({ fo
 function FoldedMessageHeader({ message, expanded, toggleAgent }) {
   const senderRef = message.agentRef;
   const senderLabel = message.author;
-  const foldSummary = (message.text || "").split(/\r?\n/).find(line => line.trim().length > 0)?.trim()
+  const lines = (message.text || "").split(/\r?\n/);
+  if (message.fromTet && lines.length > 1 && /^(Revision \d+ from Tet\. Keep the existing limits\.$|Tet delegated this matter\. This brief is revision 1 and the full scope\.)/.test(lines[0])) lines.shift();
+  const foldSummary = lines.find(line => line.trim().length > 0)?.trim()
     || message.files?.[0]?.name || message.quote || t("Message", "Wiadomość");
   return <>
     <div className="peer-author row">
       <MessagesSquareIcon aria-hidden="true" />
-      {senderLabel !== "Agent" && <span>{t("Agent from thread", "Agent z wątku")}</span>}
-      {senderRef ? <button type="button" onClick={e => run(e.currentTarget, () => openReference(senderRef))}>
+      {!message.fromTet && senderLabel !== "Agent" && <span>{t("Agent from thread", "Agent z wątku")}</span>}
+      {message.fromTet ? <strong>Tet → {message.adopted ? "agent" : t("helper", "pomocnik")}</strong> : senderRef ? <button type="button" onClick={e => run(e.currentTarget, () => openReference(senderRef))}>
         <span className="truncate">{senderLabel}</span><ArrowUpRightIcon aria-hidden="true" />
       </button> : <strong className="truncate">{senderLabel}</strong>}
     </div>

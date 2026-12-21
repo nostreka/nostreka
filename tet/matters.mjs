@@ -116,8 +116,8 @@ function wakeText(title, reasons, driver, survivesTakeover) {
       ' Check it with read_matter and fix what you can with write_to_matter. Use id "current" for both in this event turn. ') +
     "If you promised the person an answer that needed this result, give it now. Otherwise tell the person only what needs them, " +
     "in at most two sentences. " + (driver === "person"
-      ? "Give the requested answer directly. The agent's prose is in Details. Do not refer the person to the card."
-      : "Point to the card without repeating it.");
+      ? "Give the requested answer directly. The agent's reply is in its thread. Do not refer the person to the card."
+      : "Name the task and tell the person what the helper needs or found. Leave the full report in Helpers.");
 }
 
 // Leave room for the tool envelope under Seszat's 128 KiB limit, including escaped and multibyte text.
@@ -1311,6 +1311,22 @@ export function createMatters(db, {
     return due == null ? event : event == null ? due : Math.min(due, event);
   }
 
+  // The host records both Tet and the person as user messages. Only attach IDs
+  // from the home ledger to an existing, visible assignment for this exact thread.
+  function labelHelpers(assignments, visible) {
+    const key = ({ environmentId, threadId }) => JSON.stringify([environmentId, threadId]);
+    const byThread = new Map(assignments.map(item => [key(item.ref), item]));
+    for (const row of sql.all`SELECT spaceId,data FROM tet_matters WHERE kind='job' AND status IN ('active','delivered','cancelled')`) {
+      if (!visible(row.spaceId)) continue;
+      const { work, changes = [], driver, adopted } = JSON.parse(row.data);
+      const item = work && byThread.get(key(work.ref));
+      if (!item || item.spaceId !== row.spaceId || !jobInSpace(row.spaceId, work.ref)) continue;
+      const tetMessages = changes.filter(c => c.origin && !c.stop && !c.returned).map(c => c.messageId ?? c.commandId);
+      if (!adopted && work.messageId) tetMessages.unshift(work.messageId);
+      item.helper = { driver: driver ?? "tet", adopted: !!adopted, tetMessages };
+    }
+  }
+
   function threadMatters(environmentId) {
     const rows = sql.all`SELECT id,spaceId,data->>'$.work.ref.threadId' AS threadId,data->>'$.adopted' IS NOT NULL AS adopted
       FROM tet_matters WHERE kind='job' AND data->>'$.work.ref.environmentId'=${environmentId}`;
@@ -1325,7 +1341,7 @@ export function createMatters(db, {
   }
 
   return { list, add, launch, adopt, agentMatter, threadMatters, write, stop, read, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, ideas,
-    onCard, contactWork,
+    onCard, contactWork, labelHelpers,
     personDrives: (s, id) => JSON.parse(matterRow(s, id).data).driver === "person",
     cardStates(since = 0) {
       const result = [];

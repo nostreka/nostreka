@@ -17,7 +17,7 @@
   font-size: 12px;
   line-height: 16px;
 }
-.request-stack.answering + .composer { display: none; }
+.request-stack.answering ~ .composer { display: none; }
 .request-stack:not(.answering) { margin-bottom: 5px; max-height: min(20cqh, 116px); }
 .request-stack .request-link, .question-card {
   flex: none;

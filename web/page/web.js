@@ -712,6 +712,13 @@ function renderNav(data) {
     nav = { ...data, threads: rows.sort((a, b) => b.timestamp - a.timestamp) };
     nav.waiting = waitingRows(nav, selectedActions).map(row => row.spaceId && !row.space ? { ...row, space: spaces.get(row.spaceId) } : row);
   } else nav = { ...data, threads: nav.threads, waiting: nav.waiting };
+  if (portal && current.mode === "thread") {
+    const helper = threadHelper(data, current);
+    if (JSON.stringify(helper) !== JSON.stringify(current.helper)) {
+      current = { ...current, helper };
+      if (opened) publish({ type: "state", state: current });
+    }
+  }
   // Portal computers can come online after the conversation opens.
   if (current.draftHosts && current.draftHosts !== data.environments) {
     current = { ...current, draftHosts: data.environments, multipleHosts: data.environments.length > 1 };
@@ -860,6 +867,12 @@ async function submit(active, method, params, call) {
   } finally { active.sending = false; }
 }
 
+// In the split portal the worker supplies the transcript and the home knows who sent each instruction.
+function threadHelper(data, state) {
+  return state.mode === "thread" && state.threadId && !state.recordKind ? data?.assignments?.find(({ ref }) =>
+    ref.environmentId === state.environmentId && ref.threadId === state.threadId)?.helper : undefined;
+}
+
 function guidanceState(state) {
   if (!portal) return state;
   const access = portal.guidanceAccess(state);
@@ -920,7 +933,7 @@ function update(data, opening) {
     view.state = data.state;
     const environments = (data.navigation || nav)?.environments;
     current = guidanceState({ ...data.state, platform: "web", multipleHosts: environments?.length > 1,
-      ...(portal && { guidanceAccess: opening ? undefined : current?.guidanceAccess }),
+      ...(portal && { helper: threadHelper(data.navigation || nav, data.state), guidanceAccess: opening ? undefined : current?.guidanceAccess }),
       draftHosts: data.state.mode === "thread" && !data.state.threadId && !view.route.originRef && !view.pending ? environments : undefined });
     rememberThread(current);
     current.draftScope = view.draft;

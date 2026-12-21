@@ -1094,7 +1094,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
           tetRunId: turns.get(ref.messageId)?.runId },
           signal, () => call("startWork", s, { targetEnvironmentId: environmentId, text, files, commandId, requireResult: !handover }, signal));
         return !handover && matters.explainHelper() ? { ...started, explain: "Say in one sentence that your helper took this over and that " +
-          "they can reply to it directly on its card or ask you to arrange something with it." } : started;
+          "they can reply to it directly in Helpers or ask you to arrange something with it." } : started;
       }
       case "write_to_matter":
         return matters.write(matterSpace, { id: args.id, text: args.text, answers: args.answers, answer: args.answer,

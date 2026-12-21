@@ -3,7 +3,9 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, Globe, Square } from "lucide-react";
 import { Attachment } from "./artifacts.jsx";
 import { ComposerPendingApprovalActions } from "../t3/ComposerPendingApprovalActions.jsx";
-import { CopyText } from "./controls.jsx";
+import { needsReply } from "./details.js";
+import { CopyText, Record } from "./controls.jsx";
+import { work } from "./actions.js";
 import { Pending } from "./requests.jsx";
 import { report as showError, request, run, t } from "./ui.js";
 
@@ -44,28 +46,39 @@ const replyEditor = reply => ({ id: "reply", reply, questions: [{ id: "text", qu
 const helperEditor = replyEditor(t("Reply to the helper…", "Odpowiedz pomocnikowi…"));
 const agentEditor = replyEditor(t("Reply to the agent…", "Odpowiedz agentowi…"));
 
-// The home dates attention changes, not polls. Keep the previous position while
-// writing or streaming, but always show the current contents and request ID.
-export function useMatterRows(rows, matters = [], actions = [], hold) {
-  const positions = useRef(new Map());
-  const lastUserAt = Date.parse(rows.findLast(row => row.role === "user")?.createdAt);
-  const cards = matters.map(matter => ({
-    id: "matter/" + matter.id, matter, older: lastUserAt > (matter.cardAt ?? 0),
-    at: (hold && positions.current.get("matter/" + matter.id)) || matter.cardAt || 0,
-  }));
-  for (const action of actions) {
-    cards.push({ id: "integration/" + action.id, action, at: Date.parse(action.createdAt) });
-  }
+export function Helpers({ helpers, waiting, state, links, openTab, visible }) {
+  const [selected, select] = useState();
+  const [onlyWaiting, setOnlyWaiting] = useState(false);
+  const filtered = onlyWaiting && waiting > 0;
+  const list = useRef(null);
+  // Reveal waiting work only on entry. Live updates must leave the current selection alone.
   useLayoutEffect(() => {
-    positions.current = new Map(cards.map(c => [c.id, c.at]));
-  });
-  if (!cards.length) return rows;
-  const result = [...rows];
-  for (const card of cards.sort((a, b) => a.at - b.at)) {
-    const after = result.findLastIndex(row => row.matter || row.action || Date.parse(row.createdAt) <= card.at);
-    result.splice(after + 1, 0, card);
-  }
-  return result;
+    if (!visible) return;
+    if (waiting === 1) select(helpers.find(needsReply).id);
+    setOnlyWaiting(waiting > 1);
+    list.current.scrollTop = 0;
+    if (waiting === 1) list.current.querySelector("[data-waiting]")?.scrollIntoView({ block: "nearest" });
+  }, [visible]);
+  return <section ref={list} className="helpers scroll" hidden={!visible} aria-label={t("Helpers", "Pomocnicy")}>
+    <div className="column">
+      <div className="row wrap">
+        <h2 className="grow">{t("Helpers", "Pomocnicy")}</h2>
+        {waiting > 0 && <button className="accent" aria-pressed={filtered} onClick={() => setOnlyWaiting(!filtered)}>
+          {t("Waiting for you", "Czekają na Ciebie")} · {waiting}</button>}
+      </div>
+      <div className="helper-list">{helpers.map(matter =>
+        <MatterCard key={matter.id} matter={matter} state={state} links={links} openTab={openTab}
+          hidden={filtered && !needsReply(matter)} expanded={selected === matter.id}
+          toggle={() => select(selected === matter.id ? null : matter.id)} />)}
+      </div>
+      {state.libraryAvailable && <>
+        {!!state.jobs?.length && <Record identity={JSON.stringify([state.jobs, state.offline])}
+          render={() => state.jobs.map(job => work(job, state.offline))} />}
+        {state.jobsPartial && <small className="warning" role="status">{t("Some computers couldn’t report their jobs.",
+          "Nie udało się pobrać zadań ze wszystkich komputerów.")}</small>}
+      </>}
+    </div>
+  </section>;
 }
 
 function answerText(item, answers) {
@@ -76,16 +89,14 @@ function answerText(item, answers) {
   }).join("\n");
 }
 
-export function MatterCard({ row: { matter, older }, state, links, openTab }) {
+function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle }) {
   const { id, title, thread, report, request: pending, log, canStop, runId, spaceId } = matter;
   const status = matter.state;
   const [drafts] = useState(() => new Map());
-  const [toggle, setToggle] = useState();
   const [sending, setSending] = useState(false);
   const disabled = sending || state.offline || state.readOnly || state.loading;
   const label = labels[status] ?? waiting;
   const finished = ["done", "cancelled", "failed"].includes(status);
-  const collapsed = finished && (toggle && toggle.at === matter.cardAt ? toggle.closed : older);
   async function send(params) {
     if (disabled) throw new DOMException("Unavailable", "AbortError");
     setSending(true);
@@ -96,42 +107,36 @@ export function MatterCard({ row: { matter, older }, state, links, openTab }) {
   }
   const stop = canStop && <button disabled={disabled} onClick={e => run(e.currentTarget, () => send({ stop: true }))}>
     <Square aria-hidden />Stop</button>;
-  if (!thread) return <article className="matter row wrap">
+  if (!thread) return <article hidden={hidden} className="matter row wrap">
     <strong className="grow">{label}</strong>{stop}
     <button className="accent" onClick={e => run(e.currentTarget, () => cardAction(() => request("openSpace", { spaceId })))}>
       {t("Open", "Otwórz")}</button>
   </article>;
   const tab = state.threadTabs?.find(t => t.job?.threadId === thread.threadId && t.job.environmentId === thread.environmentId);
   const { adopted } = matter;
-  const editor = matter.driver === "person" ? agentEditor : helperEditor;
-  const heading = <><strong className="grow">
-    {adopted && <><bdi>{adopted.agent}</bdi> {t("on", "na")} <bdi>{adopted.host}</bdi> · </>}
-    {matter.driver === "person" ? t("You lead", "Ty prowadzisz") : t("Tet’s helper", "Pomocnik Teta")} · <bdi>{title}</bdi></strong>
-    <span role="status">{label}</span></>;
+  const editor = adopted ? agentEditor : helperEditor;
+  const problem = log.some(line => line.status === "returned");
+  const unconfirmed = log.some(line => line.status === "unconfirmed");
+  const recipient = adopted ? "agent" : t("helper", "pomocnik");
   const question = status === "question" && pending?.kind === "question" ? pending : editor;
   const liveQuestion = pending?.kind === "question" && !pending.dismissible;
-  return <article className="matter stack" data-state={status}>
-    {finished ? <button className="matter-heading row" aria-expanded={!collapsed}
-      onClick={() => setToggle({ at: matter.cardAt, closed: !collapsed })}>{heading}<ChevronDown /></button> :
-      <div className="matter-heading row">{heading}</div>}
-    <div hidden={collapsed} className="stack">
-      {log.length > 0 && <div className="matter-log">
-        {log.map((line, index) => <div key={index}>
-          <strong>{line.tet ? t("Tet passed on: ", "Tet przekazał: ") : t("You: ", "Ty: ")}</strong>
-          <bdi>{line.text}</bdi>{line.files && " · " + line.files.join(", ")}
-          {line.status === "unconfirmed" && <small role="status">{t("Waiting for confirmation…", "Czekam na potwierdzenie…")}</small>}
-          {line.status === "returned" && <div className="row">
-            <small className="warning" role="status">{t("Message not delivered. You can copy it.",
-              "Wiadomość nie dotarła. Możesz ją skopiować.")}</small>
-            <CopyText text={line.text} />
-          </div>}
-        </div>)}
-      </div>}
+  return <article hidden={hidden} className="matter stack" data-state={status} data-waiting={needsReply(matter) || undefined}>
+    <button className="matter-heading row" aria-expanded={expanded} onClick={toggle}>
+      <span className="grow"><strong dir="auto">{title}</strong>
+        <small>{matter.driver === "person" ? t("You lead", "Ty prowadzisz") : t("Tet leads", "Prowadzi Tet")}
+          {adopted && <> · <bdi>{adopted.agent}</bdi> {t("on", "na")} <bdi>{adopted.host}</bdi></>}
+          {problem && <span className="warning"> · {t("Message not delivered", "Wiadomość nie dotarła")}</span>}
+          {unconfirmed && <> · {t("Delivery unconfirmed", "Brak potwierdzenia dostarczenia")}</>}</small>
+      </span>
+      <span role="status">{label}</span><ChevronDown />
+    </button>
+    {expanded && <div className="stack">
+      {needsReply(matter) && <strong>{adopted ? t("Agent → you", "Agent → Ty") : t("Helper → you", "Pomocnik → Ty")}</strong>}
       {matter.stopping && !finished ? <p>{t("Stopping…", "Zatrzymywanie…")}</p> :
         status === "working" && <p>{t("Preparing the result…", "Przygotowuje wynik…")}</p>}
-      {matter.missingReport && <p className="warning" role="status">{t("The helper did not provide the required report. Open Details to check the result.",
-        "Pomocnik nie przekazał wymaganego raportu. Sprawdź wynik w szczegółach.")}</p>}
-      {report?.summary && <p dir="auto">{report.summary}</p>}
+      {matter.missingReport && <p className="warning" role="status">{t("The helper did not provide the required report. Check the result in the thread.",
+        "Pomocnik nie przekazał wymaganego raportu. Sprawdź wynik w wątku.")}</p>}
+      {report?.summary && <div><small>{t("Helper’s report", "Raport pomocnika")}</small><p dir="auto">{report.summary}</p></div>}
       {matter.files?.length > 0 && <div className="media row wrap">
         {matter.files.map(file => <Attachment key={file.id} file={file} links={links} />)}
       </div>}
@@ -154,16 +159,32 @@ export function MatterCard({ row: { matter, older }, state, links, openTab }) {
           "Najpierw oddaj sterowanie na stronie, potem wróć tutaj i przekaż ją z powrotem.")}</small>}
       </>}
       {!matter.stopping && status !== "cancelled" && <Pending key={question.id} expanded item={question}
-        answers={question === editor ? drafts : undefined} state={state} links={links}
+        sendLabel={adopted ? t("Send to agent", "Wyślij do agenta") : t("Send to helper", "Wyślij do pomocnika")}
+        answers={drafts} state={state} links={links}
         visible={!disabled} textOnly={liveQuestion} onReply={({ answers, files }) => {
           const text = answerText(question, answers) || files.map(f => f.name).join(", ");
           return send({ text, files, ...(question !== editor && { answers }) });
         }} />}
+      {matter.driver !== "person" && !matter.stopping && status !== "cancelled" &&
+        <small>{t("Your reply goes to the helper. Tet keeps leading.", "Odpowiedź trafi do pomocnika. Dalej prowadzi Tet.")}</small>}
+      {log.length > 0 && <details className="matter-log">
+        <summary>{t("Messages sent", "Wysłane wiadomości")} · {log.length}</summary>
+        {log.map((line, index) => <div key={index}>
+          <strong>{line.tet ? "Tet" : t("You", "Ty")} → {recipient}</strong>
+          <bdi>{line.text}</bdi>{line.files && " · " + line.files.join(", ")}
+          {line.status === "unconfirmed" && <small role="status">{t("Waiting for confirmation…", "Czekam na potwierdzenie…")}</small>}
+          {line.status === "returned" && <div className="row">
+            <small className="warning" role="status">{t("Message not delivered. You can copy it.",
+              "Wiadomość nie dotarła. Możesz ją skopiować.")}</small>
+            <CopyText text={line.text} />
+          </div>}
+        </div>)}
+      </details>}
       <div className="matter-actions row">
         <button className="accent" disabled={state.offline}
-          onClick={e => run(e.currentTarget, () => cardAction(() => links.openThread(thread)))}>{t("Details", "Szczegóły")}</button>
+          onClick={e => run(e.currentTarget, () => cardAction(() => links.openThread(thread)))}>{t("Open thread", "Otwórz wątek")}</button>
         {stop}
       </div>
-    </div>
+    </div>}
   </article>;
 }

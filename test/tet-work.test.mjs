@@ -70,6 +70,14 @@ test("a matter wakes Tet for a stale revision, an earlier failed run or a reques
   runs["run-2"] = { runId: "run-2", status: "failed", userMessageId: sent[1] };
   const cardFollowUp = crypto.randomUUID();
   await matters.write(space, { id, commandId: cardFollowUp, text: "Jeszcze raz" }, undefined, signal);
+  // The thread must credit only Tet's brief and writes, even when both people and Tet used the same route.
+  const assignment = { spaceId: space, ref: { environmentId: "worker", threadId: "work" } };
+  const other = { spaceId: space, ref: { environmentId: "other", threadId: "work" } };
+  matters.labelHelpers([assignment], () => false);
+  assert.equal(assignment.helper, undefined);
+  matters.labelHelpers([assignment, other], () => true);
+  assert.deepEqual(assignment.helper.tetMessages, ["brief", sent[0], sent[1]]);
+  assert.equal(other.helper, undefined);
   result = { runId: "card", status: "working", userMessageId: cardFollowUp, runs: ["run-2", "card"] };
   await check();
   result = { ...result, status: "completed", report: report(4) };

@@ -459,6 +459,9 @@ export function transcript(projection, environmentId, subject) {
     if (result) {
       const message = viewMessage({ ...result, id: sourceItemId, threadId: sourceThreadId,
         createdAt: item.completedAt ?? item.startedAt ?? item.updatedAt }, environmentId);
+      // A synchronous answer has an item ID for navigation, but the home tracks its request ID.
+      if (item.type === "user_input_request" && item.questionAnswer)
+        message.answerMessageId = "async-answer:" + item.questionAnswer.requestId;
       if (guidance) message.guidance = guidance;
       if (result.publishedHeight) message.files[0].publishedHeight = result.publishedHeight;
       timeline.push(message);

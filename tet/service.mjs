@@ -813,6 +813,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           if (spaceId !== "personal" || lib.spaceOf(ref, { requireAssignment: true }) === "personal")
             assignments.push({ ref, spaceId });
         }
+        assistant.background.labelHelpers(assignments, visibleMatter);
         const history = lib.threads(s);
         const files = lib.items(s).map(({ id, spaceId, name, createdAt, kind, revisionId }) =>
           ({ id, spaceId, name, createdAt, kind, revisionId }));

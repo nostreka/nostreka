@@ -22,7 +22,7 @@ function start(item) {
   }])) };
 }
 
-export function Pending({ item, state, answers, expanded, show, hide, links, visible, onReply, textOnly }) {
+export function Pending({ item, state, answers, expanded, show, hide, links, visible, onReply, textOnly, sendLabel }) {
   const { questions = [] } = item;
   const approval = item.kind === "approval";
   const [draft, setDraft] = useState(() => answers?.get(item.id) ?? start(item));
@@ -143,7 +143,8 @@ export function Pending({ item, state, answers, expanded, show, hide, links, vis
     }
   }
   const dirty = draft.feedback || Object.values(fields).some(f => f.files.length || f.selectedOptionValues?.length || f.customAnswer);
-  const caption = onReply && last ? t("Send", "Wyślij") : last ? t("Send answer", "Wyślij odpowiedź") : t("Next", "Dalej");
+  const recipient = state.helper && (state.helper.adopted ? t("Send to agent", "Wyślij do agenta") : t("Send to helper", "Wyślij do pomocnika"));
+  const caption = last ? sendLabel || recipient || t("Send answer", "Wyślij odpowiedź") : t("Next", "Dalej");
   const count = questions.length > 1 && <span className="question-count">{index + 1}/{questions.length}</span>;
   return <>
     <button className={approval ? "request-link approval" : "request-link"} hidden={expanded}

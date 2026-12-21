@@ -1,5 +1,29 @@
 // SPDX-License-Identifier: MPL-2.0
 
+// Only integration decisions have a fixed place in the conversation. The home supplies
+// matters in creation order. A result or a takeover must never move a thread.
+export function needsReply(matter) {
+  return !matter.stopping && ["question", "approval", "takeover"].includes(matter.state);
+}
+
+export function conversationContent(messages, { matters = [], integrationActions = [] }) {
+  const rows = integrationActions.length ? [...messages] : messages;
+  for (const action of integrationActions.toSorted((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))) {
+    const at = Date.parse(action.createdAt);
+    const after = rows.findLastIndex(row => row.action || Date.parse(row.createdAt) <= at);
+    rows.splice(after + 1, 0, { id: "integration/" + action.id, action, at });
+  }
+  return { rows, helpers: matters.toReversed(), waiting: matters.filter(needsReply).length };
+}
+
+export function helperAuthors(messages, { helper, environmentId, threadId }) {
+  if (!helper) return messages;
+  const sent = new Set(helper.tetMessages);
+  return messages.map(message => message.role === "user" && message.ref?.source === "seszat" &&
+    message.ref.environmentId === environmentId && message.ref.threadId === threadId && sent.has(message.answerMessageId ?? message.id)
+    ? { ...message, agent: true, author: "Tet", fromTet: true, adopted: helper.adopted } : message);
+}
+
 export function withWorkLog(messages, groups) {
   if (!groups?.length) return messages;
   const rows = [];

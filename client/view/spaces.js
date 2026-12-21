@@ -230,6 +230,37 @@ const watchStatus = {
   cancelled: t("Cancelled", "Anulowane"),
 };
 
+function helperRow(state, helper) {
+  const { name, version, grants, enabled, microagents, deletionRequested } = helper;
+  const act = (action, grant) => request("helper", { action, name, version, grant });
+  const unbound = !grants.length && helper.requestedOps.includes("document.append");
+  const permission = () => el("small", "", ...grants.map(g => el("div", "",
+    t("Append to ", "Dopisywanie do ") + (state.spaces.find(s => s.id === g.space)?.name ?? g.space) + " / " + g.name)),
+    !grants.length && (unbound ? t("Choose a document to approve", "Wybierz dokument przy zatwierdzaniu") : t("No document access", "Bez dostępu do dokumentów")),
+    microagents && el("div", "", t("Includes microagent access", "Obejmuje dostęp mikroagentów")));
+  async function review() {
+    const draft = await act("read");
+    const project = el("select");
+    project.ariaLabel = t("Project Space", "Space projektu");
+    const space = currentSpace(state);
+    for (const s of [space, ...searchable(state, space)].filter(s => s.kataProject && !s.archived))
+      project.append(new Option(s.name, s.id));
+    const file = field(t("Markdown file", "Plik Markdown"));
+    confirm(name, [permission(), ...(unbound ? [project, file] : []),
+      el("pre", "passage", draft.code), el("details", "", el("summary", "", t("Input and sample tests", "Dane wejściowe i testy")),
+        el("pre", "passage", JSON.stringify({ inputSchema: draft.inputSchema, tests: draft.tests }, null, 2)))],
+    t("Test and approve", "Przetestuj i zatwierdź"), () => act("approve", unbound ?
+      { op: "document.append", space: project.value, name: file.value } : undefined));
+  }
+  const remove = t("Delete", "Usuń");
+  return el("section", "item", el("h3", "", name, " · ", enabled ? t("Approved", "Zatwierdzone") : t("Draft", "Szkic")),
+    el("p", "", helper.description), permission(),
+    deletionRequested && el("p", "warning", t("Tet suggests deleting this helper.", "Tet proponuje usunięcie tego narzędzia.")),
+    el("div", "row wrap", enabled ? button(t("Revoke", "Cofnij zgodę"), () => act("revoke")) :
+      button(t("Review and approve", "Sprawdź i zatwierdź"), review, "accent"),
+    button(remove, () => confirm(t("Delete ", "Usunąć ") + name + "?", [], remove, () => act("delete"), true), "danger")));
+}
+
 function watches(state) {
   const list = el("section", "", el("h2", "", t("Watches", "Obserwowane")), ...notifications(state),
     ...reminderRows(state.reminders ?? []));
@@ -249,12 +280,15 @@ function watches(state) {
       watch.lastCheckedAt && el("small", "", t("Last checked ", "Ostatnio sprawdzono ") + date(watch.lastCheckedAt)),
       watch.risk && el("p", "warning", watch.risk), actions));
   }
-  if (state.helpers?.length) {
-    const enabled = state.helpers.some(h => h.enabled);
+  const custom = state.helpers?.filter(h => h.grants);
+  if (custom?.length) list.append(el("h2", "", t("Helpers", "Narzędzia pomocnicze")), ...custom.map(h => helperRow(state, h)));
+  const release = state.helpers?.find(h => h.name === "compare_releases");
+  if (release) {
+    const { enabled, version } = release;
     list.append(el("h3", "", t("Release checks", "Sprawdzanie wydań")),
-      el("small", "", state.helpers.map(h => h.enabled && h.version
-        ? t("Using saved comparison ", "Zapisane porównanie ") + h.version.slice(0, 8) + "." : t("Using the built-in comparison.", "Wbudowane porównanie.")).join(" ")),
-      button(enabled ? t("Disable helpers", "Wyłącz narzędzia pomocnicze") : t("Enable helpers", "Włącz narzędzia pomocnicze"), () => request("helper", { enabled: !enabled }), "secondary"));
+      el("small", "", enabled && version
+        ? t("Using saved comparison ", "Zapisane porównanie ") + version.slice(0, 8) + "." : t("Using the built-in comparison.", "Wbudowane porównanie.")),
+      button(enabled ? t("Disable saved comparison", "Wyłącz zapisane porównanie") : t("Enable saved comparison", "Włącz zapisane porównanie"), () => request("helper", { enabled: !enabled }), "secondary"));
   }
   return list;
 }

@@ -79,11 +79,13 @@ const resultEvent = (id, runId) => resultPrefix(id) + runId;
 // The home wakes Tet only when a settled run needs its judgment. Every other result reaches
 // Tet in its next turn's context. A stopped or cancelled run never wakes it. A correction is
 // checked, and the person's wish to be told is spent, only on the matter's final result.
+// A report another agent asked for in the matter's thread, such as a scheduled review, is new to Tet and wakes it.
 function wakeReasons(data, run, status, stopping, final) {
   if (stopping || status === "cancelled") return [];
   const reasons = [];
   if (status === "failed") reasons.push("The helper's turn failed.");
   else if (run.reportRequired && !run.report) reasons.push("The helper's turn ended without the required report.");
+  else if (run.outside && status === "completed") reasons.push("Another agent asked the helper for this report in its thread.");
   // A delivered write reaches the run it was bound to and every later one. The brief is revision 1.
   const runs = new Set(data.runs.slice(0, data.runs.indexOf(run) + 1).map(entry => entry.runId));
   const writes = (data.changes ?? []).filter(change => change.revision && change.acknowledged && runs.has(change.runId));
@@ -93,7 +95,7 @@ function wakeReasons(data, run, status, stopping, final) {
   for (let at = run; at?.continues && !chain.has(at.continues); at = data.runs.find(entry => entry.runId === at.continues)) {
     chain.add(at.continues);
   }
-  if (run.report && run.report.revision < latest) {
+  if (run.report && !run.outside && run.report.revision < latest) {
     reasons.push("Its report acknowledges revision " + run.report.revision + ", but revision " + latest + " reached it.");
   } else if (final && status === "completed" && writes.some(change => change.origin && !change.answer && chain.has(change.runId))) {
     reasons.push("It finished after your correction. A matching revision proves receipt, not compliance: check the result against it.");
@@ -498,8 +500,10 @@ export function createMatters(db, {
       const answered = (data.changes ?? []).some(change => change.answer && change.commandId === item.userMessageId);
       const continues = item.continues ?? (answered ? runs[runs.indexOf(run) - 1]?.runId : undefined);
       const owed = !!runs.find(entry => entry.runId === continues)?.reportRequired;
+      // A turn neither Tet nor the person's answer started, yet asked for a report: another agent's request.
+      const outside = !!item.asked && !!item.userMessageId && !sent.has(item.userMessageId) && !continues;
       const next = { ...run, status: item.status, reportRequired: !!item.asked || sent.has(item.userMessageId) || owed,
-        ...(continues && { continues }),
+        ...(continues && { continues }), ...(outside && { outside }),
         ...(item.files && { files: item.files.map(({ fileId, name, mime, size }) => ({ fileId, name, mime, size })) }),
         ...(item.report && { report: item.report }) };
       if (JSON.stringify(next) !== JSON.stringify(run)) {
@@ -1183,9 +1187,14 @@ export function createMatters(db, {
       }
       return result;
     },
+    // A resting matter checks its thread again when a turn there settles, so a turn another agent
+    // or the person started after its week of rest still reaches the ledger.
     jobSettled(space, ref) {
       const row = jobRow(space, ref);
-      if (row?.status === "active") soon(row.id);
+      if (row?.status === "delivered") {
+        sql.run`UPDATE tet_matters SET status='active',revision=revision+1 WHERE id=${row.id} AND revision=${row.revision} AND status='delivered'`;
+      }
+      if (row) soon(row.id);
     },
     // Tet explains its helper with the first three matters, until the person uses a card directly.
     explainHelper: () => !sql.get`SELECT 1 FROM tet_card_use` && sql.get`SELECT count(*) AS n FROM tet_matters WHERE kind='job'`.n <= 3,

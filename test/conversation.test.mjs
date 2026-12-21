@@ -199,7 +199,7 @@ test("offline toggles preserve the saved rule and its base revision", async () =
   let value;
   const queue = draftQueue({ getItem: () => value, setItem: (_, next) => { value = next; },
     removeItem: () => { value = null; } }, "owner");
-  const rule = { kind: "instruction", name: "Dates" };
+  const rule = { kind: "instruction", name: "Dates", forRoles: { tet: "skill", work: false } };
   queue.add({ ...rule, action: "save", instructions: "ISO", baseRevision: 2 });
   queue.add({ ...rule, action: "disable", baseRevision: 3 });
   const conflict = await queue.reconcile(async edit => {

@@ -91,9 +91,9 @@ export function draftQueue(storage, key) {
   }
   async function reconcile(send) {
     for (const draft of read()) {
-      const { action, kind, name, instructions, purpose, files, enabled, baseRevision } = draft;
+      const { action, kind, name, instructions, purpose, files, enabled, forRoles, baseRevision } = draft;
       try {
-        await send({ action, kind, name, instructions, purpose, files, enabled, baseRevision });
+        await send({ action, kind, name, instructions, purpose, files, enabled, forRoles, baseRevision });
       } catch (error) {
         if (error.status === 409) return draft;
         throw error;

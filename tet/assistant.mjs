@@ -122,6 +122,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
           name: input.name,
           purpose: input.purpose,
           instructions: input.instructions,
+          forRoles: input.forRoles,
           reason: input.reason,
         },
         signal: input.signal,
@@ -1431,10 +1432,11 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       const last = skills.lastChange(s);
       return {
         preview: JSON.stringify(compiled ? { instructions: compiled.instructions, skills: compiled.skills } : context),
-        entries: entries.map(({ id, kind, name, enabled, source, sourceKind, overridesBundled, overridesRepo, underneathSourceKind, repoUrl, branch, subpath, commitSha, repoScope, sourceHostName }) => ({
+        entries: entries.map(({ id, kind, name, enabled, forRoles, source, sourceKind, overridesBundled, overridesRepo, underneathSourceKind, repoUrl, branch, subpath, commitSha, repoScope, sourceHostName }) => ({
           kind,
           name,
           enabled,
+          forRoles,
           active: active.has(id),
           editable: sourceKind !== "repo",
           source,
@@ -1661,6 +1663,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
           purpose: input?.purpose,
           instructions: input?.instructions,
           files: input?.files,
+          forRoles: input?.forRoles,
           reason: input?.reason,
         },
         signal,

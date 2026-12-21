@@ -382,10 +382,11 @@ test("sync guidance route enforces scope filtering, authorize gating, dated offl
   allowAuthorize = true;
   const saved = await worker.editGuidance({
     threadId: "t1", runId: "r1", userMessageId: "m1",
-    action: "save", kind: "instruction", name: "tests", instructions: "Run cargo test.",
-    userMessageText: "Remember to always run cargo test.", signal: controller.signal,
+    action: "save", kind: "instruction", name: "tests", instructions: "Run cargo test.", forRoles: "work",
+    userMessageText: "Remember to always run cargo test, only for work agents.", signal: controller.signal,
   });
   assert.equal(saved.status, "saved");
+  assert.equal(agent.guidance("personal").entries.find(row => row.name === "tests").forRoles, "work");
   assert.ok(saved.undoRevision);
   assert.equal(agent.contactMemory("personal").change.name, "tests");
 
@@ -551,6 +552,7 @@ test("the contact lists inactive metadata and previews only applicable content",
   const data = contactSnapshot(wire);
   assert.deepEqual(data.entries.map(row => row.name), ["active", "coding", "disabled"]);
   assert.deepEqual(activeEntries(data, true).map(row => row.instructions), ["Use PLN"]);
+  assert.equal(data.entries[1].forRoles, "work");
   assert.equal(data.entries[2].enabled, false);
   assert.equal(data.entries[2].editable, true);
 });

@@ -80,7 +80,7 @@ function normalizeForRoles(value, fallback = "all") {
       const mode = value[role];
       if (mode === "always" || mode === "skill" || mode === false) out[role] = mode;
     }
-    if (Object.keys(out).length) return out;
+    if (Object.values(out).some(Boolean)) return out;
   }
   fail(400, "Invalid role filter.");
 }
@@ -1100,6 +1100,7 @@ export function createLibraryStore(db, options = {}) {
               instructions: beforeEffective.instructions,
               files: beforeEffective.files ?? {},
               enabled: beforeEffective.enabled !== false,
+              forRoles: beforeEffective.forRoles,
             }
           : undefined;
       const restoreToBundled = !beforeNative && beforeEffective?.sourceKind === "bundled" && action === "save";
@@ -1113,6 +1114,7 @@ export function createLibraryStore(db, options = {}) {
             instructions: afterNative.body,
             files: parseJsonOr(afterNative.files_json, {}),
             enabled: afterNative.enabled !== 0,
+            forRoles: parseForRoles(afterNative.for_roles),
           }
         : afterEffective?.sourceKind === "bundled" && (action === "enable" || action === "disable")
           ? {
@@ -1120,6 +1122,7 @@ export function createLibraryStore(db, options = {}) {
               instructions: afterEffective.instructions,
               files: afterEffective.files ?? {},
               enabled: afterEffective.enabled !== false,
+              forRoles: afterEffective.forRoles,
             }
           : undefined;
       sql.run`DELETE FROM tet_guide_undo WHERE spaceId=${s}`;
@@ -1190,13 +1193,14 @@ export function createLibraryStore(db, options = {}) {
     );
   }
 
-  function createProposal({ spaceId = DEFAULT_SPACE, environmentId, threadId = null, runId = null, messageId, kind, name, action, purpose, instructions, files, reason, before, baseRevision }) {
+  function createProposal({ spaceId = DEFAULT_SPACE, environmentId, threadId = null, runId = null, messageId, kind, name, action, purpose, instructions, files, forRoles, reason, before, baseRevision }) {
     const id = randomBytes(16).toString("hex");
     const payload = {
       environmentId, messageId,
       purpose: purpose ?? "",
       instructions: instructions ?? "",
       ...(files ? { files } : {}),
+      ...(forRoles !== undefined ? { forRoles } : {}),
       ...(before ? { before } : {}),
     };
     sql.run`INSERT INTO tet_guide_proposals(id, spaceId, threadId, runId, kind, name, action, payload_json, reason, base_revision, created_at)
@@ -1228,6 +1232,7 @@ export function createLibraryStore(db, options = {}) {
             purpose: payload.purpose,
             instructions: payload.instructions,
             ...(payload.files ? { files: payload.files } : {}),
+            ...(payload.forRoles !== undefined ? { forRoles: payload.forRoles } : {}),
           }
         : {}),
     };

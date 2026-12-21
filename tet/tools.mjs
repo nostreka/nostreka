@@ -9,6 +9,7 @@ const read = { integration: key, tool: key, args };
 const files = z.array(z.strictObject({ name: z.string().trim().min(1).max(512), messageId: key.optional() })).max(8).optional()
   .describe("Attachments of this conversation to stage onto the matter, by file name. Add the messageId when a name occurs in several messages, and always for an integration image.");
 const tell = z.boolean().optional().describe("True when you need the matter's result to finish your answer, or when the person asked you to tell them when it finishes. The home wakes you once when it settles.");
+const roleMode = z.union([z.enum(["always", "skill"]), z.literal(false)]);
 const tool = (description, shape, change = false) => ({ description, input: z.strictObject(shape), change });
 const duringQuietHours = z.boolean().optional().describe("Only true if the person agreed to a quiet-hours exception for this schedule.");
 const reminder = z.strictObject({
@@ -72,6 +73,9 @@ const actions = {
     { action: z.enum(["save", "remove", "enable", "disable", "list"]), kind: z.enum(["skill", "instruction"]).optional(), name: key.optional(),
       purpose: z.string().trim().min(1).max(1024).optional(), instructions: z.string().trim().min(1).max(64 * 1024).optional(),
       files: z.record(z.string().min(1).max(512), z.string().max(64 * 1024)).optional(),
+      forRoles: z.union([z.enum(["tet", "work", "all"]),
+        z.strictObject({ tet: roleMode.optional(), work: roleMode.optional() })]).optional()
+        .describe("Who receives the entry on save: tet (only you), work (only coding/work agents), all (both), or per-role delivery such as {tet: \"always\", work: false} where each role is always, skill (on demand) or false. Omit to keep the current setting; new entries default to all. list shows each entry's forRoles."),
       reason: text.max(500).optional() }, true),
   find_helper: tool("Find helpers here by purpose, including drafts. Only enabled helpers can run.", { query: key.optional() }),
   call_helper: tool("Run an approved helper with the indicated inputs, including any granted append.", { name: key, args }),

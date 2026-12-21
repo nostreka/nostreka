@@ -106,13 +106,13 @@ export function workBrief(text, messageId, files) {
       messageId + " and its zero-based index." : "");
 }
 
-function pendingRequest(projection, run) {
+function pendingRequest(projection, run, current) {
   for (const request of projection.runtimeRequests ?? []) {
     if (request?.status !== "pending" || request.resolvedAt != null || !validRequestId(request.id)) continue;
     const mode = request.responseCapability?.type;
     if (run.status === "completed" && mode !== "message") continue;
     const item = projection.turnItems?.find(item => item.threadId === run.threadId &&
-      item.runId === run.id && item.requestId === request.id);
+      (item.runId === run.id || (current && mode === "message")) && item.requestId === request.id);
     if (!item || (item.nodeId && request.nodeId !== item.nodeId) ||
         (item.providerTurnId && request.providerTurnId !== item.providerTurnId)) continue;
     if (item.questionAnswer || (mode !== "live" && mode !== "message") ||
@@ -382,14 +382,26 @@ export async function workResult(host, target = {}, signal) {
     // A run Seszat resumes after a restart, or one that answers the previous run's question, continues that run.
     const previous = runs[runs.indexOf(run) - 1];
     const continues = run.restartContinuationOfRunId ?? (run.userMessageId?.startsWith("async-answer:") ? previous?.id : undefined);
-    const identity = { runId: run.id, userMessageId: run.userMessageId, asked: !!run.outputSchema, ...(report && { report }),
+    // Include direct steers and live answers, which do not start a run. A restart is a system notice.
+    const inputs = new Set();
+    if (!target.runId && !target.statusOnly) {
+      const messages = Map.groupBy((projection.messages ?? []).filter(message =>
+        message.threadId === threadId && message.role === "user"), message => message.runId);
+      for (const turn of runs) {
+        if (!turn.restartContinuationOfRunId && turn.userMessageId) inputs.add(turn.userMessageId);
+        for (const message of messages.get(turn.id) ?? []) {
+          if (message.id !== turn.userMessageId) inputs.add(message.id);
+        }
+      }
+    }
+    const identity = { ...(inputs.size && { inputs: [...inputs] }), runId: run.id, userMessageId: run.userMessageId, asked: !!run.outputSchema, ...(report && { report }),
       ...(continues && { continues }),
       ...(!target.runId && !target.statusOnly && { runs: runs.slice(known + 1).map(candidate => candidate.id) }) };
     // Message-mode questions can survive the provider turn. They don't make a
     // completed run steerable via the status-only job controls.
     const canWait = run.status === "waiting" || ACTIVE_STATUSES.has(run.status) ||
       (!target.statusOnly && run.status === "completed");
-    const request = canWait && !projection.thread.archivedAt ? pendingRequest(projection, run) : undefined;
+    const request = canWait && !projection.thread.archivedAt ? pendingRequest(projection, run, !target.runId) : undefined;
     const requestId = request?.id;
     let status;
     if (run.status === "waiting" || requestId) {

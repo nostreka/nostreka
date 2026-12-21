@@ -68,19 +68,21 @@ test("a matter wakes Tet for a stale revision, an earlier failed run or a reques
   // A run that failed before the home read it, with a newer turn already running, still wakes Tet once.
   await tet("Dodaj podpis");
   runs["run-2"] = { runId: "run-2", status: "failed", userMessageId: sent[1] };
-  result = { runId: "person", status: "working", userMessageId: "person", runs: ["run-2", "person"] };
+  const cardFollowUp = crypto.randomUUID();
+  await matters.write(space, { id, commandId: cardFollowUp, text: "Jeszcze raz" }, undefined, signal);
+  result = { runId: "card", status: "working", userMessageId: cardFollowUp, runs: ["run-2", "card"] };
   await check();
-  result = { ...result, status: "completed" };
+  result = { ...result, status: "completed", report: report(4) };
   await check();
   assert.equal(wakes.length, 2);
   assert.match(wakes[1].text, /turn failed/);
   // The person asked to be told: a question on the way does not spend that, the final result does.
   await tet("Dodaj datę", { tell: true });
-  result = { runId: "run-3", status: "completed", userMessageId: sent[2], report: { ...report(4), question: "Która data?" } };
+  result = { runId: "run-4", status: "completed", userMessageId: sent[3], report: { ...report(5), question: "Która data?" } };
   await check();
   assert.equal(wakes.length, 2);
-  await tet("20 grudnia");
-  result = { runId: "run-4", status: "completed", userMessageId: sent[3], report: report(5) };
+  await tet("20 grudnia", { answer: true });
+  result = { runId: "run-5", status: "completed", userMessageId: sent[4], report: report(6) };
   await check();
   assert.equal(wakes.length, 3);
   assert.match(wakes[2].text, /asked to be told/);
@@ -89,22 +91,22 @@ test("a matter wakes Tet for a stale revision, an earlier failed run or a reques
   const question = { kind: "question", dismissible: true, questions: [{ id: "q", question: "Data?" }] };
   const pdf = name => [{ fileId: name, name: name + ".pdf", mime: "application/pdf", size: 1 }];
   await matters.write(space, { id, text: "Przygotuj szkic", commandId: crypto.randomUUID() }, undefined, signal);
-  result = { runId: "run-5", status: "waiting", userMessageId: sent[4], request: question };
+  result = { runId: "run-6", status: "waiting", userMessageId: sent[5], request: question };
   await check();
   await tet("22 grudnia", { answers: { q: "22 grudnia" } });
-  runs["run-5"] = { runId: "run-5", status: "completed", userMessageId: sent[4], files: pdf("draft") };
-  result = { runId: "run-6", status: "completed", userMessageId: sent[5], report: report(7), files: pdf("final"), runs: ["run-6"] };
+  runs["run-6"] = { runId: "run-6", status: "completed", userMessageId: sent[5], files: pdf("draft") };
+  result = { runId: "run-7", status: "completed", userMessageId: sent[6], report: report(8), files: pdf("final"), runs: ["run-7"] };
   await check();
   assert.equal(wakes.length, 3);
-  assert.deepEqual(stored.map(eventId => eventId.split("/").at(-1)), ["run-6"]);
+  assert.deepEqual(stored.map(eventId => eventId.split("/").at(-1)), ["run-7"]);
   // A Stop whose question closes while the home polls: the run looks finished without a report, yet nothing wakes Tet.
   await tet("Jeszcze jedno");
-  result = { runId: "run-7", status: "waiting", userMessageId: sent[6], request: question };
+  result = { runId: "run-8", status: "waiting", userMessageId: sent[7], request: question };
   await check();
   let closed;
   closing = new Promise(resolve => closed = resolve);
   const stop = matters.onCard({ id, spaceId: space, stop: true, commandId: crypto.randomUUID() }, () => true, signal);
-  result = { runId: "run-7", status: "completed", userMessageId: sent[6] };
+  result = { runId: "run-8", status: "completed", userMessageId: sent[7] };
   await check();
   assert.equal(wakes.length, 3);
   closed();
@@ -454,7 +456,10 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   // A turn the person writes in the matter thread updates the matter. Two that start and finish
   // between checks both reach its history, without a report Tet required.
   await check();
-  begin("person-1");
+  // A direct async answer must drop the continued run’s report obligation before an event can write.
+  begin("async-answer:question");
+  await assert.rejects(matters.write(space, { id, text: "Raport?", event: true }, origin, signal), { status: 403 });
+  assert.equal(matters.read(space, id).driver, "person");
   await check(60_000);
   assert.equal(matters.read(space, id).state, "working");
   finish(projection.runs[2]);
@@ -467,10 +472,13 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
     [["run-1", "completed", 2, true], ["run-2", "completed", 3, true], ["run-3", "completed", undefined, false],
       ["run-4", "completed", undefined, false], ["run-5", "completed", undefined, false]]);
   assert.equal(matters.contactWork(() => true).matters[0].missingReport, false);
+  assert.equal(wakes.length, 2);
+  assert.equal(matters.read(space, id).runs[2].continues, "run-2");
 
   // An answer to a live question is recorded with its command, so a retry never sends it again.
   await check();
   await matters.write(space, { id, text: "Jeszcze jedno" }, origin, signal);
+  assert.equal(sent.at(-1).outputSchema, undefined);
   const asking = projection.runs.at(-1);
   asking.status = "waiting";
   projection.runtimeRequests = [{ id: "tone", kind: "user_input", status: "pending", responseCapability: { type: "live" } }];
@@ -478,12 +486,34 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
     questions: [{ id: "tone", header: "Ton", question: "Formalnie?" }] });
   await check();
   assert.equal(matters.read(space, id).state, "question");
+  // A journal entry must leave a pending question available for an explicit answer.
+  await matters.write(space, { id, text: "Wpis do dziennika" }, origin, signal);
+  await check();
+  assert.equal(answered.length, 0);
+  assert.equal(matters.read(space, id).request.questions[0].id, "tone");
   const reply = crypto.randomUUID(), before = sent.length;
   for (let attempt = 0; attempt < 2; attempt++) {
-    assert.deepEqual(await matters.write(space, { id, text: "Tak", commandId: reply }, origin, signal), { accepted: true, answered: true });
+    assert.deepEqual(await matters.write(space, { id, text: "Tak", commandId: reply, answer: true }, origin, signal), { accepted: true, answered: true });
   }
   assert.deepEqual(answered.map(response => response.answers), [{ tone: "Tak" }]);
   assert.equal(sent.length, before);
+
+  // A hand-back restores the schema, but a direct steer during that same run takes over again.
+  finish(asking);
+  await check();
+  await matters.write(space, { id, text: "Dokończ", handBack: true, tell: true }, origin, signal);
+  assert.equal(matters.read(space, id).driver, "tet");
+  assert.deepEqual(sent.at(-1).outputSchema, sent[0].outputSchema);
+  const handed = projection.runs.at(-1);
+  projection.messages.push({ id: "direct", threadId: handed.threadId, role: "user", runId: handed.id, text: "Zmiana" });
+  finish(handed);
+  await check();
+  await check();
+  assert.equal(matters.read(space, id).driver, "person");
+  assert.equal(wakes.length, 3);
+  assert.match(wakes.at(-1).text, /asked to be told/);
+  assert.doesNotMatch(wakes.at(-1).text, /required report|after your correction/);
+  await matters.write(space, { id, text: "Data?" }, origin, signal);
 
   // Stopping a run whose question waits in message mode closes that question first, then interrupts the run.
   const asked = projection.runs.at(-1);

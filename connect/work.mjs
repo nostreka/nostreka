@@ -39,6 +39,10 @@ function normalizeResult(value, threadId) {
     result.userMessageId = value.userMessageId;
     result.asked = value.asked;
   }
+  if (value.inputs !== undefined) {
+    if (!Array.isArray(value.inputs) || !value.inputs.every(id => validId(id, 1024))) return { runId, status: "unknown" };
+    result.inputs = value.inputs;
+  }
   if (value.continues !== undefined) {
     if (!validId(value.continues)) return { runId, status: "unknown" };
     result.continues = value.continues;

@@ -101,7 +101,8 @@ export function MatterCard({ row: { matter, older }, state, links, openTab }) {
       {t("Open", "Otwórz")}</button>
   </article>;
   const tab = state.threadTabs?.find(t => t.job?.threadId === thread.threadId && t.job.environmentId === thread.environmentId);
-  const heading = <><strong className="grow">{t("Tet’s helper", "Pomocnik Teta")} · <bdi>{title}</bdi></strong>
+  const heading = <><strong className="grow">{matter.driver === "person" ? t("You lead", "Ty prowadzisz") :
+    t("Tet’s helper", "Pomocnik Teta")} · <bdi>{title}</bdi></strong>
     <span role="status">{label}</span></>;
   const question = status === "question" && pending?.kind === "question" ? pending : editor;
   const liveQuestion = pending?.kind === "question" && !pending.dismissible;

@@ -236,7 +236,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
   });
   watches = createFollowUps(db, { host: home, feeds, quietHours, allowBackgroundInference, changed, background: assistant.background,
     allowed: async ({ spaceId, ref }) => {
-      if (!lib.spaces().some(space => space.id === spaceId && !space.archived)) return false;
+      if (!lib.spaces().some(space => space.id === spaceId)) return false;
       const isContact = ref.source === "seszat" && conversation.isContact(ref);
       if (home.tetOnly && ref.source === "seszat" && ref.environmentId === homeEnvironmentId && !isContact) return false;
       if (isContact) {
@@ -959,16 +959,16 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       case "editSpace": return modified(lib.updateSpace(p.id, p));
       case "deleteSpace": return modified(lib.deleteSpace(p.id));
       case "readNotification": return watches.readNotification(p.id, s);
-      case "pause": case "cancel": return watches[method](p.id, s);
-      case "stopWork": return assistant.background.stop(s, p, undefined, signal);
-    }
-    if (space.archived) fail(409, "Restore this Space to make changes.");
-    switch (method) {
+      case "pause": case "resume": case "cancel": return watches[method](p.id, s);
       case "changeReminder": {
         const { args } = parseCall("change_matter", { id: p.id, action: p.action, reminder: p.reminder });
         available(reminders().some(row => row.id === args.id));
         return assistant.background.manage(s, args.id, args.action, args.reminder, p.revision);
       }
+      case "stopWork": return assistant.background.stop(s, p, undefined, signal);
+    }
+    if (space.archived) fail(409, "Restore this Space to make changes.");
+    switch (method) {
       case "reserve": {
         // A browser may reserve a brand-new ID, never reassign an existing conversation.
         if (p.environmentId === homeEnvironmentId) requireWorker();
@@ -1041,7 +1041,6 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       }
       case "watch": return watches.create({ spaceId: s, ref: p.ref, feedId: p.feedId,
         agreement: p.agreement, confirmed: p.confirmed });
-      case "resume": return watches.resume(p.id, s);
       case "helper":
         if (p.action === undefined) return watches.helpers.enable(s, p.enabled);
         if (!ownerRequest) fail(403, "Use your own Tet home.");

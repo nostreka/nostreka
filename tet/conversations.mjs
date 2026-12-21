@@ -403,7 +403,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     return enqueue(s, "tet", null, async () => {
       signal.throwIfAborted();
       online(hosts, home.environmentId);
-      available(lib.spaces().some(space => space.id === s && !space.archived));
+      available(lib.spaces().some(space => space.id === s));
       const existing = contact();
       if (existing && hasPost(existing.threadId)) return notify(existing);
 

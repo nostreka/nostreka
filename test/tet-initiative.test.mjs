@@ -14,9 +14,9 @@ test("the private check stays in its opted-in contact and rechecks the read befo
   const origin = { ...ref, messageId: "original" };
   const period = 7200000;
   let now = Date.parse("2026-07-01T10:00:00Z");
-  let reads = 0, checks = 0, delivered = 0;
+  let reads = 0, checks = 0, delivered = 0, archived = false;
   const hooks = {
-    now: () => now, allowBackgroundInference: true, changed() {}, settings: () => ({}),
+    now: () => now, allowBackgroundInference: true, changed() {}, settings: () => ({}), dormant: () => archived,
     quietHours: { start: "22:00", end: "06:00", timeZone: "UTC" },
     initiativeSpaces: [{ spaceId: "home", integration: "forecast", tool: "weather", args: { days: 2 }, heartbeat: true }],
     integrations: {
@@ -67,6 +67,12 @@ test("the private check stays in its opted-in contact and rechecks the read befo
   now += period;
   await matters.check(signal);
   assert.equal(delivered, 1);
+  // Tet starts nothing of its own in an archived Space.
+  archived = true;
+  now += period;
+  await matters.check(signal);
+  assert.equal(checks, 2);
+  archived = false;
   await matters.setInitiative("home", origin, "pause");
   matters = createMatters(db, hooks);
   now += period;

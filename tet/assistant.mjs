@@ -286,11 +286,14 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     return false;
   }
 
+  // Archiving only files a Space away. What was agreed there keeps running.
+  const spaceExists = s => lib.spaces().some(space => space.id === s);
+
   function check(s, ref, signal) {
     signal.throwIfAborted();
     const contact = conversation.contact();
     if (!granted(home) || !home.ready || !contact || !same(contact, ref) ||
-        !lib.spaces().some(space => space.id === s && !space.archived)) {
+        !spaceExists(s)) {
       fail(403, "This conversation is unavailable.");
     }
   }
@@ -429,7 +432,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
 
   async function recent(s, scoped = false, since = 0, answerId) {
     const ref = conversation.contact();
-    if (!ref || !lib.spaces().some(space => space.id === s && !space.archived)) {
+    if (!ref || !spaceExists(s)) {
       fail(404, "Conversation unavailable.");
     }
     const { projection } = await home.client.threads.getSnapshot(ref.threadId, { bounded: true });
@@ -511,7 +514,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   }
 
   async function allowed(s, ref) {
-    if (!lib.spaces().some(space => space.id === s && !space.archived)) return false;
+    if (!spaceExists(s)) return false;
     if (!ref.messageId) {
       return same(conversation.contact() ?? {}, ref);
     }
@@ -682,7 +685,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     recoverJob, control,
     // A work host known to predate matters cannot take a write. One not seen yet may still be current.
     supports: id => id === home.environmentId || work.list().find(row => row.environmentId === id)?.result !== false,
-    jobInSpace: (s, ref) => lib.spaceOf(ref) === s && lib.spaces().some(space => space.id === s && !space.archived),
+    jobInSpace: (s, ref) => lib.spaceOf(ref) === s && spaceExists(s),
+    dormant: s => !!lib.spaces().find(space => space.id === s)?.archived,
     allowBackgroundInference: config.allowBackgroundInference === true,
     settings: s => skills.snapshot(s).context, updateWake: () => watches.updateWake(),
   });
@@ -1398,7 +1402,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         : { id: row.id, spaceId: row.spaceId, status: row.status, createdAt: row.createdAt, expiresAt: row.expiresAt });
     },
     // The person's approval or decline from a card, asked from Space s. The home grant must hold, both Spaces must
-    // be open and the action's Space visible from s, checked again just before anything changes. The integration
+    // exist and the action's Space be visible from s, checked again just before anything changes. The integration
     // rechecks its own grant, the tool's class and the digest. An aborted request changes nothing. choice answers the
     // integration's own question on the card.
     async resolveIntegrationAction(s, id, approve, signal, choice) {
@@ -1406,7 +1410,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       const allowed = () => {
         const spaces = lib.spaces();
         const reader = spaces.find(space => space.id === s && !space.archived);
-        const source = spaces.find(space => space.id === action.spaceId && !space.archived);
+        const source = spaces.find(space => space.id === action.spaceId);
         return granted(home) && !!reader && !!source &&
           (source.id === s || (!!reader.seesOthers && !!source.visibleToOthers));
       };

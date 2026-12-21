@@ -369,7 +369,7 @@ async function runStdioMcp(env = process.env) {
     {
       description: "Create, rename, describe, archive or restore a Space when the person asks. Only the given fields change. " +
         "Renaming a project Space renames its Tasks project. Archiving only files a Space away: its documents, tasks and " +
-        "repository bindings stay usable, while its Tet reminders and watches wait until it is restored. Prefer a description and archiving over renaming a legacy project, because references contain its name.",
+        "repository bindings stay usable and its reminders keep coming. Prefer a description and archiving over renaming a legacy project, because references contain its name.",
       inputSchema: z.strictObject({
         space: z.string().min(1).nullable().describe("Space ID or name, or null to create one."),
         name: z.string().trim().min(1).max(160).optional(),

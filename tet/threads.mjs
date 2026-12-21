@@ -2,6 +2,7 @@
 import { pendingRequests } from "../client/transcript.mjs";
 import { fail, liveRef } from "../shared/seszat.mjs";
 import { listThreads, listed, loadThreads, ownsThread } from "./lineage.mjs";
+import { personMessage } from "./jobs.mjs";
 
 const unavailable = () => fail(403, "Agent thread unavailable in this Space.");
 const statusOf = thread => thread.pendingRuntimeRequest || thread.status === "waiting" ? "waiting" :
@@ -16,6 +17,7 @@ function messages(threadId, page, cursor, offset) {
     if (sourceThreadId !== threadId || !["user_message", "assistant_message"].includes(item.type)) continue;
     const message = byId.get(item.messageId);
     if (message && !["user", "assistant"].includes(message.role)) continue;
+    if (item.type === "user_message" && (!message || !personMessage(message))) continue;
     const text = message?.text ?? item.text ?? "";
     rows.push({ messageId: item.messageId, role: item.type === "user_message" ? "user" : "assistant",
       text: text.slice(0, 3000), ...(text.length > 3000 && { truncated: true }),
@@ -26,7 +28,7 @@ function messages(threadId, page, cursor, offset) {
   return { messages: rows.slice(Math.max(0, end - 16), end), older };
 }
 
-export function agentThreads({ readers, work, lib, conversation }) {
+export function agentThreads({ readers, work, lib, conversation, matters }) {
   function visible(s, host, ref) {
     return readers.get(ref.environmentId) === host && listed(host, ref.threadId) &&
       !conversation.isContact(ref) && lib.canRead(s, ref);
@@ -34,7 +36,7 @@ export function agentThreads({ readers, work, lib, conversation }) {
   async function discover(s, target, signal) {
     const { environmentId, name } = target;
     const host = readers.get(environmentId);
-    if (target.ready && !target.result) fail(503, "Update the work host to list or adopt agent threads.");
+    if (target.ready && !target.adopt) fail(503, "Update the work host to list or adopt agent threads.");
     if (!target.ready || !host?.ready) fail(503, "Reconnect to the work host.");
     const rows = await listThreads(host);
     await loadThreads(readers, rows.flatMap(row => row.delegatedFrom ?? [])).catch(() => {});
@@ -73,10 +75,21 @@ export function agentThreads({ readers, work, lib, conversation }) {
     const gaps = [];
     const groups = await Promise.all(targets.map(target => discover(s, target, signal).catch(error => {
       if (environmentId) throw error;
-      gaps.push({ host: target.name, reason: target.ready && !target.result ? "Update required" : "Unavailable" });
+      gaps.push({ host: target.name, reason: target.ready && !target.adopt ? "Update required" : "Unavailable" });
       return [];
     })));
-    const rows = groups.flat().filter(entry => !status || entry.status === status);
+    const rows = [];
+    for (const group of groups) {
+      if (!group.length) continue;
+      const known = matters.threadMatters(group[0].ref.environmentId);
+      for (const entry of group) {
+        const { host, ref } = entry;
+        if (host.lineage.parents.get(ref.threadId) !== false || (status && entry.status !== status)) continue;
+        const matter = known.get(ref.threadId);
+        if (matter && (!matter.adopted || matter.spaceId !== lib.spaceOf(ref))) continue;
+        rows.push({ ...entry, matterId: matter?.id });
+      }
+    }
     const priority = { waiting: 0, running: 1, idle: 2 };
     rows.sort((a, b) => priority[a.status] - priority[b.status] ||
       Date.parse(b.row.updatedAt?.toJSON?.() ?? b.row.updatedAt) - Date.parse(a.row.updatedAt?.toJSON?.() ?? a.row.updatedAt));
@@ -89,9 +102,9 @@ export function agentThreads({ readers, work, lib, conversation }) {
     }));
     signal.throwIfAborted();
     const spaces = new Map(lib.spaces().map(space => [space.id, space.name]));
-    const threads = page.filter(({ host, ref }) => visible(s, host, ref)).map(({ ref, row, name, status, requests }) => ({
+    const threads = page.filter(({ host, ref }) => visible(s, host, ref)).map(({ ref, row, name, status, requests, matterId }) => ({
       environmentId: ref.environmentId, host: name, threadId: ref.threadId, title: row.title, space: spaces.get(lib.spaceOf(ref)),
-      status, requests, lastActivity: row.updatedAt, ...(row.archivedAt && { archived: true }),
+      status, requests, matterId, lastActivity: row.updatedAt, ...(row.archivedAt && { archived: true }),
     }));
     return { threads, gaps, ...(rows.length > offset + page.length && { nextOffset: offset + page.length }) };
   }

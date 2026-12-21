@@ -230,7 +230,9 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
         const tet = conversation.isContact(thread);
         if (host.lineage.parents.get(shell.id) !== false || (host === home && home.tetOnly && !tet) ||
             !lib.canRead("personal", thread) ||
-            sql.get`SELECT 1 FROM tet_work WHERE environmentId=${thread.environmentId} AND threadId=${shell.id}`) continue;
+            // A helper has a work brief. Adoption records a null message ID and leaves the person's thread in memory.
+            sql.get`SELECT 1 FROM tet_work w JOIN tet_posts p USING(threadId)
+              WHERE w.environmentId=${thread.environmentId} AND w.threadId=${shell.id} AND p.kind='work' AND p.messageId IS NOT NULL`) continue;
         const key = JSON.stringify(thread);
         const stamp = digest([shell.updatedAt, shell.itemCount, lib.spaceOf(thread)]);
         if (!tet && stamps.get(key) === stamp) continue;

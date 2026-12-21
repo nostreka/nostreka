@@ -667,7 +667,6 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     fail(503, "The original job has not been confirmed.");
   }
 
-  const threads = agentThreads({ readers, work, lib, conversation });
   const matters = createMatters(db, {
     home, integrations, changed, deliver, storeFiles, startEvent, eventResult, allowed, jobResult, recent, quietHours: config.quietHours,
     contact: () => conversation.contact(),
@@ -686,6 +685,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     allowBackgroundInference: config.allowBackgroundInference === true,
     settings: s => skills.snapshot(s).context, updateWake: () => watches.updateWake(),
   });
+  const threads = agentThreads({ readers, work, lib, conversation, matters });
   // Result copies go with their source: the Tet conversation, or the matter's thread, as the library forgets it.
   db.exec(`CREATE TRIGGER IF NOT EXISTS tet_forget_results AFTER INSERT ON lib_removed
     WHEN new.key->>'source'='seszat' AND new.key->>'messageId' IS NULL BEGIN

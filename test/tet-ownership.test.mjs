@@ -458,12 +458,18 @@ function pairedWorkHost(t, readers, db, { sent = [], snapshots = [] } = {}) {
         snapshots.push(threadId);
         const tool = { sourceThreadId: threadId, item: { type: "command_execution", output: "tool output", streaming: false } };
         const system = { id: threadId + "-system", threadId, role: "system", text: "system prompt", streaming: false };
-        return { projection: { thread: thread(threadId), runs: [], messages: [system],
-          visibleTurnItems: [item(threadId, thread(threadId).messages[1]), tool] }, historyCursor: "older", hasMoreHistory: true };
+        const own = thread(threadId).messages[1];
+        const wake = { id: threadId + "-wake", threadId, role: "user", createdBy: "system", text: "PR ready" };
+        return { projection: { thread: thread(threadId), runs: [],
+          messages: [system, wake, { ...own, threadId, id: own.messageId, createdBy: "user" }],
+          visibleTurnItems: [item(threadId, own), item(threadId, { ...wake, messageId: wake.id }), tool] },
+        historyCursor: "older", hasMoreHistory: true };
       },
       async getHistoryPage(threadId, { cursor }) {
         assert.equal(cursor, "older");
-        return { items: [item(threadId, thread(threadId).messages[0])], nextCursor: null, hasMoreHistory: false };
+        const own = thread(threadId).messages[0];
+        return { items: [item(threadId, own)], messages: [{ ...own, threadId, id: own.messageId, createdBy: "user" }],
+          nextCursor: null, hasMoreHistory: false };
       },
     },
   };
@@ -487,7 +493,9 @@ function pairedWorkHost(t, readers, db, { sent = [], snapshots = [] } = {}) {
     lists: () => lists,
     // A work host without this update answers hello without the history capability.
     connectOld: () => connect({ ...route, id: "old" }, { send({ id, action }) {
-      this.onmessage(action === "hello" ? { id, value: { environmentId: "old", name: "Draugr", result: 3 } } : { id, status: 400 });
+      if (action === "hello") this.onmessage({ id, value: { environmentId: "old", name: "Draugr", result: 3 } });
+      else if (action === "result") this.onmessage({ id, value: { runId: "existing", status: "working" } });
+      else this.onmessage({ id, status: 400 });
     } }, () => true),
   };
 }
@@ -501,11 +509,19 @@ test("agent history and adoption share ownership and Space limits", async t => {
   lib.assign({ source: "seszat", environmentId: "work", threadId: "hidden" }, id);
   const peer = pairedWorkHost(t, readers, db);
   await peer.connect();
-  const threads = agentThreads({ readers, work: peer.work, lib, conversation: { isContact: () => false } });
+  const known = new Map();
+  const threads = agentThreads({ readers, work: peer.work, lib, conversation: { isContact: () => false },
+    matters: { threadMatters: () => known } });
   const signal = AbortSignal.timeout(5000);
   const { threads: visible } = await threads.list("personal", {}, signal);
   assert.deepEqual(visible.map(row => row.threadId), ["mine"]);
+  // A helper disappears from the list while an adopted thread keeps its matter ID.
+  known.set("mine", { id: "matter", spaceId: "personal", adopted: false });
+  assert.equal((await threads.list("personal", {}, signal)).threads.length, 0);
+  known.get("mine").adopted = true;
+  assert.equal((await threads.list("personal", {}, signal)).threads[0].matterId, "matter");
   const mine = { environmentId: "work", threadId: "mine" };
+  // A system wake in a user_message must never appear as the person's words.
   const page = await threads.read("personal", mine, signal);
   assert.deepEqual(page.messages.map(row => row.text), ["Kupiłem akumulatory"]);
   const older = await threads.read("personal", { ...mine, ...page.older }, signal);
@@ -518,7 +534,10 @@ test("agent history and adoption share ownership and Space limits", async t => {
   fields.threadId = "mine";
   assert.equal((await call("adopt", fields)).messageId, null);
   assert.deepEqual(await call("result", { ...fields, messageId: null }), { runId: null, status: "idle" });
+  // Upgrading the home first must leave existing matters working without granting adoption.
   await peer.connectOld();
+  assert.equal((await peer.work.call("old", "result", fields, signal)).runId, "existing");
+  await assert.rejects(peer.work.call("old", "adopt", fields, signal), /Update the work host/);
   await assert.rejects(threads.find("personal", { ...mine, environmentId: "old" }, signal), /Update the work host/);
 });
 

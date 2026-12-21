@@ -122,11 +122,13 @@ test("an existing thread has one person-led matter even when adopted twice", asy
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000), space = "personal", wakes = [];
   const ref = { source: "seszat", environmentId: "work", threadId: "plan" };
-  let receipts = 0;
+  let receipts = 0, now = 0;
+  let result = { runId: "done", userMessageId: "direct", status: "completed", asked: true, answer: "Old result" };
   const matters = createMatters(db, {
-    home: { ready: true }, changed() {}, now: () => 0, updateWake: () => new Date(60000).toISOString(),
+    home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
     allowed: () => true, jobInSpace: () => true, recent: () => ({}), startEvent: (_, event) => wakes.push(event),
-    jobResult: () => ({ runId: "done", userMessageId: "direct", status: "completed", asked: true, answer: "Old result" }),
+    jobResult: () => result,
+    control: (_, action) => action === "write" ? { runId: "next" } : {},
   });
   const adopt = () => matters.adopt(space, { messageId: crypto.randomUUID() }, ref, "Worker", false, signal, () => {
     receipts++;
@@ -138,7 +140,26 @@ test("an existing thread has one person-led matter even when adopted twice", asy
   assert.equal(first.driver, "person");
   assert.equal(matters.contactWork(() => true).matters.length, 1);
   assert.equal(matters.read(space, first.id).runs[0].reportRequired, false);
+  assert.equal(matters.threadMatters("work").get("plan").id, first.id);
   assert.equal(wakes.length, 0);
+
+  // Stopping a run must leave its thread reachable through the same receipt, even on a later day.
+  result = { runId: "working", status: "working" };
+  await adopt();
+  await matters.stop(space, { id: first.id }, {}, signal);
+  result.status = "cancelled";
+  for (let i = 0; i < 2; i++) {
+    now += 60000;
+    await matters.check(signal, true);
+  }
+  assert.equal(matters.read(space, first.id).state, "cancelled");
+  now += 86400000;
+  const again = await adopt();
+  assert.equal(again.id, first.id);
+  assert.equal(again.driver, "person");
+  assert.notEqual(again.status, "cancelled");
+  assert.equal(receipts, 1);
+  assert.equal((await matters.write(space, { id: again.id, text: "Dalej" }, {}, signal)).accepted, true);
 });
 
 // A standing matter that a scheduled review writes to must wake Tet with each report the review asks for, even after a
@@ -289,6 +310,10 @@ test("a tools grant carries the brief, exact requests and finished files back to
     } });
   t.after(() => server.onclose());
   const call = workClient(peer, (s, id) => matters.jobSettled(s, { ...ref, threadId: id }));
+  // An older home checks result === 3 even when this host can also adopt threads.
+  const hello = await call("hello");
+  assert.equal(hello.result, 3);
+  assert.equal(hello.adopt, true);
   const { ref, messageId } = await call("prepare", { space, commandId });
   const { threadId } = ref;
   const target = { space, threadId, messageId };

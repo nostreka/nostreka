@@ -43,7 +43,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     try {
       if (!target.request) await update.acquire(target.id);
       if (!target.request || targets.get(target.id) !== target) fail(503, "Reconnect to the selected host.");
-      if (action === "adopt" && !target.result) fail(503, "Update the work host to adopt agent threads.");
+      if (action === "adopt" && !target.adopt) fail(503, "Update the work host to adopt agent threads.");
       if (action === "prepare" && !target.prepare) fail(503, "Update the work host before starting work here.");
       if ((action === "result" || action === "write" || fields.requireResult) && !target.result) {
         fail(503, "Update the work host to run matters.");
@@ -228,17 +228,17 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       const target = targets.get(route.id);
       if (current() && target?.request === request) jobSettled?.(space, liveRef(target.environmentId, threadId));
     });
-    const { environmentId, name, result, prepare, guidanceSync, gitSources, modelRouting, history } = await request("hello");
+    const { environmentId, name, result, adopt, prepare, guidanceSync, gitSources, modelRouting, history } = await request("hello");
     if (!current()) return;
     if (!environmentId || environmentId === home.environmentId ||
         [...targets].some(([id, t]) => id !== route.id && t.environmentId === environmentId)) return channel.close();
     const target = targets.get(route.id) ?? { id: route.id, environmentId, device: route.host, users: 0 };
     if (target.environmentId !== environmentId) return channel.close();
     const reconnect = !target.ready;
-    const refresh = reconnect || target.name !== name || target.result !== (result === 4) ||
+    const refresh = reconnect || target.name !== name || target.result !== (result >= 3) || target.adopt !== (adopt === true) ||
       target.guidanceSync !== (guidanceSync === true) || target.gitSources !== (gitSources === true) ||
       target.modelRouting !== (modelRouting === true) || target.history !== (history === 1);
-    Object.assign(target, { name, request, ready: true, lazy: route.mode === "control", result: result === 4, prepare,
+    Object.assign(target, { name, request, ready: true, lazy: route.mode === "control", result: result >= 3, adopt: adopt === true, prepare,
       modelRouting: modelRouting === true, guidanceSync: guidanceSync === true, gitSources: gitSources === true,
       history: history === 1 });
     targets.set(route.id, target);
@@ -434,9 +434,9 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       return { ...scope, recipients, syncHosts: syncHosts() };
     },
     list() {
-      const hosts = Array.from(targets.values(), ({ environmentId, name, ready, result }) =>
-        ({ environmentId, name, ready, result }));
-      if (!home.tetOnly) hosts.unshift({ environmentId: home.environmentId, name: home.name, ready: home.ready, result: true });
+      const hosts = Array.from(targets.values(), ({ environmentId, name, ready, result, adopt }) =>
+        ({ environmentId, name, ready, result, adopt }));
+      if (!home.tetOnly) hosts.unshift({ environmentId: home.environmentId, name: home.name, ready: home.ready, result: true, adopt: true });
       return hosts;
     },
     hostName(deviceId, routes) {

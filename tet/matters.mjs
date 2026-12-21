@@ -360,7 +360,13 @@ export function createMatters(db, {
     const data = JSON.parse(latest.data);
     data.state = "cancelled";
     data.cardAt = now();
-    sql.run`UPDATE tet_matters SET data=${JSON.stringify(data)},status='cancelled',checkpoint='null',risk=NULL,revision=revision+1
+    if (data.adopted) {
+      // The question outlived its run. Only the request was stopped, not the person's thread.
+      const run = data.runs.find(run => run.runId === data.runId);
+      Object.assign(run, { status: "cancelled", delivered: true });
+      data.tell = false;
+    }
+    sql.run`UPDATE tet_matters SET data=${JSON.stringify(data)},status=${data.adopted ? "delivered" : "cancelled"},checkpoint='null',risk=NULL,revision=revision+1
       WHERE id=${id}`;
     changed();
   }
@@ -406,7 +412,7 @@ export function createMatters(db, {
     const { text, files = [], answers, commandId = randomUUID(), tell } = params;
     if (typeof text !== "string" || !text.trim() || text.length > 64000) fail(400, "Write a message.");
     return command(s, params, commandId, () => control(s, "write", { ref: params.ref, text, files, commandId }, signal), async (row, data, changes) => {
-      if (row.status === "cancelled" || data.state === "cancelled" || (running(data) && stopped(data))) {
+      if (row.status === "cancelled" || (!data.adopted && data.state === "cancelled") || (running(data) && stopped(data))) {
         fail(409, "This matter was stopped. Start a new matter.");
       }
       if (!supports(data.work.ref.environmentId)) fail(503, "Update the work host to run matters.");
@@ -607,6 +613,7 @@ export function createMatters(db, {
   // A settled matter is checked less often the longer it rests, so a turn written in
   // its thread still reaches the ledger. After a week it rests until written to again.
   function idle(data) {
+    if (data.state === "idle") return day;
     const since = now() - (data.endedAt?.at ?? now());
     return since > 7 * day ? null : Math.min(60 * minute, Math.max(minute, since));
   }
@@ -618,10 +625,17 @@ export function createMatters(db, {
     return serial(id, async () => {
       if (!await allowed(s, origin) || !jobInSpace(s, ref)) fail(403, "Agent thread unavailable.");
       signal.throwIfAborted();
-      const existing = jobRow(s, ref);
+      let existing = jobRow(s, ref);
       if (existing) {
+        const data = JSON.parse(existing.data);
+        // Older homes permanently cancelled the matter when stopping an adopted run.
+        if (data.adopted && existing.status === "cancelled") {
+          advance(existing, "delivered", day, null);
+          existing = get(existing.id);
+          data.driver = "person";
+          data.tell = false;
+        }
         if (existing.status === "active" || existing.status === "delivered") {
-          const data = JSON.parse(existing.data);
           if (tellResult) data.tell = true;
           await checkOne(saveJob(existing, data, existing.risk), signal);
           await confirmWake();
@@ -642,7 +656,7 @@ export function createMatters(db, {
         record(data, { ...result, runs: [result.runId] }, result);
         if (settled(result.status)) data.runs[0].delivered = true;
       }
-      const row = put(id, "job", s, origin, data, now() + jobInterval, pendingCard(id, data, result));
+      const row = put(id, "job", s, origin, data, now() + (result.status === "idle" ? day : jobInterval), pendingCard(id, data, result));
       changed();
       await confirmWake();
       return view(row);
@@ -1022,7 +1036,7 @@ export function createMatters(db, {
         forgetFiles(row.id);
         return advance(row, "deleted", 0, null);
       }
-      if (data.adopted && result.status === "idle") return advance(row, "active", minute, null);
+      if (data.adopted && result.status === "idle") return advance(row, "active", day, null);
       if (!result.runId || !runStatuses.includes(result.status)) throw new Error("Missing work result.");
       const pending = pendingCard(row.id, data, result);
       let updated = await reconcile(s, data, signal, pending?.card.id ?? null);
@@ -1073,7 +1087,9 @@ export function createMatters(db, {
       const stopping = data.changes?.some(change => stopFor(change) && change.acknowledged);
       if (run.delivered) {
         // Settled and delivered: rest until the person or Tet writes again, asked about daily while it keeps files.
-        if (subject.status === "cancelled" && data.changes?.some(stopFor)) return advance(row, "cancelled", day, null);
+        if (subject.status === "cancelled" && data.changes?.some(stopFor)) {
+          return advance(row, data.adopted ? "delivered" : "cancelled", day, null);
+        }
         const delay = pending ? minute : idle(data);
         return delay == null ? advance(row, "delivered", day, null) : advance(row, "active", delay, pending, openWrites(data) ? row.risk : null);
       }
@@ -1099,7 +1115,7 @@ export function createMatters(db, {
         if (reasons.length) events.queue(s, "matter", row.id, "matter/" + hash([row.id, subject.runId]),
           { origin, tell: final && data.tell, outside: run.outside, runId: subject.runId, currentRun: data.runId, writes: data.changes?.length ?? 0,
             text: wakeText(data.title, reasons, data.driver, final && data.tell || run.outside) });
-        if (final && (reasons.length || seen)) data.tell = false;
+        if ((final && (reasons.length || seen)) || (data.adopted && stopping && subject.runId === data.runId)) data.tell = false;
         if (final && data.idea) ideas.report(s, data.idea, { matter: row.id, runId: subject.runId, status: subject.status, summary: run.report?.summary });
         if (subject.runId === data.runId) data.cardAt = now();
         run.delivered = true;
@@ -1297,6 +1313,12 @@ export function createMatters(db, {
     return due == null ? event : event == null ? due : Math.min(due, event);
   }
 
+  function threadMatters(environmentId) {
+    const rows = sql.all`SELECT id,spaceId,data->>'$.work.ref.threadId' AS threadId,data->>'$.adopted' IS NOT NULL AS adopted
+      FROM tet_matters WHERE kind='job' AND data->>'$.work.ref.environmentId'=${environmentId}`;
+    return new Map(rows.map(row => [row.threadId, row]));
+  }
+
   function agentMatter(id) {
     const row = get(id);
     if (row?.kind !== "job") return;
@@ -1304,7 +1326,7 @@ export function createMatters(db, {
     if (data.adopted && data.work) return { space: row.spaceId, ref: data.work.ref };
   }
 
-  return { list, add, launch, adopt, agentMatter, write, stop, read, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, ideas,
+  return { list, add, launch, adopt, agentMatter, threadMatters, write, stop, read, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, ideas,
     onCard, contactWork,
     personDrives: (s, id) => JSON.parse(matterRow(s, id).data).driver === "person",
     cardStates(since = 0) {

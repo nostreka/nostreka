@@ -415,7 +415,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const { environmentId, threadId } = ref;
     const agent = await adoptWork(catalog.requireAccess(s, ref), threadId, signal);
     available(lib.spaceOf(ref) === s && !isContact(ref));
-    const post = sql.get`SELECT messageId FROM tet_posts WHERE kind='work' AND threadId=${threadId}`;
+    const post = sql.get`SELECT messageId FROM tet_posts WHERE kind='work' AND spaceId=${s} AND threadId=${threadId}`;
     if (!post) sql.run`INSERT INTO tet_posts(commandId,spaceId,kind,threadId,messageId,delivered) VALUES (${commandId},${s},'work',${threadId},NULL,1)`;
     sql.run`INSERT OR IGNORE INTO tet_work(environmentId,threadId,runId) VALUES (${environmentId},${threadId},NULL)`;
     return { ...agent, messageId: post?.messageId ?? null };
@@ -426,7 +426,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const host = hosts.get(environmentId);
     if (ref.source !== "seszat" || !host?.ready || lib.spaceOf(ref) !== s) return;
     const row = sql.get`SELECT w.runId,p.messageId FROM tet_work w JOIN tet_posts p USING(threadId)
-      WHERE w.environmentId=${environmentId} AND w.threadId=${threadId} AND p.kind='work'`;
+      WHERE w.environmentId=${environmentId} AND w.threadId=${threadId} AND p.kind='work' AND p.spaceId=${s}`;
     if (!row) return;
     // The current run of the thread, including later turns.
     const result = settledJob(row.runId, thread) ??
@@ -472,7 +472,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       return result;
     }
     const { messageId } = available(sql.get`SELECT p.messageId FROM tet_work w JOIN tet_posts p USING(threadId)
-      WHERE w.environmentId=${ref.environmentId} AND w.threadId=${ref.threadId} AND p.kind='work'`);
+      WHERE w.environmentId=${ref.environmentId} AND w.threadId=${ref.threadId} AND p.kind='work' AND p.spaceId=${s}`);
     const current = await workResult(host, { ...ref, messageId, statusOnly: true }, signal);
     available(lib.spaceOf(ref) === s);
     if (current.status === "unknown") fail(503, "Could not confirm work on this host.");

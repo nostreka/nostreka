@@ -9,7 +9,7 @@ import { fail, granted, liveRef, send } from "../shared/seszat.mjs";
 import { readBackup } from "../tet/backup-read.mjs";
 import { listed, listThreads, ownsThread } from "../tet/lineage.mjs";
 import {
-  adoptWork, answerWork, jobRows, jobSummary, reportSchema, settledJob, stopWork, validId, validRequestId, verifyAccess, workBrief, workDocument, workFile,
+  adoptWork, answerWork, jobRows, jobSummary, personMessage, reportSchema, settledJob, stopWork, validId, validRequestId, verifyAccess, workBrief, workDocument, workFile,
   workReport, workResult, writeWork, writtenMessage,
 } from "../tet/jobs.mjs";
 
@@ -86,11 +86,16 @@ function normalizeResult(value, threadId) {
 const HISTORY_ACTIONS = new Set(["historyThreads", "historySearch", "historyContext", "historySnapshot", "historyPage"]);
 const MESSAGE_ITEMS = new Set(["user_message", "assistant_message"]);
 const MESSAGE_ROLES = new Set(["user", "assistant"]);
-const historyItems = (rows, threadId) => rows.filter(row => row.sourceThreadId === threadId).map(({ sourceThreadId, item }) =>
-  ({ sourceThreadId, item: MESSAGE_ITEMS.has(item.type) ? { type: item.type, messageId: item.messageId, runId: item.runId,
-    inputIntent: item.inputIntent, text: item.text, streaming: item.streaming } : { type: item.type, streaming: item.streaming } }));
-const historyMessages = (rows, threadId) => (rows ?? []).filter(row => row.threadId === threadId)
-  .map(({ id, role, text, streaming }) => ({ id, threadId, role, streaming, ...(MESSAGE_ROLES.has(role) && { text }) }));
+function historyWindow(rows, messages, threadId) {
+  const visible = (messages ?? []).filter(row => row.threadId === threadId && (row.role !== "user" || personMessage(row)));
+  const users = new Set(visible.filter(personMessage).map(row => row.id));
+  const items = rows.filter(({ sourceThreadId, item }) => sourceThreadId === threadId &&
+    (item.type !== "user_message" || users.has(item.messageId))).map(({ sourceThreadId, item }) =>
+    ({ sourceThreadId, item: MESSAGE_ITEMS.has(item.type) ? { type: item.type, messageId: item.messageId, runId: item.runId,
+      inputIntent: item.inputIntent, text: item.text, streaming: item.streaming } : { type: item.type, streaming: item.streaming } }));
+  return { items, messages: visible.map(({ id, role, text, streaming, createdBy }) =>
+    ({ id, threadId, role, streaming, createdBy, ...(MESSAGE_ROLES.has(role) && { text }) })) };
+}
 const contextRow = ({ messageId, runId, turnItemId, role, text, author, createdAt, streaming, attachments }) =>
   ({ messageId, runId, turnItemId, role, text, author, createdAt, streaming,
     attachments: (attachments ?? []).map(({ id, name, mimeType }) => ({ id, name, mimeType })) });
@@ -141,16 +146,17 @@ async function readHistory(host, action, { threadId, messageId, query, threadIds
     await own(threadId);
     const { projection, historyCursor, hasMoreHistory } = await client.threads.getSnapshot(threadId, { bounded: true });
     checkThread(projection.thread);
+    const { items, messages } = historyWindow(projection.visibleTurnItems, projection.messages, threadId);
     result = { projection: { thread: historyThread(projection.thread),
       requests: projection.runtimeRequests?.length ? pendingRequests(projection) : [],
       runs: projection.runs.map(({ id, userMessageId }) => ({ id, userMessageId })),
-      visibleTurnItems: historyItems(projection.visibleTurnItems, threadId), messages: historyMessages(projection.messages, threadId) },
+      visibleTurnItems: items, messages },
     historyCursor: historyCursor ?? null, hasMoreHistory: hasMoreHistory === true };
   } else if (action === "historyPage") {
     if (typeof cursor !== "string" || !cursor || cursor.length > 4096) fail(400, "Invalid history page.");
     await own(threadId);
     const page = await client.threads.getHistoryPage(threadId, { cursor, view: "conversation" });
-    result = { items: historyItems(page.items, threadId), messages: historyMessages(page.messages, threadId),
+    result = { ...historyWindow(page.items, page.messages, threadId),
       nextCursor: page.nextCursor ?? null, hasMoreHistory: page.hasMoreHistory === true };
   }
   if (await verifyAccess(host, generation, signal) == null) fail(503, "Work access changed.");
@@ -256,9 +262,9 @@ export function serveWork(channel, path, grant, host) {
   }
   async function handle({ id, action, space, text, commandId, threadId, messageId, runId, after, requireResult, files, fileId, response, lookup, report, ...rest }) {
     if (signal.aborted) fail(503, "Connection closed.");
-    // Result 4 adds adoption of the person's own agent threads.
+    // Result 3 stays compatible with homes that predate thread adoption.
     // History 1: the read-only history actions below for Tet's memory.
-    if (action === "hello") return { name, environmentId, result: 4, prepare: true, guidanceSync: true,
+    if (action === "hello") return { name, environmentId, result: 3, adopt: true, prepare: true, guidanceSync: true,
       modelRouting: routing, gitSources: typeof host.gitSources === "function", history: 1 };
     if (action === "routingCatalog" && routing) {
       const config = await client.getConfig();

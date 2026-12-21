@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use super::databases::Databases;
 use super::slot::{self, Pairing};
 use super::{Outcome, Report, lock, read, wait, write};
+use crate::browser;
 use crate::error::AppResult;
 use crate::install::{self, InstallOutcome, InstallSource};
 use crate::session::ManagedConfig;
@@ -55,8 +56,17 @@ pub fn spawn(base: PathBuf, root: PathBuf, config: ManagedConfig) {
             // Update now skips the uptime wait and the retry interval once and checks the feed at once.
             let asked = record.now && !requested;
             requested = record.now;
-            let arming =
-                !attempt && (asked || (now >= retry && (record.now || now >= started + UPTIME)));
+            let browser = config.role == "browser";
+            let restart = if browser && !attempt {
+                browser::take_restart(&base).unwrap_or_default()
+            } else {
+                None
+            };
+            let arming = !attempt
+                && ((browser && record.slot.is_some())
+                    || restart.is_some()
+                    || asked
+                    || (now >= retry && (record.now || now >= started + UPTIME)));
             if record.reports.is_empty() && now < feed && !arming {
                 pause();
                 continue;
@@ -68,16 +78,31 @@ pub fn spawn(base: PathBuf, root: PathBuf, config: ManagedConfig) {
                 runtime.block_on(report(&base, pairing(), &record.reports));
             }
             let mut checked = Ok(());
-            if !sys::is_stopping() && (now >= feed || (asked && !attempt)) {
+            if !sys::is_stopping() && restart.is_none() && (now >= feed || (asked && !attempt)) {
                 feed = now + FEED_EVERY;
                 checked = check_feed(&runtime, &base, &root, pairing(), attempt);
+                if browser
+                    && !attempt
+                    && let Err(e) = browser::check_feed(&base, &root)
+                {
+                    eprintln!("Browser runtime check failed: {e}");
+                    checked = Err(e.to_string());
+                }
             }
             if arming && !sys::is_stopping() {
                 let result = match checked {
-                    Err(err) if asked => {
+                    Err(err) if asked && !browser => {
                         stop_now(&base, format!("Update now failed: {err}")).map(|()| Armed::Later)
                     }
-                    _ => runtime.block_on(arm(&base, &root, &config, pairing)),
+                    _ if browser => runtime.block_on(arm_browser(
+                        &base,
+                        &root,
+                        &config,
+                        pairing,
+                        restart.as_deref(),
+                        checked.err(),
+                    )),
+                    _ => runtime.block_on(arm(&base, &root, &config, pairing, None)),
                 };
                 match result {
                     Ok(Armed::Yes) => {
@@ -256,6 +281,102 @@ fn unclaim(base: &Path, build: u64) -> AppResult<()> {
     Ok(())
 }
 
+/// Browser stages independently while busy. Only one component is tried on a
+/// restart, so an AI trial never changes the engine beneath the profile.
+async fn arm_browser<'p>(
+    base: &Path,
+    root: &Path,
+    config: &ManagedConfig,
+    pairing: impl Fn() -> &'p Pairing,
+    restart: Option<&str>,
+    feed_error: Option<String>,
+) -> AppResult<Armed> {
+    let record = read(base)?;
+    if record.armed.is_some() || !record.reports.is_empty() || sys::is_stopping() {
+        return Ok(Armed::Soon);
+    }
+    if record.slot.is_some() {
+        abandon(base)?;
+        return Ok(Armed::Soon);
+    }
+    let component = browser::pending(base, root)?;
+    let ai = std::fs::canonicalize(base.join("ai-next"))
+        .ok()
+        .filter(|next| {
+            next.parent() == Some(base)
+                && install::candidate_build(base, next).is_some_and(|b| !record.failed.contains(&b))
+        });
+    if component.is_none() && restart.is_none() && ai.is_none() {
+        if record.now {
+            stop_now(
+                base,
+                feed_error.unwrap_or_else(|| "No newer compatible release is available.".into()),
+            )?;
+        }
+        return Ok(Armed::Later);
+    }
+    if component.is_none()
+        && let Some(next) = &ai
+        && !browser::compatible(next, &base.join("runtime"))
+    {
+        note(base, "incompatible-runtime".into())?;
+        return Ok(Armed::Later);
+    }
+    let hold = match browser::Reservation::acquire(Path::new(&config.home), restart) {
+        Ok(hold) => hold,
+        Err(e) => {
+            note(
+                base,
+                if e.to_string() == "live-tabs" {
+                    "live-tabs"
+                } else {
+                    "worker-unavailable"
+                }
+                .into(),
+            )?;
+            return Ok(Armed::Soon);
+        }
+    };
+    if component.is_some() || ai.is_none() {
+        let _lock = lock(base)?;
+        let mut current = read(base)?;
+        if current.armed.is_some() || sys::is_stopping() {
+            return Ok(Armed::Soon);
+        }
+        if !hold.valid() {
+            wait(&mut current, "live-tabs".into());
+            write(base, &current)?;
+            return Ok(Armed::Soon);
+        }
+        current.now &= ai.is_some();
+        current.waiting = None;
+        write(base, &current)?;
+        if let Some(build) = component {
+            browser::arm(base, root, build)?;
+        }
+        hold.commit();
+        return Ok(Armed::Yes);
+    }
+    let result = tokio::time::timeout(
+        Duration::from_secs(6),
+        arm(
+            base,
+            root,
+            config,
+            pairing,
+            Some((&hold, ai.as_deref().unwrap())),
+        ),
+    )
+    .await;
+    if matches!(result, Ok(Ok(Armed::Yes))) {
+        hold.commit();
+        return Ok(Armed::Yes);
+    }
+    drop(hold);
+    abandon(base)?;
+    result.unwrap_or_else(|_| note(base, "connect-timeout".into()).map(|_| Armed::Later))
+}
+
 /// Arm the staged release when this host may restart into it. A paired host
 /// needs the update slot. A host that cannot reach Connect, or whose Connect has
 /// no slot, does not arm on its own.
@@ -264,6 +385,7 @@ async fn arm<'p>(
     root: &Path,
     config: &ManagedConfig,
     pairing: impl Fn() -> &'p Pairing,
+    browser: Option<(&browser::Reservation, &Path)>,
 ) -> AppResult<Armed> {
     let record = read(base)?;
     if record.armed.is_some() {
@@ -290,7 +412,14 @@ async fn arm<'p>(
         abandon(base)?;
         return Ok(Armed::Later);
     };
-    if let Err(err) = Databases::of(config).check_room(&base.join(&name)) {
+    if let Some((_, release)) = browser
+        && release != base.join(&name)
+    {
+        return Ok(Armed::Soon);
+    }
+    if browser.is_none()
+        && let Err(err) = Databases::of(config).check_room(&base.join(&name))
+    {
         note(base, format!("Build {build} waits: {err}"))?;
         abandon(base)?;
         return Ok(Armed::Later);
@@ -337,10 +466,16 @@ async fn arm<'p>(
     };
     let _lock = lock(base)?;
     let mut record = read(base)?;
-    if sys::is_stopping() {
+    let changed = browser.is_some_and(|(hold, _)| !hold.valid());
+    if sys::is_stopping() || changed {
         // Stopping for another reason, as for `rollback`: give the slot back.
         if let Some(build) = slot {
             record.settle(build, Outcome::Release);
+        }
+        if changed {
+            wait(&mut record, "live-tabs".into());
+        }
+        if changed || slot.is_some() {
             write(base, &record)?;
         }
         return Ok(Armed::Later);
@@ -363,4 +498,106 @@ async fn arm<'p>(
         }
     );
     Ok(Armed::Yes)
+}
+
+/// A busy Browser must never ask Connect for the AI slot. A refused slot
+/// must return admission to an initially idle worker.
+#[tokio::test]
+async fn browser_reserves_before_connect() {
+    use serde_json::{Value, json};
+    use std::fs;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::net::UnixListener;
+    let temp = sys::create_temp_dir(&std::env::temp_dir(), "b-").unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let home = base.join("host");
+    let config: ManagedConfig = serde_json::from_value(json!({
+        "role":"browser","home":home,"operator":home,"port":0,"project":home,"environmentId":"test",
+    }))
+    .unwrap();
+    for dir in [
+        "host/state",
+        "ai",
+        "new/browser",
+        "runtime/worker/bin",
+        "runtime/firefox",
+    ] {
+        fs::create_dir_all(base.join(dir)).unwrap();
+    }
+    for file in install::REQUIRED_FILES.iter().copied().chain([
+        "browser/main.mjs",
+        "browser/runtime.mjs",
+        "inputs.sha256",
+    ]) {
+        let path = base.join("new").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "fixture").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::write(
+        base.join("new/node"),
+        "#!/bin/sh\necho '{\"build\":1,\"firefox\":{\"version\":\"162.0\"}}'\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("ai/release.json"),
+        r#"{"key":"fixture","build":8}"#,
+    )
+    .unwrap();
+    fs::write(
+        base.join("new/release.json"),
+        r#"{"key":"fixture","build":9}"#,
+    )
+    .unwrap();
+    let next = format!("ai-{}", &install::digest(&base.join("new")).unwrap()[..16]);
+    fs::rename(base.join("new"), base.join(&next)).unwrap();
+    symlink(next, base.join("ai-next")).unwrap();
+    for file in ["runtime/worker/bin/python3", "runtime/firefox/firefox"] {
+        symlink("/bin/sh", base.join(file)).unwrap();
+    }
+    let path = home.join("state/gecko.sock");
+    let socket = UnixListener::bind(&path).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    let listener = std::thread::spawn(move || {
+        for (i, expected) in ["status", "status", "drain", "release"].iter().enumerate() {
+            assert!(
+                sys::poll_fds(&[std::os::fd::AsRawFd::as_raw_fd(&socket)], Some(4000)).unwrap()[0]
+            );
+            let (mut client, _) = socket.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&client).read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap()["action"],
+                *expected
+            );
+            let meta =
+                json!({"liveTabs":0,"pendingOpens":u8::from(i==0),"tabSet":"set","draining":i==2})
+                    .to_string();
+            let len = meta.len() as u32;
+            client.write_all(&(len + 4).to_be_bytes()).unwrap();
+            client.write_all(&len.to_be_bytes()).unwrap();
+            client.write_all(meta.as_bytes()).unwrap();
+        }
+    });
+    let root = base.join("ai");
+    let busy = arm_browser(
+        &base,
+        &root,
+        &config,
+        || panic!("contacted Connect while opening"),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(busy, Armed::Soon));
+    assert_eq!(read(&base).unwrap().waiting.as_deref(), Some("live-tabs"));
+    let pairing = Pairing::Broken;
+    let refused = arm_browser(&base, &root, &config, || &pairing, None, None)
+        .await
+        .unwrap();
+    assert!(matches!(refused, Armed::Later));
+    listener.join().unwrap();
+    assert!(read(&base).unwrap().slot.is_none());
 }

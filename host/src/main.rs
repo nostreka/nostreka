@@ -4,16 +4,20 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use nostreka_host::error::{AppError, AppResult};
-use nostreka_host::{connect, install, service, session, sys, update};
+use nostreka_host::{browser, connect, install, service, session, sys, update};
 
 const HELP: &str = "\
 Usage: nostreka-ai install
        nostreka-ai setup [--role agent|tet|storage|both] [--origin HTTPS_URL] [--home DIR] [--port PORT]
+       nostreka-ai setup --role browser [--origin HTTPS_URL] [--name NAME] [--always-on]
+       nostreka-ai-browser status | update [TAG] | restart TAB_SET | repair | remove [--delete-profile]
+       nostreka-ai-browser maintenance status | drain [TAB_SET] | release
        nostreka-ai pair --origin HTTPS_URL
        nostreka-ai update [TAG]
        nostreka-ai rollback
        nostreka-ai serve [--host-only | --tet-only] PROJECT
        nostreka-ai serve --storage-only [--config STORAGE_CONFIG] [HOME]
+       nostreka-ai serve --browser-only [HOME]
        nostreka-ai serve --config TET_CONFIG
        nostreka-ai restore-threads BACKUP_ROOT [TET_DIR]
        nostreka-ai files spaces | list | stat | get | put | mkdir | mv | rm | mcp
@@ -21,8 +25,8 @@ Usage: nostreka-ai install
        nostreka-ai web [--host-only] [--port PORT]
        nostreka-ai web list | approve ID | revoke ID
        nostreka-ai connect manage --origin ORIGIN [--person]
-       nostreka-ai connect pair --origin ORIGIN [--name NAME] [--host-only | --seszat | --tet CONFIG | --storage]
-       nostreka-ai connect unpair [--seszat | --tet CONFIG]
+       nostreka-ai connect pair --origin ORIGIN [--name NAME] [--host-only | --seszat | --tet CONFIG | --storage | --browser]
+       nostreka-ai connect unpair [--seszat | --tet CONFIG | --browser]
        nostreka-ai connect listen --seszat
        nostreka-ai connect DIR reconcile
 
@@ -83,6 +87,13 @@ fn main() -> ExitCode {
 
     let cmd = args.get(1).map(String::as_str).unwrap_or("");
     let rest = if args.len() > 2 { &args[2..] } else { &[] };
+
+    if browser::selected(&root, &args[0], cmd, rest) {
+        return finish(
+            browser::run(&root, cmd, rest),
+            "Browser service unavailable. Check the installation and user service.",
+        );
+    }
 
     if cmd == "service-run" {
         return finish(

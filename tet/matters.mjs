@@ -164,7 +164,7 @@ function recentEntries(entries, budget, compact) {
 
 export function createMatters(db, {
   home, quietHours, allowBackgroundInference, integrations, updateWake, changed, initiativeSpaces = [], lookup, taskReviews,
-  recent, settings, jobResult, respondJob, jobInSpace, recoverJob, control, deliver, storeFiles, forgetFiles, startEvent, eventResult, allowed, readable, contact, now = Date.now,
+  recent, settings, jobResult, respondJob, jobInSpace, recoverJob, control, deliver, storeFiles, forgetFiles, startEvent, eventResult, allowed, readable, contact, dormant = () => false, now = Date.now,
   supports = () => true,
 }) {
   const sql = db.createTagStore();
@@ -1140,7 +1140,8 @@ export function createMatters(db, {
       (kind !== "source" || observedSource()) && (!data.work || jobInSpace(s, data.work.ref));
     const valid = async () => {
       signal.throwIfAborted();
-      return active() && await allowed(s, origin) && active();
+      // Tet starts nothing of its own in an archived Space, but keeps what the person agreed to.
+      return active() && !(optional && dormant(s)) && await allowed(s, origin) && active();
     };
     const quiet = () => isQuietTime(quietHours, now()) &&
       !(kind === "reminder" && data.duringQuietHours && isQuietTime(quietHours, Date.parse(data.at)));

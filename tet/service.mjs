@@ -11,7 +11,7 @@ import { createAssistant } from "./assistant.mjs";
 import { createDynamicHelpers } from "./dynamic-helpers.mjs";
 import { createContactReader } from "./contact.mjs";
 import { createConversations, memoryContext } from "./conversations.mjs";
-import { createLibrary, documentType, projectDocument } from "./library.mjs";
+import { createLibrary, documentType, MAX_DESCRIPTION, projectDocument } from "./library.mjs";
 import { listed, listThreads, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
 import { createEmbeddings } from "./embeddings.mjs";
 import { createMemory } from "./memory.mjs";
@@ -245,7 +245,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
   });
   watches = createFollowUps(db, { host: home, feeds, quietHours, allowBackgroundInference, changed, background: assistant.background,
     allowed: async ({ spaceId, ref }) => {
-      if (!lib.spaces().some(space => space.id === spaceId && !space.archived)) return false;
+      if (!lib.spaces().some(space => space.id === spaceId)) return false;
       const isContact = ref.source === "seszat" && conversation.isContact(ref);
       if (home.tetOnly && ref.source === "seszat" && ref.environmentId === homeEnvironmentId && !isContact) return false;
       if (isContact) {
@@ -275,7 +275,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     ...(config.now && { now: config.now }),
   });
   backup = config.backup && createBackup(dirname(path), config.backup, { hosts, work, lib, conversation, changed });
-  let projectTimer, projectDiscovery, projectRefreshQueued = false, decisions, links;
+  let projectTimer, projectDiscovery, projectRefreshQueued = false, projectRenames = 0, decisions, links;
   const projectSync = new AbortController();
   async function discoverProjects() {
     if (projectDiscovery) {
@@ -286,8 +286,14 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     projectTimer = null;
     projectDiscovery = (async () => {
       const { signal } = projectSync;
+      const renames = projectRenames;
       const result = await assistant.kata.projects(signal).catch(() => ({ rows: [], decisions: { tasks: [], partial: true } }));
       if (signal.aborted) return;
+      // These rows may predate a rename that finished meanwhile. Read them again.
+      if (renames !== projectRenames) {
+        projectRefreshQueued = true;
+        return;
+      }
       const updated = JSON.stringify(decisions) !== JSON.stringify(result.decisions) ||
         JSON.stringify(links) !== JSON.stringify(result.links);
       links = result.links;
@@ -318,7 +324,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
   }
 
   async function projectDocumentOp(sp, op, args = {}, signal, recheck) {
-    if (!sp?.kataProject || sp.archived) fail(404, "Library entry unavailable");
+    if (!sp?.kataProject) fail(404, "Library entry unavailable");
     if (lib.spaceFiles?.enabled) {
       const binding = lib.spaceFiles.effectiveBinding(sp);
       if (!lib.spaceFiles.isLocalHost(binding.storageHostId)) {
@@ -398,23 +404,37 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       { space: s, threadId: p.ref.threadId, text, files, runId, commandId, lookup, report }, signal));
   }
 
+  // The Space of the calling conversation, or of its parent for a subagent. Archiving it changes nothing here.
+  function agentSpace(environmentId, threadId, parentThreadId) {
+    const assigned = id => typeof environmentId === "string" && environmentId && typeof id === "string" && id
+      ? lib.spaceOf(liveRef(environmentId, id), { requireAssignment: true }) : null;
+    const id = assigned(threadId) ?? (threadId ? assigned(parentThreadId) : null) ?? "personal";
+    return lib.spaces().find(row => row.id === id) ?? { id, seesOthers: false, visibleToOthers: false };
+  }
+  const agentSees = caller => row => row.id === caller.id || (caller.seesOthers && row.visibleToOthers);
+
+  function findAgentSpace(caller, spaceQuery) {
+    if (typeof spaceQuery !== "string" || !spaceQuery.trim()) fail(400, "Invalid Space.");
+    const q = spaceQuery.trim();
+    const ql = q.toLowerCase();
+    const only = rows => {
+      if (rows.length > 1) fail(409, "Ambiguous Space name; use Space ID or project name.");
+      return rows[0];
+    };
+    const named = rows => rows.find(row => row.kataProject === q) ?? only(rows.filter(row => row.name === q)) ??
+      only(rows.filter(row => row.kataProject?.toLowerCase() === ql || row.name.toLowerCase() === ql));
+    const all = lib.spaces();
+    const visible = all.filter(agentSees(caller));
+    // Neither an archived nor a hidden Space takes a name from one the conversation can use.
+    const match = visible.find(row => row.id === q) ?? named(visible.filter(row => !row.archived)) ??
+      named(visible.filter(row => row.archived));
+    if (match) return match;
+    if (all.some(row => row.id === q || row.name.toLowerCase() === ql)) fail(403, "Space is not visible from this conversation.");
+    fail(404, "Space not found.");
+  }
+
   function resolveAgentSpaces(environmentId, threadId, spaceQuery, { parentThreadId = null } = {}) {
-    const activeSpaces = lib.spaces().filter(row => !row.archived);
-    let assignedSpaceId = null;
-    if (typeof environmentId === "string" && environmentId && typeof threadId === "string" && threadId) {
-      const assigned = lib.spaceOf(liveRef(environmentId, threadId), { requireAssignment: true });
-      if (assigned) {
-        assignedSpaceId = assigned;
-      } else if (typeof parentThreadId === "string" && parentThreadId) {
-        assignedSpaceId = lib.spaceOf(liveRef(environmentId, parentThreadId), { requireAssignment: true }) ?? null;
-      }
-    }
-    const callerSpace = assignedSpaceId
-      ? (activeSpaces.find(row => row.id === assignedSpaceId)
-        ?? { id: assignedSpaceId, seesOthers: false, visibleToOthers: false, archived: true })
-      : (activeSpaces.find(row => row.id === "personal")
-        ?? { id: "personal", seesOthers: true, visibleToOthers: true });
-    const isPermitted = row => row.id === callerSpace.id || (callerSpace.seesOthers && row.visibleToOthers);
+    const caller = agentSpace(environmentId, threadId, parentThreadId);
     const bindingOf = row => {
       const eff = lib.spaceFiles?.enabled
         ? lib.spaceFiles.effectiveBinding(row)
@@ -423,6 +443,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         id: row.id,
         name: row.name,
         kataProject: row.kataProject ?? null,
+        ...(row.archived && { archived: true }),
         folderName: row.folderName ?? null,
         storageHostId: eff.storageHostId,
         storageRootId: eff.storageRootId,
@@ -431,29 +452,73 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     };
     if (spaceQuery === undefined || spaceQuery === null || spaceQuery === "") {
       return {
-        callerSpaceId: callerSpace.id,
-        spaces: activeSpaces.filter(isPermitted).map(bindingOf),
+        callerSpaceId: caller.id,
+        spaces: lib.spaces().filter(row => (!row.archived || row.id === caller.id) && agentSees(caller)(row)).map(bindingOf),
       };
     }
-    if (typeof spaceQuery !== "string" || !spaceQuery.trim()) fail(400, "Invalid Space.");
-    const q = spaceQuery.trim();
-    const ql = q.toLowerCase();
-    let match = activeSpaces.find(row => row.id === q)
-      ?? activeSpaces.find(row => row.kataProject === q);
-    if (!match) {
-      const exactName = activeSpaces.filter(row => row.name === q);
-      if (exactName.length > 1) fail(409, "Ambiguous Space name; use Space ID or project name.");
-      match = exactName[0];
+    const match = findAgentSpace(caller, spaceQuery);
+    return { callerSpaceId: caller.id, space: bindingOf(match), spaceRow: match };
+  }
+
+  const describeSpace = ({ id, name, description, kataProject, archived }) =>
+    ({ id, name, description, archived, ...(kataProject && { project: kataProject }) });
+
+  async function listAgentSpaces(caller, { includeArchived = false }, signal) {
+    const rows = lib.spaces().filter(row => (includeArchived || !row.archived || row.id === caller.id) && agentSees(caller)(row));
+    const projects = new Set(rows.filter(row => row.kataProject).map(row => row.id));
+    const overview = projects.size ? await assistant.kata.overview(projects, signal).catch(() => null) : new Map();
+    signal.throwIfAborted();
+    return { currentSpaceId: caller.id, ...(!overview && { tasksUnavailable: true }),
+      spaces: rows.map(row => ({ ...describeSpace(row), ...overview?.get(row.id) })) };
+  }
+
+  async function editAgentSpace(caller, { space: query, name, description, archived }, signal) {
+    if (name !== undefined && (typeof name !== "string" || !name.trim())) fail(400, "Enter a Space name.");
+    if (description !== undefined && (typeof description !== "string" || description.trim().length > MAX_DESCRIPTION)) {
+      fail(400, `Keep the description under ${MAX_DESCRIPTION} characters.`);
     }
-    if (!match) {
-      const ci = activeSpaces.filter(row => (row.kataProject && row.kataProject.toLowerCase() === ql) ||
-        row.name.toLowerCase() === ql);
-      if (ci.length > 1) fail(409, "Ambiguous Space name; use Space ID or project name.");
-      match = ci[0];
+    if (archived !== undefined && typeof archived !== "boolean") fail(400, "Set archived to true or false.");
+    name = name?.trim();
+    const row = query === null ? null : findAgentSpace(caller, query);
+    if (name && lib.spaces().some(other => other.id !== row?.id && agentSees(caller)(other) &&
+        other.name.toLowerCase() === name.toLowerCase())) {
+      fail(409, "A Space with this name already exists. It may be archived.");
     }
-    if (!match) fail(404, "Space not found.");
-    if (!isPermitted(match)) fail(403, "Space is not visible from this conversation.");
-    return { callerSpaceId: callerSpace.id, space: bindingOf(match), spaceRow: match };
+    if (!row) {
+      if (!name || archived) fail(400, "A new Space needs a name and starts active.");
+      return describeSpace(await createSpace({ name, description }));
+    }
+    if (name === undefined && description === undefined && archived === undefined) fail(400, "Nothing to change.");
+    if (row.id === "personal" && archived) fail(400, "Personal always stays available.");
+    const renamed = name !== undefined && name !== row.name;
+    if (renamed && row.kataProject) {
+      await assistant.kata.rename(row, name, signal);
+      lib.renameProject(row.id, name);
+      projectRenames++;
+      void discoverProjects();
+    }
+    return describeSpace(lib.updateSpace(row.id, { description, archived, ...(renamed && { name }) }));
+  }
+
+  async function createSpace(p) {
+    const created = lib.createSpace(p);
+    if (lib.spaceFiles?.enabled) {
+      const binding = lib.spaceFiles.effectiveBinding(created);
+      if (!lib.spaceFiles.isLocalHost(binding.storageHostId)) {
+        try {
+          await work.storage.ensureSpace(binding.storageHostId, {
+            id: created.id, name: created.name, folderName: created.folderName, storageRootId: binding.storageRootId,
+          }, { exclusive: true });
+          lib.markSpaceFolderCreated(created.id);
+        } catch (err) {
+          // Roll back the Space row if the remote storage host failed so no half-created Space remains.
+          try { lib.deleteSpace(created.id); } catch { /* ignore */ }
+          throw err;
+        }
+        scheduleStorageSync(binding.storageHostId);
+      }
+    }
+    return created;
   }
 
   async function runAgentHomeSpaceOp(p) {
@@ -511,7 +576,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     }
     if ([
       "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp",
-      "integrationsFind", "integrationsCall", "undoGuidance", "resolveGuidanceProposal",
+      "integrationsFind", "integrationsCall", "agentListSpaces", "agentEditSpace", "undoGuidance", "resolveGuidanceProposal",
       "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
     ].includes(method)) {
       if (!ownerRequest) fail(403, "Guidance access unavailable.");
@@ -535,6 +600,15 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       if (method === "spaceFilesHomeOp") {
         if (s !== "personal") fail(403, "Space files bridge requires the Personal sync scope.");
         return runAgentHomeSpaceOp(p);
+      }
+      // Tet asks from its own Space. A host's request names the calling conversation, resolved as for its files.
+      if (method === "agentListSpaces" || method === "agentEditSpace") {
+        if (p.environmentId !== undefined) {
+          if (s !== "personal") fail(403, "Spaces bridge requires the Personal sync scope.");
+          if (typeof p.threadId !== "string" || !p.threadId) fail(400, "Spaces need the calling conversation.");
+        }
+        const caller = p.environmentId === undefined ? space : agentSpace(p.environmentId, p.threadId, p.parentThreadId);
+        return method === "agentListSpaces" ? listAgentSpaces(caller, p, signal) : modified(await editAgentSpace(caller, p, signal));
       }
       // An owner conversation on a host uses the integrations enabled in its own Space, resolved as for its files.
       // A confirm tool becomes a pending action linked to that conversation.
@@ -901,39 +975,20 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       case "library": return catalog.library(s);
       case "openFile": return catalog.file(s, p.ref);
       case "openSaved": return catalog.document(s, p.id, p.versionId);
-      case "createSpace": {
-        const created = lib.createSpace(p);
-        if (lib.spaceFiles?.enabled) {
-          const binding = lib.spaceFiles.effectiveBinding(created);
-          if (!lib.spaceFiles.isLocalHost(binding.storageHostId)) {
-            try {
-              await work.storage.ensureSpace(binding.storageHostId, {
-                id: created.id, name: created.name, folderName: created.folderName, storageRootId: binding.storageRootId,
-              }, { exclusive: true });
-              lib.markSpaceFolderCreated(created.id);
-            } catch (err) {
-              // Roll back the Space row if the remote storage host failed so no half-created Space remains.
-              try { lib.deleteSpace(created.id); } catch { /* ignore */ }
-              throw err;
-            }
-            scheduleStorageSync(binding.storageHostId);
-          }
-        }
-        return modified(created);
-      }
+      case "createSpace": return modified(await createSpace(p));
       case "editSpace": return modified(lib.updateSpace(p.id, p));
       case "deleteSpace": return modified(lib.deleteSpace(p.id));
       case "readNotification": return watches.readNotification(p.id, s);
-      case "pause": case "cancel": return watches[method](p.id, s);
-      case "stopWork": return assistant.background.stop(s, p, undefined, signal);
-    }
-    if (space.archived) fail(409, "Restore this Space to make changes.");
-    switch (method) {
+      case "pause": case "resume": case "cancel": return watches[method](p.id, s);
       case "changeReminder": {
         const { args } = parseCall("change_matter", { id: p.id, action: p.action, reminder: p.reminder });
         available(reminders().some(row => row.id === args.id));
         return assistant.background.manage(s, args.id, args.action, args.reminder, p.revision);
       }
+      case "stopWork": return assistant.background.stop(s, p, undefined, signal);
+    }
+    if (space.archived) fail(409, "Restore this Space to make changes.");
+    switch (method) {
       case "reserve": {
         // A browser may reserve a brand-new ID, never reassign an existing conversation.
         if (p.environmentId === homeEnvironmentId) requireWorker();
@@ -1006,7 +1061,6 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       }
       case "watch": return watches.create({ spaceId: s, ref: p.ref, feedId: p.feedId,
         agreement: p.agreement, confirmed: p.confirmed });
-      case "resume": return watches.resume(p.id, s);
       case "helper":
         if (p.action === undefined) return watches.helpers.enable(s, p.enabled);
         if (!ownerRequest) fail(403, "Use your own Tet home.");
@@ -1087,7 +1141,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     },
     async documentTool(tool, args, signal) {
       const { space } = args;
-      const project = available(lib.spaces().find(row => row.kataProject === space && !row.archived));
+      const project = available(lib.spaces().find(row => row.kataProject === space));
       if (tool === "list_documents") return projectDocumentOp(project, "list", args, signal);
       if (tool === "read_document") return projectDocumentOp(project, "read", args, signal);
       if (tool === "write_document") return projectDocumentOp(project, "write", args, signal);

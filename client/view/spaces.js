@@ -14,7 +14,9 @@ function searchable(state, space) {
 function edit(space, afterCreate) {
   const name = field(t("Space name", "Nazwa Space"), false, space?.name);
   name.readOnly = !!space?.kataProject;
-  const fields = [name];
+  const description = field(t("Description (optional)", "Opis (opcjonalnie)"), true, space?.description);
+  description.maxLength = 500;
+  const fields = [name, description];
   function toggle(label, detail, checked) {
     const input = Object.assign(el("input"), { type: "checkbox", role: "switch", checked, ariaLabel: label });
     fields.push(el("label", "row", el("span", "grow", label, el("small", "", detail)), input));
@@ -27,7 +29,8 @@ function edit(space, afterCreate) {
     t("Other Spaces can find content saved here.", "Inne Spaces mogą znaleźć zapisane tu treści."),
     space?.visibleToOthers ?? true);
   confirm(space ? t("Edit Space", "Edytuj Space") : t("Create a Space", "Utwórz Space"), fields, space ? t("Save changes", "Zapisz zmiany") : t("Create", "Utwórz"), async () => {
-    const params = { name: name.value.trim(), seesOthers: seesOthers.checked, visibleToOthers: visibleToOthers.checked };
+    const params = { name: name.value.trim(), description: description.value.trim(),
+      seesOthers: seesOthers.checked, visibleToOthers: visibleToOthers.checked };
     if (!params.name) throw new Error(t("Enter a Space name.", "Podaj nazwę Space."));
     if (space) await request("editSpace", { id: space.id, ...params });
     else {
@@ -115,7 +118,8 @@ function settings(state, disclosures) {
     disclosures.set(space.id, details);
     list.append(el("section", "item space-row",
       el("div", "row wrap", el("div", "grow",
-        el("h3", "", space.name, space.archived ? t(" · Archived", " · W archiwum") : ""), location), actions),
+        el("h3", "", space.name, space.archived ? t(" · Archived", " · W archiwum") : ""),
+        space.description ? el("p", "truncate", space.description) : null, location), actions),
       details));
   }
   return list;

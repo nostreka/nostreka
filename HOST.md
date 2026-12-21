@@ -101,9 +101,11 @@ If the connection drops while editing, keep the tab open. The browser marks pend
 
 In the installed browser, unlock Fleet and choose **Share with an agent…** in Tet’s editor. Pick the entries, computer and provider instance. That agent receives the current versions when Tet sends it a new task from this Space. **Stop sharing…** removes access for future tasks. The provider may retain content it already received.
 
-Select **Tet** between **Spaces** and **Threads** in the sidebar or press `Ctrl+.` or `⌘.` to open the popover. If the Tet tab is visible, this focuses its composer. Press Escape, click outside the popover or switch tabs to dismiss it. Tet chooses a model automatically. The avatar shows when Tet is working, needs an answer, has an unread reply or is offline. A new question also brings up a prompt.
+Select **Tet** between **Spaces** and **Threads** or press `Ctrl+.` or `⌘.`. Tet starts in a popover. Press Escape, click outside it or switch tabs to dismiss it. Tet chooses a model automatically. The avatar shows when Tet is working, needs an answer, has an unread reply or is offline. A new question also brings up a prompt.
 
-Choose **Open in tab** in the popover to open Tet in a regular tab. Choose **Open in Split View** to put Tet beside the current page. Both tabs must be unpinned, in the same tab set and outside any existing split. Each window has one Tet tab. If it’s already open, Zen switches to its saved tab set. The popover is available in every tab set and shares the same draft with the tab.
+Choose **Open in tab** for the full view or **Open in Split View** to put Tet beside the current page. The Tet button is the full view’s home in the sidebar. It lights up when Tet is selected. Use it or the shortcut to return to Tet’s tab set and focus the composer, even in a split. Zen still shows the split as a group and includes Tet in normal tab switching. Search results and attention prompts use the same view.
+
+Closing Tet keeps the full view as your choice. The button reopens it. Choose **Shrink to popup** in Tet’s header to return to the popover and leave any companion page open. Your profile remembers your choice across restarts. Each window can have one full view and keeps it until you close or shrink it. Both views share your draft and any pending send.
 
 After a reply, the host may suggest your next message in the empty composer. Press Tab or select the hint to edit it, or press Esc to dismiss it. You still choose when to send. Codex requires CLI 0.165 or later and makes an extra cached request on your plan when the host enables prompt suggestions.
 
@@ -117,7 +119,7 @@ Before a queued message starts, choose **Withdraw** to remove it or **Withdraw a
 
 Select text on a web page and choose **Ask about selection**. Choose **New thread**, Tet or an existing thread. You can search, use the arrow keys and press Enter, or press Escape to cancel. The selection joins the draft alongside existing text and files. Nothing is sent until you send the message. Check **Include** in the draft to share the page link without credentials, query strings or fragments.
 
-Leave **Open beside the page** checked to open the draft in Zen Split View. For Tet, this opens the Tet tab. Uncheck it to use the Tet popover. Zen keeps existing splits intact. If the tabs are in different tab sets or cannot share a split, the draft opens normally.
+Leave **Open beside the page** checked to open the draft in Zen Split View. A successful split with Tet selects the full view. If the page is pinned, already in a split or in a different tab set from Tet, the draft opens in your current Tet view, just as it does when you uncheck the option. Zen keeps unrelated splits intact. Opening a helper page from Tet also selects the full view.
 
 Pasting multiple lines into the new tab field opens a draft, even while the local host is starting. If the host is unavailable, the browser keeps the draft encrypted in this profile. Leave the tab open to recover it after a browser restart. When the host connects, check the project before sending. If the selected project is gone, copy the text from the offline tab.
 

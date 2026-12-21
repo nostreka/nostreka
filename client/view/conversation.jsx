@@ -2,7 +2,7 @@
 import { createRef, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { ArrowDown, ArrowLeft, ChevronDown, Columns2, Ellipsis, Eye, Folder, Layers, MessageSquare, PanelRight, SquareArrowOutUpRight, Server, SquareTerminal, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ChevronDown, Columns2, Ellipsis, Eye, Folder, Layers, MessageSquare, Minimize2, PanelRight, SquareArrowOutUpRight, Server, SquareTerminal, X } from "lucide-react";
 import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
 import { useTimelineFollow } from "../t3/useTimelineFollow";
 import { report, request, run, t } from "./ui.js";
@@ -112,6 +112,10 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
       <Tool icon={Columns2} label={splitLabel} title={splitReason || splitLabel} aria-description={splitReason}
         disabled={!!splitReason} action={() => openTetTab(true)} />
     </>}
+    {tetPopover === false && <Tool icon={Minimize2} label={t("Shrink to popup", "Zwiń do okienka")} action={() => {
+      composer.current?.flushDraft();
+      return request("shrinkTet");
+    }} />}
     <Tool icon={Ellipsis} label={t("Conversation actions", "Opcje rozmowy")} action={() => menu(state, focus)} />
     {tetPopover && <Tool icon={X} label={t("Close Tet", "Zamknij Teta")} action={() => request("dismiss")} />}
   </header>;

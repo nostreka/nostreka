@@ -176,7 +176,10 @@ async function command(method, args, transfer) {
       return method === "prepareBrowserTabs" ? tabs.prepare(args) : tabs.start(args);
     }
     case "stopBrowserTabs": return pool.hosts.get(args.environmentId)?.tabs?.stop(args);
-    case "resumeBrowserTabs": return pool.hosts.get(args.environmentId)?.resumeBrowserTabs?.(args) ?? false;
+    case "resumeBrowserTabs": {
+      const host = pool.hosts.get(args.environmentId);
+      return (args.browserId ? host?.tabs?.resume(args) : host?.resumeBrowserTabs?.(args)) ?? false;
+    }
     case "closeDevServer": return closeDevServer(args.id);
     case "hostLoad": return updateRoutes.hostLoad(args.routeId);
     case "localOperator":

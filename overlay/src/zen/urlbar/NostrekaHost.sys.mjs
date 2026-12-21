@@ -560,6 +560,7 @@ function receive(frame) {
         if (host.browserRouteId !== frame.browserRouteId || frame.stale) callbacks.browserStopped({ environmentId });
         host.browserRouteId = frame.browserRouteId;
         host.staleBrowserRoute = frame.stale;
+        if (!frame.stale && host.ready) callbacks.browserConnected?.(host);
         notify();
       }
       break;
@@ -654,6 +655,7 @@ function receive(frame) {
       if (catalog) catalog.available = false;
       catalogChanged();
       break;
+    case "browserConnected": if (owner?.ready) callbacks.browserConnected?.(owner); break;
     case "browserStopped": callbacks.browserStopped(frame); break;
     default: callbacks.event(frame);
   }

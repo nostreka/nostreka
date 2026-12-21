@@ -2,6 +2,7 @@
 import { z } from "zod";
 import { fail } from "../shared/seszat.mjs";
 import { instant, key, schema, text } from "./skills.mjs";
+import { helperDraft } from "./dynamic-helpers.mjs";
 
 const args = z.record(z.string(), z.unknown());
 const read = { integration: key, tool: key, args };
@@ -64,15 +65,20 @@ const actions = {
   act_integration: tool("Use an integration's act or confirm tool for the person's request. An act tool runs now. A confirm tool returns a pending action that runs only when the person approves it on its card.",
     read, true),
   read_skill: tool("Read a personal procedure (or a relative file inside its folder) to use in this conversation.", { name: key, path: z.string().trim().min(1).max(512).optional() }),
-  run_skill: tool("Ask an isolated microagent to apply a procedure to the supplied evidence only.",
-    { name: key, question: text, evidence: z.array(z.strictObject({ source: text, text })).min(1).max(12) }),
+  run_skill: tool("Ask an isolated microagent to apply a procedure to the supplied evidence. Optionally authorize one call to a listed, microagent-enabled helper.",
+    { name: key, question: text, evidence: z.array(z.strictObject({ source: text, text })).min(1).max(12),
+      helpers: z.array(key).min(1).max(8).optional() }),
   edit_guidance: tool("Save, disable, enable, remove, or list Rules & Skills (Zasady i umiejętności). Explicit owner requests save immediately with cross-device Undo; unsolicited suggestions become proposals awaiting owner approval (Zapisz / Pomiń). Never save one-off facts here — keep facts in Memory.",
     { action: z.enum(["save", "remove", "enable", "disable", "list"]), kind: z.enum(["skill", "instruction"]).optional(), name: key.optional(),
       purpose: z.string().trim().min(1).max(1024).optional(), instructions: z.string().trim().min(1).max(64 * 1024).optional(),
       files: z.record(z.string().min(1).max(512), z.string().max(64 * 1024)).optional(),
       reason: text.max(500).optional() }, true),
-  find_helper: tool("Find verified calculations available here by purpose.", { query: key.optional() }),
-  call_helper: tool("Run a verified helper by name with the indicated inputs.", { name: key, args }),
+  find_helper: tool("Find helpers here by purpose, including drafts. Only enabled helpers can run.", { query: key.optional() }),
+  call_helper: tool("Run an approved helper with the indicated inputs, including any granted append.", { name: key, args }),
+  edit_helper: tool("Save a complete draft, read or test it, share a draft without grants to another Space, or propose deletion. Use home for helperSpaces IDs. Only the owner can approve or delete in Watches.", {
+    action: z.enum(["save", "read", "test", "share", "propose_delete"]), name: key, to: key.optional(),
+    draft: helperDraft.optional(),
+  }),
   remind: tool("Set a fixed message in the person's language. Use at for one delivery or repeat for the selected days each week. Confirm the local schedule and zone.",
     reminder.shape, true),
   postpone_reminder: tool("Move the just-delivered reminder card to a future instant. Copy the full eventId beginning with reminder/ from the application event. Keep the agreed text and resume any weekly schedule afterwards.",
@@ -108,5 +114,8 @@ export function parseCall(name, input) {
   const operation = actions[name];
   const result = operation.input.safeParse(input);
   if (!result.success || JSON.stringify(result.data).length > 256_000) fail(400, "Invalid Tet tool arguments.");
-  return { args: result.data, change: operation.change };
+  const change = operation.change || (name === "call_helper" && result.data.name !== "compare_releases") ||
+    (name === "edit_helper" && !["read", "test"].includes(result.data.action)) ||
+    (name === "run_skill" && !!result.data.helpers);
+  return { args: result.data, change };
 }

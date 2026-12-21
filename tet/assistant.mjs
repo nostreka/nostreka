@@ -67,7 +67,7 @@ function diffById(prev = [], next = []) {
   return { ...(added.length && { added }), ...(changed.length && { changed }), ...(removed.length && { removed }) };
 }
 
-export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog, conversation, memory, work, config, changed, call, control, tasks = null, homeDir = null, builtins }) {
+export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers, catalog, conversation, memory, work, config, changed, call, control, tasks = null, homeDir = null, builtins }) {
   const sql = db.createTagStore();
   const now = config.now ?? Date.now;
   const sessionIdleMs = config.sessionIdleMs ?? DEFAULT_SESSION_IDLE_MS;
@@ -1050,6 +1050,11 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
       ? await stage(s, ref, name === "start_matter" ? attachments : [], args.files, signal) : [];
     checkLatest(ref);
     switch (name) {
+      case "edit_helper": return helpers.edit(s, args);
+      case "call_helper": return helpers.call(s, args.name, args.args, signal);
+      case "run_skill": return skills.run(turns.get(ref.messageId).guidance.lookup(args.name), args, signal, {
+        helpers, space: s, beforeCall() { check(s, ref, signal); checkLatest(ref); },
+      });
       case "ask_person": case "answer_person": return subject.commit(ref.threadId, commandId);
       case "initiative": return matters.setInitiative(s, ref, args.action);
       case "watch_release": return watches.create({ spaceId: s, ref, feedId: subject.id, agreement: words, confirmed: true });
@@ -1220,6 +1225,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     }
     // A cold start cannot grant an older message access to new skills or sources.
     const thisTurn = turn?.space === s && turn.runId === runId;
+    const ownerTurn = thisTurn && turn.ownerRequest && !target?.context?.guest;
+    if ((name === "edit_helper" || (name === "call_helper" && change) || (name === "run_skill" && change)) && !ownerTurn)
+      fail(403, "Only the owner’s current request can use custom helpers.");
     if (name === "connect_integration" && (target.context?.guest || !thisTurn || !turn.ownerRequest)) {
       fail(403, "Only the owner can start connecting an integration.");
     }
@@ -1253,13 +1261,14 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
     const guidance = thisTurn ? turn.guidance : skills.snapshot(null);
     switch (name) {
       case "home": {
-        const panel = await call("panel", s, {}, signal);
+        const panel = await call("panel", s, {}, signal, ownerTurn);
         const data = context(s, guidance.context);
         const permitted = row => visible(s, ref, row.ref, data.matters);
         const jobs = panel.jobs.filter(permitted);
         const watchesVisible = panel.watches.filter(permitted);
         recordReadThreads([...jobs.map(row => row.ref), ...watchesVisible.map(row => row.ref)]);
-        return { ...data, helpers: panel.helpers, watches: watchesVisible, jobs };
+        const helperSpaces = ownerTurn ? helpers.visible(s).map(({ id, name, kataProject }) => ({ id, name, kataProject })) : undefined;
+        return { ...data, helpers: panel.helpers, helperSpaces, watches: watchesVisible, jobs };
       }
       case "read_matter": {
         const idea = matters.ideas.read(s, args.id);
@@ -1306,8 +1315,12 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, catalog
         return result;
       }
       case "read_skill": return guidance.lookup(args.name, args.path);
+      case "edit_helper": return helpers.edit(s, args);
       case "run_skill": return skills.run(guidance.lookup(args.name), args, signal);
-      case "find_helper": return watches.helpers.search(s, args.query);
+      case "find_helper": {
+        const results = await watches.helpers.search(s, args.query);
+        return ownerTurn ? results.concat(helpers.list(s, args.query)) : results;
+      }
       case "call_helper": return watches.helpers.call(s, args.name, args.args);
     }
   }

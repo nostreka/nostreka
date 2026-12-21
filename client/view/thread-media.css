@@ -11,6 +11,7 @@
 .thread-media > .preview-message { margin: auto; }
 .thread-media .media-bar {
   flex: none;
+  margin: 0;
   gap: 3px;
   padding: 4px 8px;
   border-bottom: 1px solid var(--line);
@@ -43,7 +44,8 @@
 .media-display canvas { display: block; width: 100%; height: auto; user-select: none; }
 .media-display canvas:focus-visible { outline-offset: -2px; }
 .media-display canvas.active { touch-action: none; }
-.media-display canvas.take { cursor: pointer; }
+.media-zoom { gap: 0; font-variant-numeric: tabular-nums; }
+.media-end svg { display: none; }
 .media-display canvas.pick { cursor: crosshair; touch-action: none; outline: 2px solid var(--blue); outline-offset: -2px; }
 .media-pointer { position: absolute; pointer-events: none; transform: translate(-3px, -3px); }
 .media-pointer svg { width: 22px; height: 22px; fill: var(--accent); stroke: white; filter: drop-shadow(0 1px 3px #0005); }
@@ -61,9 +63,13 @@
   box-shadow: var(--lift);
 }
 .media-stage:has(.media-dialog) .media-display { visibility: hidden; }
+@container viewer (max-width: 480px) {
+  .thread-media .media-end svg { display: block; }
+  .media-end span { display: none; }
+}
 @container viewer (max-width: 400px) {
   .thread-media .media-bar.wrap small { flex-basis: 100%; }
-  .thread-media .media-bar.wrap button:not(.tool) { flex: 1; }
+  .thread-media .media-bar.wrap:not(:last-child) button:not(.tool) { flex: 1; }
 }
 @media (pointer: coarse) {
   .thread-media .media-bar .tool { width: 38px; }

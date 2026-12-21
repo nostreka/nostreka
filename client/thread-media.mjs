@@ -14,6 +14,7 @@ export async function mediaSession(host, threadId, tab, signal, size) {
   const controller = new AbortController();
   const life = controller.signal;
   const device = tab.kind === "device";
+  const sessionThreadId = tab.sessionThreadId ?? threadId;
   const { hostId, deviceId, platform } = tab;
   const target = { hostId, deviceId, platform };
   const events = new Map();
@@ -186,7 +187,7 @@ export async function mediaSession(host, threadId, tab, signal, size) {
     opening = true;
     try {
       const next = await host.openMedia(device ? target : {
-        threadId, tabId: tab.tabId, interactive: !!take,
+        threadId: sessionThreadId, tabId: tab.tabId, interactive: !!take,
         ...(dimensions && { maxWidth: dimensions.maxWidth, maxHeight: dimensions.maxHeight }),
       }, life);
       if (life.aborted) {
@@ -256,6 +257,8 @@ export async function mediaSession(host, threadId, tab, signal, size) {
       } else socket.send(JSON.stringify({ type: "releaseControl" }));
     } else if (device) {
       deviceInput(socket, data, platform, screen);
+    } else if (data.type === "zoom") {
+      await host.threadTabs.zoom(sessionThreadId, tab.tabId, data.step, life);
     } else if (data.type === "describeElement") {
       const { x, y } = data;
       if (control.private !== false || ![x, y].every(n => Number.isSafeInteger(n) && n >= 0))
@@ -272,8 +275,10 @@ export async function mediaSession(host, threadId, tab, signal, size) {
 
   if (device) deviceControl();
   else {
-    try { await connect(false); }
-    catch (error) { close(); throw error; }
+    try {
+      await connect(false);
+      if (!life.aborted) host.threadTabs?.watchNavigation(sessionThreadId, tab.tabId, update, life);
+    } catch (error) { close(); throw error; }
   }
   return {
     read, send, close,

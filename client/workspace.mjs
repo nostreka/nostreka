@@ -1543,7 +1543,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         fail(409, "Device session changed.");
       const { tabId, hostId, deviceId } = tab;
       return tab.kind === "preview"
-        ? host.client.rpc(WS_METHODS.previewClose, { threadId, tabId, source: "tab-button" }, AbortSignal.any(signals))
+        ? host.client.rpc(WS_METHODS.previewClose, { threadId: tab.sessionThreadId ?? threadId, tabId, source: "tab-button" }, AbortSignal.any(signals))
         : host.client.rpc(WS_METHODS.deviceClose, { threadId: tab.sessionThreadId ?? threadId, hostId, deviceId }, AbortSignal.any(signals));
     }
     stopViewer(v);

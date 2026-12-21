@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { pageDiagnostic, pageErrors, stopDiagnostics, supportsDiagnostic } from "./NostrekaDiagnostics.sys.mjs";
 
-const inputs = ["pointerdown", "keydown", "wheel", "pagehide"];
+const inputs = ["pointerdown", "keydown", "pagehide"];
 const controls =
   "a[href],button,input,textarea,select,summary,[role=button],[role=link],[role=tab],[role=checkbox]";
 const visible = (el) =>
@@ -49,7 +49,6 @@ export class NostrekaPageChild extends JSWindowActorChild {
   handleEvent(event) {
     if (!event.isTrusted || !this.#grant) return;
     if (event.type !== "pagehide" && !this.#grant.control) return;
-    if (event.type === "wheel" && this.#grant.isolated) return;
     const { id } = this.#grant;
     this.#stop();
     if (event.type !== "pagehide") this.sendAsyncMessage("TakeBack", { id });
@@ -79,7 +78,8 @@ export class NostrekaPageChild extends JSWindowActorChild {
         "";
       const kind = el.getAttribute("role") || (el.localName === "input" ? el.type : el.localName);
       lines.push(
-        `${kind} ${JSON.stringify(name.trim().slice(0, 160))} [ref=${ref}]${el.disabled ? " disabled" : ""}`
+        `${kind} ${JSON.stringify(name.trim().slice(0, 160))} [ref=${ref}]${el.disabled ? " disabled" : ""}` +
+          (editable(el) && el.value ? ` value=${JSON.stringify(el.value.slice(0, 500))}` : "")
       );
       if (lines.length === 150) break;
     }

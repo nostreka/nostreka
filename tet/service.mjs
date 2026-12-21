@@ -265,7 +265,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     ...(config.now && { now: config.now }),
   });
   backup = config.backup && createBackup(dirname(path), config.backup, { hosts, work, lib, conversation, changed });
-  let projectTimer, projectDiscovery, projectRefreshQueued = false, decisions, links;
+  let projectTimer, projectDiscovery, projectRefreshQueued = false, projectRenames = 0, decisions, links;
   const projectSync = new AbortController();
   async function discoverProjects() {
     if (projectDiscovery) {
@@ -276,8 +276,14 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     projectTimer = null;
     projectDiscovery = (async () => {
       const { signal } = projectSync;
+      const renames = projectRenames;
       const result = await assistant.kata.projects(signal).catch(() => ({ rows: [], decisions: { tasks: [], partial: true } }));
       if (signal.aborted) return;
+      // These rows may predate a rename that finished meanwhile. Read them again.
+      if (renames !== projectRenames) {
+        projectRefreshQueued = true;
+        return;
+      }
       const updated = JSON.stringify(decisions) !== JSON.stringify(result.decisions) ||
         JSON.stringify(links) !== JSON.stringify(result.links);
       links = result.links;
@@ -408,11 +414,13 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     const named = rows => rows.find(row => row.kataProject === q) ?? only(rows.filter(row => row.name === q)) ??
       only(rows.filter(row => row.kataProject?.toLowerCase() === ql || row.name.toLowerCase() === ql));
     const all = lib.spaces();
-    // An archived Space keeps its name but never takes it from an active one.
-    const match = all.find(row => row.id === q) ?? named(all.filter(row => !row.archived)) ?? named(all.filter(row => row.archived));
-    if (!match) fail(404, "Space not found.");
-    if (!agentSees(caller)(match)) fail(403, "Space is not visible from this conversation.");
-    return match;
+    const visible = all.filter(agentSees(caller));
+    // Neither an archived nor a hidden Space takes a name from one the conversation can use.
+    const match = visible.find(row => row.id === q) ?? named(visible.filter(row => !row.archived)) ??
+      named(visible.filter(row => row.archived));
+    if (match) return match;
+    if (all.some(row => row.id === q || row.name.toLowerCase() === ql)) fail(403, "Space is not visible from this conversation.");
+    fail(404, "Space not found.");
   }
 
   function resolveAgentSpaces(environmentId, threadId, spaceQuery, { parentThreadId = null } = {}) {
@@ -476,6 +484,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     if (renamed && row.kataProject) {
       await assistant.kata.rename(row, name, signal);
       lib.renameProject(row.id, name);
+      projectRenames++;
       void discoverProjects();
     }
     return describeSpace(lib.updateSpace(row.id, { description, archived, ...(renamed && { name }) }));

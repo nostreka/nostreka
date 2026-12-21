@@ -413,13 +413,14 @@ export function createAgentFilesBackend({
       read = await homeOp({ space, op: "read", path: name, ctx, signal });
     }
     const docName = read.path ?? read.name ?? name;
+    const archived = binding.archived && { archived: true };
     if (typeof read.text === "string" && isTextMime(read.mime)) {
-      return { name: docName, revisionId: read.revisionId, text: read.text };
+      return { name: docName, revisionId: read.revisionId, text: read.text, ...archived };
     }
     if (typeof read.base64 === "string") {
-      return { name: docName, revisionId: read.revisionId, mime: read.mime, base64: read.base64 };
+      return { name: docName, revisionId: read.revisionId, mime: read.mime, base64: read.base64, ...archived };
     }
-    return { name: docName, revisionId: read.revisionId, text: read.text ?? "" };
+    return { name: docName, revisionId: read.revisionId, text: read.text ?? "", ...archived };
   }
 
   async function writeDocument({ space, name, text, base64, baseRevisionId = null, ctx, signal }) {
@@ -441,7 +442,7 @@ export function createAgentFilesBackend({
     } else {
       saved = await homeOp({ space, op: "write", path: name, text, base64, baseRevisionId, ctx, signal });
     }
-    return { name: saved.path ?? saved.name ?? name, revisionId: saved.revisionId };
+    return { name: saved.path ?? saved.name ?? name, revisionId: saved.revisionId, ...(binding.archived && { archived: true }) };
   }
 
   return {
@@ -486,7 +487,8 @@ export function createDocumentsMcpServer(backend, { getContext = () => ({}) } = 
           revisionId: e.revisionId ?? null,
           ...(e.size !== undefined ? { size: e.size } : {}),
         }));
-        return { content: [{ type: "text", text: JSON.stringify(docs) }] };
+        return { content: [{ type: "text", text: JSON.stringify(docs) },
+          ...(res.archived ? [{ type: "text", text: "This Space is archived." }] : [])] };
       } catch (error) {
         const msg = SAFE_STATUSES.has(error?.status) ? error.message : "Document unavailable.";
         return { isError: true, content: [{ type: "text", text: msg }] };

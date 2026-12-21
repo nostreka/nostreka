@@ -1235,7 +1235,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     if (event?.kind === "matter" && args.id === "current" && (name === "read_matter" || name === "write_to_matter"))
       args.id = subject;
     const adopted = ["write_to_matter", "stop_matter", "read_matter"].includes(name) && matters.agentMatter(args.id);
-    if (target?.context?.guest && (adopted || name === "threads" || name === "list_spaces" || (name === "start_matter" && args.threadId))) {
+    if (target?.context?.guest && (adopted || name === "threads" || (name === "start_matter" && args.threadId))) {
       fail(403, "Use your own Tet home.");
     }
     if (adopted) {
@@ -1262,7 +1262,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     const ownerTurn = thisTurn && turn.ownerRequest && !target?.context?.guest;
     if ((name === "edit_helper" || (name === "call_helper" && change) || (name === "run_skill" && change)) && !ownerTurn)
       fail(403, "Only the owner’s current request can use custom helpers.");
-    if (name === "edit_space" && !ownerTurn) fail(403, "Only the owner’s current request can change Spaces.");
+    if ((name === "list_spaces" || name === "edit_space") && !ownerTurn) fail(403, "Only the owner’s current request can list or change Spaces.");
     if (name === "connect_integration" && (target.context?.guest || !thisTurn || !turn.ownerRequest)) {
       fail(403, "Only the owner can start connecting an integration.");
     }
@@ -1305,7 +1305,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         const helperSpaces = ownerTurn ? helpers.visible(s).map(({ id, name, kataProject }) => ({ id, name, kataProject })) : undefined;
         return { ...data, helpers: panel.helpers, helperSpaces, watches: watchesVisible, jobs };
       }
-      case "list_spaces": return call("agentListSpaces", s, args, signal, true);
+      case "list_spaces": return call("agentListSpaces", s, args, signal, ownerTurn);
       case "threads": {
         const result = await (args.threadId ? threads.read(s, args, signal) : threads.list(s, args, signal));
         recordReadThreads(result.threads?.map(row => liveRef(row.environmentId, row.threadId)) ?? [result]);

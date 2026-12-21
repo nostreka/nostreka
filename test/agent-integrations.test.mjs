@@ -162,6 +162,7 @@ test("a turn without the owner bridge environment is refused integrations and ke
 // or reaches a hidden Space.
 test("an owner turn describes, renames and archives Spaces and still reads the archived ones", { timeout: 20000 }, async t => {
   const project = { id: 1, uid: "01H00000000000000000000001", name: "legacy", stats: { open: 3, closed: 9, last_event_at: "2026-08-15T10:00:00Z" } };
+  let gate, stalled;
   const ledger = createServer(async (req, res) => {
     const { pathname } = new URL(req.url, "http://127.0.0.1");
     const reply = body => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -175,6 +176,7 @@ test("an owner turn describes, renames and archives Spaces and still reads the a
       return reply({ project, aliases: [{ alias_kind: "git", alias_identity: "git.example/legacy" },
         { alias_kind: "local", alias_identity: "local:///tmp/legacy" }] });
     }
+    if (gate) { stalled.resolve(); await gate.promise; }
     return reply({ issues: [] });
   });
   ledger.listen(0, "127.0.0.1");
@@ -202,7 +204,9 @@ test("an owner turn describes, renames and archives Spaces and still reads the a
   assert.deepEqual((await list()).map(row => row.name), ["Personal"]);
   assert.deepEqual((await list({ includeArchived: true })).find(row => row.id === id), { id, name: "old-studio", description: about,
     archived: true, project: "old-studio", openTasks: 3, lastTaskActivity: project.stats.last_event_at, repositories: ["git.example/legacy"] });
-  assert.equal(parsed(await call("read_document", { space: "old-studio", name: "decisions.md" })).text, "Kept");
+  const kept = parsed(await call("read_document", { space: "old-studio", name: "decisions.md" }));
+  assert.deepEqual([kept.text, kept.archived], ["Kept", true]);
+  assert.match((await call("list_documents", { space: "old-studio" })).content[1].text, /archived/);
   assert.equal((await edit({ space: "old-studio", archived: false })).archived, false);
 
   const created = await edit({ space: null, name: "Renovation" });
@@ -212,4 +216,19 @@ test("an owner turn describes, renames and archives Spaces and still reads the a
   await home.call("editSpace", "personal", { id: created.id, visibleToOthers: false }, t.signal, true);
   assert.ok(!(await list({ includeArchived: true })).some(row => row.id === created.id));
   await refused({ space: created.id, description: "Seen" }, /not visible/);
+  const twin = await edit({ space: null, name: "House" });
+  assert.equal((await edit({ space: "House", description: "Visible" })).id, twin.id);
+
+  // A project list read before a rename must not bring the old name back.
+  gate = Promise.withResolvers();
+  stalled = Promise.withResolvers();
+  home.refreshProjects();
+  await stalled.promise;
+  await edit({ space: "old-studio", name: "archive-studio" });
+  gate.resolve();
+  gate = undefined;
+  // The next read repairs the name within milliseconds, so look on every turn of the event loop.
+  for (const end = Date.now() + 200; Date.now() < end; await new Promise(setImmediate)) {
+    assert.equal(home.getSpace(id).name, "archive-studio");
+  }
 });

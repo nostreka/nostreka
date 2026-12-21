@@ -79,6 +79,7 @@ test("Tet previews the next instruction and reads the selected skill only on dem
   const archive = { space: "Old shop", archived: true };
   const tidy = id => invoke({ threadId: "tet", runId: id, userMessageId: id, name: "edit_space", arguments: archive, signal });
   await assert.rejects(tidy("second"), /Only the owner/);
+  await assert.rejects(invoke({ threadId: "tet", runId: "second", userMessageId: "second", name: "list_spaces", arguments: {}, signal }), /Only the owner/);
   await send("owner", true);
   await tidy("owner");
   assert.deepEqual(calls, [["agentEditSpace", "work", archive]]);

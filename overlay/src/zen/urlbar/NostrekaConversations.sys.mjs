@@ -439,6 +439,7 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     const pending = waitingCount(rows, win, () => shade.hidden ? updateCount() : refresh(select.value, true));
     expiryTimer = pending.timer;
     const count = pending.count + (partial ? "+" : "");
+    waitingButton.hidden = pending.count === 0;
     for (const b of [waitingButton, waitingToggle]) {
       b.replaceChildren(icon("waiting"), b === waitingButton && pending.count > 9 ? "9+" : count);
       b.setAttribute("aria-label", waitingLabel + " · " + count);

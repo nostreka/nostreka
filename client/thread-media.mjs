@@ -24,8 +24,8 @@ export async function mediaSession(host, threadId, tab, signal, size, render) {
   let packet, epoch = 0;
   let screen, previous, timer, capturing = false;
 
-  function update(data) {
-    events.set(data.type, data);
+  function update(data, key = data.type) {
+    events.set(key, data);
     waiting?.resolve();
   }
 
@@ -176,8 +176,18 @@ export async function mediaSession(host, threadId, tab, signal, size, render) {
     const message = JSON.parse(data);
     if (message.type === "gecko" && control?.renderer === "gecko-v1") {
       const { id, bytes } = message;
-      if (packet || !Number.isSafeInteger(id) || id < 1 || !Number.isSafeInteger(bytes) || bytes < 4 || bytes > frameLimit)
-        return close(1002);
+      if (!Number.isSafeInteger(id) || id < 1) return close(1002);
+      if (message.error === "expired") {
+        if (packet?.id === id) packet = null;
+        // Credit even unread chunks, but never forward revoked pixels.
+        for (let i = chunks.length - 1; i >= 0; i--) {
+          if (chunks[i].gecko !== id) continue;
+          chunks.splice(i, 1);
+          transmit(ack);
+        }
+        return update({ type: "gecko", id, error: "expired" }, `expired:${id}`);
+      }
+      if (packet || !Number.isSafeInteger(bytes) || bytes < 4 || bytes > frameLimit) return close(1002);
       packet = { id, total: bytes, left: bytes };
     } else if (message.type === "origin") {
       const url = typeof message.origin === "string" && message.origin.length <= 2048 && URL.parse(message.origin);

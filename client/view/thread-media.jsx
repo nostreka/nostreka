@@ -372,7 +372,7 @@ function Surface({ threadId, tab, host, close, retry, readOnly, native, separate
     </span></small>}
     {keyboard && input && <KeyboardInput key={String(locked)} send={send} locked={locked} device={device} />}
     <div ref={stage} className="media-stage">
-      <div className={"media-display" + (!painted ? " waiting" : "")} hidden={!!error}>
+      <div className={"media-display" + (!painted ? " waiting" : "")} hidden={gecko || !!error}>
         <canvas ref={canvas} aria-label={screenLabel} tabIndex={input ? 0 : -1}
           className={picking ? "pick" : input ? "active" : ""}
           onClick={event => {

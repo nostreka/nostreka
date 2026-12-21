@@ -284,3 +284,51 @@ test("the sandbox receives only its own complete Gecko replies", { timeout: 3000
   viewer.receive({ gecko: current, total: 7 }, Uint8Array.of(123, 125, 255));
   assert.deepEqual(await reply(), { id: 1, raw: Uint8Array.of(0, 0, 0, 2, 123, 125, 255).buffer });
 });
+
+// Expiry must overtake delayed reads, credit unread bytes and leave the next watch request usable.
+test("an expired Gecko transfer does not stall the next sync", { timeout: 3000 }, async t => {
+  const socket = channel();
+  const session = await mediaSession({ openMedia: () => socket }, "thread", { kind: "preview", tabId: "tab" },
+    undefined, undefined, "gecko-v1");
+  socket.receive({ type: "control", renderer: "gecko-v1", generation: 1, controller: "agent", private: false });
+  const { epoch } = await session.read();
+  let sent;
+  const viewer = geckoViewer(async message => {
+    await session.send(message);
+    sent.resolve(socket.sent.at(-1).id);
+  });
+  t.after(() => { viewer.detach(); session.close(); });
+  let port;
+  viewer.attach({ postMessage(_, origin, ports) { [port] = ports; } }, epoch, false);
+  function request(id) {
+    sent = Promise.withResolvers();
+    port.postMessage({ id, command: { op: "sync", scroll: false } });
+    return sent.promise;
+  }
+  const reply = () => new Promise(resolve => { port.onmessage = ({ data }) => resolve(data); });
+  const old = await request(7);
+  socket.receive({ type: "gecko", id: old, bytes: 12 });
+  socket.receive(new ArrayBuffer(4));
+  const first = await session.read(undefined, true);
+  viewer.receive(first, first.bytes);
+  socket.receive(new ArrayBuffer(4));
+  const late = await session.read(undefined, true);
+  socket.receive(new ArrayBuffer(2));
+  socket.receive({ type: "gecko", id: old, error: "expired" });
+  const expired = await session.read();
+  assert.deepEqual(expired, { type: "gecko", id: old, error: "expired" });
+  assert.equal(socket.sent.filter(message => message.type === "ack").length, 3);
+  viewer.expire(expired.id);
+  assert.deepEqual(await reply(), { id: 7, error: "expired" });
+  const current = await request(8);
+  socket.receive({ type: "gecko", id: current, bytes: 6 });
+  socket.receive(Uint8Array.of(0, 0, 0, 2).buffer);
+  const head = await session.read(undefined, true);
+  viewer.receive(head, head.bytes);
+  viewer.receive(late, late.bytes);
+  socket.receive(Uint8Array.of(123, 125).buffer);
+  const tail = await session.read(undefined, true);
+  viewer.receive(tail, tail.bytes);
+  assert.deepEqual(await reply(), { id: 8, raw: Uint8Array.of(0, 0, 0, 2, 123, 125).buffer });
+  assert.equal(socket.sent.filter(message => message.type === "ack").length, 5);
+});

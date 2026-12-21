@@ -29,9 +29,16 @@ export function geckoViewer(send) {
     };
     target.postMessage({ type: "remote-tabs", interactive }, "*", [port2]);
   }
+  function expire(wire) {
+    if (packet?.wire === wire) packet = null;
+    if (!pending.has(wire)) return;
+    port.postMessage({ id: pending.get(wire), error: "expired" });
+    pending.delete(wire);
+  }
   function receive({ gecko, total, start, more }, bytes) {
     if (!pending.has(gecko)) return;
-    if (start) packet = { raw: new Uint8Array(total), offset: 0 };
+    if (start) packet = { wire: gecko, raw: new Uint8Array(total), offset: 0 };
+    if (packet?.wire !== gecko) return;
     packet.raw.set(bytes, packet.offset);
     packet.offset += bytes.byteLength;
     if (more) return;
@@ -41,5 +48,5 @@ export function geckoViewer(send) {
     pending.delete(gecko);
     packet = null;
   }
-  return { attach, detach, receive, profile: (epoch, scope) => request(epoch, { op: "profile", scope }) };
+  return { attach, detach, expire, receive, profile: (epoch, scope) => request(epoch, { op: "profile", scope }) };
 }

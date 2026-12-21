@@ -160,6 +160,7 @@ export function stream(threadId, tab, canvas, handlers) {
     // A revocation can overtake a large binary read. Retire the document
     // immediately and ignore older grants when the missing read lands.
     const sequence = pipelined ? reply.sequence : next;
+    if (incoming?.type === "gecko" && incoming.error === "expired") viewer.expire(incoming.id);
     if (incoming?.type === "control" && incoming.renderer === "gecko-v1" && sequence > lastControl) {
       lastControl = sequence;
       interactive = incoming.interactive;

@@ -114,7 +114,9 @@ function wakeText(title, reasons, driver) {
     (driver === "person" ? ' Read the result with read_matter using id "current". The person leads this thread. Do not write to it. ' :
       ' Check it with read_matter and fix what you can with write_to_matter. Use id "current" for both in this event turn. ') +
     "If you promised the person an answer that needed this result, give it now. Otherwise tell the person only what needs them, " +
-    "in at most two sentences. Never repeat the card; point to it.";
+    "in at most two sentences. " + (driver === "person"
+      ? "Give the requested answer directly. The agent's prose is in Details. Do not refer the person to the card."
+      : "Point to the card without repeating it.");
 }
 
 export function createMatters(db, {

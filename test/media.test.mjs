@@ -171,6 +171,24 @@ test("Connect relays media in host order and closes the host socket on abort", {
   await until(() => events.length >= 4 && host.sockets[0].received.length >= 2);
   assert.equal(events[3].data, '{"type":"ack"}');
   assert.deepEqual([...host.sockets[0].received[1]], [1, 2, 3]);
+  // Revoking control must reach the viewer while an earlier image is blocked on binary credit.
+  const gate = Promise.withResolvers(), reading = Promise.withResolvers();
+  const deliver = device.channel.onbinary;
+  device.channel.onbinary = async (...args) => {
+    reading.resolve();
+    await gate.promise;
+    return deliver(...args);
+  };
+  const change = '{"type":"control","renderer":"gecko-v1","generation":2,"controller":"agent"}';
+  host.sockets[0].socket.write(frame(2, image));
+  await reading.promise;
+  host.sockets[0].socket.write(frame(1, Buffer.from(change)));
+  try {
+    await until(() => events.length >= 5);
+    assert.equal(events[4].data, change);
+  } finally { gate.resolve(); }
+  await until(() => events.length >= 6);
+  assert.deepEqual(Buffer.from(events[5].data), image);
   control.abort();
   await host.sockets[0].closed.promise;
   assert.deepEqual([events.at(-1).type, events.at(-1).code], ["close", 1000]);

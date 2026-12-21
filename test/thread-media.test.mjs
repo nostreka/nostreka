@@ -239,8 +239,12 @@ test("Gecko keeps every binary chunk and binds input to confirmed control", asyn
   watch.receive({ type: "gecko", id: 1, bytes: first.length + 1 });
   watch.receive(first.buffer);
   watch.receive({ ...control, newTabScope: "shared" });
+  // Coalesce agent actions without interrupting an incomplete image or changing the grant.
+  watch.receive({ type: "geckoRefresh" });
+  watch.receive({ type: "geckoRefresh" });
   watch.receive(Uint8Array.of(9).buffer);
   assert.equal((await session.read()).epoch, epoch);
+  assert.deepEqual(await session.read(), { type: "geckoRefresh" });
   const head = await session.read(undefined, true), end = await session.read();
   assert.deepEqual([head.gecko, head.start, head.more, end.gecko, end.start, end.more], [1, true, true, 1, false, false]);
   assert.deepEqual(head.bytes, Buffer.from(first));
@@ -281,6 +285,8 @@ test("the sandbox receives only its own complete Gecko replies", { timeout: 3000
   assert.deepEqual(await reply(), { id: 2, error: "refused" });
   viewer.receive({ gecko: old, total: 4, start: true }, Uint8Array.of(0, 0, 0, 0));
   viewer.receive({ gecko: current, total: 7, start: true, more: true }, Uint8Array.of(0, 0, 0, 2));
+  viewer.refresh();
+  assert.deepEqual(await reply(), { type: "refresh" });
   viewer.receive({ gecko: current, total: 7 }, Uint8Array.of(123, 125, 255));
   assert.deepEqual(await reply(), { id: 1, raw: Uint8Array.of(0, 0, 0, 2, 123, 125, 255).buffer });
 });

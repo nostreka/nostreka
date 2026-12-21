@@ -174,6 +174,8 @@ export async function mediaSession(host, threadId, tab, signal, size, render) {
     }
     if (Buffer.byteLength(data) > chunkBytes) return close(1009);
     const message = JSON.parse(data);
+    if (message.type === "geckoRefresh" && control?.renderer === "gecko-v1")
+      return update({ type: "geckoRefresh" });
     if (message.type === "gecko" && control?.renderer === "gecko-v1") {
       const { id, bytes } = message;
       if (!Number.isSafeInteger(id) || id < 1) return close(1002);

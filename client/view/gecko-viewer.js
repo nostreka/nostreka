@@ -48,5 +48,9 @@ export function geckoViewer(send) {
     pending.delete(gecko);
     packet = null;
   }
-  return { attach, detach, expire, receive, profile: (epoch, scope) => request(epoch, { op: "profile", scope }) };
+  return {
+    attach, detach, expire, receive,
+    refresh: () => port?.postMessage({ type: "refresh" }),
+    profile: (epoch, scope) => request(epoch, { op: "profile", scope }),
+  };
 }

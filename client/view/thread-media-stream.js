@@ -180,6 +180,7 @@ export function stream(threadId, tab, canvas, handlers) {
       }
       switch (message.type) {
         case "frame": await draw(message); break;
+        case "geckoRefresh": viewer.refresh(); break;
         case "navigation": handlers.navigation(message); break;
         case "control":
           if (message.renderer === "gecko-v1") break;

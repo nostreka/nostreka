@@ -69,7 +69,7 @@ function diffById(prev = [], next = []) {
   return { ...(added.length && { added }), ...(changed.length && { changed }), ...(removed.length && { removed }) };
 }
 
-export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers, catalog, conversation, memory, work, config, changed, call, control, tasks = null, homeDir = null, builtins }) {
+export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers, catalog, conversation, memory, work, config, quietHours = config.quietHours, setQuietHours, changed, call, control, tasks = null, homeDir = null, builtins }) {
   const sql = db.createTagStore();
   const now = config.now ?? Date.now;
   const sessionIdleMs = config.sessionIdleMs ?? DEFAULT_SESSION_IDLE_MS;
@@ -683,7 +683,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   }
 
   const matters = createMatters(db, {
-    home, integrations, changed, deliver, storeFiles, startEvent, eventResult, allowed, jobResult, recent, quietHours: config.quietHours,
+    home, integrations, changed, deliver, storeFiles, startEvent, eventResult, allowed, jobResult, recent, quietHours,
     contact: () => conversation.contact(),
     forgetFiles: id => conversation.forgetFiles(resultPrefix(id)),
     lookup, initiativeSpaces: config.initiativeSpaces, taskReviews, readable: ideaReadable, now,
@@ -714,6 +714,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   // Integration actions carry their receipts, so an approval or a decline on a card reaches Tet's next turn.
   function spaceState(s) {
     return { space: lib.spaces().find(space => space.id === s).name, initiative: matters.initiative(s), people: people.list(s),
+      ...(quietHours && { quietHours: quietHours.start === quietHours.end ? "off" : quietHours.start + "–" + quietHours.end }),
       integrations: integrations.list(s).map(({ id, name, observer, needsSignIn }) => ({ id, name, observer, needsSignIn })),
       releaseFeeds: watches.feeds, workHosts: work.list(), matters: matters.list(s),
       actions: integrations.actions(spaceId => spaceId === s, 10).filter(row => row.spaceId === s).map(({ id, summary, status, outcome }) =>
@@ -746,6 +747,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       "Co u ciebie": state["Co u ciebie"],
       ...(followUp && { followUp }),
       initiative: state.initiative,
+      quietHours: state.quietHours,
       people: state.people,
       integrations: state.integrations,
       releaseFeeds: state.releaseFeeds,
@@ -785,7 +787,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     if (promisesDelta) delta.openPromises = promisesDelta;
     const actionsDelta = diffById(prev?.actions, next.actions);
     if (actionsDelta) delta.actions = actionsDelta;
-    for (const key of ["initiative", "people", "integrations", "releaseFeeds", "workHosts"]) {
+    for (const key of ["initiative", "quietHours", "people", "integrations", "releaseFeeds", "workHosts"]) {
       if (JSON.stringify(prev?.[key] ?? null) !== JSON.stringify(next[key] ?? null)) {
         delta[key] = next[key];
       }
@@ -1087,7 +1089,11 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         helpers, space: s, beforeCall() { check(s, ref, signal); checkLatest(ref); },
       });
       case "ask_person": case "answer_person": return subject.commit(ref.threadId, commandId);
-      case "initiative": return matters.setInitiative(s, ref, args.action);
+      case "initiative": {
+        if (args.action !== "quiet_hours") return matters.setInitiative(s, ref, args.action);
+        const { start, end, timeZone } = setQuietHours({ start: args.start, end: args.end });
+        return { start, end, timeZone };
+      }
       case "watch_release": return watches.create({ spaceId: s, ref, feedId: subject.id, agreement: words, confirmed: true });
       case "change_matter":
         if (subject.kind === "idea") return matters.ideas.change(s, subject.id, args);

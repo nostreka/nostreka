@@ -42,7 +42,8 @@ function scheduleReminder(data, now, quietHours) {
   const due = data.repeat ? occurrence(data.repeat, now) : Date.parse(data.at);
   if (!(due > now)) fail(400, "Choose a future time.");
   if (isQuietTime(quietHours, due) && !data.duringQuietHours) {
-    fail(400, "That time falls in quiet hours. Agree on an exception or another time before saving.");
+    fail(400, `That time falls in quiet hours (${quietHours.start}–${quietHours.end}). ` +
+      "If the person chose it themselves, repeat the call with duringQuietHours true. Otherwise agree on the time first.");
   }
   return { ...data, at: iso(due) };
 }

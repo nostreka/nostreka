@@ -794,3 +794,34 @@ test("Tet notifies paired phones for messages, cards and reminders once across r
     .run("fresh-card", "personal", "job", "{}", JSON.stringify({ work: { ref }, title: "Fresh", state: "done", cardAt: later }), "delivered", null, "null");
   assert.deepEqual(matters.cardStates(later - notificationWindow).map(card => card.id), ["fresh-card"]);
 });
+
+// Quiet hours held back Tet's messages but not the phone: a helper that finished at night still woke the person.
+test("quiet hours hold phone notifications except reminders and what the person is waiting for", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "nostreka-tet-quiet-"));
+  let notifier;
+  t.after(() => { notifier.close(); rmSync(dir, { recursive: true, force: true }); });
+  const threadId = "tet-contact-1", sent = [], home = fakeTetHome();
+  const at = ms => new Date(Date.now() + ms).toISOString();
+  let quiet = true;
+  const card = { id: "m1", spaceId: "personal", title: "Pismo", state: "done", cardAt: Date.now() + 1000,
+    run: { runId: "run", status: "completed", delivered: true, report: { summary: "Gotowe." } } };
+  const system = (id, eventId) => ({ id, threadId, role: "system", createdBy: "system", creationSource: "sdk", text: id, createdAt: at(1000),
+    applicationEvent: { agentId: "tet", eventId } });
+  const projection = asked => ({ thread: { id: threadId }, turnItems: [], visibleTurnItems: [], runtimeRequests: [],
+    runs: [{ id: "r", threadId, userMessageId: "ask", status: "completed", completedAt: at(1000) }],
+    messages: [{ id: "ask", threadId, runId: "r", role: "user", createdBy: "user", text: "Hej", createdAt: asked },
+      { id: "reply", threadId, runId: "r", role: "assistant", text: "Cześć.", createdAt: at(1000) },
+      system("rem", "reminder/r1/x"), system("upd", "update/1")] });
+  notifier = tetNotifier({ file: join(dir, "n.sqlite"), home, contact: () => ({ environmentId: "home-env", threadId }),
+    cards: () => [card], send: async message => { sent.push(message.kind); return true; }, retryEvery: 20, quiet: () => quiet });
+  notifier.register("phone", { publicKey: phone().publicKey, kinds: ["tet-message", "tet-card", "tet-reminder"] });
+  notifier.start();
+  home.push(projection(at(-2 * 3600_000)));
+  await until(() => sent.length === 2);
+  await delay(100);
+  assert.deepEqual(sent.sort(), ["tet-message", "tet-reminder"], "the reply and the reminder only");
+  quiet = false;
+  await until(() => sent.length === 4);
+  await delay(60);
+  assert.deepEqual(sent.slice(2).sort(), ["tet-card", "tet-message"]);
+});

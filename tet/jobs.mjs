@@ -173,6 +173,20 @@ export async function answerWork(host, target, response, signal) {
   return { answered: true };
 }
 
+// Adoption records a grant, never a message or a change to the thread.
+export async function adoptWork(host, threadId, signal) {
+  const generation = await verifyAccess(host, undefined, signal);
+  if (generation == null) fail(503, "Reconnect to the work host.");
+  const { thread } = await interruptible(host.client.threads.get(threadId), signal);
+  if (thread.id !== threadId || thread.deletedAt || thread.applicationAgent || !ownsThread(host, thread)) {
+    fail(403, "Agent thread unavailable.");
+  }
+  if (await verifyAccess(host, generation, signal) == null) fail(503, "Work access changed.");
+  const instance = thread.modelSelection?.instanceId ?? thread.providerInstanceId;
+  const provider = host.config?.providers?.find(row => row.instanceId === instance);
+  return { title: thread.title, agent: provider?.displayName || instance || thread.modelSelection?.model };
+}
+
 // A write's message ID is its command ID, so finding the message proves the write landed
 // and tells which run it joined. A lookup never sends anything.
 export async function writtenMessage(host, threadId, commandId, signal) {
@@ -191,7 +205,8 @@ export async function writtenMessage(host, threadId, commandId, signal) {
 // joins the active run and applies it when the steer comes too late and starts a new run.
 // Only the message read back afterwards says where the write went.
 export async function writeWork(host, threadId, { text, attachments, commandId, report, signal }) {
-  const { runs } = await interruptible(host.client.threads.get(threadId), signal);
+  const { thread, runs } = await interruptible(host.client.threads.get(threadId), signal);
+  if (thread.id !== threadId || !ownsThread(host, thread) || thread.applicationAgent) fail(403, "Work unavailable.");
   const ref = liveRef(host.environmentId, threadId);
   const deliver = running => send(host, ref, { text, attachments, ...(report && { outputSchema: reportSchema }) },
     { delivery: running ? "steer" : "auto", targetRunId: running?.id, commandId, messageId: commandId, signal });
@@ -334,7 +349,7 @@ export async function workResult(host, target = {}, signal) {
   const { source, environmentId, threadId, messageId } = target ?? {};
   if ((source !== undefined && source !== "seszat") ||
       (environmentId !== undefined && environmentId !== host?.environmentId) ||
-      !validId(threadId) || !validId(messageId)) {
+      !validId(threadId) || (messageId !== null && !validId(messageId))) {
     return unknown();
   }
   try {
@@ -358,7 +373,9 @@ export async function workResult(host, target = {}, signal) {
         !ownsThread(host, projection.thread) || !Array.isArray(projection.runs)) {
       return unknown();
     }
-    if (projection.runs.filter(run => run?.threadId === threadId && run.userMessageId === messageId).length !== 1) return unknown();
+    // A null receipt is a thread adopted without sending an initial message.
+    if (messageId === null ? projection.thread.applicationAgent :
+        projection.runs.filter(run => run?.threadId === threadId && run.userMessageId === messageId).length !== 1) return unknown();
     // A matter is the whole thread: its current run is the live one, otherwise the latest.
     // Every turn counts, including those the person writes in the thread itself.
     const runs = projection.runs.filter(run => run?.threadId === threadId && validId(run.id) && run.status !== "rolled_back" &&
@@ -366,6 +383,9 @@ export async function workResult(host, target = {}, signal) {
     // A named run is found even when it was cancelled before it started or rolled back.
     const run = target.runId ? projection.runs.find(run => run?.threadId === threadId && run.id === target.runId)
       : runs.findLast(run => run.status === "waiting" || (ACTIVE_STATUSES.has(run.status) && run.status !== "queued")) ?? runs.at(-1);
+    if (!run && messageId === null && !target.runId && await verifyAccess(host, generation, signal) != null) {
+      return { runId: null, status: "idle" };
+    }
     if (!run) return unknown();
     // Only the newest run asked for a report can owe it, and the report belongs to exactly one
     // run: the one executing when it was submitted, which is the asked run or a later turn
@@ -397,7 +417,7 @@ export async function workResult(host, target = {}, signal) {
     const identity = { ...(inputs.size && { inputs: Array.from(inputs, ([id, asked]) => ({ id, asked })) }),
       runId: run.id, userMessageId: run.userMessageId, asked: !!run.outputSchema, ...(report && { report }),
       ...(continues && { continues }),
-      ...(!target.runId && !target.statusOnly && { runs: runs.slice(known + 1).map(candidate => candidate.id) }) };
+      ...(!target.runId && !target.statusOnly && { runs: messageId === null && !target.after ? [run.id] : runs.slice(known + 1).map(candidate => candidate.id) }) };
     // Message-mode questions can survive the provider turn. They don't make a
     // completed run steerable via the status-only job controls.
     const canWait = run.status === "waiting" || ACTIVE_STATUSES.has(run.status) ||

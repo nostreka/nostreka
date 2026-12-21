@@ -117,6 +117,30 @@ test("a matter wakes Tet for a stale revision, an earlier failed run or a reques
   assert.equal(posts, 0);
 });
 
+// Two simultaneous adoptions must not create two cards, replay an old result or issue two receipts.
+test("an existing thread has one person-led matter even when adopted twice", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000), space = "personal", wakes = [];
+  const ref = { source: "seszat", environmentId: "work", threadId: "plan" };
+  let receipts = 0;
+  const matters = createMatters(db, {
+    home: { ready: true }, changed() {}, now: () => 0, updateWake: () => new Date(60000).toISOString(),
+    allowed: () => true, jobInSpace: () => true, recent: () => ({}), startEvent: (_, event) => wakes.push(event),
+    jobResult: () => ({ runId: "done", userMessageId: "direct", status: "completed", asked: true, answer: "Old result" }),
+  });
+  const adopt = () => matters.adopt(space, { messageId: crypto.randomUUID() }, ref, "Worker", false, signal, () => {
+    receipts++;
+    return { title: "Plan", agent: "Codex", messageId: null };
+  });
+  const [first, second] = await Promise.all([adopt(), adopt()]);
+  assert.equal(first.id, second.id);
+  assert.equal(receipts, 1);
+  assert.equal(first.driver, "person");
+  assert.equal(matters.contactWork(() => true).matters.length, 1);
+  assert.equal(matters.read(space, first.id).runs[0].reportRequired, false);
+  assert.equal(wakes.length, 0);
+});
+
 // A standing matter that a scheduled review writes to must wake Tet with each report the review asks for, even after a
 // week of rest, while the person's own turns and the quiet days in between stay silent.
 test("a report another agent asks for in the matter's thread wakes Tet once, even after the matter rested", async () => {

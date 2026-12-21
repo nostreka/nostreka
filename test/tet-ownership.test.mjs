@@ -9,6 +9,7 @@ import { listThreads, sourceThread } from "../build/seszat/tet/lineage.mjs";
 import { createMemory } from "../build/seszat/tet/memory.mjs";
 import { createEmbeddings } from "../build/seszat/tet/embeddings.mjs";
 import { serveWork } from "../build/seszat/connect/work.mjs";
+import { agentThreads } from "../build/seszat/tet/threads.mjs";
 import { workHosts } from "../build/seszat/tet/work-hosts.mjs";
 
 // Operator visibility, explicit sharing and a stale Personal binding must not put another person's job into a prompt.
@@ -443,6 +444,7 @@ function pairedWorkHost(t, readers, db, { sent = [], snapshots = [] } = {}) {
     getDescriptor: async () => ({ environmentId: "work" }),
     getSessionState: async () => ({ authenticated: true, scopes: ["orchestration:read"] }),
     threads: {
+      get: async id => ({ thread: thread(id) }),
       list: async () => { lists++; return threads; },
       // An engine without scoped search returns matches from every thread.
       search: async ({ query }) => ({ matches: messages.filter(({ message }) => message.text.toLowerCase().includes(query))
@@ -477,6 +479,7 @@ function pairedWorkHost(t, readers, db, { sent = [], snapshots = [] } = {}) {
   t.after(() => { work.close(); server.onclose(); });
   const route = { id: "hephaistos", side: "device", service: "tools" };
   return {
+    work,
     connect: () => connect(route, device, () => true),
     // Losing the Connect control connection removes every route without revoking any of them.
     drop: () => disconnect(route, true),
@@ -488,6 +491,36 @@ function pairedWorkHost(t, readers, db, { sent = [], snapshots = [] } = {}) {
     } }, () => true),
   };
 }
+
+// A shared host must check ownership before issuing a job receipt, even for an ID supplied directly.
+test("agent history and adoption share ownership and Space limits", async t => {
+  using db = new DatabaseSync(":memory:");
+  const readers = new Map([["home", tetOnlyHome()]]);
+  const lib = createLibrary(db, ref => sourceThread(readers, ref));
+  const { id } = lib.createSpace({ name: "Case", visibleToOthers: false });
+  lib.assign({ source: "seszat", environmentId: "work", threadId: "hidden" }, id);
+  const peer = pairedWorkHost(t, readers, db);
+  await peer.connect();
+  const threads = agentThreads({ readers, work: peer.work, lib, conversation: { isContact: () => false } });
+  const signal = AbortSignal.timeout(5000);
+  const { threads: visible } = await threads.list("personal", {}, signal);
+  assert.deepEqual(visible.map(row => row.threadId), ["mine"]);
+  const mine = { environmentId: "work", threadId: "mine" };
+  const page = await threads.read("personal", mine, signal);
+  assert.deepEqual(page.messages.map(row => row.text), ["Kupiłem akumulatory"]);
+  const older = await threads.read("personal", { ...mine, ...page.older }, signal);
+  assert.deepEqual(older.messages.map(row => row.text), ["Do ławki użyję wiertarki D-17"]);
+  await assert.rejects(threads.read("personal", { ...mine, threadId: "hidden" }, signal), { status: 403 });
+  const fields = { space: "personal", commandId: crypto.randomUUID(), threadId: "theirs" };
+  const call = (action, params) => peer.work.call("work", action, params, signal);
+  await assert.rejects(call("adopt", fields), { status: 403 });
+  assert.deepEqual(await call("jobs", fields), []);
+  fields.threadId = "mine";
+  assert.equal((await call("adopt", fields)).messageId, null);
+  assert.deepEqual(await call("result", { ...fields, messageId: null }), { runId: null, status: "idle" });
+  await peer.connectOld();
+  await assert.rejects(threads.find("personal", { ...mine, environmentId: "old" }, signal), /Update the work host/);
+});
 
 // A --tet-only home read history only from its configured SDK hosts, so Tet's memory missed every work-host thread.
 test("Tet searches and pages the person's own work-host threads through Connect, never another person's or a hidden Space's", async t => {

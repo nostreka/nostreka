@@ -47,7 +47,7 @@ const day = 24 * 60 * minute;
 const runStatuses = ["working", "waiting", "completed", "failed", "cancelled"];
 const settled = status => ["completed", "failed", "cancelled"].includes(status);
 // Whether the matter's current run still runs. Rows saved before matters had no runs.
-const running = data => !settled(data.runs?.find(run => run.runId === data.runId)?.status);
+const running = data => data.state !== "idle" && !settled(data.runs?.find(run => run.runId === data.runId)?.status);
 const unsettled = change => !change.acknowledged && !change.returned;
 const openWrites = data => (data.changes ?? []).some(change => !change.stop && unsettled(change));
 // Nothing is judged while a write or a stop may still change the outcome.
@@ -233,7 +233,7 @@ export function createMatters(db, {
       if (canStop) jobThreads.push({ environmentId, threadId });
       const current = runs?.find(run => run.runId === runId);
       const waiting = ["approval", "question", "takeover"].includes(state);
-      Object.assign(card, { title, thread: work.ref, runId, stopping, driver: data.driver ?? "tet",
+      Object.assign(card, { title, thread: work.ref, runId, stopping, driver: data.driver ?? "tet", adopted: data.adopted,
         request: waiting && !stopping ? JSON.parse(row.checkpoint)?.card : undefined,
         report: current?.report, result: current?.delivered && current.files?.length ? resultEvent(id, runId) : undefined,
         // A stopped run owes nothing; only a run that ended on its own can miss its report.
@@ -299,7 +299,7 @@ export function createMatters(db, {
     const { title, brief, work, runs = [], changes = [] } = data;
     const run = runs.find(entry => entry.runId === data.runId);
     if (tet && run && settled(run.status) && !openWrites(data) && data.seen !== run.runId) note(id, "$.seen", run.runId);
-    return { id, title, brief, driver: data.driver ?? "tet", state: view(row).state, thread: work.ref, risk: row.risk,
+    return { id, title, brief, driver: data.driver ?? "tet", adopted: data.adopted, state: view(row).state, thread: work.ref, risk: row.risk,
       request: JSON.parse(row.checkpoint)?.card ?? null, runs,
       writes: changes.map(({ revision, text, stop, answer, acknowledged, returned, runId }) =>
         ({ ...(revision && !stop && { revision }), ...(stop ? { stop: true } : { text }), ...(answer && { answer: true }),
@@ -383,7 +383,8 @@ export function createMatters(db, {
       if (!supports(data.work.ref.environmentId)) fail(503, "Update the work host to run matters.");
       // A direct reply may have arrived after the last poll, including during an event turn.
       const latest = await jobResult(s, data.work, signal, { after: data.runId });
-      if (!current(row) || !latest.runId || !runStatuses.includes(latest.status)) fail(409, "Work changed.");
+      const empty = data.adopted && latest.status === "idle";
+      if (!current(row) || (!empty && (!latest.runId || !runStatuses.includes(latest.status)))) fail(409, "Work changed.");
       if (observeDriver(data, latest)) {
         row = saveJob(row, data, row.risk);
         changed();
@@ -546,7 +547,7 @@ export function createMatters(db, {
       const continues = item.continues ?? (answered ? runs[runs.indexOf(run) - 1]?.runId : undefined);
       const owed = !!runs.find(entry => entry.runId === continues)?.reportRequired;
       // A scheduled report from another agent does not transfer control.
-      const outside = !!item.asked && !!item.userMessageId && !sent.has(item.userMessageId) && !continues;
+      const outside = !data.adopted && !!item.asked && !!item.userMessageId && !sent.has(item.userMessageId) && !continues;
       const next = { ...run, status: item.status, reportRequired: data.driver !== "person" &&
           (!!item.asked || sent.has(item.userMessageId) || owed),
         ...(data.driver === "person" && item.answer && { answer: item.answer.slice(0, 4000) }),
@@ -572,6 +573,50 @@ export function createMatters(db, {
   function idle(data) {
     const since = now() - (data.endedAt?.at ?? now());
     return since > 7 * day ? null : Math.min(60 * minute, Math.max(minute, since));
+  }
+
+  // Adoption is a receipt for the existing thread, not a launch. Serialize concurrent
+  // requests by thread until there is a matter, then use its ordinary command queue.
+  async function adopt(s, origin, ref, host, tellResult, signal, register) {
+    const id = jobRow(s, ref)?.id ?? hash(["adopt", ref]);
+    return serial(id, async () => {
+      if (!await allowed(s, origin) || !jobInSpace(s, ref)) fail(403, "Agent thread unavailable.");
+      signal.throwIfAborted();
+      const existing = jobRow(s, ref);
+      if (existing) {
+        if (existing.status === "active" || existing.status === "delivered") {
+          const data = JSON.parse(existing.data);
+          if (tellResult) data.tell = true;
+          await checkOne(saveJob(existing, data, existing.risk), signal);
+          await confirmWake();
+        }
+        return view(get(existing.id));
+      }
+      if (get(id)) fail(409, "This agent thread moved to another Space.");
+      const { title, agent, messageId } = await register();
+      const work = { ref, messageId };
+      const result = await jobResult(s, work, signal);
+      signal.throwIfAborted();
+      if (!await allowed(s, origin) || !jobInSpace(s, ref)) fail(403, "Agent thread unavailable.");
+      if (result.status !== "idle" && (!result.runId || !runStatuses.includes(result.status))) fail(503, "Cannot verify the agent’s current run.");
+      const data = { title, work, driver: "person", adopted: { agent, host }, cardAt: now(), state: "idle",
+        tell: tellResult && ["working", "waiting"].includes(result.status) };
+      if (result.runId) {
+        // Earlier runs, including an already settled result, predate this commitment.
+        record(data, { ...result, runs: [result.runId] }, result);
+        if (settled(result.status)) data.runs[0].delivered = true;
+      }
+      const row = put(id, "job", s, origin, data, now() + jobInterval, pendingCard(id, data, result));
+      changed();
+      await confirmWake();
+      return view(row);
+    });
+  }
+
+  function pendingCard(id, data, result) {
+    if (result.status !== "waiting" || !result.request || stopped(data)) return null;
+    const key = requestKey(result);
+    return { key, card: { ...result.request, id: hash([id, key]), job: data.title } };
   }
 
   // Save the return route and confirm a wake before dispatch. Recovery only
@@ -941,10 +986,10 @@ export function createMatters(db, {
         forgetFiles(row.id);
         return advance(row, "deleted", 0, null);
       }
+      if (data.adopted && result.status === "idle") return advance(row, "active", minute, null);
       if (!result.runId || !runStatuses.includes(result.status)) throw new Error("Missing work result.");
-      const key = result.status === "waiting" && result.request && requestKey(result);
-      const waitingId = key ? hash([row.id, key]) : null;
-      let updated = await reconcile(s, data, signal, waitingId);
+      const pending = pendingCard(row.id, data, result);
+      let updated = await reconcile(s, data, signal, pending?.card.id ?? null);
       updated = record(data, result, result) || updated;
       // A stop whose acknowledgement was lost is settled by its run: a cancelled run means it landed,
       // any other end means it came too late. A stop still in flight keeps waiting.
@@ -979,7 +1024,6 @@ export function createMatters(db, {
         }
       }
       // The card is the only place a matter's requests and results appear. Publish the current request with its state.
-      const pending = waitingId && !stopped(data) ? { key, card: { ...result.request, id: waitingId, job: data.title } } : null;
       const requestChanged = pending?.card.id !== previous?.card?.id;
       if (requestChanged && pending) data.cardAt = now();
       if (updated || requestChanged || subject !== result) {
@@ -1217,7 +1261,14 @@ export function createMatters(db, {
     return due == null ? event : event == null ? due : Math.min(due, event);
   }
 
-  return { list, add, launch, write, stop, read, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, ideas,
+  function agentMatter(id) {
+    const row = get(id);
+    if (row?.kind !== "job") return;
+    const data = JSON.parse(row.data);
+    if (data.adopted && data.work) return { space: row.spaceId, ref: data.work.ref };
+  }
+
+  return { list, add, launch, adopt, agentMatter, write, stop, read, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, ideas,
     onCard, contactWork,
     personDrives: (s, id) => JSON.parse(matterRow(s, id).data).driver === "person",
     cardStates(since = 0) {

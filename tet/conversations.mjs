@@ -5,7 +5,7 @@ import { readHosts } from "../shared/transport.mjs";
 import { outgoing, replySelection } from "../client/transcript.mjs";
 import { listThreads } from "./lineage.mjs";
 import { available } from "./catalog.mjs";
-import { jobRows, jobSummary, reportSchema, settledJob, stopWork, workBrief, workResult, writeWork, writtenMessage } from "./jobs.mjs";
+import { adoptWork, jobRows, jobSummary, reportSchema, settledJob, stopWork, workBrief, workResult, writeWork, writtenMessage } from "./jobs.mjs";
 
 export function memoryContext({ answer, citations, gaps }) {
   // The investigation and adjacent excerpts never become a second transcript.
@@ -411,6 +411,16 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     });
   }
 
+  async function adopt(s, ref, commandId, signal) {
+    const { environmentId, threadId } = ref;
+    const agent = await adoptWork(catalog.requireAccess(s, ref), threadId, signal);
+    available(lib.spaceOf(ref) === s && !isContact(ref));
+    const post = sql.get`SELECT messageId FROM tet_posts WHERE kind='work' AND threadId=${threadId}`;
+    if (!post) sql.run`INSERT INTO tet_posts(commandId,spaceId,kind,threadId,messageId,delivered) VALUES (${commandId},${s},'work',${threadId},NULL,1)`;
+    sql.run`INSERT OR IGNORE INTO tet_work(environmentId,threadId,runId) VALUES (${environmentId},${threadId},NULL)`;
+    return { ...agent, messageId: post?.messageId ?? null };
+  }
+
   async function job(s, ref, thread, signal) {
     const { environmentId, threadId } = ref;
     const host = hosts.get(environmentId);
@@ -473,5 +483,5 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     await stopWork(host, ref.threadId, current, commandId);
     changed();
   }
-  return { contact, personPost, storeFile, storeNotice, jobFiles, jobFile, forgetFiles, isContact, history, prior, prepare, outcome, submit, answer, withdraw, deliver, job, jobs, control };
+  return { contact, personPost, storeFile, storeNotice, jobFiles, jobFile, forgetFiles, isContact, history, prior, prepare, outcome, submit, answer, withdraw, deliver, adopt, job, jobs, control };
 }

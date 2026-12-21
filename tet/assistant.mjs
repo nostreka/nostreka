@@ -13,6 +13,7 @@ import { answerWork, workFile, workResult } from "./jobs.mjs";
 import { ownsThread } from "./lineage.mjs";
 import { createPages } from "./pages.mjs";
 import { createPeople } from "./people.mjs";
+import { agentThreads } from "./threads.mjs";
 import { createMatters, resultPrefix } from "./matters.mjs";
 import { createTaskReviews } from "./task-reviews.mjs";
 import { createGitSourceManager, validateRepoUrl } from "../shared/git-sources.mjs";
@@ -514,7 +515,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       return same(conversation.contact() ?? {}, ref);
     }
     if (conversation.isContact(ref)) {
-      if (!sql.get`SELECT 1 FROM tet_posts WHERE spaceId=${s} AND kind='tet' AND threadId=${ref.threadId} AND messageId=${ref.messageId}`) {
+      const source = ref.requestedIn ?? s;
+      if (!sql.get`SELECT 1 FROM tet_posts JOIN lib_access ON reader=spaceId
+        WHERE spaceId=${source} AND source=${s} AND kind='tet' AND threadId=${ref.threadId} AND messageId=${ref.messageId}`) {
         return false;
       }
       await catalog.message("personal", ref);
@@ -664,6 +667,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     fail(503, "The original job has not been confirmed.");
   }
 
+  const threads = agentThreads({ readers, work, lib, conversation });
   const matters = createMatters(db, {
     home, integrations, changed, deliver, storeFiles, startEvent, eventResult, allowed, jobResult, recent, quietHours: config.quietHours,
     contact: () => conversation.contact(),
@@ -1011,7 +1015,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       open.some(matter => matter.work && same(matter.work.ref, item) && lib.spaceOf(item) === s);
   }
 
-  async function perform(s, ref, words, name, args, id, signal, attachments = [], event) {
+  async function perform(s, ref, words, name, args, id, signal, attachments = [], event, matterSpace = s) {
     const commandId = command(id);
     let subject;
     if (name === "ask_person" || name === "answer_person") {
@@ -1022,6 +1026,18 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     } else if (name === "start_matter") {
       subject = work.list().find(row => row.environmentId === args.environmentId && row.ready);
       if (!subject) fail(503, "This work host is not ready. Check home for a ready host or tell the person the work has to wait.");
+      if (args.threadId) {
+        const { ref: thread } = await threads.find(s, args, signal);
+        const space = lib.spaceOf(thread);
+        const origin = { ...ref, requestedIn: s };
+        checkLatest(ref);
+        return matters.adopt(space, origin, thread, subject.name, args.tell, signal, () => {
+          checkLatest(ref);
+          if (!lib.canRead(s, thread) || lib.spaceOf(thread) !== space) fail(403, "Agent thread unavailable.");
+          return thread.environmentId === home.environmentId ? conversation.adopt(space, thread, commandId, signal) :
+            work.call(thread.environmentId, "adopt", { space, threadId: thread.threadId, commandId }, signal);
+        });
+      }
       if (!subject.result) fail(503, "Update the work host to run matters.");
     } else if (name === "watch_release") subject = watches.feeds.find(row => row.id === args.feedId);
     if (!subject && (name === "change_matter" || name === "watch_release")) fail(404, "Target unavailable here.");
@@ -1080,9 +1096,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
           "they can reply to it directly on its card or ask you to arrange something with it." } : started;
       }
       case "write_to_matter":
-        return matters.write(s, { id: args.id, text: args.text, answers: args.answers, answer: args.answer,
+        return matters.write(matterSpace, { id: args.id, text: args.text, answers: args.answers, answer: args.answer,
           handBack: args.handBack, event: !!event, files, commandId, tell: args.tell }, ref, signal);
-      case "stop_matter": return matters.stop(s, { id: args.id, commandId }, ref, signal);
+      case "stop_matter": return matters.stop(matterSpace, { id: args.id, commandId }, ref, signal);
       case "model_routing": return updateModelRouting(args, signal);
       case "connect_integration": {
         const entry = integrations.setup({ spaces: [s], ...args });
@@ -1212,6 +1228,14 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     // The run already identifies this matter. Resolve the reference before signing a write.
     if (event?.kind === "matter" && args.id === "current" && (name === "read_matter" || name === "write_to_matter"))
       args.id = subject;
+    const adopted = ["write_to_matter", "stop_matter", "read_matter"].includes(name) && matters.agentMatter(args.id);
+    if (target?.context?.guest && (adopted || name === "threads" || (name === "start_matter" && args.threadId))) {
+      fail(403, "Use your own Tet home.");
+    }
+    if (adopted) {
+      if (!lib.canRead(s, adopted.ref)) fail(403, "Agent thread unavailable in this Space.");
+      if (change && (event || args.handBack)) fail(403, "The person leads this agent thread. Only write or stop at their request.");
+    }
     if (name === "say" || name === "defer") {
       if (!event) fail(403, "Only an event turn can say or defer.");
       const agent = await register();
@@ -1254,7 +1278,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       if (done) return JSON.parse(done.result);
       if (pending.has(id)) return pending.get(id);
       checkLatest(ref);
-      const action = perform(s, ref, words, name, args, id, signal, target?.attachments, event).then(result => {
+      const action = perform(s, ref, words, name, args, id, signal, target?.attachments, event, adopted?.space).then(result => {
         sql.run`INSERT INTO tet_receipts VALUES (${id},${JSON.stringify(result)})`;
         return result;
       }).finally(() => pending.delete(id));
@@ -1274,19 +1298,24 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         const helperSpaces = ownerTurn ? helpers.visible(s).map(({ id, name, kataProject }) => ({ id, name, kataProject })) : undefined;
         return { ...data, helpers: panel.helpers, helperSpaces, watches: watchesVisible, jobs };
       }
+      case "threads": {
+        const result = await (args.threadId ? threads.read(s, args, signal) : threads.list(s, args, signal));
+        recordReadThreads(result.threads?.map(row => liveRef(row.environmentId, row.threadId)) ?? [result]);
+        return result;
+      }
       case "read_matter": {
         const idea = matters.ideas.read(s, args.id);
         if (idea) return readIdea(s, ref, idea, signal);
         const id = sql.get`SELECT subject FROM tet_events WHERE eventId=${args.id} AND spaceId=${s}
           AND kind='matter' AND status='said'`?.subject ?? args.id;
-        const matter = matters.read(s, id, !event);
+        const matter = matters.read(adopted?.space ?? s, id, !event);
         recordReadThreads([matter.thread]);
         // Every read costs a model call. A third read of an unchanged matter in one turn only waits for it.
         if (thisTurn) {
           const key = digest(matter), reads = turn.reads ??= new Map();
           reads.set(key, (reads.get(key) ?? 0) + 1);
           if (reads.get(key) > 2) {
-            fail(409, "This matter has not changed since you read it. " + (!event && matters.tell(s, id)
+            fail(409, "This matter has not changed since you read it. " + (!event && matters.tell(adopted?.space ?? s, id)
               ? "Stop waiting for it: tell the person in one sentence that you will come back with the result and end your turn. The home wakes you when it settles."
               : "Use what you already read."));
           }

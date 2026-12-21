@@ -36,12 +36,13 @@ async function cardAction(action) {
 }
 
 const labels = {
-  working: t("Working", "Pracuje"), done: t("Done", "Gotowe"),
+  idle: t("Idle", "Bezczynny"), working: t("Working", "Pracuje"), done: t("Done", "Gotowe"),
   failed: t("Failed", "Nie udało się"), cancelled: t("Interrupted", "Przerwane"),
 };
 const waiting = t("Waiting for you", "Czeka na Ciebie");
-const reply = t("Reply to the helper…", "Odpowiedz pomocnikowi…");
-const editor = { id: "reply", reply, questions: [{ id: "text", question: reply, options: [] }] };
+const replyEditor = reply => ({ id: "reply", reply, questions: [{ id: "text", question: reply, options: [] }] });
+const helperEditor = replyEditor(t("Reply to the helper…", "Odpowiedz pomocnikowi…"));
+const agentEditor = replyEditor(t("Reply to the agent…", "Odpowiedz agentowi…"));
 
 // The home dates attention changes, not polls. Keep the previous position while
 // writing or streaming, but always show the current contents and request ID.
@@ -101,8 +102,11 @@ export function MatterCard({ row: { matter, older }, state, links, openTab }) {
       {t("Open", "Otwórz")}</button>
   </article>;
   const tab = state.threadTabs?.find(t => t.job?.threadId === thread.threadId && t.job.environmentId === thread.environmentId);
-  const heading = <><strong className="grow">{matter.driver === "person" ? t("You lead", "Ty prowadzisz") :
-    t("Tet’s helper", "Pomocnik Teta")} · <bdi>{title}</bdi></strong>
+  const { adopted } = matter;
+  const editor = matter.driver === "person" ? agentEditor : helperEditor;
+  const heading = <><strong className="grow">
+    {adopted && <><bdi>{adopted.agent}</bdi> {t("on", "na")} <bdi>{adopted.host}</bdi> · </>}
+    {matter.driver === "person" ? t("You lead", "Ty prowadzisz") : t("Tet’s helper", "Pomocnik Teta")} · <bdi>{title}</bdi></strong>
     <span role="status">{label}</span></>;
   const question = status === "question" && pending?.kind === "question" ? pending : editor;
   const liveQuestion = pending?.kind === "question" && !pending.dismissible;
@@ -143,11 +147,11 @@ export function MatterCard({ row: { matter, older }, state, links, openTab }) {
             <Globe />{t("Take over page", "Przejmij stronę")}</button>
           {!tab && <small>{t("Page unavailable", "Strona niedostępna")}</small>}
           {tab && <button className="secondary" disabled={disabled}
-            onClick={e => run(e.currentTarget, () => send({ text: t("The page is yours again.", "Oddaję stronę pomocnikowi.") }))}>
-            {t("Hand back to helper", "Oddaj pomocnikowi")}</button>}
+            onClick={e => run(e.currentTarget, () => send({ text: t("The page is yours again.", "Oddaję stronę.") }))}>
+            {adopted ? t("Hand back to agent", "Oddaj agentowi") : t("Hand back to helper", "Oddaj pomocnikowi")}</button>}
         </div>
         {tab && <small>{t("Release control on the page first, then hand it back here.",
-          "Najpierw oddaj sterowanie na stronie, potem wróć tutaj i wybierz „Oddaj pomocnikowi”.")}</small>}
+          "Najpierw oddaj sterowanie na stronie, potem wróć tutaj i przekaż ją z powrotem.")}</small>}
       </>}
       {!matter.stopping && status !== "cancelled" && <Pending key={question.id} expanded item={question}
         answers={question === editor ? drafts : undefined} state={state} links={links}

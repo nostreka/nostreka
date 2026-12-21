@@ -21,7 +21,7 @@ import {
   createOwnerLibraryController,
   migrateLegacyLocalGuidance,
 } from "../shared/owner-library.mjs";
-import { createSkills, evaluateAgentGuidanceEdit, remembering, role } from "./skills.mjs";
+import { createSkills, evaluateAgentGuidanceEdit, role } from "./skills.mjs";
 import { parseCall, tools } from "./tools.mjs";
 
 const agentId = "tet";
@@ -304,7 +304,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     registration ??= Promise.resolve().then(() => home.client.applicationAgents.register({ agentId, installationKey,
       turnContext: "application", idleTimeoutMs: sessionIdleMs,
       webSearch: true, requestUserInput: true, tools,
-      instructions: role + "\n" + remembering[config.allowBackgroundInference === true ? "on" : "off"] }, invoke)).catch(() => {
+      instructions: role }, invoke)).catch(() => {
       registration = null;
       fail(503, "Tet could not register with the home host. Your draft is still here.");
     });
@@ -699,7 +699,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   // What Tet knows of Space s besides its pages and guidance, for a turn's context and the home tool.
   // Integration actions carry their receipts, so an approval or a decline on a card reaches Tet's next turn.
   function spaceState(s) {
-    return { space: lib.spaces().find(space => space.id === s).name, initiative: matters.initiative(s), people: people.list(s),
+    return { space: lib.spaces().find(space => space.id === s).name, memory: pages.state(s), initiative: matters.initiative(s), people: people.list(s),
       integrations: integrations.list(s).map(({ id, name, observer, needsSignIn }) => ({ id, name, observer, needsSignIn })),
       releaseFeeds: watches.feeds, workHosts: work.list(), matters: matters.list(s),
       actions: integrations.actions(spaceId => spaceId === s, 10).filter(row => row.spaceId === s).map(({ id, summary, status, outcome }) =>
@@ -730,6 +730,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     const payload = {
       ...prefix,
       "Co u ciebie": state["Co u ciebie"],
+      memory: state.memory,
       ...(followUp && { followUp }),
       initiative: state.initiative,
       people: state.people,
@@ -757,7 +758,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       ({ id, feedId, status, risk }));
     encoded = JSON.stringify(payload);
     if (utf8Bytes(encoded) <= budget) return sent(encoded);
-    return { text: JSON.stringify({ ...prefix, "Co u ciebie": state["Co u ciebie"], ...(followUp && { followUp }), note: "Call home for this Space's sources." }), matters: [] };
+    return { text: JSON.stringify({ ...prefix, "Co u ciebie": state["Co u ciebie"], memory: state.memory, ...(followUp && { followUp }),
+      note: "Call home for this Space's sources." }), matters: [] };
   }
 
   function buildWarmDelta(prev, next, newEvents, messageTail, followUp) {
@@ -771,7 +773,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     if (promisesDelta) delta.openPromises = promisesDelta;
     const actionsDelta = diffById(prev?.actions, next.actions);
     if (actionsDelta) delta.actions = actionsDelta;
-    for (const key of ["initiative", "people", "integrations", "releaseFeeds", "workHosts"]) {
+    for (const key of ["memory", "initiative", "people", "integrations", "releaseFeeds", "workHosts"]) {
       if (JSON.stringify(prev?.[key] ?? null) !== JSON.stringify(next[key] ?? null)) {
         delta[key] = next[key];
       }
@@ -798,6 +800,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     const summary = {
       ...(followUp && { followUp }),
       "Co u ciebie": delta["Co u ciebie"],
+      memory: delta.memory,
       ...(newEvents.length && { newEvents: newEvents.map(({ id, eventId, text }) => ({ id, eventId, text: text.slice(0, 100) })) }),
       changed: Object.keys(delta),
       note: "Call home for updated state.",

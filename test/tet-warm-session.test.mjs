@@ -271,7 +271,7 @@ test("memory pages follow the prefix, warm tail and Space access", async t => {
       messages: [{ role: "user", author: "You", id: page, text: texts.join(" "), createdAt: "2026-04-04T11:00:00Z" }] }, { spaceId: space.id });
     h.home.client.rpc = async (_, { prompt }) => {
       const { records } = JSON.parse(prompt.split("\n").at(-1));
-      return { output: { remove: [], add: texts.map(text => ({ page, text, tentative: page === "current", evidence: [records[0].number] })) } };
+      return { output: { remove: [], add: texts.map(text => ({ page, text, tentative: page === "current", asked: false, evidence: [records[0].number] })) } };
     };
     await assistant.pages.sync();
   };
@@ -327,7 +327,7 @@ test("memory rechecks the owner and sources before committing a pass", async t =
     calls.push([complexity, ...records.map(r => r.data)]);
     if (calls.length === 1) throw Error("offline");
     threads.delete("notes");
-    return { output: { remove: [], add: [{ page: "about", text: "Gdańsk", tentative: false, evidence: [1] }] } };
+    return { output: { remove: [], add: [{ page: "about", text: "Gdańsk", tentative: false, asked: false, evidence: [1] }] } };
   };
   await assistant.pages.sync();
   now += 60_000;
@@ -370,7 +370,7 @@ test("memory preserves the selected claim through an outage and an unchanged pas
   const { pages } = assistant;
   const visit = () => pages.view("personal", { forOwner: true });
   h.home.client.rpc = async () => ({ output: { remove: [], add: ["about", "current"].map(page =>
-    ({ page, text, tentative: false, evidence: [1] })) } });
+    ({ page, text, tentative: false, asked: false, evidence: [1] })) } });
   await pages.sync();
   const { revision, claims } = visit();
   assert.equal(claims.length, 2);
@@ -415,32 +415,104 @@ test("memory preserves the selected claim through an outage and an unchanged pas
   assert.deepEqual(visit().claims, []);
 });
 
-// An explicit request to remember must reach the maintainer right after it is sent, not wait for the nightly pass.
-test("memory reads a request to remember at once", async t => {
+// Common Polish requests ("zanotuj", "miej na uwadze", "od teraz pamiętaj") waited for the nightly pass, and Tet confirmed
+// every request as saved. The reader must wake at once, and each turn must tell Tet whether memory has caught up.
+test("memory reads a request to remember at once and tells Tet whether it is kept yet", async t => {
   using db = new DatabaseSync(":memory:");
   const threadMessages = [];
-  const h = makeHarness(db, { threadMessages, config: { allowBackgroundInference: true } });
+  let now = Date.parse("2026-12-18T14:25:42Z");
+  const h = makeHarness(db, { threadMessages, clock: () => now, config: { allowBackgroundInference: true } });
   const sdk = h.home.client.threads;
   const { create, send } = sdk;
   const post = (threadId, { messageId, text }) => threadMessages.push({ id: messageId, threadId, role: "user", createdBy: "user",
-    text, createdAt: new Date().toJSON() });
+    text, createdAt: new Date(now).toJSON() });
   sdk.create = async params => { await create(params); post(params.threadId, params.initialMessage); };
   sdk.send = async (threadId, payload) => { await send(threadId, payload); post(threadId, payload); };
   const assistant = h.makeAgent();
   t.after(() => assistant.close());
   const records = [];
+  let reader = Promise.withResolvers();
+  reader.resolve();
   h.home.client.rpc = async (_, { prompt }) => {
     records.push(...JSON.parse(prompt.split("\n").at(-1)).records.map(r => r.data));
+    await reader.promise;
     return { output: { remove: [], add: [] } };
   };
   await assistant.pages.sync();
-  const say = text => h.conversation.submit("personal", "tet", { commandId: randomUUID(), text }, t.signal, assistant);
-  await say("Ile kosztują trzy puszki po 84 zł?");
+  const say = async (text, space = "personal") => {
+    const { ref, messageId } = await h.conversation.submit(space, "tet", { commandId: randomUUID(), text }, t.signal, assistant);
+    const { context } = await h.invoke({ threadId: ref.threadId, runId: messageId, userMessageId: messageId,
+      name: "seszat_turn_context", arguments: { sessionState: "fresh" }, signal: t.signal });
+    return JSON.parse(context).memory;
+  };
+  const idle = await say("Ile kosztują trzy puszki po 84 zł?");
   await assistant.pages.sync();
   assert.deepEqual(records, []);
-  await say("Zapamiętaj, że podlewam pomidory we wtorki i soboty.");
+  for (const text of ["Zanotuj, że Staś ma pianino w środy.", "Miej na uwadze, że nie jem orzechów.",
+    "Od teraz pamiętaj, że kawę piję bez cukru."]) {
+    reader = Promise.withResolvers();
+    const state = await say(text);
+    reader.resolve();
+    await assistant.pages.sync();
+    assert.ok(records.includes(text), text);
+    assert.equal(state, "writing");
+  }
+  assert.equal(idle, "current");
+  assert.equal(assistant.pages.state("personal"), "current");
+  h.home.client.rpc = async () => { throw Error("offline"); };
+  await say("Zapamiętaj, że podlewam pomidory we wtorki.");
   await assistant.pages.sync();
-  assert.ok(records.some(text => text.startsWith("Zapamiętaj, że podlewam pomidory")));
+  assert.equal(await say("Ile to razem?"), "delayed");
+  const garden = h.lib.createSpace({ name: "Ogród" });
+  h.lib.updateSpace(garden.id, { visibleToOthers: false });
+  assert.equal(await say("Zapamiętaj, że grządki są za szopą.", garden.id), "off");
+});
+
+// A full page silently dropped the claim the person asked to remember and still marked the message as read.
+test("a claim that does not fit waits for room and never displaces an asked claim", async t => {
+  using db = new DatabaseSync(":memory:");
+  let now = Date.parse("2026-12-18T14:25:42Z");
+  const h = makeHarness(db, { clock: () => now, config: { allowBackgroundInference: true } });
+  const agent = h.makeAgent();
+  t.after(() => agent.close());
+  const { pages } = agent;
+  const note = text => h.lib.importConversation({ source: "chatgpt", environmentId: "home", threadId: randomUUID(), title: "Notatki",
+    messages: [{ role: "user", author: "You", id: randomUUID(), text, createdAt: new Date(now).toJSON() }] });
+  const inputs = [], answers = [];
+  h.home.client.rpc = async (_, { prompt }) => {
+    inputs.push(JSON.parse(prompt.split("\n").at(-1)));
+    return { output: answers.shift()(inputs.at(-1)) };
+  };
+  const claim = (text, asked, evidence) => ({ page: "current", text, tentative: false, asked, evidence });
+  const filler = "ą".repeat(190);
+  note("Zapamiętaj, że w piątki odbieram Stasia. Remontuję łazienkę, sadzę ogród i naprawiam rower.");
+  answers.push(({ records: [r] }) => ({ remove: [], add: [claim("Odbierasz Stasia w piątki. " + filler, true, [r.number]),
+    ...["Remontujesz łazienkę. ", "Sadzisz ogród. ", "Naprawiasz rower. "].map(text => claim(text + filler, false, [r.number]))] }));
+  await pages.sync();
+  const seen = () => db.prepare("SELECT count(*) n FROM tet_memory_seen").get().n;
+  const topics = () => pages.view("personal").claims.map(c => c.text.split(".")[0]);
+  const read = seen();
+  assert.deepEqual(topics(), ["Odbierasz Stasia w piątki", "Remontujesz łazienkę", "Sadzisz ogród", "Naprawiasz rower"]);
+
+  note("Zapamiętaj, że Staś ma pianino w środy.");
+  const piano = number => claim("Staś ma pianino w środy. " + "ą".repeat(80), true, [number]);
+  answers.push(({ records: [r] }) => ({ remove: [], add: [piano(r.number)] }),
+    ({ records: [r] }) => ({ remove: [{ number: 1, reason: "room" }], add: [piano(r.number)] }));
+  await pages.sync();
+  // Evicting the asked claim would have made room, but only for another asked claim while inferred ones stay.
+  assert.equal(seen(), read);
+  assert.deepEqual(topics(), ["Odbierasz Stasia w piątki", "Remontujesz łazienkę", "Sadzisz ogród", "Naprawiasz rower"]);
+  assert.equal(inputs[1].pages.current.budget, 1750);
+  assert.ok(inputs[1].pages.current.bytes > 1600);
+  assert.equal(inputs[1].rejected, undefined);
+  assert.deepEqual(inputs[2].rejected.over.map(o => o.page), ["current"]);
+
+  now += 5 * 60_000;
+  answers.push(({ records: [r] }) => ({ remove: [{ number: 2, reason: "room" }], add: [piano(r.number)] }));
+  await pages.sync();
+  assert.equal(seen(), read + 1);
+  assert.deepEqual(topics(), ["Odbierasz Stasia w piątki", "Sadzisz ogród", "Naprawiasz rower", "Staś ma pianino w środy"]);
+  assert.ok(pages.view("personal").claims.at(-1).asked);
 });
 
 // An idea told on a private source must never show a passage or anything derived from it once that Space is hidden, even

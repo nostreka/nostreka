@@ -20,9 +20,35 @@ export function showMemory() {
   box.className = "memory-pages";
   const edits = new Map();
   const submitted = new Set();
-  let baseline, requestId = 0;
+  // Entries removed during this visit stay in place with an undo.
+  const removed = new Map();
+  let baseline, last, requestId = 0;
 
-  function claimRow({ id, text, tentative, sources, unavailable, pending }, canCorrect) {
+  async function change(params) {
+    const current = ++requestId;
+    const result = await request("memoryPages", params);
+    if (box.open && current === requestId) render(result);
+  }
+
+  function removedRow(claim) {
+    return el("li", "", el("p", "", el("del", "", claim.text)),
+      el("div", "row wrap", el("span", "grow"), button(t("Undo", "Cofnij"), async () => {
+        const entry = removed.get(claim.id);
+        removed.delete(claim.id);
+        try {
+          await change({ restore: claim.id });
+        } catch (error) {
+          removed.set(claim.id, entry);
+          throw error;
+        }
+      })),
+      el("small", "", t("Removed from Tet’s memory. The original conversation stays in history.",
+        "Usunięto z pamięci Teta. Pierwotna rozmowa zostaje w historii.")));
+  }
+
+  function claimRow(claim, canCorrect) {
+    const { id, text, tentative, sources, unavailable, pending } = claim;
+    if (removed.has(id)) return removedRow(claim);
     const row = el("li");
     const labels = [];
     if (!baseline.some(c => c.id === id)) labels.push(el("strong", "accent", t("New", "Nowe")));
@@ -31,25 +57,38 @@ export function showMemory() {
     row.append(el("p", "", text));
     const links = sources.map((source, i) => sourceLink(source, sources.length > 1 ? ` ${i + 1}` : "", box));
     if (unavailable) row.append(el("small", "", t("Source temporarily unavailable.", "Źródło jest chwilowo niedostępne.")));
+    // Removal needs no model, so it works even where memory updates are off.
+    const remove = button(t("Remove", "Usuń"), async () => {
+      const page = last.claims.filter(c => c.page === claim.page);
+      removed.set(id, { claim, position: page.findIndex(c => c.id === id) });
+      try {
+        await change({ remove: id });
+      } catch (error) {
+        removed.delete(id);
+        throw error;
+      }
+    });
     const controls = el("div", "row wrap", ...links, el("span", "grow"));
-    if (links.length || canCorrect && !pending) row.append(controls);
+    row.append(controls);
     if (pending) {
       submitted.add(id);
+      controls.append(remove);
       row.append(el("small", "", t("Sent to Tet. Waiting for the memory update.",
         "Wysłano do Teta. Czekam na aktualizację pamięci.")));
       return row;
     }
     if (submitted.has(id)) row.append(el("small", "", t("Tet left this entry unchanged.", "Tet zostawił ten wpis bez zmian.")));
-    if (!canCorrect) return row;
+    if (!canCorrect) {
+      controls.append(remove);
+      return row;
+    }
 
     const correct = button(t("Correct", "Popraw"), () => edit({ value: text }));
-    const remove = button(t("Remove", "Usuń"), () => edit({ value: null }));
     controls.append(correct, remove);
     function edit(draft) {
       edits.set(id, draft);
-      const removing = draft.value === null;
-      const input = removing ? null : field(t("Corrected information", "Poprawiona informacja"), true, draft.value);
-      const send = button(removing ? t("Remove from memory", "Usuń z pamięci") : t("Send correction", "Wyślij poprawkę"), async () => {
+      const input = field(t("Corrected information", "Poprawiona informacja"), true, draft.value);
+      const send = button(t("Send correction", "Wyślij poprawkę"), async () => {
         draft.sending = true;
         draft.commandId ??= crypto.randomUUID();
         update();
@@ -63,44 +102,46 @@ export function showMemory() {
           update();
           throw error;
         }
-      }, removing ? "danger" : "primary");
+      }, "primary");
       const cancel = button(t("Cancel", "Anuluj"), () => {
         edits.delete(id);
         editor.replaceWith(controls);
-        (removing ? remove : correct).focus();
+        correct.focus();
       });
-      const editor = el("div", "stack", input, el("small", "", removing ?
-        t("Tet will receive your request in chat. The source will remain in history.",
-          "Tet dostanie prośbę w rozmowie. Źródło zostanie w historii.") :
-        t("Tet will receive the correction in chat.", "Tet dostanie poprawkę w rozmowie.")),
+      const editor = el("div", "stack", input,
+        el("small", "", t("Tet will receive the correction in chat.", "Tet dostanie poprawkę w rozmowie.")),
         el("div", "row wrap end", cancel, send));
       function update() {
         cancel.disabled = !!draft.sending;
-        if (input) input.readOnly = !!draft.sending;
-        send.disabled = !!draft.sending || !!input && (!draft.value.trim() || draft.value.trim() === text);
+        input.readOnly = !!draft.sending;
+        send.disabled = !!draft.sending || !draft.value.trim() || draft.value.trim() === text;
       }
-      if (input) input.oninput = () => {
+      input.oninput = () => {
         draft.value = input.value;
         draft.commandId = undefined;
         update();
       };
       update();
       controls.replaceWith(editor);
-      (input ?? cancel).focus();
+      input.focus();
     }
     if (edits.has(id)) edit(edits.get(id));
     return row;
   }
 
   function render(result) {
+    last = result;
     box.querySelector("[role=alert]").textContent = "";
     const { claims } = result;
     function section(page, title) {
-      const items = claims.filter(c => c.page === page);
-      const removed = baseline.filter(c => c.page === page && !items.some(item => item.id === c.id)).length;
+      const items = claims.filter(c => c.page === page && !removed.has(c.id));
+      for (const { claim, position } of removed.values()) {
+        if (claim.page === page && !items.some(item => item.id === claim.id)) items.splice(position, 0, claim);
+      }
+      const gone = baseline.filter(c => c.page === page && !items.some(item => item.id === c.id)).length;
       const list = el("ul", "record-list", ...items.map(claim => claimRow(claim, result.canCorrect)));
       return el("section", "", el("h3", "", title),
-        removed > 0 && el("small", "accent", t(`Removed since your last visit: ${removed}`, `Usunięto od ostatniej wizyty: ${removed}`)),
+        gone > 0 && el("small", "accent", t(`Removed since your last visit: ${gone}`, `Usunięto od ostatniej wizyty: ${gone}`)),
         items.length ? list : el("small", "", t("No entries yet.", "Brak wpisów.")));
     }
     content.replaceChildren(section("about", t("About you", "O tobie")),

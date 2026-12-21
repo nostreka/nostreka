@@ -644,7 +644,7 @@ test("the owner sees only current memory and a per-Space record of visited IDs",
   const ideas = createIdeas(home.db, Date.now);
   const pages = createPages(home.db, { lib, enabled: true, hosts: new Map(), changed() {}, now: Date.now, ideas: () => ideas,
     home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } },
-      client: { rpc: async () => ({ output: { remove: [], add: [{ page: "about", text, tentative: false, evidence: [1] }] } }) } } });
+      client: { rpc: async () => ({ output: { remove: [], add: [{ page: "about", text, tentative: false, asked: false, evidence: [1] }] } }) } } });
   await pages.sync();
   await pages.close();
   await assert.rejects(home.call("memoryPages", "personal", {}, t.signal), { status: 403 });
@@ -659,6 +659,53 @@ test("the owner sees only current memory and a per-Space record of visited IDs",
   assert.deepEqual(next.previous, [{ id: claim.id, page: "about" }]);
   assert.deepEqual((await visit()).previous, []);
   assert.deepEqual((await home.call("memoryPages", space.id, {}, t.signal, true)).claims, []);
+});
+
+// Removing a Memory view entry quoted it into the chat and waited for the model, and a rebuild from the same message restored it.
+test("removing a memory entry applies at once, survives a rebuild from the same evidence and can be undone", async t => {
+  const { home, tet } = guidanceHome(t);
+  const lib = createLibrary(home.db);
+  const text = "Podlewasz pomidory we wtorki.";
+  const say = (threadId, words) => lib.importConversation({ source: "chatgpt", environmentId: "home", threadId, title: "Ogród",
+    messages: [{ role: "user", author: "You", id: threadId, text: words, createdAt: "2026-04-04T11:00:00Z" }] });
+  say("first", "Zapamiętaj, że podlewam pomidory we wtorki.");
+  const ideas = createIdeas(home.db, Date.now);
+  const inputs = [];
+  const pages = createPages(home.db, { lib, enabled: true, hosts: new Map(), changed() {}, now: Date.now, ideas: () => ideas,
+    home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } }, client: { async rpc(_, { prompt }) {
+      const input = JSON.parse(prompt.split("\n").at(-1));
+      inputs.push(input);
+      return { output: { remove: [], add: [{ page: "about", text, tentative: false, asked: true, evidence: [input.records.at(-1).number] }] } };
+    } } } });
+  t.after(() => pages.close());
+  const pass = () => {
+    home.db.exec("UPDATE tet_memory SET requested=requested+1");
+    return pages.sync();
+  };
+  await pages.sync();
+  const request = webContact(t, tet);
+  const { id } = await request("open", { mode: "tet" });
+  const memory = params => request("call", { id, method: "memoryPages", params });
+  const [claim] = (await memory({})).claims;
+  assert.equal(claim.text, text);
+  const calls = inputs.length;
+  assert.deepEqual((await memory({ remove: claim.id })).claims, []);
+  assert.deepEqual(pages.view("personal").pages["O tobie"], []);
+  assert.equal(inputs.length, calls);
+  // A reindex reads the same message again.
+  home.db.exec("DELETE FROM tet_memory_seen");
+  await pass();
+  assert.deepEqual(inputs.at(-1).records.map(r => r.withdrawn), [[text]]);
+  assert.deepEqual((await memory({})).claims, []);
+  assert.deepEqual((await memory({ restore: claim.id })).claims, [claim]);
+  await memory({ remove: claim.id });
+  // A later request to remember the same fact counts again, as its own entry.
+  say("again", "Jednak zapamiętaj, że podlewam pomidory we wtorki.");
+  await pass();
+  const [again] = (await memory({})).claims;
+  assert.equal(again.text, text);
+  assert.notEqual(again.id, claim.id);
+  assert.deepEqual(again.sources.map(s => s.ref.threadId), ["again"]);
 });
 
 // A sync route must not save or propose from an unassigned thread, including a namesake on another machine.

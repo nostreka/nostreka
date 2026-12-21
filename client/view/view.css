@@ -296,6 +296,7 @@ dialog.memory-pages { width: min(520px, 100% - 24px); }
 .memory-pages h3 + small, .memory-pages li > .stack { margin-top: 8px; }
 .memory-pages li > .row { margin: 3px -8px 0; gap: 0; }
 .memory-pages li > small.row { margin: 0 0 3px; gap: 10px; }
+.memory-pages del { color: var(--muted); }
 dialog blockquote { max-height: 28dvh; overflow: auto; }
 .choices { display: grid; gap: 3px; }
 .choice { gap: 10px; padding: 10px 12px; font-size: 14px; }

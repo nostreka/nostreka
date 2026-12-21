@@ -193,7 +193,7 @@
 .helpers [aria-pressed=true] { background: var(--tint); }
 .helper-list { container: message-lane / inline-size; }
 .helper-list .matter { border: 0; border-top: 1px solid var(--line); padding: 10px 0; background: none; border-radius: 0; }
-.helper-list .matter-heading { padding: 4px 8px; }
+.helper-list .matter-heading { padding: 4px 8px; min-height: 36px; }
 .helper-list .matter-heading small { margin-top: 2px; font-size: 12px; }
 .helper-list .matter-heading + .stack { padding: 0 8px 10px; }
 .helper-list .matter-log { border: none; padding: 0; }

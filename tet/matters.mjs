@@ -85,12 +85,11 @@ function wakeReasons(data, run, status, stopping, final) {
   const tell = "You or the person asked to be told when it finishes.";
   const reasons = [];
   if (run.outside && run.report && status === "completed") reasons.push("Another agent asked the helper for this report in its thread.");
-  if (data.driver === "person") {
+  if (!run.reportRequired || run.outside) {
     if (final && data.tell) reasons.push(tell);
     return reasons;
   }
   if (status === "failed") reasons.push("The helper's turn failed.");
-  else if (run.reportRequired && !run.report) reasons.push("The helper's turn ended without the required report.");
   // A delivered write reaches the run it was bound to and every later one. The brief is revision 1.
   const runs = new Set(data.runs.slice(0, data.runs.indexOf(run) + 1).map(entry => entry.runId));
   const writes = (data.changes ?? []).filter(change => change.revision && change.acknowledged && runs.has(change.runId));
@@ -102,22 +101,28 @@ function wakeReasons(data, run, status, stopping, final) {
   }
   if (run.report && !run.outside && run.report.revision < latest) {
     reasons.push("Its report acknowledges revision " + run.report.revision + ", but revision " + latest + " reached it.");
-  } else if (final && status === "completed" && writes.some(change => change.origin && !change.answer && chain.has(change.runId))) {
+  } else if (run.report && final && status === "completed" && writes.some(change => change.origin && !change.answer && chain.has(change.runId))) {
     reasons.push("It finished after your correction. A matching revision proves receipt, not compliance: check the result against it.");
   }
   if (final && data.tell) reasons.push(tell);
   return reasons;
 }
 
-function wakeText(title, reasons, driver, survivesTakeover) {
+function wakeText(title, reasons, published) {
   return "Matter check: " + JSON.stringify(title) + ". " + reasons.join(" ") +
-    (driver === "person" ? ' Read the result with read_matter using id "current". The person leads this thread. Do not write to it. ' :
-      survivesTakeover ? ' Read the result with read_matter using id "current". If the person leads, do not write to the thread. ' :
-      ' Check it with read_matter and fix what you can with write_to_matter. Use id "current" for both in this event turn. ') +
-    (driver === "person"
-      ? "The agent's reply is in its thread. Give the requested answer directly in at most two sentences."
-      : "The person receives the helper's report directly in your conversation. Do not repeat it or announce completion. " +
-        "Only add a separate answer you promised, a correction, or something the person still needs to know. Otherwise defer.");
+    ' Read the result with read_matter using id "current". Never ask the helper for a report or repeat a completed task. ' +
+    (published ? "The helper already answered the person in your conversation. Do not repeat that answer. " :
+      "Only retry a failed task within the original request when a retry is safe. ") +
+    "Give only a separate answer you promised, a correction or something the person still needs. Otherwise defer.";
+}
+
+function visibleReport(run) {
+  return run?.report ?? (run?.publishedAt != null && run.answer ? { summary: run.answer } : undefined);
+}
+
+// Older homes stored a thread-wide driver. Preserve their private work on upgrade.
+function delegated(data) {
+  return !data.adopted && (data.delegated ?? data.driver !== "person");
 }
 
 // Leave room for the tool envelope under Seszat's 128 KiB limit, including escaped and multibyte text.
@@ -168,13 +173,14 @@ export function createMatters(db, {
   }
   function view(row) {
     const { id, kind, status, risk } = row;
-    const { title, at, repeat, duringQuietHours, until, everyMinutes, work, integration, revision, state, runs, runId, driver = "tet" } = JSON.parse(row.data);
+    const { title, at, repeat, duringQuietHours, until, everyMinutes, work, integration, revision, state, runs, runId } = JSON.parse(row.data);
     if (repeat) delete repeat.language;
-    const report = runs?.find(run => run.runId === runId)?.report;
+    const current = runs?.find(run => run.runId === runId);
+    const report = visibleReport(current);
     return { id, kind, status, title, risk, revision: row.revision, at, repeat, duringQuietHours, until, everyMinutes, work, integration,
       ...(kind === "monitor" && sourceFor(row.spaceId, integration)?.revision !== revision &&
         { risk: "This integration changed or disconnected. Set up the check again." }),
-      ...(kind === "job" && { driver, state: state ?? (status === "delivered" ? "done" : "working") }),
+      ...(kind === "job" && { state: state ?? (status === "delivered" ? "done" : "working") }),
       // The person receives the full summary. Tet's context carries its gist and read_matter has the rest.
       ...(report && { report: { summary: report.summary.slice(0, 280), revision: report.revision, ...(report.question && { question: true }) } }),
       nextCheck: status === "active" ? iso(row.nextCheck) : null };
@@ -254,13 +260,14 @@ export function createMatters(db, {
       // Only a published answer has a place in the conversation. Older runs have no reliable delivery time.
       const replies = (runs ?? []).filter(run => run.publishedAt != null).map(run => {
         const event = resultEvent(id, run.runId);
-        return { id: event, at: run.publishedAt, text: run.report?.summary, question: run.report?.question,
+        return { id: event, at: run.publishedAt, text: run.report?.summary ?? run.answer, question: run.report?.question,
           ...(run.files?.length && { result: event }) };
       });
-      Object.assign(card, { title, replies, thread: work.ref, runId, stopping, driver: data.driver ?? "tet", adopted: data.adopted, request,
-        report: current?.report, result: current?.delivered && current.files?.length ? resultEvent(id, runId) : undefined,
+      Object.assign(card, { title, replies, thread: work.ref, runId, stopping, adopted: data.adopted, request,
+        report: visibleReport(current),
+        result: current?.delivered && current.files?.length ? resultEvent(id, runId) : undefined,
         // A stopped run owes nothing; only a run that ended on its own can miss its report.
-        missingReport: data.driver !== "person" && ["completed", "failed"].includes(current?.status) && current.reportRequired && !current.report,
+        missingReport: current?.status === "completed" && current.reportRequired && !current.report && !current.answer && !current.files?.length,
         log: changes.filter(c => !c.stop).map(c => ({
           text: c.text, files: c.files, tet: !!c.origin,
           status: c.acknowledged ? "delivered" : c.returned ? "returned" : "unconfirmed",
@@ -322,7 +329,8 @@ export function createMatters(db, {
     const { title, brief, work, runs = [], changes = [] } = data;
     const run = runs.find(entry => entry.runId === data.runId);
     if (tet && run && settled(run.status) && !openWrites(data) && data.seen !== run.runId) note(id, "$.seen", run.runId);
-    const latest = recentEntries(runs, 56000, ({ report, files, ...run }) => ({ ...run, truncated: true,
+    const latest = recentEntries(runs, 56000, ({ report, files, answer, ...run }) => ({ ...run, truncated: true,
+      ...(answer && { answer: answer.slice(0, 4000) }),
       ...(report && { report: { summary: report.summary, question: report.question, revision: report.revision } }) }));
     const writes = recentEntries(changes.slice(-24).map(({ revision, text, stop, answer, acknowledged, returned, runId }) =>
       ({ ...(revision && !stop && { revision }), ...(stop ? { stop: true } : { text }), ...(answer && { answer: true }),
@@ -335,7 +343,7 @@ export function createMatters(db, {
         ...(first && { questions: [{ id: first.id.slice(0, 300), question: first.question.slice(0, 1400) }] }) };
     }
     return { id, title, brief: brief && bytes(brief) > 8000 ? brief.slice(0, 1200) + "…" : brief,
-      driver: data.driver ?? "tet", adopted: data.adopted, state: view(row).state, thread: work.ref, risk: row.risk, request,
+      adopted: data.adopted, state: view(row).state, thread: work.ref, risk: row.risk, request,
       runs: latest, olderRuns: runs.length - latest.length, writes, olderWrites: changes.length - writes.length };
   }
 
@@ -354,7 +362,6 @@ export function createMatters(db, {
     const data = JSON.parse(latest.data);
     const change = data.changes.find(change => change.commandId === commandId);
     Object.assign(change, outcome);
-    if (change.handBack && change.acknowledged) data.driver = "tet";
     // A concurrent check may have saved first. The next check reconciles this write by its command ID.
     try { saveJob(latest, data, openWrites(data) ? latest.risk : null); }
     catch (error) { if (error.status !== 409) throw error; }
@@ -426,12 +433,17 @@ export function createMatters(db, {
       const latest = await jobResult(s, data.work, signal, { inputsOnly: true });
       if (!current(row) || latest.status === "deleted") fail(409, "Work changed.");
       if (latest.status === "unknown" && (params.event || params.answer || answers !== undefined)) fail(503, "Work unavailable.");
-      if (observeDriver(data, latest)) {
-        row = saveJob(row, data, row.risk);
-        changed();
+      // Recheck on the work host, including when a previously queued check arrives late.
+      // Only a failed delegated run with no subsequent direct input can be retried.
+      if (params.event) {
+        const run = data.runs?.find(r => r.runId === data.runId);
+        const known = new Set([data.work.messageId, ...changes.filter(c => !c.returned).map(c => c.messageId ?? c.commandId)]);
+        if (!delegated(data) || !run?.reportRequired || run.outside || run.status !== "failed" || latest.status !== "failed" ||
+            latest.runId !== run.runId || !latest.inputs?.length || latest.inputs.some(input => !known.has(input.id)) ||
+            params.event !== "matter/" + hash([row.id, run.runId]) || latest.request || openChanges(data))
+          fail(403, "Only the person can request this write.");
       }
-      if (params.event && data.driver === "person") fail(403, "Only the person can request this write.");
-      const report = data.driver !== "person" || !!params.handBack;
+      const report = delegated(data);
       if (tell) data.tell = true;
       const card = JSON.parse(row.checkpoint)?.card;
       const answering = params.answer || answers !== undefined;
@@ -443,7 +455,7 @@ export function createMatters(db, {
         const ids = question.questions.map(item => item.id);
         if (!answers && ids.length !== 1) fail(400, "Answer each question by its id: " + ids.join(", ") + ".");
         if (files.length) fail(400, "A waiting question takes a text answer. Send the files in your next write.");
-        changes.push({ commandId, origin, text, answer: question.id, handBack: params.handBack,
+        changes.push({ commandId, origin, text, answer: question.id,
           messageId: "async-answer:" + latest.request.id, acknowledged: false });
         row = saveJob(row, data, row.risk);
         changed();
@@ -458,7 +470,7 @@ export function createMatters(db, {
         return { accepted: true, answered: true };
       }
       // The turn that asked has ended, and Seszat would answer it in a run that owes no report.
-      // Forward all answers together as a new write, with the current driver’s report policy.
+      // Forward all answers together as a new write, with a result for the originating conversation.
       const replies = question ? question.questions.filter(item => answers?.[item.id] !== undefined)
         .map(item => item.question + ": " + [answers[item.id]].flat().join(", ")) : [];
       // Card text is the person's answers, already in replies. Tet may add separate instructions.
@@ -466,7 +478,7 @@ export function createMatters(db, {
       const revision = nextRevision(changes);
       // The card's log shows the chosen answers and Tet's words, never the helper's question again.
       const chosen = question ? question.questions.filter(item => answers?.[item.id] !== undefined).map(item => [answers[item.id]].flat().join(", ")) : [];
-      changes.push({ revision, commandId, origin, handBack: params.handBack, text: origin ? [...chosen, text].join("\n") : text,
+      changes.push({ revision, commandId, origin, text: origin ? [...chosen, text].join("\n") : text,
         ...(answering && { answer: question?.id ?? true }),
         ...(files.length && { files: files.map(f => f.name) }), acknowledged: false });
       row = saveJob(row, data, "Write unconfirmed.");
@@ -549,57 +561,29 @@ export function createMatters(db, {
     return updated;
   }
 
-  // The host names user messages in thread order, including steers and answers inside a run.
-  // Only an explicit hand-back can undo a takeover. Re-reading old runs cannot change the driver.
-  function observeDriver(data, result) {
-    const inputs = result.inputs ?? [];
-    const last = inputs.at(-1);
-    if (!last || (last.id === data.lastInput && (data.lastInputAt != null || last.at == null))) return false;
-    const sends = new Map((data.changes ?? []).filter(change => !change.returned)
-      .map(change => [change.messageId ?? change.commandId, change]));
-    // On upgrade no earlier message counts: older homes recorded card answers without their message IDs.
-    let previous = inputs.findLastIndex(input => input.id === data.lastInput);
-    if (!data.driver) previous = inputs.length - 1;
-    else if (data.lastInput && previous < 0) {
-      // A rollback or a bounded snapshot can remove the cursor. Never replay older direct messages.
-      previous = inputs.findLastIndex(input => input.at == null || data.lastInputAt == null || input.at <= data.lastInputAt);
-      if (previous === inputs.length - 1 && data.lastInputAt != null) return false;
-    }
-    data.driver ??= "tet";
-    for (const { id } of inputs.slice(previous + 1)) {
-      if (id === data.work.messageId) continue;
-      const change = sends.get(id);
-      if (!change) data.driver = "person";
-      else if (change.handBack) data.driver = "tet";
-    }
-    data.lastInput = last.id;
-    data.lastInputAt = last.at;
-    return true;
-  }
-
-  // Track every run on the matter thread in order, its report and the matter's state.
-  // A run the home started owes a report even when Seszat did not ask it for one,
-  // such as a steer that came too late and started its own run. A run that continues
-  // another, after a restart or with the answer to its question, owes what that run owed.
+  // A direct steer keeps the original run ID. A new conversation in the same
+  // thread has its own ID and cannot inherit an earlier delivery destination.
   function record(data, result, subject) {
-    let updated = observeDriver(data, result);
+    let updated = false;
     const runs = data.runs ??= data.runId ? [{ runId: data.runId }] : [];
     const entry = runId => runs.find(run => run.runId === runId) ?? (updated = true, runs[runs.push({ runId }) - 1]);
     for (const runId of result.runs ?? []) entry(runId);
-    const sent = new Set([data.work.messageId, ...(data.changes ?? []).map(change => change.commandId)]);
     for (const item of [subject, result]) {
       const run = entry(item.runId);
-      const answered = (data.changes ?? []).some(change => change.answer && change.commandId === item.userMessageId);
-      const continues = item.continues ?? (answered ? runs[runs.indexOf(run) - 1]?.runId : undefined);
-      const owed = !!runs.find(entry => entry.runId === continues)?.reportRequired;
-      // A scheduled report from another agent does not transfer control.
-      const outside = !data.adopted && !!item.asked && !!item.userMessageId && !sent.has(item.userMessageId) && !continues;
-      const next = { ...run, status: item.status, reportRequired: data.driver !== "person" &&
-          (!!item.asked || sent.has(item.userMessageId) || owed),
-        ...(data.driver === "person" && item.answer && { answer: item.answer.slice(0, 4000) }),
+      if (run.delivered) continue;
+      const change = data.changes?.find(c => !c.stop && !c.returned && c.commandId === item.userMessageId);
+      const continues = item.continues ?? (change?.answer ? runs[runs.indexOf(run) - 1]?.runId : undefined);
+      const previous = continues && runs.find(r => r.runId === continues);
+      const brief = item.userMessageId === data.work.messageId && !!item.userMessageId;
+      const outside = !data.adopted && !!item.asked && !brief && !change && !continues;
+      // Once a continuation inherited the destination, settling its parent cannot undo that.
+      const reportRequired = delegated(data) && !outside && (brief || !!change || run.reportRequired === true ||
+        (!!previous?.reportRequired && !previous.outside && (!previous.delivered || !!previous.report?.question)));
+      const next = { ...run, status: item.status, reportRequired,
+        ...(item.answer && !item.report && { answer: reportRequired ? item.answer : item.answer.slice(0, 4000) }),
         ...(continues && { continues }), ...(outside && { outside }),
-        ...(!run.delivered && item.files && { files: item.files.map(({ fileId, name, mime, size }) => ({ fileId, name, mime, size })) }),
-        ...(!run.delivered && item.report && { report: item.report }) };
+        ...(item.files && { files: item.files.map(({ fileId, name, mime, size }) => ({ fileId, name, mime, size })) }),
+        ...(item.report && { report: item.report }) };
       if (JSON.stringify(next) !== JSON.stringify(run)) {
         Object.assign(run, next);
         updated = true;
@@ -636,7 +620,6 @@ export function createMatters(db, {
         if (data.adopted && existing.status === "cancelled") {
           advance(existing, "delivered", day, null);
           existing = get(existing.id);
-          data.driver = "person";
           data.tell = false;
         }
         if (existing.status === "active" || existing.status === "delivered") {
@@ -653,7 +636,7 @@ export function createMatters(db, {
       signal.throwIfAborted();
       if (!await allowed(s, origin) || !jobInSpace(s, ref)) fail(403, "Agent thread unavailable.");
       if (result.status !== "idle" && (!result.runId || !runStatuses.includes(result.status))) fail(503, "Cannot verify the agent’s current run.");
-      const data = { title, work, driver: "person", adopted: { agent, host }, cardAt: now(), state: "idle",
+      const data = { title, work, adopted: { agent, host }, cardAt: now(), state: "idle",
         tell: tellResult && ["working", "waiting"].includes(result.status) };
       if (result.runId) {
         // Earlier runs, including an already settled result, predate this commitment.
@@ -681,7 +664,7 @@ export function createMatters(db, {
     if (existing && existing.status !== "active") return view(existing);
     if (!await allowed(s, origin)) fail(403, "Source unavailable.");
     signal.throwIfAborted();
-    const row = existing ?? put(id, "job", s, origin, { driver: "tet", ...data, cardAt: now() }, now() + minute);
+    const row = existing ?? put(id, "job", s, origin, { delegated: true, ...data, cardAt: now() }, now() + minute);
     if (existing) data = JSON.parse(row.data);
     let dispatched = !!existing;
     try {
@@ -693,7 +676,7 @@ export function createMatters(db, {
       dispatched = true;
       const work = existing ? data.work ?? await recoverJob(s, data) : await start();
       if (!data.work) {
-        saveJob(row, { driver: "tet", ...data, work, cardAt: now() });
+        saveJob(row, { delegated: true, ...data, work, cardAt: now() });
         soon(id, jobInterval);
       }
       return { ...view(get(id)), nextWake };
@@ -817,10 +800,12 @@ export function createMatters(db, {
         sourceFor(s, data.integration)?.revision === data.revision;
       // A retry or deferral is for the same result. Once someone continues the matter,
       // its new run owns the next check. Let the turn that wrote the correction finish.
-      if (status === "ready" && (data.driver === "person" && !check.tell && !check.outside || data.runId !== check.currentRun ||
+      const run = data.runs.find(run => run.runId === check.runId);
+      if (status === "ready" && ((!check.tell && !check.outside && (!delegated(data) || !run?.reportRequired ||
+          (run.status === "completed" && !run.report))) || data.runId !== check.currentRun ||
           data.changes?.slice(check.writes).some(change => !change.returned))) return false;
       return data.seen !== check.runId && jobInSpace(s, data.work.ref) && !stoppedRun(data, check.runId) &&
-        data.runs.some(run => run.runId === check.runId && run.delivered);
+        run?.delivered;
     },
     async fresh({ spaceId: s, subject, kind, started }, check, history, signal) {
       if (kind === "matter") {
@@ -1069,7 +1054,7 @@ export function createMatters(db, {
         for (const [past, ended] of earlier) {
           // A run another one continues is judged and delivered only through that one.
           const continued = data.runs.some(run => run.continues === past.runId);
-          if (!continued && settled(ended.status) && (ended.report || ended.files?.length ||
+          if (!continued && settled(ended.status) && (ended.report || ended.files?.length || (past.reportRequired && ended.answer) ||
               wakeReasons(data, past, ended.status, stoppedRun(data, past.runId), false).length)) {
             subject = ended;
             break;
@@ -1116,16 +1101,15 @@ export function createMatters(db, {
       // A write or stop that arrived while the files were fetched is judged on the next check.
       if (!current(row)) return false;
       atomic(() => {
-        if (reasons.length) events.queue(s, "matter", row.id, "matter/" + hash([row.id, subject.runId]),
-          { origin, tell: final && data.tell, outside: run.outside, runId: subject.runId, currentRun: data.runId, writes: data.changes?.length ?? 0,
-            text: wakeText(data.title, reasons, data.driver, final && data.tell || run.outside) });
-        if ((final && (reasons.length || seen)) || (data.adopted && stopping && subject.runId === data.runId)) data.tell = false;
-        if (final && data.idea) ideas.report(s, data.idea, { matter: row.id, runId: subject.runId, status: subject.status, summary: run.report?.summary });
         const at = now();
         if (subject.runId === data.runId) data.cardAt = at;
-        // A later poll, follow-up or takeover can change the status, never the position of a reply.
-        if (!stopping && data.driver !== "person" && !run.outside && subject.status === "completed" &&
-            (run.report || (run.reportRequired && run.files?.length))) run.publishedAt = at;
+        if (!stopping && run.reportRequired && !run.outside && subject.status === "completed" &&
+            (run.report || run.answer || run.files?.length)) run.publishedAt = at;
+        if (reasons.length) events.queue(s, "matter", row.id, "matter/" + hash([row.id, subject.runId]),
+          { origin, tell: final && data.tell, outside: run.outside, runId: subject.runId, currentRun: data.runId, writes: data.changes?.length ?? 0,
+            text: wakeText(data.title, reasons, run.publishedAt != null) });
+        if ((final && (reasons.length || seen)) || (data.adopted && stopping && subject.runId === data.runId)) data.tell = false;
+        if (final && data.idea) ideas.report(s, data.idea, { matter: row.id, runId: subject.runId, status: subject.status, summary: run.report?.summary });
         run.delivered = true;
         Object.assign(row, saveJob(row, data, row.risk));
         advance(row, "active", 0, pending, row.risk);
@@ -1328,12 +1312,12 @@ export function createMatters(db, {
     const byThread = new Map(assignments.map(item => [key(item.ref), item]));
     for (const row of sql.all`SELECT spaceId,data FROM tet_matters WHERE kind='job' AND status IN ('active','delivered','cancelled')`) {
       if (!visible(row.spaceId)) continue;
-      const { work, changes = [], driver, adopted } = JSON.parse(row.data);
+      const { work, changes = [], adopted } = JSON.parse(row.data);
       const item = work && byThread.get(key(work.ref));
       if (!item || item.spaceId !== row.spaceId || !jobInSpace(row.spaceId, work.ref)) continue;
       const tetMessages = changes.filter(c => c.origin && !c.stop && !c.returned).map(c => c.messageId ?? c.commandId);
       if (!adopted && work.messageId) tetMessages.unshift(work.messageId);
-      item.helper = { driver: driver ?? "tet", adopted: !!adopted, tetMessages };
+      item.helper = { adopted: !!adopted, tetMessages };
     }
   }
 
@@ -1352,7 +1336,6 @@ export function createMatters(db, {
 
   return { list, add, launch, adopt, agentMatter, threadMatters, write, stop, read, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, ideas,
     onCard, contactWork, labelHelpers,
-    personDrives: (s, id) => JSON.parse(matterRow(s, id).data).driver === "person",
     cardStates(since = 0) {
       const result = [];
       const rows = since > 0

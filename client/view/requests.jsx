@@ -169,9 +169,8 @@ export function Pending({ item, state, answers, expanded, show, hide, links, vis
           {!approval && item.dismissible && !confirm && <Tool icon={X} label={t("Dismiss question", "Odrzuć pytanie")}
             disabled={blocked} action={() => setConfirm(true)} />}
         </div>}
-        {!onReply && !confirm && !approval && item.dismissible && state.helper?.driver === "tet" &&
-          <div className="helper-route">{t("Sending this answer puts you in charge of the thread.",
-            "Gdy tu odpowiesz, przejmiesz prowadzenie wątku.")}</div>}
+        {!onReply && !confirm && !approval && state.helper && !state.helper.adopted &&
+          <div className="helper-route">{t("Your answer goes to the helper", "Odpowiadasz pomocnikowi")}</div>}
         {confirm ? <div className="discard-question" role="alert">
           <strong>{questions.length > 1 ? t("Dismiss all questions?", "Odrzucić całą serię?") :
             t("Dismiss without answering?", "Odrzucić bez odpowiedzi?")}</strong>

@@ -56,6 +56,8 @@ test("a matter wakes Tet for a stale revision, an earlier failed run or a reques
   let release;
   hold = new Promise(resolve => release = resolve);
   const late = tet("Adres: Lipowa 8");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(sent[0]);
   result = { runId: "run-1", status: "completed", userMessageId: sent[0], report: report(1) };
   await check();
   assert.equal(wakes.length, 0);
@@ -126,7 +128,7 @@ test("a matter wakes Tet for a stale revision, an earlier failed run or a reques
 });
 
 // Two simultaneous adoptions must not create two cards, replay an old result or issue two receipts.
-test("an existing thread has one person-led matter even when adopted twice", async () => {
+test("an existing thread has one linked matter even when adopted twice", async () => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000), space = "personal", wakes = [];
   const ref = { source: "seszat", environmentId: "work", threadId: "plan" };
@@ -145,7 +147,7 @@ test("an existing thread has one person-led matter even when adopted twice", asy
   const [first, second] = await Promise.all([adopt(), adopt()]);
   assert.equal(first.id, second.id);
   assert.equal(receipts, 1);
-  assert.equal(first.driver, "person");
+  assert.equal("driver" in first, false);
   assert.equal(matters.contactWork(() => true).matters.length, 1);
   assert.equal(matters.read(space, first.id).runs[0].reportRequired, false);
   assert.equal(matters.threadMatters("work").get("plan").id, first.id);
@@ -164,7 +166,7 @@ test("an existing thread has one person-led matter even when adopted twice", asy
   now += 86400000;
   const again = await adopt();
   assert.equal(again.id, first.id);
-  assert.equal(again.driver, "person");
+  assert.equal("driver" in again, false);
   assert.notEqual(again.status, "cancelled");
   assert.equal(receipts, 1);
   assert.equal((await matters.write(space, { id: again.id, text: "Dalej" }, {}, signal)).accepted, true);
@@ -209,11 +211,75 @@ test("a report another agent asks for in the matter's thread wakes Tet once, eve
   assert.equal(wakes.length, 1);
 });
 
+// A direct answer to an open question must reach Tet once, without a delayed request for a formal report.
+test("direct answers complete a delegation, but new work in the thread stays there", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000), wakes = [], sent = [];
+  let now = 0;
+  const brief = { runId: "one", userMessageId: "brief", status: "waiting",
+    request: { kind: "question", dismissible: true, questions: [{ id: "q", question: "Termin?" }] } };
+  let result = brief;
+  const matters = createMatters(db, {
+    home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+    allowed: () => true, jobInSpace: () => true, recent: () => ({}),
+    jobResult: (_, __, ___, at) => at.runId === "one" ? { ...brief, status: "completed", request: undefined } : result,
+    startEvent: (s, event, signal, claim) => captureWake(matters, wakes, event, claim),
+    control: (_, action, params) => sent.push(params),
+  });
+  const { id } = await matters.launch("personal", {}, { commandId: crypto.randomUUID(), title: "Test" }, signal,
+    () => ({ ref: { environmentId: "worker", threadId: "work" }, messageId: "brief" }));
+  const poll = () => { now += 300000; return matters.check(signal, true); };
+  const card = () => matters.contactWork(() => true).matters[0];
+  await poll();
+  assert.equal(card().state, "question");
+  result = { runId: "two", userMessageId: "async-answer:q", continues: "one", status: "working" };
+  await poll();
+  result = { ...result, status: "completed", answer: "Gotowe na piątek." };
+  await poll();
+  const delivered = card().replies;
+  assert.deepEqual(delivered.map(r => r.text), ["Gotowe na piątek."]);
+  assert.equal(card().missingReport, false);
+  assert.equal(matters.list("personal")[0].report.summary, delivered[0].text);
+  result = { runId: "three", userMessageId: "direct", status: "completed", answer: "Private follow-up" };
+  await poll();
+  await poll();
+  assert.equal(card().runId, "three");
+  assert.deepEqual(card().replies, delivered);
+  assert.deepEqual(wakes, []);
+  assert.deepEqual(sent, []);
+});
+
+// A stale failure check must not send anything after the person has already dealt with it on the worker.
+test("Tet rechecks direct input on the host before an automatic retry", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000), wakes = [], sent = [];
+  let now = 0;
+  const result = { runId: "one", userMessageId: "brief", inputs: [{ id: "brief" }], status: "failed" };
+  const matters = createMatters(db, {
+    home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+    allowed: () => true, jobInSpace: () => true, recent: () => ({}), jobResult: () => result,
+    startEvent: (s, event, signal, claim) => captureWake(matters, wakes, event, claim),
+    control: (_, action, params) => sent.push(params),
+  });
+  const { id } = await matters.launch("personal", {}, { commandId: crypto.randomUUID(), title: "Test" }, signal,
+    () => ({ ref: { environmentId: "worker", threadId: "work" }, messageId: "brief" }));
+  now += 60000;
+  await matters.check(signal, true);
+  const retry = event => matters.write("personal", { id, event, text: "Try again" }, {}, signal);
+  await assert.rejects(retry("matter/old"), { status: 403 });
+  now += 300000;
+  result.inputs.push({ id: "direct" });
+  await assert.rejects(retry(wakes[0].eventId), { status: 403 });
+  Object.assign(result, { runId: "two", userMessageId: "direct", status: "completed", answer: "Done." });
+  await assert.rejects(retry(wakes[0].eventId), { status: 403 });
+  assert.deepEqual(sent, []);
+});
+
 // Another matter's open question must not hold a failure check, and its corrective write must retire the old check.
 test("an unrelated question lets the failed helper retry once and supersede its deferred check", async () => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000);
-  let now = 0, starts = 0, result = { runId: "first", userMessageId: "brief", status: "failed" };
+  let now = 0, starts = 0, result = { runId: "first", userMessageId: "brief", status: "failed", inputs: [{ id: "brief" }] };
   const origin = { source: "seszat", environmentId: "home", threadId: "tet", messageId: "ask" };
   const matters = createMatters(db, {
     home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
@@ -226,7 +292,7 @@ test("an unrelated question lets the failed helper retry once and supersede its 
     async startEvent(s, event, signal, claim) {
       assert.ok(claim("tet"));
       starts++;
-      await matters.write(s, { id, text: "Try again", tell: true }, { ...origin, messageId: event.eventId }, signal);
+      await matters.write(s, { id, text: "Try again", event: event.eventId, tell: true }, { ...origin, messageId: event.eventId }, signal);
       await matters.events.respond(event, "tet", "defer", { reason: "Retrying", nextCheck: new Date(now + 60000).toISOString() });
     },
   });
@@ -529,7 +595,6 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
     projection.messages.push({ id: crypto.randomUUID(), threadId: first.threadId, runId: first.id, role: "user", ...author });
   }
   await check();
-  assert.equal(matters.read(space, id).driver, "tet");
 
   // A correction while the run works steers it, carrying the schema for a late arrival; its report acknowledges the revision.
   assert.deepEqual(await matters.write(space, { id, text: "Zmień adres" }, { ...origin, messageId: "fix" }, signal),
@@ -541,7 +606,7 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   assert.equal(matters.read(space, id).state, "done");
   assert.equal(matters.read(space, id).runs[0].report.revision, 2);
 
-  // A new turn must never replace yesterday's reply, republish it, or move it after a takeover.
+  // A new turn must never replace yesterday's reply, republish it, or move it after a direct reply.
   const replies = () => matters.contactWork(() => true).matters[0].replies;
   const [original] = replies();
   assert.equal(original.at, now);
@@ -572,10 +637,9 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   // A turn the person writes in the matter thread updates the matter. Two that start and finish
   // between checks both reach its history, without a report Tet required.
   await check();
-  // A direct async answer must drop the continued run’s report obligation before an event can write.
+  // A direct answer after a closed task must block a delayed write even before the next poll.
   begin("async-answer:question");
-  await assert.rejects(matters.write(space, { id, text: "Raport?", event: true }, origin, signal), { status: 403 });
-  assert.equal(matters.read(space, id).driver, "person");
+  await assert.rejects(matters.write(space, { id, text: "Raport?", event: wakes.at(-1).eventId }, origin, signal), { status: 403 });
   await check(60_000);
   assert.equal(matters.read(space, id).state, "working");
   finish(projection.runs[2]);
@@ -595,7 +659,7 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   // An answer to a live question is recorded with its command, so a retry never sends it again.
   await check();
   await matters.write(space, { id, text: "Jeszcze jedno" }, origin, signal);
-  assert.equal(sent.at(-1).outputSchema, undefined);
+  assert.deepEqual(sent.at(-1).outputSchema, sent[0].outputSchema);
   const asking = projection.runs.at(-1);
   asking.status = "waiting";
   projection.runtimeRequests = [{ id: "tone", kind: "user_input", status: "pending", responseCapability: { type: "live" } }];
@@ -621,7 +685,7 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   assert.equal(matters.read(space, id).state, "working");
   finish(projection.runs.at(-1));
   await check();
-  assert.equal(sent.at(-1).text, "Wpis do dziennika");
+  assert.match(sent.at(-1).text, /Wpis do dziennika$/);
   assert.deepEqual(stops, []);
   await check();
   assert.equal(matters.read(space, id).state, "done");
@@ -633,16 +697,16 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   projection.runtimeRequests = [];
   await check();
 
-  // A hand-back restores the schema, but a direct steer during that same run takes over again.
-  await matters.write(space, { id, text: "Dokończ", handBack: true, tell: true }, origin, signal);
-  assert.equal(matters.read(space, id).driver, "tet");
+  // A direct clarification keeps the result in Tet even without a structured report.
+  await matters.write(space, { id, text: "Dokończ", tell: true }, origin, signal);
   assert.deepEqual(sent.at(-1).outputSchema, sent[0].outputSchema);
   const handed = projection.runs.at(-1);
   projection.messages.push({ id: "direct", threadId: handed.threadId, role: "user", createdBy: "user", createdAt: instant(), runId: handed.id, text: "Zmiana" });
   finish(handed);
   await check();
   await check();
-  assert.equal(matters.read(space, id).driver, "person");
+  assert.equal(replies().at(-1).text, "Done.");
+  assert.equal(replies().at(-1).id, "matter/" + id + "/" + handed.id);
   assert.equal(wakes.length, 4);
   assert.match(wakes.at(-1).text, /asked to be told/);
   assert.doesNotMatch(wakes.at(-1).text, /required report|after your correction/);
@@ -718,7 +782,7 @@ test("a card returns a lost reply once and keeps approvals separate from text", 
   assert.deepEqual(wakes, []);
   busy = false;
   await check();
-  assert.match(wakes[0].text, /without the required report/);
+  assert.deepEqual(wakes, []);
   assert.equal(card().log[0].status, "returned");
   assert.equal(card().log[0].text, reply.text);
   assert.deepEqual(card().log[0].files, ["umowa.pdf"]);
@@ -734,9 +798,8 @@ test("a card returns a lost reply once and keeps approvals separate from text", 
   assert.equal(responses[1].decision, "accept");
 });
 
-// A resting poll must not reject a queued reply or replay a direct message older than the last home send,
-// and an upgrade must not read a card answer that older homes recorded without its message ID as a takeover.
-test("a reply survives a resting poll that lost the upgraded matter's input cursor", async () => {
+// A shorter history on an upgraded home must not invalidate a reply or publish the same answer twice.
+test("a reply survives a resting poll with a shorter input history", async () => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000);
   const started = Promise.withResolvers(), resume = Promise.withResolvers();
@@ -760,10 +823,10 @@ test("a reply survives a resting poll that lost the upgraded matter's input curs
   const spaceId = "personal", ref = { source: "seszat", environmentId: "worker", threadId: "work" };
   const { id } = await matters.launch(spaceId, {}, { commandId: crypto.randomUUID(), title: "Test" }, signal,
     () => ({ ref, messageId: "brief" }));
-  db.exec("UPDATE tet_matters SET data=json_remove(data,'$.driver')");
+  db.exec("UPDATE tet_matters SET data=json_remove(data,'$.delegated')");
   now += 60000;
   await matters.check(signal, true);
-  assert.equal(matters.read(spaceId, id).driver, "tet");
+  assert.equal(matters.contactWork(() => true).matters[0].replies.length, 1);
   result.inputs.splice(-2);
   checking = true;
   now += 60000;
@@ -773,7 +836,14 @@ test("a reply survives a resting poll that lost the upgraded matter's input curs
   resume.resolve();
   await poll;
   assert.equal((await reply).accepted, true);
-  assert.equal(matters.read(spaceId, id).driver, "tet");
+  assert.equal(matters.contactWork(() => true).matters[0].replies.length, 1);
+
+  // Upgrading a private thread must never insert its old answer into Tet, even on a fresh poll.
+  db.exec("UPDATE tet_matters SET data=json_set(json_remove(data,'$.runs[0].publishedAt'),'$.driver','person')");
+  now += 60000;
+  await matters.check(signal, true);
+  assert.deepEqual(matters.contactWork(() => true).matters[0].replies, []);
+  assert.equal(matters.read(spaceId, id).runs[0].report.summary, "Done");
 
   // A long thread with large writes must keep its newest report within the tool result limit.
   const text = "語".repeat(64000);

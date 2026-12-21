@@ -98,7 +98,7 @@ export function workBrief(text, messageId, files) {
     "Never ask for credentials. Pause until they hand the page back, then check preview_status and get a fresh snapshot. " +
     "If the shared browser is unavailable, tell the person. " +
     "Later messages from Tet in this thread start with their revision number. Apply each one to the work it belongs to. " +
-    "Give Tet everything needed to answer in the report itself. Files are for the person, and Tet sees only their metadata. " +
+    "Your summary and final files go directly to the person. Include the answer in the summary. Files are for the person, and Tet sees only their metadata. " +
     "Publish one final file per deliverable here, only once it is final; drafts and intermediate files stay out. Use " +
     "seszat_attachment_prepare_upload, POST the bytes to uploadUrl, then seszat_attachment_publish with the same metadata " +
     "and attachmentId as id. Keep URLs private." +

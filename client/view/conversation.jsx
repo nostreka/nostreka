@@ -49,8 +49,8 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
   const showOffline = offline && !state.quiet;
   const subtitle = tet ? showOffline ? "Offline" : state.loading && !state.quiet ? t("Connecting…", "Łączenie…") :
     state.requests.length ? t("Waiting for you", "Czeka na Ciebie") :
-    state.running ? t("Working…", "Pracuję…") : t("Online", "Dostępny") : [source || host, state.helper && (state.helper.driver === "person" ?
-      t("You lead", "Ty prowadzisz") : t("Tet leads", "Prowadzi Tet")), details && state.readOnly && state.model,
+    state.running ? t("Working…", "Pracuję…") : t("Online", "Dostępny") : [source || host,
+    state.helper && !state.helper.adopted && t("Helper", "Pomocnik"), details && state.readOnly && state.model,
     state.archived && t("Archived", "Archiwum")].filter(Boolean).join(" · ");
   const space = !tet && state.libraryAvailable && state.spaces.filter(s => !s.archived).length > 1 && currentSpace(state);
   const busy = state.running || state.requests.length > 0;
@@ -620,8 +620,8 @@ function Conversation({ ref, state }) {
               if (overlay) closePanel(false);
             }} />
           {state.guidance && <GuidanceRequests state={state} />}
-          {!readOnly && state.helper?.driver === "tet" && <div className="helper-route">
-            {t("Sending a message here puts you in charge of this thread.", "Gdy tu napiszesz, przejmiesz prowadzenie wątku.")}</div>}
+          {!readOnly && state.helper && !state.helper.adopted && <div className="helper-route">
+            {t("You’re writing to the helper", "Piszesz do pomocnika")}</div>}
           {!readOnly && <Composer ref={composer} state={state} history={messages} sent={bottom} onPoint={setPoint} jump={links.jump}
             preview={ref => showPreview(fileKey(ref))} />}
         </footer>

@@ -166,10 +166,9 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
   return <article hidden={hidden} className="matter stack" data-state={status}>
     <button className="matter-heading row" aria-expanded={expanded} onClick={toggle}>
       <span className="grow"><strong dir="auto">{title}</strong>
-        <small>{matter.driver === "person" ? t("You lead", "Ty prowadzisz") : t("Tet leads", "Prowadzi Tet")}
-          {adopted && <> · <bdi>{adopted.agent}</bdi> {t("on", "na")} <bdi>{adopted.host}</bdi></>}
-          {problem && <span className="warning"> · {t("Message not delivered", "Wiadomość nie dotarła")}</span>}
-          {unconfirmed && <> · {t("Delivery unconfirmed", "Brak potwierdzenia dostarczenia")}</>}</small>
+        {adopted && <small><bdi>{adopted.agent}</bdi> {t("on", "na")} <bdi>{adopted.host}</bdi></small>}
+        {problem && <small className="warning">{t("Message not delivered", "Wiadomość nie dotarła")}</small>}
+        {unconfirmed && <small>{t("Delivery unconfirmed", "Brak potwierdzenia dostarczenia")}</small>}
       </span>
       <span role="status">{label}</span><ChevronDown />
     </button>
@@ -177,9 +176,9 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
       {needsReply(matter) && <strong>{adopted ? t("Agent → you", "Agent → Ty") : t("Helper → you", "Pomocnik → Ty")}</strong>}
       {matter.stopping && !finished ? <p>{t("Stopping…", "Zatrzymywanie…")}</p> :
         status === "working" && <p>{t("Preparing the result…", "Przygotowuje wynik…")}</p>}
-      {matter.missingReport && <p className="warning" role="status">{t("The helper did not provide the required report. Check the result in the thread.",
-        "Pomocnik nie przekazał wymaganego raportu. Sprawdź wynik w wątku.")}</p>}
-      {report?.summary && <div><small>{t("Helper’s report", "Raport pomocnika")}</small>
+      {matter.missingReport && <p className="warning" role="status">{t("The helper finished without an answer. See the thread for details.",
+        "Pomocnik skończył bez odpowiedzi. Szczegóły są w wątku.")}</p>}
+      {report?.summary && <div><small>{t("Helper’s answer", "Odpowiedź pomocnika")}</small>
         <CollapsibleUserMessageBody focus={false}><p dir="auto">{report.summary}</p></CollapsibleUserMessageBody>
       </div>}
       {matter.files?.length > 0 && <div className="media row wrap">
@@ -210,8 +209,6 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
           const text = answerText(question, answers) || files.map(f => f.name).join(", ");
           return send({ text, files, ...(question !== editor && { answers }) });
         }} />}
-      {matter.driver !== "person" && !matter.stopping && status !== "cancelled" &&
-        <small>{t("Your reply goes to the helper. Tet keeps leading.", "Odpowiedź trafi do pomocnika. Dalej prowadzi Tet.")}</small>}
       {lastReply && <small className="last-reply" role="status">
         <strong>{t("You", "Ty")} → {recipient}</strong> · {lastReply.status === "delivered"
           ? t("Delivered", "Dostarczono") : lastReply.status === "returned"

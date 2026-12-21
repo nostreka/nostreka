@@ -28,8 +28,9 @@ function sidebar(restored = new Promise(() => {})) {
       obs: { addObserver() {}, notifyObservers() {} }, prefs: { deleteBranch() {} } }, PathUtils: { join() {} },
     catalogTopic: "", hostsTopic: "", statusTopic: "", guidanceRevokedTopic: "", SessionStore: { promiseAllWindowsRestored: restored,
       setCustomTabValue(tab, key, value) { tab.saved = value; }, getCustomTabValue: tab => tab.saved } };
+  context.allHosts = () => [...remotes.values()];
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, viewFor, mark, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
-    " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, showWork, tetView, persist, sessions })", context);
+    " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, showWork, refreshWork, tetView, persist, sessions })", context);
   const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
     callbacks: { ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
     loaded: true, usingConnect: false, verified: null, selectedHome: null, broker() {} };
@@ -156,6 +157,68 @@ test("sync adopts a pending thread reference without granting access or opening 
   api.showWork(owner, owner.threads.get(ref.threadId));
   assert.equal(api.viewFor(pending).account, owner.account);
   assert.equal(api.viewFor(parent).account, "another");
+});
+
+// The worker can report an ordinary-looking running thread before Tet identifies it as a hidden helper.
+test("background work waits for placement and only opens a helper after Add to Chats", () => {
+  const { api, context, owner, parent, catalog, add, layout } = sidebar();
+  const win = parent.ownerDocument.defaultView;
+  const opened = [];
+  win.gBrowser.addTrustedTab = () => {
+    const tab = add({});
+    opened.push(tab);
+    return tab;
+  };
+  const job = { id: "review", createdBy: "user", title: "Open tasks", activeRunId: "run" };
+  owner.threads.set(job.id, job);
+  const key = JSON.stringify([owner.environmentId, job.id]);
+  context.selectedHome = "home";
+  context.catalog = undefined;
+  api.showWork(owner, job);
+  assert.equal(opened.length, 0);
+  context.catalog = catalog;
+  api.showWork(owner, job);
+  assert.equal(opened.length, 0);
+  catalog.threadSpaces[key] = null;
+  api.showWork(owner, job);
+  assert.equal(opened.length, 0);
+  catalog.threadSpaces[key] = "personal";
+  catalog.hiddenHelpers = { [key]: true };
+  api.showWork(owner, job);
+  assert.equal(opened.length, 0);
+  const other = { ...job, id: "ordinary" };
+  owner.threads.set(other.id, other);
+  context.catalogPending = true;
+  catalog.threadSpaces[JSON.stringify([owner.environmentId, other.id])] = "personal";
+  api.showWork(owner, other);
+  assert.equal(opened.length, 0);
+  context.catalogPending = false;
+  api.refreshWork();
+  assert.deepEqual(opened.map(tab => api.viewFor(tab).threadId), ["ordinary"]);
+  delete job.activeRunId;
+  const previous = structuredClone(catalog);
+  catalog.hiddenHelpers[key] = false;
+  catalog.assignments.push({ ref: { environmentId: owner.environmentId, threadId: job.id }, helper: { added: true } });
+  api.refreshWork(previous);
+  api.refreshWork(catalog);
+  assert.deepEqual(opened.map(tab => api.viewFor(tab).threadId), ["ordinary", "review"]);
+  assert.ok(layout().includes(opened[1]));
+});
+
+// Opening a helper explicitly or restoring it must preserve the draft without adding the thread or settling it on close.
+test("an open helper and its children stay out of Threads until added in place", () => {
+  const { api, catalog, key, parent, child, layout } = sidebar();
+  api.viewFor(parent).sealedDraft = "draft";
+  catalog.hiddenHelpers = { [key]: true };
+  assert.deepEqual(layout(), []);
+  assert.equal(api.keepVisible(parent), false);
+  assert.equal(api.holdClose(parent, {}), false);
+  assert.equal(parent.closing, undefined);
+  assert.equal(api.viewFor(parent).sealedDraft, "draft");
+  catalog.hiddenHelpers[key] = false;
+  assert.deepEqual(layout(), [parent, child]);
+  assert.equal(api.keepVisible(parent), true);
+  assert.equal(api.viewFor(parent).sealedDraft, "draft");
 });
 
 // Old sessions can hold several tabs for one conversation. Removing a spare must never settle work or lose edits.

@@ -568,6 +568,73 @@ test("host updates only the owning thread and reconciles events arriving during 
   assert.ok(changed.every(row => row === parent));
 });
 
+// A child page must stay on the session that owns it, without publishing its full address to the sidebar.
+test("subagent previews use the original thread for watch, navigation, zoom and close", async t => {
+  const parent = { id: "parent" }, child = { id: "child", title: "Review", nested: true, parentId: parent.id };
+  const page = { threadId: child.id, tabId: "page", runtime: "server", reveal: false, automationOwner: "child-agent",
+    navStatus: { url: "https://example.com/doc?id=123", title: "Document" }, canGoBack: true, canGoForward: false };
+  const calls = [], sockets = [], events = new Map();
+  const host = { environmentId: "host", ready: true, generation: 1, controller: new AbortController(), projects: [],
+    config: { environment: { capabilities: { serverBrowser: true } }, providers: [], settings: {} },
+    threads: new Map([[parent.id, parent], [child.id, child], ["denied", { ...child, id: "denied", recipient: true }]]),
+    client: {
+      subscribe(method) { return new ReadableStream({ start(c) { events.set(method, c); } }); },
+      rpc(method, input) {
+        if (method === "preview.list") return { serverEpoch: "A", revision: 1, sessions: [
+          page, { ...page, tabId: "denied", threadId: "denied" },
+          { ...page, tabId: "shared", threadId: parent.id, automationOwner: "server-thread:host\0child" },
+        ] };
+        calls.push([method, input]);
+      },
+    },
+    openMedia(input) {
+      const ws = Object.assign(new EventTarget(), { readyState: 1, send() {}, close() {} });
+      sockets.push({ input, ws });
+      return ws;
+    } };
+  t.after(() => host.controller.abort());
+  host.threadTabs = threadTabs(host, () => {});
+  await setImmediate();
+  const [tab, shared] = parent.tabs;
+  assert.deepEqual(parent.tabs.map(row => row.kind), ["preview", "preview", "agent", "agent"]);
+  assert.equal(tab.title, "Review · Document");
+  assert.equal(shared.title, tab.title);
+  assert.equal(shared.sessionThreadId, undefined);
+  assert.doesNotMatch(JSON.stringify(parent), /doc\?id/);
+  assert.equal(sockets.length, 0);
+
+  const app = workspace({ hosts: new Map([[host.environmentId, host]]), native: true, emit() {},
+    followThread: (_, threadId) => ({ threadId, stop() {}, projection: () => ({ thread: parent }) }) });
+  t.after(() => app.dispose());
+  const threadId = parent.id;
+  await app.open({ id: "view", environmentId: host.environmentId, threadId, threadTab: tab });
+  const request = { threadId, tab: { ...tab, sessionThreadId: "denied" } };
+  const viewer = await app.call("view", "threadMediaOpen", request);
+  const read = () => app.call("view", "threadMediaRead", { id: viewer.id });
+  assert.equal((await read()).url, page.navStatus.url);
+  const control = controller => sockets.at(-1).ws.dispatchEvent(new MessageEvent("message", {
+    data: JSON.stringify({ type: "control", controller, canOperate: controller === "you", private: false }),
+  }));
+  control("agent");
+  await read();
+  const send = data => app.call("view", "threadMediaSend", { id: viewer.id, data });
+  await assert.rejects(send({ type: "zoom", step: 1 }));
+  await send({ type: "takeControl" });
+  assert.deepEqual(sockets.map(s => s.input), [false, true].map(interactive =>
+    ({ threadId: child.id, tabId: page.tabId, interactive })));
+  control("you");
+  await read();
+  await send({ type: "zoom", step: 1 });
+  events.get("subscribePreviewEvents").enqueue({ type: "navigated", serverEpoch: "A", revision: 2,
+    tabId: page.tabId, threadId: child.id, snapshot: { ...page, navStatus: { url: "https://example.com/next" } } });
+  assert.equal((await read()).url, "https://example.com/next");
+  await app.call("view", "threadSessionClose", request);
+  assert.deepEqual(calls, [
+    ["preview.adjust", { threadId: child.id, tabId: page.tabId, zoomFactor: 1.1 }],
+    ["preview.close", { threadId: child.id, tabId: page.tabId, source: "tab-button" }],
+  ]);
+});
+
 // A privacy close must overtake both a decoding frame and a missing earlier reply.
 test("preview discards pending pixels as soon as a later read reports closure", async () => {
   const reads = [], events = [], decode = Promise.withResolvers();

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isDeepStrictEqual } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { WS_METHODS } from "@seszat/contracts";
+import { PREVIEW_ZOOM_LEVELS, WS_METHODS } from "@seszat/contracts";
 import { isEnvironmentAuthorizationError } from "@seszat/sdk";
 import { fail } from "../shared/seszat.mjs";
 
@@ -51,6 +51,7 @@ export function matchMediaTab(tabs, requested) {
 export function threadTabs(host, notify) {
   const { client, controller: { signal } } = host;
   const previews = new Map(), changes = new Map(), seen = new Map();
+  const viewers = new Set();
   let sessions = [];
   let previous = new Map();
 
@@ -68,11 +69,31 @@ export function threadTabs(host, notify) {
     }
     for (const preview of previews.values()) {
       if (preview.runtime !== "server") continue;
-      if (preview.reveal === false) {
+      // Background automation belongs in the list without taking focus.
+      if (preview.reveal === false && !preview.automationOwner) {
         const opener = previews.get(preview.openerTabId);
         if (!opener || opener.threadId !== preview.threadId || opener.reveal === false) continue;
       }
-      add(preview.threadId, previewTab(preview, seen.get(preview.tabId)));
+      const tab = previewTab(preview, seen.get(preview.tabId));
+      const session = host.threads.get(preview.threadId);
+      if (!session || session.archivedAt || session.settledAt || session.fenced || session.recipient) continue;
+      // Some hosts keep a child's own session. Others put its pages in the
+      // parent session and identify the caller with sharedServerBrowserAgentId.
+      // The automation owner only supplies a label, never a route or a grant.
+      const parent = session.parentId || session.id;
+      let child;
+      if (session.parentId) {
+        child = session;
+        tab.sessionThreadId = session.id;
+      } else {
+        const prefix = "server-thread:" + host.environmentId + "\0";
+        if (preview.automationOwner?.startsWith(prefix)) {
+          const caller = host.threads.get(preview.automationOwner.slice(prefix.length));
+          if (caller?.parentId === parent) child = caller;
+        }
+      }
+      if (child) tab.title = (child.title || "Subagent") + " · " + tab.title;
+      add(parent, tab);
     }
     for (const { threadId, tab } of sessions) {
       // The hub binds a simulator to the caller. A local subagent's session
@@ -120,6 +141,33 @@ export function threadTabs(host, notify) {
     refresh();
   }
 
+  // Only an attached viewer receives the full address. Same-document
+  // changes can arrive without a repaint (e.g. history.pushState).
+  function watchNavigation(threadId, tabId, update, life) {
+    function publish(id) {
+      if (id !== tabId) return;
+      const page = previews.get(id);
+      if (page?.threadId !== threadId) return;
+      const { navStatus, canGoBack, canGoForward, zoomFactor = 1 } = page;
+      const url = URL.parse(navStatus.url);
+      if (url) url.username = url.password = "";
+      update({ type: "navigation", canGoBack, canGoForward, zoomFactor,
+        canZoomIn: zoomFactor < PREVIEW_ZOOM_LEVELS.at(-1), canZoomOut: zoomFactor > PREVIEW_ZOOM_LEVELS[0],
+        ...((url?.protocol === "https:" || url?.protocol === "http:") && { origin: url.origin, url: url.href }) });
+    }
+    viewers.add(publish);
+    life.addEventListener("abort", () => viewers.delete(publish), { once: true });
+    publish(tabId);
+  }
+
+  async function zoom(threadId, tabId, step, life) {
+    const page = previews.get(tabId);
+    if (page?.threadId !== threadId || ![-1, 0, 1].includes(step)) fail(400, "Invalid zoom.");
+    const index = PREVIEW_ZOOM_LEVELS.indexOf(page.zoomFactor ?? 1);
+    const zoomFactor = step === 0 ? 1 : PREVIEW_ZOOM_LEVELS[index + step];
+    if (zoomFactor) await client.rpc(WS_METHODS.previewAdjust, { threadId, tabId, zoomFactor }, life);
+  }
+
   async function observePreviews(stop) {
     // Listen before taking the snapshot. A process restart or a missed
     // revision invalidates the whole list, including any old tab IDs.
@@ -145,8 +193,10 @@ export function threadTabs(host, notify) {
         }
         else if (event.snapshot) previews.set(event.tabId, event.snapshot);
         else if (event.type === "failed" && previews.has(event.tabId))
-          previews.set(event.tabId, { ...previews.get(event.tabId), navStatus: event });
+          previews.set(event.tabId, { ...previews.get(event.tabId), navStatus: event,
+            canGoBack: event.canGoBack, canGoForward: event.canGoForward });
         refresh();
+        for (const publish of viewers) publish(event.tabId);
       }
       pending = iterator.next();
     }
@@ -183,5 +233,5 @@ export function threadTabs(host, notify) {
     void watch(observePreviews);
     void watch(observeDevices);
   }
-  return { refresh, edited, viewed };
+  return { refresh, edited, viewed, watchNavigation, zoom };
 }

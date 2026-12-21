@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { ArrowLeft, ArrowRight, Copy, Crosshair, House, Keyboard, LockKeyhole, MousePointer2, PanelsTopLeft, Power, RotateCw, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Copy, Crosshair, House, Keyboard, LockKeyhole, Minus, MousePointer2, PanelsTopLeft, Plus, Power, RotateCw, Trash, X } from "lucide-react";
 import { Tool } from "./controls.jsx";
 import { flash, request, run, t } from "./ui.js";
 import { bindInput, screenPoint } from "./thread-media-input.js";
@@ -13,7 +13,31 @@ const connecting = t("Connecting…", "Łączenie…");
 const retryLabel = t("Reconnect", "Połącz ponownie");
 const closeLabel = t("Close view", "Zamknij widok");
 
-function BrowserBar({ origin, send, enabled }) {
+// Start the write in the trusted key/button gesture. The selection only
+// arrives after a network round trip, possibly after activation has expired.
+function clipboardWrite() {
+  if (navigator.clipboard?.write && typeof ClipboardItem === "function") {
+    const data = Promise.withResolvers();
+    data.promise.catch(() => {});
+    try {
+      const item = new ClipboardItem({ "text/plain": data.promise });
+      const result = navigator.clipboard.write([item]).then(() => true, () => false);
+      return {
+        cancel: () => data.reject(new DOMException("Cancelled", "AbortError")),
+        finish(text) {
+          data.resolve(new Blob([text], { type: "text/plain" }));
+          return result;
+        },
+      };
+    } catch {}
+  }
+  return { async finish(text) {
+    try { await navigator.clipboard.writeText(text); return true; }
+    catch { return false; }
+  } };
+}
+
+function BrowserBar({ url, navigation, send, enabled }) {
   const [address, edit] = useState(null);
   const placeholder = t("Enter web address", "Wpisz adres strony");
   return <form className="media-bar row" onSubmit={event => {
@@ -25,13 +49,16 @@ function BrowserBar({ origin, send, enabled }) {
       event.currentTarget.elements.address.blur();
     }
   }}>
-    <Tool icon={ArrowLeft} label={t("Back", "Wstecz")} disabled={!enabled} action={() => send({ type: "history", delta: -1 })} />
-    <Tool icon={ArrowRight} label={t("Forward", "Dalej")} disabled={!enabled} action={() => send({ type: "history", delta: 1 })} />
+    <Tool icon={ArrowLeft} label={t("Back", "Wstecz")} disabled={!enabled || navigation?.canGoBack === false}
+      action={() => send({ type: "history", delta: -1 })} />
+    <Tool icon={ArrowRight} label={t("Forward", "Dalej")} disabled={!enabled || navigation?.canGoForward === false}
+      action={() => send({ type: "history", delta: 1 })} />
     <Tool icon={RotateCw} label={t("Reload", "Odśwież")} disabled={!enabled} action={() => send({ type: "reload" })} />
     <input className="grow" name="address" inputMode="url" autoCapitalize="none" autoComplete="off" spellCheck={false}
-      aria-label={placeholder} placeholder={placeholder} title={origin || placeholder}
-      value={address ?? origin ?? ""} readOnly={!enabled}
-      onChange={event => edit(event.target.value === origin ? null : event.target.value)}
+      aria-label={placeholder} placeholder={placeholder}
+      value={address ?? url ?? ""} readOnly={!enabled}
+      onFocus={event => event.currentTarget.select()} onBlur={() => edit(null)}
+      onChange={event => edit(event.target.value)}
       onKeyDown={event => { if (event.key === "Escape") { edit(null); event.currentTarget.blur(); } }} />
   </form>;
 }
@@ -110,13 +137,14 @@ function ownerLabel(control, device) {
   return t("Watching", "Podgląd");
 }
 
-function Surface({ threadId, tab, close, retry, readOnly, native, separate, comment }) {
+function Surface({ threadId, tab, host, close, retry, readOnly, native, separate, comment }) {
   const device = tab.kind === "device" && tab.platform;
   const canvas = useRef(), stage = useRef(), viewport = useRef(), session = useRef(), pointer = useRef();
   const [control, setControl] = useState();
   const [pending, setPending] = useState("");
   const [painted, setPainted] = useState(false);
   const [origin, setOrigin] = useState();
+  const [navigation, setNavigation] = useState();
   const [delayed, setDelayed] = useState(false);
   const [error, setError] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -124,7 +152,7 @@ function Surface({ threadId, tab, close, retry, readOnly, native, separate, comm
   const [keyboard, setKeyboard] = useState(false);
   const [gesture, setGesture] = useState();
   const [reply, setReply] = useState();
-  const mine = control?.controller === "you" && control.canOperate;
+  const mine = control?.controller === "you" && control.canOperate && (device || control.interactive);
   const locked = mine && control.private === true;
   const granted = device ? control?.canOperate : !control?.interactive || control.canOperate;
   const available = !!control && !error && !readOnly && granted && control.controller !== "another-viewer";
@@ -134,11 +162,10 @@ function Surface({ threadId, tab, close, retry, readOnly, native, separate, comm
   const shared = input && !device && control.private === false && Number.isSafeInteger(control.generation);
   const picking = gesture?.type === "element";
   const canTake = enabled && !mine;
-  const clickToTake = canTake && !device && painted;
   function send(data) {
-    if (shared && data.type === "key" && data.action === "down" && data.key.toLowerCase() === "c" &&
+    if (shared && data.type === "key" && data.action === "down" && /^[cx]$/i.test(data.key) &&
         [2, 4].includes(data.modifiers & 7)) {
-      setGesture({ type: "clipboard", generation: control.generation, origin });
+      setGesture({ type: "clipboard", generation: control.generation, origin, url: navigation?.url, write: clipboardWrite() });
     }
     session.current.send(data);
   }
@@ -150,9 +177,11 @@ function Surface({ threadId, tab, close, retry, readOnly, native, separate, comm
       stage: stage.current, viewport, ready: setPainted, waiting: () => setDelayed(true), retry, menu: setMenu, reply: setReply,
       // Paint the address and canvas together, including redirects during sign-in.
       origin: value => flushSync(() => setOrigin(value)),
+      navigation: setNavigation,
       error(message) { setPending(""); setError(message); },
       control(next) {
         setControl(next);
+        if (next.private) setNavigation(null);
         if (next.controller !== "you") {
           setMenu(null);
           setKeyboard(false);
@@ -191,7 +220,9 @@ function Surface({ threadId, tab, close, retry, readOnly, native, separate, comm
 
   useLayoutEffect(() => {
     if (input && !picking) return bindInput(canvas.current, device, viewport, send);
-  }, [input, picking, shared, device, origin, control?.generation]);
+  }, [input, picking, shared, device, origin, navigation?.url, control?.generation]);
+
+  useLayoutEffect(() => gesture?.write?.cancel, [gesture]);
 
   // Replies belong to one explicit gesture on the displayed page. Never
   // turn a stream message by itself into a draft or an OS clipboard write.
@@ -199,17 +230,23 @@ function Surface({ threadId, tab, close, retry, readOnly, native, separate, comm
     if (reply) setReply(null);
     if (!gesture) return;
     const changed = t("The page or control changed. Try again.", "Strona lub sterowanie się zmieniły. Spróbuj ponownie.");
-    if (!shared || document.hidden || gesture.generation !== control.generation || gesture.origin !== origin) {
+    if (!shared || document.hidden || gesture.generation !== control.generation || gesture.origin !== origin ||
+        !picking && gesture.url !== navigation?.url) {
       setGesture(null);
       if (picking) flash(changed);
       return;
     }
     if (reply?.type !== gesture.type || gesture.text || picking && gesture.x === undefined) return;
-    setGesture(null);
     if (!picking) {
-      if (typeof reply.text === "string" && reply.text) setGesture({ ...gesture, text: reply.text });
+      if (!document.hasFocus() || typeof reply.text !== "string" || !reply.text) return setGesture(null);
+      gesture.write.finish(reply.text).then(ok => {
+        // A browser may require another gesture. Retain the manual action
+        // only for that case, while the same page still has control.
+        setGesture(current => current !== gesture ? current : ok ? null : { ...gesture, text: reply.text });
+      });
       return;
     }
+    setGesture(null);
     const { x, y, width, height, selector, errors } = reply;
     if (!comment || reply.generation !== gesture.generation || reply.origin !== origin ||
         x !== gesture.x || y !== gesture.y || width !== gesture.width || height !== gesture.height ||
@@ -219,7 +256,7 @@ function Surface({ threadId, tab, close, retry, readOnly, native, separate, comm
       return flash(t("No element found. Try another point.", "Nie znaleziono elementu. Wskaż inne miejsce."));
     comment("Preview " + tab.tabId + " · " + origin, selector + " · (" + x + ", " + y + ") · " +
       width + "×" + height + " · " + t("Console errors ", "Błędy konsoli ") + errors);
-  }, [gesture, reply, shared, origin, control?.generation]);
+  }, [gesture, reply, shared, origin, navigation?.url, control?.generation]);
 
   useEffect(() => {
     if (!gesture || picking && gesture.x === undefined) return;
@@ -269,9 +306,8 @@ function Surface({ threadId, tab, close, retry, readOnly, native, separate, comm
   const sessionLabel = device ? t("End device session", "Zakończ sesję urządzenia") :
     t("Close browser tab", "Zamknij kartę przeglądarki");
   const releaseLabel = device ? t("Disable input", "Wyłącz sterowanie") :
-    locked ? t("Share again", "Udostępnij ponownie") : t("Release control", "Oddaj sterowanie");
-  const action = mine ? releaseLabel : device ? t("Enable input", "Włącz sterowanie") : t("Take control", "Przejmij sterowanie");
-  const hint = t("Click to take control. Click again to interact.", "Kliknij, żeby przejąć sterowanie. Kliknij ponownie, żeby użyć strony.");
+    locked ? t("Share again", "Udostępnij ponownie") : t("Hand back", "Oddaj sterowanie");
+  const action = mine ? releaseLabel : device ? t("Enable input", "Włącz sterowanie") : t("Take over", "Przejmij sterowanie");
   const privateAvailable = typeof control?.private === "boolean";
   const screenLabel = device ? t("Device screen", "Ekran urządzenia") : t("Browser page", "Strona przeglądarki");
   const keyboardLabel = t("Text input", "Wprowadzanie tekstu");
@@ -279,6 +315,9 @@ function Surface({ threadId, tab, close, retry, readOnly, native, separate, comm
   // The catalog intentionally freezes during private sign-in. Only the
   // origin attached to the displayed frame belongs in the privacy strip.
   const address = !painted || locked || pending === "private" ? undefined : origin === undefined ? tab.origin : origin;
+  const page = address && navigation?.origin === address ? navigation : undefined;
+  const pendingLabel = pending === "release" ? t("Handing back…", "Oddawanie sterowania…") :
+    pending === "take" ? t("Taking over…", "Przejmowanie sterowania…") : connecting;
   const reconnect = error || delayed && !painted;
   const awaiting = !device && canTake && (control.controller === "unclaimed" || delayed) ?
     t("If this tab is private, take control to see it.", "Jeśli karta jest prywatna, przejmij sterowanie, żeby ją zobaczyć.") :
@@ -287,9 +326,11 @@ function Surface({ threadId, tab, close, retry, readOnly, native, separate, comm
     t("Keep as separate tab", "Zachowaj jako osobną kartę");
   return <>
     {device ? <DeviceBar tab={tab} enabled={act} send={send} native={native} /> :
-      <BrowserBar key={String(locked)} origin={address} send={send} enabled={act} />}
+      <BrowserBar key={String(locked)} url={page?.url ?? address} navigation={page} send={send} enabled={act} />}
     <div className="media-bar row wrap">
-      <small className={"grow" + (locked ? " accent" : "")} role="status">{pending ? connecting : error ? "" : watching}</small>
+      <small className={"grow" + (locked ? " accent" : "")} role="status">
+        {!device && host && <bdi>{host}</bdi>}{!device && host && !error && " · "}{pending ? pendingLabel : !error && watching}
+      </small>
       {native && locked && <button className="secondary" disabled={!act} onClick={event => run(event.currentTarget, () =>
         request("separateThreadTab", { id: session.current.id, separate: !separate }))}>{place}</button>}
       {!device && !locked && !readOnly && <button className="secondary" disabled={!enabled || !privateAvailable}
@@ -307,24 +348,14 @@ function Surface({ threadId, tab, close, retry, readOnly, native, separate, comm
     </span></small>}
     {keyboard && input && <KeyboardInput key={String(locked)} send={send} locked={locked} device={device} />}
     <div ref={stage} className="media-stage">
-      {/* Keep keyboard focus while the interactive socket paints its first frame. */}
       <div className={"media-display" + (!painted ? " waiting" : "")} hidden={!!error}>
-        <canvas ref={canvas} aria-label={screenLabel} tabIndex={input || clickToTake ? 0 : -1}
-          className={picking ? "pick" : input ? "active" : clickToTake ? "take" : ""} title={clickToTake ? hint : undefined}
+        <canvas ref={canvas} aria-label={screenLabel} tabIndex={input ? 0 : -1}
+          className={picking ? "pick" : input ? "active" : ""}
           onClick={event => {
             if (picking && event.isTrusted && !event.button) return pick(event);
-            if (clickToTake && event.isTrusted && !event.button) {
-              event.currentTarget.focus({ preventScroll: true });
-              take(false);
-            }
           }}
           onKeyDown={event => {
             if (picking && event.key === "Escape") setGesture(null);
-            if (clickToTake && event.isTrusted && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat &&
-                (event.key.length === 1 || event.key === "Enter")) {
-              event.preventDefault();
-              take(false);
-            }
           }} />
         <span ref={pointer} hidden className="media-pointer"><MousePointer2 /></span>
       </div>
@@ -353,50 +384,71 @@ function Surface({ threadId, tab, close, retry, readOnly, native, separate, comm
         </div>
       </div>}
     </div>
-    {gesture && shared ? <div className="media-bar row">
+    {shared && (picking || gesture?.text) ? <div className="media-bar row">
       {gesture.text ? <button className="accent grow" onClick={event => run(event.currentTarget, async () => {
         await navigator.clipboard.writeText(gesture.text);
         setGesture(null);
         flash(t("Copied", "Skopiowano"));
       })}><Copy />{t("Copy to clipboard", "Kopiuj do schowka")}</button> :
-        <small className="grow" role="status">{picking ? gesture.x === undefined ?
-          t("Click the element to quote", "Kliknij element do zacytowania") : t("Finding element…", "Szukam elementu…") :
-          t("Reading selection…", "Odczytuję zaznaczenie…")}</small>}
+        <small className="grow" role="status">{gesture.x === undefined ?
+          t("Click the element to quote", "Kliknij element do zacytowania") : t("Finding element…", "Szukam elementu…")}</small>}
       <button onClick={() => setGesture(null)}>{cancel}</button>
-    </div> : <div className="media-bar row">
+    </div> : <div className="media-bar row wrap">
       {shared && comment && origin && <Tool icon={Crosshair} label={t("Point out a change", "Wskaż zmianę")}
         action={() => setGesture({ type: "element", generation: control.generation, origin })} />}
-      {shared && <Tool icon={Copy} label={t("Copy selected text", "Kopiuj zaznaczony tekst")} action={() => {
+      {shared && <Tool icon={Copy} disabled={!!gesture} label={t("Copy selected text", "Kopiuj zaznaczony tekst")} onClick={event => {
+        if (!event.isTrusted) return;
         const key = { type: "key", key: "c", code: "KeyC", modifiers: 2, keyCode: 67 };
         send({ ...key, action: "down" });
         send({ ...key, action: "up" });
       }} />}
       {device !== "ios" && input && <Tool icon={Keyboard} label={keyboardLabel} aria-pressed={keyboard}
         action={() => setKeyboard(!keyboard)} />}
+      {input && page && <div className="media-zoom row">
+        <Tool icon={Minus} label={t("Zoom out", "Pomniejsz")} disabled={!page.canZoomOut} action={() => send({ type: "zoom", step: -1 })} />
+        <button title={t("Reset zoom", "Przywróć powiększenie")} onClick={() => send({ type: "zoom", step: 0 })}>
+          {Math.round(page.zoomFactor * 100)}%
+        </button>
+        <Tool icon={Plus} label={t("Zoom in", "Powiększ")} disabled={!page.canZoomIn} action={() => send({ type: "zoom", step: 1 })} />
+      </div>}
       <span className="grow" />
-      {!readOnly && <button className="danger" disabled={!device && !granted} onClick={() => setConfirm("end")}>{sessionLabel}</button>}
+      {!readOnly && <button className="media-end danger" title={sessionLabel} aria-label={sessionLabel}
+        disabled={!device && !granted} onClick={() => setConfirm("end")}><Trash /><span>{sessionLabel}</span></button>}
       {native && <Tool icon={X} label={closeLabel} action={close} />}
     </div>}
   </>;
 }
 
 export function ThreadMedia({ tab, state, close, comment }) {
-  const [visible, show] = useState(!document.hidden);
+  const container = useRef();
+  const [visible, show] = useState(false);
   const [attempt, retry] = useState(0);
   useLayoutEffect(() => {
-    const visibility = () => show(!document.hidden);
+    let onScreen = false;
+    const visibility = () => {
+      if (onScreen && !document.hidden) show(true);
+      else flushSync(() => show(false));
+    };
+    const observer = new IntersectionObserver(([entry]) => {
+      onScreen = entry.isIntersecting && entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0;
+      visibility();
+    });
+    observer.observe(container.current);
     document.addEventListener("visibilitychange", visibility);
-    return () => document.removeEventListener("visibilitychange", visibility);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", visibility);
+    };
   }, []);
   const current = state.threadTabs?.find(row => row.kind === tab.kind &&
     (tab.kind === "preview" ? row.tabId === tab.tabId : row.deviceId === tab.deviceId && row.hostId === tab.hostId));
-  return <section className="thread-media" aria-label={tab.title}>
+  return <section ref={container} className="thread-media" aria-label={tab.title}>
     {visible && (!current || state.offline ? <div className="preview-message" role="status">
       <p>{state.offline ? "Offline" : t("Session unavailable.", "Sesja niedostępna.")}</p>
       <button className="secondary" onClick={close}>{closeLabel}</button>
     </div> : <Surface key={JSON.stringify([state.threadId, current.tabId, current.hostId, current.deviceId,
       current.openedAt, current.sessionThreadId, attempt])}
-      threadId={state.threadId} tab={current} readOnly={state.readOnly || state.archived} native={!!state.threadTab}
+      threadId={state.threadId} tab={current} host={state.host} readOnly={state.readOnly || state.archived} native={!!state.threadTab}
       close={close} separate={state.separateThreadTab === true} comment={comment} retry={() => retry(value => value + 1)} />)}
   </section>;
 }

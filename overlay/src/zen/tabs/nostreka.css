@@ -161,6 +161,14 @@
   }
 }
 
+.tabbrowser-tab[nostreka-drop]::after {
+  content: attr(nostreka-drop);
+  font-size: 0.9em;
+  font-weight: 600;
+  color: light-dark(#174887, #bfdbff);
+  white-space: nowrap;
+  margin-inline-end: 8px;
+}
 .tabbrowser-tab[nostreka-drop] .tab-background {
   outline: 2px solid light-dark(#2066be, #a0caff);
   outline-offset: -2px;
@@ -813,6 +821,7 @@ nostreka-files {
   display: flex; gap: 13px; width: 100%; justify-content: start; border-radius: 12px; padding: 13px 11px; position: relative; min-height: 69px;
 }
 #nostreka-recent .sheet-row + .sheet-row::before { content:""; position: absolute; inset: 0 11px auto 62px; height: 1px; background: var(--line); opacity: .7; }
+#nostreka-recent .sheet-row:disabled { cursor: default; opacity: .7; pointer-events: none; }
 #nostreka-recent .sheet-row:is(:hover,.pointed,:focus-visible) { background: var(--pale); }
 #nostreka-recent .sheet-row:is(:hover,.pointed,:focus-visible)::before,
 #nostreka-recent .sheet-row:is(:hover,.pointed,:focus-visible) + .sheet-row::before { opacity: 0; }

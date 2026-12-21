@@ -125,7 +125,7 @@ Set up the provider on the computer that runs the agent. For example, install th
 
 ## Return to a conversation
 
-Open conversations and drafts appear under **Threads**, below your pins. Pages opened by an agent stay with their conversation. A page you share from **Tabs** stays in place. Your folders and split views stay together. Threads waiting for you move to the top. Select one to open the full conversation with the pending question or approval. Your message draft stays separate from the answer. After you answer, the thread returns to its previous position. A dot marks an unread result.
+Open conversations and drafts appear under **Threads**, below your pins. Pages opened by an agent stay with their conversation. A page you share from **Tabs** moves under its conversation and returns to its previous position when detached. Your folders and split views stay together. Threads waiting for you move to the top. Select one to open the full conversation with the pending question or approval. Your message draft stays separate from the answer. After you answer, the thread returns to its previous position. A dot marks an unread result.
 
 Select the question mark beside **Threads** to see **Waiting for you** across all Spaces. Each thread with a pending question or approval counts once. Select it to answer in the original conversation. An open task with a `needs-decision` label or a closure proposal counts once. Select it to see the details. Remove the label or close the task in Tasks to clear a labeled decision. The home checks up to 100 labeled tasks every minute. The sidebar shows **9+** for counts above nine. Hover over the count for the full number. A **+** in the tooltip means the task list is incomplete or unavailable. Hidden Spaces contribute to the count without showing titles or Space markers. Select the count again to restore your Space filter.
 
@@ -183,9 +183,9 @@ Choose **Open a device** in **Thread tabs** to select a simulator or emulator on
 
 ## Browse with an agent
 
-On a host with server browsing, ask the agent to show a page. The host runs the browser and shares a view across connected clients. It can keep working when a client disconnects, as long as the host stays awake. A local host sleeps with its computer. The agent can work in the background without showing a page.
+The host runs its browser even when you switch tabs. Pages opened by the agent appear under the conversation without changing your current view. Select one to watch it. A page opened by a subagent carries its name.
 
-Opening a shared page starts in watch mode. The first click or keypress asks for control and is consumed. Wait for confirmation before interacting with the page. Choose **Release control** to hand it back. On hosts that retain control, switching tabs or disconnecting keeps the agent paused on that page until you take control again and release it. **End session** closes the page on the host for everyone.
+Choose **Take over** to use the page and **Hand back** to return control. The address bar, history buttons and zoom controls act on the remote browser. On hosts that retain control, switching tabs or disconnecting keeps the agent paused until you take control again and hand it back. Closing the browser tab ends the session on the host for everyone.
 
 On a supported host, take control and choose **Point out a change** to quote an element in the main conversation. The draft identifies the tab, site, position and element without copying the page text. Check the draft before sending it. The page can change after you select an element.
 
@@ -195,26 +195,26 @@ In the desktop browser, choose **Keep as separate tab** during private control t
 
 ### Use tabs on this computer
 
-Right-click the conversation tab and open **Agent tabs** to see where pages open, why local tabs might be unavailable, or who controls a shared tab. During an active turn on a paired Fleet host, including this computer, choose **Allow agent tabs…**, check the host and conversation, then choose **Allow tabs**. Access ends with the turn or when you choose **Agent tabs** → **End access**. Ask the agent to use the agent profile in Nostreka. Ordinary browser requests still open in Chromium on the host.
+Drag a web tab onto a conversation in the sidebar, even while the agent is idle. You can also right-click the web tab, choose **Share with thread…** and search for the conversation across hosts and Spaces. The same live tab appears under the conversation. Your history, signed-in session and unfinished forms stay in place.
 
-The agent’s tabs appear under the conversation and share a session separate from your own tabs. Choose **Agent tabs** → **Follow agent** to keep the current page beside the conversation in Split View. Choose **Stop following** to separate the tabs or **Take over tab** to control the page yourself. To fold the pages away, right-click the conversation and choose **Hide agent tabs**. To share your own sign-in, open the site in Nostreka, sign in locally and share the existing tab.
+- The agent can read the page and its controls immediately or on the next turn. It can see information you display, including on sites you visit later in that tab.
+- Choose **Give control** to let the agent click, type, select options, scroll and navigate using your session. This choice stays in effect across turns and site changes. Choose **Take over**, click on the page or type to return to viewing. Scrolling alone leaves control unchanged.
+- Choose **Private** to pause access. Wait for the private indicator before entering anything you want to keep to yourself. **Resume** restores the previous access level.
+- Choose **Detach** to put the tab back in its original place. Other tabs stay attached. **Agent tabs → End access** on the conversation ends sharing for the whole group.
 
-- Scroll to look around. The agent can still scroll the same page. **Open in my profile** opens the current URL in your own tab without copying the agent’s session or granting it access.
-- Choose **Take over tab** to keep the page and its current form. A click or keypress also takes over the tab. The agent can continue in other tabs that share the same sign-in. Choose **Give tab back** to resume.
-- To sign in, choose **Sign in** first. Wait until the browser shows you are in control. This pauses agent access to the entire session. Check the site before entering anything. Returning the tabs gives the agent access to the signed-in account.
-- Drag a tab out of the conversation or choose **Keep tabs and end access** to keep the live pages. This ends access to the entire container because its tabs share sign-in state.
+An agent can also ask to open a site in your profile. Choose **Work without sign-in**, **Allow watching** or **Give control** in the conversation.
 
-For a remote conversation, **Share with agent → Share URL** opens the address in a new isolated tab for the agent to watch. Check the full URL before sharing. A change of origin ends this access.
+The browser reconnects the same tabs to the conversation after an interruption. While disconnected, the agent cannot use them. A different account does not inherit access. Closing the conversation tab, archiving or settling the conversation also ends access.
 
-To share your existing signed-in page, drop its tab on the middle of a running conversation tab. You can also right-click the page’s tab, choose **Share with agent**, then choose the conversation. Check the site, host and conversation before accepting. If a remote agent already has an isolated session on this computer, end that access first.
+### Let the agent open its own tabs locally
 
-- **Let agent watch** gives the agent the visible text and interactive elements on that page. It can read sensitive information displayed there.
-- **Give control** also allows clicks, typing, selecting options and scrolling. A click can perform an action under your account. Interact with the page yourself to take control back.
-- **Sign in** pauses sharing of this tab. Choose **Give tab back** or **Resume viewing** when you are ready. **Stop sharing** leaves the page open. Access also ends when the turn ends, the browser disconnects or the shared page changes origin outside a sign-in pause.
+On a paired Fleet host, choose **Agent tabs → Allow agent tabs…** during an active turn and confirm the conversation. Ask the agent to use the agent profile in Nostreka. Its tabs share a session separate from your own. Going private pauses access to all tabs in that session. **Open in my profile** opens the current URL in your profile without copying the agent’s session.
 
-The browser tools work on the top-level page. An agent can wait for text, an element or a URL even in watch mode. Control adds hovering and changing the tab’s color scheme. Only isolated agent tabs under agent control allow screenshots, reading page errors and running JavaScript.
+Choose **Follow agent** to keep the current page beside the conversation in Split View. **Stop following** separates the tabs. Right-click the conversation and choose **Hide agent tabs** to fold the pages away.
 
-For a development site, start the HTTP server on the computer running the agent and ask it to open that port. The tab uses a private address for that site. It supports streaming and WebSockets. The site stays open when you take over the tab. Leaving the site, pausing for sign-in or ending access closes the connection. You can’t copy this route into your profile with **Open in my profile**. An app with a hardcoded API or hot-reload address may need to use the page’s origin instead.
+The browser tools work on the top-level page. Only isolated agent tabs under agent control allow screenshots, reading page errors and running JavaScript.
+
+For a development site, start its HTTP server on the computer running the agent and ask it to open that port. The tab uses a private address for that site. It supports streaming and WebSockets and stays connected between turns. Leaving the site, disconnecting from the host, going private or ending access closes the connection. **Open in my profile** is unavailable for that address. An app with a hardcoded API or hot-reload address may need to use the page’s origin instead.
 
 Pairing another computer or opening the web app does not give it control of your tabs. Browser permissions are separate from the tools and filesystem access you allow on the host.
 

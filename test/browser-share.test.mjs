@@ -30,6 +30,7 @@ function windowWithTab(remote, broker = async () => true) {
     spec: "https://example.org/private?query=hidden#fragment", equals(other) { return this.spec === other.spec; } };
   const actor = { manager: { isCurrentGlobal: true }, async sendQuery(name, data) {
     if (name === "Grant") this.grant = data;
+    if (name === "Stop" && this.grant?.id === data.id) delete this.grant;
     if (name === "snapshot") return { visibleText: "Unsaved changes" };
     return true;
   } };
@@ -40,7 +41,7 @@ function windowWithTab(remote, broker = async () => true) {
     parentNode: { before(value) { bar = value; } }, getBoundingClientRect: () => ({ width: 800, height: 600 }) };
   const tab = { ...node(), ownerDocument, isConnected: true, linkedPanel: true, linkedBrowser: browser, userContextId: 0,
     classList: parent.classList };
-  const gb = win.gBrowser = { tabContainer: node(), getTabForBrowser: () => tab,
+  const gb = win.gBrowser = { tabContainer: node(), getTabForBrowser: b => win.gZenWorkspaces.allStoredTabs.find(t => t.linkedBrowser === b),
     addTab(_, { userContextId }) {
       const child = { ...tab, ...node(), userContextId, linkedBrowser: { ...browser, ...node() } };
       win.gZenWorkspaces.allStoredTabs.push(child);
@@ -56,14 +57,15 @@ function windowWithTab(remote, broker = async () => true) {
     PrivateBrowsingUtils: { isWindowPrivate: () => false }, BrowserWindowTracker: { orderedWindows: [win] },
     ContextualIdentityService: { create: () => ({ userContextId: 1 }), getPublicIdentityFromId: () => true },
     Services: { locale: { regionalPrefsLocales: ["en-US"] }, prefs: { getStringPref: () => "", setStringPref() {} },
+      io: { newURI: spec => ({ ...uri, spec }) },
       scriptSecurityManager: { createNullPrincipal: () => ({}) },
       uuid: { generateUUID: () => "{" + crypto.randomUUID() + "}" } },
+    Ci: { nsIWebProgressListener: { LOCATION_CHANGE_SAME_DOCUMENT: 1 } },
     ChromeUtils: { registerWindowActor() {} }, JSWindowActorParent: class {}, setTimeout, clearTimeout,
     isDevServerURI: () => false, releaseDevServer() {}, broker,
-    async startBrowserAccess(target, threadId, runId, access, url, prepare, personalTab) {
+    async startBrowserAccess(target, threadId, runId, access, prepare, personalTab) {
       assert.equal(target, owner);
-      assert.equal(url, undefined);
-      assert.equal(personalTab, true);
+      frame.browserId = crypto.randomUUID();
       assert.equal(await prepare(frame.browserId), true);
       return api.browserStarted({ ...frame, scope: { threadId, runId, access }, personalTab });
     },
@@ -71,12 +73,12 @@ function windowWithTab(remote, broker = async () => true) {
   const source = name => readFileSync(new URL("../overlay/src/zen/urlbar/Nostreka" + name + ".sys.mjs", import.meta.url), "utf8")
     .replace(/^import .*$/gm, "").replace(/^export /gm, "");
   const api = runInNewContext(source("Diagnostics") + source("Browser") +
-    "\n({ initBrowser, browserRequest, browserStarted, browserStopped, browserAccess, browserActions, endBrowserAccess, browserParent })", sandbox);
+    "\n({ initBrowser, browserRequest, browserStarted, browserStopped, browserAccess, browserActions, endBrowserAccess, updateBrowserAccess, browserConnected, browserParent })", sandbox);
   const receive = runInNewContext(source("Host").match(/^function receive\([\s\S]*?^}/m)[0] + "\nreceive",
     { ...sandbox, callbacks: api, notify() {} });
   api.initBrowser(win);
-  function drop() {
-    gb.tabContainer.drop({ isTrusted: true, clientY: 10, composedPath: () => [parent],
+  function drop(clientY = 1) {
+    gb.tabContainer.drop({ isTrusted: true, clientY, composedPath: () => [parent],
       dataTransfer: { mozItemCount: 1, mozTypesAt: () => ["application/x-moz-tabbrowser-tab"], mozGetDataAt: () => tab },
       preventDefault() {}, stopImmediatePropagation() {} });
   }
@@ -89,180 +91,160 @@ function windowWithTab(remote, broker = async () => true) {
   const request = (operation, input = {}, options) => api.browserRequest({
     threadId, agentSessionId: "caller", operation, input, timeoutMs: 2000, ...options,
   }, frame);
-  return { api, drop, choose, request, receive, parent, frame, tab, actor, thread, win, browser, owner };
-}
-
-// End access must revoke launcher shares even when they are outside the agent's isolated group.
-for (const isolated of [false, true]) {
-  test("end access revokes a personal tab " + (isolated ? "alongside agent tabs" : "shared on its own"), async () => {
-    const { api, request, drop, choose, tab, actor } = windowWithTab(false);
-    if (isolated) await request("open");
-    drop();
-    await choose("Give control");
-    const tabId = actor.grant.id;
-    assert.equal((await request("status")).tabs.length, isolated ? 2 : 1);
-    await request("snapshot", { pixelsRequired: false }, { tabId });
-    const access = api.browserAccess("local", "thread");
-    assert.ok(access);
-    access.end();
-    assert.equal((await request("status")).tabs.length, 0);
-    await assert.rejects(request("snapshot", { pixelsRequired: false }, { tabId }));
-    assert.equal(tab.hasAttribute("nostreka-access"), false);
-    assert.equal(api.browserAccess("local", "thread"), null);
-    assert.equal(access.personal, true);
-    assert.equal(access.isolated, isolated);
-  });
-}
-
-// A late launcher checkpoint must not restore a personal share revoked after approval.
-for (const reason of ["end access", "takeover", "turn change", "disconnect"]) {
-  test("pending personal share cannot outlive " + reason, async () => {
-    const resume = Promise.withResolvers();
-    let pending = false;
-    const { api, request, drop, choose, tab, parent, win, owner, actor, thread } = windowWithTab(false, method => {
-      pending = method === "resumeBrowserTabs";
-      return resume.promise;
-    });
-    await request("open");
-    drop();
-    await choose("Give control");
-    assert.ok(pending);
-    win.gBrowser.selectedTab = parent;
-    if (reason === "end access") api.browserAccess("local", "thread").end();
-    if (reason === "takeover") api.browserActions(parent).takeOver[1]();
-    if (reason === "turn change") {
-      thread.activeRunId = "next";
-      api.endBrowserAccess("thread", false, owner, "next");
-    }
-    if (reason === "disconnect") api.browserStopped({ environmentId: "local", direct: true });
-    win.gBrowser.selectedTab = tab;
-    resume.resolve(true);
+  async function turn(id) {
+    thread.activeRunId = id;
+    api.updateBrowserAccess(threadId, owner);
     await setImmediate();
-    await assert.rejects(request("snapshot", { pixelsRequired: false }));
+  }
+  return { api, turn, drop, choose, request, receive, parent, frame, tab, actor, thread, win, browser, owner };
+}
+
+for (const remote of [false, true]) {
+  const route = remote ? "Fleet" : "launcher";
+
+  // Idle sharing used to be impossible, and a new run or site discarded the live form.
+  test(route + " keeps the owner's tab across turns, sites, takeover and detach", async () => {
+    const { api, turn, drop, request, choose, tab, actor, parent, browser, win, frame } = windowWithTab(remote);
+    const original = win.gZenWorkspaces.allStoredTabs.slice();
+    await turn(null);
+    drop(19);
+    assert.equal(api.browserParent(tab), parent);
+    assert.equal(tab.getAttribute("nostreka-access"), "watch");
     assert.equal(actor.grant, undefined);
+    await turn("one");
+    const first = await request("status");
+    assert.equal(first.url, "https://example.org/private");
+    assert.equal(first.tabs[0].browserAccess, "watch");
+    assert.equal((await request("snapshot")).visibleText, "Unsaved changes");
+    await assert.rejects(request("click"));
+    await choose("Give control", false);
+    await assert.rejects(request("click"));
+    await choose("Give control");
+    const controlled = await request("snapshot");
+    assert.equal(controlled.browserAccess, "control");
+    assert.equal(actor.grant.isolated, false);
+    const again = await request("open", { profileId: "shared", url: first.url });
+    assert.equal(again.tabId, controlled.tabId);
+    assert.equal(again.tabs.length, 1);
+    await request("click");
+    for (const op of ["evaluate", "close"]) await assert.rejects(request(op));
+    const previous = { ...frame };
+    await turn(null);
+    assert.equal(api.browserParent(tab), parent);
+    assert.equal(actor.grant, undefined);
+    await turn("two");
+    await assert.rejects(request("click", {}, { runId: "one", tabId: controlled.tabId }));
+    if (remote) await assert.rejects(api.browserRequest({ threadId: "thread", agentSessionId: "caller", operation: "status", input: {} }, previous));
+    const second = await request("snapshot");
+    assert.notEqual(second.tabId, controlled.tabId);
+    assert.equal(second.browserAccess, "control");
+    await assert.rejects(request("snapshot", {}, { agentSessionId: "unrelated" }));
+    await request("click");
+    // A site that updates its address while scrolling should not invalidate every click.
+    win.gBrowser.progress.onLocationChange(browser, { isTopLevel: true }, null, browser.currentURI, 1);
+    await request("click");
+    const uri = { ...browser.currentURI, prePath: "https://other.example" };
+    browser.currentURI = uri;
+    const doc = browser.browsingContext.currentWindowGlobal;
+    doc.documentURI = uri;
+    doc.documentPrincipal.originNoSuffix = uri.prePath;
+    win.gBrowser.progress.onLocationChange(browser, { isTopLevel: true }, null, uri);
+    await assert.rejects(request("click"));
+    assert.equal((await request("snapshot")).url, "https://other.example/private");
+    await request("click");
+    await choose("Take over");
+    await assert.rejects(request("click", {}, { tabId: second.tabId }));
+    assert.equal((await request("snapshot")).browserAccess, "watch");
+    await assert.rejects(request("click"));
+    await choose("Detach");
+    assert.equal(api.browserParent(tab), undefined);
     assert.equal(tab.hasAttribute("nostreka-access"), false);
+    assert.equal(tab.linkedBrowser, browser);
+    assert.deepEqual(win.gZenWorkspaces.allStoredTabs, original);
+    await assert.rejects(request("snapshot"));
+  });
+
+  // An in-flight result cannot escape an explicit privacy pause or revive old input on reconnect.
+  test(route + " isolates private input and drops stale replies through a reconnect", async () => {
+    const { api, drop, choose, request, owner, frame, actor, turn, tab, parent } = windowWithTab(remote);
+    drop();
+    await setImmediate();
+    await choose("Give control");
+    const { tabId } = await request("snapshot");
+    const pending = Promise.withResolvers();
+    const send = actor.sendQuery;
+    actor.sendQuery = (name, data) => name === "snapshot" ? pending.promise : send.call(actor, name, data);
+    const read = request("snapshot");
+    await setImmediate();
+    await choose("Private");
+    pending.resolve({ visibleText: "late" });
+    await assert.rejects(read);
+    actor.sendQuery = send;
+    api.browserStopped(frame);
+    await turn("new");
+    assert.equal(api.browserParent(tab), parent);
     assert.equal((await request("status")).tabs.length, 0);
+    await assert.rejects(request("snapshot"));
+    await choose("Resume");
+    await assert.rejects(request("click", {}, { tabId }));
+    await assert.rejects(request("click"));
+    await request("snapshot");
+    await request("click");
+    owner.ready = false;
+    api.browserStopped(frame);
+    assert.equal(actor.grant, undefined);
+    owner.ready = true;
+    api.browserConnected(owner);
+    await setImmediate();
+    assert.equal((await request("snapshot")).browserAccess, "control");
+    owner.account = "different";
+    api.browserConnected(owner);
+    assert.equal(api.browserParent(tab), undefined);
+  });
+
+  // Personal sharing must not displace a thread's own isolated tab or end both on detach.
+  test(route + " keeps independent tabs in the same conversation", async () => {
+    const { api, drop, request, choose, turn, frame, win, tab, parent } = windowWithTab(remote);
+    if (remote) assert.ok(api.browserStarted({ ...frame, scope: { threadId: "thread", runId: "run", access: "control" } }));
+    const agent = await request("open");
+    const child = win.gZenWorkspaces.allStoredTabs.at(-1);
+    drop();
+    await setImmediate();
+    const { tabs } = await request("status");
+    assert.equal(tabs.length, 2);
+    const personal = tabs.find(row => row.tabId !== agent.tabId);
+    await request("snapshot", {}, { tabId: personal.tabId });
+    await assert.rejects(request("click", {}, { tabId: personal.tabId }));
+    await turn("next");
+    assert.equal((await request("status")).tabs.length, 2);
+    assert.equal(api.browserParent(tab), parent);
+    assert.equal(api.browserParent(child), parent);
+    win.dragstart({ isTrusted: true, composedPath: () => [tab] });
+    win.TabMove({ target: tab });
+    win.dragend();
+    assert.equal(api.browserParent(tab), undefined);
+    assert.equal(api.browserParent(child), parent);
+    assert.equal((await request("status")).tabs.length, 1);
+    api.browserAccess(frame.environmentId, "thread").end();
+    assert.equal(api.browserParent(child), undefined);
   });
 }
 
-// Revocation must free the tab immediately and an old reply cannot upgrade fresh watch-only consent.
-test("a fresh share in the same run ignores a revoked checkpoint", async () => {
+// A local checkpoint acknowledged after detachment must never create a new binding.
+test("a late control checkpoint cannot change a newly shared read-only tab", async () => {
   const first = Promise.withResolvers(), second = Promise.withResolvers();
   const replies = [first, second];
-  const { api, request, drop, choose, actor, owner } = windowWithTab(false, () => replies.shift().promise);
-  await request("open");
+  const { drop, choose, request, actor } = windowWithTab(false, () => replies.shift().promise);
   drop();
   await choose("Give control");
-  api.browserAccess("local", "thread").end();
+  await choose("Detach");
   drop();
-  await choose("Let agent watch");
-  assert.equal(replies.length, 0);
-  api.endBrowserAccess("thread", false, owner, "run");
-  api.browserStopped({ environmentId: "other" });
   first.resolve(true);
   await setImmediate();
   assert.equal(actor.grant, undefined);
   second.resolve(true);
   await setImmediate();
   assert.equal(actor.grant.control, false);
-  assert.equal((await request("snapshot", { pixelsRequired: false })).visibleText, "Unsaved changes");
+  await request("snapshot");
   await assert.rejects(request("click"));
-});
-
-// The stopped channel cannot report a later route change while the owner signs in.
-test("replacing the local route during sign-in keeps the page and allows a fresh grant", async () => {
-  const { api, receive, request, frame, choose, win } = windowWithTab(false);
-  const route = browserRouteId => receive({ event: "localBrowser", environmentId: "local", browserRouteId });
-  const start = browserId => {
-    frame.browserId = browserId;
-    return api.browserStarted({ ...frame, scope: { threadId: "thread", runId: "run", access: "control" } });
-  };
-  route("first");
-  assert.ok(start("old"));
-  await request("open");
-  const child = win.gZenWorkspaces.allStoredTabs.at(-1);
-  await choose("Sign in");
-  assert.ok(api.browserAccess("local", "thread").paused);
-  route("second");
-  assert.ok(start("new"));
-  assert.equal(child.hasAttribute("nostreka-access"), false);
-  assert.ok(child.isConnected);
-  assert.equal((await request("status")).tabs.length, 0);
-});
-
-// A remote approval must not create an isolated cookie jar, survive take-over or gain wider browser privileges.
-test("remote control binds only the approved live tab and requires manual release after sign-in", async () => {
-  const { drop, request, choose, api, tab, parent, actor, browser, owner } = windowWithTab(true);
-  drop();
-  await choose("Give control", false);
-  await assert.rejects(request("status"));
-  await choose("Give control");
-  assert.equal(api.browserParent(tab), parent);
-  assert.equal(actor.grant.isolated, false);
-  const { tabId, url, tabs } = await request("status");
-  assert.equal(tabs.length, 1);
-  assert.equal(url, "https://example.org/private");
-  for (const operation of ["open", "navigate", "close", "evaluate", "snapshot"])
-    await assert.rejects(request(operation));
-  await assert.rejects(request("waitFor", { selector: "input[type=hidden]" }));
-  assert.equal((await request("snapshot", { pixelsRequired: false })).visibleText, "Unsaved changes");
-  const pending = Promise.withResolvers();
-  const send = actor.sendQuery;
-  actor.sendQuery = (name, data) => name === "snapshot" ? pending.promise : send.call(actor, name, data);
-  const result = request("snapshot", { pixelsRequired: false });
-  await setImmediate();
-  await choose("Sign in");
-  pending.resolve({ visibleText: "Private" });
-  await assert.rejects(result);
-  actor.sendQuery = send;
-  await assert.rejects(request("status"));
-  await assert.rejects(request("snapshot", { pixelsRequired: false }));
-  await choose("Give tab back");
-  await assert.rejects(request("click", {}, { tabId }));
-  await assert.rejects(request("click"));
-  assert.notEqual((await request("status")).tabId, tabId);
-  await request("snapshot", { pixelsRequired: false });
-  await request("click");
-  api.endBrowserAccess("thread", true, owner);
-  await assert.rejects(request("status"));
-  assert.equal(tab.linkedBrowser, browser);
-  assert.equal(tab.hasAttribute("nostreka-child"), false);
-});
-
-// Neither a stale choice, a new origin, a replacement session nor a different turn may inherit personal access.
-test("watch grants survive neither a redirected page nor a change of caller or run", async () => {
-  for (const remote of [false, true]) {
-    const { api, drop, request, choose, tab, browser, win, thread, owner, frame } = windowWithTab(remote);
-    drop();
-    browser.browsingContext.currentWindowGlobal = { ...browser.browsingContext.currentWindowGlobal };
-    await choose("Let agent watch");
-    assert.equal(tab.hasAttribute("nostreka-access"), false);
-    for (const reason of ["redirect", "session", "disconnect", "revoke", "drag", "turn"]) {
-      drop();
-      await choose("Let agent watch");
-      await request("snapshot", { pixelsRequired: false });
-      await assert.rejects(request("click"));
-      if (reason === "redirect") {
-        const original = browser.currentURI;
-        browser.currentURI = { ...original, prePath: "https://other.example" };
-        await assert.rejects(request("snapshot", { pixelsRequired: false }));
-        win.gBrowser.progress.onLocationChange(browser, { isTopLevel: true }, null, browser.currentURI);
-        browser.currentURI = original;
-      } else if (reason === "session") {
-        await assert.rejects(request("snapshot", { pixelsRequired: false }, { agentSessionId: "replacement" }));
-      } else if (reason === "disconnect") api.browserStopped(frame);
-      else if (reason === "revoke") await choose("Stop sharing");
-      else if (reason === "drag") {
-        win.dragstart({ isTrusted: true, composedPath: () => [tab] });
-        win.TabMove({ target: tab });
-        win.dragend();
-        assert.equal(tab.linkedBrowser, browser);
-      } else {
-        thread.activeRunId = "next";
-        api.endBrowserAccess("thread", false, owner, "next");
-      }
-      assert.equal(tab.hasAttribute("nostreka-access"), false);
-      await assert.rejects(request("snapshot", { pixelsRequired: false }));
-    }
-  }
 });

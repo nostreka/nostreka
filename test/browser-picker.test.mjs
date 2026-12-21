@@ -12,7 +12,8 @@ function picker() {
   function node(ns, tag) {
     const el = { tag, value: "", children: [], dataset: {}, style: { setProperty() {} },
       classList: { add() {}, remove() {}, contains: name => el.className === name },
-      addEventListener(type, fn) { this[type] = fn; }, setAttribute() {}, remove() {}, focus() {}, scrollIntoView() {},
+      addEventListener(type, fn) { this[type] = fn; }, setAttribute() {}, remove() {}, scrollIntoView() {},
+      focus() { win.document.activeElement = this; },
       append(...items) { this.children.push(...items); }, prepend(...items) { this.children.unshift(...items); },
       after(item) { this.append(item); }, replaceChildren(...items) { this.children = items; },
       contains(item) { return this.children.some(c => c === item || c.contains?.(item)); },
@@ -45,13 +46,20 @@ function picker() {
     openView(window, view, background) { assert.equal(window, win); assert.equal(background, true); open.push(view); return view; },
     browserNotice(_, message) { errors.push(message); return { remove() {} }; },
   });
-  const install = runInNewContext(chrome("Conversations") + "\ninstallConversations", { waitingCount: () => ({ count: 0 }) });
-  const { pickThread } = install(win, { locale: "pl", spaces: () => spaces, hasHome: () => true, waitingRows: () => ({ rows: [] }),
+  const pending = { count: 0 };
+  const install = runInNewContext(chrome("Conversations") + "\ninstallConversations", { waitingCount: () => pending });
+  const { pickThread } = install(win, { locale: "pl", space: () => "work", spaces: () => spaces, hasHome: () => true, waitingRows: () => ({ rows: [] }),
     entries: scope => api.conversationRows(win, scope), onError: assert.fail });
   const access = api.installBrowserAccess(win, "pl", pickThread);
   const input = nodes.find(n => n.type === "search");
   const list = nodes.find(n => n.className === "sheet-rows");
-  return { owner, open, picked, errors, show: () => access(source, tab => picked.push(tab)),
+  const draft = node(null, "browser");
+  draft.isConnected = true;
+  draft.focus();
+  const waiting = nodes.find(n => n.className === "sheet-header").children.find(n => n.className === "waiting-filter");
+  return { owner, open, picked, errors, waiting, pending, threads: nodes.find(n => n.className === "threads"),
+    draftFocused: () => win.document.activeElement === draft,
+    show: () => access(source, tab => picked.push(tab)),
     results: () => list.querySelectorAll(".sheet-row"), key: key => input.keydown({ key, preventDefault() {} }),
     search(value) { input.value = value; input.input(); } };
 }
@@ -75,6 +83,35 @@ test("sharing searches all Spaces and opens the idle target once in the backgrou
   await p.results()[0].click();
   assert.equal(p.open.length, 1);
   assert.deepEqual(p.picked, [p.open[0], p.open[0]]);
+});
+
+// Sharing a background tab must let the user keep typing in the current draft.
+test("sharing returns focus to the draft after either Enter or a click", async () => {
+  const p = picker();
+  for (const keyboard of [true, false]) {
+    p.show();
+    assert.equal(p.draftFocused(), false);
+    p.search("warsztat");
+    if (keyboard) await p.key("Enter");
+    else await p.results()[0].click();
+    assert.equal(p.draftFocused(), true);
+  }
+});
+
+// An empty counter should disappear unless it is the way out of the active filter.
+test("the last waiting item can disappear without trapping the user in the filter", () => {
+  const p = picker();
+  p.threads.click();
+  assert.equal(p.waiting.hidden, true);
+  p.threads.click();
+  p.pending.count = 1;
+  p.threads.click();
+  assert.equal(p.waiting.hidden, false);
+  p.pending.count = 0;
+  p.waiting.click();
+  assert.equal(p.waiting.hidden, false);
+  p.waiting.click();
+  assert.equal(p.waiting.hidden, true);
 });
 
 // An account change while the sheet is open must revoke the old choice.

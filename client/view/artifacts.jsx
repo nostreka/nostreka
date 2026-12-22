@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 import { unzipSync } from "fflate";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUpRight, Bookmark, ChevronDown, Crosshair, Eye, FileCode2, FileText, Image, MapPin, Maximize2, Pin, RefreshCw, X } from "lucide-react";
+import { ArrowUpRight, Bookmark, ChevronDown, ChevronLeft, Crosshair, Download, Eye, FileCode2, FileText, Image, MapPin, Maximize2, Pin, RefreshCw, X } from "lucide-react";
 import { confirm, el, request, run, t } from "./ui.js";
 import { CopyText, Tool } from "./controls.jsx";
 import { documentLink } from "./space-path.js";
 import { attachmentPosition, Markdown, taskLink } from "./markdown.jsx";
 import { ReplySelection } from "./replies.jsx";
-import { hostImageUrl } from "./file-links.js";
+import { fileBytes, fileType, readImage, sameBytes } from "./file-links.js";
 import { fileLabel, saveVersion } from "./content.js";
+import { sizeLabel } from "./space-files.js";
 
 export const imageType = mime => /^image\/(?:png|jpeg|gif|webp|avif|bmp)(?:;|$)/i.test(mime);
 const htmlType = mime => /^text\/html(?:;|$)/i.test(mime);
@@ -16,12 +17,25 @@ const markdown = file => /^text\/(?:x-)?markdown\b/i.test(file.mime) || /\.(?:md
 const word = file => /\.docx$/i.test(file.name);
 const readable = file => markdown(file) || /^(?:text\/|application\/json\b)/i.test(file.mime);
 const visual = file => imageType(file.mime) || htmlType(file.mime);
-export const canPreview = file => !file.missing && (visual(file) || readable(file) || word(file));
+const pdf = file => /^application\/pdf(?:;|$)/i.test(file.mime) || /\.pdf$/i.test(file.name);
+const zip = file => /^application\/(?:x-)?zip(?:-compressed)?(?:;|$)/i.test(file.mime) || /\.zip$/i.test(file.name);
+export const canPreview = file => !file.missing && (visual(file) || readable(file) || word(file) || pdf(file) || zip(file));
 export const fileKey = ({ source, environmentId, threadId, messageId, fileId }) =>
   JSON.stringify([source, environmentId, threadId, messageId, fileId]);
 
 export function decode(file) {
-  const bytes = Uint8Array.fromBase64(file.base64);
+  const bytes = fileBytes(file);
+  if (pdf(file)) return { pdf: true, url: URL.createObjectURL(new Blob([bytes], { type: "application/pdf" })) };
+  if (zip(file)) {
+    const entries = [];
+    try {
+      unzipSync(bytes, { filter({ name, originalSize }) {
+        if (!name.endsWith("/")) entries.push({ name, size: originalSize });
+        return false;
+      } });
+    } catch { return { separate: true }; }
+    return { entries, bytes };
+  }
   if (word(file)) {
     // Read just the body as plain text. Never load external relationships or embedded objects.
     const path = "word/document.xml";
@@ -198,7 +212,7 @@ export function DocumentText({ file, text, truncated, position, links, comment }
   }, [line, anchor, text]);
   return <><article ref={article} className="scroll document-reader" tabIndex={0} aria-label={file.name}>
     <div className="column" dir="auto">
-      {word(file) && <small>{links?.openDocument ? t("Word text preview.", "Podgląd tekstu Word.") :
+      {word(file) && <small>{links?.openDocument || file.ref?.currentPath ? t("Word text preview.", "Podgląd tekstu Word.") :
         t("Word text preview. Open separately to save the original.", "Podgląd tekstu Word. Otwórz osobno, żeby zapisać oryginał.")}</small>}
       {!text ? <small>{t("Empty file", "Pusty plik")}</small> : !line && markdown(file) ?
         <Markdown text={text} source={file.ref} links={links} /> :
@@ -211,6 +225,60 @@ export function DocumentText({ file, text, truncated, position, links, comment }
     {comment && <ReplySelection scroll={article} comment={(text, line) =>
       comment(line ? position.path + ":" + line : position.path, text)} />}
   </>;
+}
+
+export function Pdf({ src, name }) {
+  // Start without the page list, which takes half of a side panel. Firefox reads pagemode, Chrome navpanes.
+  return navigator.pdfViewerEnabled ? src && <iframe className="pdf" src={src + "#pagemode=none&navpanes=0"} title={name} /> :
+    <p className="empty"><a href={src} download={name}>{t("Download PDF", "Pobierz PDF")}</a></p>;
+}
+
+function saveCopy(name, data) {
+  const link = el("a");
+  link.download = name;
+  link.href = URL.createObjectURL(new Blob([fileBytes(data)], { type: "application/octet-stream" }));
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
+const maxEntry = 16 * 1024 * 1024;
+const maxEntries = 1000;
+
+// Lists the archive without unpacking it. Opening an entry unpacks only that one.
+function Archive({ entries, bytes }) {
+  const [entry, open] = useState();
+  const [failed, fail] = useState();
+  useEffect(() => () => { if (entry?.url) URL.revokeObjectURL(entry.url); }, [entry]);
+  const unpack = name => unzipSync(bytes, { filter: item => item.name === name && item.originalSize <= maxEntry })[name];
+  function show({ name }) {
+    fail();
+    try {
+      const file = { name, mime: fileType(name), bytes: unpack(name) };
+      const data = zip(file) ? { separate: true } : decode(file);
+      if (data.separate) saveCopy(name.split("/").at(-1), file);
+      else open({ ...data, file });
+    } catch { fail(name); }
+  }
+  if (entry) return <div className="archive-entry">
+    <button className="row accent" onClick={() => open()}><ChevronLeft /><span className="truncate">{entry.file.name}</span></button>
+    <div className="stage"><Opened data={entry} file={entry.file} /></div>
+  </div>;
+  return <div className="archive scroll" tabIndex={0}>
+    {entries.slice(0, maxEntries).map((item, i) => <button key={i} className="row" onClick={() => show(item)} disabled={item.size > maxEntry}
+      title={item.size > maxEntry ? t("Too large to open here. Save a copy of the archive.", "Za duży, żeby go tu otworzyć. Zapisz kopię archiwum.") : item.name}>
+      {imageType(fileType(item.name)) ? <Image /> : <FileText />}<bdi className="grow truncate">{item.name}</bdi>
+      <small>{failed === item.name ? t("Couldn’t open", "Nie udało się otworzyć") : sizeLabel(item.size)}</small></button>)}
+    {!entries.length && <p className="preview-message">{t("Empty archive", "Puste archiwum")}</p>}
+    {entries.length > maxEntries && <small>{t("Showing the first 1,000 files.", "Pokazano pierwsze 1000 plików.")}</small>}
+  </div>;
+}
+
+// Decoded bytes in a reader. The caller handles files without a preview.
+function Opened({ data, file, position, links, broken }) {
+  return data.pdf ? <Pdf src={data.url} name={file.name} /> :
+    data.entries ? <Archive {...data} /> :
+    data.url ? <div className="image-canvas"><img src={data.url} alt={file.name} onError={broken} /></div> :
+    <DocumentText file={file} text={data.text} position={position} links={links} />;
 }
 
 function Versions({ host, path, original, current }) {
@@ -228,31 +296,48 @@ export function HostPreview({ position, revision, threadId, links, original, clo
   const [attempt, retry] = useState(0);
   const name = path.split("/").at(-1);
   const file = { name, ref: { source: "seszat", environmentId: links.environmentId, threadId, currentPath: path } };
+  const read = input => request("readThreadResource", { threadId, revision, path, ...input });
+  const current = useRef();
+  current.current = result;
   useEffect(() => {
     let active = true;
-    const type = /\.(?:png|jpe?g|gif|webp)$/i.test(path) ? { kind: "image", inline: false } : { kind: "file" };
-    request("readThreadResource", { threadId, revision, path, ...type }).then(
-      data => {
-        if (active) setResult({ ...data, url: hostImageUrl(data),
-          readAt: new Date().toLocaleTimeString(navigator.language, { timeStyle: "short" }) });
-      },
-      () => { if (active) setResult({ kind: "unavailable" }); },
-    );
+    const mime = fileType(name);
+    async function load() {
+      const data = await (imageType(mime) ? readImage(read, false) :
+        read({ kind: mime === "text/plain" && !word(file) ? "file" : "download" }));
+      if (!active) return;
+      const readAt = new Date().toLocaleTimeString(navigator.language, { timeStyle: "short" });
+      const shown = current.current;
+      // Every turn reads the file again. An unchanged PDF stays on the same page.
+      if (data.kind === "download" && shown?.kind === "download" && sameBytes(shown, data)) return setResult({ ...shown, readAt });
+      const opened = data.kind === "download" && decode({ name, mime, ...data });
+      setResult({ ...data, ...opened, ...(opened.separate && { kind: "unavailable", reason: "binary" }), readAt });
+    }
+    // A turn that starts or ends stops this read, then its revision starts the next one.
+    load().catch(() => setTimeout(() => { if (active) setResult({ kind: "unavailable" }); }, 1000));
     return () => { active = false; };
   }, [threadId, revision, path, attempt]);
+  useEffect(() => () => { if (result?.url) URL.revokeObjectURL(result.url); }, [result?.url]);
+  async function save() {
+    const data = await read({ kind: "download" });
+    if (data.kind !== "download") throw new Error(t("Couldn’t save this file.", "Nie udało się zapisać pliku."));
+    saveCopy(name, data);
+  }
+  const shown = result && result.kind !== "unavailable";
   return <section className="artifact" aria-label={t("Current file", "Aktualny plik")}>
     <div className="row artifact-bar">
-      {result?.url ? <Image /> : <FileText />}
+      {imageType(fileType(name)) ? <Image /> : <FileText />}
       <div className="grow" title={path} onDoubleClick={pin && !pinned ? pin : undefined}>
         <span className="truncate">{name}{position.line ? ":" + position.line : ""}</span>
         <small className="truncate" title={links.host}>
           {links.host}
-          {(result?.kind === "file" || result?.url) && " · " + result.readAt}
+          {shown && " · " + result.readAt}
         </small>
       </div>
       <CopyText text={path} label={t("Copy path", "Kopiuj ścieżkę")} />
       {pin && <Tool icon={Pin} label={pinned ? t("File pinned", "Plik przypięty") : t("Pin file", "Przypnij plik")}
         disabled={!!pinned} aria-pressed={!!pinned} action={pin} />}
+      {shown && <Tool icon={Download} label={t("Save a copy", "Zapisz kopię")} action={save} />}
       <Tool icon={RefreshCw} label={t("Reload file", "Odśwież plik")} disabled={!result}
         action={() => { setResult(undefined); retry(attempt + 1); }} />
     </div>
@@ -260,8 +345,8 @@ export function HostPreview({ position, revision, threadId, links, original, clo
     <bdi className="file-path truncate" title={path}>{result?.path || path}</bdi>
     <div className="stage">
       {!result ? <div className="preview-message" role="status">{t("Opening file…", "Otwieranie pliku…")}</div> :
-        result.url ? <div className="image-canvas"><img src={result.url} alt={name}
-          onError={() => setResult({ kind: "unavailable", reason: "image" })} /></div> :
+        result.kind === "download" ? <Opened data={result} file={file} position={position} links={links}
+          broken={() => setResult({ kind: "unavailable", reason: "image" })} /> :
         result.kind === "file" ? <DocumentText file={file} text={result.contents} position={position} links={links}
           truncated={result.truncated} comment={comment} /> :
         <div className="preview-message" role="status">
@@ -269,7 +354,9 @@ export function HostPreview({ position, revision, threadId, links, original, clo
             result.reason === "binary" ? t("This file format has no preview.", "Brak podglądu tego formatu.") :
             result.reason === "too-large" ? t("This file is too large to preview.", "Ten plik jest za duży na podgląd.") :
               t("Couldn’t open this file on ", "Nie udało się otworzyć pliku na komputerze ") + links.host + "."}</p>
-          {links.askFile && <button className="accent" onClick={() => {
+          {result.reason === "binary" ? <button className="secondary" onClick={e => run(e.currentTarget, save)}>
+            <Download />{t("Save a copy", "Zapisz kopię")}</button> :
+          links.askFile && <button className="accent" onClick={() => {
             if (links.askFile(path, position.fromDisk)) close();
           }}>{t("Ask for file", "Poproś o plik")}</button>}
         </div>}
@@ -278,7 +365,7 @@ export function HostPreview({ position, revision, threadId, links, original, clo
 }
 
 function Canvas({ file, marking, point, mark, cancel, close, links, position }) {
-  const { url, html, text, separate, error, retry } = useFile(file);
+  const { url, html, text, pdf, entries, bytes, separate, error, retry } = useFile(file);
   const [broken, setBroken] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [dimensions, setDimensions] = useState({});
@@ -304,7 +391,8 @@ function Canvas({ file, marking, point, mark, cancel, close, links, position }) 
     <button className="secondary" onClick={e => run(e.currentTarget, () => request("openFile", { ref: file.ref }))}>
       {t("Open file separately", "Otwórz plik osobno")}</button>
   </div>;
-  if (text != null) return <DocumentText file={file} text={text} position={position} links={links} />;
+  if (text != null || pdf || entries) return <Opened data={{ url, text, pdf, entries, bytes }} file={file}
+    position={position} links={links} />;
   if (!url && html == null) return <div className="preview-message" role="status">{t("Opening preview…", "Otwieranie podglądu…")}</div>;
   // Adapted from VisualResult (MIT, see seszat/T3-LICENSE).
   function pick(event) {

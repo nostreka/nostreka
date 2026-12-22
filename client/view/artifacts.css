@@ -75,6 +75,13 @@
 .result-actions .tool { width: 28px; }
 .result-actions svg { width: 14px; height: 14px; }
 .result-actions button:hover:enabled { color: var(--ink); }
+.pdf { display: block; border: 0; width: 100%; height: 100%; }
+.archive { padding: 8px; font-size: 13px; }
+.archive .row { width: 100%; min-height: 34px; padding: 4px 8px; gap: 8px; font-weight: 450; text-align: start; }
+.archive small { flex: none; color: var(--muted); font-size: 12px; }
+.archive svg { flex: none; width: 15px; height: 15px; color: var(--muted); }
+.archive-entry { display: flex; flex-direction: column; min-height: 0; }
+.archive-entry > .row { flex: none; align-self: flex-start; max-width: calc(100% - 16px); margin: 6px 8px; font-size: 13px; }
 .preview-message { place-self: center; color: var(--muted); text-align: center; }
 .preview-message button { margin-top: 12px; }
 .document-reader { line-height: 1.65; scroll-padding-block: 18px; }

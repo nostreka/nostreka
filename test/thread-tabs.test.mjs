@@ -990,6 +990,42 @@ test("Space A cannot follow a link to the child of a private thread in Space B",
   assert.deepEqual(await app.resolveConversation({ ref, spaceId: "B" }), { ref, parentThreadId: "B", spaceId: "B" });
 });
 
+// Sending a large image, PDF or archive as an RPC result would bring back the 1 MiB limit and block the conversation.
+test("host files arrive as streamed bytes up to 50 MiB", { timeout: 3000 }, async t => {
+  const threadId = "thread", environmentId = "host", bytes = Buffer.alloc(3 * 1024 * 1024, 7);
+  const thread = { id: threadId, modelSelection: { model: "test", instanceId: "codex" } };
+  const client = { httpBaseUrl: "http://127.0.0.1:1", async *subscribe(method, input, { signal }) {
+    yield { kind: "snapshot", snapshotSequence: 1, projection: { thread, messages: [], runs: [], subagents: [],
+      visibleTurnItems: [], turnItems: [], runtimeRequests: [] } };
+    yield { kind: "synchronized" };
+    if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve));
+  } };
+  let sizeBytes = bytes.length;
+  const relativeUrl = "/api/assets/claims.signature/report.pdf", fetched = [];
+  const host = { environmentId, client, ready: true, url: "http://127.0.0.1:1", local: true, projects: [],
+    config: { providers: [{ instanceId: "codex", driver: "codex", enabled: true, installed: true, models: [] }],
+      settings: {}, environment: { capabilities: {} } },
+    async fetch(url) { fetched.push(url); return new Response(bytes); },
+    threadReadSignal: new AbortController().signal,
+    readThreadResource: async input => ({ kind: "download", path: input.path, relativeUrl, sizeBytes }),
+    threads: new Map([[threadId, { id: threadId }]]) };
+  const ready = Promise.withResolvers();
+  const app = workspace({ hosts: new Map([[environmentId, host]]), emit(type, data) {
+    if (type === "view" && data.update.state?.readRevision) ready.resolve(data.update.state);
+  } });
+  t.after(() => app.dispose());
+  await app.open({ id: "view", environmentId, threadId });
+  const { readRevision: revision } = await ready.promise;
+  const read = transfer => app.call("view", "readThreadResource", { kind: "download", threadId, revision, path: "report.pdf" }, transfer);
+  assert.deepEqual(Buffer.from((await read()).base64, "base64"), bytes);
+  let streamed = 0;
+  const { size, base64 } = await read({ write(chunk) { streamed += chunk.length; } });
+  assert.deepEqual([size, streamed, base64], [bytes.length, bytes.length, undefined]);
+  sizeBytes = 50 * 1024 * 1024 + 1;
+  assert.deepEqual(await read(), { kind: "unavailable", reason: "too-large" });
+  assert.deepEqual(fetched, [host.url + relativeUrl, host.url + relativeUrl]);
+});
+
 // A child must show live work, open its own files and answer its own requests only while the host confirms its parent.
 test("agent conversations require matching lineage and keep provider children read-only", { timeout: 3000 }, async t => {
   const parentThreadId = "parent", threadId = "child", environmentId = "host";

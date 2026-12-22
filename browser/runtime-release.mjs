@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// Release machine only, as an unprivileged Linux x64 user:
+// Qualification machine, as an unprivileged Linux x64 user:
 // node browser/runtime-release.mjs sign|verify SPEC.json INPUTS OUTPUT
 // SPEC = {build, ai:{min,max}, workerUrl, firefoxVersion}. INPUTS contains
 // worker/ (relocatable Python, native libraries and notices, Remote Tabs and
@@ -27,7 +27,27 @@ async function artifact(path, url) {
   return { url, size: statSync(path).size, sha256: await digest(path, "sha256") };
 }
 
+function runtime(build, ai, worker, firefox) {
+  return { component: "browser", build, platform: "linux-x64", abi: "glibc-2.35", ai, wire: 1, renderer: "1",
+    worker, firefox };
+}
+
+function signed(bytes, key) {
+  return { payload: bytes.toString("base64"), signature: sign(null, bytes, key).toString("base64") };
+}
+
 async function main(mode, spec, input, output) {
+  if (mode === "sign-pinned") {
+    // The protected release job signs only reviewed, qualified inputs from this checkout.
+    const { build, worker, firefox } = JSON.parse(readFileSync(new URL("./qualified.json", import.meta.url)));
+    const ai = Number(process.env.AI_BUILD);
+    const data = runtime(build, { min: ai, max: ai }, worker, firefox);
+    const key = readFileSync(new URL("../updates/nostreka-ai.pub.pem", import.meta.url), "utf8");
+    const envelope = signed(Buffer.from(JSON.stringify(data)), Buffer.from(process.env.NOSTREKA_AI_SIGNING_KEY_B64, "base64"));
+    validate(envelope, { key, build: ai });
+    writeFileSync("latest.json", JSON.stringify(envelope) + "\n", { flag: "wx" });
+    return;
+  }
   check(["sign", "verify"].includes(mode) && process.platform === "linux" && process.arch === "x64" && process.getuid() !== 0,
     "Run sign or verify as an unprivileged Linux x86-64 user.");
   const { build, ai, workerUrl, firefoxVersion } = JSON.parse(readFileSync(spec, "utf8"));
@@ -55,10 +75,8 @@ async function main(mode, spec, input, output) {
       "--format=gnu", "--mode=u=rwX,go=rX", "--exclude=__pycache__", "--exclude=*.pyc",
       "-czf", worker, "-C", resolve(input), "worker"], { env: { PATH: "/usr/bin:/bin", LC_ALL: "C" } });
   }
-  const data = { component: "browser", build, platform: "linux-x64", abi: "glibc-2.35", ai, wire: 1, renderer: "1",
-    worker: await artifact(worker, workerUrl),
-    firefox: { version: firefoxVersion, ...await artifact(firefox,
-      "https://archive.mozilla.org/pub/firefox/releases/" + firefoxVersion + "/" + path) } };
+  const data = runtime(build, ai, await artifact(worker, workerUrl), { version: firefoxVersion, ...await artifact(firefox,
+    "https://archive.mozilla.org/pub/firefox/releases/" + firefoxVersion + "/" + path) });
   const temp = mkdtempSync(join(tmpdir(), "browser-release-"));
   try {
     extract(worker, temp, "worker");
@@ -78,10 +96,8 @@ async function main(mode, spec, input, output) {
     rmSync(temp, { recursive: true, force: true });
   }
   const bytes = Buffer.from(JSON.stringify(data));
-  const envelope = mode === "sign" ? {
-    payload: bytes.toString("base64"),
-    signature: sign(null, bytes, readFileSync(process.env.NOSTREKA_AI_SIGNING_KEY)).toString("base64"),
-  } : JSON.parse(readFileSync(manifest, "utf8"));
+  const envelope = mode === "sign" ? signed(bytes, readFileSync(process.env.NOSTREKA_AI_SIGNING_KEY))
+    : JSON.parse(readFileSync(manifest, "utf8"));
   check(JSON.stringify(validate(envelope, { key, build: ai.min })) === JSON.stringify(data), "Mismatched Browser inputs.");
   if (mode === "sign") writeFileSync(manifest, JSON.stringify(envelope) + "\n", { flag: "wx" });
 }

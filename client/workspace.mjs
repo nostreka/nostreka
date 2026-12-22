@@ -64,32 +64,40 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   const warmed = new Map();
   const editors = new Map();
   const browserHosts = new Map();
+  const redialing = new Map();
   const browserWaiters = new Set();
   function setBrowserHost(id, entry, routeId, revoked = false) {
     const previous = browserHosts.get(id);
-    if (!entry && previous && previous.route.id !== routeId) return;
+    const route = previous?.route.id ?? redialing.get(id);
+    if (!entry && route && route !== routeId) return;
     previous?.stop.abort(revoked ? "revoked" : undefined);
     browserHosts.delete(id);
     if (entry && native) {
       const stop = new AbortController();
       browserHosts.set(id, { ...entry, stop, signal: stop.signal });
     }
-    if (entry || revoked) for (const ready of browserWaiters) ready(id);
+    if (entry || revoked) {
+      redialing.delete(id);
+      for (const ready of browserWaiters) ready(id, revoked);
+    } else if (previous) redialing.set(id, routeId);
   }
-  // A lost channel redials on its own. Give a reopening viewer time to use it.
+  // An unknown destination may have no grant. A previously active route,
+  // however, redials until its next handshake or withdrawal. Keep just the
+  // pending open, never the old viewer's commands or pixels.
   async function browserHost(id, signal) {
     signal.throwIfAborted();
     if (!browserHosts.has(id)) {
       const { promise, resolve } = Promise.withResolvers();
-      const ready = host => { if (host === id) resolve(); };
+      const ready = (host, revoked) => { if (host === id) resolve(revoked); };
       browserWaiters.add(ready);
       signal.addEventListener("abort", resolve, { once: true });
-      const timer = setTimeout(resolve, 10000);
-      await promise;
+      const timer = redialing.has(id) ? undefined : setTimeout(resolve, 10000);
+      const revoked = await promise;
       clearTimeout(timer);
       signal.removeEventListener("abort", resolve);
       browserWaiters.delete(ready);
       signal.throwIfAborted();
+      if (revoked) fail(403, "Browser access ended.");
     }
     return browserHosts.get(id);
   }

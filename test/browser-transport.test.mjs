@@ -236,10 +236,16 @@ test("a viewer reopens on the next channel without replaying input", { timeout: 
   assert.deepEqual(await call("threadMediaRead", { id: old.id }), { type: "closed", code: 1012 });
   await call("threadMediaClose", { id: old.id });
   await assert.rejects(call("threadMediaOpen", { threadId: "thread", tab: { ...tab, tabId: "two" } }));
-  const [next] = await Promise.all([
-    call("threadMediaOpen", { threadId: "thread", tab }),
-    attach(t, connect, service.device).then(replacement => app.setBrowserHost(operator, replacement)),
-  ]);
+  // A route that comes back after the first-open timeout must still wake the original view.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const reopening = call("threadMediaOpen", { threadId: "thread", tab });
+  app.setBrowserHost(operator, null, "older-route", true);
+  await setImmediate();
+  t.mock.timers.tick(22000);
+  t.mock.timers.reset();
+  const replacement = await attach(t, connect, service.device);
+  app.setBrowserHost(operator, replacement);
+  const next = await reopening;
   jobs[1].finish();
   const control = await call("threadMediaRead", { id: next.id });
   assert.deepEqual([control.controller, control.epoch, control.private], ["you", epoch, true]);
@@ -255,6 +261,11 @@ test("a viewer reopens on the next channel without replaying input", { timeout: 
   visible();
   await delay(20);
   assert.equal(jobs.length, 2);
+  // Withdrawal ends a pending redial only for the matching route.
+  app.setBrowserHost(operator, null, replacement.route.id);
+  const withdrawn = assert.rejects(call("threadMediaOpen", { threadId: "thread", tab }), { status: 403 });
+  app.setBrowserHost(operator, null, replacement.route.id, true);
+  await withdrawn;
   host.denied = true;
   app.changed(host, []);
   assert.equal(state, undefined);

@@ -12,6 +12,10 @@ pref("app.update.url.details", "https://github.com/nostreka/nostreka/releases");
 pref("app.releaseNotesURL.aboutDialog", "https://github.com/nostreka/nostreka/releases");
 pref("app.releaseNotesURL.prompt", "https://github.com/nostreka/nostreka/releases");
 
+// DevTools reads this without a fallback. A missing value stops every console command.
+// At 5, pasting into the console works without the first-use prompt.
+pref("devtools.selfxss.count", 5);
+
 // Nostreka opens its own new-tab field on first launch.
 pref("zen.welcome-screen.seen", true);
 pref("zen.updates.show-update-notification", false);

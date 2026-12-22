@@ -246,19 +246,25 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   }
 
   // Files of the same last messages, newest first. A client attaches them to the first reply of a continuation.
+  // The context counts the ones that stay behind, so the model can say what it does not see.
   function priorFiles({ messages }, ref) {
-    const files = [];
+    const files = [], leftOut = { pictures: 0, otherFiles: 0 };
     let left = 20 * 1024 * 1024;
     for (const { ref: message, files: attached } of recent(messages, ref)) {
-      for (const { id, name, mime } of attached.slice(0, 5)) {
+      let taken = 0;
+      for (const { id, name, mime } of attached) {
         const file = { ...message, fileId: id };
         const size = lib.fileSize(file);
-        if (!size || size > left || size > 10 * 1024 * 1024 || files.length >= 10) continue;
+        if (!size || size > left || size > 10 * 1024 * 1024 || taken >= 5 || files.length >= 10) {
+          leftOut[mime.startsWith("image/") ? "pictures" : "otherFiles"]++;
+          continue;
+        }
+        taken++;
         left -= size;
-        files.push({ name, mime, ref: file });
+        files.push({ name, mime, size, ref: file });
       }
     }
-    return files;
+    return { files, leftOut };
   }
 
   function prior(s, ref) {

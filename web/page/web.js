@@ -263,7 +263,7 @@ function edit(next) {
   drafts.set(view.draft, { content: next, choice: view.choice, grant: view.route.grant,
     answers: view.answers, cursor: view.cursor });
   if (portal) {
-    if (continuing(view)) void replyDraft(view.draft, next.text ? { text: next.text } : null);
+    sealReply(view);
     return;
   }
   if (next.text) sessionStorage.setItem(view.draft, next.text);
@@ -278,6 +278,19 @@ function edit(next) {
 }
 
 // An unsent reply to an imported chat survives a reload of a trusted browser, sealed like a Space document.
+// The chat keeps one sealed draft, also after a work host continues it.
+function replyScope(archive) {
+  const route = { mode: "thread", originRef: archive };
+  try { portal.target(route); } catch { return; }
+  return slot + ".reply." + JSON.stringify([archive.source, archive.environmentId, archive.threadId, route.grant]);
+}
+
+function sealReply({ sealed, draft, pending }) {
+  if (!sealed) return;
+  const text = drafts.get(draft)?.content.text;
+  void replyDraft(sealed, text ? { text, pending } : null);
+}
+
 function replyDraft(scope, value) {
   draftTab ??= fileDraftTab();
   const result = fileDraftIO.then(async () => fileDraft(await fileDraftKey(login), scope, "", value, { tab: await draftTab }));
@@ -859,6 +872,7 @@ function saveSend(active, pending) {
   if (pending) sessionStorage.setItem(sendKey(active), JSON.stringify(pending));
   else sessionStorage.removeItem(sendKey(active));
   active.pending = pending;
+  sealReply(active);
 }
 
 const uncertain = () => new Error(t("No confirmation received. Check the conversation before sending again.",
@@ -877,7 +891,6 @@ async function recoverSend(active) {
     if (view !== active || pending !== active.pending) return;
     saveSend(active, null);
     if (pending.method === "startWork") return value;
-    if (continuing(active)) return value;
     if (pending.method === "send" && !pending.edited) {
       edit({ text: "" });
       publish({ type: "draft", draft: draft() });
@@ -892,21 +905,8 @@ async function recoverSend(active) {
   } finally { active.checking = false; }
 }
 
-// An imported chat stays open until its reply is confirmed. Sending again checks an uncertain one.
+// An imported chat stays open until its reply is confirmed.
 const continuing = active => !!portal && !!active.route.originRef && !!active.state?.continuable;
-
-async function landed(active, call) {
-  const { pending } = active;
-  if (!pending?.checkpoint) return;
-  const sent = await call("sendOutcome", pending.checkpoint).catch(error => {
-    if (!(error.status >= 400 && error.status < 500)) throw error;
-    // The host no longer recognizes this send. Say so once instead of blocking the composer.
-    saveSend(active, null);
-    throw uncertain();
-  });
-  saveSend(active, null);
-  return !pending.edited && sent;
-}
 
 async function openContinuation(active, { environmentId, threadId }) {
   const { originRef: archive, spaceId } = active.route;
@@ -924,27 +924,41 @@ async function submit(active, method, params, call) {
   if (!active.checkpoint) return call(method, params);
   if (active.sending || active.checking) throw uncertain();
   const operationId = crypto.randomUUID();
-  const operation = { operationId, method, grant: active.route.grant };
-  saveSend(active, operation);
+  // An unconfirmed reply to an imported chat goes out again under its own IDs, so the host can only accept it once.
+  const previous = continuing(active) && active.pending?.checkpoint && !active.pending.edited ? active.pending : null;
+  saveSend(active, previous ?? { operationId, method, grant: active.route.grant });
   active.sending = true;
+  let prepared = false;
   try {
-    const checkpoint = await call("prepareSend", { operationId, method, targetEnvironmentId: params.targetEnvironmentId });
+    const checkpoint = await call("prepareSend", { operationId, method, targetEnvironmentId: params.targetEnvironmentId,
+      ...(continuing(active) && { repeat: previous?.checkpoint, bytes: params.files.reduce((sum, { file }) => sum + file.size, 0) }) });
     if (checkpoint.operationId !== operationId || !opening.hidden) throw new DOMException("View changed", "AbortError");
-    saveSend(active, { ...active.pending, checkpoint });
+    prepared = true;
+    saveSend(active, { ...active.pending, operationId, checkpoint });
     const sent = await call(method, params, operationId);
     saveSend(active, null);
     return sent;
   } catch (error) {
     if (view !== active) throw error;
-    if (!active.pending?.checkpoint || (error.status >= 400 && error.status < 500 && error.status !== 410)) {
-      saveSend(active, null);
+    if (!prepared || error.refused || (error.status >= 400 && error.status < 500 && error.status !== 410)) {
+      saveSend(active, error.refused ? null : previous);
       throw error;
     }
     active.sending = false;
+    if (continuing(active)) return await settle(active, error, previous, call);
     const result = await recoverSend(active);
     if (result) return result;
     throw uncertain();
   } finally { active.sending = false; }
+}
+
+async function settle(active, error, previous, call) {
+  const sent = await call("sendOutcome", active.pending.checkpoint).catch(() => undefined);
+  // The host refused these IDs twice and does not have the message. Only a new message can go through.
+  const refused = sent === null && previous && error.status === 500;
+  if (sent || refused) saveSend(active, null);
+  if (sent) return sent;
+  throw refused ? new Error(t("The message wasn’t sent. Send it again.", "Wiadomość nie została wysłana. Wyślij ją ponownie.")) : uncertain();
 }
 
 // In the split portal the worker supplies the transcript and the home knows who sent each instruction.
@@ -1033,7 +1047,8 @@ function update(data, opening) {
 
 function withArchive(archive, state) {
   if (portal && state.continuable) return { readOnly: false };
-  return archive && { title: archive.title, messages: archive.messages.concat(state.messages), hasOlder: archive.hasOlder || state.hasOlder };
+  return archive && { title: archive.title, messages: archive.messages.concat(state.messages), hasOlder: archive.hasOlder || state.hasOlder,
+    readOnly: state.readOnly || !!archive.spaces.find(space => space.id === archive.spaceId)?.archived };
 }
 
 function chatModesKey(environmentId) {
@@ -1042,6 +1057,12 @@ function chatModesKey(environmentId) {
 
 function autoTiersKey(environmentId) {
   return slot + ".autoTiers." + environmentId;
+}
+
+// The message can have arrived before the reload. Then only its thread is left to show.
+function keepReply({ draft, route }, { text, pending }, messages) {
+  if (messages.some(message => message.id === pending?.checkpoint?.messageId)) return;
+  drafts.set(draft, { ...drafts.get(draft), content: { ...drafts.get(draft)?.content, text }, grant: route.grant });
 }
 
 function modes(environmentId) {
@@ -1089,19 +1110,18 @@ async function open(route, { reconnect = false, background = reconnect } = {}) {
       if (row) route.section = { name: row.path };
     } catch { /* The grant may have changed. Open the Space instead. */ }
   }
-  if (portal && route.originRef?.source === "backup" && !drafts.has(draftKey(route))) {
-    const content = await replyDraft(draftKey(route));
-    if (content) drafts.set(draftKey(route), { content: { text: content.text }, grant: route.grant });
+  // A continued import stays one conversation, as on the desktop: old messages from the home, new ones from the work host.
+  if (portal && route.threadId && !route.parentThreadId) {
+    route.archive ??= portal.navigation().threads.find(row => row.environmentId === route.environmentId && row.threadId === route.threadId)?.originRef;
   }
+  const imported = portal && (route.archive ?? (route.originRef?.source === "backup" ? route.originRef : undefined));
+  const sealed = imported && replyScope(imported);
+  const kept = sealed && !drafts.get(draftKey(route))?.content.text && await replyDraft(sealed);
   const saved = portal ? drafts.get(draftKey(route)) ?? {} :
     JSON.parse(sessionStorage.getItem(draftKey(route) + ".context") || "{}");
   const { chatModes, autoTiers } = route.environmentId ? modes(route.environmentId) : {};
   // Keep the previous draft mounted for recovery, but never offer its send target during navigation.
   opening.hidden = !view || reconnect;
-  // A continued import stays one conversation, as on the desktop: old messages from the home, new ones from the work host.
-  if (portal && route.threadId && !route.parentThreadId) {
-    route.archive ??= portal.navigation().threads.find(row => row.environmentId === route.environmentId && row.threadId === route.threadId)?.originRef;
-  }
   const earlier = route.archive && openArchive(route).catch(() => null);
   let value;
   try {
@@ -1135,14 +1155,16 @@ async function open(route, { reconnect = false, background = reconnect } = {}) {
   last?.controller.abort();
   if (last) post("close", { id: last.id }).catch(() => {});
   if (value.state.mode === "tet") route.mode = "tet";
-  route.environmentId = value.state.environmentId;
+  // The home reports a reserved chat under its work host. The chat itself still opens at the home.
+  if (!portal || !route.originRef) route.environmentId = value.state.environmentId;
   const rootThreadId = route.parentThreadId || route.threadId;
   const fromTet = rootThreadId && (current?.mode === "tet" ? current.matters?.some(m =>
     !m.added && !m.adopted && m.thread?.environmentId === route.environmentId && m.thread?.threadId === rootThreadId) :
     last?.fromTet && current.environmentId === route.environmentId && (current.parentThreadId || current.threadId) === rootThreadId);
   view = { route, id: value.id, controller: new AbortController(), draft: draftKey(route), choice: saved.choice,
-    fromTet,
+    fromTet, sealed,
     binary: value.binary === true, checkpoint: value.checkpoint === true, archive };
+  if (kept) keepReply(view, kept, value.state.messages);
   // Bind answers and their File objects to the same in-memory account, grant and
   // conversation as the message. A channel reconnect replaces only the view.
   if (portal) {
@@ -1152,6 +1174,10 @@ async function open(route, { reconnect = false, background = reconnect } = {}) {
   }
   if (view.checkpoint) {
     view.pending = JSON.parse(sessionStorage.getItem(sendKey(view)) || "null");
+    if (route.originRef && kept?.pending?.checkpoint) {
+      view.pending ??= kept.pending;
+      sealReply(view);
+    }
     if (view.pending && !view.pending.checkpoint) saveSend(view, null);
   }
   sessionStorage.setItem(slot + ".route", JSON.stringify(route));
@@ -1177,28 +1203,41 @@ async function open(route, { reconnect = false, background = reconnect } = {}) {
 }
 
 async function openArchive({ archive, spaceId }, signal) {
-  const route = { mode: "thread", spaceId, originRef: archive };
+  const route = { mode: "thread", spaceId: portal.spaceOf(archive) ?? spaceId, originRef: archive };
   portal.target(route);
   return (await post("open", route, signal)).value;
 }
 
 async function observeArchive(active) {
   const { signal } = active.controller;
+  const show = navigation => update({ version: active.after, revision: active.seen, state: active.state, navigation });
+  let page = active.archive, failed = false;
   while (active === view) {
     try {
-      const { id, version, revision } = active.archive ??= await openArchive(active.route, signal);
-      const { value } = await post("poll", { id, after: version, seen: revision }, signal);
-      active.archive = { ...active.archive, ...value };
-      if (active === view) update({ version: active.after, revision: active.seen, state: active.state, navigation: value.navigation });
-    } catch {
+      if (!page) {
+        page = active.archive = await openArchive(active.route, signal);
+        if (active !== view) break;
+        show();
+      }
+      const { value } = await post("poll", { id: page.id, after: page.version, seen: page.revision }, signal);
       if (active !== view) break;
-      // Keep the messages on screen. The next pass opens a fresh view of the home.
-      await pause(2500);
-      const fresh = await openArchive(active.route, signal).catch(() => null);
-      if (fresh) active.archive = fresh;
+      failed = false;
+      page = active.archive = { ...page, ...value };
+      show(value.navigation);
+    } catch (error) {
+      if (active !== view) break;
+      page = undefined;
+      if ([401, 403, 404].includes(error.status)) {
+        // Access to the home ended. Its messages must not outlive it on screen.
+        active.archive = active.route.archive = undefined;
+        return show();
+      }
+      // A dropped connection keeps them. The next pass opens a fresh view of the home.
+      if (failed) await pause(2500);
+      failed = true;
     }
   }
-  if (active.archive) post("close", { id: active.archive.id }).catch(() => {});
+  if (page) post("close", { id: page.id }).catch(() => {});
 }
 
 async function observe(active) {
@@ -1474,9 +1513,7 @@ bind(async (method, params) => {
       const { text, point, reply, quote, source, targetRunId, queue } = params;
       const archive = continuing(active);
       if (archive && !portal.replyHost(active.route.originRef)) await chooseReplyHost();
-      // A lost answer may still have reached the thread. Look before sending the same text again.
-      const sent = archive && await landed(active, call) ||
-        await submit(active, method, { text, point, reply, quote, source, files, targetRunId, queue }, call);
+      const sent = await submit(active, method, { text, point, reply, quote, source, files, targetRunId, queue }, call);
       if (view !== active) return;
       if (archive) return openContinuation(active, sent);
       rememberThread(sent);

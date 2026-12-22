@@ -1174,14 +1174,14 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     await host.client.threads.react(v.ref.threadId, message.itemId, reaction);
   }
 
-  async function reserveThread(v, spaceId, signal, { fork = false, reservedThreadId } = {}) {
+  async function reserveThread(v, spaceId, signal, { fork = false, reservedThreadId, repeat } = {}) {
     const host = online(hosts, v.environmentId);
     const { environmentId } = host;
     if (!fork && v.ref) return { ref: v.ref, create: pairedArchive(v) && !host.threads.has(v.ref.threadId) };
     // A split portal reserves on its Tet channel before preparing the host's create.
     if (reservedThreadId !== undefined) {
       if (native || home || standaloneLibrary || typeof reservedThreadId !== "string" ||
-          !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(reservedThreadId) || host.threads.has(reservedThreadId))
+          !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(reservedThreadId) || (!repeat && host.threads.has(reservedThreadId)))
         fail(409, "Invalid thread reservation.");
       return { ref: liveRef(environmentId, reservedThreadId), create: true };
     }
@@ -1193,11 +1193,13 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
 
   // A web view owns a single prepared operation. Only this view can consume it.
   // Reopening a view may read the outcome, but cannot dispatch the saved IDs.
-  async function prepareSend(v, { operationId, method, targetEnvironmentId, reservedThreadId, archive }) {
+  async function prepareSend(v, { operationId, method, targetEnvironmentId, reservedThreadId, archive, repeat }) {
     if (v.outbox.sending || readOnly(v) || v.mode === "spaces" || !["send", "askMemory", "startWork"].includes(method) ||
         (targetEnvironmentId !== undefined && (method !== "startWork" || typeof targetEnvironmentId !== "string")) ||
         typeof operationId !== "string" || !/^[\da-f-]{36}$/i.test(operationId)) fail(409, "Cannot prepare this send.");
-    const pending = await reserveSend(v, method, targetEnvironmentId, { reservedThreadId });
+    if (repeat && ![repeat.commandId, repeat.messageId].every(id => typeof id === "string" && /^[\da-f-]{36}$/i.test(id)))
+      fail(400, "Invalid send operation.");
+    const pending = await reserveSend(v, method, targetEnvironmentId, { reservedThreadId, repeat });
     v.prepared = { operationId, ...pending };
     if (!archive) return v.prepared;
     // The home's own record of an imported chat, relayed by a split portal. An older host never confirms it.
@@ -1207,12 +1209,13 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     return v.prepared;
   }
 
-  async function reserveSend(v, method, targetEnvironmentId, { commandId = randomUUID(), reservedThreadId } = {}) {
+  // The engine replays a command it already accepted. Repeating an unconfirmed message under its own IDs never sends it twice.
+  async function reserveSend(v, method, targetEnvironmentId, { reservedThreadId, repeat, commandId = repeat?.commandId ?? randomUUID() } = {}) {
     const spaceId = currentSpace(v);
     const kind = method === "startWork" ? "work" : v.mode === "tet" ? "tet" : v.originRef && !pairedArchive(v) ? "archive" : "thread";
     const { signal } = v.cancel;
     const { ref, messageId, create } = kind === "thread" ?
-      { ...await reserveThread(v, spaceId, signal, { reservedThreadId }), messageId: randomUUID() } :
+      { ...await reserveThread(v, spaceId, signal, { reservedThreadId, repeat }), messageId: repeat?.messageId ?? randomUUID() } :
       await library("preparePost", spaceId, { kind, commandId, origin: v.originRef, targetEnvironmentId }, signal);
     ensure(v);
     if (spaceId !== currentSpace(v)) fail(409, "The conversation changed.");
@@ -1235,8 +1238,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       return result.ref;
     }
     if ((!direct(v) && !pairedArchive(v)) || ref?.source !== "seszat" || v.environmentId !== ref.environmentId ||
-        (v.ref && !same(ref, v.ref)) || !readable(ref)) return null;
+        (v.ref && !same(ref, v.ref)) || (!pending.create && !readable(ref))) return null;
+    // A new thread can hold the message before the host lists it. Ask the engine instead of reading its absence as "not sent".
     const host = online(hosts, v.environmentId);
+    const person = host.person?.subject ?? null;
     const generation = host.generation;
     const { thread, target } = await host.client.threads.readMessageContext({ threadId: ref.threadId, messageId, before: 0, after: 0 })
       .catch(error => {
@@ -1244,8 +1249,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         throw error;
       });
     ensure(v);
-    if (!readable(ref) || host !== online(hosts, v.environmentId) || host.generation !== generation ||
-        thread?.id !== ref.threadId || thread.deletedAt || target?.role !== "user" || target.messageId !== messageId) return null;
+    if (host !== online(hosts, v.environmentId) || host.generation !== generation ||
+        thread?.id !== ref.threadId || (!readable(ref) && (thread.ownerSubject ?? person) !== person) || thread.deletedAt || target?.role !== "user" || target.messageId !== messageId) return null;
     return ref;
   }
 
@@ -1392,6 +1397,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
           await send(host, ref, message, { ...pending, projectId: v.projectId ?? null, modelSelection, routedComplexity,
             delivery: steering ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
         } catch (error) {
+          if (error?.threadIdTaken) fail(409, "This conversation already continues in another window.");
           if (routedComplexity) loadRoutingPreview(v, host, true);
           throw error;
         }

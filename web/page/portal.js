@@ -192,19 +192,33 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return ref.threadId;
   }
 
+  const draftStays = () => t(" Your draft stays here.", " Szkic zostaje tutaj.");
+  function historyRow({ source, environmentId, threadId }) {
+    return navigation().history.find(({ ref }) => ref.source === source && ref.environmentId === environmentId && ref.threadId === threadId);
+  }
+  // Only the home knows the Space of an imported chat and of the thread that continues it. A work host reports Personal.
+  // While the home is away, the last known Space keeps its rules.
+  function chatSpace(view) {
+    const nav = navigation();
+    const id = nav.home && historyRow(view.archive)?.spaceId;
+    view.space = nav.spaces.find(space => space.id === id) ?? view.space;
+    if (!view.space) throw failure(503, t("Tet is offline.", "Tet jest offline.") + draftStays());
+    if (view.space.archived) {
+      throw failure(409, t("This Space is archived. Restore it to reply.", "Ten Space jest w archiwum. Przywróć go, żeby odpowiedzieć.") + draftStays());
+    }
+    return view.space;
+  }
+
   // The work host that answers an imported chat: where it already continues, the chosen computer or the only one.
   function replyHost(archive) {
-    const history = grants("tet")[0]?.nav?.history ?? [];
-    const { source, environmentId, threadId } = archive;
-    const live = history.find(({ ref }) => ref.source === source && ref.environmentId === environmentId && ref.threadId === threadId)?.live;
+    const live = historyRow(archive)?.live;
     const executors = grants("host");
     const chosen = live?.environmentId ?? defaultHost(client.id, trusted);
     const host = chosen ? executors.find(h => h.nav?.environments.some(e => e.environmentId === chosen)) :
       executors.length === 1 ? executors[0] : undefined;
     const environment = chosen ? host?.nav.environments.find(e => e.environmentId === chosen) : host?.nav?.environments[0];
-    const stays = t(" Your draft stays here.", " Szkic zostaje tutaj.");
     if (!executors.length) throw failure(503, t("This browser has no access to a computer that can answer. Unlock Fleet with your passphrase to add access.",
-      "Ta przeglądarka nie ma dostępu do komputera, który może odpowiedzieć. Odblokuj Fleet hasłem, żeby go dodać.") + stays);
+      "Ta przeglądarka nie ma dostępu do komputera, który może odpowiedzieć. Odblokuj Fleet hasłem, żeby go dodać.") + draftStays());
     const ready = host?.request && environment?.ready;
     // As with a new thread, ask which computer to use when the default is missing or away and another one is there.
     if (!ready && !live && executors.some(h => h.request && h.nav?.environments.some(e => e.ready))) return null;
@@ -212,42 +226,52 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const name = host && (names.get(host.route.host) ?? environment?.name);
       throw failure(503, (name ? name + t(" is offline.", " jest offline.") :
         live ? t("The computer with this conversation is offline or access has ended.", "Komputer z tą rozmową jest offline lub dostęp wygasł.") :
-          t("Your default computer is offline or access has ended.", "Domyślny komputer jest offline lub dostęp wygasł.")) + stays);
+          t("Your default computer is offline or access has ended.", "Domyślny komputer jest offline lub dostęp wygasł.")) + draftStays());
     }
     return environment.environmentId;
   }
 
   // A reply to an imported chat runs on a work host. Its view there stays behind the chat until the message is confirmed.
-  async function openReply(environmentId, spaceId, threadId, signal) {
-    const route = { environmentId, spaceId, threadId, ...modes(environmentId) };
+  async function openReply({ archive, space }, environmentId, threadId, signal) {
+    const route = { environmentId, threadId, ...modes(environmentId) };
     target(route);
-    const { value: { id } } = await post("open", route, signal);
-    views.get(id).reserved = true;
+    const { value: { id } } = await post("open", { ...route, archive }, signal);
+    Object.assign(views.get(id), { reserved: true, space });
     return id;
   }
 
-  async function prepareReply(view, params, signal) {
-    const { host: home, archive, spaceId } = view;
+  async function prepareReply(view, { repeat, bytes = 0, ...params }, signal) {
+    const { host: home, archive } = view;
+    const spaceId = chatSpace(view).id;
     const environmentId = replyHost(archive);
     if (params.method !== "send" || !environmentId) throw failure(409, "Cannot prepare this send.");
     closeReply(view);
     // Reach the host first. The home ties the chat to it for good.
-    let id = await openReply(environmentId, spaceId, undefined, signal);
+    let id = await openReply(view, environmentId, undefined, signal);
     try {
       const { context, contextFiles = [], ...ref } = await home.request("reserve", { environmentId, spaceId, archive }, signal);
       if (ref.environmentId !== environmentId || !ref.threadId) throw ended();
       const files = [];
-      const exists = executor(environmentId).nav.threads.some(row => row.threadId === ref.threadId);
+      // Repeating the message that starts the thread stays a start, even when the thread turned up meanwhile.
+      const exists = !repeat?.create && executor(environmentId).nav.threads.some(row => row.threadId === ref.threadId);
       if (exists) {
         void post("close", { id }).catch(() => {});
-        id = await openReply(environmentId, spaceId, ref.threadId, signal);
+        id = await openReply(view, environmentId, ref.threadId, signal);
       } else {
-        params = { ...params, reservedThreadId: ref.threadId, archive: context };
-        for (const { name, mime, ref } of contextFiles) {
+        // The person's own files come first within the limit of one web message.
+        let left = 56 * 1024 * 1024 - bytes;
+        for (const { name, mime, size, ref } of contextFiles) {
+          if (size > left) {
+            context.notAttached[mime.startsWith("image/") ? "pictures" : "otherFiles"]++;
+            continue;
+          }
+          left -= size;
           const { bytes } = await home.request("call", { id: view.id, method: "openFile", params: { ref } }, signal);
           files.push({ name, mime, file: new Blob([bytes], { type: mime }) });
         }
+        params = { ...params, reservedThreadId: ref.threadId, archive: context };
       }
+      if (repeat && (exists || repeat.create)) params.repeat = repeat;
       const { value } = await post("call", { id, method: "prepareSend", params }, signal);
       if (!exists && context && !value.archive) {
         throw failure(426, t("Update Nostreka on the computer that answers.", "Zaktualizuj Nostrekę na komputerze, który odpowiada."));
@@ -265,20 +289,15 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (method === "send") {
       if (!view.reply) throw ended();
       const { id, files } = view.reply;
-      // The person's own files come first within the limit of one web message.
-      let left = 56 * 1024 * 1024 - params.files.reduce((sum, { file }) => sum + file.size, 0);
-      const earlier = files.filter(({ file }) => file.size <= left && (left -= file.size, true));
-      const reply = await post("call", { id, method, operationId, params: { ...params, files: [...earlier, ...params.files] } }, signal);
-      closeReply(view);
-      return reply;
+      try {
+        return await post("call", { id, method, operationId, params: { ...params, files: [...files, ...params.files] } }, signal);
+      } catch (error) {
+        if (error.message !== "This conversation already continues in another window.") throw error;
+        throw Object.assign(failure(409, t("This chat already continues in another window. Send again to add your message.",
+          "Ta rozmowa trwa już w innym oknie. Wyślij ponownie, żeby dodać wiadomość.")), { refused: true });
+      } finally { closeReply(view); }
     }
-    const { environmentId, threadId } = params.ref;
-    let id;
-    try { id = await openReply(environmentId, view.spaceId, threadId, signal); }
-    catch (error) {
-      if (error.status === 404) return { value: null };
-      throw error;
-    }
+    const id = await openReply(view, params.ref.environmentId, undefined, signal);
     try { return await post("call", { id, method, params }, signal); }
     finally { void post("close", { id }).catch(() => {}); }
   }
@@ -468,7 +487,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   async function post(action, data, signal) {
     const { operator, contact, grant, background, archive, ...body } = data;
     const view = views.get(data.id);
-    if (action === "call" && view?.archive && ["prepareSend", "send", "sendOutcome"].includes(body.method)) {
+    if (action === "call" && view?.archive && view.host.route.service === "tet" && ["prepareSend", "send", "sendOutcome"].includes(body.method)) {
       return replyToArchive(view, body, signal);
     }
     if (action === "call" && body.method === "respond" && body.params.addToChats === true && view?.host.route.service === "host") {
@@ -541,7 +560,12 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (request !== host.request || active()?.id !== data.id) throw ended();
       body.params = { ...body.params, reservedThreadId };
     }
-    if (action === "call" && host.route.service === "host" &&
+    if (action === "call" && host.route.service === "host" && view.archive && ["prepareSend", "send", "askMemory"].includes(body.method)) {
+      const space = chatSpace(view);
+      if (body.method !== "prepareSend" && excludesPersonalGuidance({ home: true, spaces: [space] }, { spaceId: space.id })) {
+        body.params = { ...body.params, excludePersonalGuidance: true };
+      }
+    } else if (action === "call" && host.route.service === "host" &&
         (body.method === "send" || body.method === "askMemory")) {
       const spaceId = view?.threadId ? view.spaceId : (active()?.id === data.id ? active()?.route.spaceId : view?.spaceId);
       if (excludesPersonalGuidance(navigation(), { environmentId: view?.environmentId, threadId: view?.threadId, spaceId })) {
@@ -574,8 +598,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (action === "open") {
       const id = crypto.randomUUID();
       views.set(id, { host, id: value.id, spaceId: data.spaceId || "personal",
-        archive: host.route.service === "tet" && data.originRef?.source === "backup" ? data.originRef : undefined });
+        archive: archive ?? (data.originRef?.source === "backup" ? data.originRef : undefined) });
       value.id = id;
+      // Later sends keep these rules even if the home goes away first. A missing Space is reported then.
+      if (archive) try { chatSpace(views.get(id)); } catch {}
     }
     if (action === "open" || action === "poll") {
       const fields = value.state ?? value.delta?.set;
@@ -1089,7 +1115,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return data.value;
   }
   return { start, post, target, leave, lockLabel, unavailable, navigation, hostLoad, guidance,
-    replyHost,
+    replyHost, spaceOf: archive => historyRow(archive)?.spaceId,
     defaultHost: () => defaultHost(client.id, trusted),
     saveDefaultHost: environmentId => saveDefaultHost(client.id, trusted, environmentId),
     // Until its first reply, a granted computer can still turn out to be the chosen one.

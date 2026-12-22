@@ -11,7 +11,7 @@ const titles = { about: "O tobie", current: "Co u ciebie" };
 // pending follow-up in the 2 KiB warm tail.
 const budgets = { about: 4000, current: 1750 };
 const index = z.int().positive();
-// Model calls in one pass, splits and re-reads included.
+// Model calls in one pass, re-reads included.
 const maxCalls = 4;
 // Requests to remember, and corrections or requests to forget, in Polish or English, at the start of a word.
 const words = list => new RegExp(String.raw`(?<!\p{L})(?:${list.join("|")})`, "iu");
@@ -102,6 +102,9 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
   const unavailable = new Set();
   // Messages whose answer was rejected on its own go after the others, so they don't use up the next pass.
   const late = new Set();
+  // Messages per call. A rejected answer halves it until one message is left, an accepted one doubles it, and it
+  // carries over to the next pass, so narrowing continues there.
+  let width = Infinity;
   let updates = 0;
 
   function read() {
@@ -397,27 +400,6 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
     if (modified || consumed.length) changed();
   }
 
-  // A rejected answer must not hold back other messages. Split the batch at message boundaries and
-  // keep going. A message rejected on its own stays unread for the next pass.
-  async function settle(batch, pass) {
-    let error;
-    do {
-      if (pass.calls === maxCalls) return void (pass.cut = true);
-      pass.calls++;
-      error = await revise(batch).then(() => null, error => error);
-    } while (error?.again);
-    if (!error) return;
-    if (!error.rejected) throw error;
-    const versions = [...new Set(batch.map(row => row.source.version))];
-    if (versions.length < 2) {
-      pass.rejected++;
-      return versions.forEach(version => { pass.held.add(version); late.add(version); });
-    }
-    const first = new Set(versions.slice(0, versions.length / 2));
-    await settle(batch.filter(row => first.has(row.source.version)), pass);
-    if (!pass.cut) await settle(batch.filter(row => !first.has(row.source.version)), pass);
-  }
-
   async function maintain() {
     const { night, requested } = sql.get`SELECT night,requested FROM tet_memory`;
     const [day, time] = clock.format(now()).split(" ");
@@ -427,32 +409,52 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
     const rows = (await collect(updated)).sort((a, b) => late.has(a.source.version) - late.has(b.source.version));
     // A correction waits for the claim it targets to be readable again.
     const hidden = new Set(read().claims.filter(c => !c.sources.every(readable)).map(c => c.id));
-    const pass = { calls: 0, rejected: 0, held: new Set(), cut: false };
-    let batch = [], size = 0;
-    rows: for (const { source, data, corrects } of rows) {
-      if (!readable(source) || hidden.has(corrects)) continue;
-      // Only the final chunk marks the whole original as processed.
+    // Only the final chunk marks the whole original as processed.
+    let queue = rows.filter(({ source, corrects }) => readable(source) && !hidden.has(corrects)).flatMap(({ source, data, corrects }) => {
       const parts = typeof data === "string" ? data.match(/[\s\S]{1,12000}/gu) : [data];
-      for (const [i, part] of parts.entries()) {
-        const checkpoint = i === parts.length - 1 ? source.version : source.version + ":" + i;
-        if (checkpoint !== source.version && sql.get`SELECT 1 FROM tet_memory_seen WHERE version=${checkpoint}`) continue;
-        const length = JSON.stringify(part).length + 100;
-        if (size + length > 48000 && batch.length) {
-          await settle(batch, pass);
-          if (pass.cut) break rows;
-          batch = [];
-          size = 0;
-        }
-        if (pass.held.has(source.version)) break;
-        batch.push({ source, data: part, checkpoint, corrects });
+      return parts.map((part, i) => ({ source, data: part, corrects,
+        checkpoint: i === parts.length - 1 ? source.version : source.version + ":" + i }));
+    }).filter(({ source, checkpoint }) => checkpoint === source.version || !sql.get`SELECT 1 FROM tet_memory_seen WHERE version=${checkpoint}`);
+    // Without new messages, one call tidies Co u ciebie.
+    let tidy = !rows.length && read().claims.some(c => c.page === "current");
+    let calls = 0, saved = 0, refused = false, held = false;
+    while ((queue.length || tidy) && calls < maxCalls) {
+      const batch = [], versions = new Set();
+      let size = 0;
+      for (const row of queue) {
+        const length = JSON.stringify(row.data).length + 100;
+        // A message rejected before is read alone.
+        if (batch.length && (size + length > 48000 || !versions.has(row.source.version) &&
+          (versions.size >= width || late.has(row.source.version)))) break;
+        batch.push(row);
+        versions.add(row.source.version);
         size += length;
       }
+      calls++;
+      const error = await revise(batch).then(() => null, error => error);
+      // A removal or an undo meanwhile: read the pages again.
+      if (error?.again) continue;
+      if (error && !error.rejected) throw error;
+      tidy = false;
+      if (!error) {
+        queue = queue.slice(batch.length);
+        saved += batch.length;
+        width *= 2;
+      } else if (versions.size > 1) {
+        refused = true;
+        width = Math.floor(versions.size / 2);
+      } else {
+        refused = held = true;
+        for (const version of versions) late.add(version);
+        queue = queue.filter(row => !versions.has(row.source.version));
+      }
     }
-    if (!pass.cut && (batch.length || (!rows.length && read().claims.some(c => c.page === "current")))) await settle(batch, pass);
-    // Messages that went through stay read. A rejected answer, also in a tidy-up without messages, waits for a retry.
-    if (pass.rejected) throw failure("answer rejected");
-    // At the call cap the rest follows in the next pass, and the state stays writing.
-    if (pass.cut) return void sql.run`UPDATE tet_memory SET requested=requested+1`;
+    const cut = queue.length > 0 || tidy;
+    // Messages that went through stay read. A pass with only rejected answers, or one that read everything but a
+    // rejected message, waits for a retry.
+    if (refused && !saved || held && !cut) throw failure("answer rejected");
+    // At the call cap the rest follows a minute later, and the state stays writing.
+    if (cut) return void sql.run`UPDATE tet_memory SET requested=requested+1`;
     for (const [key, stamp] of updated) stamps.set(key, stamp);
     sql.run`UPDATE tet_memory SET night=${day}, requested=requested-${requested}`;
   }

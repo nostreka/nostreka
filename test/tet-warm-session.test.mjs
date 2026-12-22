@@ -542,9 +542,9 @@ test("a merge lands and a rejected answer holds back only its own message", asyn
   assert.equal(warn.mock.calls.length, 2);
 });
 
-// With more unread messages than one pass reaches and answers that kept failing, a pass made 28 model calls, reported
-// success and ran again every minute while the state said writing.
-test("a pass makes at most four model calls, reports a rejected answer and moves a large import forward", async t => {
+// In a backlog with one message whose answer is always rejected, halving a batch never reached that message within a
+// pass's call cap: the same batch ran every minute, nothing was read and the state said writing.
+test("a backlog with one rejected message is read in bounded calls and never waits for it", async t => {
   using db = new DatabaseSync(":memory:");
   let now = Date.parse("2026-12-18T14:25:42Z");
   const h = makeHarness(db, { clock: () => now, config: { allowBackgroundInference: true } });
@@ -553,29 +553,27 @@ test("a pass makes at most four model calls, reports a rejected answer and moves
   const { pages } = agent;
   const warn = t.mock.method(console, "warn", () => {});
   let calls = 0;
-  // Any batch with the first note gets an answer citing a record that does not exist.
+  // Any batch with the third note gets an answer citing a record that does not exist.
   h.home.client.rpc = async (_, { prompt }) => {
     calls++;
-    return { output: { remove: [], add: prompt.includes("ZŁY") ? [{ page: "about", text: "?", tentative: false, asked: false, evidence: [99] }] : [] } };
+    return { output: { remove: [], add: prompt.includes("ZŁY") ? [{ page: "about", text: "?", tentative: false, asked: false, evidence: [999] }] : [] } };
   };
   const seen = () => db.prepare("SELECT count(*) n FROM tet_memory_seen").get().n;
-  // Eighteen notes of 11,000 characters fill five batches.
+  // A hundred short notes fit one batch.
   h.lib.importConversation({ source: "chatgpt", environmentId: "home", threadId: "import", title: "Import",
-    messages: Array.from({ length: 18 }, (_, i) => ({ role: "user", author: "You", id: "m" + i,
-      text: (i ? "notatka " : "ZŁY ") + i + " " + "a".repeat(11_000), createdAt: new Date(now + i * 1000).toJSON() })) });
-  const pass = async () => { calls = 0; await pages.sync(); return calls; };
-  assert.equal(await pass(), 4);
-  assert.equal(seen(), 1);
-  assert.equal(pages.state("personal"), "delayed");
-  assert.deepEqual(warn.mock.calls.map(call => call.arguments[0]), ["Tet memory: maintenance deferred (answer rejected)."]);
-  now += 5 * 60_000;
-  assert.equal(await pass(), 4);
-  assert.equal(seen(), 17);
-  assert.equal(pages.state("personal"), "writing");
-  now += 60_000;
-  assert.equal(await pass(), 1);
-  assert.equal(seen(), 17);
-  assert.equal(pages.state("personal"), "delayed");
+    messages: Array.from({ length: 100 }, (_, i) => ({ role: "user", author: "You", id: "m" + i,
+      text: (i === 2 ? "ZŁY " : "notatka ") + i + " " + "a".repeat(300), createdAt: new Date(now + i * 1000).toJSON() })) });
+  const passes = [];
+  while (seen() < 99 && passes.length < 10) {
+    const before = calls;
+    await pages.sync();
+    passes.push([calls - before, seen(), pages.state("personal")]);
+    // Past any backoff.
+    now += 60 * 60_000;
+  }
+  // Nothing read: delayed. Progress cut at the cap: writing. Everything read but the rejected note: delayed.
+  assert.deepEqual(passes, [[4, 0, "delayed"], [4, 1, "writing"], [4, 3, "writing"], [4, 33, "writing"], [3, 99, "delayed"]]);
+  assert.equal(calls, 19);
   assert.equal(warn.mock.calls.length, 2);
 });
 

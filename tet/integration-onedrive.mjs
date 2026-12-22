@@ -489,7 +489,8 @@ export function fileTools(tool, { requireWrite, request, subject }, ctx) {
     if (!url) {
       const latest = replaceId && await newestSave(base);
       const opened = await send(`${base}/createUploadSession`, { method: "POST", etag, schema: session,
-        body: { item: { "@microsoft.graph.conflictBehavior": conflict, fileSize: size } } });
+        // Personal accounts refuse the documented fileSize as an invalid request. The parts carry the size anyway.
+        body: { item: { "@microsoft.graph.conflictBehavior": conflict } } });
       url = opened.uploadUrl;
       if (!isContentAddress(url)) throw new Failure("OneDrive returned an address outside Microsoft's content hosts.");
       remember("uploads", key, { url, ...(latest && { latest }) });

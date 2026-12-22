@@ -54,7 +54,11 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
   const chooseHost = mode === "thread" && !state.threadId && !recordKind && !state.readOnly && state.draftHosts?.length > 1;
   return <header className="top row">
     {tet && <TetFace state={state} offline={offline} />}
-    {state.parentThreadId ? <Tool icon={ArrowLeft} label={t("Parent thread", "Wątek główny")} action={() => openThreadTab(null)} /> :
+    {state.backToTet || state.parentThreadId ? <Tool icon={ArrowLeft}
+      label={state.backToTet ? t("Back to Tet", "Wróć do Teta") : t("Parent thread", "Wątek główny")} action={() => {
+        composer.current?.flushDraft();
+        return state.backToTet ? request("openTet", { spaceId: state.spaceId }) : openThreadTab(null);
+      }} /> :
       !tet && <span className="thread-icon">{details ? <SquareTerminal /> : <MessageSquare />}</span>}
     <div className="grow">
       <h1 className="truncate" title={name}>{web && (!tet || panel) ?

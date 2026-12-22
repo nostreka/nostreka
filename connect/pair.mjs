@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
 import { ensureEnvironmentId } from "../storage/store.mjs";
-import { forgetBrowser } from "./gecko.mjs";
+import { forgetBrowser, moveBrowser } from "./gecko.mjs";
 
 export const bindingPath = (home, external) => join(home, "userdata/secrets", external ? "seszat.json" : "connect.json");
 
@@ -91,9 +91,11 @@ async function begin(home, name, origin, hostOnly, target = {}, managed = false)
     }
   }
   const services = offeredServices(target.owner, hostOnly, storageOnly, browserOnly);
+  let priorId;
   if (previous) {
     requireBinding(previous);
     const prior = await Connect.restore(previous.credentials);
+    priorId = prior.id;
     const url = new URL(origin.trim());
     if (previous.home !== target.home || previous.owner !== target.owner || previous.hostOnly !== hostOnly ||
         !!previous.storageOnly !== storageOnly || !!previous.browserOnly !== browserOnly ||
@@ -126,6 +128,7 @@ async function begin(home, name, origin, hostOnly, target = {}, managed = false)
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     if (previous) removeBinding(file, previous);
     writeFileSync(file, JSON.stringify(data), { flag: "wx", mode: 0o600, flush: true });
+    if (priorId && !owner && !storageOnly && !browserOnly) moveBrowser(external ?? home, priorId, client.id);
     if (hostOnly && !managed) listen(home, external);
   }
   return { client, save };
@@ -203,7 +206,7 @@ async function main(home, command, args) {
       else await client.cancel();
     } catch (error) { if (error.status !== 401) throw error; }
     removeBinding(file, saved);
-    if (!values.tet && !values.browser) forgetBrowser(saved.home ?? home, client.id);
+    if (!values.tet && !values.browser) forgetBrowser(saved.home ?? home, client.id, !saved.person);
     return;
   }
   let target;

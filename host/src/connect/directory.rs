@@ -167,6 +167,7 @@ struct State {
     generation: u64,
     requested: Vec<String>,
     allowed: Vec<Route>,
+    browser: bool,
     checked: i64,
     mono: Option<Instant>,
     watchers: HashMap<String, Arc<Stop>>,
@@ -225,6 +226,13 @@ impl Directory {
             && state.control.as_ref().is_some_and(Control::active)
             && (0..15_000).contains(&age)
             && state.mono.is_some_and(|m| m.elapsed() < Duration::from_secs(15))
+    }
+
+    /// Whether the last confirmed listing grants this device a Browser. None without a current one.
+    /// A single withdrawal does not count: the next listing can name a replacement.
+    pub fn grants_browser(&self) -> Option<bool> {
+        let state = self.0.state.lock().unwrap();
+        Self::authorized_locked(&self.0, &state).then_some(state.browser)
     }
 
     /// `canOpen()`: a new channel needs a fresh snapshot that matches control.
@@ -701,6 +709,7 @@ impl Directory {
                     return Err(internal("Stale directory."));
                 }
                 state.allowed = wanted.clone();
+                state.browser = wanted.iter().any(|r| r.side == "device" && r.service == "browser");
                 // Before the update: outbound channels check canOpen() as they open.
                 state.retry_at = 0;
                 // The supervisor confirms an update only after such a refresh.

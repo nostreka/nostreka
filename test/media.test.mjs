@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
@@ -13,7 +13,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { browserBroker } from "../build/seszat/browser/broker.mjs";
 import { browserClient } from "../build/seszat/shared/browser-protocol.mjs";
 import { remoteViewer } from "../build/seszat/client/browser-service.mjs";
-import { executorBridge, forgetBrowser } from "../build/seszat/connect/gecko.mjs";
+import { executorBridge, forgetBrowser, moveBrowser } from "../build/seszat/connect/gecko.mjs";
 import { encryptedChannel } from "../build/seszat/shared/channel.mjs";
 import { openMedia } from "../build/seszat/shared/media.mjs";
 import { remote, serveRemote } from "../build/seszat/shared/remote.mjs";
@@ -214,25 +214,44 @@ test("the private Seszat bridge pins the environment and rejects stale input", {
   assert.deepEqual(calls.at(-1).as, { role: "executor", peer: route.device, environment, thread, generation: 2 });
 });
 
-// Seszat falls back to Chromium without this directory, so only the end of this device's own access may remove it.
-test("the Browser directory outlives a lost connection and returns after access is granted again", { timeout: 10000 }, async t => {
+// Seszat falls back to Chromium without this directory, so only the end of this device's own grant may remove it.
+test("the Browser directory follows its own device's grant and nothing else", { timeout: 10000 }, async t => {
   const home = await mkdtemp(join(tmpdir(), "browser-")), dir = join(home, "userdata/browser");
-  const operator = random();
+  const operator = random(), other = random();
   const connect = browserBroker({ id: "boot", hello: {}, async call() { return { meta: {} }; } });
   const bridge = executorBridge(home, "work", async () => true);
   t.after(async () => { bridge.close(); await rm(home, { recursive: true, force: true }); });
-  const first = await browserRoute(t, connect, operator, "executor");
+  const first = await browserRoute(t, connect, operator, "executor"), { device } = first.route;
   await bridge.open(first.route, first.channel, () => first.channel.active);
   first.channel.close();
-  forgetBrowser(home, random());
+  forgetBrowser(home, other, true);
   assert.ok(existsSync(join(dir, "agent.sock")));
-  forgetBrowser(home, first.route.device);
+  forgetBrowser(home, device, false);
   assert.ok(!existsSync(dir));
   const again = await browserRoute(t, connect, operator, "executor");
   await bridge.open(again.route, again.channel, () => again.channel.active);
   const socket = createConnection(join(dir, "agent.sock"));
   t.after(() => socket.destroy());
   await once(socket, "connect");
+
+  // AI .59 left either an empty directory or saved tabs that name the device.
+  bridge.close();
+  await rm(dir, { recursive: true });
+  await mkdir(dir);
+  forgetBrowser(home, device, false);
+  assert.ok(existsSync(dir));
+  forgetBrowser(home, device, true);
+  assert.ok(!existsSync(dir));
+  await mkdir(dir);
+  await writeFile(join(dir, "tabs.json"), JSON.stringify({ tabs: [{ peer: device }] }));
+  await writeFile(join(dir, "notes.txt"), "");
+  forgetBrowser(home, other, true);
+  assert.ok(existsSync(join(dir, "tabs.json")));
+  moveBrowser(home, device, other);
+  forgetBrowser(home, device, true);
+  assert.ok(existsSync(join(dir, "tabs.json")));
+  forgetBrowser(home, other, false);
+  assert.deepEqual(await readdir(dir), ["notes.txt"]);
 });
 
 // The preview host waits for an ack of each frame, so a frame lost before the caller listens stalls the view.

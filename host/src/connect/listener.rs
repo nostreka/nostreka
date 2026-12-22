@@ -687,13 +687,9 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
     let reconcile: Option<Reconcile> = {
         let existing = existing.clone();
         let listener = listener.clone();
-        let (work_home, device) = (work_home.clone(), device.clone());
         Some(Arc::new(move |list: Vec<Route>| {
             let existing = existing.clone();
             let listener = listener.clone();
-            if !list.iter().any(|r| r.side == "device" && r.service == "browser") {
-                forget_browser(&work_home, &device);
-            }
             Box::pin(async move {
                 if let Some(existing) = existing {
                     existing.reconcile(&list).await;
@@ -727,6 +723,8 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
         });
     }
     let pid = if external { None } else { runtime_pid(home) };
+    let browser_dir = work_home.join("userdata/browser");
+    let (mut asked, mut owner) = (false, false);
     let result = async {
         while !stop.stopped() && read_binding(&path).ok().flatten().as_ref() == Some(&saved) {
             if !external && (runtime_pid(home) != pid || !pid.is_some_and(|p| crate::sys::kill_exists(p as i32))) {
@@ -752,9 +750,27 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
                         if error.revoked {
                             listener.reconcile_sync_routes(&[]).await;
                             listener.reconcile_notifications(&[]);
-                            forget_browser(&work_home, &device);
                         }
                         return Ok(());
+                    }
+                    if directory.grants_browser() == Some(false) && browser_dir.exists() {
+                        let ours = match browser_device(&browser_dir) {
+                            Some(owner) => owner == device,
+                            // An empty directory from AI .59 names nobody. On a shared
+                            // server only the environment owner's pairing may remove it.
+                            None => match &existing {
+                                Some(existing) if saved.get("person").is_some_and(|p| truthy(Some(p))) => {
+                                    if !std::mem::replace(&mut asked, true) {
+                                        owner = existing.browser_server().await.is_ok();
+                                    }
+                                    owner
+                                }
+                                _ => true,
+                            },
+                        };
+                        if ours && directory.grants_browser() == Some(false) {
+                            forget_browser(&browser_dir);
+                        }
                     }
                 }
             }
@@ -775,16 +791,34 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
     result
 }
 
-/// Seszat uses Browser instead of Chromium while this directory exists. Keep it
-/// while Browser is offline. On a shared host only the device that created it may remove it.
-fn forget_browser(home: &Path, device: &str) {
-    let dir = home.join("userdata/browser");
+/// The Connect device whose grant set up Browser here, as in `connect/gecko.mjs`. Before the
+/// device file, only saved tabs named it. An empty name matches no device.
+fn browser_device(dir: &Path) -> Option<String> {
+    use std::io::ErrorKind::NotFound;
     match std::fs::read_to_string(dir.join("device")) {
-        Ok(owner) if owner == device => _ = std::fs::remove_dir_all(dir),
-        // Older pairings created an empty directory even without a Browser.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => _ = std::fs::remove_dir(dir),
-        _ => {}
+        Err(error) if error.kind() == NotFound => {}
+        device => return Some(device.unwrap_or_default()),
     }
+    let tabs = match std::fs::read(dir.join("tabs.json")) {
+        Err(error) if error.kind() == NotFound => return None,
+        tabs => tabs.ok().and_then(|tabs| serde_json::from_slice::<Value>(&tabs).ok()),
+    };
+    let Some(tabs) = tabs.as_ref().and_then(|t| t["tabs"].as_array()) else { return Some(String::new()) };
+    let peer = tabs.first()?["peer"].as_str().unwrap_or_default();
+    Some(if tabs.iter().all(|t| t["peer"] == peer) { peer.to_owned() } else { String::new() })
+}
+
+/// Seszat uses Browser instead of Chromium while this directory exists, so remove it only
+/// when Connect confirms that this device has no Browser grant.
+fn forget_browser(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if ["agent.sock", "device", "tabs.json"].contains(&&*name) || name.starts_with("tabs.json.") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
 }
 
 /// Entry point for `nostreka-ai listen HOME [--seszat]`.
@@ -829,21 +863,32 @@ pub fn main(root: &Path, args: &[String]) -> AppResult<()> {
 mod tests {
     use super::*;
 
-    /// Catches another person's listener on a shared host turning off the environment owner's Browser.
+    /// Catches another person's listener turning off the environment owner's Browser, a pairing from
+    /// before the device file staying offline forever, and cleanup taking files it does not know.
     #[test]
-    fn only_the_paired_device_forgets_browser() {
-        let home = std::env::temp_dir().join(format!("nostreka-forget-{}", crate::sys::token_hex(8).unwrap()));
-        let dir = home.join("userdata/browser");
-        std::fs::create_dir_all(&dir).unwrap();
-        forget_browser(&home, "owner");
+    fn browser_cleanup_needs_its_own_device() {
+        let dir = std::env::temp_dir().join(format!("nostreka-forget-{}", crate::sys::token_hex(8).unwrap()));
+        std::fs::create_dir(&dir).unwrap();
+        let tabs = |peers: &[&str]| {
+            let tabs: Vec<_> = peers.iter().map(|peer| serde_json::json!({ "peer": peer })).collect();
+            std::fs::write(dir.join("tabs.json"), serde_json::json!({ "tabs": tabs }).to_string()).unwrap();
+        };
+        assert_eq!(browser_device(&dir), None);
+        tabs(&[]);
+        assert_eq!(browser_device(&dir), None);
+        tabs(&["old", "old"]);
+        assert_eq!(browser_device(&dir).as_deref(), Some("old"));
+        tabs(&["old", "other"]);
+        assert_eq!(browser_device(&dir).as_deref(), Some(""));
+        std::fs::write(dir.join("tabs.json"), "{").unwrap();
+        assert_eq!(browser_device(&dir).as_deref(), Some(""));
+        std::fs::write(dir.join("device"), "new").unwrap();
+        assert_eq!(browser_device(&dir).as_deref(), Some("new"));
+        std::fs::write(dir.join("notes.txt"), "mine").unwrap();
+        forget_browser(&dir);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_file(dir.join("notes.txt")).unwrap();
+        forget_browser(&dir);
         assert!(!dir.exists());
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("device"), "owner").unwrap();
-        std::fs::write(dir.join("tabs.json"), "{}").unwrap();
-        forget_browser(&home, "other");
-        assert!(dir.exists());
-        forget_browser(&home, "owner");
-        assert!(!dir.exists());
-        std::fs::remove_dir_all(home).unwrap();
     }
 }

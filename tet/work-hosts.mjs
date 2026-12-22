@@ -151,7 +151,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     if (current?.target === target) Object.assign(current, { ready: false, config: null });
   }
   function reconcile(wanted) {
-    if (browser && !wanted.some(r => r.side === "device" && r.service === "browser")) forgetBrowser(local, selfDeviceId);
+    if (browser && !wanted.some(r => r.side === "device" && r.service === "browser")) forgetBrowser(local, selfDeviceId, true);
     const live = wanted.map(route => route.id);
     for (const [environmentId, current] of readers) {
       if (current.connect && (!live.includes(current.routeId) || current.denied)) readers.delete(environmentId);
@@ -367,7 +367,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       await directory?.tick();
       syncGuidanceState();
     } catch (error) {
-      if (error.code === "revoked" && browser && selfDeviceId) forgetBrowser(local, selfDeviceId);
+      if (error.code === "revoked" && browser && selfDeviceId) forgetBrowser(local, selfDeviceId, true);
       if (!stat || [401, 403].includes(error.status)) directory?.close();
       else directory?.reset();
       syncGuidanceState();

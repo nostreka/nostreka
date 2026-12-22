@@ -223,7 +223,7 @@ Enter your Connect origin during setup or supply `--origin` and an optional `--n
 
 Use one Browser installation and profile per person. Enabled personal Seszat hosts share that person's default Browser. Switching the default sends future opens to it and keeps earlier tabs on their original Browser. A desktop connects directly to that Browser through Connect. A web session has no Browser grant.
 
-Until a host first connects to Browser, its agents open pages in Seszat's own Chromium. Then Seszat switches to Browser within a second or so and closes the Chromium tabs. If Browser goes offline, page requests fail until it returns and never move to Chromium. When you turn off Browser access for the host or unpair it, agents go back to Chromium. Neither change needs a restart.
+Until a host first connects to Browser, its agents open pages in Seszat's own Chromium. Then Seszat switches to Browser as soon as every Chromium tab on that host is closed, so an open page keeps its work. New pages keep opening in Chromium until then. If Browser goes offline, page requests fail until it returns and never move to Chromium. When you turn off Browser access for the host in Fleet or run `connect unpair` on it, agents go back to Chromium. Neither change needs a restart. After removing the whole host from Fleet, run `connect unpair` on it as well.
 
 On a shared Seszat server, only the environment owner's pairing can use Browser. A host marked shared in Fleet starts with access off. Enable access in that host's settings if you want the owner's agents to use Browser. Other people on that server keep their own conversations and cannot use this Browser.
 

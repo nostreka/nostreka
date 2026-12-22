@@ -39,7 +39,7 @@ export function createIntegrationStore(db, now = Date.now) {
     },
   };
 
-  function write(id, row, { client, keepConnection, expireActions } = {}) {
+  function write(id, row, { client, keepConnection, expireActions, clearState } = {}) {
     db.exec("SAVEPOINT integration");
     try {
       if (!keepConnection) sql.run`DELETE FROM tet_integration_signins WHERE row->>'integration'=${id}`;
@@ -47,7 +47,7 @@ export function createIntegrationStore(db, now = Date.now) {
         sql.run`UPDATE tet_integration_actions SET status='expired', resolvedAt=${now()}
           WHERE integration=${id} AND status='pending'`;
       }
-      if (!row || row.entry.disconnected) {
+      if (!row || row.entry.disconnected || clearState) {
         sql.run`DELETE FROM tet_integration_state WHERE integration=${"person:" + id}`;
       }
       sql.run`DELETE FROM tet_integration_secrets WHERE integration=${id}`;

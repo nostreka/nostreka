@@ -2,23 +2,43 @@
 import { createHash } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { isContentAddress } from "../shared/onedrive.mjs";
+import { Failure, fileTools, result } from "./integration-onedrive.mjs";
 
-// Built-in Microsoft account integration: OneDrive folders and photos for a personal account.
+// Built-in Microsoft account integration: files, folders and photos in a personal account's OneDrive.
 export const kind = "microsoft";
+export const title = "OneDrive";
+export const fields = []; // Signing in is all a person needs.
 
-const tokenUrl = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
+// The application (client) ID of the Nostreka AI app for personal Microsoft accounts. It is not a secret. A sign-in here
+// uses it as a public client, with PKCE and no secret, and so does every refresh of that grant. A managed entry may name
+// the same app with its secret. Each grant is refreshed the way it was issued. HOST.md describes the registration.
+const CLIENT_ID = "38a2b526-fc7b-4e6e-be13-7f215aad9a5c";
+
+const login = "https://login.microsoftonline.com/consumers/oauth2/v2.0";
+const tokenUrl = `${login}/token`;
 // Issuer of ID tokens for personal Microsoft accounts (the consumers tenant).
 const consumersIssuer = "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0";
 const graph = "https://graph.microsoft.com";
 const graphApi = `${graph}/v1.0`;
-const scope = "openid offline_access https://graph.microsoft.com/Files.Read";
-const fields = "id,name,webUrl,folder,image,photo,file,remoteItem";
+const readScope = "https://graph.microsoft.com/Files.Read", writeScope = "https://graph.microsoft.com/Files.ReadWrite";
+const photoFields = "id,name,webUrl,folder,image,photo,file,remoteItem";
 const imageTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
-// Graph answers a thumbnail with the bytes or a redirect to Microsoft's content hosts.
-const thumbnailHosts = /(^|\.)(1drv\.com|onedrive\.com|live\.com|sharepoint\.com|svc\.ms)$/i;
 const pageBudget = 60, scanMillis = 20_000, maxPhotos = 12, maxPreviews = 3, maxImageBytes = 256 * 1024;
 const signInAgain = "Sign in to the Microsoft account again.";
 const differentAccount = "This Microsoft grant belongs to a different account than the one connected here.";
+
+export const signIn = {
+  clientId: CLIENT_ID,
+  issuer: consumersIssuer,
+  authorizationEndpoint: `${login}/authorize`,
+  tokenEndpoint: tokenUrl,
+  scopes: [writeScope, "offline_access", "openid"],
+  params: { prompt: "select_account" },
+  profile: { tool: "file_details", args: {}, account: "owner" },
+};
+// Tools whose result is an address for a file's contents. Only a host's own command receives it.
+export const transfers = ["download_file", "upload_file"];
 
 const envName = z.string().regex(/^[A-Z_][A-Z0-9_]{0,127}$/);
 const settingsSchema = z.strictObject({
@@ -28,7 +48,9 @@ const settingsSchema = z.strictObject({
   initialGrantEnv: envName.optional(),
 });
 
+// A person's own entry has no settings: it signs in with Nostreka's client. A managed entry brings its own.
 export function settings(input) {
+  if (!Object.keys(input).length) return {};
   const parsed = settingsSchema.safeParse(input);
   if (!parsed.success)
     throw new Error('Microsoft settings take clientId and optional clientSecretEnv, tenant "consumers" and initialGrantEnv.');
@@ -62,28 +84,17 @@ const oldGrant = z.object({
   folder: z.object({ driveId: id, id, name: z.string() }).optional(),
 });
 
-class Failure extends Error {
-  constructor(message, { signIn = false, status } = {}) {
-    super(message);
-    this.signIn = signIn;
-    this.status = status;
-  }
-}
-
 const enc = encodeURIComponent;
 const fingerprint = value => createHash("sha256").update(value).digest("base64url");
 const lower = value => value?.toLowerCase();
-
-function result(data, images = []) {
-  return { content: [{ type: "text", text: JSON.stringify(data) }, ...images], structuredContent: data };
-}
 
 function failure(error) {
   const known = error instanceof Failure;
   return {
     isError: true,
     content: [{ type: "text", text: known ? error.message : "Microsoft OneDrive is unavailable right now." }],
-    ...(known && error.signIn && { _meta: { "nostreka/status": "needs_sign_in" } }),
+    _meta: { ...(known && error.signIn && { "nostreka/status": "needs_sign_in" }),
+      "nostreka/error": known && (error.signIn ? 401 : error.status) || 502 },
   };
 }
 
@@ -112,7 +123,11 @@ function parseSeed(value) {
   } catch {}
 }
 
-// State keys: grant { refreshToken, accessToken?, expiresAt? }, subject (bound ID token `sub`),
+const grants = (scope, name) => !!scope?.split(/\s+/).some(entry => name.test(entry));
+const reads = /(^|\/)Files\.(Read|ReadWrite)(\.All)?$/, writes = /(^|\/)Files\.ReadWrite(\.All)?$/;
+const refusals = ["invalid_grant", "interaction_required", "consent_required", "login_required"];
+
+// State keys of a managed entry: grant { refreshToken, accessToken?, expiresAt?, write? }, subject (bound ID token `sub`),
 // seed (fingerprint of the last consumed initial grant) and folder { driveId, folderId, name }.
 function account(config, ctx) {
   // Seed only when no grant is stored, and never twice from the same value: the variable stays set
@@ -132,24 +147,39 @@ function account(config, ctx) {
     return grant;
   }
 
+  // Neither token of a stored grant may come back in a result, whatever Microsoft echoes.
+  function hidden(grant) {
+    for (const token of [grant?.refreshToken, grant?.accessToken]) if (token) ctx.hide(token);
+    return grant;
+  }
+
   async function refresh(grant) {
+    if (!config.clientId) throw new Failure("This managed Microsoft entry has no clientId.");
     const secret = config.clientSecretEnv && ctx.secret("clientSecretEnv");
     if (config.clientSecretEnv && !secret) throw new Failure("The Microsoft client secret is not configured on the home.");
-    const response = await ctx.fetch(tokenUrl, {
-      method: "POST",
-      redirect: "error",
-      body: new URLSearchParams({
-        client_id: config.clientId,
-        ...(secret && { client_secret: secret }),
-        grant_type: "refresh_token",
-        refresh_token: grant.refreshToken,
-        scope,
-      }),
-    });
-    const payload = await response.json().catch(() => undefined);
+    const ask = async scope => {
+      const response = await ctx.fetch(tokenUrl, {
+        method: "POST",
+        redirect: "error",
+        body: new URLSearchParams({
+          client_id: config.clientId,
+          ...(secret && { client_secret: secret }),
+          grant_type: "refresh_token",
+          refresh_token: grant.refreshToken,
+          scope: `openid offline_access ${scope}`,
+        }),
+      });
+      const payload = await response.json().catch(() => undefined);
+      return { response, payload, code: typeof payload?.error === "string" ? payload.error : "" };
+    };
+    // Older grants allow only reading, and Microsoft refuses a scope the person never accepted. That refusal doesn't
+    // spend the refresh token, so only a refused read means that the grant is gone.
+    let answer = await ask(grant.write === false ? readScope : writeScope);
+    const readOnly = grant.write === false || [...refusals, "invalid_scope"].includes(answer.code);
+    if (readOnly && grant.write !== false) answer = await ask(readScope);
+    const { response, payload, code } = answer;
     if (!response.ok) {
-      const code = typeof payload?.error === "string" ? payload.error : "";
-      if (["invalid_grant", "interaction_required", "consent_required", "login_required"].includes(code)) {
+      if (refusals.includes(code)) {
         ctx.state.set("grant", undefined);
         throw new Failure(`Microsoft revoked or expired the grant. ${signInAgain}`, { signIn: true });
       }
@@ -170,10 +200,10 @@ function account(config, ctx) {
       refreshToken: token.data.refresh_token ?? grant.refreshToken,
       accessToken: token.data.access_token,
       expiresAt: ctx.now() + token.data.expires_in * 1000,
+      ...(readOnly ? { write: false } : grants(token.data.scope, writes) && { write: true }),
     };
-    ctx.state.set("grant", next);
-    const granted = token.data.scope?.split(/\s+/);
-    if (granted && !granted.some(entry => /(^|\/)Files\.(Read|ReadWrite)(\.All)?$/.test(entry)))
+    ctx.state.set("grant", hidden(next));
+    if (token.data.scope && !grants(token.data.scope, reads))
       throw new Failure("The Microsoft grant does not allow reading files. Sign in again and allow it.", { signIn: true });
     return next.accessToken;
   }
@@ -181,26 +211,43 @@ function account(config, ctx) {
   // Refreshes run one at a time and recheck the stored grant, so concurrent operations never spend the same
   // rotating refresh token: a waiter uses the access token the refresh before it stored.
   async function accessToken(rejected) {
+    if (ctx.signIn) {
+      try {
+        return await ctx.signIn.token(rejected);
+      } catch (error) {
+        if (error.status === 401) throw new Failure(signInAgain, { signIn: true });
+        throw new Failure("Microsoft sign-in is unavailable right now.");
+      }
+    }
     const fresh = grant => grant?.accessToken && grant.accessToken !== rejected && grant.expiresAt > ctx.now() + 60_000;
-    const stored = ctx.state.get("grant");
+    const stored = hidden(ctx.state.get("grant"));
     if (fresh(stored)) return stored.accessToken;
     return ctx.lock("grant", async () => {
-      const grant = ctx.state.get("grant") ?? seed();
+      const grant = hidden(ctx.state.get("grant") ?? seed());
       if (!grant?.refreshToken) throw new Failure(signInAgain, { signIn: true });
       return fresh(grant) ? grant.accessToken : refresh(grant);
     });
   }
 
-  // Sends the Graph credential to Graph only. One 401 forces a refresh and a single retry.
-  async function request(target, redirect = "error") {
+  async function requireWrite() {
+    await accessToken();
+    if (ctx.signIn ? grants(ctx.signIn.scope(), writes) : ctx.state.get("grant")?.write) return;
+    throw new Failure(ctx.signIn
+      ? "This sign-in can only read OneDrive. Sign in again in Integrations for full access."
+      : "This connection can only read OneDrive. For full access, add OneDrive in Integrations and sign in again there.", { status: 403 });
+  }
+
+  // Sends the Graph credential to Graph only. One 401 forces a refresh and a single retry. A 403 speaks of the grant,
+  // unless `items` says that the caller explains it as a refusal for this one file or folder.
+  async function request(target, redirect = "error", { items, headers, ...init } = {}) {
     const url = new URL(target);
     if (url.origin !== graph || !url.pathname.startsWith("/v1.0/") || url.username || url.password)
       throw new Failure("Microsoft Graph returned an unexpected address.");
     let token;
     for (let attempt = 0; ; attempt++) {
       token = await accessToken(attempt > 0 ? token : undefined);
-      const response = await ctx.fetch(url, { headers: { authorization: `Bearer ${token}` }, redirect });
-      if (response.status !== 401 && response.status !== 403) return response;
+      const response = await ctx.fetch(url, { ...init, headers: { ...headers, authorization: `Bearer ${token}` }, redirect });
+      if (response.status !== 401 && (response.status !== 403 || items)) return response;
       await response.body?.cancel();
       if (response.status === 403 || attempt > 0) throw new Failure(`Microsoft refused the grant. ${signInAgain}`, { signIn: true });
     }
@@ -221,11 +268,15 @@ function account(config, ctx) {
     return parsed.data;
   }
 
-  return { accessToken, request, read };
+  // Whose OneDrive this is, so that nothing remembered for one account is used for another.
+  const subject = () => (ctx.signIn ? ctx.signIn.subject() : ctx.state.get("subject")) ?? null;
+
+  return { accessToken, requireWrite, request, read, subject };
 }
 
 export function createServer(config, ctx) {
-  const { accessToken, request, read } = account(config, ctx);
+  const access = account(config, ctx);
+  const { accessToken, request, read } = access;
   const server = new McpServer({ name: "nostreka-microsoft", version: "1" });
   const tool = (name, spec, run) =>
     server.registerTool(name, spec, async args => {
@@ -255,11 +306,9 @@ export function createServer(config, ctx) {
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get("location");
       await response.body?.cancel();
-      const target = location && URL.canParse(location) ? new URL(location) : undefined;
-      if (!target || target.protocol !== "https:" || target.username || target.password || target.port ||
-          !thumbnailHosts.test(target.hostname))
-        return undefined;
-      response = await ctx.fetch(target, { redirect: "error" });
+      // Graph answers a thumbnail with the bytes or a redirect to Microsoft's content hosts.
+      if (!isContentAddress(location)) return undefined;
+      response = await ctx.fetch(new URL(location), { redirect: "error" });
     }
     const mimeType = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
     if (!response.ok || !imageTypes.has(mimeType)) {
@@ -283,7 +332,7 @@ export function createServer(config, ctx) {
     const address = children(await personalDrive(), folderId);
     if (cursor && new URL(cursor).pathname !== new URL(address).pathname)
       throw new Failure("This page cursor belongs to a different folder.");
-    const listed = await read(cursor ?? `${address}?$select=${fields}&$top=100`, page);
+    const listed = await read(cursor ?? `${address}?$select=${photoFields}&$top=100`, page);
     const selected = ctx.state.get("folder");
     return result({
       folders: listed.value.filter(entry => entry.folder && !entry.remoteItem).map(entry => ({ folderId: entry.id, name: entry.name })),
@@ -300,7 +349,7 @@ export function createServer(config, ctx) {
     _meta: { "nostreka/class": "act" },
   }, async ({ folderId }) => {
     const driveId = await personalDrive();
-    const folder = await read(`${graphApi}/drives/${enc(driveId)}/items/${enc(folderId)}?$select=${fields}`, item);
+    const folder = await read(`${graphApi}/drives/${enc(driveId)}/items/${enc(folderId)}?$select=${photoFields}`, item);
     if (!folder.folder || folder.remoteItem) throw new Failure("Choose a normal folder in your own OneDrive.");
     ctx.state.set("folder", { driveId, folderId: folder.id, name: folder.name });
     return result({ folder: folder.name, folderId: folder.id });
@@ -338,7 +387,7 @@ export function createServer(config, ctx) {
     let requests = 0, stoppedBy;
     scan: while (queue.length) {
       const folderId = queue.shift();
-      let next = `${children(folder.driveId, folderId)}?$select=${fields}&$top=100`;
+      let next = `${children(folder.driveId, folderId)}?$select=${photoFields}&$top=100`;
       while (next) {
         if (requests++ === pageBudget || ctx.now() - started > scanMillis) {
           stoppedBy = "budget";
@@ -394,5 +443,6 @@ export function createServer(config, ctx) {
     return result({ folder: folder.name, photos, partial: Boolean(stoppedBy), ...(stoppedBy && { stoppedBy }) }, images);
   });
 
+  fileTools(tool, access, ctx);
   return server;
 }

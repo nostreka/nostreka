@@ -41,11 +41,11 @@ Install via [Homebrew](homebrew/README.md) (signed and notarized `Nostreka.app`)
 brew install --cask nostreka/tap/nostreka
 ```
 
-Or download the `.dmg` from [Browser · v0.1.0-alpha.22](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.22).
+Or download the `.dmg` from [Browser · v0.1.0-alpha.23](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.23).
 
 ### Linux (x86-64)
 
-Download the standalone `.tar.gz` from [Browser · v0.1.0-alpha.22](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.22) into a writable directory (updates apply automatically via [signed updates](updates/README.md)), or install `nostreka-bin` on Arch Linux from the [signed pacman repository](arch/README.md).
+Download the standalone `.tar.gz` from [Browser · v0.1.0-alpha.23](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.23) into a writable directory (updates apply automatically via [signed updates](updates/README.md)), or install `nostreka-bin` on Arch Linux from the [signed pacman repository](arch/README.md).
 
 ### Headless or additional hosts
 
@@ -60,7 +60,7 @@ Add `-s -- setup` to register a background service (`systemd --user` on Linux or
 ## Quick start
 
 1. **Launch Nostreka.** It uses [Zen 1.27.1b](https://github.com/zen-browser/desktop/releases/tag/1.27.1b) and Firefox 162.0.1 with its own profile. To bring in an existing Zen sidebar, bookmarks or history, open **☰ → Import browser data…**.
-2. **Turn on a local host.** Open **Fleet** at the bottom of the sidebar (or **☰ → Fleet**) → **Hosts → This computer**. Nostreka downloads and verifies the signed [Nostreka AI](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.48) runtime automatically.
+2. **Turn on a local host.** Open **Fleet** at the bottom of the sidebar (or **☰ → Fleet**) → **Hosts → This computer**. Nostreka downloads and verifies the signed [Nostreka AI](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.58) runtime automatically.
 3. **Sign in to your agent CLI.** On the host computer, make sure [Codex CLI](https://developers.openai.com/codex/cli/) (`codex login`) is on your `PATH`, or set up your [local Claude Code installation](HOST.md#use-a-local-claude-code-installation).
 4. **Start a conversation.** Press <kbd>Ctrl</kbd>+<kbd>T</kbd> or <kbd>⌘</kbd>+<kbd>T</kbd> and press Enter for a new draft, or select text on any page and choose **Ask about selection**. Pick a project folder below the title whenever a task needs one—even partway through a thread.
 
@@ -84,8 +84,8 @@ Useful shortcuts:
 ## Documentation, verification and upgrading
 
 - **Full guides:** [Conversation hosts & Tet (`HOST.md`)](HOST.md) · [Sync & Fleet (`connect/README.md`)](connect/README.md) · [Build from source (`BUILDING.md`)](BUILDING.md) · [macOS build (`BUILDING-macOS.md`)](BUILDING-macOS.md) · [Releasing (`RELEASING.md`)](RELEASING.md)
-- **Current releases:** [Browser `v0.1.0-alpha.22`](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.22) installs [Nostreka AI `ai-v0.1.0-alpha.48`](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.48) (build 755, including [Seszat 1.2.33](https://github.com/nostreka/seszat/releases/tag/v1.2.33)). Nostreka AI updates separately and can keep running while the browser restarts.
-- **Checksums and sources:** Every release publishes `SHA256SUMS`, per-file `.sha256` sidecars (`sha256sum -c FILE.sha256` on Linux, `shasum -a 256 -c FILE.sha256` on macOS) and matching source archives, including the [0.1a22 browser source](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.22/nostreka-94df6f735c980b35de547f16e667ad3bd6d897fb-source.tar). See [BUILDING.md#distribution](BUILDING.md#distribution) and [earlier browser sources](BUILDING.md#earlier-browser-sources).
+- **Current releases:** [Browser `v0.1.0-alpha.23`](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.23) installs [Nostreka AI `ai-v0.1.0-alpha.58`](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.58) (build 852, including [Seszat 1.2.35](https://github.com/nostreka/seszat/releases/tag/v1.2.35)). Nostreka AI updates separately and can keep running while the browser restarts.
+- **Checksums and sources:** Every release publishes `SHA256SUMS`, per-file `.sha256` sidecars (`sha256sum -c FILE.sha256` on Linux, `shasum -a 256 -c FILE.sha256` on macOS) and matching source archives, including the [0.1a23 browser source](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.23/nostreka-c0937760bc87a1a834cbe4650e62d5eae9209dff-source.tar). See [BUILDING.md#distribution](BUILDING.md#distribution) and [earlier browser sources](BUILDING.md#earlier-browser-sources).
 - **Upgrading from earlier alphas:** If you run AI `0.1a5` or `0.1a6`, [upgrade the local host once from the terminal](HOST.md#keep-an-existing-installation) before enabling local conversations. Portal operators should [update operators before enabling the new web client](https://github.com/nostreka/connect/blob/v0.2.3/README.md#upgrade-from-022). If you run Tet, [check the Codex CLI version and profile requirements](HOST.md#tet-as-a-personal-assistant) before upgrading.
 
 ## Credits and license

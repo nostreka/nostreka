@@ -221,7 +221,7 @@ test("only client-editable built-ins appear and incomplete setup expires after a
   let time = Date.now();
   const home = createIntegrations([], { db, now: () => time });
   const { builtins } = await home.rpc({ op: "list" });
-  assert.deepEqual(builtins.map(item => item.kind).sort(), ["calendar", "mail", "weather"]);
+  assert.deepEqual(builtins.map(item => item.kind).sort(), ["calendar", "mail", "microsoft", "weather"]);
   assert.throws(() => home.setup({ source: "builtin", kind: "mail", settings: { tokenEnv: "not-a-field" } }), { status: 400 });
   home.setup({ source: "builtin", kind: "weather" });
   assert.deepEqual(home.list("personal"), []);

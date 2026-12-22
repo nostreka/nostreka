@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
@@ -636,6 +636,7 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
     // Clear any stale Tasks bridge descriptor left behind by a previous crashed listener.
     let _ = std::fs::remove_file(tasks_bridge_path(home));
     let client = ConnectClient::restore(saved.get("credentials").unwrap_or(&Value::Null)).map_err(denied)?;
+    let device = client.id.clone();
     let existing = if external {
         let existing = Existing::new(lock.clone(), saved.clone(), root, home.to_owned()).map_err(|e| AppError::msg(e.0))?;
         let _ = existing.online();
@@ -722,6 +723,8 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
         });
     }
     let pid = if external { None } else { runtime_pid(home) };
+    let browser_dir = work_home.join("userdata/browser");
+    let mut asked: Option<Instant> = None;
     let result = async {
         while !stop.stopped() && read_binding(&path).ok().flatten().as_ref() == Some(&saved) {
             if !external && (runtime_pid(home) != pid || !pid.is_some_and(|p| crate::sys::kill_exists(p as i32))) {
@@ -750,6 +753,27 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
                         }
                         return Ok(());
                     }
+                    if directory.grants_browser() == Some(false) && browser_dir.exists() {
+                        let ours = match browser_device(&browser_dir) {
+                            Some(owner) => owner == device,
+                            // An empty directory from AI .59 names nobody. On a shared
+                            // server only the environment owner's pairing may remove it.
+                            // A failed check can be temporary, so ask again later.
+                            None => match &existing {
+                                Some(existing) if saved.get("person").is_some_and(|p| truthy(Some(p))) => {
+                                    let ask = asked.is_none_or(|at| at.elapsed() >= Duration::from_secs(60));
+                                    if ask {
+                                        asked = Some(Instant::now());
+                                    }
+                                    ask && existing.browser_server().await.is_ok()
+                                }
+                                _ => true,
+                            },
+                        };
+                        if ours && directory.grants_browser() == Some(false) {
+                            forget_browser(&browser_dir);
+                        }
+                    }
                 }
             }
             tokio::select! {
@@ -767,6 +791,39 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
         existing.reconcile(&[]).await;
     }
     result
+}
+
+/// The Connect device whose grant set up Browser here, as in `connect/gecko.mjs`. Before the
+/// device file, only saved tabs named it. An empty name matches no device.
+fn browser_device(dir: &Path) -> Option<String> {
+    use std::io::ErrorKind::NotFound;
+    match std::fs::read_to_string(dir.join("device")) {
+        Err(error) if error.kind() == NotFound => {}
+        device => return Some(device.unwrap_or_default()),
+    }
+    let tabs = match std::fs::read(dir.join("tabs.json")) {
+        Err(error) if error.kind() == NotFound => return None,
+        tabs => tabs.ok().and_then(|tabs| serde_json::from_slice::<Value>(&tabs).ok()),
+    };
+    let Some(tabs) = tabs.as_ref().and_then(|t| t["tabs"].as_array()) else { return Some(String::new()) };
+    let peer = tabs.first()?["peer"].as_str().unwrap_or_default();
+    Some(if tabs.iter().all(|t| t["peer"] == peer) { peer.to_owned() } else { String::new() })
+}
+
+/// Seszat uses Browser instead of Chromium while this directory exists, so remove it only
+/// when Connect confirms that this device has no Browser grant.
+fn forget_browser(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let unfinished = name.strip_prefix("tabs.json.").is_some_and(|id| {
+            id.len() == 36 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
+        });
+        if ["agent.sock", "device", "tabs.json"].contains(&&*name) || unfinished {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
 }
 
 /// Entry point for `nostreka-ai listen HOME [--seszat]`.
@@ -805,4 +862,39 @@ pub fn main(root: &Path, args: &[String]) -> AppResult<()> {
     let home = std::path::absolute(home)?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(run(root, &home, external))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Catches another person's listener turning off the environment owner's Browser, a pairing from
+    /// before the device file staying offline forever, and cleanup taking files it does not know.
+    #[test]
+    fn browser_cleanup_needs_its_own_device() {
+        let dir = std::env::temp_dir().join(format!("nostreka-forget-{}", crate::sys::token_hex(8).unwrap()));
+        std::fs::create_dir(&dir).unwrap();
+        let tabs = |peers: &[&str]| {
+            let tabs: Vec<_> = peers.iter().map(|peer| serde_json::json!({ "peer": peer })).collect();
+            std::fs::write(dir.join("tabs.json"), serde_json::json!({ "tabs": tabs }).to_string()).unwrap();
+        };
+        assert_eq!(browser_device(&dir), None);
+        tabs(&[]);
+        assert_eq!(browser_device(&dir), None);
+        tabs(&["old", "old"]);
+        assert_eq!(browser_device(&dir).as_deref(), Some("old"));
+        tabs(&["old", "other"]);
+        assert_eq!(browser_device(&dir).as_deref(), Some(""));
+        std::fs::write(dir.join("tabs.json"), "{").unwrap();
+        assert_eq!(browser_device(&dir).as_deref(), Some(""));
+        std::fs::write(dir.join("device"), "new").unwrap();
+        assert_eq!(browser_device(&dir).as_deref(), Some("new"));
+        std::fs::write(dir.join("tabs.json.0b9f5c1e-6a57-4c1b-9a51-0d5f4f0e7a11"), "").unwrap();
+        std::fs::write(dir.join("tabs.json.backup"), "mine").unwrap();
+        forget_browser(&dir);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_file(dir.join("tabs.json.backup")).unwrap();
+        forget_browser(&dir);
+        assert!(!dir.exists());
+    }
 }

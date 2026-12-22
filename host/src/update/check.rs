@@ -311,7 +311,7 @@ async fn arm_browser<'p>(
         return Ok(Armed::Soon);
     }
     let component = browser::pending(base, root)?;
-    let ai = std::fs::canonicalize(base.join("ai-next"))
+    let mut ai = std::fs::canonicalize(base.join("ai-next"))
         .ok()
         .filter(|next| {
             next.parent() == Some(base)
@@ -330,8 +330,19 @@ async fn arm_browser<'p>(
         && let Some(next) = &ai
         && !browser::compatible(next, &base.join("runtime"))
     {
-        note(base, "incompatible-runtime".into())?;
-        return Ok(Armed::Later);
+        // Keep the candidate staged. Finish this check so Fleet can request
+        // a fresh feed as soon as the matching runtime is published.
+        if restart.is_none() {
+            let reason = "incompatible-runtime".into();
+            if record.now {
+                return stop_now(base, reason);
+            }
+            note(base, reason)?;
+            return Ok(Armed::Later);
+        }
+        // An explicit restart still works with the current pair. The worker
+        // rechecks the exact set of tabs before we commit it below.
+        ai = None;
     }
     let hold = match browser::Reservation::acquire(Path::new(&config.home), restart) {
         Ok(hold) => hold,
@@ -511,8 +522,8 @@ async fn arm<'p>(
     Ok(Armed::Yes)
 }
 
-/// A busy Browser must never ask Connect for the AI slot. A refused slot
-/// must return admission to an initially idle worker.
+/// Browser must allow retry after a compatibility gap, avoid claiming a slot
+/// while busy and reopen admission if the slot is unavailable.
 #[tokio::test]
 async fn browser_reserves_before_connect() {
     use serde_json::{Value, json};
@@ -564,6 +575,25 @@ async fn browser_reserves_before_connect() {
     let next = format!("ai-{}", &install::digest(&base.join("new")).unwrap()[..16]);
     fs::rename(base.join("new"), base.join(&next)).unwrap();
     symlink(next, base.join("ai-next")).unwrap();
+    // A publisher may release AI before the runtime that supports it.
+    let root = base.join("ai");
+    let mut requested = read(&base).unwrap();
+    requested.now = true;
+    write(&base, &requested).unwrap();
+    let gap = arm_browser(
+        &base,
+        &root,
+        &config,
+        || panic!("contacted Connect for an incompatible pair"),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(gap, Armed::Checked));
+    let blocked = read(&base).unwrap();
+    assert!(!blocked.now && blocked.slot.is_none() && blocked.armed.is_none());
+    assert_eq!(blocked.waiting.as_deref(), Some("incompatible-runtime"));
     for file in ["runtime/worker/bin/python3", "runtime/firefox/firefox"] {
         symlink("/bin/sh", base.join(file)).unwrap();
     }
@@ -591,7 +621,6 @@ async fn browser_reserves_before_connect() {
             client.write_all(meta.as_bytes()).unwrap();
         }
     });
-    let root = base.join("ai");
     let busy = arm_browser(
         &base,
         &root,

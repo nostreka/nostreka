@@ -2,7 +2,7 @@
 
 Run `./build-macos.sh` from the repository root in a native arm64 shell. The script prepares the [pinned Zen source](zen.rev) with the shared patches and overlay, builds Firefox and packages `Nostreka.app` and a local disk image. It prints the path to the executable.
 
-The verified build used the macOS 27.2 SDK from Xcode, Git, Bash, Node.js 22 with npm, Python 3.12, rustup, GNU tar (`gtar`), XZ, GNU Make (`gmake`) and Zstandard. Check that `python3` and `node` resolve to the intended versions. Rustup selects Zen’s pinned Rust toolchain. Allow space for the source, compiler tools and output. The first build used about 21 GiB in total.
+The verified build used the macOS 27.2 SDK from Xcode, Git, Bash, Node.js 22 with npm, Python 3.12, rustup, GNU tar (`gtar`), XZ, GNU Make (`gmake`) and Zstandard. With `ccache` on `PATH`, later builds reuse unchanged code. Check that `python3` and `node` resolve to the intended versions. Rustup selects Zen’s pinned Rust toolchain. Allow space for the source, compiler tools and output. The first build used about 21 GiB in total.
 
 ## Package the browser and service
 
@@ -33,7 +33,7 @@ cd "build/zen-$(cat zen.rev)/engine"
 
 ## Release signing
 
-Default builds use an ad hoc signature and disable updates. For a release, configure [signed browser updates](updates/README.md) before the full build. Use a trusted Mac packaging job with Xcode’s command line tools. Supply these additional inputs only to `./package.sh --release`.
+Default builds use an ad hoc signature and disable updates. For a release, configure [signed browser updates](updates/README.md) before the full build. Use a trusted Mac packaging job with Xcode’s command line tools. Supply these additional inputs only to `./package.sh --release` and `./package.sh --installer`. [`sign-release.py`](updates/sign-release.py) prepares them.
 
 - `NOSTREKA_MAC_IDENTITY` selects a valid Developer ID Application certificate by full identity name or SHA-1 fingerprint. The job must already have access to its signing key.
 - `NOSTREKA_NOTARY_PROFILE` names the existing `notarytool` keychain profile.

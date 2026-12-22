@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+# Release the desktop browser from the checked-out commit on main. See RELEASING.md.
+# Run it again after an interruption. It continues with the same build.
+set -euo pipefail
+unset CDPATH
+cd "$(dirname "$0")"
+
+die() { echo "$*" >&2; exit 1; }
+say() { printf '%s  %4ds  %s\n' "$(date +%T)" "$SECONDS" "$*"; }
+
+config=${NOSTREKA_RELEASE_CONFIG:-$HOME/.config/nostreka/browser-release.env}
+[[ -f $config ]] || die "Describe the build machines in $config first. See RELEASING.md."
+set -a
+# shellcheck source=/dev/null
+. "$config"
+set +a
+: "${NOSTREKA_LINUX_HOST:?}" "${NOSTREKA_MAC_HOST:?}"
+
+repo=nostreka/nostreka
+sha=$(git rev-parse --verify HEAD)
+[[ -z $(git status --porcelain) ]] || die "Release from a clean checkout."
+version=$(sed -nE 's/^\+ *"displayVersion": "(0\.1a[0-9]+)",$/\1/p' patches/identity.patch)
+[[ $version =~ ^0\.1a([0-9]+)$ ]] || die "Expected one displayVersion in patches/identity.patch"
+tag=v0.1.0-alpha.${BASH_REMATCH[1]}
+work="$PWD/build/release/$tag"
+archives="$work/archives"
+logs="$work/logs"
+mkdir -p "$HOME/.cache"
+exec 9>"$HOME/.cache/nostreka-release.lock"
+flock -n 9 || die "Another browser release is running."
+
+# Both platforms share one build ID. An interrupted release keeps its own.
+read -r built_sha build_id < "$work/build" 2>/dev/null || true
+if [[ ${built_sha-} != "$sha" ]]; then
+  rm -rf -- "$work"
+  mkdir -p "$archives" "$logs"
+  build_id=$(date -u +%Y%m%d%H%M%S)
+  echo "$sha $build_id" > "$work/build"
+fi
+export NOSTREKA_REVISION=$sha
+publish() { .github/scripts/publish-browser-release.sh "$1" "$tag" "$archives"; }
+
+# Updates are tested from the newest release that already has its installers.
+previous=$(gh api "repos/$repo/releases?per_page=60" --jq "[.[] | select((.draft | not) and .tag_name != \"$tag\"
+  and (.tag_name | test(\"^v[0-9]\")) and ([.assets[].name] | (any(endswith(\"linux-x64.tar.gz\"))
+  and any(endswith(\"darwin-arm64.dmg\")))))][0].tag_name")
+[[ $previous == v* ]] || die "Could not find the previous browser release."
+
+on() { # host, step, arguments
+  ssh -o BatchMode=yes -o ServerAliveInterval=15 "$1" bash -s -- "$sha" "$build_id" "$tag" "${@:2}" <<'REMOTE'
+set -euo pipefail
+cd ~/.cache/nostreka-release
+. ./env
+export NOSTREKA_REVISION=$1 MOZ_BUILD_DATE=$2 NOSTREKA_TAG=$3
+shift 3
+cd repo
+if [[ $1 == build ]]; then
+  git fetch -q origin main
+  git checkout -q --detach "$NOSTREKA_REVISION"
+fi
+# A lost connection leaves the remote step running. Wait for it instead of starting a second one.
+if command -v flock >/dev/null; then lock=(flock "../$1.lock"); else lock=(lockf -k "../$1.lock"); fi
+exec "${lock[@]}" updates/release-host.sh "$@" </dev/null
+REMOTE
+}
+
+# CI already built and checked the conversation client from this commit.
+client() { # platform, host
+  local name=nostreka-client-$1 run
+  while :; do
+    # A run that hasn't finished has no conclusion. A new push has no run for a few seconds.
+    run=$(gh api "repos/$repo/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$sha" \
+      --jq '.workflow_runs[0] | "\(.id) \(.conclusion)"')
+    [[ $run =~ ^(null|[0-9]+)\ (null|success)$ ]] || die "CI did not pass for $sha: $run"
+    [[ $run == null* || -z $(gh api "repos/$repo/actions/runs/${run% *}/artifacts?name=$name" --jq '.artifacts[].id') ]] || break
+    sleep 10
+  done
+  rm -rf -- "${work:?}/$name"
+  gh run download "${run% *}" --repo "$repo" --name "$name" --dir "$work/$name"
+  scp -q "$work/$name/$name.tar.gz"{,.sha256} "$2:.cache/nostreka-release/repo/build/archives/"
+}
+
+collect() { scp -q -r "$1:.cache/nostreka-release/repo/build/archives/$2" "$archives/$3"; }
+
+platform() { # platform, host, update target
+  local log="$logs/$1"
+  on "$2" build > "$log-build.log" 2>&1
+  say "$1: built"
+  if [[ $1 == linux-x64 ]]; then
+    on "$2" sources > "$log-sources.log" 2>&1 &
+    local sources=$!
+  fi
+  client "$1" "$2" > "$log-client.log" 2>&1
+  on "$2" update "$previous" > "$log-update.log" 2>&1
+  mkdir -p "$archives/updates/browser"
+  rm -rf -- "$archives/updates/browser/$3"
+  collect "$2" "updates/browser/$3" updates/browser/
+  say "$1: signed, updated from $previous and restarted with its data"
+  if [[ -n ${sources-} ]]; then
+    wait "$sources"
+    collect "$2" "nostreka-$sha-source.tar.sha256" ""
+    say "source archive uploaded"
+  fi
+}
+
+finish() { # wait for these background jobs, stop at the first failure
+  local job
+  while [[ -n $(jobs -rp) ]]; do
+    wait -n || stop
+  done
+  for job; do wait "$job" || stop; done # Catches one that failed between two waits.
+}
+
+stop() {
+  # shellcheck disable=SC2046 # One argument per job.
+  kill $(jobs -rp) 2>/dev/null || true
+  tail -n 15 "$logs"/*.log >&2
+  die "Release stopped. Full logs are in $logs. Run ./release.sh again to continue."
+}
+
+say "$tag from ${sha:0:10}, build $build_id, updating from $previous"
+publish draft
+platform linux-x64 "$NOSTREKA_LINUX_HOST" Linux_x86_64-gcc3 & linux=$!
+platform darwin-arm64 "$NOSTREKA_MAC_HOST" Darwin_aarch64-gcc3 & mac=$!
+finish "$linux" "$mac"
+publish update
+say "live: browsers can install $version"
+
+installer() { # host, file
+  on "$1" installer > "$logs/$2.log" 2>&1
+  collect "$1" "$2" ""
+  collect "$1" "$2.sha256" ""
+}
+installer "$NOSTREKA_LINUX_HOST" "nostreka-$version-linux-x64.tar.gz" & linux=$!
+installer "$NOSTREKA_MAC_HOST" "nostreka-$version-darwin-arm64.dmg" & mac=$!
+finish "$linux" "$mac"
+say "installers ready"
+
+if [[ -n ${NOSTREKA_ARCH_KEY-} ]]; then
+  GNUPGHOME=$(mktemp -d /dev/shm/nostreka-gnupg.XXXXXXXX)
+  export GNUPGHOME
+  trap 'gpgconf --kill gpg-agent || true; rm -rf -- "$GNUPGHOME"' EXIT
+  $NOSTREKA_SECRET_COMMAND "$NOSTREKA_ARCH_KEY" | gpg --batch --import 2>/dev/null
+fi
+publish installers
+say "installers, Homebrew and Arch published"
+
+# Point the documentation at this release and leave main ready for the next one.
+next="$work/next"
+rm -rf -- "$next"
+git clone -q --depth=1 "${NOSTREKA_GIT_REMOTE:-https://github.com/$repo.git}" "$next"
+python3 updates/after-release.py "$next" "$tag" "$version" "$sha" "$build_id"
+if [[ -n $(git -C "$next" status --porcelain) ]]; then
+  git -C "$next" checkout -q -b "after-$tag"
+  git -C "$next" commit -q -S -a -m "Link browser $version and start the next version"
+  git -C "$next" push -q --force origin "after-$tag"
+  url=$(gh pr create --repo "$repo" --head "after-$tag" --base main \
+    --title "Link browser $version and start the next version" \
+    --body "Points the downloads and sources to [$tag](https://github.com/$repo/releases/tag/$tag) and raises the version, so the next release can start from \`main\`.")
+  echo "$url"
+  sleep 20 # GitHub registers the checks a moment after the pull request.
+  gh pr checks "$url" --watch --fail-fast >/dev/null
+  gh pr merge "$url" --merge --delete-branch
+fi
+say "done"

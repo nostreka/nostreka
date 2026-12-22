@@ -49,5 +49,5 @@ else
 fi
 npm run import
 npm run build -- --jobs "$NOSTREKA_JOBS"
-cd engine
-./mach package
+# Assemble the application only. package.sh makes the archives.
+make -s -C engine/obj-nostreka/browser/installer stage-package

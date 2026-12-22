@@ -30,7 +30,7 @@ function sidebar(restored = new Promise(() => {})) {
       setCustomTabValue(tab, key, value) { tab.saved = value; }, getCustomTabValue: tab => tab.saved } };
   context.allHosts = () => [...remotes.values()];
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, viewFor, mark, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
-    " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, showWork, refreshWork, tetView, persist, sessions })", context);
+    " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, canClearThread, showWork, refreshWork, tetView, persist, sessions })", context);
   const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
     callbacks: { ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
     loaded: true, usingConnect: false, verified: null, selectedHome: null, broker() {} };
@@ -881,4 +881,20 @@ test("agent conversations require matching lineage and keep provider children re
   await assert.rejects(app.call(spec.id, "send", { text: "Hello" }), { status: 409 });
   thread.lineage.parentThreadId = "another";
   assert.equal((await open()).type, "clear");
+});
+
+// Bulk settlement must leave protected conversations and the selected agent's parent open.
+test("Threads Clear only takes idle, read threads without a pending draft", () => {
+  const { api, owner, parent, child } = sidebar();
+  const thread = owner.threads.get("parent");
+  assert.equal(api.canClearThread(parent), true);
+  for (const [object, key] of [[parent, "selected"], [child, "selected"], [thread, "pinned"], [thread, "unread"],
+    [thread, "activeRunId"], [thread, "pendingRuntimeRequest"], [thread, "runningSubagentCount"],
+    [api.viewFor(parent), "sealedDraft"], [api.viewFor(parent), "sealedPending"]]) {
+    object[key] = true;
+    assert.equal(api.canClearThread(parent), false, key);
+    delete object[key];
+  }
+  owner.ready = false;
+  assert.equal(api.canClearThread(parent), false);
 });

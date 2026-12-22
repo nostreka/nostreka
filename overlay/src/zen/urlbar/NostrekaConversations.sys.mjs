@@ -3,6 +3,7 @@
 import { waitingAction, waitingCount } from "./NostrekaIntegration.sys.mjs";
 
 const icons = {
+  clear: "M4 20h16M7 16l9-12 4 3-9 12c-2 1-5 1-7-1 1-1 2-1 3-2Z",
   disclosure: "m9 6 6 6-6 6",
   finished: "m5 12 4 4L19 6",
   chats: "M5 4h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H8l-5 4V6a2 2 0 0 1 2-2ZM9 18h7l5 3V9",
@@ -148,7 +149,40 @@ export function keepSectionOrder(win) {
   for (const type of ["dragover", "drop"]) strip.addEventListener(type, guard, true);
 }
 
-export function installConversations(win, { locale, parentOf, expand, hasHome, openSpaces, space, shortcutSpace, spaces, entries, waitingRows, decide, search, create, stop, onError }) {
+// Settlements can arrive separately. Keep every confirmed close undoable until the toast expires.
+export function showUndo(win, undo) {
+  const doc = win.document;
+  const pl = /^pl\b/i.test(Services.locale.requestedLocale);
+  let toast = doc.getElementById("nostreka-undo");
+  if (!toast) {
+    toast = doc.createElement("div");
+    toast.id = "nostreka-undo";
+    toast.setAttribute("role", "status");
+    toast.actions = [];
+    const button = doc.createElement("button");
+    button.textContent = pl ? "Cofnij" : "Undo";
+    button.onclick = async () => {
+      win.clearTimeout(toast.timer);
+      toast.remove();
+      const results = await Promise.allSettled(toast.actions.reverse().map(async run => run()));
+      if (!win.closed && results.some(result => result.status === "rejected")) {
+        for (const [i, result] of results.entries()) {
+          if (result.status === "rejected") showUndo(win, toast.actions[i]);
+        }
+        doc.getElementById("nostreka-undo").firstChild.textContent = pl ? "Nie udało się przywrócić" : "Couldn’t restore";
+      }
+    };
+    toast.append(doc.createElement("span"), button);
+    doc.getElementById("browser").append(toast);
+  }
+  toast.actions.push(undo);
+  toast.firstChild.textContent = (pl ? "Zamknięto " : "Closed ") + toast.actions.length;
+  win.clearTimeout(toast.timer);
+  toast.timer = win.setTimeout(() => toast.remove(), 8000);
+}
+
+
+export function installConversations(win, { locale, parentOf, expand, canClearThread, clearThread, hasHome, openSpaces, space, shortcutSpace, spaces, entries, waitingRows, decide, search, create, stop, onError }) {
   const doc = win.document;
   const workspaces = win.gZenWorkspaces;
   const area = doc.getElementById("zen-tabbox-wrapper");
@@ -224,8 +258,45 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
   const tetButton = element("button", "tet", element("span", "avatar"), element("span", "say"));
   tetButton.addEventListener("click", () => hide());
   tetButton.hidden = true;
+  const clearLabel = pl ? "Wyczyść" : "Clear";
+  function clearButton(label, action) {
+    const b = button("clear", "clear", label, action);
+    b.append(element("span", "", clearLabel));
+    b.hidden = true;
+    return b;
+  }
+  function candidates() {
+    return [...ordered].filter(row => row.hasAttribute("nostreka-thread") && canClearThread(row));
+  }
+  const clearThreads = clearButton(pl ? "Zamknij przeczytane bezczynne wątki" : "Close idle, read threads",
+    () => candidates().forEach(clearThread));
+  toggle.addEventListener("contextmenu", event => {
+    if (clearThreads.hidden || clearThreads.offsetWidth) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const popup = doc.createXULElement("menupopup");
+    const item = doc.createXULElement("menuitem");
+    item.label = clearThreads.getAttribute("aria-label");
+    item.addEventListener("command", () => clearThreads.click());
+    popup.append(item);
+    doc.getElementById("mainPopupSet").append(popup);
+    popup.addEventListener("popuphidden", () => popup.remove(), { once: true });
+    popup.openPopupAtScreen(event.screenX, event.screenY, true, event);
+  });
+  const clearPages = clearButton(pl ? "Zamknij pozostałe karty" : "Close other tabs",
+    () => workspaces.closeAllUnpinnedTabs());
+  const newTab = button("create", "plus", pl ? "Nowa karta" : "New tab",
+    () => doc.getElementById("cmd_newNavigatorTab").doCommand());
+  newTab.addEventListener("contextmenu", event => {
+    event.preventDefault();
+    event.stopPropagation();
+    doc.getElementById("zenCreateNewPopup").openPopupAtScreen(event.screenX, event.screenY, true, event);
+  });
+  const tabbar = element("div", "nostreka-tabbar", element("span", "", pl ? "Karty" : "Tabs"), clearPages, newTab);
+  for (const type of ["mousedown", "click", "dblclick"]) tabbar.addEventListener(type, e => e.stopPropagation());
+
   const door = element("div", "", element("div", "sky", tetButton, spacesButton),
-    element("div", "threadbar", toggle, waitingButton, find, button("create", "plus", compose, () => start())));
+    element("div", "threadbar", toggle, clearThreads, waitingButton, find, button("create", "plus", compose, () => start())));
   door.id = "nostreka-conversations";
   door.setAttribute("skipintoolbarset", "true");
   for (const type of ["mousedown", "click", "dblclick"]) door.addEventListener(type, e => e.stopPropagation());
@@ -281,20 +352,31 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
       const value = String(order++);
       if (row.style.getPropertyValue("--nostreka-thread-order") !== value) {
         row.style.setProperty("--nostreka-thread-order", value);
+        row.setAttribute("nostreka-thread-row", "");
         changed = true;
       }
     }
     for (const row of ordered) {
       if (rows.has(row)) continue;
       row.style.removeProperty("--nostreka-thread-order");
+      row.removeAttribute("nostreka-thread-row");
       changed = true;
     }
     ordered = rows;
     if (changed) win.gBrowser.tabContainer._invalidateCachedVisibleTabs();
     if (!strip) return;
+    updateClear();
     if (rows.size) strip.setAttribute("nostreka-tabs-label", pl ? "Karty" : "Tabs");
     else strip.removeAttribute("nostreka-tabs-label");
   }
+  function updateClear() {
+    clearThreads.hidden = !candidates().length;
+    clearPages.hidden = !workspaces.closableTabs.length;
+  }
+  win.addEventListener("TabSelect", updateClear);
+  door.addEventListener("mouseenter", updateClear);
+  tabbar.addEventListener("mouseenter", updateClear);
+  win.addEventListener("NostrekaFilesChanged", updateClear);
   const observer = new win.MutationObserver(records => {
     if (records.some(({ target }) => target === strip || target.matches(
       ".tabbrowser-tab, tab-group, .tab-group-container"
@@ -310,11 +392,12 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     strip = next;
     if (strip) {
       strip.before(door);
+      strip.querySelector("#tabbrowser-arrowscrollbox-periphery").prepend(tabbar);
       observer.observe(strip, {
         subtree: true, childList: true,
         attributeFilter: ["nostreka-thread", "nostreka-helper", "nostreka-child", "nostreka-thread-tab", "nostreka-separate", "nostreka-collapsed",
           "nostreka-folded", "nostreka-fold-hidden", "nostreka-show-ended", "nostreka-ended", "nostreka-finished-count", "nostreka-has-tabs",
-          "nostreka-status", "nostreka-pinned", "nostreka-offline-host", "hidden", "closing", "split-view", "split-view-group"],
+          "nostreka-status", "nostreka-pinned", "nostreka-unread", "pictureinpicture", "soundplaying", "sharing", "multiselected", "nostreka-offline-host", "hidden", "closing", "split-view", "split-view-group"],
       });
     } else door.remove();
     layout();

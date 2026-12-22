@@ -27,7 +27,7 @@ import {
 } from "./NostrekaHost.sys.mjs";
 
 import { installTet } from "./NostrekaTet.sys.mjs";
-import { installConversations, keepSectionOrder } from "./NostrekaConversations.sys.mjs";
+import { installConversations, keepSectionOrder, showUndo } from "./NostrekaConversations.sys.mjs";
 export { sortSidebarRows, sidebarInsertionPoint } from "./NostrekaConversations.sys.mjs";
 import { installScreenshots } from "./NostrekaScreenshots.sys.mjs";
 import { installMenu, menuAction } from "./NostrekaMenu.sys.mjs";
@@ -2629,12 +2629,72 @@ function closeSettled(owner, thread, { includeInspectors = false, skipSessionSto
         const request = closing.get(view);
         const options = other === request?.tab ? request.options : { animate: false };
         win.gBrowser.removeTab(other, skipSessionStore ? { ...options, skipSessionStore } : options);
+        if (other === request?.tab && (other.closing || !other.isConnected)) request.onSettled?.(thread.settledAt);
       }
     }
   }
 }
 
-export function holdClose(tab, options) {
+// Keep a snapshot for batches larger than the user's Recently Closed limit.
+function tabUndo(win, tab) {
+  const id = tab.id;
+  const state = SessionStore.getTabState(tab);
+  const userContextId = tab.userContextId;
+  return () => {
+    if (win.document.getElementById(id)) return;
+    const closed = SessionStore.getClosedTabDataForWindow(win).find(row => row.state.zenSyncId === id);
+    if (closed && SessionStore.undoCloseById(closed.closedId, false, win)) return;
+    const restored = win.gBrowser.addTrustedTab("about:blank", { inBackground: true, userContextId });
+    willReopen(restored);
+    SessionStore.setTabState(restored, state);
+  };
+}
+
+export function clearTabs(win, pages) {
+  if (!windows.has(win)) return false;
+  const undo = pages.map(tab => tabUndo(win, tab));
+  win.gBrowser.removeTabs(pages, { animate: false, closeWindowWithLastTab: false });
+  for (const [i, tab] of pages.entries()) {
+    if (tab.closing || !tab.isConnected) showUndo(win, undo[i]);
+  }
+  return true;
+}
+
+function canClearThread(tab) {
+  const view = viewFor(tab);
+  const owner = ownerOf(view);
+  if (!owner?.ready || owner.denied || tab.selected || tab.pinned || tab.closing ||
+      tab.hasAttribute("nostreka-helper") || tab.hasAttribute("nostreka-status") ||
+      view.sealedDraft || view.sealedPending || view.sending || view.resuming || closing.has(view)) return false;
+  if (!view.threadId) return true;
+  const thread = threadFor(view);
+  return !!thread && !thread.pinned && !thread.unread && !status(thread) &&
+    !threadChildren(tab).some(child => child.selected);
+}
+
+function clearThread(win, tab) {
+  if (!canClearThread(tab)) return;
+  const view = viewFor(tab);
+  const undo = tabUndo(win, tab);
+  const options = { animate: false, closeWindowWithLastTab: false };
+  // Only count an acknowledged settlement that actually removed this view.
+  if (holdClose(tab, options, settledAt => {
+    showUndo(win, async () => {
+      const owner = ownerOf(view);
+      const thread = threadFor(view);
+      if (!owner?.ready || !thread) throw new Error("Host disconnected");
+      if (thread.settledAt === settledAt && settledAt) {
+        await dispatch(owner, { type: "thread.unsettle", threadId: thread.id, reason: "user" });
+      }
+      if (!win.closed && !openTabFor(win, owner, thread.id)) undo();
+    });
+  })) return;
+  win.gBrowser.removeTab(tab, options);
+  if (tab.closing || !tab.isConnected) showUndo(win, undo);
+}
+
+
+export function holdClose(tab, options, onSettled) {
   if (!keepVisible(tab)) return false;
   const view = viewFor(tab);
   const owner = ownerOf(view);
@@ -2645,7 +2705,7 @@ export function holdClose(tab, options) {
   if (view.resuming || busy(thread) || closing.has(view)) return true;
   // The command can be acknowledged before the shell reports the settlement.
   // Wait for that event so even an immediate Undo sees the correct state.
-  closing.set(view, { tab, options });
+  closing.set(view, { tab, options, onSettled });
   dispatch(owner, {
     type: "thread.settle",
     threadId: thread.id,
@@ -3615,6 +3675,8 @@ export function initWindow(win) {
         return view?.threadTab ? threadParent(win, view) : browserParent(tab);
       },
       expand: scheduleThreadTabs,
+      canClearThread,
+      clearThread: tab => clearThread(win, tab),
       hasHome: () => !!homeHost(),
       openSpaces: () => openSpaces(win, "personal", "spaces"),
       space: () => spaceOf(viewFor(win.gBrowser.selectedTab) || {}),

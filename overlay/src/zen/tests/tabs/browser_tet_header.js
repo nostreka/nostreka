@@ -81,3 +81,22 @@ add_task(async function test_tet_header_geometry() {
     header.remove();
   }
 });
+
+// When the last web tab is selected, Zen must never fall back to closing protected tabs.
+add_task(async function test_clear_only_ordinary_tabs() {
+  const page = gBrowser.selectedTab;
+  const tabs = [];
+  try {
+    for (const attr of ["nostreka-thread", "nostreka-thread-tab", "nostreka-child", "pictureinpicture", "soundplaying"]) {
+      const tab = gBrowser.addTrustedTab("about:blank", { skipAnimation: true, inBackground: true });
+      tabs.push(tab);
+      tab.setAttribute(attr, "true");
+    }
+    const closable = window.gZenWorkspaces.closableTabs;
+    ok(![page, ...tabs].some(tab => closable.includes(tab)), "Selected, nested and live media tabs stay open");
+    tabs[0].removeAttribute("nostreka-thread");
+    ok(window.gZenWorkspaces.closableTabs.includes(tabs[0]), "An ordinary background page can be cleared");
+  } finally {
+    for (const tab of tabs) gBrowser.removeTab(tab, { animate: false, skipSessionStore: true });
+  }
+});

@@ -266,11 +266,15 @@ export class Tet {
   #step(at) {
     const dt = Math.min(.032, Math.max(0, at - this.#last) / 1000);
     this.#last = at;
+    // The blink spring is stiff. A single step longer than 27 ms would fling the lid away instead of closing it.
+    const steps = Math.ceil(dt / .02);
     let moving = false;
     for (const key in REST) {
       const [stiffness, damping] = key === "s" && this.#name === "dozing" ? [9, 5] : SPRINGS[key];
-      this.#speed[key] += (stiffness * (this.#to[key] - this.#now[key]) - damping * this.#speed[key]) * dt;
-      this.#now[key] += this.#speed[key] * dt;
+      for (let i = 0; i < steps; i++) {
+        this.#speed[key] += (stiffness * (this.#to[key] - this.#now[key]) - damping * this.#speed[key]) * dt / steps;
+        this.#now[key] += this.#speed[key] * dt / steps;
+      }
       if (Math.abs(this.#speed[key]) > .02 || Math.abs(this.#to[key] - this.#now[key]) > .004) moving = true;
       else { this.#now[key] = this.#to[key]; this.#speed[key] = 0; }
     }

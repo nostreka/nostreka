@@ -174,7 +174,7 @@ test("a paired home exports and restores visible history even when an attachment
 test("imported files are sent once, survive an interrupted export and return on restore", async t => {
   const dir = fs.mkdtempSync(join(tmpdir(), "home-files-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  for (const name of ["tasks", "Backup/threads", "Spaces"]) fs.mkdirSync(join(dir, name), { recursive: true });
+  for (const name of ["tasks", "Backup", "Spaces"]) fs.mkdirSync(join(dir, name), { recursive: true });
   const root = join(dir, "Backup");
   const store = createStorageStore({ home: join(dir, "storage"), hostId: "nas", storageRoots: [
     { id: "data", path: join(dir, "Spaces") },
@@ -238,6 +238,30 @@ test("imported files are sent once, survive an interrupted export and return on 
   assert.deepEqual(sent.map(row => row.path), databases);
   assert.ok(sent.reduce((sum, row) => sum + row.size, 0) < 500_000);
 
+  // A file damaged in the home never takes the name of the intact content, and the backup still completes.
+  nextDay();
+  const torn = randomBytes(1500);
+  add("torn", [["four", "Torn", torn]]);
+  db.exec("UPDATE lib_files SET bytes=x'00' WHERE id='four-0'");
+  assert.equal((await run()).error, null);
+  assert.deepEqual(files(), []);
+  assert.equal(new DatabaseSync(join(root, "home/tet.sqlite")).prepare("SELECT hex(bytes) h FROM lib_files WHERE id='four-0'").get().h, "00");
+  await assert.rejects(storage.writeBackup("backup", "files/" + digest(torn), [Buffer.alloc(1500)],
+    { size: 1500, signal: new AbortController().signal }), { status: 409 });
+  assert.equal(fs.existsSync(join(root, "files", digest(torn))), false);
+
+  // The storage host lost one file and holds part of another, as after a synced deletion. An older host cannot tell.
+  const names = [big, small].map(digest).sort();
+  fs.unlinkSync(join(root, "files", digest(small)));
+  fs.truncateSync(join(root, "files", digest(big)), 10);
+  for (const older of [true, false]) {
+    nextDay();
+    db.exec("CREATE TABLE IF NOT EXISTS touched(x); INSERT INTO touched VALUES (1)");
+    client.backupFiles = older ? async () => undefined : storage.backupFiles;
+    assert.equal((await run()).error, null);
+    assert.deepEqual(files(), older ? [] : names);
+  }
+
   // The home deletes a conversation while its files are on the way. The snapshot still has all of it.
   nextDay();
   add("pond", [["three", "Lilies", randomBytes(2000), randomBytes(3000)]]);
@@ -259,6 +283,7 @@ test("imported files are sent once, survive an interrupted export and return on 
   assert.equal((await run()).error, null);
   assert.equal(files().length, 2);
 
+  assert.equal(fs.existsSync(join(root, "threads")), false);
   const restore = target => spawnSync(process.execPath, ["--preserve-symlinks", "--preserve-symlinks-main",
     "build/seszat/tet/restore.mjs", root, join(dir, target)], { encoding: "utf8" });
   const restored = target => {

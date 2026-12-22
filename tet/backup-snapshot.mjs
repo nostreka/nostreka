@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // Keep compaction of large private copies off the home service's event loop.
+import { hash } from "node:crypto";
 import { once } from "node:events";
 import { renameSync } from "node:fs";
 import { join } from "node:path";
@@ -28,15 +29,22 @@ async function copyWithoutFiles(source, target) {
     INSERT INTO main.sqlite_schema SELECT type, name, tbl_name, 0, sql FROM live.sqlite_schema
       WHERE type IN ('view','trigger') OR sql LIKE 'CREATE VIRTUAL%'`);
 
-  const files = db.prepare(`SELECT min(f.rowid) id, file.value->>'sha256' sha256
+  const files = db.prepare(`SELECT f.seq, f.id, length(f.bytes) size, file.value->>'sha256' sha256
     FROM live.lib_files f JOIN live.lib_messages m USING(seq), json_each(m.body,'$.files') file
-    WHERE file.value->>'id'=f.id AND NOT file.value->>'missing' GROUP BY sha256`).all();
-  const read = db.prepare("SELECT bytes FROM live.lib_files WHERE rowid=?");
-  const known = new Set(sent);
-  for (const { id, sha256 } of files) {
-    if (known.has(sha256)) continue;
+    WHERE file.value->>'id'=f.id AND NOT file.value->>'missing'`).all();
+  const read = db.prepare("SELECT bytes FROM live.lib_files WHERE seq=? AND id=?");
+  const keep = db.prepare("UPDATE main.lib_files SET bytes=? WHERE seq=? AND id=?");
+  const known = new Map(sent);
+  for (const { seq, id, size, sha256 } of files) {
+    if ([null, size].includes(known.get(sha256))) continue;
     // Hand over one file at a time, so memory holds a single file.
-    const { bytes } = read.get(id);
+    const { bytes } = read.get(seq, id);
+    if (hash("sha256", bytes) !== sha256) {
+      // Damaged in the home itself. Keep what is left in the copy, never under the name of the intact content.
+      if (!known.has(sha256)) keep.run(bytes, seq, id);
+      continue;
+    }
+    known.set(sha256, size);
     parentPort.postMessage({ sha256, bytes }, [bytes.buffer]);
     await once(parentPort, "message");
   }

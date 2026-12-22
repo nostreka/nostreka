@@ -450,7 +450,7 @@ export function serveStorage(channel, store, {
       }
       if (action === "backupRoot") {
         if (!backupWriter || !spaceFiles.hasBackupRoot(msg.rootId)) fail(404, "Backup root not configured.");
-        await sendJson({ id, ok: true });
+        await sendJson({ id, ok: true, value: msg.files ? await spaceFiles.backupFiles(msg.rootId) : undefined });
         return;
       }
       if (action === "uploadChunk" || action === "backup") {
@@ -948,6 +948,8 @@ export function storageClient(channel, {
     uploadChunk,
     uploadBuffer,
     backupRoot: (rootId, signal) => call("backupRoot", { rootId }, signal),
+    // An older host ignores `files` and answers without a list.
+    backupFiles: (rootId, signal) => call("backupRoot", { rootId, files: true }, signal),
     writeBackup: (rootId, path, chunks, { size, signal }) => upload({ action: "backup", rootId, path, size }, chunks, signal),
     transport,
     hello: signal => call("hello", {}, signal),

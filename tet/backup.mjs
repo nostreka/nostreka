@@ -20,8 +20,8 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
     try { state = JSON.parse(readFileSync(file, "utf8")); } catch { /* Rebuild a lost export cache. */ }
   }
   if (state?.destination !== destination) state = { destination, hosts: [], threads: {} };
-  // Content hashes the backup root already holds, from threads and imported history.
-  const sent = new Set([...state.files ?? [], ...Object.values(state.threads).flatMap(thread => thread.files)]);
+  // Files the backup root holds, by content hash, with their size once the storage host has confirmed it.
+  let sent = new Map([...state.files ?? [], ...Object.values(state.threads).flatMap(thread => thread.files)].map(sha => [sha, null]));
   const stop = new AbortController();
   const { signal } = stop;
   let timer, running, error;
@@ -32,10 +32,10 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
   }
 
   async function sendFile(store, sha256, bytes) {
-    if (sent.has(sha256)) return;
+    if ([null, bytes.length].includes(sent.get(sha256))) return;
     await store.writeBackup(rootId, "files/" + sha256, [bytes], { size: bytes.length, signal });
-    sent.add(sha256);
-    state.files = [...sent];
+    sent.set(sha256, bytes.length);
+    state.files = [...sent.keys()];
   }
 
   async function snapshot(store) {
@@ -45,6 +45,14 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
     const stamp = [join(dir, "tet.sqlite"), join(dir, "tasks/tasks.db")].flatMap(path =>
       [path, path + "-wal"].map(name => statSync(name, { bigint: true, throwIfNoEntry: false })?.mtimeNs?.toString()));
     if (JSON.stringify(stamp) === JSON.stringify(state.stamp)) return;
+    // Sync can delete files on the storage host. An older host has no list, so the record stands.
+    const held = await store.backupFiles(rootId, signal);
+    if (held) {
+      sent = new Map(held);
+      state.files = [...sent.keys()];
+      // Export a conversation with a lost file again on the next run.
+      for (const thread of Object.values(state.threads)) if (thread.files.some(sha => !sent.has(sha))) delete thread.stamp;
+    }
     const stage = mkdtempSync(join(dir, "snapshot-"));
     let worker;
     try {

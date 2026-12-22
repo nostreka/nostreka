@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { hash } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createLibrary } from "./library.mjs";
@@ -56,8 +56,11 @@ function restore(root, dir) {
   const lib = createLibrary(db);
   const threads = join(root, "threads");
   const files = join(root, "files");
-  if (!lstatSync(threads).isDirectory()) throw new Error("Invalid thread directory.");
+  // A home without exported conversations has no thread folder.
+  if (!existsSync(threads) && !existsSync(join(root, "home"))) throw new Error("Not a backup folder.");
   restoreFiles(db, files);
+  if (!existsSync(threads)) return 0;
+  if (!lstatSync(threads).isDirectory()) throw new Error("Invalid thread directory.");
   let count = 0;
   for (const entry of readdirSync(threads, { withFileTypes: true })) {
     if (!entry.isFile() || !/^[a-f0-9]{64}\.json$/.test(entry.name)) continue;

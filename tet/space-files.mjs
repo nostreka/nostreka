@@ -1209,6 +1209,19 @@ export function createSpaceFiles(db, options = {}) {
     return { root, realPath, dev, ino, stagingDir };
   }
 
+  // Names and sizes only, so the home can send again what was lost here.
+  async function backupFiles(rootId) {
+    const { realPath } = verifyApprovedRoot(backupRoots.get(rootId));
+    const folder = join(realPath, "files");
+    const held = [];
+    for (const name of await fs.promises.readdir(folder).catch(e => { if (e.code === "ENOENT") return []; throw e; })) {
+      if (!/^[a-f0-9]{64}$/.test(name)) continue;
+      const stat = await fs.promises.lstat(join(folder, name)).catch(e => { if (e.code !== "ENOENT") throw e; });
+      if (stat?.isFile()) held.push([name, stat.size]);
+    }
+    return held;
+  }
+
   // Backups never get a Space, an index entry, an undo copy or a read API.
   async function writeBackup(rootId, path, stream, { signal, size }) {
     const root = backupRoots.get(rootId);
@@ -1218,9 +1231,13 @@ export function createSpaceFiles(db, options = {}) {
     const { realPath, stagingDir } = verifyApprovedRoot(root, { requireWritable: true });
     const temp = join(stagingDir, `upload-${randomUUID()}.part`);
     try {
-      await pipeline(stream, fs.createWriteStream(temp, { flags: "wx", mode: 0o600 }), { signal });
+      const digest = createHash("sha256");
+      await pipeline(stream, async function* (chunks) {
+        for await (const chunk of chunks) { digest.update(chunk); yield chunk; }
+      }, fs.createWriteStream(temp, { flags: "wx", mode: 0o600 }), { signal });
       signal.throwIfAborted();
       check(fs.lstatSync(temp).size === size, 400, "Incomplete backup file.");
+      check(!path.startsWith("files/") || path === "files/" + digest.digest("hex"), 409, "Backup file does not match its name.");
       const fresh = verifyApprovedRoot(root, { requireWritable: true });
       check(fresh.realPath === realPath && fresh.stagingDir === stagingDir, 409, "Storage root changed.");
       const { fullPath } = resolveTargetPath(realPath, path, { mustExist: false });
@@ -2812,6 +2829,7 @@ export function createSpaceFiles(db, options = {}) {
     enabled: roots.size > 0 || backupRoots.size > 0,
     hasBackupRoot: id => backupRoots.has(id),
     writeBackup,
+    backupFiles,
     roots: listApprovedRoots,
     hasRoot: rootId => roots.has(rootId),
     hasHostRoot,

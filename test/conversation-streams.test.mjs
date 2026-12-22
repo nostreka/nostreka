@@ -83,3 +83,171 @@ test("a single active snapshot survives metadata enrichment while the archive lo
   assert.deepEqual([...pool.hosts.get("env").threads.keys()], ["a", "old"]);
   assert.equal(pool.hosts.get("env").projects.length, 2);
 });
+
+// Resuming across pools reuses the cached cursor, applies missed edits/removals/archive changes,
+// and skips listArchived when no removal occurred.
+test("shell resume uses the cached cursor and applies missed edits, removals and archiving", { timeout: 3000 }, async t => {
+  const environmentId = "env-resume", url = "http://127.0.0.1:4101";
+  const person = { subject: "alice" };
+  let archivedReads = 0, archivedRows = [{ id: "c", title: "C", archivedAt: at }, { id: "d", title: "D", archivedAt: at }];
+  const inputs = [];
+  function openPool(stream) {
+    const events = [], ready = Promise.withResolvers();
+    const client = {
+      threads: { async listArchived() { archivedReads++; return { threads: archivedRows }; } },
+      async *subscribeConfig() {},
+      async *subscribe(tag, input, { signal }) {
+        inputs.push(input);
+        yield* stream(signal);
+        if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve));
+      },
+    };
+    const pool = connections({ changed() {},
+      openHost(spec, onChange) {
+        const current = { ...host, ...spec, environmentOwnerSubject: "alice", client, close() {} };
+        queueMicrotask(() => onChange(current));
+        return current;
+      },
+      emit(type, data) {
+        events.push({ type, data });
+        if (type === "snapshot") ready.resolve(data);
+      },
+    });
+    pool.register({ environmentId, url, auth: {}, person });
+    return { pool, events, ready: ready.promise };
+  }
+
+  const first = openPool(async function* () {
+    yield { kind: "snapshot", snapshot: { snapshotSequence: 10, projects: [{ id: "p1", title: "P1" }],
+      threads: [{ id: "a", title: "A" }, { id: "b", title: "B" }], archivedThreads: [] } };
+  });
+  t.after(() => first.pool.detach(environmentId));
+  await first.ready;
+  assert.equal(inputs[0].afterSequence, undefined);
+  assert.equal(inputs[0].requestCompletionMarker, true);
+  assert.equal(archivedReads, 1);
+  first.pool.detach(environmentId, { keepCache: true });
+
+  archivedRows = [{ id: "b", title: "B", archivedAt: at }];
+  const gate = Promise.withResolvers(), replayed = Promise.withResolvers();
+  const second = openPool(async function* () {
+    yield { kind: "snapshot", resolvedRepositoryIdentityRoots: ["/p1"],
+      snapshot: { snapshotSequence: 15, projects: [], threads: [], archivedThreads: [] } };
+    yield { kind: "thread.updated", location: "active", sequence: 11, thread: { id: "a", title: "A edited" } };
+    yield { kind: "thread.updated", location: "active", sequence: 12, thread: { id: "c", title: "C active", archivedAt: null } };
+    yield { kind: "thread.removed", location: "active", sequence: 13, threadId: "b" };
+    yield { kind: "thread.removed", location: "active", sequence: 14, threadId: "d" };
+    yield { kind: "project.updated", sequence: 15, project: { id: "p2", title: "P2" } };
+    replayed.resolve();
+    await gate.promise;
+    yield { kind: "synchronized", throughSequence: 16 };
+  });
+  t.after(() => second.pool.detach(environmentId));
+  await replayed.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(second.events.map(e => e.type), ["registered"]);
+  assert.equal(second.pool.hosts.get(environmentId).threads.size, 0);
+  gate.resolve();
+  const resumed = await second.ready;
+  assert.equal(inputs[1].afterSequence, 10);
+  assert.equal(archivedReads, 2);
+  const byId = new Map(resumed.threads.map(row => [row.id, row]));
+  assert.deepEqual([...byId.keys()].sort(), ["a", "b", "c"]);
+  assert.equal(byId.get("a").title, "A edited");
+  assert.equal(byId.get("c").archivedAt, null);
+  assert.equal(byId.get("b").archivedAt, at);
+  assert.deepEqual(resumed.projects.map(p => p.id), ["p1", "p2"]);
+  second.pool.detach(environmentId, { keepCache: true });
+
+  const third = openPool(async function* () {
+    yield { kind: "synchronized", throughSequence: 16 };
+  });
+  t.after(() => third.pool.detach(environmentId));
+  const unchanged = await third.ready;
+  assert.equal(inputs[2].afterSequence, 16);
+  assert.equal(archivedReads, 2);
+  assert.deepEqual(unchanged.threads.map(row => row.id).sort(), ["a", "b", "c"]);
+});
+
+// Cached rows must never leak before server confirmation, across people, or after denial/removal/snapshot-required.
+test("shell cache never publishes before confirmation and drops on denial, person change or snapshot-required", { timeout: 3000 }, async t => {
+  const environmentId = "env-auth", url = "http://127.0.0.1:4102";
+  function openPool(subject, subscribe) {
+    const events = [], ready = Promise.withResolvers(), denied = Promise.withResolvers();
+    const inputs = [];
+    const client = {
+      threads: { listArchived: async () => ({ threads: [] }) },
+      async *subscribeConfig() {},
+      async *subscribe(tag, input, { signal }) {
+        inputs.push(input);
+        yield* subscribe(input, signal);
+        if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve));
+      },
+    };
+    const pool = connections({ changed() {},
+      openHost(spec, onChange) {
+        const current = { ...host, ...spec, environmentOwnerSubject: "alice", client, close() {} };
+        queueMicrotask(() => onChange(current));
+        return current;
+      },
+      emit(type, data) {
+        events.push({ type, data });
+        if (type === "snapshot") ready.resolve(data);
+        if (type === "disconnected" && data.denied) denied.resolve(data);
+      },
+    });
+    pool.register({ environmentId, url, auth: {}, person: { subject } });
+    return { pool, events, inputs, ready: ready.promise, denied: denied.promise };
+  }
+
+  const seed = openPool("alice", async function* () {
+    yield { kind: "snapshot", snapshot: { snapshotSequence: 5, projects: [], threads: [{ id: "secret" }], archivedThreads: [] } };
+  });
+  t.after(() => seed.pool.detach(environmentId));
+  await seed.ready;
+  seed.pool.detach(environmentId, { keepCache: true });
+
+  const rejected = openPool("alice", async function* () {
+    yield { kind: "thread.updated", location: "active", sequence: 6, thread: { id: "secret", title: "Updated" } };
+    throw Object.assign(new Error("Forbidden"), { status: 403 });
+  });
+  t.after(() => rejected.pool.detach(environmentId));
+  await rejected.denied;
+  assert.equal(rejected.inputs[0].afterSequence, 5);
+  assert.equal(rejected.events.some(e => e.type === "snapshot" || e.type === "delta"), false);
+  assert.equal(rejected.pool.hosts.get(environmentId).threads.size, 0);
+
+  const afterDenial = openPool("alice", async function* () {
+    yield { kind: "snapshot", snapshot: { snapshotSequence: 7, projects: [], threads: [{ id: "secret" }], archivedThreads: [] } };
+  });
+  t.after(() => afterDenial.pool.detach(environmentId));
+  await afterDenial.ready;
+  assert.equal(afterDenial.inputs[0].afterSequence, undefined);
+  afterDenial.pool.detach(environmentId, { keepCache: true });
+
+  const otherPerson = openPool("bob", async function* () {
+    yield { kind: "snapshot", snapshot: { snapshotSequence: 7, projects: [], threads: [{ id: "public" }], archivedThreads: [] } };
+  });
+  t.after(() => otherPerson.pool.detach(environmentId));
+  await otherPerson.ready;
+  assert.equal(otherPerson.inputs[0].afterSequence, undefined);
+  otherPerson.pool.detach(environmentId, { keepCache: true });
+
+  let attempts = 0;
+  const fallback = openPool("alice", async function* () {
+    if (++attempts === 1) { yield { kind: "snapshot-required" }; return; }
+    yield { kind: "snapshot", snapshot: { snapshotSequence: 20, projects: [], threads: [{ id: "fresh" }], archivedThreads: [] } };
+  });
+  t.after(() => fallback.pool.detach(environmentId));
+  const fresh = await fallback.ready;
+  assert.deepEqual(fallback.inputs.map(i => i.afterSequence), [7, undefined]);
+  assert.deepEqual(fresh.threads.map(row => row.id), ["fresh"]);
+  fallback.pool.detach(environmentId);
+
+  const afterDetach = openPool("alice", async function* () {
+    yield { kind: "snapshot", snapshot: { snapshotSequence: 20, projects: [], threads: [{ id: "fresh" }], archivedThreads: [] } };
+  });
+  t.after(() => afterDetach.pool.detach(environmentId));
+  await afterDetach.ready;
+  assert.equal(afterDetach.inputs[0].afterSequence, undefined);
+});

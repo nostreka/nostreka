@@ -471,11 +471,11 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       if (!access.get(id) || now - v.touched > 90_000) close(v);
     }
   }, 1500);
-  function closeAll() {
+  function closeAll(keepCache = false) {
     firstShell.resolve();
     for (const v of views.values()) close(v);
     app.dispose();
-    for (const id of [...pool.hosts.keys()]) pool.detach(id);
+    for (const id of [...pool.hosts.keys()]) pool.detach(id, keepCache ? { keepCache: true } : undefined);
   }
   return {
     open, request, hostLoad, resolve: app.resolve, stopListedThread: app.stopListedThread,
@@ -505,9 +505,9 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     },
     navigation: () => ({ ...navigation(), revision }),
     revoke(id) { for (const v of views.values()) if (v.client.id === id) close(v); },
-    dispose() {
+    dispose({ revoked = false } = {}) {
       clearInterval(clean);
-      closeAll();
+      closeAll(!revoked);
     },
   };
 }

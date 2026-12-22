@@ -12,6 +12,7 @@ const offline = () => failure(503, t("This computer is offline. Try again when i
   "Ten komputer jest offline. Spróbuj ponownie, gdy się połączy."));
 const ended = () => failure(410, "Reopen this conversation.");
 const navigable = route => route.service === "tet" || route.service === "host";
+const loadLimit = 20_000;
 const storageEnded = () => failure(401, "Storage access ended.");
 const serviceFor = route => ["tet", "spaces", "space"].includes(route.mode) || route.originRef ? "tet" : "host";
 
@@ -239,8 +240,15 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const { id } = value;
     Object.assign(views.get(id), { reserved: true, space });
     // An existing thread takes a message only once its model is known.
-    for (let { loading } = value.state; threadId && loading; loading = value.state?.loading ?? loading) {
-      ({ value } = await post("poll", { id, after: value.version, seen: value.revision }, signal));
+    const limit = AbortSignal.timeout(loadLimit);
+    try {
+      for (let { loading } = value.state; threadId && loading; loading = value.state?.loading ?? loading) {
+        ({ value } = await post("poll", { id, after: value.version, seen: value.revision }, AbortSignal.any([limit, ...(signal ? [signal] : [])])));
+      }
+    } catch (error) {
+      void post("close", { id }).catch(() => {});
+      if (!limit.aborted || signal?.aborted) throw error;
+      throw failure(503, t("This conversation didn’t load in time. Try again.", "Rozmowa nie wczytała się na czas. Spróbuj ponownie.") + draftStays());
     }
     return id;
   }
@@ -1122,7 +1130,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return data.value;
   }
   return { start, post, target, leave, lockLabel, unavailable, navigation, hostLoad, guidance,
-    replyHost, spaceOf: archive => historyRow(archive)?.spaceId,
+    replyHost, homeGrant: () => grants("tet")[0]?.route.grant, spaceOf: archive => historyRow(archive)?.spaceId,
     defaultHost: () => defaultHost(client.id, trusted),
     saveDefaultHost: environmentId => saveDefaultHost(client.id, trusted, environmentId),
     // Until its first reply, a granted computer can still turn out to be the chosen one.

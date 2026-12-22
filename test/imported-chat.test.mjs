@@ -148,8 +148,8 @@ async function openPortal(t, { tet, work }) {
 // One browser tab running the page's own code for opening, drafts and sending. A reload keeps only what was sealed.
 function tab({ portal, sealed, state }) {
   const web = readFileSync(new URL("../build/seszat/web/page/web.js", import.meta.url), "utf8");
-  const names = "draftKey|draft|edit|storeDraft|keepReply|replyScope|sealReply|sendKey|saveSend|recoverSend|submit|settle|modes|chatModesKey|autoTiersKey|openArchive|open";
-  const code = [...web.matchAll(new RegExp(`^(?:async )?function (?:${names})\\([\\s\\S]*?^}|^const (?:uncertain|continuing) = [\\s\\S]*?;$`, "gm"))].join("\n");
+  const names = "draftKey|draft|edit|storeDraft|moveDraft|replyScope|sealReply|sendKey|saveSend|recoverSend|submit|settle|modes|chatModesKey|autoTiersKey|openArchive|open";
+  const code = [...web.matchAll(new RegExp(`^(?:async )?function (?:${names})\\([\\s\\S]*?^}|^const (?:uncertain|continuing|importedChat|filled) = [\\s\\S]*?;$`, "gm"))].join("\n");
   const memory = {}, element = {};
   const storage = { getItem: k => memory[k] ?? null, setItem: (k, v) => { memory[k] = v; }, removeItem: k => delete memory[k] };
   return runInNewContext(code + `
@@ -284,6 +284,30 @@ test("text written after an unconfirmed reply survives a reload", { timeout: 20_
   assert.equal(page.text(), "NEW");
   await page.send();
   assert.deepEqual(texts(work), ["Pierwsza", "NEW"]);
+});
+
+// Catches a sent draft coming back in the other view of the same chat, from where it would go out as a new message.
+test("an imported chat and its continuation share one draft in the same tab", { timeout: 20_000 }, async t => {
+  const { tet } = importedHome(t);
+  const work = workHost(t);
+  const page = tab(await openPortal(t, { tet, work }));
+  await page.show(chat());
+  page.type("Pierwsza");
+  const { threadId } = await page.send();
+  work.list();
+  await page.show(chat());
+  page.type("Druga");
+  await page.show({ environmentId: "laptop", threadId, archive });
+  assert.equal(page.text(), "Druga");
+  await delay(20);
+  await page.send();
+  // A search result opens the archive at an old message.
+  await page.show({ mode: "thread", originRef: { ...archive, messageId: "m3" } });
+  assert.equal(page.text(), "");
+  page.type("Trzecia");
+  await page.show({ environmentId: "laptop", threadId, archive });
+  assert.equal(page.text(), "Trzecia");
+  assert.deepEqual(texts(work), ["Pierwsza", "Druga"]);
 });
 
 // Catches personal instructions reaching an isolated Space, and a reply slipping into an archived one.

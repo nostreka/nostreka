@@ -233,7 +233,13 @@ async function signIn(begin) {
   }
 }
 
+// An imported chat has one draft, unconfirmed send and set of files, wherever it is open: at the home or in the thread that continues it.
+const importedChat = ({ mode, archive, originRef }) => !!portal && mode !== "tet" && (archive ?? originRef);
+const filled = d => !!d && !!(d.text || d.files?.length || d.quote || d.source || d.point || d.reply);
+
 function draftKey(route) {
+  const chat = importedChat(route);
+  if (chat) return slot + ".draft." + JSON.stringify(["chat", chat.source, chat.environmentId, chat.threadId, portal.homeGrant()]);
   // Keep the existing Personal draft for Tet, including its pending send.
   const tet = route.mode === "tet";
   const origin = tet ? undefined : route.originRef;
@@ -250,6 +256,15 @@ function draft(key = view.draft) {
   if (portal) return { text: "" };
   const { files, point, reply, quote, source } = JSON.parse(sessionStorage.getItem(key + ".context") || "{}");
   return { files, point, reply, quote, source, text: sessionStorage.getItem(key) || "" };
+}
+
+function moveDraft(from, to, route) {
+  drafts.set(to, drafts.get(from));
+  drafts.delete(from);
+  const pending = sessionStorage.getItem(sendKey({ draft: from, route }));
+  if (!pending) return;
+  sessionStorage.setItem(sendKey({ draft: to, route }), pending);
+  sessionStorage.removeItem(sendKey({ draft: from, route }));
 }
 
 function clearDraft(key) {
@@ -282,18 +297,11 @@ function storeDraft(next) {
 }
 
 // An unsent reply to an imported chat survives a reload of a trusted browser, sealed like a Space document.
-// The chat keeps one draft together with its unconfirmed send, also after a work host continues it.
-// Only an answer from the engine that this exact text arrived removes them.
-function replyScope(archive) {
-  const route = { mode: "thread", originRef: archive };
-  try { portal.target(route); } catch { return; }
-  return slot + ".reply." + JSON.stringify([archive.source, archive.environmentId, archive.threadId, route.grant]);
-}
-
+// Only an answer from the engine that this exact text arrived removes it and its unconfirmed send.
 function sealReply({ sealed, draft, pending }) {
   if (!sealed) return;
   const text = drafts.get(draft)?.content.text;
-  void replyDraft(sealed, text ? { text, pending } : null);
+  void replyDraft(draft, text ? { text, pending } : null);
 }
 
 function replyDraft(scope, value) {
@@ -938,13 +946,13 @@ async function submit(active, method, params, call) {
   if (active.sending || active.checking) throw uncertain();
   const operationId = crypto.randomUUID();
   // An unconfirmed reply to an imported chat goes out again under its own IDs, so the host can only accept it once.
-  const previous = active.sealed && active.pending?.checkpoint && !active.pending.edited ? active.pending : null;
+  const previous = active.repeats && active.pending?.checkpoint && !active.pending.edited ? active.pending : null;
   saveSend(active, previous ?? { operationId, method, grant: active.route.grant });
   active.sending = true;
   let prepared = false;
   try {
     const checkpoint = await call("prepareSend", { operationId, method, targetEnvironmentId: params.targetEnvironmentId,
-      ...(active.sealed && { repeat: previous?.checkpoint }), ...(continuing(active) && { bytes: params.files.reduce((sum, { file }) => sum + file.size, 0) }) });
+      ...(active.repeats && { repeat: previous?.checkpoint }), ...(continuing(active) && { bytes: params.files.reduce((sum, { file }) => sum + file.size, 0) }) });
     if (checkpoint.operationId !== operationId || !opening.hidden) throw new DOMException("View changed", "AbortError");
     prepared = true;
     saveSend(active, { ...active.pending, operationId, checkpoint });
@@ -958,7 +966,7 @@ async function submit(active, method, params, call) {
       throw error;
     }
     active.sending = false;
-    if (active.sealed) return await settle(active, error, previous, call);
+    if (active.repeats) return await settle(active, error, previous, call);
     const result = await recoverSend(active);
     if (result) return result;
     throw uncertain();
@@ -1121,9 +1129,14 @@ async function open(route, { reconnect = false, background = reconnect } = {}) {
   if (portal && route.threadId && !route.parentThreadId) {
     route.archive ??= portal.navigation().threads.find(row => row.environmentId === route.environmentId && row.threadId === route.threadId)?.originRef;
   }
-  const imported = portal && (route.archive ?? (route.originRef?.source === "backup" ? route.originRef : undefined));
-  const sealed = imported && replyScope(imported);
-  const kept = sealed && !drafts.get(draftKey(route))?.content.text && await replyDraft(sealed);
+  const imported = !!importedChat(route);
+  const key = draftKey(route);
+  const kept = imported && !drafts.has(key) && await replyDraft(key);
+  if (imported && !kept && !filled(drafts.get(key)?.content)) {
+    // While the home was away, the same thread opened as an ordinary one. Its draft belongs to the chat.
+    const plain = draftKey({ ...route, archive: undefined });
+    if (plain !== key && filled(drafts.get(plain)?.content)) moveDraft(plain, key, route);
+  }
   const saved = portal ? drafts.get(draftKey(route)) ?? {} :
     JSON.parse(sessionStorage.getItem(draftKey(route) + ".context") || "{}");
   const { chatModes, autoTiers } = route.environmentId ? modes(route.environmentId) : {};
@@ -1169,16 +1182,16 @@ async function open(route, { reconnect = false, background = reconnect } = {}) {
     !m.added && !m.adopted && m.thread?.environmentId === route.environmentId && m.thread?.threadId === rootThreadId) :
     last?.fromTet && current.environmentId === route.environmentId && (current.parentThreadId || current.threadId) === rootThreadId);
   view = { route, id: value.id, controller: new AbortController(), draft: draftKey(route), choice: saved.choice,
-    fromTet, sealed,
+    fromTet, sealed: imported, repeats: imported,
     binary: value.binary === true, checkpoint: value.checkpoint === true, archive };
   if (view.checkpoint) view.pending = JSON.parse(sessionStorage.getItem(sendKey(view)) || "null") ?? kept?.pending;
-  if (kept) drafts.set(view.draft, { ...saved, content: { ...saved.content, text: kept.text }, grant: route.grant });
+  if (kept) drafts.set(view.draft, { content: { text: kept.text } });
   // Bind answers and their File objects to the same in-memory account, grant and
   // conversation as the message. A channel reconnect replaces only the view.
   if (portal) {
     view.answers = saved.answers ?? new Map();
     view.cursor = saved.cursor ?? {};
-    if (!saved.answers) storeDraft(draft());
+    storeDraft(draft());
   }
   if (view.pending && !view.pending.checkpoint) saveSend(view, null);
   sessionStorage.setItem(slot + ".route", JSON.stringify(route));
@@ -1230,7 +1243,12 @@ async function observeArchive(active) {
       page = undefined;
       if ([401, 403, 404].includes(error.status)) {
         // Access to the home ended. Its messages must not outlive it on screen.
+        const from = active.draft;
+        void replyDraft(from, null);
+        active.sealed = false;
         active.archive = active.route.archive = undefined;
+        active.draft = draftKey(active.route);
+        if (drafts.has(from)) moveDraft(from, active.draft, active.route);
         return show();
       }
       // A dropped connection keeps them. The next pass opens a fresh view of the home.
@@ -1553,7 +1571,6 @@ bind(async (method, params) => {
       const key = draftKey(route);
       publish({ type: "flushDraft" });
       const content = draft();
-      const filled = d => d.text || d.files?.length || d.quote || d.source || d.point || d.reply;
       const move = async () => {
         const switched = await open(route);
         // The last computer chosen for a new thread is the default next time.

@@ -204,7 +204,7 @@ function reminderRows(rows) {
   return rows.map(row => {
     const { id, title, task, onlyNews, repeat, status, risk } = row;
     const pause = status === "active";
-    const schedule = repeat ? weekdays.filter((_, i) => repeat.days.includes(i + 1)).join(", ") +
+    const schedule = repeat ? (repeat.days.length === 7 ? t("Every day", "Codziennie") : weekdays.filter((_, i) => repeat.days.includes(i + 1)).join(", ")) +
       " · " + repeat.time + " " + repeat.timeZone : date(row.at);
     async function change(action, reminder) {
       let updated;
@@ -229,11 +229,12 @@ function reminderRows(rows) {
       el("div", "row wrap",
         task && button(t("Do it now", "Zrób teraz"), async () => {
           await request("changeReminder", { id, action: "run", revision: row.revision });
+          item.append(started);
           started.textContent = t("Started. The result will arrive in your conversation with Tet.", "Rozpoczęte. Wynik przyjdzie w rozmowie z Tetem.");
         }),
         button(pause ? t("Pause", "Wstrzymaj") : t("Resume", "Wznów"), () => change(pause ? "pause" : "resume")),
         button(t("Edit", "Edytuj"), () => editReminder(row, change)),
-        button(cancel, () => confirm(cancel + "?", [el("p", "", title)], cancel, () => change("cancel"), true), "danger")), started);
+        button(cancel, () => confirm(cancel + "?", [el("p", "", title)], cancel, () => change("cancel"), true), "danger")));
     return item;
   });
 }

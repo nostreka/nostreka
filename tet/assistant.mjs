@@ -742,8 +742,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       "Nobody is watching. Do the whole task now and ask only for a decision or an approval you cannot go on without.\n\n" +
       "The task:\n" + brief + "\n\n" +
       "Your summary is the message the person reads. Write it in the language of the task, like a friend who knows the subject: the most useful " +
-      "thing first, with its date, place and links in Markdown, then what you could not confirm. It may take up to 2,000 characters here. " +
-      "Leave out how you searched. Put details that do not fit into one document. " +
+      "thing first in bold, with its date, place and links in Markdown, then one or two others at most, then in one sentence what you could not confirm. " +
+      "Use short sentences and paragraphs, about 500 to 900 characters. Only a report the task asks for may be longer, up to 2,000, with the rest in one document. " +
+      "Leave out how you searched. " +
       (onlyNews ? "They want to hear only about something new or worth telling. When there is nothing, set quiet to true. "
         : "They want a message after every run, also when nothing is new or something failed. Then say so briefly. ") +
       "In verified and notVerified leave what your next run needs for comparing: what you have already told, exact states with dates and sources, and gaps.\n" +

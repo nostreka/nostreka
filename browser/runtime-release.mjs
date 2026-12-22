@@ -39,12 +39,14 @@ function signed(bytes, key) {
 async function main(mode, spec, input, output) {
   if (mode === "sign-pinned") {
     // The protected release job signs only reviewed, qualified inputs from this checkout.
-    const { build, worker, firefox } = JSON.parse(readFileSync(new URL("./qualified.json", import.meta.url)));
-    const ai = Number(process.env.AI_BUILD);
-    const data = runtime(build, { min: ai, max: ai }, worker, firefox);
+    const { build, minAiBuild, worker, firefox } = JSON.parse(readFileSync(new URL("./qualified.json", import.meta.url)));
+    // A host must be able to install this runtime before it switches AI builds.
+    const ai = { min: minAiBuild, max: Number(process.env.AI_BUILD) };
+    const data = runtime(build, ai, worker, firefox);
     const key = readFileSync(new URL("../updates/nostreka-ai.pub.pem", import.meta.url), "utf8");
     const envelope = signed(Buffer.from(JSON.stringify(data)), Buffer.from(process.env.NOSTREKA_AI_SIGNING_KEY_B64, "base64"));
-    validate(envelope, { key, build: ai });
+    validate(envelope, { key, build: ai.min });
+    validate(envelope, { key, build: ai.max });
     writeFileSync("latest.json", JSON.stringify(envelope) + "\n", { flag: "wx" });
     return;
   }

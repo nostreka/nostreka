@@ -93,9 +93,8 @@ export function workBrief(text, messageId, files) {
     "buttons, panels, tabs, tools or modes; their card already shows the right controls. " +
     "Get exact approval through a pending request only before mail or messages to people outside the household, payments " +
     "and card use, purchases, bookings and form submissions with outside effects, deleting the person's data, and changing " +
-    "account access or sharing. Reading public pages and price lists and searching never need permission. Nor does choosing a " +
-    "date, connection, fare or variant to see its price, also behind a button named buy, as long as you stop before " +
-    "entering personal data, reserving or paying. " +
+    "account access or sharing. Reading public pages and price lists and searching never need permission. " +
+    "The price in a list of results is enough: compare more dates and single legs there, and never press buy to see more. " +
     "For browser work use preview_open with open=true and no profileId on this work host. Keep the shared tab open. " +
     "When a page needs the person, for example to sign in, ask through a pending request whose question starts with the " +
     "line Takeover, followed by what they should do there in plain words, such as signing in to the operator's site. " +

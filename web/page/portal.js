@@ -204,8 +204,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const stays = t(" Your draft stays here.", " Szkic zostaje tutaj.");
     if (!executors.length) throw failure(503, t("This browser has no access to a computer that can answer. Unlock Fleet with your passphrase to add access.",
       "Ta przeglądarka nie ma dostępu do komputera, który może odpowiedzieć. Odblokuj Fleet hasłem, żeby go dodać.") + stays);
-    if (!chosen && !host) return null;
-    if (!host?.request || !environment?.ready) {
+    const ready = host?.request && environment?.ready;
+    // As with a new thread, ask which computer to use when the default is missing or away and another one is there.
+    if (!ready && !live && executors.some(h => h.request && h.nav?.environments.some(e => e.ready))) return null;
+    if (!ready) {
       const name = host && (names.get(host.route.host) ?? environment?.name);
       throw failure(503, (name ? name + t(" is offline.", " jest offline.") :
         live ? t("The computer with this conversation is offline or access has ended.", "Komputer z tą rozmową jest offline lub dostęp wygasł.") :

@@ -619,7 +619,7 @@ To restore on a fresh installation with the home stopped:
 1. Copy `home/tet.sqlite` to `<tet-dir>/tet.sqlite` and `home/tasks.db` to `<tet-dir>/tasks/tasks.db`. Use private directories and files (0700 and 0600) with no old SQLite journals. Open only the restored copies.
 2. Keep the same owner and home environment ID. For a local home, restore `$NOSTREKA_HOME/userdata/environment-id` before setup. You can recover the ID with `SELECT home FROM tet_owner` on the restored database. Recreate private configuration and reconnect Space storage separately.
 3. Run `nostreka-ai restore-threads /path/to/Backup [TET_DIR]` before starting the home. The default destination is `$NOSTREKA_HOME/userdata/secrets/tet`.
-4. Start the home, sign in and pair devices again. Find a conversation in History, open its files or reply from a desktop with a work host. A reply starts a new thread with the archived exchange as context. Native sessions do not resume.
+4. Start the home, sign in and pair devices again. Find a conversation in History, open its files or reply from a desktop or the web app with access to a work host. A reply starts a new thread with the last archived messages and their files as context. The archived chat then opens as that thread. Native sessions do not resume.
 
 ## Open conversations on the web
 

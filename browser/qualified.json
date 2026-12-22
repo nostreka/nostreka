@@ -1,5 +1,6 @@
 {
-  "build": 1,
+  "build": 2,
+  "minAiBuild": 875,
   "worker": {
     "url": "https://github.com/nostreka/remote-tabs/releases/download/browser-1/worker.tar.gz",
     "size": 15592755,

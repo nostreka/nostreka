@@ -696,22 +696,24 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         await assistant.pages.prune();
         signal.throwIfAborted();
         if (!granted(home) || lib.space(s).archived) fail(403, "Access changed.");
-        const { claims, revision } = assistant.pages.view(s, { forOwner: true });
+        // Removing an entry and undoing that need no model and send nothing to the conversation.
+        if (p.restore !== undefined) await assistant.pages.restore(s, p.restore);
+        const visible = () => assistant.pages.view(s, { forOwner: true });
+        // Older clients ask for a removal as a correction without replacement text.
+        const removal = p.remove ?? (p.replacement === null ? p.id : undefined);
+        if (removal !== undefined) {
+          if (!visible().claims.some(c => c.id === removal)) fail(409, "Memory changed.");
+          assistant.pages.withdraw(removal);
+        }
+        const { claims, revision } = visible();
         const canCorrect = assistant.pages.canCorrect(s);
-        if (p.id !== undefined) {
+        if (p.id !== undefined && removal === undefined) {
           if (!canCorrect) fail(403, "Memory updates unavailable.");
           const claim = claims.find(c => c.id === p.id);
           if (!claim) fail(409, "Memory changed.");
-          const pl = p.language === "pl";
-          let text;
-          if (p.replacement === null) {
-            text = pl ? `Poprawka: wycofuję tę informację. Usuń ją z pamięci: „${claim.text}”` :
-              `Correction: I retract this information. Remove it from memory: “${claim.text}”`;
-          } else {
-            if (typeof p.replacement !== "string" || !p.replacement.trim()) fail(400, "Enter a correction.");
-            text = pl ? `Poprawka do „${claim.text}”: ${p.replacement.trim()}` :
-              `Correction to “${claim.text}”: ${p.replacement.trim()}`;
-          }
+          if (typeof p.replacement !== "string" || !p.replacement.trim()) fail(400, "Enter a correction.");
+          const text = p.language === "pl" ? `Poprawka do „${claim.text}”: ${p.replacement.trim()}` :
+            `Correction to “${claim.text}”: ${p.replacement.trim()}`;
           return conversation.submit(s, "tet", { text, commandId: p.commandId, visibleThreads: [] },
             signal, assistant, true, { correction: claim.id });
         }

@@ -1149,6 +1149,9 @@ function showFile(file) {
     image.alt = file.name;
     image.src = url;
     box.append(image);
+  } else if (type === "application/pdf" && !navigator.pdfViewerEnabled) {
+    box.append(el("p", "empty", t("This browser can’t show PDF files. Save a copy to open it.",
+      "Ta przeglądarka nie pokazuje plików PDF. Zapisz kopię, aby go otworzyć.")));
   } else if (type === "text/html" || type === "application/pdf") {
     const frame = el("iframe");
     frame.title = file.name;

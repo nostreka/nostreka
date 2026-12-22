@@ -1005,7 +1005,7 @@ function load(browser, view) {
   if (browser.currentURI?.specIgnoringRef === url) return setBrowserSurface(browser, view);
   if (view.loading === url) return;
   view.loading = url;
-  if (!view.attachmentId && !view.mode && view.threadId && !view.originRef) {
+  if (!view.attachmentId && !view.mode && view.threadId) {
     const owner = ownerOf(view);
     if (owner && !owner.denied && owner.environmentId) {
       broker("warm", { environmentId: owner.environmentId, threadId: view.threadId, focusId: view.focusId }).catch(() => {});
@@ -1356,7 +1356,9 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return;
     }
     case "chooseProject":
-      if ((tab || view.tetParent) && !view.parentThreadId && !view.threadTab && !view.originRef) return chooseProject(owner, entry);
+      // A home that runs the reply itself takes no project.
+      if ((tab || view.tetParent) && !view.parentThreadId && !view.threadTab && (!view.originRef || view.threadId || contactOwner))
+        return chooseProject(owner, entry);
       break;
     case "openTetTab":
       if (!tab) {
@@ -1950,8 +1952,8 @@ async function openReference(win, { ref, spaceId, contact, document }) {
   if (ref.source === "seszat") return openThread(win, hostFor(ref.environmentId), ref.threadId, ref.messageId);
   if (["chatgpt", "backup"].includes(ref.source)) {
     let owner = homeHost();
-    if (ref.source === "backup" && contactOwner) {
-      const row = catalog.history.find(row => row.ref.source === "backup" &&
+    if (contactOwner) {
+      const row = catalog.history.find(row => row.ref.source === ref.source &&
         row.ref.environmentId === ref.environmentId && row.ref.threadId === ref.threadId);
       const worker = hostFor(row?.live?.environmentId ?? ref.environmentId);
       owner = canDraft(worker) ? worker : allHosts().find(canDraft) ?? owner;
@@ -3480,9 +3482,11 @@ function installThreadMenu(win, locale) {
     const current = () => tab.isConnected && !tab.closing && viewFor(tab) === view && ownerOf(view) === owner &&
       owner.ready && view.threadId === threadId && owner.threads.has(threadId);
     const canOrganize = () => current() && owner.threadMenu?.operate && !owner.threads.get(threadId).readOnly &&
-      !view.sending && !view.resuming && !closing.has(view) && !view.originRef &&
+      !view.sending && !view.resuming && !closing.has(view) &&
       !catalog?.spaces.some(space => space.id === spaceOf(view) && space.archived);
     const writable = () => canOrganize() && !owner.threads.get(threadId).recipient;
+    // The home ties an imported chat to this thread for good. Without it here, nobody could reply to that chat again.
+    const tied = !!view.originRef;
     function organize(type, fields) {
       if (!canOrganize()) throw new Error("Conversation changed");
       return dispatch(owner, { type, threadId, ...fields });
@@ -3573,7 +3577,7 @@ function installThreadMenu(win, locale) {
       });
       if (edit && owner.threadMenu.move) action(section, pl ? "Zmień lokalizację roboczą…" : "Change working location…",
         () => chooseProject(owner, { win, tab, view }), !idle || !!settledAt);
-      if (edit && owner.threadMenu.handoff && !thread.fenced) action(section, pl ? "Kontynuuj na innym komputerze…" : "Continue on another machine…", async () => {
+      if (edit && owner.threadMenu.handoff && !thread.fenced && !tied) action(section, pl ? "Kontynuuj na innym komputerze…" : "Continue on another machine…", async () => {
         const { options } = await send("threadHandoff.options");
         if (!writable()) return;
         const target = chooseHandoff(win, title, options, pl);
@@ -3595,7 +3599,7 @@ function installThreadMenu(win, locale) {
         await send("thread.archive");
         if (settledAt) closeSettled(owner, thread, { includeInspectors: true });
       }, !idle);
-      action(section, pl ? "Usuń" : "Delete", async () => {
+      if (!tied) action(section, pl ? "Usuń" : "Delete", async () => {
         if (!prompt.confirm(win, pl ? "Usuń wątek" : "Delete thread", pl
           ? `Usunąć wątek „${title}”?\nHistoria rozmowy zostanie trwale usunięta.`
           : `Delete thread "${title}"?\nThis permanently clears conversation history for this thread.`)) return;

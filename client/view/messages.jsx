@@ -64,7 +64,7 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
       <div dir="auto">{text}</div>
     </article>;
   }
-  const group = historical && flags.recordKind === "group-chat";
+  const { group } = message;
   const active = !historical && !flags.isDocument;
   const kind = flags.isDocument ? "document-part" : group ? "participant" :
     active && message.agent ? "peer" : message.role;

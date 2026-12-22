@@ -65,13 +65,15 @@ export function taskLink(href) {
 }
 
 function target(href, links) {
-  if (!href || !links) return;
-  const task = taskLink(href);
+  if (!href) return;
+  const task = links && taskLink(href);
   if (task) return { action: task };
+  // Older messages of an imported chat have no files or threads to open, but a web address still works.
   if (/^https?:\/\//i.test(href) && URL.canParse(href)) {
     const url = new URL(href);
     if (!url.username && !url.password) return { action: () => request("openLink", { url: url.href }) };
   }
+  if (!links) return;
   if (links.openDocument && !href.startsWith("#")) {
     const position = documentLink(href, links.path, links.project);
     if (position) return { icon: FileText, action: () => links.openDocument(position) };

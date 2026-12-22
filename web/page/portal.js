@@ -613,7 +613,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (action === "open") {
       const id = crypto.randomUUID();
       views.set(id, { host, id: value.id, spaceId: data.spaceId || "personal",
-        archive: archive ?? (data.originRef?.source === "backup" ? data.originRef : undefined) });
+        archive: archive ?? (["chatgpt", "backup"].includes(data.originRef?.source) ? data.originRef : undefined) });
       value.id = id;
       // Later sends keep these rules even if the home goes away first. A missing Space is reported then.
       if (archive) try { chatSpace(views.get(id)); } catch {}

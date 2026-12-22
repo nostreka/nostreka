@@ -20,8 +20,11 @@ import { AUTO_TIERS, availableMode, modeChoice, picker } from "./models.mjs";
 const personal = { id: "personal", name: "Personal", seesOthers: true, visibleToOthers: true, archived: false };
 const empty = () => ({ messages: [], requests: [], running: false });
 const direct = v => v.mode === "thread" && !v.originRef;
+// An imported chat keeps its origin after a reply. The thread that continues it is as live as any other.
+const hasThread = v => v.mode === "thread" && !!v.ref;
 const supportedProvider = p => (p.driver === "codex" || p.driver === "claudeAgent" || p.driver === "antigravity") &&
   p.enabled && p.installed && p.availability !== "unavailable" && !p.applicationOnly;
+const imported = v => ["chatgpt", "backup"].includes(v.originRef?.source);
 const isDocument = page => page?.recordKind === "page" || page?.recordKind === "library";
 const threadKey = ({ environmentId, threadId }) => JSON.stringify([environmentId, threadId]);
 const reactions = new Set(["👍", "👎", "❤️", "👀", "🤔", "😂"]);
@@ -168,7 +171,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     return ref?.source === "seszat" && same(catalog?.contact, ref);
   }
   function guidanceHome(v) {
-    if (!catalog || v.originRef || readOnly(v) || v.parentThreadId) return;
+    if (!catalog || (v.originRef && !hasThread(v)) || readOnly(v) || v.parentThreadId) return;
     if (v.mode === "tet" || v.mode === "guidance") {
       if (v.ref && !contactRef(v.ref)) return;
     } else if (v.mode !== "thread" || currentSpace(v) !== "personal" || v.live.modelLocked) return;
@@ -365,28 +368,32 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     }
     return host.client.threads.stop(threadId);
   }
+  // A chat continued on a work host only gets its older messages from the home.
   function needsHome(v) {
-    return v.mode !== "thread" || v.originRef || currentSpace(v) !== "personal";
+    return v.mode !== "thread" || currentSpace(v) !== "personal" || (v.originRef && !(v.ref && pairedArchive(v)));
   }
   function pairedArchive(v) {
-    return v.originRef?.source === "backup" && (homeConfig?.remote || catalog?.tetOnly);
+    return imported(v) && (homeConfig?.remote || catalog?.tetOnly);
+  }
+  // An older home sends no context for a ChatGPT conversation and refuses to continue it.
+  function canContinue(v) {
+    return !!v.prefix && !isDocument(v.prefix) && !!(v.ref || v.prefix.context);
   }
   function readOnly(v) {
     return !!(v.live.readOnly || catalog?.spaces.find(item => item.id === currentSpace(v))?.archived ||
-      isDocument(v.prefix) || (pairedArchive(v) && !granted(hosts.get(v.environmentId))) ||
-      (v.originRef?.source === "backup" && !v.prefix) ||
-      (v.originRef?.source === "chatgpt" && (!v.prefix || homeConfig?.remote)));
+      isDocument(v.prefix) || (imported(v) && !v.prefix) ||
+      (pairedArchive(v) && !(canContinue(v) && granted(hosts.get(v.environmentId)))));
   }
   // The home cannot run threads. A client with its own work host may still reply there and take this chat along.
   function continuable(v) {
-    return pairedArchive(v) && !!v.prefix && !isDocument(v.prefix) && !v.live.readOnly &&
+    return pairedArchive(v) && canContinue(v) && !v.live.readOnly &&
       !catalog?.spaces.find(item => item.id === currentSpace(v))?.archived;
   }
   // Only versions of the same view with unchanged access may share a live preview.
   // The host independently evaluates the actual provider policy on every request.
   function threadRead(v) {
     const host = hosts.get(v.environmentId);
-    const thread = direct(v) && v.stream?.projection()?.thread;
+    const thread = hasThread(v) && v.stream?.projection()?.thread;
     const instanceId = v.live.activeModel?.instanceId ?? thread?.modelSelection?.instanceId;
     const allowed = thread && thread.id === v.ref?.threadId && v.stream.threadId === thread.id &&
       host?.ready && granted(host) && host.readThreadResource && host.threadReadSignal && !host.threadReadSignal.aborted &&
@@ -438,7 +445,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   }
   function editorFor(v) {
     if (!home || homeOffline || !homeConfig?.remote || !catalog?.available ||
-        !guidanceHome(v)?.remote || v.contactOffline || v.originRef || readOnly(v) ||
+        !guidanceHome(v)?.remote || v.contactOffline || readOnly(v) ||
         !catalog.spaces.some(s => s.id === currentSpace(v) && !s.archived)) return;
     return [...editors.values()].find(({ guidance }) =>
       guidance.homeEnvironmentId === catalog.homeEnvironmentId && guidance.spaceId === currentSpace(v));
@@ -485,7 +492,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       if (editorFor(v)) return [{ name: catalog.spaces.find(s => s.id === currentSpace(v)).name, unified: true }];
       return;
     }
-    if ((!tet && v.mode !== "thread" && v.mode !== "guidance") || !granted(host) || v.originRef || readOnly(v)) return;
+    if ((!tet && v.mode !== "thread" && v.mode !== "guidance") || !granted(host) || (v.originRef && !hasThread(v)) || readOnly(v)) return;
     const owner = home ? hosts.get(catalog?.homeEnvironmentId) : host;
     if (!localOwner(owner, !!home)) return;
     if (tet) {
@@ -498,7 +505,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (!home && hasStandaloneLibrary(host)) return [{ name: host.name, unified: true, standalone: true }];
   }
   function ownsConversation(v, host) {
-    const thread = direct(v) && v.stream?.projection()?.thread;
+    const thread = hasThread(v) && v.stream?.projection()?.thread;
     return !!(thread && v.ref?.threadId === thread.id && v.stream.threadId === thread.id &&
       host?.ready && granted(host) && host.threads.has(thread.id) && !host.threads.get(thread.id).nested &&
       (thread.ownerSubject == null || thread.ownerSubject === host.person?.subject) &&
@@ -585,9 +592,9 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       localFiles: !!homeConfig?.socket && localOwner(hosts.get(catalog?.homeEnvironmentId), true) &&
         (catalog?.spaces.find(s => s.id === spaceId)?.storageHostId ?? catalog?.defaultStorageHostId ?? catalog?.homeEnvironmentId) === catalog?.homeEnvironmentId,
     };
-    const archive = ["chatgpt", "backup"].includes(v.originRef?.source);
+    const archive = imported(v);
     const { modelSelection, activeModel, ...live } = v.live;
-    const inspectable = direct(v) && !!v.stream;
+    const inspectable = hasThread(v) && !!v.stream;
     if (live.modelLocked && host?.config) live.model = modelLabel(host.config, modelSelection);
     const owner = ownsConversation(v, host);
     const current = owner && host.threads.get(v.ref.threadId);
@@ -634,10 +641,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       jobs: v.panel.jobs?.filter(job => visible(job) && !matters?.some(m => same(m.thread, job.ref))),
       notifications: v.panel.notifications?.filter(visible),
       unreadEvents: v.mode === "tet" ? catalog?.unreadEvents : undefined,
-      recordKind: v.prefix?.recordKind, archived: live.archived ?? v.prefix?.archived,
+      recordKind: hasThread(v) || v.prefix?.recordKind === "conversation" ? undefined : v.prefix?.recordKind, archived: live.archived ?? v.prefix?.archived,
       ...choiceFor(v, host).view,
       loading: v.contactOnly ? v.contactOffline === undefined : !!v.ref && (direct(v) || !!v.stream) && !modelSelection && !live.error,
-      title: v.mode === "tet" ? "Tet" : v.prefix?.title || live.title || host?.threads.get(v.ref?.threadId)?.title || "New conversation",
+      title: v.mode === "tet" ? "Tet" : host?.threads.get(v.ref?.threadId)?.title || v.prefix?.title || live.title || "New conversation",
       host: host?.name || "Seszat", spaceId, spaces: catalog?.spaces ?? [personal],
       environmentId: v.environmentId, threadId: v.ref?.threadId ?? v.originRef?.threadId,
       projectId, project: host?.projects.find(p => p.id === projectId)?.title || (v.originRef?.source === "backup" ? "Nostreka" : archive ? "ChatGPT" : "No project"),
@@ -653,7 +660,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       libraryRevision: v.mode === "spaces" ? (spaceId === "personal" ? personalFiles : libraryRevision) : undefined,
       messages: (v.prefix?.messages || []).concat(live.messages.map(message => {
         if (message.eventId) return { ...message, files: messageFiles(v, message) };
-        if (message.queuedRunId && direct(v) && host?.config) {
+        if (message.queuedRunId && hasThread(v) && host?.config) {
           const run = v.stream?.projection()?.runs.find(r => r.id === message.queuedRunId);
           return { ...message, queuedModel: modelLabel(host.config, run?.modelSelection ?? modelSelection) };
         }
@@ -706,6 +713,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     // Imported text, authors and cards are records. Only live messages supply actionable citations.
     for (const message of page.messages) {
       message.historical = true;
+      message.group = page.recordKind === "group-chat";
       message.canReact = false;
       delete message.citations;
     }
@@ -715,7 +723,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     } else {
       v.prefix = page;
       // A home archive can name a continuation on a separately granted host.
-      v.ref = isDocument(page) || (homeConfig.remote && v.originRef?.source === "chatgpt") ? null : page.live;
+      v.ref = isDocument(page) ? null : page.live;
       if (v.ref) v.environmentId = v.ref.environmentId;
     }
   }
@@ -1057,7 +1065,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     homeOffline = false;
     if (!spec || (previous && (spec.owner !== previous.owner || spec.homeEnvironmentId !== previous.homeEnvironmentId))) {
       for (const v of views.values()) {
-        if (needsHome(v)) close(v.id, true);
+        if (v.originRef || needsHome(v)) close(v.id, true);
         else push(v);
       }
       emit("catalog", { catalog: null });
@@ -1304,7 +1312,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       return { ref: liveRef(environmentId, reservedThreadId), create: true };
     }
     const reserve = spaceId !== "personal" || (home && !homeOffline);
-    const archive = pairedArchive(v) ? v.originRef : undefined;
+    const archive = !fork && pairedArchive(v) ? v.originRef : undefined;
     const ref = reserve ? await library("reserve", spaceId, { environmentId, archive }, signal) : liveRef(environmentId);
     return { ref, create: true };
   }
@@ -1424,7 +1432,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (v.contactOnly && view.offline) fail(503, "Tet is offline. Your draft is still here.");
     const host = v.contactOnly ? null : online(hosts, v.environmentId);
     const currentHome = home;
-    const archive = v.originRef?.source === "chatgpt" || (v.originRef?.source === "backup" && !pairedArchive(v));
+    const archive = imported(v) && !pairedArchive(v);
     const chosen = steering ? {} : choiceFor(v, host);
     const modelSelection = chosen.selection;
     const routedComplexity = !steering && !v.ref ? chosen.routedComplexity : undefined;
@@ -1512,7 +1520,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         message.attachments = await outgoing(attachments, host, signal);
         check();
         try {
-          await send(host, ref, message, { ...pending, projectId: v.projectId ?? null, modelSelection, routedComplexity,
+          await send(host, ref, message, { ...pending, title: v.prefix?.title, projectId: v.projectId ?? null, modelSelection, routedComplexity,
             delivery: steering ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
         } catch (error) {
           if (error?.threadIdTaken) fail(409, "This conversation already continues in another window.");
@@ -1896,7 +1904,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
           accessSignal.throwIfAborted();
           ensure(v);
           const projection = stream?.projection();
-          if (!direct(v) || !projection || v.stream !== stream || threadId !== v.ref?.threadId ||
+          if (!hasThread(v) || !projection || v.stream !== stream || threadId !== v.ref?.threadId ||
               projection.thread.id !== threadId || host.generation !== generation ||
               host.client.threads !== thread()) fail(409, "Conversation changed.");
           return projection;
@@ -1915,7 +1923,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       }
       case "workDetail": {
         const stream = v.stream;
-        if (!direct(v) || !stream || stream.threadId !== v.ref?.threadId) fail(404, "Work details unavailable.");
+        if (!hasThread(v) || !stream || stream.threadId !== v.ref?.threadId) fail(404, "Work details unavailable.");
         thread();
         const detail = await stream.workDetail(params.id);
         ensure(v);
@@ -2220,7 +2228,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         if (method === "editQueued") {
           const { text } = params;
           const original = v.stream?.projection()?.messages.find(row => row.id === messageId && row.threadId === v.ref.threadId);
-          if (!direct(v) || !original || typeof text !== "string" || !text.trim() || text.length > 120000 ||
+          if (!hasThread(v) || !original || typeof text !== "string" || !text.trim() || text.length > 120000 ||
               params.original !== message.text || !original.text.startsWith(message.text))
             fail(409, "This message changed. Review the queue.");
           // Keep the host's context links, model selection and attachments on this run.
@@ -2254,7 +2262,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       case "search": return library("search", space, { query: params.query, meaning: true }, AbortSignal.any([signal, access.signal]));
       case "reference": {
         const { ref } = params;
-        if (direct(v) && ref?.source === "seszat" && ref.fileId === undefined &&
+        if (hasThread(v) && ref?.source === "seszat" && ref.fileId === undefined &&
             hosts.get(ref.environmentId)?.threads.get(ref.threadId)?.nested) return resolve(ref, space);
         if (v.contactOnly && ref?.fileId && contactRef(ref)) {
           const file = visibleFile(v, ref);
@@ -2284,7 +2292,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         }
         if (homeConfig?.remote && ref?.source === "seszat" && !contactRef(ref)) {
           if (!ref.fileId) return resolve(ref);
-          if (!direct(v)) fail(403, "Host access is unavailable.");
+          if (!hasThread(v)) fail(403, "Host access is unavailable.");
           return { ref: visibleFile(v, ref).ref, spaceId: space };
         }
         if (catalog) return action("reference", { ref });

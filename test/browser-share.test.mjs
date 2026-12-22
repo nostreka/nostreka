@@ -60,8 +60,9 @@ function windowWithTab(remote, broker = async () => true) {
       io: { newURI: spec => ({ ...uri, spec }) },
       scriptSecurityManager: { createNullPrincipal: () => ({}) },
       uuid: { generateUUID: () => "{" + crypto.randomUUID() + "}" } },
-    Ci: { nsIWebProgressListener: { LOCATION_CHANGE_SAME_DOCUMENT: 1 } },
-    ChromeUtils: { registerWindowActor() {} }, JSWindowActorParent: class {}, setTimeout, clearTimeout,
+    Ci: { nsIWebProgressListener: { LOCATION_CHANGE_SAME_DOCUMENT: 1 },
+      nsIWebNavigation: { LOAD_FLAGS_DISALLOW_INHERIT_PRINCIPAL: 1 } },
+    ChromeUtils: { registerWindowActor() {} }, JSWindowActorParent: class {}, Date, setTimeout, clearTimeout,
     isDevServerURI: () => false, releaseDevServer() {}, broker,
     async startBrowserAccess(target, threadId, runId, access, prepare, personalTab) {
       assert.equal(target, owner);
@@ -162,6 +163,76 @@ for (const remote of [false, true]) {
     assert.equal(tab.linkedBrowser, browser);
     assert.deepEqual(win.gZenWorkspaces.allStoredTabs, original);
     await assert.rejects(request("snapshot"));
+  });
+
+  // Only the requested top-level fragment change can finish a navigation without a new document.
+  test(route + " allows a fresh snapshot after navigating within a page", async () => {
+    const { drop, choose, request, browser, win } = windowWithTab(remote);
+    drop();
+    await setImmediate();
+    await choose("Give control");
+    const { tabId } = await request("snapshot");
+    const location = (uri, isTopLevel = true) =>
+      win.gBrowser.progress.onLocationChange(browser, { isTopLevel }, null, uri, 1);
+    let target;
+    browser.loadURI = uri => { target = uri; };
+    const url = browser.currentURI.spec.replace("#fragment", "#next");
+    const navigation = request("navigate", { url });
+    location(browser.currentURI);
+    location(target, false);
+    await assert.rejects(request("snapshot"));
+    browser.currentURI = browser.browsingContext.currentWindowGlobal.documentURI = target;
+    location(target);
+    assert.equal((await request("status")).loading, false);
+    const result = await navigation;
+    assert.equal(result.loading, false);
+    assert.equal(result.tabId, tabId);
+    await assert.rejects(request("click"));
+    assert.equal((await request("snapshot")).url, "https://example.org/private");
+    await request("click");
+
+    browser.webProgress.isLoadingDocument = true;
+    assert.equal((await request("navigate", { url: url + "2", readiness: "none" })).loading, true);
+    browser.currentURI = browser.browsingContext.currentWindowGlobal.documentURI = target;
+    location(target);
+    assert.equal((await request("snapshot")).loading, true);
+    await choose("Take over");
+    assert.equal((await request("snapshot")).browserAccess, "watch");
+  });
+
+  // A missing location event or a rejected load must not strand the tab across permission changes.
+  test(route + " recovers a stalled navigation without reusing the old document grant", async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    const { drop, choose, request, browser, actor, turn } = windowWithTab(remote);
+    drop();
+    await setImmediate();
+    await choose("Give control");
+    await request("snapshot");
+    const url = browser.currentURI.spec + "2";
+    browser.loadURI = () => {};
+    const navigation = request("navigate", { url });
+    t.mock.timers.tick(2000);
+    assert.equal((await navigation).loading, false);
+    await assert.rejects(request("click"));
+    await request("snapshot");
+    browser.loadURI = () => { throw new Error("load rejected"); };
+    await assert.rejects(request("navigate", { url }), /load rejected/);
+    assert.equal((await request("status")).loading, false);
+    await request("snapshot");
+    browser.loadURI = () => {};
+    await request("navigate", { url, readiness: "none" });
+    await turn("next");
+    await choose("Take over");
+    assert.equal((await request("status")).loading, true);
+    t.mock.timers.tick(2000);
+    assert.equal((await request("status")).loading, false);
+    const principal = browser.browsingContext.currentWindowGlobal.documentPrincipal;
+    principal.originAttributes.privateBrowsingId = 1;
+    await assert.rejects(request("snapshot"));
+    principal.originAttributes.privateBrowsingId = 0;
+    assert.equal((await request("snapshot")).browserAccess, "watch");
+    assert.equal(actor.grant.control, false);
+    await assert.rejects(request("click"));
   });
 
   // An in-flight result cannot escape an explicit privacy pause or revive old input on reconnect.

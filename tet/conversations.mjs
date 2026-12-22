@@ -325,7 +325,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       context.push(["selection", "Shared selection", { text: quote || "", ...(source && { source }) }]);
     }
     if (preview) context.push(["selection", "Preview feedback", preview]);
-    if (kind === "work" && params.requireResult) text = workBrief(text, messageId, files);
+    if (kind === "work" && params.requireResult) text = workBrief(text, messageId, files, params.consultation);
     const message = contextMessage(text, context);
     if (kind === "work" && params.requireResult) message.outputSchema = reportSchema;
     message.attachments = await outgoing(files, home, signal);

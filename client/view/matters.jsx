@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useLayoutEffect, useRef, useState } from "react";
-import { ArrowUpRight, ChevronDown, ChevronUp, Ellipsis, Globe, MessageSquareMore, MessagesSquare, Plus, Reply, Square, X } from "lucide-react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import { ArrowUpRight, Check, ChevronDown, ChevronUp, Ellipsis, Globe, MessageSquareMore, MessagesSquare, Plus, Reply, Square, X } from "lucide-react";
 import { CollapsibleUserMessageBody } from "../t3/TimelineUserMessageRow.jsx";
 import { TimelineRowTimestamp } from "../t3/TimelineRowParts.jsx";
 import { Markdown } from "./markdown.jsx";
@@ -47,6 +47,14 @@ const labels = {
   failed: t("Failed", "Nie udało się"), cancelled: t("Interrupted", "Przerwane"),
 };
 const waiting = t("Waiting for you", "Czeka na Ciebie");
+const preparing = t("Tet is preparing a reply", "Tet przygotowuje odpowiedź");
+function progress(matter) {
+  if (matter.stopping && matter.state === "working") return t("Stopping…", "Zatrzymywanie…");
+  if (needsReply(matter)) return waiting;
+  if (matter.replyPending) return preparing;
+  if (matter.missingReport) return t("No answer", "Brak odpowiedzi");
+  return matter.state === "working" ? t("In progress", "W toku") : labels[matter.state];
+}
 const replyEditor = reply => ({ id: "reply", reply, questions: [{ id: "text", question: reply, options: [] }] });
 const helperEditor = replyEditor(t("Reply to the helper…", "Odpowiedz pomocnikowi…"));
 const agentEditor = replyEditor(t("Reply to the agent…", "Odpowiedz agentowi…"));
@@ -103,6 +111,66 @@ function FollowUpResult({ reply, links, thread }) {
   </div>;
 }
 
+function CheckDetails({ check, links }) {
+  return <div className="check-details stack">
+    {check.brief && <div>
+      <div className="row"><strong>{t("Tet to helper", "Tet do pomocnika")}</strong>
+        <TimelineRowTimestamp createdAt={check.startedAt} /></div>
+      <p dir="auto">{check.brief}</p>
+    </div>}
+    {(check.summary || check.files?.length > 0) && <div>
+      <strong>{t("Helper to Tet", "Pomocnik do Teta")}</strong>
+      {check.summary && <p dir="auto">{check.summary}</p>}
+      {check.files?.length > 0 && <div className="media row wrap">
+        {check.files.map(file => <Attachment key={file.id} file={file} links={links} />)}
+      </div>}
+    </div>}
+    <div className="row wrap">
+      {(check.canStop || needsReply(check)) && <button className="accent" onClick={() => links.showHelper(check.id)}>
+        {needsReply(check) ? t("Review request", "Zobacz prośbę") : t("View current status", "Zobacz, co się dzieje")}</button>}
+      <button disabled={links.offline} onClick={e => run(e.currentTarget, () => links.openThread(check.thread))}>
+        {t("Full conversation", "Pełna rozmowa")}<ArrowUpRight aria-hidden /></button>
+    </div>
+  </div>;
+}
+
+export function Consultation({ check, links }) {
+  const [expanded, setExpanded] = useState(false);
+  const done = check.state === "done" && !check.replyPending && !check.missingReport;
+  const checking = check.state === "working" && !check.stopping;
+  const label = done ? t("How I checked", "Jak to sprawdziłem") :
+    checking ? t("Checking with a helper", "Sprawdzam z pomocnikiem") : progress(check);
+  return <article className="consultation">
+    <button aria-expanded={expanded} title={check.title}
+      onClick={e => links.resizeMessage(e.currentTarget, () => setExpanded(!expanded))}>
+      {done ? <Check aria-hidden /> : <span className="check-dot" aria-hidden />}
+      <span role="status">{label}{!done && <> · <bdi>{check.title}</bdi></>}</span><ChevronDown aria-hidden />
+    </button>
+    {expanded && <CheckDetails check={check} links={links} />}
+  </article>;
+}
+
+const plural = new Intl.PluralRules("pl");
+
+export function BackgroundChecks({ checks, links }) {
+  const id = useId();
+  const count = checks.length;
+  const label = count === 1 ? t("In the background", "W tle") + " · " + checks[0].title :
+    count + t(" in the background", plural.select(count) === "few" ? " sprawy w tle" : " spraw w tle");
+  return <>
+    <button className="background-checks" popoverTarget={id} title={label}>
+      <span className="check-dot" aria-hidden /><span className="truncate">{label}</span><ChevronDown aria-hidden />
+    </button>
+    <section className="checks-popover" popover="auto" id={id} aria-label={label}
+      onClick={e => { if (e.target.closest("button")) e.currentTarget.hidePopover(); }}>
+      {checks.map(check => <details key={check.id} open={count === 1}>
+        <summary><bdi>{check.title}</bdi><small>{progress(check)}</small></summary>
+        <CheckDetails check={check} links={links} />
+      </details>)}
+    </section>
+  </>;
+}
+
 export function HelperReply({ row, links, state }) {
   const { helper, reply, followups } = row;
   const { thread, title, action, added } = helper;
@@ -111,17 +179,20 @@ export function HelperReply({ row, links, state }) {
   const last = followups.at(-1);
   const expanded = last && hiddenThrough !== last.id;
   const open = e => run(e.currentTarget, () => links.openThread(thread));
-  return <article className="helper-reply" tabIndex={-1} data-message={reply.id} aria-label={title}>
+  const status = helper.state && action !== "reply" && progress(helper);
+  return <article className="helper-reply" tabIndex={-1} data-message={row.id} aria-label={title}>
     <div className="reply-header row">
       <span className="reply-icon"><MessageSquareMore aria-hidden /></span>
       <button className="thread-link" title={title} disabled={links.offline} onClick={open}>
         <bdi>{title}</bdi><ArrowUpRight aria-hidden />
       </button>
-      <TimelineRowTimestamp createdAt={reply.at} />
+      {status ? <button className="helper-progress" data-state={helper.state} onClick={() => links.showHelper(helper.id)}>
+        <span role="status">{status}</span><ChevronDown aria-hidden /></button> :
+        <TimelineRowTimestamp createdAt={reply.at} />}
       {!added && fold.close}
       {!added && <ThreadMenu state={state} helper={helper} open={open} />}
     </div>
-    {!added && <>
+    {!added && row.latestAt != null && <>
       {fold.body(<ResultText reply={reply} links={links} thread={thread} />)}
       <ResultFiles files={reply.files} links={links} />
       {last && <div className="followups" hidden={!expanded}>
@@ -135,7 +206,7 @@ export function HelperReply({ row, links, state }) {
         {action === "reply" && !state.readOnly && <button className="ask" disabled={links.offline || state.loading}
           onClick={() => { setHiddenThrough(null); links.askHelper(helper); }}>
           <Reply aria-hidden />{t("Follow up", "Dopytaj")}</button>}
-        {action === "activity" && <button onClick={() => links.showHelper(helper.id)}>
+        {action === "activity" && !status && <button onClick={() => links.showHelper(helper.id)}>
           {t("View current status", "Zobacz, co się dzieje")}</button>}
         {last && <button aria-expanded={!!expanded}
           onClick={e => links.resizeMessage(e.currentTarget, () => setHiddenThrough(expanded ? last.id : null))}>
@@ -231,7 +302,7 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
   const [drafts] = useState(() => new Map());
   const [sending, setSending] = useState(false);
   const disabled = sending || state.offline || state.readOnly || state.loading;
-  const label = labels[status] ?? waiting;
+  const label = matter.replyPending ? preparing : labels[status] ?? waiting;
   const finished = ["done", "cancelled", "failed"].includes(status);
   async function send(params) {
     if (disabled) throw new DOMException("Unavailable", "AbortError");

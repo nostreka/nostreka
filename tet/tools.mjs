@@ -8,7 +8,7 @@ const args = z.record(z.string(), z.unknown());
 const read = { integration: key, tool: key, args };
 const files = z.array(z.strictObject({ name: z.string().trim().min(1).max(512), messageId: key.optional() })).max(8).optional()
   .describe("Attachments of this conversation to stage onto the matter, by file name. Add the messageId when a name occurs in several messages, and always for an integration image.");
-const tell = z.boolean().optional().describe("True when you need the matter's result to finish your answer, or when the person asked you to tell them when it finishes. The home wakes you once when it settles.");
+const tell = z.boolean().optional().describe("True if you also owe the person a separate answer or notification after this work. Consultations already wake you.");
 const roleMode = z.union([z.enum(["always", "skill"]), z.literal(false)]);
 const tool = (description, shape, change = false) => ({ description, input: z.strictObject(shape), change });
 const duringQuietHours = z.boolean().optional().describe("True when the time falls in quiet hours and the person named that time themselves or agreed to it. Never move a time they chose.");
@@ -48,9 +48,9 @@ const routingPolicy = z.strictObject({
   }),
 });
 const actions = {
-  say: tool("Event turns only. End the turn with one message to the person about this event. Plain text is private.", { text }, true),
-  defer: tool("Event turns only. End silently with a reason and a future time to reconsider this event.",
-    { reason: text, nextCheck: instant }, true),
+  say: tool("Event turns only. End the turn with one message to the person about this event. Plain text is private.", { text: z.string().trim().min(1).max(64000) }, true),
+  defer: tool("Event turns only. End silently with a reason and a future time to reconsider. For a matter that needs no further reply, omit nextCheck.",
+    { reason: text, nextCheck: instant.optional() }, true),
   home: tool("Refresh the current Space's sources, personal instructions, skills, watches and work.", {}),
   ask_person: tool("Ask one connected person’s Tet. Use their exact name from home. A queued question has no answer yet.",
     { person: key, question: text }, true),
@@ -116,9 +116,10 @@ const actions = {
     { environmentId: key, threadId: key.optional(), title: text.max(160).optional(), brief: text.optional(),
       emoji: z.string().max(32).optional().describe("One emoji for what the work is about, such as 🚆 for a train trip. It appears beside your face while the helper works."),
       threadOnly: z.boolean().optional().describe("True when the person asks you to open a separate thread for them, for example 'odpal mi wątek'."),
+      consultation: z.boolean().optional().describe("True for research you need to form your own answer. Only you receive the result to answer in this conversation. Otherwise the helper answers the person directly."),
       language: z.enum(["pl", "en"]).optional(), files, tell,
       idea: key.optional().describe("The eventId of your suggestion when the person asked for this work because of it. Its result is then recorded on the suggestion.") }, true),
-  write_to_matter: tool("Write to a matter's helper by matter ID. Only set answer when passing the person's answer to an open question. Other messages leave the question open. Otherwise it is a correction to the running turn or a new turn. It never answers an approval. Name attachments of this conversation in files.",
+  write_to_matter: tool("Write to the same helper by matter ID. Set answer only to forward the person's answer or supply a known fact requested in a consultation report. Never answer an approval. Name attachments of this conversation in files.",
     { id: key, text, answer: z.boolean().optional(),
       answers: z.record(z.string(), z.union([z.string().max(4000), z.array(z.string().max(4000)).max(16)])).optional(), files, tell }, true),
   read_matter: tool("Read a matter by ID: its state, pending question, recent runs with their reports, recent writes with revisions, and counts of older entries. For a recurring task it returns the instructions and the last results. For one of your suggestions, pass the eventId of its message to read its idea: the sources, your guess at why it helps and what came of it.",
@@ -140,9 +141,10 @@ export function parseCall(name, input) {
   if (!result.success || JSON.stringify(result.data).length > 256_000) fail(400, "Invalid Tet tool arguments.");
   const args = result.data;
   if (name === "start_matter" && (args.threadId ? args.title || args.brief || args.files || args.idea || args.language ||
-      args.threadOnly !== undefined : !args.title || !args.brief)) {
+      args.threadOnly !== undefined || args.consultation !== undefined : !args.title || !args.brief)) {
     fail(400, "Provide either a threadId or a new title and brief.");
   }
+  if (name === "start_matter" && args.threadOnly && args.consultation) fail(400, "A separate chat cannot be a consultation.");
   if (name === "threads" && (args.threadId ? !args.environmentId || args.status : args.cursor)) {
     fail(400, "To read, provide environmentId and threadId without a status filter.");
   }

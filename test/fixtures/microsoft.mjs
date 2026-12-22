@@ -25,11 +25,18 @@ export async function fakeMicrosoft(dir, { clientId, secret, now = Date.now, sub
   let count = 0, revision = 0;
   const fake = { items, requests, secrets, uploads, sub, revoked: false, granted: undefined, throttle: 0,
     // One-shot faults: cut a download or an upload part after so many bytes, or lose the answer to the last part.
-    cutDownload: 0, cutUpload: 0, loseLast: false, beforeLast: undefined };
+    cutDownload: 0, cutUpload: 0, loseLast: false, beforeLast: undefined,
+    // onPart(from) runs before a part is stored, onSession() before a new session is answered. contentHost serves them.
+    onPart: undefined, onSession: undefined, contentHost: undefined };
+  let saved = 0; // Every save gets its own time in the version history.
+  const save = item => (item.saves ??= []).push(saved = Math.max(saved + 1, now()));
 
   function add({ name, parent = "ROOT", content, folder = content === undefined, drive = "D1", remote, id = `${drive}!${++count}` }) {
     const item = { id, name, parent, folder, drive, remote, path: join(dir, id.replace("!", "-")), etag: `"{${id}},${++revision}"`, modified: new Date(now()).toISOString() };
-    if (!folder && !remote) fs.writeFileSync(item.path, content);
+    if (!folder && !remote) {
+      fs.writeFileSync(item.path, content);
+      save(item);
+    }
     items.set(id, item);
     return item;
   }
@@ -37,6 +44,7 @@ export async function fakeMicrosoft(dir, { clientId, secret, now = Date.now, sub
   fake.edit = (id, content) => {
     const item = items.get(id);
     fs.writeFileSync(item.path, content);
+    save(item);
     item.etag = `"{${id}},${++revision}"`;
   };
   fake.content = id => fs.readFileSync(items.get(id).path);
@@ -47,7 +55,7 @@ export async function fakeMicrosoft(dir, { clientId, secret, now = Date.now, sub
   const size = item => item.folder ? children(item.id).reduce((sum, next) => sum + size(next), 0) : item.remote ? 0 : fs.statSync(item.path).size;
   const where = item => item.parent?.startsWith("ROOT") ? "/drive/root:" : `${where(items.get(item.parent))}/${encodeURIComponent(items.get(item.parent).name)}`;
   const view = item => ({ id: item.id, name: item.name, size: size(item), eTag: item.etag, webUrl: `https://onedrive.live.com/?id=${item.id}`,
-    lastModifiedDateTime: item.modified, parentReference: { driveId: item.drive, ...(item.parent && { id: item.parent, path: where(item) }) },
+    lastModifiedDateTime: item.modified, ...(!item.parent && { root: {} }), parentReference: { driveId: item.drive, ...(item.parent && { id: item.parent, path: where(item) }) },
     ...(item.remote ? { remoteItem: { id: item.remote, folder: items.get(item.remote).folder ? {} : undefined, parentReference: { driveId: items.get(item.remote).drive } } }
       : item.folder ? { folder: { childCount: children(item.id).length } } : { file: { mimeType: item.name.endsWith(".txt") ? "text/plain" : "application/octet-stream" } }) });
 
@@ -130,7 +138,8 @@ export async function fakeMicrosoft(dir, { clientId, secret, now = Date.now, sub
       const file = join(dir, key);
       fs.writeFileSync(file, "");
       uploads.set(key, { file, size: body.item.fileSize, received: 0, replaces: names.length ? undefined : item, name, parent: parent.id, drive });
-      return { body: { uploadUrl: `https://api.onedrive.com/up/${key}?tempauth=1`, expirationDateTime: new Date(now() + 86400_000).toISOString() } };
+      await fake.onSession?.();
+      return { body: { uploadUrl: `https://${fake.contentHost ?? "api.onedrive.com"}/up/${key}?tempauth=1`, expirationDateTime: new Date(now() + 86400_000).toISOString() } };
     }
     if (!item) return fail(404, "itemNotFound");
     if (method === "DELETE") {
@@ -158,6 +167,7 @@ export async function fakeMicrosoft(dir, { clientId, secret, now = Date.now, sub
       monitors.set(key, child(target, name) ? { status: "failed", error: { code: "nameAlreadyExists" } } : { status: "completed", resourceId: copy(item, target, name).id });
       return { status: 202, headers: { location: `https://api.onedrive.com/monitor/${key}` } };
     }
+    if (action === "/versions") return { body: { value: item.saves.map(at => ({ id: String(at), lastModifiedDateTime: new Date(at).toISOString() })).reverse() } };
     if (action === "/children") return listing(children(item.id), url);
     const search = /^\/search\(q='(.*)'\)$/.exec(action);
     if (search) {
@@ -168,7 +178,7 @@ export async function fakeMicrosoft(dir, { clientId, secret, now = Date.now, sub
     if (url.searchParams.get("$select")?.includes("downloadUrl")) {
       const key = issue("DL");
       downloads.set(key, { path: item.path, uses: 0 });
-      return { body: { id: item.id, "@microsoft.graph.downloadUrl": `https://my.microsoftpersonalcontent.com/dl/${key}?tempauth=1` } };
+      return { body: { id: item.id, "@microsoft.graph.downloadUrl": `https://${fake.contentHost ?? "my.microsoftpersonalcontent.com"}/dl/${key}?tempauth=1` } };
     }
     return { body: view(item) };
   }
@@ -196,7 +206,8 @@ export async function fakeMicrosoft(dir, { clientId, secret, now = Date.now, sub
     const [, from, to, size] = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(req.headers["content-range"]).map(Number);
     const last = to + 1 === size;
     if (from !== session.received || size !== session.size || (!last && (to - from + 1) % part)) return reply(416, {});
-    if (last && fake.beforeLast) await fake.beforeLast();
+    await fake.onPart?.(from);
+    if (last) await fake.beforeLast?.();
     let taken = 0;
     const chunks = [];
     for await (const chunk of req) {
@@ -217,6 +228,7 @@ export async function fakeMicrosoft(dir, { clientId, secret, now = Date.now, sub
     if (item) item.etag = `"{${item.id}},${++revision}"`;
     else item = add({ name: session.name, parent: session.parent, content: "", drive: session.drive });
     fs.renameSync(session.file, item.path);
+    save(item);
     if (fake.loseLast) {
       fake.loseLast = false;
       return res.destroy();

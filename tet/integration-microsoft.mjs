@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { isContentAddress } from "../shared/onedrive.mjs";
 import { Failure, fileTools, result } from "./integration-onedrive.mjs";
 
 // Built-in Microsoft account integration: files, folders and photos in a personal account's OneDrive.
@@ -23,8 +24,6 @@ const graphApi = `${graph}/v1.0`;
 const readScope = "https://graph.microsoft.com/Files.Read", writeScope = "https://graph.microsoft.com/Files.ReadWrite";
 const photoFields = "id,name,webUrl,folder,image,photo,file,remoteItem";
 const imageTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
-// Graph answers a thumbnail with the bytes or a redirect to Microsoft's content hosts.
-const thumbnailHosts = /(^|\.)(1drv\.com|onedrive\.com|live\.com|sharepoint\.com|svc\.ms)$/i;
 const pageBudget = 60, scanMillis = 20_000, maxPhotos = 12, maxPreviews = 3, maxImageBytes = 256 * 1024;
 const signInAgain = "Sign in to the Microsoft account again.";
 const differentAccount = "This Microsoft grant belongs to a different account than the one connected here.";
@@ -263,7 +262,10 @@ function account(config, ctx) {
     return parsed.data;
   }
 
-  return { accessToken, requireWrite, request, read };
+  // Whose OneDrive this is, so that nothing remembered for one account is used for another.
+  const subject = () => (ctx.signIn ? ctx.signIn.subject() : ctx.state.get("subject")) ?? null;
+
+  return { accessToken, requireWrite, request, read, subject };
 }
 
 export function createServer(config, ctx) {
@@ -298,11 +300,9 @@ export function createServer(config, ctx) {
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get("location");
       await response.body?.cancel();
-      const target = location && URL.canParse(location) ? new URL(location) : undefined;
-      if (!target || target.protocol !== "https:" || target.username || target.password || target.port ||
-          !thumbnailHosts.test(target.hostname))
-        return undefined;
-      response = await ctx.fetch(target, { redirect: "error" });
+      // Graph answers a thumbnail with the bytes or a redirect to Microsoft's content hosts.
+      if (!isContentAddress(location)) return undefined;
+      response = await ctx.fetch(new URL(location), { redirect: "error" });
     }
     const mimeType = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
     if (!response.ok || !imageTypes.has(mimeType)) {

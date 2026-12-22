@@ -231,11 +231,21 @@ function remote(bank, scope, stop, secrets, deps) {
   };
 }
 
+// The person may sign in to another account, or disconnect, while an operation waits for its server.
+function stillCurrent(bank, deps) {
+  try {
+    deps.settings.current(bank);
+  } catch {
+    fail(409, "This integration was signed in again or disconnected during this operation. Check what it did before trying again.");
+  }
+}
+
 // A built-in is the home's own code: a fresh MCP server for this operation, reached in memory. Every secret its
 // settings name is redacted, whether or not it asks for it. Its state and locks belong to this id and kind.
 async function builtin(bank, scope, secrets, deps) {
   for (const value of secretValues(bank)) secrets.add(value);
   const owner = bank.person ? "person:" + bank.id : `${bank.kind}:${bank.id}`;
+  const state = deps.state(owner);
   const ctx = {
     secret(field) {
       if (typeof field !== "string" || !field.endsWith("Env")) return undefined;
@@ -245,13 +255,16 @@ async function builtin(bank, scope, secrets, deps) {
       secrets.add(value);
       return value;
     },
-    state: deps.state(owner),
+    // An operation that outlived its sign-in must not leave anything of the old account behind.
+    state: { get: state.get, set(key, value) { stillCurrent(bank, deps); state.set(key, value); } },
     lock: (name, fn) => deps.lock(owner, name, fn, scope),
     async fetch(input, init = {}) {
       const signal = init.signal ? AbortSignal.any([init.signal, scope]) : scope;
       deps.settings.current(bank);
       const { maxBytes = MAX_FETCH_BYTES, ...request } = init;
-      return limited(await deps.request(input, { ...request, signal }), maxBytes);
+      const response = await deps.request(input, { ...request, signal });
+      stillCurrent(bank, deps);
+      return limited(response, maxBytes);
     },
     // The person's own sign-in, refreshed and stored as for a remote server. A managed entry has none.
     ...(bank.person && bank.module.signIn && { signIn: {
@@ -261,6 +274,7 @@ async function builtin(bank, scope, secrets, deps) {
         return token;
       },
       scope: () => deps.settings.current(bank).grant?.scope ?? "",
+      subject: () => deps.settings.current(bank).grant?.subject,
     } }),
     // An address or token that must not come back in a result, whatever the provider echoes.
     hide(value) { secrets.add(value); },
@@ -328,6 +342,7 @@ async function session(bank, signal, deps, work) {
         const check = !bank.module && client.getProtocolEra() === "modern" && tool?.outputSchema && outputCheck(tool.outputSchema);
         let result = bank.module ? await client.callTool(params, undefined, options) : await client.callTool(params,
           { ...options, allowInputRequired: true, ...(check && { toolDefinition: { ...tool, outputSchema: undefined } }) });
+        stillCurrent(bank, deps);
         if (check && result.resultType !== "input_required" && !result.isError &&
             (result.structuredContent === undefined || !check(result.structuredContent).valid)) {
           fail(502, "The integration answered outside its declared output schema.");

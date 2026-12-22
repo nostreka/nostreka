@@ -156,3 +156,53 @@ test("a changed file is refused on the way up and never mixed on the way down", 
   assert.equal((await run("get", folder.id, "-o", "folder")).value.unchanged, 2);
   noLeaks();
 });
+
+// Catches a save by someone else during the final megabytes being overwritten, or replaced without a word when it falls
+// into the very last part.
+test("a save by someone else near the end of an upload is never lost silently", { timeout: 60_000 }, async t => {
+  const { dir, fake, run, noLeaks } = await setup(t);
+  const item = fake.add({ name: "zeszyt.xlsx", content: "stary" }), theirs = randomBytes(1000), mine = randomBytes(12 * mb);
+  fs.writeFileSync(join(dir, "zeszyt.xlsx"), mine);
+  const version = async () => (await run("get", item.id, "-o", `v${Math.random()}`)).value.version;
+  const put = async () => run("put", "zeszyt.xlsx", "--replace", item.id, "--version", await version());
+  fake.onPart = from => { if (from === 10 * mb) fake.edit(item.id, theirs); };
+  const refused = await put();
+  assert.equal(refused.code, 2);
+  assert.match(refused.err, /changed in OneDrive.*untouched/);
+  assert.ok(fake.content(item.id).equals(theirs) && fs.readFileSync(join(dir, "zeszyt.xlsx")).equals(mine));
+  assert.equal(fake.uploads.size, 0);
+
+  fake.onPart = undefined;
+  fake.beforeLast = () => fake.edit(item.id, theirs);
+  const overtaken = await put();
+  assert.deepEqual([overtaken.code, overtaken.value.overtaken], [2, true]);
+  assert.match(overtaken.value.note, /version history/);
+  fake.beforeLast = undefined;
+  const quiet = await put();
+  assert.deepEqual([quiet.code, quiet.value.note], [0, undefined]);
+  noLeaks();
+});
+
+// Catches an upload that continues with another file of the same size and date, or with one that changes on the way.
+test("a resumed upload never joins two different local files", { timeout: 60_000 }, async t => {
+  const { dir, fake, start, run } = await setup(t);
+  const path = join(dir, "film.bin"), size = 32 * mb, date = new Date("2026-12-01T10:00:00Z");
+  const write = bytes => { fs.writeFileSync(path, bytes); fs.utimesSync(path, date, date); };
+  const parts = () => fake.requests.filter(({ method, url }) => method === "PUT" && url.pathname.startsWith("/up/")).length;
+  write(randomBytes(size));
+  const first = start("put", "film.bin", "--folder", "root");
+  await until(() => parts() === 2);
+  first.child.kill("SIGKILL");
+  await first.done;
+  const second = randomBytes(size);
+  write(second);
+  const { code, value, err } = await run("put", "film.bin", "--folder", "root");
+  assert.equal(code, 0, err);
+  assert.ok(fake.content(value.id).equals(second));
+
+  fake.onPart = from => { if (from === 10 * mb) write(randomBytes(size)); };
+  const mixed = await run("put", "film.bin", "--folder", "root", "--name", "inny.bin");
+  assert.equal(mixed.code, 2);
+  assert.match(mixed.err, /changed during the upload, so nothing was saved/);
+  assert.ok(![...fake.items.values()].some(item => item.name === "inny.bin"));
+});

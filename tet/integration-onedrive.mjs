@@ -5,15 +5,15 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
+import { fetchContent, isContentAddress } from "../shared/onedrive.mjs";
 import { fileText, kindOf } from "./file-text.mjs";
 
 const api = "https://graph.microsoft.com/v1.0";
-const selected = "$select=id,name,size,eTag,webUrl,lastModifiedDateTime,folder,file,parentReference,remoteItem";
-const pageSize = 100;
+const selected = "$select=id,name,size,eTag,cTag,root,webUrl,lastModifiedDateTime,folder,file,parentReference,remoteItem";
+const pageSize = 100, maxListing = 85_000; // Characters of items in one answer. The home cuts a longer one at 100,000.
 const maxReadBytes = 20 * 1024 * 1024;
 const copyWaits = [500, 1000, 2000, 4000, 6000]; // Milliseconds. A longer copy is followed with copy_status.
-const keptMillis = 7 * 24 * 60 * 60_000, maxKept = 12; // Upload sessions and running copies the home remembers.
-const partBytes = 10 * 1024 * 1024; // What `nostreka-ai onedrive` sends at once. A smaller file has nothing to resume.
+const keptMillis = 7 * 24 * 60 * 60_000, maxKept = 16; // Upload sessions and running copies the home remembers.
 const enc = encodeURIComponent;
 
 export class Failure extends Error {
@@ -32,7 +32,7 @@ export function result(data, images = []) {
 const id = z.string().max(600).regex(/^(?:[\w!.-]*[A-Za-z0-9][\w!.-]*\/)?[\w!.-]*[A-Za-z0-9][\w!.-]*$/);
 const version = z.string().max(1000).regex(/^[\w-]+$/);
 const name = z.string().min(1).max(255);
-const cursor = z.url().max(4000).optional().describe("nextCursor from the previous page of the same request.");
+const cursor = z.url().max(8000).optional().describe("nextCursor from the previous page of the same request.");
 
 const reference = z.object({ driveId: z.string().optional(), id: z.string().optional(), path: z.string().optional() });
 const entry = z.object({
@@ -40,6 +40,8 @@ const entry = z.object({
   name: z.string(),
   size: z.number().optional(),
   eTag: z.string().optional(),
+  cTag: z.string().optional(),
+  root: z.object({}).optional(),
   webUrl: z.string().optional(),
   lastModifiedDateTime: z.string().optional(),
   folder: z.object({ childCount: z.number().optional() }).optional(),
@@ -54,6 +56,7 @@ const drive = z.object({
   owner: z.object({ user: z.object({ displayName: z.string().optional(), email: z.string().optional() }).optional() }).optional(),
   quota: z.object({ used: z.number().optional(), remaining: z.number().optional(), total: z.number().optional() }).optional(),
 });
+const versions = z.object({ value: z.array(z.object({ lastModifiedDateTime: z.string() })) });
 const session = z.object({ uploadUrl: z.url({ protocol: /^https$/ }), expirationDateTime: z.string().optional() });
 const progress = z.object({
   status: z.string().optional(),
@@ -92,7 +95,19 @@ function checkedName(value) {
   return clean;
 }
 
-const versionOf = item => item.eTag && Buffer.from(item.eTag).toString("base64url");
+// A folder's eTag stays the same when something inside it changes. Its cTag, where OneDrive gives one, doesn't.
+const versionOf = item => item.eTag && Buffer.from([item.eTag, ...(item.folder && item.cTag ? [item.cTag] : [])].join(" ")).toString("base64url");
+const etagOf = version => Buffer.from(version, "base64url").toString().split(" ")[0];
+
+// What deleting a folder or a shortcut takes with it, in the words the person sees on the card.
+function contents(item) {
+  if (item.remoteItem) return "only the shortcut, not the shared original";
+  if (!item.folder) return undefined;
+  const { size = 0, folder: { childCount = 0 } } = item;
+  return `${childCount} ${childCount === 1 ? "item" : "items"} directly inside, ${(size / 1e6).toFixed(size < 1e7 ? 1 : 0)} MB (${size} bytes) in all`;
+}
+
+const isRoot = (ref, item) => ref.split("/").at(-1) === "root" || !!item.root || (item.name === "root" && !item.parentReference?.id);
 const changed = () => refusal("resourceModified");
 
 function address(ref) {
@@ -116,7 +131,7 @@ function describe(item, driveId) {
     name: item.name,
     type: folder ? "folder" : "file",
     size: item.size ?? item.remoteItem?.size,
-    ...(item.folder?.childCount !== undefined && { items: item.folder.childCount }),
+    ...(contents(item) && { contents: contents(item) }),
     modified: item.lastModifiedDateTime,
     ...(path && { path }),
     ...(item.remoteItem && { shared: true }),
@@ -125,7 +140,7 @@ function describe(item, driveId) {
   };
 }
 
-export function fileTools(tool, { requireWrite, request }, ctx) {
+export function fileTools(tool, { requireWrite, request, subject }, ctx) {
   async function send(target, { schema, body, etag, ...init } = {}) {
     const response = await request(target, "error", { items: true, ...init,
       headers: { ...(body !== undefined && { "content-type": "application/json" }), ...(etag && { "if-match": etag }) },
@@ -175,12 +190,21 @@ export function fileTools(tool, { requireWrite, request }, ctx) {
   async function listing(first, next, driveId) {
     if (next && !/^\/v1\.0\/(?:me\/drive|drives)\//.test(new URL(next).pathname))
       throw new Failure("Use nextCursor exactly as it was returned.", { status: 400 });
-    const listed = await send(next ?? first, { schema: page });
-    return result({
-      items: listed.value.map(item => describe(item, driveId)),
-      ...(listed["@odata.nextLink"] && { more: true, nextCursor: listed["@odata.nextLink"] }),
-      untrusted: ["items"],
-    });
+    // Long names can make a page too long for one answer. The cursor then names the last item that fitted, and the
+    // same page is read again from there. If that item is gone, the page starts over, so nothing is skipped.
+    const [address, after] = (next ?? first).split("#");
+    const listed = await send(address, { schema: page });
+    const start = after ? listed.value.findIndex(item => item.id === decodeURIComponent(after)) + 1 : 0;
+    const items = [];
+    let length = 0, end = start;
+    for (; end < listed.value.length; end++) {
+      const item = describe(listed.value[end], driveId);
+      length += JSON.stringify(item).length + 1;
+      if (items.length && length > maxListing) break;
+      items.push(item);
+    }
+    const nextCursor = end < listed.value.length ? `${address}#${enc(listed.value[end - 1].id)}` : listed["@odata.nextLink"];
+    return result({ items, ...(nextCursor && { more: true, nextCursor }), untrusted: ["items"] });
   }
 
   // Addresses the home keeps so that an interrupted upload or a long copy can continue. They never leave in a result.
@@ -255,8 +279,8 @@ export function fileTools(tool, { requireWrite, request }, ctx) {
     if (item.size > maxReadBytes) throw new Failure("This file is too large to read here. Use download_file for it.", { status: 413 });
     const url = await contentAddress(file);
     ctx.hide(url);
-    const response = await ctx.fetch(url, { maxBytes: maxReadBytes + 1 });
-    if (!response.ok) throw new Failure("OneDrive did not return the file. Try again.");
+    const response = await fetchContent(ctx.fetch, url, { maxBytes: maxReadBytes + 1 });
+    if (!response?.ok) throw new Failure("OneDrive did not return the file. Try again.");
     const base64 = Buffer.from(await response.arrayBuffer()).toString("base64");
     try {
       return result({ ...await fileText({ ...source, base64 }, { from, signal: ctx.signal }), version: versionOf(item), untrusted: ["name", "text"] });
@@ -269,6 +293,7 @@ export function fileTools(tool, { requireWrite, request }, ctx) {
   async function contentAddress(ref) {
     const { "@microsoft.graph.downloadUrl": url } = await send(`${address(ref)}?$select=id,@microsoft.graph.downloadUrl`,
       { schema: z.object({ "@microsoft.graph.downloadUrl": z.url({ protocol: /^https$/ }).optional() }) });
+    if (url && !isContentAddress(url)) throw new Failure("OneDrive returned an address outside Microsoft's content hosts.");
     if (!url) throw new Failure("OneDrive offers no download for this item. A OneNote notebook, for example, opens only in OneNote.", { status: 400 });
     return url;
   }
@@ -346,6 +371,7 @@ export function fileTools(tool, { requireWrite, request }, ctx) {
   }, async ({ id: ref, folderId, name: wanted, version: known }) => {
     if (!folderId && !wanted) throw new Failure("Give a new folder, a new name or both.", { status: 400 });
     await requireWrite();
+    if (isRoot(ref, await get(ref))) throw new Failure("The top level of OneDrive can't be moved or renamed.", { status: 400 });
     const body = wanted ? { name: checkedName(wanted) } : {};
     if (folderId) {
       const folder = await openFolder(folderId);
@@ -354,18 +380,22 @@ export function fileTools(tool, { requireWrite, request }, ctx) {
       body.parentReference = { id: folder.item.id };
     }
     const moved = await send(address(ref), { method: "PATCH", schema: entry, body,
-      ...(known && { etag: Buffer.from(known, "base64url").toString() }) });
+      ...(known && { etag: etagOf(known) }) });
     return result(describe(moved, driveOf(ref)));
   });
 
   tool("delete_item", {
     title: "Move to the OneDrive recycle bin",
-    description: "Move a file, or a folder with everything in it, to the OneDrive recycle bin once the person approves. name and version must be the current ones from file_details or a listing. Deleting a shortcut removes only the shortcut.",
-    inputSchema: { id, name, version },
+    description: "Move a file, or a folder with everything in it, to the OneDrive recycle bin once the person approves. name and version must be the current ones from file_details or a listing, and for a folder or a shortcut contents too, copied exactly: the person sees them on the card. Refused when any of them has changed by then; read the details again and ask again. Deleting a shortcut removes only the shortcut.",
+    inputSchema: { id, name, version, contents: z.string().max(200).optional().describe("Required for a folder or a shortcut.") },
     annotations: { readOnlyHint: false, destructiveHint: true },
-  }, async ({ id: ref, name: shown, version: known }) => {
+  }, async ({ id: ref, name: shown, version: known, contents: approved }) => {
     await requireWrite();
     const item = await get(ref);
+    if (isRoot(ref, item)) throw new Failure("The top level of OneDrive can't be deleted.", { status: 400 });
+    const holds = contents(item);
+    if (holds && holds !== approved)
+      throw new Failure(`Nothing was deleted. The person approved ${approved ? JSON.stringify(approved) : "no contents"}, and now it is ${JSON.stringify(holds)}. Ask again with the current details.`, { status: 409 });
     if (item.name !== shown || !item.eTag || (!item.remoteItem && versionOf(item) !== known)) throw changed();
     await send(address(ref), { method: "DELETE", etag: item.eTag });
     return result({ deleted: item.name, note: "It is in the OneDrive recycle bin." });
@@ -384,46 +414,73 @@ export function fileTools(tool, { requireWrite, request }, ctx) {
     return { ...result(details), _meta: { "nostreka/transfer": { address: await contentAddress(file) } } };
   });
 
+  const savesOf = async base => (await send(`${base}/versions?$select=id,lastModifiedDateTime`, { schema: versions })).value
+    .map(({ lastModifiedDateTime }) => Date.parse(lastModifiedDateTime));
+  const newestSave = base => savesOf(base).then(saves => Math.max(...saves), () => undefined);
+
+  // Personal OneDrive has no working way to publish an upload only if the file is still the same: Microsoft documents a
+  // deferred commit, but real accounts refuse it with HTTP 400. The command checks the version right before a last part
+  // of at most 320 KiB. A save that still slips in between stays in the version history, and this finds it.
+  async function finished(key, details, replaced) {
+    const latest = remembered("uploads", key)?.latest;
+    remember("uploads", key);
+    if (!replaced) return result({ saved: details });
+    const saves = latest && await savesOf(replaced).catch(() => undefined);
+    return result({ saved: details, ...(saves ? { overtaken: saves.filter(at => at > latest).length > 1 } : { unchecked: true }) });
+  }
+
   tool("upload_file", {
     title: "Upload to OneDrive",
     description: "To upload, run this on a work host: nostreka-ai onedrive put <file> --folder <folder id or root> [--name <name>] for a new file, or nostreka-ai onedrive put <file> --replace <id> --version <version> to save over an existing one. Any size works, and running it again continues after a break. If the file changed in OneDrive since that version, saving over it is refused. Without a shell, start work on a host for this.",
     inputSchema: {
       folderId: id.optional(), name: name.optional(), replaceId: id.optional(), version: version.optional(),
-      size: z.number().int().min(0), modified: z.number(), restart: z.boolean().optional(),
+      size: z.number().int().min(0), sha256: z.string().regex(/^[0-9a-f]{64}$/),
+      step: z.enum(["open", "restart", "finished"]).default("open"),
     },
     ...act,
-  }, async ({ folderId, name: wanted, replaceId, version: known, size, modified, restart }) => {
+  }, async ({ folderId, name: wanted, replaceId, version: known, size, sha256, step }) => {
     if (replaceId ? !known || folderId || wanted : !folderId || !wanted)
       throw new Failure("Give a folder and a name, or the file to replace with its version.", { status: 400 });
     await requireWrite();
-    let base, etag;
+    let base, etag, driveId;
+    // The same contents to the same place in the same account continue the upload they started, from any run.
+    const keyOf = () => createHash("sha256").update(JSON.stringify([subject(), base, known ?? null, size, sha256])).digest("base64url");
     if (replaceId) {
       const { ref, item } = await openFile(replaceId);
-      if (versionOf(item) !== known) throw changed();
       base = address(ref);
+      driveId = driveOf(ref);
+      if (step === "finished") return finished(keyOf(), describe(item, driveId), base);
+      if (versionOf(item) !== known) throw changed();
       etag = item.eTag;
     } else {
       const { ref } = await openFolder(folderId);
       base = within(address(ref), checkedName(wanted));
+      driveId = driveOf(ref);
+      if (step === "finished") {
+        const item = await send(`${base}?${selected}`, { schema: entry });
+        base += ":";
+        return finished(keyOf(), describe(item, driveId));
+      }
       const taken = await send(`${base}?${selected}`, { schema: entry }).catch(error => {
         if (error.status !== 404) throw error;
       });
-      if (taken) throw new Failure(`${JSON.stringify(taken.name)} is already in that folder. To save over it, use --replace ${describe(taken, driveOf(ref)).id} --version ${versionOf(taken)}`, { status: 409 });
+      if (taken) throw new Failure(`${JSON.stringify(taken.name)} is already in that folder. To save over it, use --replace ${describe(taken, driveId).id} --version ${versionOf(taken)}`, { status: 409 });
       base += ":";
     }
     const conflict = replaceId ? "replace" : "fail";
     if (!size) { // An upload session needs at least one byte.
       const saved = await send(`${base}/content?@microsoft.graph.conflictBehavior=${conflict}`, { method: "PUT", etag, schema: entry });
-      return result({ saved: { id: saved.id, name: saved.name, size: 0, version: versionOf(saved) } });
+      return result({ saved: { id: describe(saved, driveId).id, name: saved.name, size: 0, version: versionOf(saved) } });
     }
-    // The same file to the same place continues the session it started, from any run of the command.
-    const key = createHash("sha256").update(JSON.stringify([base, known ?? null, size, modified])).digest("base64url");
-    let url = restart ? undefined : remembered("uploads", key)?.url;
+    const key = keyOf();
+    let url = step === "restart" ? undefined : remembered("uploads", key)?.url;
     if (!url) {
+      const latest = replaceId && await newestSave(base);
       const opened = await send(`${base}/createUploadSession`, { method: "POST", etag, schema: session,
         body: { item: { "@microsoft.graph.conflictBehavior": conflict, fileSize: size } } });
       url = opened.uploadUrl;
-      if (size > partBytes) remember("uploads", key, { url });
+      if (!isContentAddress(url)) throw new Failure("OneDrive returned an address outside Microsoft's content hosts.");
+      remember("uploads", key, { url, ...(latest && { latest }) });
     }
     return { ...result({}), _meta: { "nostreka/transfer": { address: url } } };
   });

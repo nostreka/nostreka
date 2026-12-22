@@ -541,7 +541,7 @@ Nostreka ships these built-ins. Write each `kind` with its settings in `builtin`
 
 Add **OneDrive** under **Integrations → Built-in** and select **Connect**. You sign in to a personal Microsoft account with Nostreka's own public client, so you need no app of your own. The home keeps the grant and renews it whenever OneDrive is used. Microsoft ends it after 90 days without use. To withdraw consent at Microsoft as well, remove Nostreka at [account.live.com/consent/Manage](https://account.live.com/consent/Manage).
 
-Every list is one page of up to 100 items and says when there is more. `version` identifies the state of a file. Saving over or deleting an item needs its current version, and a changed file is refused. Items that other people share with you open through their shortcut. Moving or deleting a shortcut leaves the original alone. A managed entry whose grant allows only `Files.Read` keeps its read tools, and the others ask for a new sign-in.
+Every list is one page of up to 100 items and says when there is more. `version` identifies the state of a file. Saving over or deleting an item needs its current version, and a changed file is refused. Items that other people share with you open through their shortcut. Moving or deleting a shortcut leaves the original alone. The card for deleting a folder shows how many items it holds and their total size. If the folder has changed by the time you approve, nothing is deleted. The top level can't be deleted, moved or renamed. A managed entry whose grant allows only `Files.Read` keeps its read tools, and the others ask for a new sign-in.
 
 File contents don't pass through the home. In the owner's turns, an agent on a work host moves them itself:
 
@@ -552,9 +552,10 @@ nostreka-ai onedrive put <file> --replace <id> --version <version>
 ```
 
 - The command asks the home for a short-lived address through the private bridge (`POST /integrations/transfer`). The home checks the Space and the tool's class: `download_file` for `get`, `upload_file` for `put`. The command never prints the address. Called as ordinary tools, both only return these instructions. A tool set to **Ask first** refuses transfers.
-- Run the same command again to continue an interrupted transfer. An upload continues for as long as Microsoft keeps its session. While the home is offline, a running transfer continues and waits up to five minutes when it needs the home.
+- Contents go only to and from Microsoft's own content hosts over HTTPS.
+- Run the same command again to continue an interrupted transfer. An upload continues for as long as Microsoft keeps its session, and only with exactly the same contents: `put` reads the file once to fingerprint it and compares every part before sending it. While the home is offline, a running transfer continues and waits up to five minutes when it needs the home.
 - `get` on a folder downloads its files one by one, after checking for free space. It skips files that are already there unchanged and shortcuts to shared items. A local file that differs stays unless you pass `--force`.
-- For `--replace`, the version is checked at the start and again before the last part of up to 10 MiB. A save by someone else during that last part is overwritten but stays in the file's version history in OneDrive.
+- For `--replace`, the version is checked at the start and again right before the last part of up to 320 KiB, which publishes the file. If someone else saved the file by then, nothing is saved over it and your local file stays as it is. Personal OneDrive offers no working way to make that last step conditional. The home therefore looks in the version history afterwards. If another save fell into that moment, the command says so and exits with 2. Both versions are then in the history.
 - With several OneDrive accounts in one Space, choose one with `--integration <id>`.
 - Disconnecting stops the next request. A transfer that already has an address can finish.
 

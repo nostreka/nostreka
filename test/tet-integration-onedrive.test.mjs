@@ -135,9 +135,9 @@ test("files are found, organized and deleted without overwriting anything that c
   fake.edit(report.id, "czerwiec");
   await assert.rejects(call(id, "move_item", { id: report.id, name: "stary.txt", version: file.version }), { status: 409 });
   const transfer = (tool, args) => home.transfer("personal", undefined, tool, args);
-  const size = 5, modified = 1;
-  await assert.rejects(transfer("upload_file", { replaceId: report.id, version: file.version, size, modified }), { status: 409 });
-  await assert.rejects(transfer("upload_file", { folderId: folder.id, name: report.name, size, modified }), /--replace/);
+  const size = 5, sha256 = "0".repeat(64);
+  await assert.rejects(transfer("upload_file", { replaceId: report.id, version: file.version, size, sha256 }), { status: 409 });
+  await assert.rejects(transfer("upload_file", { folderId: folder.id, name: report.name, size, sha256 }), /--replace/);
 
   const stale = await call(id, "delete_item", { id: report.id, name: report.name, version: file.version });
   assert.equal(stale.status, "pending");
@@ -155,7 +155,7 @@ test("files are found, organized and deleted without overwriting anything that c
   const [plan] = (await act("list_files", { folderId: shortcut.id })).items;
   assert.equal((await act("read_file", { id: plan.id })).text, "plan");
   const link = await act("file_details", { id: shortcut.id });
-  await home.resolve((await call(id, "delete_item", { id: shortcut.id, name: "Wspólne", version: link.version })).actionId, true);
+  await home.resolve((await call(id, "delete_item", { id: shortcut.id, name: "Wspólne", version: link.version, contents: link.contents })).actionId, true);
   assert.ok(shortcut.recycled && !shared.recycled);
 
   for (let n = 0; n < 130; n++) fake.add({ name: `n${n}.txt`, parent: folder.id, content: "" });
@@ -168,8 +168,82 @@ test("files are found, organized and deleted without overwriting anything that c
   const { revision } = (await rpc({ op: "list" })).entries[0];
   await rpc({ op: "update", id, revision, tools: { download_file: "off", upload_file: "confirm" } });
   await assert.rejects(transfer("download_file", { id: plan.id }), { status: 403 });
-  await assert.rejects(transfer("upload_file", { folderId: "root", name: "x", size, modified }), /ask first/);
+  await assert.rejects(transfer("upload_file", { folderId: "root", name: "x", size, sha256 }), /ask first/);
   fake.throttle = 1;
   await assert.rejects(call(id, "list_files"), /Retry after 1 seconds/);
   noLeaks();
+});
+
+// Catches an upload that started before the person signed in to another account and leaves that account's address behind
+// for the next one, or hands it out.
+test("an upload that outlives its sign-in never reaches the next account", async t => {
+  const { fake, home, rpc, signIn } = await setup(t);
+  const { id } = await rpc({ op: "add", source: "builtin", kind: "microsoft" });
+  await signIn(id);
+  const args = { folderId: "root", name: "film.bin", size: 50_000_000, sha256: "a".repeat(64) };
+  const held = Promise.withResolvers(), reached = Promise.withResolvers();
+  fake.onSession = () => (reached.resolve(), held.promise);
+  const first = home.transfer("personal", id, "upload_file", args);
+  first.catch(() => {});
+  await reached.promise;
+  const [before] = fake.uploads.keys();
+  fake.onSession = undefined;
+  fake.sub = "SUB-OTHER";
+  await signIn(id);
+  held.resolve();
+  await assert.rejects(first, { status: 409 });
+  const next = await home.transfer("personal", id, "upload_file", args);
+  assert.ok(!next.address.includes(before));
+  assert.equal((await home.transfer("personal", id, "upload_file", args)).address, next.address);
+});
+
+// Catches a folder deleted with more in it than the card showed, and the top level deleted, moved or renamed.
+test("deleting a folder takes only what the person saw, and never the top level", async t => {
+  const { fake, home, rpc, call, signIn } = await setup(t);
+  const { id } = await rpc({ op: "add", source: "builtin", kind: "microsoft" });
+  await signIn(id);
+  const folder = fake.add({ name: "Stare" }), inner = fake.add({ name: "Głębiej", parent: folder.id });
+  fake.add({ name: "a.txt", parent: inner.id, content: "12345" });
+  const remove = async () => {
+    const { name, version, contents } = parsed(await call(id, "file_details", { id: folder.id }));
+    return call(id, "delete_item", { id: folder.id, name, version, contents });
+  };
+  const small = await remove();
+  assert.match(small.summary, /1 item directly inside, 0\.0 MB \(5 bytes\) in all/);
+  fake.add({ name: "ważne.txt", parent: inner.id, content: "0123456789" });
+  const refused = await home.resolve(small.actionId, true);
+  assert.equal(refused.status, "failed");
+  assert.match(refused.outcome.error, /Nothing was deleted.*15 bytes/);
+  assert.ok(fake.items.has(folder.id));
+  assert.equal((await home.resolve((await remove()).actionId, true)).status, "done");
+  assert.ok(folder.recycled);
+
+  for (const root of ["root", "ROOT", "D1/ROOT"]) {
+    const { name, version, contents } = parsed(await call(id, "file_details", { id: root }));
+    const { actionId } = await call(id, "delete_item", { id: root, name, version, contents });
+    assert.match((await home.resolve(actionId, true)).outcome.error, /can't be deleted/);
+    await assert.rejects(call(id, "move_item", { id: root, name: "Inny" }), /can't be moved or renamed/);
+  }
+  assert.ok(fake.items.has("ROOT"));
+});
+
+// Catches a page of long names cut in the middle, which loses the way to the rest, and contents sent off Microsoft's hosts.
+test("a page of long names stays readable, and only Microsoft's hosts get contents", async t => {
+  const { fake, home, rpc, call, signIn } = await setup(t);
+  const { id } = await rpc({ op: "add", source: "builtin", kind: "microsoft" });
+  await signIn(id);
+  const long = "ż".repeat(240), folder = fake.add({ name: long, parent: fake.add({ name: long }).id });
+  for (let n = 0; n < 130; n++) fake.add({ name: `${n} ${long}.txt`, parent: folder.id, content: "" });
+  const seen = [];
+  let cursor;
+  do {
+    const page = parsed(await call(id, "list_files", { folderId: folder.id, ...(cursor && { cursor }) }));
+    seen.push(...page.items.map(item => item.id));
+    cursor = page.nextCursor;
+  } while (cursor);
+  assert.deepEqual([seen.length, new Set(seen).size], [130, 130]);
+
+  fake.contentHost = "onedrive.com.example.org";
+  await assert.rejects(home.transfer("personal", id, "download_file", { id: seen[0] }), /outside Microsoft/);
+  await assert.rejects(home.transfer("personal", id, "upload_file", { folderId: "root", name: "x", size: 5, sha256: "b".repeat(64) }), /outside Microsoft/);
 });

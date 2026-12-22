@@ -11,6 +11,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { fetchContent, isContentAddress } from "../shared/onedrive.mjs";
 import { apiJson, turnBridge } from "./files-cli.mjs";
 
 const HELP = `\
@@ -23,6 +24,7 @@ get saves a file, or a folder with everything in it. For a folder, --out is the 
 Run the same command again to continue an interrupted transfer.`;
 
 const PART = 10 * 1024 * 1024; // Microsoft requires a multiple of 320 KiB and recommends 5 to 10 MiB.
+const LAST = 320 * 1024; // The last part of an upload publishes the file, so it is as short as Microsoft allows.
 const PATIENCE_MS = 5 * 60_000; // How long to keep trying without any progress.
 const AT_ONCE = 4; // Files of a folder.
 const PASSING = new Set([408, 429, 500, 502, 503, 504]);
@@ -78,7 +80,7 @@ function connection(integration, env) {
     async transfer(tool, args, waiting) {
       const answer = await keepAsking("/integrations/transfer", { integration, tool, args }, waiting);
       integration ??= answer.integration;
-      if (answer.address && new URL(answer.address).protocol !== "https:") throw failure(502, "The home returned an address that is not HTTPS.");
+      if (answer.address && !isContentAddress(answer.address)) throw failure(400, "The home returned an address outside Microsoft's content hosts, so nothing was sent.");
       return answer;
     },
     async read(tool, args, waiting) {
@@ -88,13 +90,31 @@ function connection(integration, env) {
   };
 }
 
-// Any failure to reach Microsoft, without the address that fetch may put into its own errors.
+// Any failure to reach Microsoft, without the address that fetch may put into its own errors. Contents are never sent
+// on to where a redirect points, and never read from outside Microsoft's content hosts.
 async function send(address, init) {
+  let response;
   try {
-    return await fetch(address, init);
+    response = init?.method ? await fetch(address, { ...init, redirect: "manual" }) : await fetchContent(fetch, address, init);
   } catch {
     throw failure(503, "The connection to OneDrive was interrupted.");
   }
+  if (!response || (response.status >= 300 && response.status < 400)) throw failure(400, "OneDrive redirected the transfer to an unknown address, so it was stopped.");
+  return response;
+}
+
+// The SHA-256 of a file and of each of its parts. Every part is compared again when it is sent, so an upload never
+// joins two states of a file, however its size and date look.
+async function fingerprint(file, size) {
+  const whole = createHash("sha256"), parts = [], buffer = Buffer.alloc(Math.min(PART, size));
+  for (let offset = 0; offset < size; offset += PART) {
+    const length = Math.min(PART, size - offset);
+    if ((await file.read(buffer, 0, length, offset)).bytesRead !== length) throw failure(409, "The file is changing right now. Run the command again once it is saved.");
+    const part = buffer.subarray(0, length);
+    whole.update(part);
+    parts.push(createHash("sha256").update(part).digest("hex"));
+  }
+  return { sha256: whole.digest("hex"), parts };
 }
 
 const retryAfter = response => Number(response.headers.get("retry-after"));
@@ -145,6 +165,7 @@ async function download(home, file, destination, force) {
       if (done !== current.size) throw failure(503, "OneDrive ended the download early.");
     } catch (error) {
       if (error.code && error.syscall && !/^(?:read|connect)$/.test(error.syscall)) throw failure(500, `Could not write ${destination}: ${error.code}`);
+      if (error.status && error.status !== 503) throw error;
       await waiting.wait(error.status ? error : failure(503, "The connection to OneDrive was interrupted."), pause);
       // Addresses expire within minutes, so every attempt gets a new one and sees whether the file is still the same.
       const next = await home.transfer("download_file", { id }, waiting);
@@ -222,16 +243,22 @@ async function put(home, source, { folder, name, replace, version }) {
   if (replace ? !version || folder || name : !folder || version) throw failure(400, HELP);
   const file = await open(source).catch(error => { throw failure(400, `Could not open ${source}: ${error.code}`); });
   try {
-    const info = await file.stat(), { size, mtimeMs: modified } = info;
+    const info = await file.stat(), { size } = info;
     if (!info.isFile()) throw failure(400, "Choose one file. Create folders with create_folder.");
     name ??= basename(source).normalize("NFC");
-    const args = { ...(replace ? { replaceId: replace, version } : { folderId: folder, name }), size, modified };
+    const { sha256, parts } = await fingerprint(file, size);
+    const args = { ...(replace ? { replaceId: replace, version } : { folderId: folder, name }), size, sha256 };
     const look = waiting => home.read("file_details", replace ? { id: replace } : { id: folder, path: name }, waiting);
     const opened = await home.transfer("upload_file", args);
     if (opened.saved) return opened.saved;
     const waiting = patience(), report = reporter(name, size), buffer = Buffer.alloc(Math.min(PART, size));
-    let { address } = opened, offset, sentLast = false, saved;
+    const tail = size - ((size - 1) % LAST + 1); // Where the last part starts.
+    let { address } = opened, offset, sentLast = false, confirmed = false;
     const cancel = () => send(address, { method: "DELETE" }).catch(() => {});
+    const changedHere = async () => {
+      await cancel();
+      throw failure(409, `${source} changed during the upload, so nothing was saved. Run the command again.`);
+    };
     // The answer to the last part can get lost. Then only OneDrive knows whether the file arrived.
     const arrived = async () => {
       if (!sentLast) return false;
@@ -239,11 +266,11 @@ async function put(home, source, { folder, name, replace, version }) {
       return now?.size === size && now.version !== version;
     };
     const restart = async () => {
-      ({ address } = await home.transfer("upload_file", { ...args, restart: true }, waiting));
+      ({ address } = await home.transfer("upload_file", { ...args, step: "restart" }, waiting));
       offset = undefined;
       sentLast = false;
     };
-    while (!saved) {
+    while (!confirmed) {
       let pause;
       try {
         if (offset === undefined) {
@@ -254,7 +281,7 @@ async function put(home, source, { folder, name, replace, version }) {
             pause = retryAfter(response);
             throw failure(503, `OneDrive answered the upload with HTTP ${response.status}.`);
           }
-          if (next === undefined) {
+          if (!(Number.parseInt(next, 10) < size)) {
             if (await arrived()) break;
             await waiting.wait(failure(502, "OneDrive no longer has this upload. Run the command again."));
             await restart();
@@ -262,29 +289,31 @@ async function put(home, source, { folder, name, replace, version }) {
           }
           offset = Number.parseInt(next, 10);
         }
-        const now = await file.stat();
-        if (now.size !== size || now.mtimeMs !== modified) {
-          await cancel();
-          throw failure(409, `${source} changed during the upload, so nothing was saved. Run the command again.`);
+        // Read and compare the whole part this offset lies in, then send what OneDrive still needs of it.
+        const index = Math.floor(offset / PART), start = index * PART, whole = Math.min(PART, size - start);
+        const { bytesRead } = await file.read(buffer, 0, whole, start);
+        if (bytesRead !== whole || createHash("sha256").update(buffer.subarray(0, whole)).digest("hex") !== parts[index]) await changedHere();
+        const last = offset >= tail, end = last ? size : Math.min(start + whole, tail);
+        if (last) {
+          if ((await file.stat()).size !== size) await changedHere();
+          if (replace && (await look(waiting)).version !== version) {
+            await cancel();
+            throw failure(409, `The file changed in OneDrive during the upload, so it was not saved over. ${source} is untouched. Download the current version and apply your changes to it.`);
+          }
         }
-        const length = Math.min(PART, size - offset), last = offset + length === size;
-        if (last && replace && offset && (await look(waiting)).version !== version) {
-          await cancel();
-          throw failure(409, "The file changed in OneDrive during the upload, so it was not saved over. Download the current version and apply your changes to it.");
-        }
-        const { bytesRead } = await file.read(buffer, 0, length, offset);
-        if (bytesRead !== length) throw failure(409, `${source} changed during the upload. Run the command again.`);
         sentLast ||= last;
-        const response = await send(address, { method: "PUT", body: buffer.subarray(0, length),
-          headers: { "content-range": `bytes ${offset}-${offset + length - 1}/${size}` } });
+        const response = await send(address, { method: "PUT", body: buffer.subarray(offset - start, end - start),
+          headers: { "content-range": `bytes ${offset}-${end - 1}/${size}` } });
         const answer = await response.json().catch(() => ({}));
-        if (response.status === 200 || response.status === 201) saved = answer;
+        if (response.status === 200 || response.status === 201) confirmed = true;
         else if (response.ok) {
-          offset = Number.parseInt(answer.nextExpectedRanges?.[0] ?? offset + length, 10);
+          offset = last ? undefined : Number.parseInt(answer.nextExpectedRanges?.[0] ?? end, 10);
           waiting.progress();
-          report(offset);
+          report(end);
         } else if (response.status === 409 || response.status === 412) {
-          throw failure(409, "Something with this name appeared in OneDrive during the upload, so nothing was saved over it.");
+          await cancel();
+          throw failure(409, replace ? `The file changed in OneDrive during the upload, so it was not saved over. ${source} is untouched.`
+            : "Something with this name appeared in OneDrive during the upload, so nothing was saved over it.");
         } else if (response.status === 507) throw failure(507, "There isn't enough free space in OneDrive.");
         else {
           pause = retryAfter(response);
@@ -296,10 +325,16 @@ async function put(home, source, { folder, name, replace, version }) {
         offset = undefined; // Ask OneDrive which parts it has.
       }
     }
-    // The upload is done, so a home that is offline now only costs the new version.
-    const current = await look().catch(() => undefined);
-    return current ? { id: current.id, name: current.name, version: current.version, size }
-      : { name: saved?.name ?? name, size, note: "Saved. Use file_details for its id and version." };
+    // The upload is done, so a home that is offline now only costs the new version and the last check.
+    const { saved, overtaken, unchecked } = await home.transfer("upload_file", { ...args, step: "finished" }).catch(() => ({}));
+    const notes = [
+      overtaken && "Someone else also saved this file in OneDrive in the same moment. Both versions are in its version history. Compare them before going on.",
+      !confirmed && "The connection broke at the very end. OneDrive has a new file of the right size, but did not confirm that it is this one. Open it to make sure.",
+      !saved && "Saved. Use file_details for its id and version.",
+      replace && (!saved || unchecked) && "It could not be checked whether someone else saved the file in the same moment. The version history would show it.",
+    ].filter(Boolean);
+    return { ...(saved ? { id: saved.id, name: saved.name, version: saved.version } : { name }), size,
+      ...(overtaken && { overtaken }), ...(notes.length && { note: notes.join(" ") }) };
   } finally {
     await file.close();
   }
@@ -324,7 +359,7 @@ export async function runOneDriveCli(argv, env = process.env) {
   const home = connection(values.integration, env);
   const done = await (command === "get" ? get : put)(home, subject, values);
   console.log(JSON.stringify(done, null, 2));
-  return done.failed ? 1 : 0;
+  return done.failed ? 1 : done.overtaken ? 2 : 0;
 }
 
 if (import.meta.main) {

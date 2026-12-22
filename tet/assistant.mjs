@@ -6,6 +6,7 @@ import { fail, granted, liveRef } from "../shared/seszat.mjs";
 import { mergeRoutingPools, modelRouting, publishRouting, routingCatalog, routingDocument, routingSnapshot, validateRouting } from "../client/model-routing.mjs";
 import { messageContext } from "./catalog.mjs";
 import { memoryContext } from "./conversations.mjs";
+import { fileText } from "./file-text.mjs";
 import { createIntegrations } from "./integrations.mjs";
 import { createKata } from "./kata.mjs";
 import { searchTerms } from "../client/search.mjs";
@@ -662,12 +663,13 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         if (file.name === name && (!messageId || messageId === message.messageId)) matches[index].push({ message, file });
       });
     };
-    const context = messageId => home.client.threads.readMessageContext({ threadId: ref.threadId, messageId, before: 100, after: 0 });
+    // The engine returns at most ten earlier messages at a time and refuses to be asked for more.
+    const context = messageId => home.client.threads.readMessageContext({ threadId: ref.threadId, messageId, before: 10, after: 0 });
     if (wanted.every(file => file.messageId)) {
       for (const messageId of new Set(wanted.map(file => file.messageId))) take((await context(messageId).catch(() => ({}))).target ?? {});
     } else {
       const seen = new Set();
-      for (let anchor = ref.messageId, page = 0; anchor && !seen.has(anchor) && page < 50; page++) {
+      for (let anchor = ref.messageId, page = 0; anchor && !seen.has(anchor) && page < 100; page++) {
         seen.add(anchor);
         const { target, before } = await context(anchor);
         signal.throwIfAborted();
@@ -1290,7 +1292,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     // The run already identifies this matter. Resolve the reference before signing a write.
     if (event?.kind === "matter" && args.id === "current" && (name === "read_matter" || name === "write_to_matter"))
       args.id = subject;
-    const adopted = ["write_to_matter", "stop_matter", "read_matter"].includes(name) && matters.agentMatter(args.id);
+    if (event?.kind === "matter" && args.matter === "current") args.matter = subject;
+    const matterId = name === "read_file" ? args.matter : args.id;
+    const adopted = ["write_to_matter", "stop_matter", "read_matter", "read_file"].includes(name) && matterId && matters.agentMatter(matterId);
     if (target?.context?.guest && (adopted || name === "threads" || (name === "start_matter" && args.threadId))) {
       fail(403, "Use your own Tet home.");
     }
@@ -1384,6 +1388,23 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
           }
         }
         return matter;
+      }
+      case "read_file": {
+        if (target?.context?.guest) fail(403, "Use your own Tet home.");
+        let file;
+        if (args.matter) {
+          const { thread, runId } = matters.fileRun(adopted?.space ?? s, args.matter, args.name);
+          const eventId = resultPrefix(args.matter) + runId;
+          const row = runId && conversation.jobFiles(threadId, [eventId], s).findLast(row => row.name === args.name);
+          if (!row) fail(404, "This matter has no finished file named " + args.name + ".");
+          recordReadThreads([thread]);
+          file = conversation.jobFile(threadId, eventId, row.id, s);
+        } else {
+          // An event has no message of its own to search back from.
+          const last = event && sql.get`SELECT messageId FROM tet_posts WHERE threadId=${threadId} AND kind='tet' AND delivered=1 ORDER BY rowid DESC LIMIT 1`;
+          [file] = await stage(s, last ? { ...ref, messageId: last.messageId } : ref, [], [{ name: args.name, messageId: args.messageId }], signal);
+        }
+        return fileText(file, { from: args.from, signal });
       }
       case "person_request": return people.request(s, threadId, args.messageId);
       case "search_history": {

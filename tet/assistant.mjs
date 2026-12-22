@@ -1192,12 +1192,13 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       case "monitor": return matters.add(s, ref, "monitor", args, signal);
       case "start_matter": {
         const { environmentId, title, brief, language, tell, threadOnly } = args;
+        const emoji = args.emoji?.trim().match(/^\p{RGI_Emoji}$/v)?.[0];
         const idea = args.idea && matters.ideas.read(s, args.idea);
         if (args.idea && !idea) fail(404, "Suggestion unavailable here.");
         // The home records the brief, the asking message, its Space and Tet's run before dispatch.
         const text = threadOnly ? brief : "Tet delegated this matter. This brief is revision 1 and the full scope." +
           (language ? " Write your reports for the person in " + (language === "pl" ? "Polish" : "English") + "." : "") + "\n" + brief;
-        const started = await matters.launch(s, ref, { commandId, environmentId, title, brief, language, tell, delegated: !threadOnly, ...(idea && { idea: idea.id }),
+        const started = await matters.launch(s, ref, { commandId, environmentId, title, emoji, brief, language, tell, delegated: !threadOnly, ...(idea && { idea: idea.id }),
           tetRunId: turns.get(ref.messageId)?.runId },
           signal, () => call("startWork", s, { targetEnvironmentId: environmentId, text, files, commandId, requireResult: !threadOnly }, signal));
         return !threadOnly && matters.explainHelper() ? { ...started, explain: "Say in one sentence that your helper took this over and that " +

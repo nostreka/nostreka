@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import { Tet } from "./NostrekaTetAvatar.sys.mjs";
+
 const fullPref = "nostreka.tetFullView";
 
 export function installTet(win, button, { locale, created, removed, opened, currentTab, focusFull, closeBar }) {
@@ -7,8 +9,8 @@ export function installTet(win, button, { locale, created, removed, opened, curr
   const area = doc.getElementById("zen-tabbox-wrapper");
   const mac = win.AppConstants.platform === "macosx";
   const pl = /^pl\b|-PL$/i.test(locale);
-  const badge = button.querySelector(".badge");
-  badge.setAttribute("aria-hidden", "true");
+  const face = button.querySelector(".avatar");
+  const toolbox = button.closest("#navigator-toolbox") ?? button;
   button.setAttribute("aria-expanded", "false");
 
   const prompt = doc.createElement("div");
@@ -25,6 +27,8 @@ export function installTet(win, button, { locale, created, removed, opened, curr
   let browser = null;
   let previousFocus = null;
   let waiting = false;
+  let avatar, small;
+  let truth = {};
   const listeners = new win.AbortController();
   const { signal } = listeners;
   // A restored Tet tab can predate the profile's first mode choice.
@@ -35,6 +39,24 @@ export function installTet(win, button, { locale, created, removed, opened, curr
     const active = tab?.hasAttribute("nostreka-tet");
     button.setAttribute("aria-current", String(!!active));
     if (active) prompt.hidden = true;
+    express();
+  }
+
+  function express() {
+    if (!avatar) return;
+    const looking = button.getAttribute("aria-current") === "true" || button.getAttribute("aria-expanded") === "true";
+    avatar.follow({ ...truth, looking });
+  }
+
+  // The collapsed sidebar has room only for the simplified drawing.
+  function draw() {
+    const next = button.clientWidth > 0 && button.clientWidth < 48;
+    if (avatar && next === small) return;
+    small = next;
+    avatar?.destroy();
+    face.replaceChildren();
+    avatar = new Tet(face, { small });
+    express();
   }
 
   function position() {
@@ -48,15 +70,17 @@ export function installTet(win, button, { locale, created, removed, opened, curr
     button.hidden = !state.enabled;
     if (button.hidden) dismiss();
     const labels = ["Tet"];
+    const working = state.running || !!state.job;
     if (state.offline) labels.push("Offline");
-    else if (state.running) labels.push(pl ? "Pracuję" : "Working");
+    else if (working) labels.push(pl ? "Pracuję" : "Working");
+    else if (state.failed) labels.push(pl ? "Ostatnia odpowiedź się nie udała" : "The last reply failed");
     if (state.unread) labels.push((pl ? "Nieprzeczytane powiadomienia: " : "Unread notifications: ") + state.unread);
     if (state.waiting) labels.push(pl ? "Potrzebuje uwagi" : "Needs attention");
     button.setAttribute("aria-label", labels.join(", "));
     button.setAttribute("tooltiptext", labels.join(" · ") + (mac ? " (⌘.)" : " (Ctrl+.)"));
-    button.dataset.status = state.waiting ? "waiting" : state.unread ? "unread" :
-      state.offline ? "offline" : state.running ? "working" : "idle";
-    badge.dataset.count = state.unread > 9 ? "9+" : state.unread || 0;
+    truth = { offline: state.offline, waiting: !!state.waiting, unread: state.unread, working,
+      topic: state.running ? state.topic : state.job, job: !!state.job, failed: state.failed };
+    express();
     if (button.hidden || !state.waiting) prompt.hidden = true;
     else if (!waiting && (!browser || browser.hidden) && button.getAttribute("aria-current") !== "true") {
       prompt.hidden = false;
@@ -101,6 +125,7 @@ export function installTet(win, button, { locale, created, removed, opened, curr
     browser.docShellIsActive = true;
     browser.focus();
     opened(browser);
+    express();
   }
 
   function dismiss() {
@@ -110,6 +135,7 @@ export function installTet(win, button, { locale, created, removed, opened, curr
     browser.docShellIsActive = false;
     button.removeAttribute("aria-controls");
     button.setAttribute("aria-expanded", "false");
+    express();
     if (restore) {
       const target = previousFocus?.isConnected ? previousFocus : win.gBrowser.selectedBrowser;
       target.focus({ preventScroll: true });
@@ -131,6 +157,7 @@ export function installTet(win, button, { locale, created, removed, opened, curr
 
   function toggle() {
     if (button.hidden) return;
+    avatar.poke();
     prompt.hidden = true;
     if (win.gURLBar.hasAttribute("zen-newtab")) closeBar(win);
     const tab = currentTab();
@@ -168,6 +195,7 @@ export function installTet(win, button, { locale, created, removed, opened, curr
     if (signal.aborted) return;
     listeners.abort();
     resize.disconnect();
+    avatar.destroy();
     button.remove();
     prompt.remove();
     if (browser) {
@@ -187,7 +215,13 @@ export function installTet(win, button, { locale, created, removed, opened, curr
   close.addEventListener("click", () => {
     prompt.hidden = true;
   });
-  const resize = new win.ResizeObserver(position);
+  toolbox.addEventListener("mousemove", event => avatar.point(event.clientX, event.clientY), { passive: true, signal });
+  toolbox.addEventListener("mouseleave", () => avatar.point(-9999, -9999), { signal });
+  draw();
+  const resize = new win.ResizeObserver(() => {
+    draw();
+    position();
+  });
   resize.observe(area);
   resize.observe(button);
   win.addEventListener("scroll", position, { capture: true, signal });

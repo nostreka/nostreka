@@ -114,6 +114,7 @@ const actions = {
       matter: key.optional(), from: z.int().positive().optional() }),
   start_matter: tool("For an existing agent thread, pass environmentId and threadId instead of title and brief. This links the thread without sending anything. Then use write_to_matter or stop_matter with the returned id. For a new helper, supply title and brief. Hand work that needs a computer, takes more than a minute or two, waits on the outside world or produces a document to a helper on a ready work host. The brief carries the facts you already know that the work needs, the required result, constraints, sources and limits. Files attached to this message go with it; name earlier attachments of this conversation in files instead. Language is the person's, for the helper's reports.",
     { environmentId: key, threadId: key.optional(), title: text.max(160).optional(), brief: text.optional(),
+      emoji: z.string().max(32).optional().describe("One emoji for what the work is about, such as 🚆 for a train trip. It appears beside your face while the helper works."),
       threadOnly: z.boolean().optional().describe("True when the person asks you to open a separate thread for them, for example 'odpal mi wątek'."),
       language: z.enum(["pl", "en"]).optional(), files, tell,
       idea: key.optional().describe("The eventId of your suggestion when the person asked for this work because of it. Its result is then recorded on the suggestion.") }, true),

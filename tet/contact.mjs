@@ -7,6 +7,7 @@ import { answerError } from "../shared/answer.mjs";
 import { fail, granted } from "../shared/seszat.mjs";
 import { ownsThread } from "./lineage.mjs";
 import { available } from "./catalog.mjs";
+import { contactPresence } from "./presence.mjs";
 
 // Resolve Tet's own thread on the home for every request, including attachment reads.
 // Never relay an SDK projection or token.
@@ -90,7 +91,7 @@ export function createContactReader({ home, lib, conversation, assistant }) {
     for (const message of messages) message.canReact = false;
     for (const group of workLog) for (const step of group.entries) step.expandable = false;
     return { ref, title, messages, workLog, requests: questions(projection), lastMessageAt: messages.at(-1)?.createdAt,
-      running, activity, steerRunId, readOnly, archived, hasOlder: !!state.historyCursor };
+      running, activity, steerRunId, readOnly, archived, hasOlder: !!state.historyCursor, presence: contactPresence(projection) };
   }
 
   return async function read(method, space, params, signal, ownerRequest) {

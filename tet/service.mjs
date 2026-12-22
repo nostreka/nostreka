@@ -17,6 +17,7 @@ import { createEmbeddings } from "./embeddings.mjs";
 import { createMemory } from "./memory.mjs";
 import { createFollowUps } from "./schedules.mjs";
 import { tetNotifier } from "./notifier.mjs";
+import { followPresence } from "./presence.mjs";
 import { createQuietHours } from "./quiet-hours.mjs";
 import { proxyTasksRpc } from "./tasks.mjs";
 import { filterAgentEntries } from "../shared/agent-files.mjs";
@@ -75,9 +76,10 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     changed();
     return quietHours;
   }
-  let watches, assistant, updates, notifier;
+  let watches, assistant, updates, notifier, presence;
   const changed = () => {
     notifier?.sync();
+    presence?.sync();
     onChanged();
   };
   const hostChanged = host => {
@@ -258,6 +260,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
   });
   assistant.attach(watches);
   const eventRun = db.prepare("SELECT 1 FROM tet_runs WHERE runId=? AND kind='event'");
+  presence = followPresence({ home, contact: () => conversation.contact(), onChange: () => onChanged() });
   notifier = tetNotifier({
     file: config.notificationsFile ?? (path !== ":memory:" ? join(dirname(path), "notifications.sqlite") : ":memory:"),
     home,
@@ -936,6 +939,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           waitingJobs, taskLinks: links?.flatMap(projectTask), decisions: waiting.flatMap(projectTask),
           decisionsPartial: decisions?.partial, integrationActions: assistant.integrationActions(visibleMatter),
           contact, contactLastMessageAt, contactWaiting,
+          contactPresence: { ...presence.value, job: assistant.background.workingTopic(visibleMatter) },
           pageRevision: ownerRequest ? assistant.pages.update : undefined,
           unreadEvents: watches.unreadEvents(), memoryRevisions, feeds: watches.feeds, available: home.ready };
       }
@@ -1161,10 +1165,12 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       void updates.flush();
       watches.start();
       notifier.start();
+      presence.sync();
       if (assistant.kata) void discoverProjects();
     },
     async close() {
       notifier?.close();
+      presence.close();
       await backup?.close();
       lib.spaceFiles?.close();
       await embeddings.close();

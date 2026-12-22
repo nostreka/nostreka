@@ -1,0 +1,34 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* Copied unchanged from assets/tet/tet.css in nostreka/brand. */
+/* Tet R3. Set font-size on the host to the avatar's size. --nk-tet-surface is the colour behind it. */
+.nk-tet { position: relative; display: block; flex: none; width: 1em; height: 1em; line-height: 1; letter-spacing: 0; pointer-events: none; }
+/* Products often style every svg as a line icon. */
+.nk-tet svg { display: block; width: 100%; height: 100%; margin: 0; overflow: visible; stroke: none; stroke-width: 1; filter: drop-shadow(0 .04em .06em #00225836); transition: filter .5s; }
+.nk-tet[data-expression=offline] svg { filter: saturate(.18) opacity(.72); }
+.nk-tet-bubble {
+  position: absolute; left: 80%; top: -17%; width: .56em; height: .56em; border-radius: 50%; corner-shape: round;
+  display: flex; align-items: center; justify-content: center; gap: .055em;
+  background: light-dark(white, #dbe7fb); box-shadow: 0 0 0 1px light-dark(#8ea5d44d, #a9c4ff3d), 0 .04em .13em #0a1c4030;
+  transform-origin: 0 100%; scale: 0;
+}
+.nk-tet-bubble::after {
+  content: ""; position: absolute; left: -3%; bottom: -5%; width: 24%; height: 24%; border-radius: 50%; corner-shape: round;
+  background: inherit; box-shadow: 0 0 0 1px light-dark(#8ea5d44d, #a9c4ff3d);
+}
+.nk-tet-bubble b { font: 400 .34em/1 "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; }
+.nk-tet-bubble i { width: .085em; height: .085em; border-radius: 50%; corner-shape: round; background: #245aea; }
+.nk-tet-badge {
+  position: absolute; right: -9%; bottom: -1%; box-sizing: border-box; min-width: 1.44em; height: 1.44em; padding-inline: .3em; border-radius: 1em; corner-shape: round;
+  display: grid; place-items: center; font: 740 .25em/1 var(--nk-font-ui, system-ui), sans-serif;
+  box-shadow: 0 0 0 .14em var(--nk-tet-surface, light-dark(#f5f8fc, #232c40)); scale: 0;
+}
+.nk-tet-badge[data-tone=asking] { background: #ffdf80; color: #412d0f; }
+.nk-tet-badge[data-tone=message] { background: light-dark(#244ec5, #d6e7ff); color: light-dark(white, #102356); }
+.nk-tet :is(.nk-tet-bubble, .nk-tet-badge)[data-on=true] { scale: 1; }
+.nk-tet-spark { position: absolute; left: 50%; top: 45%; width: .09em; height: .09em; margin: -.045em; border-radius: 50%; corner-shape: round; opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .nk-tet-bubble i { animation: nk-tet-dot 1.1s infinite ease-in-out; }
+  .nk-tet-bubble i:nth-child(2) { animation-delay: .15s; }
+  .nk-tet-bubble i:nth-child(3) { animation-delay: .3s; }
+}
+@keyframes nk-tet-dot { 0%, 60%, 100% { translate: 0 0; opacity: .45; } 30% { translate: 0 -45%; opacity: 1; } }

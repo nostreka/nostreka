@@ -244,7 +244,7 @@ export function excludesPersonalGuidance(nav, { environmentId, threadId, spaceId
 export function portalNavigation(executors, homes, names) {
   const home = homes.length === 1 && homes[0].nav?.home ? homes[0] : null;
   const { homeId, contact = null, spaces = [], assignments = [], history = [], files = [], feeds = [], unread,
-    taskLinks, decisions, decisionsPartial, contactWaiting, waitingJobs, integrationActions } = home?.nav ?? {};
+    taskLinks, decisions, decisionsPartial, contactWaiting, contactPresence, waitingJobs, integrationActions } = home?.nav ?? {};
   const key = ({ environmentId, threadId }) => JSON.stringify([environmentId, threadId]);
   const placement = new Map(assignments.map(({ ref, spaceId }) => [key(ref), spaceId]));
   const byId = new Map(spaces.map(space => [space.id, space]));
@@ -282,7 +282,7 @@ export function portalNavigation(executors, homes, names) {
     add({ environmentId: homeId, originRef: row.ref, title: row.title, date: row.createdAt, spaceId: row.spaceId, archived: true });
   }
   return { environments, threads, home: !!home, homeId, contact, split: home?.route.host, unread,
-    spaces, assignments, history, files, feeds, taskLinks, decisions, decisionsPartial, contactWaiting, waitingJobs, integrationActions,
+    spaces, assignments, history, files, feeds, taskLinks, decisions, decisionsPartial, contactWaiting, contactPresence, waitingJobs, integrationActions,
     defaultEnvironmentId: executors.length === 1 ? environments[0]?.environmentId ?? null : null };
 }
 

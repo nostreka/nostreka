@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { execFileSync, spawnSync } from "node:child_process";
+import { hash, randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -167,4 +167,126 @@ test("a paired home exports and restores visible history even when an attachment
     modelSelection: { instanceId: "codex", model: "example" } }, new AbortController().signal);
   assert.notEqual(created.threadId, ref.threadId);
   assert.match(JSON.stringify(created.initialMessage.context), /Magnolia/);
+});
+
+// Catches a daily export that sends imported files again, forgets sent files after an interruption, publishes a
+// snapshot before its files, or a restore that loses or silently damages them.
+test("imported files are sent once, survive an interrupted export and return on restore", async t => {
+  const dir = fs.mkdtempSync(join(tmpdir(), "home-files-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const name of ["tasks", "Backup/threads", "Spaces"]) fs.mkdirSync(join(dir, name), { recursive: true });
+  const root = join(dir, "Backup");
+  const store = createStorageStore({ home: join(dir, "storage"), hostId: "nas", storageRoots: [
+    { id: "data", path: join(dir, "Spaces") },
+  ], backupRoots: [{ id: "backup", path: root, stagingDir: join(dir, "staging") }] });
+  t.after(() => store.close());
+  const storage = channel(t, server => serveStorage(server, store, { hostId: "nas", backupWriter: true }), storageClient);
+  await storage.hello();
+  using ledger = new DatabaseSync(join(dir, "tasks/tasks.db"));
+  ledger.exec("CREATE TABLE issues(title)");
+  using db = new DatabaseSync(join(dir, "tet.sqlite"));
+  db.exec("PRAGMA journal_mode=WAL");
+  const lib = createLibrary(db, undefined, { storage: { tetDir: dir, localHostId: "home" } });
+  t.after(() => lib.spaceFiles.close());
+  const digest = bytes => hash("sha256", bytes);
+  const add = (threadId, messages) => lib.importConversation({ source: "chatgpt", environmentId: "archive", threadId, title: threadId,
+    messages: messages.map(([id, text, ...files]) => ({ id, role: "user", author: "Test", createdAt: "2026-12-01T10:00:00Z", text,
+      files: files.map((bytes, i) => ({ id: `${id}-${i}`, name: `${id}-${i}.bin`, mime: "application/octet-stream",
+        ...bytes && { base64: bytes.toString("base64") } })) })) });
+  const big = randomBytes(5_000_000), small = randomBytes(1000), empty = Buffer.alloc(0);
+  add("garden", [["one", "Magnolia", big, small], ["two", "Same file", big, empty, null]]);
+
+  let sent = [], onWrite;
+  const client = { ...storage, async writeBackup(rootId, path, chunks, options) {
+    onWrite?.(path);
+    await storage.writeBackup(rootId, path, chunks, options);
+    sent.push({ path, size: options.size });
+  } };
+  const work = { list: () => [], storage: { call: (_, fn) => fn(client) } };
+  const run = async () => {
+    sent = [];
+    // A new instance each time, as after a restart.
+    const backup = createBackup(dir, { storageHostId: "nas", rootId: "backup" }, { hosts: new Map(), work, lib, changed() {} });
+    await backup.start();
+    await backup.close();
+    return backup.status();
+  };
+  const nextDay = () => {
+    const file = join(dir, "backup.json");
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), snapshotAt: 1 }));
+  };
+  const files = () => sent.filter(row => row.path.startsWith("files/")).map(row => row.path.slice(6)).sort();
+  const databases = ["home/tasks.db", "home/tet.sqlite"];
+
+  onWrite = () => { if (sent.length) throw new Error("Connection lost."); };
+  const interrupted = await run();
+  assert.ok(interrupted.error && !interrupted.snapshotAt);
+  const [first] = files();
+  assert.equal(sent.length, 1);
+  assert.equal(fs.existsSync(join(root, "home")), false);
+  assert.equal(fs.readdirSync(dir).some(name => name.startsWith("snapshot-")), false);
+
+  onWrite = null;
+  const complete = await run();
+  assert.ok(!complete.error && complete.snapshotAt);
+  assert.deepEqual(files(), [big, small, empty].map(digest).filter(sha => sha !== first).sort());
+  assert.deepEqual(sent.slice(-2).map(row => row.path), databases);
+
+  nextDay();
+  add("garden", [["one", "Magnolia in bloom", big, small], ["two", "Same file", big, empty, null]]);
+  assert.equal((await run()).error, null);
+  assert.deepEqual(sent.map(row => row.path), databases);
+  assert.ok(sent.reduce((sum, row) => sum + row.size, 0) < 500_000);
+
+  // The home deletes a conversation while its files are on the way. The snapshot still has all of it.
+  nextDay();
+  add("pond", [["three", "Lilies", randomBytes(2000), randomBytes(3000)]]);
+  const history = lib => ["garden", "pond"].map(threadId => {
+    const { messages } = lib.open("personal", { source: "chatgpt", environmentId: "archive", threadId });
+    return messages.map(message => [message, message.files.map(({ ref }) => {
+      const { base64, missing } = lib.file("personal", ref);
+      return missing ? null : digest(Buffer.from(base64, "base64"));
+    })]);
+  });
+  const expected = history(lib);
+  using old = new DatabaseSync(join(dir, "tet.sqlite"));
+  fs.mkdirSync(join(dir, "old"));
+  old.prepare("VACUUM INTO ?").run(join(dir, "old/tet.sqlite"));
+  onWrite = () => {
+    onWrite = null;
+    lib.remove({ source: "chatgpt", environmentId: "archive", threadId: "pond" });
+  };
+  assert.equal((await run()).error, null);
+  assert.equal(files().length, 2);
+
+  const restore = target => spawnSync(process.execPath, ["--preserve-symlinks", "--preserve-symlinks-main",
+    "build/seszat/tet/restore.mjs", root, join(dir, target)], { encoding: "utf8" });
+  const restored = target => {
+    using db = new DatabaseSync(join(dir, target, "tet.sqlite"));
+    assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+    const lib = createLibrary(db);
+    assert.equal(lib.search("personal", "Lilies").length, 1);
+    return history(lib);
+  };
+  fs.mkdirSync(join(dir, "fresh"));
+  fs.copyFileSync(join(root, "home/tet.sqlite"), join(dir, "fresh/tet.sqlite"));
+  const lost = join(root, "files", digest(small)), damaged = join(root, "files", digest(big));
+  fs.renameSync(lost, lost + ".away");
+  fs.writeFileSync(damaged, "damaged");
+  const partial = restore("fresh");
+  assert.equal(partial.status, 1);
+  assert.match(partial.stderr, /Could not restore 3 files/);
+  assert.match(partial.stderr, new RegExp(`garden / one-1.bin \\(${digest(small)}\\): File missing`));
+  assert.match(partial.stderr, new RegExp(`garden / two-0.bin \\(${digest(big)}\\): Attachment checksum mismatch`));
+  assert.deepEqual(restored("fresh")[0].map(([, hashes]) => hashes), [[null, null], [null, digest(empty), null]]);
+  fs.renameSync(lost + ".away", lost);
+  fs.writeFileSync(damaged, big);
+  const repaired = restore("fresh");
+  assert.equal(repaired.status, 0, repaired.stderr);
+  assert.deepEqual(restored("fresh"), expected);
+
+  // A backup made before files moved out of the database restores without them.
+  fs.renameSync(join(root, "files"), join(root, "files-away"));
+  assert.equal(restore("old").status, 0);
+  assert.deepEqual(restored("old"), expected);
 });

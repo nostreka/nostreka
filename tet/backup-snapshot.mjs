@@ -1,16 +1,56 @@
 // SPDX-License-Identifier: MPL-2.0
 // Keep compaction of large private copies off the home service's event loop.
+import { once } from "node:events";
 import { renameSync } from "node:fs";
 import { join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
-import { workerData } from "node:worker_threads";
+import { pathToFileURL } from "node:url";
+import { parentPort, workerData } from "node:worker_threads";
 
-const { dir, stage } = workerData;
+const { dir, stage, sent } = workerData;
+
+// Imported files never change and can outweigh everything else, so the copy leaves their bytes out from the
+// start. Like VACUUM, fill plain tables first and register views, triggers and the search table afterwards.
+async function copyWithoutFiles(source, target) {
+  using db = new DatabaseSync(target, { timeout: 5000, enableForeignKeyConstraints: false, defensive: false });
+  db.prepare("ATTACH ? AS live").run(pathToFileURL(source).href + "?mode=ro");
+  // One transaction keeps every file the copy refers to readable, even if the home deletes it meanwhile.
+  db.exec("PRAGMA main.journal_mode=OFF; BEGIN");
+  const plain = type => db.prepare(`SELECT name, sql FROM live.sqlite_schema WHERE type=?
+    AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND sql NOT LIKE 'CREATE VIRTUAL%'`).all(type);
+  for (const { name, sql } of plain("table")) {
+    db.exec(sql);
+    db.exec(name === "lib_files" ? "INSERT INTO main.lib_files(seq,id) SELECT seq,id FROM live.lib_files"
+      : `INSERT INTO main."${name}" SELECT * FROM live."${name}"`);
+  }
+  for (const { sql } of plain("index")) db.exec(sql);
+  db.exec(`PRAGMA writable_schema=ON;
+    INSERT INTO main.sqlite_schema SELECT type, name, tbl_name, 0, sql FROM live.sqlite_schema
+      WHERE type IN ('view','trigger') OR sql LIKE 'CREATE VIRTUAL%'`);
+
+  const files = db.prepare(`SELECT min(f.rowid) id, file.value->>'sha256' sha256
+    FROM live.lib_files f JOIN live.lib_messages m USING(seq), json_each(m.body,'$.files') file
+    WHERE file.value->>'id'=f.id AND NOT file.value->>'missing' GROUP BY sha256`).all();
+  const read = db.prepare("SELECT bytes FROM live.lib_files WHERE rowid=?");
+  const known = new Set(sent);
+  for (const { id, sha256 } of files) {
+    if (known.has(sha256)) continue;
+    // Hand over one file at a time, so memory holds a single file.
+    const { bytes } = read.get(id);
+    parentPort.postMessage({ sha256, bytes }, [bytes.buffer]);
+    await once(parentPort, "message");
+  }
+  db.exec("COMMIT");
+}
+
 for (const name of ["tet.sqlite", "tasks.db"]) {
   const source = name === "tet.sqlite" ? join(dir, name) : join(dir, "tasks", name);
   const target = join(stage, name);
-  using live = new DatabaseSync(source, { readOnly: true, timeout: 5000 });
-  await backup(live, target);
+  if (name === "tet.sqlite") await copyWithoutFiles(source, target);
+  else {
+    using live = new DatabaseSync(source, { readOnly: true, timeout: 5000 });
+    await backup(live, target);
+  }
   using copy = new DatabaseSync(target);
   copy.exec("PRAGMA journal_mode=DELETE");
   // Discard grants, installation secrets, provider configuration, engine state

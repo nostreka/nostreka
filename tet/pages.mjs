@@ -42,7 +42,8 @@ straight. A mention, a plan or a loan does not imply ownership. Mark uncertain i
 What the person asks you to remember or confirms is their own statement: keep it as they put it, also
 when they call it fictional, hypothetical or an example. Add a claim for every fact they ask you to remember,
 to the end of a long list. A request not to keep one item leaves out that item only. Set asked when the
-person asked you to remember the claim or confirmed it. If a record lists withdrawn claims, the person
+person asked you to remember, note or keep the claim in mind, in any wording ("zapamiętaj", "zanotuj",
+"miej na uwadze", "od teraz pamiętaj"), or confirmed it. If a record lists withdrawn claims, the person
 removed them from memory: never add them again from that record, in any wording.
 Use dates, including when older history arrives late. A correction retracts the mistaken attribution.
 When the person retracts a memory, remove it. The quoted old claim is not new evidence.
@@ -54,8 +55,9 @@ remove them and add the result citing them. When a record corrects one fact of a
 claim's other facts unchanged, so nothing else is lost. Cite all supporting numbers. A new claim must cite
 a record or a claim you remove. Otherwise prefer no edits.
 pages gives each page's size and budget in UTF-8 bytes of its JSON list of texts. Keep each page within
-its budget: merge claims, or remove the least useful ones with reason "room". A claim the person asked
-for stays unless you merge it. A claim they did not ask for is dropped when its page is full.`;
+its budget: shorten wording, merge claims about the same thing without losing any of their facts, or
+remove the least useful claims with reason "room". A claim the person asked for stays unless you merge it.
+A claim they did not ask for is dropped when its page is full.`;
 
 function render(claims, page) {
   return claims.filter(c => c.page === page).map(c => (c.tentative ? "? " : "") + c.text);

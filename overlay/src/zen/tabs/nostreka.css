@@ -700,8 +700,10 @@ nostreka-files {
     & #zen-browser-background {
       --ridges: url("chrome://browser/content/zen-images/nostreka-horizon.svg");
       --shade-direction: to right;
+      /* The panel's width, set in initWindow. */
+      --nostreka-panel: 256px;
       --shade: linear-gradient(var(--shade-direction), color-mix(in srgb, var(--nostreka-sky) 86%, transparent)
-        clamp(218px, 18vw, 256px), transparent 48%);
+        var(--nostreka-panel), transparent calc(var(--nostreka-panel) + 30%));
       --zen-main-browser-background:
         linear-gradient(var(--nostreka-sky) 22%, color-mix(in srgb, var(--nostreka-sky) 88%, transparent) 58%,
           color-mix(in srgb, var(--nostreka-sky) 66%, transparent) 78%, transparent),

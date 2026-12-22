@@ -3788,6 +3788,10 @@ export function initWindow(win) {
       return;
     }
     addFleetButton(win);
+    // Dim the landscape exactly as far as the panel reaches, also while it is being resized.
+    const panel = win.document.getElementById("navigator-toolbox");
+    const landscape = win.document.getElementById("zen-browser-background");
+    new win.ResizeObserver(() => landscape.style.setProperty("--nostreka-panel", panel.offsetWidth + "px")).observe(panel);
     // Refresh elapsed time on demand, even if a watch has sent no new events for hours.
     win.gBrowser.tabContainer.addEventListener("mouseover", event => {
       const tab = event.target.closest(".tabbrowser-tab[nostreka-status=background]");

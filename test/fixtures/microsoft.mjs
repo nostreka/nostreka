@@ -72,8 +72,9 @@ export async function fakeMicrosoft(dir, { clientId, secret, now = Date.now, sub
       return { status: 302, headers: { location: target.href } };
     }
     const refuse = error => ({ status: 400, body: { error, error_description: "private detail" } });
-    // A public client must not send a secret, and a confidential one must.
-    if (form.get("client_id") !== clientId || (form.get("client_secret") ?? undefined) !== secret) return { status: 401, body: { error: "invalid_client" } };
+    // One app in two roles: a grant from the public sign-in never comes with the secret, a carried-over one always does.
+    const known = refresh.get(form.get("refresh_token"));
+    if (form.get("client_id") !== clientId || (form.get("client_secret") ?? undefined) !== (known?.confidential ? secret : undefined)) return { status: 401, body: { error: "invalid_client" } };
     if (form.get("grant_type") === "authorization_code") {
       const code = codes.get(form.get("code"));
       codes.delete(form.get("code"));
@@ -81,7 +82,7 @@ export async function fakeMicrosoft(dir, { clientId, secret, now = Date.now, sub
       if (!code || code.challenge !== challenge || code.redirect !== form.get("redirect_uri")) return refuse("invalid_grant");
       return tokens({ scope: code.scope, sub: fake.sub });
     }
-    const grant = refresh.get(form.get("refresh_token"));
+    const grant = known;
     if (!grant || fake.revoked) return refuse("invalid_grant");
     // A scope the person never accepted is refused without spending the token. An accepted one retires it here.
     if (form.get("scope")?.includes("ReadWrite") && !grant.scope.includes("ReadWrite")) return refuse("consent_required");
@@ -90,7 +91,7 @@ export async function fakeMicrosoft(dir, { clientId, secret, now = Date.now, sub
   }
   fake.seed = (scope, who = fake.sub) => {
     const token = issue("RT");
-    refresh.set(token, { scope, sub: who });
+    refresh.set(token, { scope, sub: who, confidential: !!secret });
     return token;
   };
 

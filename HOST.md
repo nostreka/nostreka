@@ -558,7 +558,7 @@ nostreka-ai onedrive put <file> --replace <id> --version <version>
 - With several OneDrive accounts in one Space, choose one with `--integration <id>`.
 - Disconnecting stops the next request. A transfer that already has an address can finish.
 
-Nostreka's client is the constant `CLIENT_ID` in `tet/integration-microsoft.mjs`. While it is empty, OneDrive isn't offered. Its registration in Microsoft Entra allows **personal accounts only**, has no secret, and lists `https://nostreka.com/oauth/callback` and `https://ai.nos.re/app/` under the platform **Mobile and desktop applications**. Under **Single-page application**, sign-ins would end after 24 hours. Its delegated permissions are `Files.ReadWrite`, `offline_access` and `openid`.
+Nostreka's client is the constant `CLIENT_ID` in `tet/integration-microsoft.mjs`. Its registration in Microsoft Entra allows **personal accounts only** and lists `https://nostreka.com/oauth/callback` and `https://ai.nos.re/app/` under the platform **Mobile and desktop applications**, where a sign-in needs no secret. Under **Single-page application**, sign-ins would end after 24 hours. Its delegated permissions are `Files.ReadWrite`, `offline_access` and `openid`. A managed entry can use the same app as a confidential client with `clientSecretEnv`. The home sends the secret only for that entry's grant.
 
 Enable `observer` only for a trusted source that offers read-only `change_token` and `read_changes`. This authorizes reading its change feed separately from the interactive tool list. The first check saves a baseline. Subsequent checks normally run every two hours. Failed reads leave the previous checkpoint in place. The home checks access again before returning a finding to the same conversation.
 

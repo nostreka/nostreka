@@ -5,11 +5,12 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { clientId } from "./fixtures/microsoft-fetch.mjs";
+import "./fixtures/microsoft-fetch.mjs";
 import { fakeMicrosoft } from "./fixtures/microsoft.mjs";
+import { signIn as client } from "../build/seszat/tet/integration-microsoft.mjs";
 import { createIntegrations } from "../build/seszat/tet/integrations.mjs";
 
-const hour = 3600_000, redirectUri = "https://nostreka.com/oauth/callback";
+const { clientId } = client, hour = 3600_000, redirectUri = "https://nostreka.com/oauth/callback";
 const origin = { environmentId: "env", threadId: "thread" };
 const parsed = result => JSON.parse(result.content[0].text);
 
@@ -87,11 +88,12 @@ test("one sign-in connects OneDrive, refreshes for days and ends with disconnect
   noLeaks();
 });
 
-// Catches a Files.Read grant that is lost or locked out by asking for more, or a write that pretends to work with it.
+// Catches a Files.Read grant that is lost or locked out by asking for more, a write that pretends to work with it, or the
+// household's secret sent for a person's own grant of the same app.
 test("a managed read-only grant keeps reading and is told how to get full access", async t => {
   process.env.TEST_MS_SECRET = "household-secret";
   t.after(() => { delete process.env.TEST_MS_SECRET; delete process.env.TEST_MS_GRANT; });
-  const { fake, clock, call, noLeaks } = await setup(t, { secret: "household-secret", config(fake) {
+  const { fake, clock, rpc, call, signIn, noLeaks } = await setup(t, { secret: "household-secret", config(fake) {
     process.env.TEST_MS_GRANT = fake.seed("https://graph.microsoft.com/Files.Read openid");
     return [{ id: "onedrive", name: "OneDrive", builtin: { kind: "microsoft", clientId, clientSecretEnv: "TEST_MS_SECRET", initialGrantEnv: "TEST_MS_GRANT" } }];
   } });
@@ -99,8 +101,13 @@ test("a managed read-only grant keeps reading and is told how to get full access
   const [file] = parsed(await call("onedrive", "search_files", { query: "gęślą" })).items;
   assert.equal(parsed(await call("onedrive", "read_file", { id: file.id })).text, "Zażółć gęślą jaźń");
   await assert.rejects(call("onedrive", "create_folder", { name: "Nowy" }), /can only read OneDrive.*sign in again/);
-  clock.now += 2 * hour;
-  assert.equal(parsed(await call("onedrive", "list_files")).items.length, 1);
+  const { id } = await rpc({ op: "add", source: "builtin", kind: "microsoft" });
+  await signIn(id);
+  await call(id, "create_folder", { name: "Nowy" });
+  for (let day = 0; day < 3; day++) {
+    clock.now += 25 * hour;
+    for (const entry of ["onedrive", id]) assert.equal(parsed(await call(entry, "list_files")).items.length, 2);
+  }
   noLeaks();
 });
 

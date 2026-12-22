@@ -9,9 +9,10 @@ export const kind = "microsoft";
 export const title = "OneDrive";
 export const fields = []; // Signing in is all a person needs.
 
-// The application (client) ID of Nostreka's own public client for personal Microsoft accounts. It is not a secret.
-// While it is empty, OneDrive isn't offered in Integrations. HOST.md lists the registration it needs.
-const CLIENT_ID = "";
+// The application (client) ID of the Nostreka AI app for personal Microsoft accounts. It is not a secret. A sign-in here
+// uses it as a public client, with PKCE and no secret, and so does every refresh of that grant. A managed entry may name
+// the same app with its secret. Each grant is refreshed the way it was issued. HOST.md describes the registration.
+const CLIENT_ID = "38a2b526-fc7b-4e6e-be13-7f215aad9a5c";
 
 const login = "https://login.microsoftonline.com/consumers/oauth2/v2.0";
 const tokenUrl = `${login}/token`;

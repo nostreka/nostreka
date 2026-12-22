@@ -7,10 +7,11 @@ import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { clientId } from "./fixtures/microsoft-fetch.mjs";
+import "./fixtures/microsoft-fetch.mjs";
 import { fakeMicrosoft } from "./fixtures/microsoft.mjs";
 import { createTasksBridge } from "../build/seszat/connect/tasks-bridge.mjs";
 import { guidanceGrant } from "../build/seszat/shared/guidance.mjs";
+import { signIn } from "../build/seszat/tet/integration-microsoft.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
 
 const script = new URL("../build/seszat/storage/onedrive-cli.mjs", import.meta.url).pathname;
@@ -21,7 +22,7 @@ const mb = 1024 * 1024;
 async function setup(t) {
   const dir = fs.mkdtempSync(join(tmpdir(), "nostreka-onedrive-cli-"));
   for (const name of ["drive", "home", "host", "work"]) fs.mkdirSync(join(dir, name));
-  const fake = await fakeMicrosoft(join(dir, "drive"), { clientId });
+  const fake = await fakeMicrosoft(join(dir, "drive"), { clientId: signIn.clientId });
   process.env.FAKE_MICROSOFT = fake.url;
   const home = createHome(join(dir, "home", "tet.sqlite"), { owner: "owner", homeEnvironmentId: "home",
     hosts: [{ environmentId: "home", name: "Home", url: "http://127.0.0.1:1", auth: { type: "bearer", token: "x".repeat(32) } }] }, () => {});
@@ -57,7 +58,7 @@ async function setup(t) {
   const output = [];
   function start(...args) {
     const child = spawn(process.execPath, ["--import", redirect, script, ...args], { cwd: join(dir, "work"),
-      env: { PATH: process.env.PATH, FAKE_MICROSOFT: fake.url, FAKE_MICROSOFT_COMMAND: "1", NTSK_SERVER: url, NTSK_AUTH_TOKEN: token, SESZAT_THREAD_ID: "thread" } });
+      env: { PATH: process.env.PATH, FAKE_MICROSOFT: fake.url, NTSK_SERVER: url, NTSK_AUTH_TOKEN: token, SESZAT_THREAD_ID: "thread" } });
     const text = { out: "", err: "" };
     child.stdout.on("data", data => { text.out += data; });
     child.stderr.on("data", data => { text.err += data; });

@@ -3,7 +3,6 @@ import { z } from "zod";
 import { fail } from "../shared/seszat.mjs";
 import { instant, key, schema, text } from "./skills.mjs";
 import { helperDraft } from "./dynamic-helpers.mjs";
-import { signIn as microsoft } from "./integration-microsoft.mjs";
 
 const args = z.record(z.string(), z.unknown());
 const read = { integration: key, tool: key, args };
@@ -63,7 +62,7 @@ const actions = {
     { question: z.string().trim().min(1).max(2000), terms: z.array(z.string().trim().min(2).max(120)).min(1).max(8) }),
   ask_memory: tool("Find prior decisions, corrections and original citations. Ask a focused question in ordinary words.",
     { question: text, onlyThisConversation: z.boolean().optional() }),
-  connect_integration: tool("Open a private connection card. Supply only public settings. Built-ins: weather, mail, calendar" + (microsoft.clientId ? ", microsoft (OneDrive)" : "") + ". Catalog: google-gmail, google-calendar, google-drive, github, todoist.",
+  connect_integration: tool("Open a private connection card. Supply only public settings. Built-ins: weather, mail, calendar, microsoft (OneDrive). Catalog: google-gmail, google-calendar, google-drive, github, todoist.",
     { source: z.enum(["builtin", "catalog", "url"]), kind: key.optional(), catalogId: key.optional(), url: text.optional(),
       spaces: z.array(key).optional(), settings: args.optional() }, true),
   inspect_integration: tool("Check an integration's current tools and their classes (read, act or confirm) without retrieving account contents.", { integration: key }),

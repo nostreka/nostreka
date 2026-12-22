@@ -79,10 +79,8 @@ function credentials(entry, fields, previous, { secrets = {}, token }) {
 
 export function integrationSettings({ store, managed, builtins, declare, revisionOf, secret, reload, changed,
   now, oauth, request, test }) {
-  // A built-in that signs in is offered once Nostreka has a client for it.
-  const providers = Object.values(builtins).filter(module => module.fields && (!module.signIn || module.signIn.clientId))
-    .map(({ kind, title, fields, signIn }) =>
-      ({ kind, name: title ?? kind[0].toUpperCase() + kind.slice(1), fields, ...(signIn && { signIn: true }) }));
+  const providers = Object.values(builtins).filter(module => module.fields).map(({ kind, title, fields, signIn }) =>
+    ({ kind, name: title ?? kind[0].toUpperCase() + kind.slice(1), fields, ...(signIn && { signIn: true }) }));
   const fixed = new Map(managed.map(bank => [bank.id, bank]));
   const results = new Map();
   let people;
@@ -293,7 +291,7 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
       return next ? view(next) : { id, removed: true };
     }
     const provider = bank.module?.signIn;
-    if (bank.kind && !provider?.clientId) invalid();
+    if (bank.kind && !provider) invalid();
     if (op === "signIn") {
       const { redirectUri } = p;
       const target = typeof redirectUri === "string" && URL.parse(redirectUri);

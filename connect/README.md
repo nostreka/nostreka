@@ -54,6 +54,8 @@ Open the trusted Connect address and sign in. The website returns to the same ta
 - **Remember this browser** saves an encrypted credential for new tabs and later visits. Anyone using this profile can open conversations and read or change Space files. Choose **Account → Lock this browser** to end access across tabs.
 - **Don’t remember** keeps access in the current tab across reloads. Close or lock the tab to end access.
 
+Without Tet, the web client opens a new thread on the computer you chose last. To change it, pick another computer above an empty new thread. The choice is forgotten when access on this browser or tab ends.
+
 Connect ends sessions after 30 days without use. Resuming a session keeps its existing access. To reach a host added later, lock the browser or tab, sign in and unlock Fleet again.
 
 The website keeps the Fleet passphrase, management keys, unsent drafts and conversation data out of the saved credential. Each tab checks access again when it resumes. Reloading or closing a tab discards its drafts. Editing instructions requires the passphrase again and applies to one Space in that tab only, for up to 30 minutes.

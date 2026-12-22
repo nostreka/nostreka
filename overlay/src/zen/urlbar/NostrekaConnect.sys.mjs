@@ -538,12 +538,18 @@ export class Connect {
   get canManageProviders() {
     return !!this.#fleet?.manager && !this.#fleet.web && !this.#credentials.web && !this.#credentials.mobile;
   }
-  async fleetUpdates() {
+  // `stun` is undefined when this Connect server has no STUN service.
+  async fleetStatus() {
     const fleet = this.#fleet;
     if (!this.canManageProviders) return;
     // The Settings poll already fetched the directory on the owner's computer.
     const status = fleet.owner === this.id ? this.#directory : await fleet.manager.status();
-    if (fleet === this.#fleet && status?.manager) return status.updates;
+    if (fleet === this.#fleet && status?.manager)
+      return { updates: status.updates, stun: status.stun ? true : status.stunOff ? false : undefined };
+  }
+  async setStun(enabled) {
+    requireValid(this.canManageProviders, 403);
+    await this.#fleet.manager.#request("stun", { enabled });
   }
 
   get fleetDevices() { return this.#fleet?.devices ? structuredClone(this.#fleet.devices) : null; }

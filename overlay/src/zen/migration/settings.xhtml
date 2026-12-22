@@ -131,6 +131,10 @@
             </div>
             <p id="rollout" role="status"></p>
             <ul id="devices"></ul>
+            <div id="stunChoice" hidden="hidden">
+              <label class="choice role-switch"><span data-pl="Szukaj bezpośrednich połączeń przez STUN">Find direct connections with STUN</span><input type="checkbox" id="stun" role="switch" aria-describedby="stunHint"/></label>
+              <p id="stunHint" data-pl="Connect podaje Twoim urządzeniom ich publiczny adres, żeby komputery za routerem mogły połączyć się bezpośrednio. Drugi komputer zobaczy ten adres. Bez STUN takie połączenia zwykle idą przez szyfrowany relay. Dotyczy wszystkich urządzeń na koncie.">Connect tells your devices their public address, so computers behind a router can connect directly. The other computer sees that address. Without STUN, such connections usually use the encrypted relay. Applies to every device on the account.</p>
+            </div>
           </section>
           <section id="sessions" hidden="hidden">
             <h2 data-pl="Sesje">Sessions</h2>

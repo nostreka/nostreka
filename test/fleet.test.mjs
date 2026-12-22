@@ -93,10 +93,14 @@ async function fleet(t, services = ["host"], peers = []) {
       }
       case "/v1/status":
         return Response.json({ ...info, status: here.pending ? "pending" : "connected",
-          updates: here.manager ? here.updates : undefined,
-          manager: here.manager, devices: devices.map(({ auth, updates, ...d }) => d),
+          updates: here.manager ? here.updates : undefined, stun: here.stun, stunOff: here.stunOff,
+          manager: here.manager, devices: devices.map(({ auth, updates, stun, stunOff, ...d }) => d),
           routes: routes.map(r => ({ ...r, issuer: devices[0].id, sender: devices[0].publicKey,
             box: r.host === here.id ? r.hostBox : r.deviceBox, mode: "control" })) });
+      case "/v1/stun":
+        assert.ok(here.manager);
+        Object.assign(here, body.enabled ? { stun: "stun:connect.example:3478", stunOff: undefined } : { stun: undefined, stunOff: true });
+        break;
       case "/v1/vault":
         if (!body.box) return Response.json({ box });
         if (box && body.previous !== createHash("sha256").update(box).digest("base64url")) {
@@ -164,20 +168,23 @@ async function fleet(t, services = ["host"], peers = []) {
     get box() { return box; }, setBox(next) { box = next; } };
 }
 
-test("Fleet reads the manager’s rollout on the owner and another unlocked desktop", async t => {
+test("Fleet reads the manager’s rollout and STUN choice on the owner and another unlocked desktop", async t => {
   const { origin, owner, host, phrase, devices } = await fleet(t);
   const updates = { busy: true, holder: { id: host.id, build: 42, online: true }, builds: { [host.id]: 41 } };
   devices.find(d => d.id === owner.id).updates = updates;
   await owner.unlockFleet(phrase);
   await owner.status();
-  assert.deepEqual(await owner.fleetUpdates(), updates);
+  assert.deepEqual(await owner.fleetStatus(), { updates, stun: undefined });
   const desktop = await Connect.begin(origin, "Desktop");
   await desktop.unlockFleet(phrase);
   await desktop.allowFleet({ recipient: desktop.id });
   assert.equal((await desktop.status()).updates, undefined);
-  assert.deepEqual(await desktop.fleetUpdates(), updates);
+  for (const stun of [false, true]) {
+    await desktop.setStun(stun);
+    assert.deepEqual(await desktop.fleetStatus(), { updates, stun });
+  }
   desktop.lock();
-  assert.equal(await desktop.fleetUpdates(), undefined);
+  assert.equal(await desktop.fleetStatus(), undefined);
 });
 
 // Gecko rejects keepalive before sending a non-sidebar removal or cancellation from a system module.

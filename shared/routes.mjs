@@ -120,7 +120,7 @@ export function routes(open, down) {
       const route = wanted.get(id);
       if (!route) detach(entry, true);
       else if (replaced || route.token !== entry.route.token || route.secret !== entry.route.secret ||
-          route.expires !== entry.route.expires || route.mode !== entry.route.mode ||
+          route.expires !== entry.route.expires || route.stun !== entry.route.stun || route.mode !== entry.route.mode ||
           route.service !== entry.route.service || route.device !== entry.route.device ||
           route.host !== entry.route.host || route.side !== entry.route.side ||
           route.web !== entry.route.web || route.origin !== entry.route.origin ||

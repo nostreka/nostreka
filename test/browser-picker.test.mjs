@@ -39,7 +39,7 @@ function picker() {
   const open = [], picked = [], errors = [];
   const code = chrome("").match(/^function (?:conversationRows|installBrowserAccess)\([\s\S]*?^}/gm).join("\n");
   const api = runInNewContext(code + "\n({ conversationRows, installBrowserAccess })", {
-    windows: new Set([win]), catalogPending: false, catalog: { spaces, threadSpaces, history: [] }, allHosts: () => [owner, other],
+    windows: new Set([win]), catalogPending: false, catalog: { spaces, threadSpaces, history: [] }, allHosts: () => [owner, other], away: host => !host.ready,
     tabs: () => [], SessionStore: { getClosedTabDataForWindow: () => [] }, homeHost: () => null, status: () => "",
     hostFor: id => id === owner.environmentId && owner, spaceOf: () => "work", isContactThread: () => false,
     openTabFor: () => open[0], threadView: (_, thread) => ({ threadId: thread.id }), sharedReference: tab => tab,

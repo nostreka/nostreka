@@ -1236,7 +1236,9 @@ async function openReference({ ref, parentThreadId, spaceId, contact, document }
 
 bind(async (method, params) => {
   // A dropped channel reopens the same conversation in place. Nothing was sent yet, so act on the reopened one.
-  if (["send", "respond", "startWork"].includes(method)) await view?.reopening?.catch(() => {});
+  if (["send", "respond", "startWork"].includes(method)) {
+    for (const until = Date.now() + 30_000; (view?.reopening || view?.disconnected) && Date.now() < until;) await pause(200);
+  }
   const active = view;
   if (active?.pages && (method.startsWith("threadMedia") || method === "threadSessionClose"))
     return active.pages.call(method, params);

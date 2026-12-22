@@ -38,6 +38,8 @@ function openGuidance(settings = true, intent) {
 }
 
 function replace() {
+  clearTimeout(gap?.timer);
+  gap = null;
   guidance?.close();
   guidance = resumeGuidance = null;
   view?.dispose?.();
@@ -46,6 +48,26 @@ function replace() {
   main.replaceWith(next);
   main = next;
   view = previous = null;
+}
+
+// A host restart or a dropped connection usually lasts seconds. Keep the last live view meanwhile, so
+// nothing greys out. Actions wait for the host. Another conversation, an error or changed access shows at once.
+let gap;
+function receive(state) {
+  const away = state.offline || state.homeOffline || (gap && state.loading);
+  if (away && previous && !previous.offline && !previous.homeOffline && !state.error &&
+      ["mode", "environmentId", "spaceId", "threadId", "accessRevision", "readOnly"].every(key => previous[key] === state[key])) {
+    gap ??= { timer: setTimeout(() => {
+      const { state } = gap;
+      gap = null;
+      render(state);
+    }, 45_000) };
+    gap.state = state;
+    return;
+  }
+  clearTimeout(gap?.timer);
+  gap = null;
+  render(state);
 }
 
 function render(state) {
@@ -145,7 +167,7 @@ subscribe(event => {
     if (event.type === "state") pendingState = event.state;
     if (event.type === "draft") pendingDraft = event.draft;
     if (event.type === "threadTabComment") pendingComment = event;
-  } else if (event.type === "state") render(event.state);
+  } else if (event.type === "state") receive(event.state);
   else if (event.type === "integrationSettings") integrationDialog(previous.spaces, event.id);
   else if (event.type === "guidanceSettings") {
     if (!guidance && previous?.loading) pendingSettings = true;

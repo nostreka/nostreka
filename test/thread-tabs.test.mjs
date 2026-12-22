@@ -440,6 +440,41 @@ test("a quiet Tet stays online and still wakes on the next Connect hint", async 
   assert.deepEqual(states, [true, true]);
 });
 
+// A click during a host restart used to fail at once. It has to wait for the host and run exactly once.
+test("an action waits for a restarting host but not for one that has been away", { timeout: 5000 }, async () => {
+  const route = { id: "route", side: "device", service: "host", mode: "control" };
+  const host = { environmentId: "env" };
+  const pool = { hosts: new Map(), suspend() {}, park() {},
+    register(spec) { this.hosts.set("env", { ...spec, ready: true }); spec.onReady(true); spec.onSnapshot(); } };
+  let dial, lose, online = true, now = Date.now(), tries = 0;
+  const connect = runInNewContext("(" + connectedServices + ")", {
+    setTimeout: (run, ms) => ms === 500 ? setTimeout(run, 1) : setTimeout(run, ms).unref(), clearTimeout, Date: { now: () => now },
+    identity: () => "person", remote: async () => ({ host }),
+    routes(open, down) {
+      dial = () => open(route, {}, () => true);
+      lose = () => down(route, false);
+      return Object.assign(() => {}, { prune() {}, park() {}, async acquire() {
+        tries++;
+        if (!online) throw new Error("Service offline.");
+      } });
+    },
+  })(pool, {}, () => false, () => {});
+  await dial();
+  let runs = 0;
+  const act = () => connect.command("call", { environmentId: "env" }, async () => ++runs);
+  online = false;
+  lose();
+  const waiting = act();
+  while (tries < 3) await setImmediate();
+  assert.equal(runs, 0);
+  online = true;
+  assert.equal(await waiting, 1);
+  online = false;
+  now += 60_000;
+  await assert.rejects(act(), { message: "Service offline." });
+  assert.equal(runs, 1);
+});
+
 // Switching transports must never signal removal (which deletes drafts), even when a local probe fails.
 test("a local host takes over from Connect only when ready and hands back on failure", async () => {
   const route = { side: "device", service: "host", id: "route", mode: "offline" };
@@ -493,7 +528,7 @@ test("a fresh snapshot cancels the previous offline notice", t => {
   event("snapshot");
   assert.equal(owner.ready, true);
   event("disconnected");
-  t.mock.timers.tick(19_999);
+  t.mock.timers.tick(44_999);
   assert.equal(parent.hasAttribute("nostreka-status"), false);
   t.mock.timers.tick(1);
   assert.equal(parent.getAttribute("nostreka-status"), "offline");
@@ -512,7 +547,7 @@ test("disconnect and revocation have distinct sidebar lifetimes", t => {
     assert.equal(child.getAttribute("aria-description"), undefined);
     assert.equal(parent.hasAttribute("nostreka-offline-host"), false);
     if (revoke === "removed") {
-      t.mock.timers.tick(15_000);
+      t.mock.timers.tick(40_000);
       event("disconnected", false);
       t.mock.timers.tick(5_000);
       assert.match(child.getAttribute("aria-description"), /Hephaistos.*Offline/);

@@ -134,10 +134,11 @@ export async function fakeMicrosoft(dir, { clientId, secret, now = Date.now, sub
       if (item && names.length && behavior === "fail") return fail(409, "nameAlreadyExists");
       const name = names.at(-1);
       if (action === "/content") return { status: 201, body: view(item ?? add({ name, parent: parent.id, content: "", drive })) };
+      if (body?.item?.fileSize !== undefined) return fail(400, "invalidRequest"); // As a real personal account does.
       const key = issue("UP");
       const file = join(dir, key);
       fs.writeFileSync(file, "");
-      uploads.set(key, { file, size: body.item.fileSize, received: 0, replaces: names.length ? undefined : item, name, parent: parent.id, drive });
+      uploads.set(key, { file, received: 0, replaces: names.length ? undefined : item, name, parent: parent.id, drive });
       await fake.onSession?.();
       return { body: { uploadUrl: `https://${fake.contentHost ?? "api.onedrive.com"}/up/${key}?tempauth=1`, expirationDateTime: new Date(now() + 86400_000).toISOString() } };
     }
@@ -205,6 +206,7 @@ export async function fakeMicrosoft(dir, { clientId, secret, now = Date.now, sub
     if (req.method === "GET") return reply(200, state());
     if (req.method === "DELETE") return uploads.delete(key) && res.writeHead(204).end();
     const [, from, to, size] = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(req.headers["content-range"]).map(Number);
+    session.size ??= size;
     const last = to + 1 === size;
     if (from !== session.received || size !== session.size || (!last && (to - from + 1) % part)) return reply(416, {});
     await fake.onPart?.(from);

@@ -291,7 +291,8 @@ export function fileTools(tool, { requireWrite, request, subject }, ctx) {
   });
 
   async function contentAddress(ref) {
-    const { "@microsoft.graph.downloadUrl": url } = await send(`${address(ref)}?$select=id,@microsoft.graph.downloadUrl`,
+    // Personal accounts return the address for Microsoft's documented "select" and leave it out for "$select".
+    const { "@microsoft.graph.downloadUrl": url } = await send(`${address(ref)}?select=id,@microsoft.graph.downloadUrl`,
       { schema: z.object({ "@microsoft.graph.downloadUrl": z.url({ protocol: /^https$/ }).optional() }) });
     if (url && !isContentAddress(url)) throw new Failure("OneDrive returned an address outside Microsoft's content hosts.");
     if (!url) throw new Failure("OneDrive offers no download for this item. A OneNote notebook, for example, opens only in OneNote.", { status: 400 });

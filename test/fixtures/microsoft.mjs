@@ -175,7 +175,8 @@ export async function fakeMicrosoft(dir, { clientId, secret, now = Date.now, sub
       return listing([...items.values()].filter(next => next.drive === drive && next.parent && (next.name.toLowerCase().includes(query) ||
         (!next.folder && !next.remote && size(next) < 1e6 && fs.readFileSync(next.path, "utf8").toLowerCase().includes(query)))), url);
     }
-    if (url.searchParams.get("$select")?.includes("downloadUrl")) {
+    // As on a real personal account, "$select" returns the item without its address.
+    if (url.searchParams.get("select")?.includes("downloadUrl")) {
       const key = issue("DL");
       downloads.set(key, { path: item.path, uses: 0 });
       return { body: { id: item.id, "@microsoft.graph.downloadUrl": `https://${fake.contentHost ?? "my.microsoftpersonalcontent.com"}/dl/${key}?tempauth=1` } };

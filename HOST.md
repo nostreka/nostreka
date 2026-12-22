@@ -147,9 +147,9 @@ Your choice applies to that conversation. New drafts use the default project con
 
 ## Open a file or review code
 
-A file link opens the copy attached to that reply when available. **Ask for file** adds a request to your draft if the copy is missing. You can edit the request before sending. Your text and attachments stay in place.
+A file link opens the copy attached to that reply. Without one, it opens the current file on the host. If neither can be opened, **Ask for file** adds a request to your draft. You can edit the request before sending. Your text and attachments stay in place.
 
-Choose **Current** or **Open on** with the computer's name to read the file on the host. **From reply** returns to the saved copy. To open a file by path, select the folder beside the title in **Chat** or open **Locations** in **Pro**. Relative paths start in the thread's working directory. Append a line number as in `src/main.js:42`. The reader shows the first 1 MiB of text, formats Markdown and shows HTML source without running it.
+When a reply has a saved copy, choose **Current** with the computer's name to read the file on the host. **From reply** returns to the saved copy. To open a file by path, select the folder beside the title in **Chat** or open **Locations** in **Pro**. Relative paths start in the thread's working directory. Append a line number as in `src/main.js:42`. The reader shows the first 1 MiB of text, formats Markdown and shows HTML source without running it.
 
 On hosts with image previews, open PNG, JPEG, GIF and WebP files up to 1 MiB in the same reader. Browser screenshots embedded in an assistant reply can appear directly in the thread. When a reply has no saved copy, this preview depends on the screenshot still being available on the host. Ordinary file links and external images require a click.
 

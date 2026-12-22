@@ -23,7 +23,7 @@ import {
   createOwnerLibraryController,
   migrateLegacyLocalGuidance,
 } from "../shared/owner-library.mjs";
-import { createSkills, evaluateAgentGuidanceEdit, remembering, role } from "./skills.mjs";
+import { createSkills, evaluateAgentGuidanceEdit, role } from "./skills.mjs";
 import { historySource } from "./observer.mjs";
 import { parseCall, tools } from "./tools.mjs";
 
@@ -310,7 +310,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     registration ??= Promise.resolve().then(() => home.client.applicationAgents.register({ agentId, installationKey,
       turnContext: "application", idleTimeoutMs: sessionIdleMs,
       webSearch: true, requestUserInput: true, tools,
-      instructions: role + "\n" + remembering[config.allowBackgroundInference === true ? "on" : "off"] }, invoke)).catch(() => {
+      instructions: role }, invoke)).catch(() => {
       registration = null;
       fail(503, "Tet could not register with the home host. Your draft is still here.");
     });
@@ -755,7 +755,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   // What Tet knows of Space s besides its pages and guidance, for a turn's context and the home tool.
   // Integration actions carry their receipts, so an approval or a decline on a card reaches Tet's next turn.
   function spaceState(s) {
-    return { space: lib.spaces().find(space => space.id === s).name, initiative: matters.initiative(s), people: people.list(s),
+    return { space: lib.spaces().find(space => space.id === s).name, memory: pages.state(s), initiative: matters.initiative(s), people: people.list(s),
       ...(quietHours && { quietHours: quietHours.start === quietHours.end ? "off" : quietHours.start + "–" + quietHours.end }),
       integrations: integrations.list(s).map(({ id, name, observer, needsSignIn }) => ({ id, name, observer, needsSignIn })),
       releaseFeeds: watches.feeds, workHosts: work.list(), matters: matters.list(s),
@@ -787,6 +787,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     const payload = {
       ...prefix,
       "Co u ciebie": state["Co u ciebie"],
+      memory: state.memory,
       ...(followUp && { followUp }),
       initiative: state.initiative,
       quietHours: state.quietHours,
@@ -815,7 +816,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       ({ id, feedId, status, risk }));
     encoded = JSON.stringify(payload);
     if (utf8Bytes(encoded) <= budget) return sent(encoded);
-    return { text: JSON.stringify({ ...prefix, "Co u ciebie": state["Co u ciebie"], ...(followUp && { followUp }), note: "Call home for this Space's sources." }), matters: [] };
+    return { text: JSON.stringify({ ...prefix, "Co u ciebie": state["Co u ciebie"], memory: state.memory, ...(followUp && { followUp }),
+      note: "Call home for this Space's sources." }), matters: [] };
   }
 
   function buildWarmDelta(prev, next, newEvents, messageTail, followUp) {
@@ -829,7 +831,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     if (promisesDelta) delta.openPromises = promisesDelta;
     const actionsDelta = diffById(prev?.actions, next.actions);
     if (actionsDelta) delta.actions = actionsDelta;
-    for (const key of ["initiative", "quietHours", "people", "integrations", "releaseFeeds", "workHosts"]) {
+    for (const key of ["memory", "initiative", "quietHours", "people", "integrations", "releaseFeeds", "workHosts"]) {
       if (JSON.stringify(prev?.[key] ?? null) !== JSON.stringify(next[key] ?? null)) {
         delta[key] = next[key];
       }
@@ -856,6 +858,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     const summary = {
       ...(followUp && { followUp }),
       "Co u ciebie": delta["Co u ciebie"],
+      memory: delta.memory,
       ...(newEvents.length && { newEvents: newEvents.map(({ id, eventId, text }) => ({ id, eventId, text: text.slice(0, 100) })) }),
       changed: Object.keys(delta),
       note: "Call home for updated state.",
@@ -866,8 +869,12 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       delete summary.changed;
       delete summary.note;
     }
+    // Seszat cuts a warm context to its budget without a marker, so a page that still does not fit waits. One too
+    // long for any warm turn comes whole with the next fresh session.
+    if (!fits(summary)) delete summary["Co u ciebie"];
     return { text: JSON.stringify(summary), matters: prev?.matters ?? [],
-      notificationId: summary.newEvents?.at(-1)?.id, pageDeferred: !summary["Co u ciebie"] };
+      notificationId: summary.newEvents?.at(-1)?.id, pageDeferred: !summary["Co u ciebie"],
+      rotate: !!delta["Co u ciebie"] && !fits({ "Co u ciebie": delta["Co u ciebie"] }) };
   }
 
   function configuredCatalog() {
@@ -1182,13 +1189,16 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
 
   // A fresh session gets the whole state and a bounded replay of the conversation; a warm one only what
   // changed since the last turn. The session state records what was told, so the next turn continues from it.
-  async function turnContext(s, messageId, turn, fresh, followUp) {
+  async function turnContext(s, messageId, turn, fresh, followUp, words) {
     if (fresh && !turn.pagesChecked) await pages.prune();
     const before = readSession();
     const digestBefore = invalidationDigest(s);
     const messageTail = `[Local time: ${localTimeMinute.format(now())} (${timeZone})]`;
     const answering = fresh && messageId.startsWith("async-answer:");
     const [currentSnapshot, history] = await Promise.all([snapshotState(s), answering ? recent(s, true, 0, messageId) : recent(s)]);
+    // The turn may start before its own message is counted, and a warm session lacks a newer O tobie until it rotates.
+    currentSnapshot.memory = pages.state(s, words);
+    if (!fresh && digestBefore !== before.invalidationDigest && currentSnapshot.memory === "current") currentSnapshot.memory = "writing";
     const { notifications } = history;
     const replay = [];
     let newEvents = [];
@@ -1231,6 +1241,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         (delivered.eventId && notifications.findLast(n => n.eventId === delivered.eventId)?.id) ?? before.lastNotificationId,
       forceFresh: fresh ? (latest.forceFresh === before.forceFresh ? 0 : latest.forceFresh) : latest.forceFresh,
     });
+    if (delivered.rotate) invalidateSession();
     return { context: delivered.text, messageTail };
   }
 
@@ -1286,7 +1297,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         WHERE p.threadId=${threadId} AND r.runId IS NOT NULL AND r.kind!='event' AND r.rowid <
           (SELECT rowid FROM tet_runs WHERE messageId=${messageId}) ORDER BY r.rowid DESC LIMIT 1`;
       return turnContext(s, messageId, current, input?.sessionState !== "warm", previous?.deferred
-        ? "The previous action waited for this message. Handle both requests together, applying any correction." : undefined);
+        ? "The previous action waited for this message. Handle both requests together, applying any correction." : undefined, words);
     }
     const { args, change } = parseCall(name, input);
     // The run already identifies this matter. Resolve the reference before signing a write.

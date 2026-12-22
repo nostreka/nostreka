@@ -262,11 +262,18 @@
       --zen-folder-front-bgcolor: light-dark(#aacaff, #adc7ff);
       --zen-folder-stroke: light-dark(#3864bd, #80a5eb);
       --inset: 4px;
-      position: relative; margin: 0 !important;
+      position: relative; margin: 2px 0 1px !important;
+      &:is(:not([collapsed]), [has-active]) { padding-bottom: 2px; }
       & zen-folder { --inset: 7px; }
-      & .tab-group-container > * { margin-inline-start: 0 !important; }
+      & zen-folder zen-folder { --inset: 10px; }
+      /* Keep adjacent split and folder margins from collapsing inside a folder. */
+      & > .tab-group-container {
+        display: flex; flex-direction: column;
+        & > * { margin-inline-start: 0 !important; }
+      }
+      & tab-group[split-view-group] { --split-inset: calc(var(--inset) + 3px); }
       &:is(:not([collapsed]), [has-active])::before {
-        content: ""; position: absolute; inset: 0 var(--inset) 1px; border-radius: 12px;
+        content: ""; position: absolute; inset: 0 var(--inset); border-radius: 12px;
         background: var(--family); pointer-events: none;
       }
       & > .tab-group-label-container {
@@ -274,7 +281,9 @@
         &::before { inset: 0 0 0 var(--inset); width: auto; height: auto; border-radius: 10px; }
         & .tab-group-folder-icon { left: 8px; }
         & .tab-group-folder-icon svg { filter: none; }
+        & .tab-group-folder-icon svg[state=open] { scale: .85; transform: none; }
         &[nostreka-live] svg:has(image:not([href=""])) {
+          scale: 1;
           & :is(.back, .front, .dots) { display: none; }
           & .icon { transform: none; opacity: 1; }
           & image { width: 16px; height: 16px; transform: translate(6px, 6px); fill: var(--ink); }
@@ -299,21 +308,25 @@
         text-align: center; color: var(--dim); font: 560 11.5px/1 NostrekaInter, system-ui; pointer-events: none;
       }
       &:not([collapsed]):has(> .tab-group-label-container[nostreka-count="0"]:not([nostreka-live])):not(:has(zen-folder))::after {
-        content: "Drop tabs here"; display: block; position: relative; margin: 0 10px 3px; padding: 6px 0; border-radius: 9px;
+        content: "Drop tabs here"; display: block; position: relative; flex: none; align-self: stretch;
+        margin: 0 calc(var(--inset) + 6px) 1px; padding: 6px 0; border-radius: 9px;
         border: 1px dashed color-mix(in srgb, var(--ink) 22%, transparent);
         color: var(--dim); text-align: center; font: 400 12px/16px NostrekaInter, system-ui;
         :root:lang(pl) & { content: "Upuść karty tutaj"; }
       }
-      & .tab-background { margin-inline: 7px !important; border-radius: 9px !important; }
+      & .tabbrowser-tab:not([split-view], [zen-glance-tab]) .tab-background {
+        margin-inline: calc(var(--inset) + 3px) !important; border-radius: 9px !important;
+      }
       /* Zen collapses siblings of the active tab by animating their height to zero. */
       & .tabbrowser-tab { --zen-folder-indent: 0px !important; min-height: 0; overflow: clip; }
     }
   }
   & tab-group[split-view-group] {
+    margin-block: 2px 1px !important;
     & > .tab-group-label-container .tab-reset-button { visibility: hidden; }
     & > .tab-group-container {
       display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px;
-      margin: 1px 4px !important; padding: 0 !important; min-height: 0; border-radius: 11px;
+      margin: 1px var(--split-inset, 4px) !important; padding: 0 !important; min-height: 0; border-radius: 11px;
       background: color-mix(in srgb, var(--ink) 12%, transparent); overflow: clip; outline: none;
       box-shadow: 0 0 0 1px light-dark(#1c376b1f, #ffffff24);
       & > .zen-tab-group-start { display: none; }
@@ -433,11 +446,17 @@
         background: var(--family); pointer-events: none;
       }
     }
-    &[nostreka-family] .tab-label { font-weight: 600; }
+    &[nostreka-family] {
+      margin-block-start: 2px;
+      & .tab-label { font-weight: 600; }
+    }
     &[nostreka-nested] {
       --tab-min-height: 30px;
       & .tab-stack::before { border-radius: 0; }
-      &[nostreka-family-end] .tab-stack::before { border-radius: 0 0 12px 12px; }
+      &[nostreka-family-end] {
+        margin-block-end: 4px;
+        & .tab-stack::before { bottom: -3px; border-radius: 0 0 12px 12px; }
+      }
       & .tab-background { margin-inline: 7px !important; border-radius: 9px !important; }
       & .tab-content { font-size: 13px; color: color-mix(in srgb, var(--ink) 84%, var(--floor)); }
     }

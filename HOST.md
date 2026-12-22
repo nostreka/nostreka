@@ -187,7 +187,7 @@ Choose **Open a device** in **Thread tabs** to select a simulator or emulator on
 
 ### Install Browser on a dedicated host
 
-Browser requires a signed Nostreka AI release with Browser support, Linux x86-64 with glibc 2.35 or later, a systemd user manager and at least 3 GiB free. Run setup as the account that will own the service.
+Browser requires a signed Nostreka AI release with Browser support, Linux x86-64 with glibc 2.35 or later, a systemd user manager and at least 3 GiB free. In **Fleet → Add computer → Remote browser**, copy the command with your Connect address. Run it as the account that will own the service. To enter the address later, use the following command.
 
 ```sh
 curl -fsSL https://nostreka.com/install-ai.sh | sh -s -- setup --role browser

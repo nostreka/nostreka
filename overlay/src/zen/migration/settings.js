@@ -514,7 +514,7 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   get("addComputer").addEventListener("click", () => {
-    pairPage(t("Add computer", "Dodaj komputer"), t("Where is Nostreka AI running?", "Gdzie działa Nostreka AI?"));
+    pairPage(t("Add computer", "Dodaj komputer"), t("What would you like to connect?", "Co chcesz połączyć?"));
     function destination(title, hint, action) {
       const item = button(title, action);
       item.className = "destination";
@@ -527,6 +527,8 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     destination(t("Another computer", "Inny komputer"), t("Use Nostreka there or pair through a terminal.",
       "Użyj zainstalowanej tam Nostreki albo połącz przez terminal."), pairElsewhere);
+    destination(serviceNames.browser, t("Keep tabs open for you and your agents on a Linux x86-64 computer.",
+      "Wspólne karty dla Ciebie i agentów pozostaną otwarte na komputerze z Linuksem x86-64."), () => terminal(true));
     pairPanel.append(button(t("Cancel", "Anuluj"), () => pairPage()));
   });
 
@@ -583,15 +585,17 @@ window.addEventListener("DOMContentLoaded", () => {
     pairPage(t("Open Fleet on the other computer", "Otwórz Flotę na drugim komputerze"),
       t("In Nostreka, sign in to the same account, unlock Fleet and choose Add computer → This computer.",
         "Jeśli masz tam Nostrekę, zaloguj się na to samo konto, odblokuj Flotę i wybierz Dodaj komputer → Ten komputer."));
-    pairActions(t("Pair through a terminal", "Połącz przez terminal"), terminal);
+    pairActions(t("Pair through a terminal", "Połącz przez terminal"), () => terminal());
   }
 
-  function terminal() {
-    pairPage(t("1 of 3 · Get the Host ID", "1 z 3 · Skopiuj Host ID"),
-      t("Run this on the other computer and sign in. Paste the full Host ID from its terminal here.",
-        "Na drugim komputerze uruchom polecenie i zaloguj się. Wklej tutaj pełny Host ID z jego terminala."));
+  function terminal(browser = false) {
+    pairPage(browser ? t("1 of 3 · Pair a remote browser", "1 z 3 · Połącz zdalną przeglądarkę")
+      : t("1 of 3 · Get the Host ID", "1 z 3 · Skopiuj Host ID"),
+      t("Run this on the host computer and sign in. Paste the full Host ID from its terminal here.",
+        "Na wybranym komputerze uruchom polecenie i zaloguj się. Wklej tutaj pełny Host ID z terminala."));
     const origin = "'" + sync.origin.replaceAll("'", "'\\''") + "'";
-    const command = element("code", "curl -fsSL https://nostreka.com/install-ai.sh | sh -s -- setup --origin " + origin);
+    const role = browser ? " --role browser" : "";
+    const command = element("code", `curl -fsSL https://nostreka.com/install-ai.sh | sh -s -- setup${role} --origin ${origin}`);
     command.dir = "ltr";
     const id = element("input");
     id.type = "text";
@@ -601,11 +605,15 @@ window.addEventListener("DOMContentLoaded", () => {
     const label = element("label", "Host ID");
     label.append(id);
     const modes = element("details");
-    modes.append(element("summary", t("Roles and existing installations", "Role i istniejące instalacje")),
-      element("p", t("Append --role agent for a host only or --role tet for a dedicated Tet home.",
-        "Dopisz --role agent, jeśli komputer ma być tylko hostem, albo --role tet, jeśli ma być osobnym domem Teta.")),
-      element("p", t("Pair an existing Nostreka AI installation", "Parowanie zainstalowanej wersji Nostreka AI")),
-      element("code", "nostreka-ai connect pair --origin " + origin));
+    modes.append(element("summary", t("Options and existing installations", "Opcje i istniejące instalacje")),
+      element("p", browser
+        ? t("Append --always-on to keep the browser running after logout.",
+          "Dopisz --always-on, jeśli przeglądarka ma działać po wylogowaniu z Linuksa.")
+        : t("Append --role agent for a host only or --role tet for a dedicated Tet home.",
+          "Dopisz --role agent, jeśli komputer ma być tylko hostem, albo --role tet, jeśli ma być osobnym domem Teta.")),
+      element("p", browser ? t("Pair an installed remote browser", "Połącz zainstalowaną zdalną przeglądarkę")
+        : t("Pair an existing Nostreka AI installation", "Parowanie zainstalowanej wersji Nostreka AI")),
+      element("code", (browser ? "nostreka-ai-browser pair" : "nostreka-ai connect pair") + " --origin " + origin));
     pairPanel.append(command, copyButton(command, t("Copy command", "Kopiuj polecenie")), modes, label);
     const check = pairActions(t("Check computer", "Sprawdź komputer"), () => inspect(id.value.trim(), false));
     check.disabled = true;

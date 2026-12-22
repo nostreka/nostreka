@@ -14,5 +14,17 @@
 <body>
   <p>Wróć do Nostreki. Jeśli logowanie się nie zakończyło, zacznij je tam od nowa.</p>
   <p lang="en">Return to Nostreka. If the sign-in didn't finish, start it again there.</p>
+  <p><a id="app" hidden>Otwórz Nostrekę · Open Nostreka</a></p>
+  <script>
+    // The desktop catches this address before the page loads, so only a phone's sign-in gets here.
+    // The link stays because Android browsers may refuse to open an app without a tap.
+    const answer = new URLSearchParams(location.search);
+    if (answer.has("state") && (answer.has("code") || answer.has("error"))) {
+      const app = document.getElementById("app");
+      app.href = "nostreka://oauth/callback" + location.search;
+      app.hidden = false;
+      location.replace(app.href);
+    }
+  </script>
 </body>
 </html>

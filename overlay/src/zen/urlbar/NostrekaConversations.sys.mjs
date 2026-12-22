@@ -221,7 +221,7 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
   filterButton.hidden = spaces().length < 2;
   const spacesButton = button("spaces", "spaces", "Spaces", openSpaces, true);
   spacesButton.hidden = !hasHome();
-  const tetButton = element("button", "tet", element("span", "avatar"), element("span", "badge", icon("offline")));
+  const tetButton = element("button", "tet", element("span", "avatar"));
   tetButton.addEventListener("click", () => hide());
   tetButton.hidden = true;
   const door = element("div", "", element("div", "bridge", spacesButton, tetButton,

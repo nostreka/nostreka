@@ -312,7 +312,7 @@ export function createMatters(db, {
           ...(change.files?.length && { files: change.files }) });
       }
       replies.sort((a, b) => a.at - b.at);
-      Object.assign(card, { title, replies, thread: work.ref, runId, stopping, added: added(data), adopted: data.adopted, request,
+      Object.assign(card, { title, emoji: data.emoji, replies, thread: work.ref, runId, stopping, added: added(data), adopted: data.adopted, request,
         report: visibleReport(current),
         result: current?.delivered && current.files?.length ? resultEvent(id, runId) : undefined,
         // A stopped run owes nothing; only a run that ended on its own can miss its report.
@@ -1735,6 +1735,14 @@ export function createMatters(db, {
     },
     // Tet explains its helper with the first three matters, until the person uses a card directly.
     explainHelper: () => !sql.get`SELECT 1 FROM tet_card_use` && sql.get`SELECT count(*) AS n FROM tet_matters WHERE kind='job'`.n <= 3,
+    // The newest work Tet handed to a helper. Work in a hidden Space keeps its topic to itself.
+    workingTopic(visible) {
+      for (const row of sql.all`SELECT * FROM tet_matters WHERE kind='job' AND status='active' ORDER BY rowid DESC`) {
+        const data = JSON.parse(row.data);
+        if (!data.delegated || !data.work || (data.state ?? "working") !== "working" || !running(data) || stopped(data)) continue;
+        return visible(row.spaceId) && data.emoji || "🛠️";
+      }
+    },
     waitingJobs: () => contactJobs().map(row => {
       const { work, title } = JSON.parse(row.data);
       const { environmentId, threadId } = work.ref;

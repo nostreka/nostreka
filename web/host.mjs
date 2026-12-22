@@ -213,7 +213,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     const inbox = { unread: catalog?.unread ?? 0, waitingJobs: catalog?.waitingJobs,
       integrationActions: catalog?.integrationActions?.filter(a => a.origin && a.origin.threadId !== contact?.threadId),
       taskLinks: catalog?.taskLinks, decisions: catalog?.decisions, decisionsPartial: catalog?.decisionsPartial,
-      contactWaiting: waiting ?? catalog?.contactWaiting };
+      contactWaiting: waiting ?? catalog?.contactWaiting, contactPresence: catalog?.contactPresence };
     if (homeOnly) return { environments: [], threads: [], home: !!catalog, homeId: catalog?.homeEnvironmentId, ...inbox,
       contact: catalog?.contact, spaces: catalog?.spaces, assignments: catalog?.assignments, hiddenHelpers: catalog?.hiddenHelpers,
       history: catalog?.history, files: catalog?.files, feeds: catalog?.feeds };

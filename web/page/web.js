@@ -4,6 +4,7 @@ import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
 import { waitingAction, waitingCount } from "./integration.js";
 import { jobPages, waitingRows } from "./exchange.js";
 import { button, confirm, dialog, el, icon, openSpaceButton, report, reset, t, tool } from "./ui.js";
+import { Tet } from "./tet-avatar.js";
 
 const query = new URLSearchParams(location.search);
 const callback = query.has("state") && (query.has("code") || query.has("error"));
@@ -735,8 +736,19 @@ function connectionStatus() {
     unavailable.length ? unavailable.join(", ") + " offline" : "";
 }
 
+const tetFace = el("span", "tet-face");
+let tetAvatar;
+function expressTet() {
+  if (!nav.home) return;
+  tetAvatar ??= new Tet(tetFace, { small: true });
+  const { running, topic, job, failed } = nav.contactPresence ?? {};
+  tetAvatar.follow({ waiting: !!nav.contactWaiting, unread: nav.unread, working: running || !!job,
+    topic: running ? topic : job, job: !!job, failed, looking: current.mode === "tet" });
+}
+
 function refreshSelection() {
   recent();
+  expressTet();
   const working = nav.threads.filter(t => t.running && !t.waiting).length;
   const actions = get("shortcuts");
   const shortcuts = JSON.stringify([current.mode, nav.home, nav.unread, working]);
@@ -746,7 +758,7 @@ function refreshSelection() {
   if (nav.home) {
     const contact = button("Tet", () => open({ mode: "tet" }));
     contact.title = "Tet";
-    contact.prepend(Object.assign(el("img"), { src: "./tet-small.svg", alt: "", width: 25, height: 25 }));
+    contact.prepend(tetFace);
     if (nav.unread) contact.append(el("span", "badge", nav.unread));
     if (current.mode === "tet") contact.ariaCurrent = "page";
     actions.append(contact);

@@ -14,6 +14,7 @@
 @import "./replies.css";
 @import "./messages.css";
 @import "./project.css";
+@import "../../overlay/src/zen/tabs/nostreka-tet.css";
 
 :root {
   color-scheme: light dark;

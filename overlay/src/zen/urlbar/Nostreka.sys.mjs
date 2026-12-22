@@ -1434,9 +1434,11 @@ function catalogChanged() {
     const tet = panels.get(win);
     const panel = panelViews.get(tet?.browser);
     if (tet?.browser && owner && (!panel?.id || ownerOf(panel) !== owner)) mountTet(win, tet.browser);
+    // An older Tet home sends no presence. A home reached through Connect has no thread here.
+    const { running = !!(thread && busy(thread)), topic, job, failed } = catalog?.contactPresence ?? {};
     tet?.status({ enabled: !!owner && !owner.denied,
       offline: !catalog?.offlineTimer && !owner?.offlineTimer && (!owner?.ready || !catalog?.available),
-      waiting: thread?.pendingRuntimeRequest ?? catalog?.contactWaiting, unread: catalog?.unread || 0, running: !!(thread && busy(thread)) });
+      waiting: thread?.pendingRuntimeRequest ?? catalog?.contactWaiting, unread: catalog?.unread || 0, running, topic, job, failed });
     win.dispatchEvent(new win.CustomEvent("NostrekaFilesChanged"));
   }
 }

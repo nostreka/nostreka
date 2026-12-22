@@ -24,9 +24,7 @@ import { Panel, ProResults, withTurnChanges } from "./panel.jsx";
 import { Composer, GuidanceButton, Queue } from "./composer.jsx";
 import { canPreview, fileKey, Preview } from "./artifacts.jsx";
 import { changesLabel, fileTab, openFileTab, tabsLabel, useFileTabs } from "./thread-tabs.jsx";
-import tetIdle from "../../overlay/src/zen/images/tet.svg";
-import tetWorking from "../../overlay/src/zen/images/tet-working.svg";
-import tetAsking from "../../overlay/src/zen/images/tet-asking.svg";
+import { Tet } from "../../overlay/src/zen/urlbar/NostrekaTetAvatar.sys.mjs";
 
 function Header({ state, details, select, canDetail, preview, toggle, focus, panel, togglePanel, links, composer, helpersOpen, toggleHelpers, waiting, working }) {
   const { mode, title, recordKind, host, offline, tetPopover } = state;
@@ -56,8 +54,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
   const busy = state.running || state.requests.length > 0;
   const chooseHost = mode === "thread" && !state.threadId && !recordKind && !state.readOnly && state.draftHosts?.length > 1;
   return <header className="top row">
-    {tet && <img src={state.requests.length ? tetAsking : state.running ? tetWorking : tetIdle}
-      alt="" width="32" height="32" draggable={false} />}
+    {tet && <TetFace state={state} offline={showOffline} />}
     {state.parentThreadId ? <Tool icon={ArrowLeft} label={t("Parent thread", "Wątek główny")} action={() => openThreadTab(null)} /> :
       !tet && <span className="thread-icon">{details ? <SquareTerminal /> : <MessageSquare />}</span>}
     <div className="grow">
@@ -128,6 +125,38 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
     <Tool icon={Ellipsis} label={t("Conversation actions", "Opcje rozmowy")} action={() => menu(state, focus)} />
     {tetPopover && <Tool icon={X} label={t("Close Tet", "Zamknij Teta")} action={() => request("dismiss")} />}
   </header>;
+}
+
+function TetFace({ state, offline }) {
+  const host = useRef(null);
+  const face = useRef(null);
+  const [typing, setTyping] = useState(false);
+  useLayoutEffect(() => {
+    const tet = face.current = new Tet(host.current);
+    const listeners = new AbortController();
+    const { signal } = listeners;
+    let timer;
+    addEventListener("pointermove", e => tet.point(e.clientX, e.clientY), { passive: true, signal });
+    // Tet listens while the person writes, wherever in the footer the editor is.
+    addEventListener("input", e => {
+      if (!e.target.closest?.(".conversation footer")) return;
+      setTyping(true);
+      clearTimeout(timer);
+      timer = setTimeout(() => setTyping(false), 4000);
+    }, { signal });
+    return () => {
+      listeners.abort();
+      clearTimeout(timer);
+      tet.destroy();
+    };
+  }, []);
+  const { requests, running, presence, workingTopic } = state;
+  const { topic, failed } = presence ?? {};
+  useLayoutEffect(() => {
+    face.current.follow({ offline, waiting: requests.length > 0, working: running || !!workingTopic,
+      topic: running ? topic : workingTopic, job: !!workingTopic, failed, looking: typing });
+  }, [offline, requests.length, running, topic, workingTopic, failed, typing]);
+  return <span className="tet-face" ref={host} onClick={() => face.current.poke()} />;
 }
 
 function Status({ state, isDocument, focus, live }) {

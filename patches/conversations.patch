@@ -72,11 +72,12 @@ diff --git a/src/zen/tabs/zen-tabs.css b/src/zen/tabs/zen-tabs.css
 index 1ef60f4..c19a55e 100644
 --- a/src/zen/tabs/zen-tabs.css
 +++ b/src/zen/tabs/zen-tabs.css
-@@ -5,6 +5,7 @@
+@@ -5,6 +5,8 @@
   */
  
  %include zen-tabs/vertical-tabs.css
 +%include nostreka.css
++%include nostreka-tet.css
  
  #zen-tabbox-wrapper {
    position: relative;
@@ -294,7 +295,7 @@ diff --git a/src/zen/urlbar/moz.build b/src/zen/urlbar/moz.build
 index 8d3670e..6661674 100644
 --- a/src/zen/urlbar/moz.build
 +++ b/src/zen/urlbar/moz.build
-@@ -3,6 +3,24 @@
+@@ -3,6 +3,25 @@
  # file, You can obtain one at http://mozilla.org/MPL/2.0/.
  
  EXTRA_JS_MODULES += [
@@ -316,6 +317,7 @@ index 8d3670e..6661674 100644
 +  "NostrekaSignIn.sys.mjs",
 +  "NostrekaSync.sys.mjs",
 +  "NostrekaTet.sys.mjs",
++  "NostrekaTetAvatar.sys.mjs",
    "ZenNewTabPreload.sys.mjs",
    "ZenSiteDataPanel.sys.mjs",
    "ZenSiteSearch.sys.mjs",

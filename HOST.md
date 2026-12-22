@@ -195,6 +195,8 @@ nostreka-ai setup --role browser
 
 Setup checks the system libraries, fonts, bubblewrap and bsdtar. On supported Debian and Ubuntu hosts it can install missing packages with your approval. The optional Browser download contains a worker with Python and the image codecs. The installer fetches the matching unmodified Firefox from Mozilla, verifies both downloads against the signed Browser release and tests an offline page inside the sandbox. It installs `nostreka-browser.service` separately from your conversation host. Use `--always-on` to keep the service running after logout.
 
+If the first download stops, rerun setup with the latest signed Nostreka AI release. It keeps the same Browser identity. Once Browser is installed, use `nostreka-ai-browser update` to upgrade it.
+
 Enter your Connect origin during setup or supply `--origin` and an optional `--name`. Approve **Browser** in Fleet on an unlocked desktop, check which personal hosts and clients will have access, then confirm the owner ID in the terminal. If you skip pairing, run `nostreka-ai-browser pair --origin https://connect.example.org` later with your own origin. Browser accepts no remote requests until paired. The host needs outbound access to Connect, without an incoming public port.
 
 Use one Browser installation and profile per person. Enabled personal Seszat hosts share that person's default Browser. Switching the default sends future opens to it and keeps earlier tabs on their original Browser. A desktop connects directly to that Browser through Connect. A web session has no Browser grant.

@@ -247,11 +247,17 @@ fn provision(root: &Path, base: &Path) -> AppResult<PathBuf> {
     let (unit_path, content) = unit(base)?;
     let (bin, target) = launcher(base)?;
     let home = base.join("host");
-    if !base.join("ai").exists() {
+    let ai = base.join("ai");
+    let runtime = base.join("runtime");
+    // A first download interrupted after AI was copied can pin a build the
+    // feed no longer supports. Only an unregistered Browser may bootstrap.
+    let first = !runtime.try_exists()? && !unit_path.try_exists()? && !bin.is_symlink();
+    if first || !ai.try_exists()? {
+        let _stopped = lock(base, "supervisor.lock")?;
         runtime::validate_release(root)?;
-        install::install(base, install::InstallSource::SelfDir, root)?;
+        install::install(base, install::InstallSource::BrowserBootstrap, root)?;
     }
-    let active = fs::canonicalize(base.join("ai"))?;
+    let active = fs::canonicalize(&ai)?;
     let config_file = base.join("hosting.json");
     if !config_file.exists() {
         sys::mkdir_p_private(&home)?;
@@ -271,10 +277,10 @@ fn provision(root: &Path, base: &Path) -> AppResult<PathBuf> {
         )?;
     }
     installed(base, &active, false)?;
-    if !base.join("runtime").exists() {
+    if !runtime.try_exists()? {
         runtime::check_feed(base, &active)?;
     }
-    runtime::verify(&active, &base.join("runtime"))?;
+    runtime::verify(&active, &runtime)?;
     let dir = unit_path.parent().unwrap();
     fs::create_dir_all(dir)?;
     if !unit_path.exists() {
@@ -317,8 +323,8 @@ pub(super) fn remove(root: &Path, base: &Path, delete: bool) -> AppResult<()> {
     Ok(())
 }
 
-/// Repeating setup must not change either role's identity, replace general
-/// launchers, or fetch a second copy of an already qualified runtime.
+/// Retrying a failed first download must use the new installer, while an
+/// installed pair and both roles' identities must survive subsequent setup.
 #[test]
 fn provision_twice() {
     use std::os::unix::fs::PermissionsExt;
@@ -356,6 +362,7 @@ fn provision_twice() {
 set -eu
 case "$2" in
   stage)
+    [ "$4" = 8 ] || exit 1
     mkdir "$HOME/downloaded-once"
     mkdir -p "$3/firefox" "$3/worker/bin"
     ln -s /bin/sh "$3/firefox/firefox"
@@ -369,11 +376,13 @@ esac
     )
     .unwrap();
     fs::write(source.join("platform"), sys::current_platform().unwrap()).unwrap();
-    fs::write(
-        source.join("release.json"),
-        r#"{"key":"fixture","build":8}"#,
-    )
-    .unwrap();
+    let release = |build: u64| {
+        fs::write(
+            source.join("release.json"),
+            json!({"key":"fixture", "build":build}).to_string(),
+        )
+        .unwrap()
+    };
     let existing = [
         ".local/bin/nostreka-ai",
         ".local/bin/ntsk",
@@ -385,8 +394,26 @@ esac
         fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
         fs::write(dir.join(path), "unchanged").unwrap();
     }
+    release(7);
+    assert!(provision(&source, &base).is_err());
+    assert!(!base.join("runtime").exists());
+    assert!(!dir.join(".local/bin/nostreka-ai-browser").is_symlink());
+    let id = fs::read_to_string(base.join("host/userdata/environment-id")).unwrap();
+    release(6);
+    assert!(provision(&source, &base).is_err());
+    fs::write(source.join("release.json"), r#"{"key":"other","build":8}"#).unwrap();
+    assert!(provision(&source, &base).is_err());
+    assert_eq!(
+        install::metadata(&base.join("ai")).unwrap().unwrap().build,
+        7
+    );
+    release(8);
+    assert!(install::install(&base, install::InstallSource::SelfDir, &source).is_err());
     let active = provision(&source, &base).unwrap();
+    assert_eq!(install::metadata(&active).unwrap().unwrap().build, 8);
     let before = installed(&base, &active, false).unwrap();
+    assert_eq!(before.environment_id, id.trim());
+    release(9);
     assert_eq!(provision(&source, &base).unwrap(), active);
     assert_eq!(
         installed(&base, &active, false).unwrap().environment_id,

@@ -1221,6 +1221,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (catalog) {
       resolveContact(v);
       if (v.mode === "tet" || originRef) await history(v);
+      // A work host can answer first and push this view without its history. The page keeps the last push.
+      if (originRef) push(v);
       if (v.mode !== "thread") await panel(v);
     }
     ensure(v);

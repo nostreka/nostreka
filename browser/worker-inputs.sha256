@@ -1,0 +1,11 @@
+c7446c04b81330391f2c1da0a72bc83fef5ecb125f66e3de584d0955ce11143a  https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-unknown-linux-gnu-pgo%2Blto-full.tar.zst
+e55cf0d308e97d1d37349163d2d8720641e95b5b63f6a2167fbc586c37d511f0  https://github.com/libjxl/libjxl/releases/download/v0.13.0/jxl-debs-amd64-ubuntu-22.04.tar
+43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1  https://raw.githubusercontent.com/google/highway/457c891775a7397bdb0376bb1031e6e027af1c48/LICENSE
+543f50e12da693710e1d606af61029fa599cde7eb0eaee2c0e34fa47848f4533  https://snapshot.ubuntu.com/ubuntu/20261221T000000Z/pool/main/b/base-files/base-files_12ubuntu4.7_amd64.deb
+ac9b54d0feb840345060c74fb687675c5e1eb2b195effafae38c5f9991041e98  https://snapshot.ubuntu.com/ubuntu/20261221T000000Z/pool/main/l/lz4/liblz4-1_1.9.3-2build2_amd64.deb
+9635868a03bc5bf8bd575f0b4563ea2e1203a2e325c30cfe8abe6eef1c9dcd7a  https://snapshot.ubuntu.com/ubuntu/20261221T000000Z/pool/main/g/gcc-12/gcc-12-base_12.3.0-1ubuntu1~22.04.5_amd64.deb
+56e588bb53564be62797ea22b8376abf69413bf736b6161f5fc69df291da8932  https://snapshot.ubuntu.com/ubuntu/20261221T000000Z/pool/main/g/gcc-12/libstdc++6_12.3.0-1ubuntu1~22.04.5_amd64.deb
+16e4a9793366f7167d7ffcb48045a65e976b4107a6393900d5a9bcdee97509b6  https://snapshot.ubuntu.com/ubuntu/20261221T000000Z/pool/main/g/gcc-12/libgcc-s1_12.3.0-1ubuntu1~22.04.5_amd64.deb
+908295e77a65219a62114c3c79690a3c99712274d1317c3ba47ffa2f8ea52ca5  https://snapshot.ubuntu.com/ubuntu/20261221T000000Z/pool/main/b/brotli/libbrotli1_1.0.9-2ubuntu0.1_amd64.deb
+a64f7f93a487e57e1a01404d378a8ef1428b1c6b0ecf24fc484c89b681a051c9  https://snapshot.ubuntu.com/ubuntu/20261221T000000Z/pool/main/libd/libdeflate/libdeflate0_1.10-2_amd64.deb
+83802a0aa001d4fab55bf02caee8e9241bbdaaf309dfde5137ea105289b1e9f6  https://snapshot.ubuntu.com/ubuntu/20261221T000000Z/pool/main/libd/libdeflate/libdeflate-dev_1.10-2_amd64.deb

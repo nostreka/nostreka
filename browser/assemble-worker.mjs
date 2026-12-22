@@ -88,12 +88,30 @@ export function verifyWorker(worker, read = inspect) {
   }
 }
 
-async function unpack(input, prefix, temp, dir) {
+async function verifiedArchive(input, prefix, dir) {
   const file = resolve(dir, input.path);
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(file)) hash.update(chunk);
   check(hash.digest("hex") === input.sha256, "Mismatched " + prefix + " archive digest.");
-  extract(file, temp, prefix);
+  return file;
+}
+
+async function pinnedSource(input, dir) {
+  const { revision } = input;
+  check(/^[a-f0-9]{40}$/.test(revision), "Expected a full Remote Tabs revision.");
+  if (input.sha256 !== undefined) {
+    const archive = await verifiedArchive(input, "Remote Tabs", dir);
+    // get-tar-commit-id reads just the initial two tar blocks and closes stdin.
+    const commit = execFileSync("/usr/bin/git", ["get-tar-commit-id"],
+      { input: readFileSync(archive).subarray(0, 1024), env, encoding: "utf8" });
+    check(commit.trim() === revision, "Mismatched Remote Tabs archive revision.");
+    return file => execFileSync("/usr/bin/bsdtar", ["-xOf", archive, file], { env, encoding: "utf8" });
+  }
+  const git = (...args) => execFileSync("/usr/bin/git", ["--no-optional-locks", "-C", resolve(dir, input.path), ...args],
+    { env, encoding: "utf8" });
+  check(git("rev-parse", "HEAD").trim() === revision &&
+    !git("status", "--porcelain", "--untracked-files=normal").trim(), "Expected the clean pinned Remote Tabs checkout.");
+  return file => git("show", revision + ":" + file);
 }
 
 async function assemble(spec, output) {
@@ -101,21 +119,17 @@ async function assemble(spec, output) {
     "Build as an unprivileged Linux x86-64 user.");
   const dir = dirname(resolve(spec));
   const { remoteTabs, python, native } = JSON.parse(readFileSync(spec, "utf8"));
-  const git = (...args) => execFileSync("/usr/bin/git", ["--no-optional-locks", "-C", resolve(dir, remoteTabs.path), ...args],
-    { env, encoding: "utf8" });
   const revision = remoteTabs.revision;
-  check(/^[a-f0-9]{40}$/.test(revision) && git("rev-parse", "HEAD").trim() === revision &&
-    !git("status", "--porcelain", "--untracked-files=normal").trim(), "Expected the clean pinned Remote Tabs checkout.");
+  const source = await pinnedSource(remoteTabs, dir);
   const dest = resolve(output, "worker");
   check(!existsSync(dest), "Use a fresh worker directory.");
   mkdirSync(resolve(output), { recursive: true });
   const temp = mkdtempSync(join(resolve(output), ".assemble-"));
   try {
-    await unpack(python, "python", temp, dir);
-    await unpack(native, "native", temp, dir);
+    extract(await verifiedArchive(python, "python", dir), temp, "python");
+    extract(await verifiedArchive(native, "native", dir), temp, "native");
     const worker = join(temp, "python");
     const sdk = join(temp, "native");
-    const source = file => git("show", revision + ":" + file);
     const notices = ["Remote Tabs " + revision, "CPython SHA256 " + python.sha256, "Native SHA256 " + native.sha256,
       "=== Remote Tabs ===", source("LICENSE"), "=== CPython ===", readFileSync(required(worker, "NOTICES"), "utf8")];
     mkdirSync(join(worker, "remote_tabs"));

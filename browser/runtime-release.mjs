@@ -67,7 +67,7 @@ async function main(mode, spec, input, output) {
     // The offline page uses Tab directly. Also exercise the actual service
     // import and interpreter from the relocated archive before signing.
     const state = mkdtempSync(join(temp, "state-"));
-    execFileSync("/usr/bin/bwrap", [...sandbox(temp, state), "-c", [
+    execFileSync("/usr/bin/bwrap", ["--unshare-net", ...sandbox(temp, state), "-c", [
       "import sys, remote_tabs.service",
       "if sys.implementation.name != 'cpython' or sys.version_info < (3, 11) or sys.base_prefix != '/runtime/worker':",
       "    raise RuntimeError('Relocatable CPython 3.11+ required')",

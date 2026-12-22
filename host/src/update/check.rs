@@ -92,7 +92,7 @@ pub fn spawn(base: PathBuf, root: PathBuf, config: ManagedConfig) {
             if arming && !sys::is_stopping() {
                 let result = match checked {
                     Err(err) if asked && !browser => {
-                        stop_now(&base, format!("Update now failed: {err}")).map(|()| Armed::Later)
+                        stop_now(&base, format!("Update now failed: {err}"))
                     }
                     _ if browser => runtime.block_on(arm_browser(
                         &base,
@@ -110,8 +110,16 @@ pub fn spawn(base: PathBuf, root: PathBuf, config: ManagedConfig) {
                         unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
                         return;
                     }
+                    Ok(Armed::Checked) => {
+                        // The CLI can request another check before our next
+                        // tick. Don't wait to observe now=false on disk.
+                        requested = false;
+                        retry = now + SLOT_RETRY;
+                    }
                     Ok(Armed::Later) => retry = now + SLOT_RETRY,
-                    Ok(Armed::Soon) => {}
+                    // A fresh request can bypass an earlier backoff, then
+                    // wait for the last tab. Recheck it on the next tick.
+                    Ok(Armed::Soon) => retry = now,
                     Err(err) => {
                         eprintln!("Update check failed: {err}");
                         retry = now + SLOT_RETRY;
@@ -208,12 +216,13 @@ fn check_feed(
 }
 
 /// End a request to update now that cannot be met, saying why.
-fn stop_now(base: &Path, reason: String) -> AppResult<()> {
+fn stop_now(base: &Path, reason: String) -> AppResult<Armed> {
     let _lock = lock(base)?;
     let mut record = read(base)?;
     record.now = false;
     wait(&mut record, reason);
-    write(base, &record)
+    write(base, &record)?;
+    Ok(Armed::Checked)
 }
 
 /// Note why the staged release waits, in the record and once in the log.
@@ -231,6 +240,8 @@ fn note(base: &Path, reason: String) -> AppResult<()> {
 enum Armed {
     /// Armed: restart into it.
     Yes,
+    /// The explicit update request finished without a restart.
+    Checked,
     /// Waits for the slot, Connect or space: try again after `SLOT_RETRY`.
     Later,
     /// Waits for queued reports to reach Connect: try again at the next tick.
@@ -308,10 +319,10 @@ async fn arm_browser<'p>(
         });
     if component.is_none() && restart.is_none() && ai.is_none() {
         if record.now {
-            stop_now(
+            return stop_now(
                 base,
                 feed_error.unwrap_or_else(|| "No newer compatible release is available.".into()),
-            )?;
+            );
         }
         return Ok(Armed::Later);
     }
@@ -406,10 +417,10 @@ async fn arm<'p>(
         })
         .filter(|(_, build)| !record.failed.contains(build))
     else {
-        if record.now {
-            stop_now(base, "Update now: no newer release is available.".into())?;
-        }
         abandon(base)?;
+        if record.now {
+            return stop_now(base, "Update now: no newer release is available.".into());
+        }
         return Ok(Armed::Later);
     };
     if let Some((_, release)) = browser

@@ -3,9 +3,9 @@
 // supplies the verification key. The signed URLs identify both upstream inputs.
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join, sep } from "node:path";
-import { pipeline } from "node:stream/promises";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
+import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const feed = "https://raw.githubusercontent.com/nostreka/nostreka/browser-updates/updates/browser/latest.json";
@@ -49,21 +49,24 @@ export async function download(artifact, file, request = response) {
   const res = await request(artifact.url);
   const hash = createHash("sha256");
   let size = 0;
-  await pipeline(res.body, async function* (body) {
-    for await (const chunk of body) {
+  async function* checked() {
+    for await (const chunk of res.body) {
       size += chunk.length;
       check(size <= artifact.size);
       hash.update(chunk);
       yield chunk;
     }
-  }, createWriteStream(file, { flags: "wx", mode: 0o600 }));
+  }
+  // Open before consuming the first chunk and close before cleanup, even
+  // if the very first chunk is already larger than the signed size.
+  await writeFile(file, checked(), { flag: "wx", mode: 0o600 });
   check(size === artifact.size && hash.digest("hex") === artifact.sha256);
 }
 
 // Extract each input separately. libarchive's secure path and symlink checks
 // remain enabled. Reject links escaping a tree, special files and extra roots.
 export function extract(archive, directory, name) {
-  const tar = (op, ...args) => execFileSync("/usr/bin/bsdtar", [op, archive, ...args],
+  const tar = (op, ...args) => execFileSync("/usr/bin/bsdtar", [op, resolve(archive), ...args],
     { cwd: directory, encoding: "utf8", maxBuffer: 8 << 20, timeout: 120000 });
   const entries = tar("-tf").trimEnd().split("\n");
   check(entries.every(entry => entry.startsWith(name + "/") && !entry.split("/").includes("..")));
@@ -82,14 +85,21 @@ export async function stage(dest, release, minimum, request = response, pin) {
   const data = validate(manifest, release);
   if (data.build <= minimum) return 0;
   mkdirSync(dest, { mode: 0o700 });
-  for (const name of ["worker", "firefox"]) {
-    const file = join(dest, name + ".archive");
-    await download(data[name], file, request);
-    extract(file, dest, name);
-    rmSync(file);
+  try {
+    for (const name of ["worker", "firefox"]) {
+      const file = join(dest, name + ".archive");
+      await download(data[name], file, request);
+      extract(file, dest, name);
+      rmSync(file);
+    }
+    writeFileSync(join(dest, "browser.json"), JSON.stringify(manifest), { mode: 0o600, flag: "wx", flush: true });
+    return data.build;
+  } catch (error) {
+    // Managed images also use stage-pinned directly, without the host's
+    // temporary directory. Remove only the new tree created by this call.
+    rmSync(dest, { recursive: true, force: true });
+    throw error;
   }
-  writeFileSync(join(dest, "browser.json"), JSON.stringify(manifest), { mode: 0o600, flag: "wx", flush: true });
-  return data.build;
 }
 
 // Mount the dedicated state, never its parent, which holds Connect credentials.
@@ -114,6 +124,7 @@ export function sandbox(runtime, state) {
 const fixture = String.raw`
 import pathlib, sys, struct, zlib
 from remote_tabs.browser import firefox
+from remote_tabs.pixels import Encoder
 from remote_tabs.tab import Tab
 from remote_tabs.protocol import command
 import remote_tabs.home
@@ -123,12 +134,22 @@ except (FileNotFoundError, PermissionError):
     pass
 else:
     raise RuntimeError("Browser isolation failed")
+encoder = Encoder(256, 256)
+raw = bytes(v for x in range(256) for v in (0, x, 253, 255)) * 256
+if encoder.unpack(encoder.pack(raw), 0, len(raw)) != raw:
+    raise RuntimeError("LZ4 cache round trip failed")
+encoder.jxl = True
+if not encoder.patches(raw)[1].startswith(b"\xff\x0a"):
+    raise RuntimeError("JPEG XL encoder fell back to PNG")
+maps = pathlib.Path("/proc/self/maps").read_text()
+for library in ("libjxl", "libdeflate", "liblz4"):
+    if "/runtime/worker/lib/" + library + ".so." not in maps:
+        raise RuntimeError("Expected bundled " + library)
 with firefox("/runtime/firefox/firefox", state=pathlib.Path("/state")) as browser:
     tab = Tab(browser)
-    if not tab.encode.photo:
-        raise RuntimeError("JPEG XL unavailable")
-    def request(op, **fields):
-        reply, data = tab.request(command(dict(op=op, rev=tab.rev, frame=tab.frame, **fields)))
+    def request(op, private=False, **fields):
+        args = command(dict(op=op, rev=tab.rev, frame=tab.frame, **fields))
+        reply, data = tab.request(dict(args, privateInput=private))
         if reply.get("refused"):
             raise RuntimeError("Browser fixture refused")
         return reply, data
@@ -153,6 +174,25 @@ with firefox("/runtime/firefox/firefox", state=pathlib.Path("/state")) as browse
     request("point", x=x, v=v, y=0, id=target)
     if browser.content("return document.body.dataset.clicked") != "yes":
         raise RuntimeError("Browser input failed")
+    # Check the privileged paste API against this Firefox build without
+    # touching the machine's clipboard or connecting to a sign-in service.
+    browser.content("""
+        const field = document.createElement('input')
+        field.type = 'password'
+        field.style.cssText = 'position:fixed;left:0;top:0;width:180px;height:40px'
+        field.onpaste = event => { if (event.isTrusted) field.dataset.pasted = 'yes' }
+        document.body.replaceChildren(field)
+    """)
+    at = dict(x=30, v=20, y=0)
+    if not request("hover", **at)[0]["hit"].get("blocked"):
+        raise RuntimeError("Password field available outside private input")
+    field = request("hover", private=True, **at)[0]["hit"]["id"]
+    focus = request("point", id=field, private=True, **at)[0]["focus"]
+    if focus.get("login") != "password" or "value" in focus:
+        raise RuntimeError("Expected masked password input")
+    request("insert", id=field, private=True, paste=True, length=0, start=0, end=0, text="sample")
+    if not browser.content("const f = document.activeElement; return f.value === 'sample' && f.dataset.pasted === 'yes'"):
+        raise RuntimeError("Browser paste failed")
     level = browser.chrome("return Components.classes['@mozilla.org/sandbox/sandbox-settings;1'].getService(Components.interfaces.mozISandboxSettings).effectiveContentSandboxLevel")
     if not level or level < 1:
         raise RuntimeError("Firefox content sandbox disabled")
@@ -166,7 +206,7 @@ export function qualify(runtime, parent, version) {
     const denied = join(temp, "denied");
     mkdirSync(state, { mode: 0o700 });
     writeFileSync(denied, "isolation check");
-    execFileSync("/usr/bin/bwrap", [...sandbox(runtime, state), "-c", fixture, denied, version],
+    execFileSync("/usr/bin/bwrap", ["--unshare-net", ...sandbox(runtime, state), "-c", fixture, denied, version],
       { stdio: ["ignore", "inherit", "inherit"], timeout: 90000, killSignal: "SIGKILL" });
   } finally {
     rmSync(temp, { recursive: true, force: true });

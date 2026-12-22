@@ -1,25 +1,108 @@
-# Building the Browser worker
+# Building the Linux Browser worker
 
-Run `node browser/assemble-worker.mjs BUILD.json INPUTS` as an unprivileged user in a pinned Linux x86-64 build environment with glibc 2.35, Node, Git, a C11 compiler, GNU binutils and bsdtar. Use the same toolchain for rebuilds. The tool works offline and creates `INPUTS/worker/` only after successful assembly. Use an empty destination for each worker.
+Build as an unprivileged x86-64 user. The reference builder is Ubuntu 22.04.5
+with glibc 2.35, GCC 11.4.0, GNU binutils 2.38, GNU tar 1.34, gzip 1.10,
+bsdtar 3.6.0, dpkg-deb, Git, Bash and Node 26.15.1. Use the same toolchain
+for byte-for-byte rebuilds. Qualification also needs gpgv, bubblewrap,
+unprivileged user and network namespaces, DejaVu Sans and Firefox's Linux
+dependencies (see the [setup checks](../host/src/browser/setup.rs)).
 
-Supply the following values in `BUILD.json`. Paths are relative to that file. Replace the placeholders with independently verified revisions and digests.
+## Prepare the inputs
+
+From the repository root, run the following command with a writable cache
+and a fresh output directory.
+
+```sh
+bash browser/prepare-worker.sh cache packaged
+```
+
+The first run downloads missing inputs with curl over HTTPS. Every run checks
+the bytes against [worker-inputs.sha256](worker-inputs.sha256) before
+extraction. With a populated cache the entire build works offline. The script
+extracts packages into temporary directories without installing anything.
+
+The pinned inputs are python-build-standalone CPython 3.13.18 (20261215),
+libjxl 0.13.0 for Ubuntu 22.04, Highway's license and Ubuntu packages for
+libdeflate, LZ4, Brotli and the GCC runtime. The full Python archive supplies
+the license files for its statically linked components. The worker omits the
+SDK, pip, Berkeley DB and GUI and terminal extensions. When updating pins,
+verify the upstream GitHub release asset digests and Ubuntu signed package
+indices, review notices and source obligations, then repeat qualification.
+
+## Assemble offline
+
+Use a clean Remote Tabs checkout or a plain tar file made by
+`git -C remote-tabs archive REVISION > remote-tabs.tar`. For a checkout,
+omit `remoteTabs.sha256` and set `remoteTabs.path` to the checkout. For an
+archive, pin its SHA-256 from the trusted export and its full Git commit.
+Paths are relative to `BUILD.json`. These example digests correspond to the
+reference toolchain and the specified Remote Tabs revision.
 
 ```json
 {
-  "remoteTabs": { "path": "remote-tabs", "revision": "<full commit SHA>" },
-  "python": { "path": "python.tar.gz", "sha256": "<archive SHA-256>" },
-  "native": { "path": "native.tar.gz", "sha256": "<archive SHA-256>" }
+  "remoteTabs": {
+    "path": "remote-tabs.tar",
+    "revision": "ab9febc57cd7c271bafbb8a01929500546a3f7e8",
+    "sha256": "3a560ea2f300bae435de4b5dd9e0d69b0f7c17454d0006f835e5973eaf82156f"
+  },
+  "python": {
+    "path": "packaged/python.tar.gz",
+    "sha256": "30f611778669ddc43399d2ef62475b6692c676841da8d40d7cdd87c01eaac2fb"
+  },
+  "native": {
+    "path": "packaged/native.tar.gz",
+    "sha256": "6a6541806ee3e4c6e4408d6cc8e35e894cf4e4681437194a8a42b6f4364820cd"
+  }
 }
 ```
 
-- **Remote Tabs** must be a clean checkout at the named commit with the Browser service, native encoder source, offline fixture and license.
-- **Python** must contain a relocatable CPython 3.11+ runtime rooted at `python/`, including `bin/python3`, `lib/` and a UTF-8 `NOTICES` file covering Python and its bundled components. Supply a runtime-only tree without caches, absolute links or build paths.
-- **Native** must contain `native/include/` with libdeflate and JPEG XL 0.11+ headers, `native/lib/` with the linker names `libdeflate.so` and `libjxl.so`, and the actual libraries under their ELF SONAMEs. Include `liblz4.so.1` and every non-glibc dependency, including those of Python extensions and JPEG XL. For each bundled non-Python SONAME supply its complete UTF-8 license and attribution at `native/notices/<SONAME>`. Relative links inside the archive may share a notice. Check redistribution rights and any source obligations before release.
+```sh
+node browser/assemble-worker.mjs BUILD.json inputs
+```
 
-The assembler builds `libpixels.so` from the pinned source and follows `DT_NEEDED` recursively. It also bundles LZ4, which Python loads dynamically. It records the input identifiers and notices in `worker/NOTICES`.
+The assembler compiles `libpixels.so` from the pinned source, walks ELF
+dependencies including Python extensions, adds dynamically loaded LZ4 and
+checks the glibc baseline. It creates `inputs/worker/` only on success.
+`worker/NOTICES` records the revision, input hashes, licenses and attribution.
+Use a fresh worker directory each time.
 
-## Release qualification
+## Qualify with Mozilla Firefox
 
-The existing `node browser/runtime-release.mjs sign|verify SPEC.json INPUTS OUTPUT` commands consume this tree or its packaged archive. Supply `build`, `ai.min`, `ai.max`, `workerUrl` and `firefoxVersion` in the release spec. Put Mozilla’s original `firefox-VERSION.tar.xz`, `SHA512SUMS` and `SHA512SUMS.asc` in `INPUTS/`. Configure trusted key paths through `MOZILLA_RELEASE_KEYRING`, `NOSTREKA_AI_UPDATE_KEY` and, for signing, `NOSTREKA_AI_SIGNING_KEY`.
+Place Mozilla's original `firefox-VERSION.tar.xz` for `linux-x86_64/en-US`,
+`SHA512SUMS` and `SHA512SUMS.asc` from the same release in `inputs/`.
+Set `MOZILLA_RELEASE_KEYRING` to a separately trusted keyring and
+`NOSTREKA_AI_UPDATE_KEY` to the expected Ed25519 public key file.
+For local tests use a throwaway key pair. Keep the signing key outside
+the input and output trees. This example `SPEC.json` is for testing only.
 
-Use a builder with GNU tar, gpgv, bubblewrap and Firefox’s native dependencies. Both modes inspect the extracted libraries, load the service with the relocated interpreter and run the offline Firefox fixture. The release tool produces local files only. No compiler, SDK or system Python is needed on the target.
+```json
+{
+  "build": 1,
+  "ai": {
+    "min": 53,
+    "max": 54
+  },
+  "workerUrl": "https://github.com/nostreka/remote-tabs/releases/download/local-test/worker.tar.gz",
+  "firefoxVersion": "162.0.2"
+}
+```
+
+```sh
+NOSTREKA_AI_SIGNING_KEY=/path/to/private-key.pem node browser/runtime-release.mjs sign SPEC.json inputs dist
+node browser/runtime-release.mjs verify SPEC.json inputs dist
+```
+
+Both commands verify Mozilla's signed SHA-512 checksum, inspect the packaged
+worker after extraction and import the service with its relocated interpreter.
+An offline sandbox checks the bundled libraries, LZ4 round trip, JPEG XL
+encoding, Firefox version, PNG frames, pointer input, masked password input,
+native paste and the Firefox content sandbox. Verify again without access to
+the private key. To check reproducibility, repeat in fresh directories
+with the same inputs and key. Compare the worker archive and `latest.json`
+with `cmp`.
+
+These commands only create local files. The target needs the system
+dependencies checked by setup and the AI package's Node runtime. It needs
+no compiler, SDK or system Python. Firefox stays at Mozilla. See
+[RELEASING.md](../RELEASING.md#browser-runtime-for-remote-tabs) for the
+release sequence and managed image staging.

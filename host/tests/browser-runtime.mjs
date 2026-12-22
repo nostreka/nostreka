@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { test } from "node:test";
 import { extract, stage, validate } from "../../browser/runtime.mjs";
 
@@ -44,7 +44,8 @@ function fixture(t) {
 // Detects wrong-component, wrong-wire or replayed builds and truncated downloads becoming installed.
 test("only complete signed compatible runtime inputs produce a staged manifest", async t => {
   const { base, data, files, request } = fixture(t);
-  const target = join(base, "staged");
+  // bsdtar runs inside the destination, even when stage-pinned gets a relative path.
+  const target = relative(process.cwd(), join(base, "staged"));
   for (const patch of [{ component: "ai" }, { wire: 2 }, { renderer: "2" }, { abi: "other" },
     { platform: "darwin-arm64" }, { ai: { min: 54, max: 60 } }]) {
     assert.throws(() => validate(envelope({ ...data, ...patch }), release));
@@ -62,9 +63,13 @@ test("only complete signed compatible runtime inputs produce a staged manifest",
     files.set(data.firefox.url, bad);
     const interrupted = join(base, "interrupted-" + i);
     await assert.rejects(stage(interrupted, release, 2, request));
-    assert(!existsSync(join(interrupted, "browser.json")));
+    assert(!existsSync(interrupted), "a failed download must leave the pinned path reusable");
     assert.equal(readFileSync(join(target, "firefox/file"), "utf8"), "payload");
   }
+  files.set(data.firefox.url, bytes);
+  assert.equal(await stage(join(base, "interrupted-0"), release, 2, request), 3);
+  await assert.rejects(stage(target, release, 2, request), { code: "EEXIST" });
+  assert.deepEqual(validate(JSON.parse(readFileSync(join(target, "browser.json"))), release), data);
 });
 
 // Rejects an archive that would let the worker follow a link outside the signed tree.
@@ -78,4 +83,4 @@ test("worker extraction rejects escaping links", t => {
   writeFileSync(file, archive(base, "worker"));
   assert.throws(() => extract(file, dest, "worker"));
   assert.equal(readFileSync(join(dest, "outside"), "utf8"), "unchanged");
-})
+});

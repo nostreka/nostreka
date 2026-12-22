@@ -143,6 +143,8 @@ function Status({ state, isDocument, focus, live }) {
     ask_memory: t("Checking memory…", "Sprawdzam pamięć…"),
     start_work: t("Starting a job…", "Uruchamiam zadanie…"),
     checking: t("Checking details…", "Sprawdzam szczegóły…"),
+    // Seszat's reason for a queued turn whose start would have ended a running command.
+    "Waiting for background work to finish": t("Waiting for background work to finish…", "Czekam na koniec zadania w tle…"),
     waiting: t("Waiting…", "Czekam…") }[activity] || activity || t("Working…", "Pracuję…");
   return <div className="status" role="status">
     {error && <p className="warning">{error}</p>}
@@ -152,6 +154,8 @@ function Status({ state, isDocument, focus, live }) {
         isDocument ? t("Read-only document", "Dokument tylko do odczytu") : t("Read-only history", "Historia tylko do odczytu")}</p> :
         requests.length || live ? null :
           running ? <p className="working truncate">{label}</p> :
+            state.backgroundWork && !error ? <p className="muted truncate" title={state.backgroundWork.description}>
+              {t("Running in the background", "Działa w tle")}{state.backgroundWork.description && `: ${state.backgroundWork.description}`}</p> :
             !state.loading && !error && state.modelRequired && !model?.available ? <p className="warning">
               {model ? t("The selected model is unavailable.", "Wybrany model jest niedostępny.") :
                 state.modelOptions?.length ? t("Choose a model.", "Wybierz model.") :

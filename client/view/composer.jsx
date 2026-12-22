@@ -395,7 +395,8 @@ export function Composer({ ref, state, history, sent, preview, onPoint, jump }) 
     }}
     onChooseModel={showModels ? () => models.current?.open(state.autoRouting ? "modes" : "model") : undefined}
     controls={(showModels || state.modelLocked) && <Models ref={models} state={state} disabled={blocked} choosing={setChoosing} focus={focus} />}
-    actions={<ComposerPrimaryActions isRunning={busy} canInterrupt={busy && (!state.contactOnly || !!state.steerRunId)}
+    actions={<ComposerPrimaryActions isRunning={busy} canInterrupt={busy ? !state.contactOnly || !!state.steerRunId :
+        !!state.backgroundWork && !state.contactOnly && !state.readOnly}
       runId={state.steerRunId ?? null} canOperateThread={!state.offline} canSteer={!!steer} canQueue={canQueue}
       hasSendableContent={!empty} isSendBusy={sending} disabled={!!(disabled || problem)} unavailable={unavailable}
       onSubmitMessage={queue => submit(draft.text, queue)} onInterrupt={() => request("stop", { targetRunId: state.steerRunId })} />}>

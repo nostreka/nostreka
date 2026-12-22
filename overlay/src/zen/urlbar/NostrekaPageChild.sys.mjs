@@ -3,6 +3,8 @@ import { pageDiagnostic, pageErrors, stopDiagnostics, supportsDiagnostic } from 
 
 const inputs = ["pointerdown", "keydown", "pagehide"];
 const maxControls = 150;
+const maxOptions = 250;
+const maxOptionText = 20000;
 const controls =
   "a[href],button,input,textarea,select,summary,[role=button],[role=link],[role=tab],[role=checkbox]," +
   "[role=textbox],[contenteditable]:not([contenteditable=false i])";
@@ -17,6 +19,39 @@ const editable = (el) =>
   el.localName === "textarea" ||
   (el.localName === "input" &&
     ["text", "search", "email", "url", "tel", "number"].includes(el.type));
+
+const optionDisabled = (option) => option.disabled || !!option.closest("optgroup")?.disabled;
+const optionShown = (option) =>
+  [option, option.closest("optgroup")].every(
+    (el) => !el || el.ownerDocument.defaultView.getComputedStyle(el).display !== "none"
+  );
+
+function optionList(select, limit) {
+  const items = [];
+  let length = 0;
+  for (const option of select.options) {
+    if (!optionShown(option)) continue;
+    const item = JSON.stringify(option.label.slice(0, 500)) +
+      (option.selected ? " selected" : "") + (optionDisabled(option) ? " disabled" : "");
+    if (items.length === maxOptions || length + item.length > limit) {
+      items.push("…");
+      break;
+    }
+    items.push(item);
+    length += item.length + 2;
+  }
+  return items.join(", ");
+}
+
+// A value wins over a label. Duplicates in a single select resolve to one option,
+// keeping the current one when it already matches.
+function matchingOptions(select, wanted) {
+  const options = Array.from(select.options);
+  let matches = options.filter((o) => o.value === wanted);
+  if (!matches.length) matches = options.filter((o) => o.label === wanted && optionShown(o));
+  matches = matches.filter((o) => !optionDisabled(o));
+  return select.multiple ? matches : matches.filter((o) => o.selected).concat(matches).slice(0, 1);
+}
 
 function typeInEditor(el, { clear, text }) {
   const doc = el.ownerDocument;
@@ -95,6 +130,7 @@ export class NostrekaPageChild extends JSWindowActorChild {
       if (inView.length === maxControls) break;
     }
     const lines = [];
+    let optionRoom = maxOptionText;
     for (const el of inView.concat(outside.slice(0, maxControls - inView.length))) {
       const ref = `e${this.manager.innerWindowId}-${++this.#next}`;
       this.#refs.set(ref, el);
@@ -109,10 +145,16 @@ export class NostrekaPageChild extends JSWindowActorChild {
         "";
       const kind = el.getAttribute("role") ||
         (editor ? "textbox" : el.localName === "input" ? el.type : el.localName);
-      const value = editor ? visibleText(el, 500) : editable(el) && el.value;
+      const select = el.localName === "select";
+      const value = editor ? visibleText(el, 500)
+        : select ? Array.from(el.selectedOptions, (o) => o.label).join(", ")
+        : editable(el) && el.value;
+      const options = select ? optionList(el, optionRoom) : "";
+      optionRoom -= options.length;
       lines.push(
         `${kind} ${JSON.stringify(name.trim().slice(0, 160))} [ref=${ref}]${el.disabled ? " disabled" : ""}` +
-          (value ? ` value=${JSON.stringify(value.slice(0, 500))}` : "")
+          (value ? ` value=${JSON.stringify(value.slice(0, 500))}` : "") +
+          (options ? ` options=[${options}]` : "")
       );
     }
     return {
@@ -195,14 +237,15 @@ export class NostrekaPageChild extends JSWindowActorChild {
       if (editingHost(el)) return typeInEditor(el, input) ? {} : null;
       el.value = (input.clear ? "" : el.value) + input.text;
     } else if (name === "select" && el.localName === "select" && Array.isArray(input.values)) {
-      const values = new Set(input.values);
+      const matches = [...new Set(input.values)].map((wanted) => matchingOptions(el, wanted));
+      if ((!el.multiple && matches.length > 1) || matches.some((found) => !found.length)) return null;
+      const chosen = new Set(matches.flat());
       const options = Array.from(el.options);
-      if (
-        (!el.multiple && values.size > 1) ||
-        input.values.some((v) => !options.some((o) => o.value === v && !o.disabled))
-      )
-        return null;
-      for (const option of options) option.selected = values.has(option.value);
+      const before = options.map((o) => o.selected);
+      for (const option of options)
+        if (option.selected !== chosen.has(option)) option.selected = chosen.has(option);
+      if (options.every((o, i) => o.selected === before[i]))
+        return { selected: Array.from(el.selectedOptions, (o) => o.value) };
     } else return null;
     for (const type of ["input", "change"])
       el.dispatchEvent(new win.Event(type, { bubbles: true }));

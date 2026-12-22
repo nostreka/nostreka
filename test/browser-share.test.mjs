@@ -320,13 +320,17 @@ test("a late control checkpoint cannot change a newly shared read-only tab", asy
   await assert.rejects(request("click"));
 });
 
-// Old message buttons used to crowd out the composer, and the actor's own Enter took control back.
-test("a shared tab can edit and submit the visible composer after a long history", async () => {
+function pageActor() {
   const source = readFileSync(new URL("../overlay/src/zen/urlbar/NostrekaPageChild.sys.mjs", import.meta.url), "utf8")
     .replace(/^import .*$/gm, "").replace(/^export /gm, "");
-  const actor = runInNewContext(source + "\nnew NostrekaPageChild()", {
+  return runInNewContext(source + "\nnew NostrekaPageChild()", {
     JSWindowActorChild: class {}, pageErrors: () => [], supportsDiagnostic: () => false, stopDiagnostics() {},
   });
+}
+
+// Old message buttons used to crowd out the composer, and the actor's own Enter took control back.
+test("a shared tab can edit and submit the visible composer after a long history", async () => {
+  const actor = pageActor();
   const events = [];
   actor.manager = { isCurrentGlobal: true, innerWindowId: 7 };
   actor.sendQuery = async () => true;
@@ -368,4 +372,76 @@ test("a shared tab can edit and submit the visible composer after a long history
   actor.handleEvent({ isTrusted: true, type: "keydown" });
   assert.equal(events.at(-1), "TakeBack");
   assert.equal(await send("press", { key: "Enter" }), null);
+});
+
+// Selecting by value alone left agents guessing, and duplicate values could pick a disabled or wrong option.
+test("a shared tab lists dropdown options and selects them by value or label", async () => {
+  const actor = pageActor();
+  const events = [];
+  actor.manager = { isCurrentGlobal: true, innerWindowId: 7 };
+  actor.sendQuery = async () => true;
+  const doc = actor.document = {};
+  actor.contentWindow = doc.defaultView = {
+    innerWidth: 800, innerHeight: 600, addEventListener() {}, removeEventListener() {},
+    getComputedStyle: el => ({ display: el.hidden ? "none" : "block" }),
+    Event: class { constructor(type) { this.type = type; } },
+  };
+  const dropdown = (name, multiple, items) => {
+    const select = {
+      localName: "select", type: "select", multiple, isConnected: true, closest: () => null, matches: () => false,
+      checkVisibility: () => true, getClientRects: () => [{}], scrollIntoView() {},
+      getBoundingClientRect: () => ({ top: 10, bottom: 30, left: 10, right: 200 }),
+      getAttribute: attribute => attribute === "aria-label" ? name : null,
+      dispatchEvent: event => events.push(event.type),
+      get selectedOptions() { return this.options.filter(option => option.selected); },
+    };
+    select.options = items.map(([value, label, { selected = false, group, ...state } = {}]) => ({
+      value, label, disabled: false, ownerDocument: doc, ...state,
+      closest: () => group && { ownerDocument: doc, ...group },
+      get selected() { return selected; },
+      set selected(on) {
+        if (on && !multiple) for (const option of select.options) option.selected = false;
+        selected = on;
+      },
+    }));
+    return select;
+  };
+  const single = dropdown("Size", false, [
+    ["s", "Small", { selected: true }],
+    ["m", "Medium"],
+    ["m", "Medium tall"],
+    ["m", "Medium sold out", { disabled: true }],
+    ["Small", "Tricky"],
+    ["x", "Grouped", { group: { disabled: true } }],
+    ["h", "Secret", { hidden: true }],
+  ]);
+  const multiple = dropdown("Extras", true, [["a", "Apple", { selected: true }], ["b", "Banana"], ["c", "Cherry"]]);
+  const long = dropdown("Long", false, Array.from({ length: 300 }, (_, i) => [String(i), `Item ${i}`, { selected: i === 299 }]));
+  doc.querySelectorAll = () => [single, multiple, long];
+  const send = (name, input) => actor.receiveMessage({ name, data: { id: "page", control: true, input } });
+  await send("Grant");
+  const lines = (await send("snapshot")).accessibilityTree.split("\n");
+  assert.ok(lines[0].endsWith('value="Small" options=["Small" selected, "Medium", "Medium tall", ' +
+    '"Medium sold out" disabled, "Tricky", "Grouped" disabled]'));
+  assert.ok(lines[2].includes('value="Item 299"') && lines[2].endsWith('"Item 249", …]'));
+  const refs = lines.map(line => line.match(/\[ref=([^\]]+)\]/)[1]);
+  const pick = async (index, ...values) => {
+    events.length = 0;
+    const result = await send("select", { locator: "aria-ref=" + refs[index], values });
+    const { options } = [single, multiple][index];
+    return [result && [...result.selected], options.flatMap((option, i) => option.selected ? [i] : []), [...events]];
+  };
+  const sent = ["input", "change"];
+  assert.deepEqual(await pick(0, "s"), [["s"], [0], []]);
+  assert.deepEqual(await pick(0, "m"), [["m"], [1], sent]);
+  assert.deepEqual(await pick(0, "Medium tall"), [["m"], [2], sent]);
+  assert.deepEqual(await pick(0, "m"), [["m"], [2], []]);
+  assert.deepEqual(await pick(0, "Small"), [["Small"], [4], sent]);
+  for (const values of [["Medium sold out"], ["x"], ["Grouped"], ["Secret"], ["missing"], ["s", "m"]])
+    assert.deepEqual(await pick(0, ...values), [null, [4], []]);
+  assert.deepEqual(await pick(1, "Banana", "c"), [["b", "c"], [1, 2], sent]);
+  assert.deepEqual(await pick(1, "c", "b"), [["b", "c"], [1, 2], []]);
+  assert.deepEqual(await pick(1), [[], [], sent]);
+  await send("snapshot");
+  assert.deepEqual(await pick(0, "s"), [null, [4], []]);
 });

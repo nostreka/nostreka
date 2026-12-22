@@ -251,7 +251,82 @@
   --blue: light-dark(#245aea, #90b3ff);
   --family: light-dark(#dce6f5b0, #ffffff0c);
 
-  & .zen-workspace-normal-tabs-section .tabbrowser-tab:not([split-view], [zen-glance-tab]) {
+  & .zen-workspace-pinned-tabs-section {
+    & zen-folder {
+      --zen-folder-behind-bgcolor: light-dark(#6395ff, #638ad5);
+      --zen-folder-front-bgcolor: light-dark(#aacaff, #adc7ff);
+      --zen-folder-stroke: light-dark(#3864bd, #80a5eb);
+      --inset: 4px;
+      position: relative; margin: 0 !important;
+      & zen-folder { --inset: 7px; }
+      & .tab-group-container > * { margin-inline-start: 0 !important; }
+      &:is(:not([collapsed]), [has-active])::before {
+        content: ""; position: absolute; inset: 0 var(--inset) 1px; border-radius: 12px;
+        background: var(--family); pointer-events: none;
+      }
+      & > .tab-group-label-container {
+        position: relative; height: 34px; margin: 0 35px 1px 0 !important; padding: 0 !important;
+        &::before { inset: 0 0 0 var(--inset); width: auto; height: auto; border-radius: 10px; }
+        & .tab-group-folder-icon { left: 8px; }
+        & .tab-group-folder-icon svg { filter: none; }
+        &[nostreka-live] svg:has(image:not([href=""])) {
+          & :is(.back, .front, .dots) { display: none; }
+          & .icon { transform: none; opacity: 1; }
+          & image { width: 16px; height: 16px; transform: translate(6px, 6px); fill: var(--ink); }
+        }
+        & > :is(label, #tab-label-input) {
+          flex: 1; min-width: 0; padding: 0 2px 0 40px !important; color: var(--ink) !important;
+          font: 600 13.5px/18px NostrekaInter, system-ui;
+        }
+        & .tab-reset-button { width: 24px; height: 100%; padding: 5px; margin: 0; }
+        & .tab-reset-button[live-folder-action] {
+          list-style-image: url("chrome://global/skin/icons/warning.svg"); fill: #d99729;
+        }
+        &:is(:hover, :focus-within) .tab-group-folder-icon {
+          background: currentColor;
+          mask: url("chrome://global/skin/icons/arrow-right.svg") center / 13px no-repeat;
+          & svg { visibility: hidden; }
+        }
+      }
+      &:not([collapsed]) > .tab-group-label-container:is(:hover, :focus-within) .tab-group-folder-icon { rotate: 90deg; }
+      &[collapsed] > .tab-group-label-container::after {
+        content: attr(nostreka-count); display: block; position: absolute; right: -26px; width: 26px;
+        text-align: center; color: var(--dim); font: 560 11.5px/1 NostrekaInter, system-ui; pointer-events: none;
+      }
+      &:not([collapsed]):has(> .tab-group-label-container[nostreka-count="0"]:not([nostreka-live])):not(:has(zen-folder))::after {
+        content: "Drop tabs here"; display: block; position: relative; margin: 0 10px 3px; padding: 6px 0; border-radius: 9px;
+        border: 1px dashed color-mix(in srgb, var(--ink) 22%, transparent);
+        color: var(--dim); text-align: center; font: 400 12px/16px NostrekaInter, system-ui;
+        :root:lang(pl) & { content: "Upuść karty tutaj"; }
+      }
+      & .tab-background { margin-inline: 7px !important; border-radius: 9px !important; }
+      /* Zen collapses siblings of the active tab by animating their height to zero. */
+      & .tabbrowser-tab { --zen-folder-indent: 0px !important; min-height: 0; overflow: clip; }
+    }
+  }
+  & tab-group[split-view-group] {
+    & > .tab-group-label-container .tab-reset-button { visibility: hidden; }
+    & > .tab-group-container {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px;
+      margin: 1px 4px !important; padding: 0 !important; min-height: 0; border-radius: 11px;
+      background: color-mix(in srgb, var(--ink) 12%, transparent); overflow: clip; outline: none;
+      box-shadow: 0 0 0 1px light-dark(#1c376b1f, #ffffff24);
+      & > .zen-tab-group-start { display: none; }
+      & > .tabbrowser-tab {
+        --tab-min-height: 34px; min-width: 0 !important; padding: 0 !important; margin: 0 !important;
+        background: light-dark(#eef3fb, #28334c);
+        &::after { display: none; }
+        & .tab-content { padding: 0 33px 0 10px !important; }
+        & .tab-background { margin: 0 !important; border-radius: 0 !important; box-shadow: none !important; }
+        & :is(.tab-reset-button, .tab-close-button) { right: 5px; }
+        &[visuallyselected] { background: light-dark(white, #424d68); font-weight: 560; }
+      }
+      &:has(> tab:nth-of-type(3)):not(:has(> tab:nth-of-type(4))) > tab:first-of-type { grid-column: 1 / -1; }
+      @container sidebar-rows (width <= 268px) { grid-template-columns: minmax(0, 1fr); }
+    }
+  }
+
+  & .tabbrowser-tab:not([zen-glance-tab]) {
     --tab-min-height: 34px;
     --tab-margin-block: 0px;
     --zen-active-tab-scale: 1;
@@ -283,17 +358,54 @@
       position: relative; flex: none; width: 16px; height: 16px; margin: 0;
       & > :is(.tab-icon-image,.tab-icon-pending,.tab-throbber,.tab-sharing-icon-overlay,.tab-icon-overlay) { margin: 0 !important; }
     }
-    & .tab-close-button {
+    & :is(.tab-close-button, .tab-reset-button) {
       display: flex !important; visibility: visible !important; opacity: 0;
       position: absolute; inset: 0 9px 0 auto; width: 26px; height: 100%; padding: 0; margin: 0;
       --zen-tab-button-line-length: 13px;
       border-radius: 7px; color: var(--dim); background: transparent !important;
     }
-    &:is(:hover, :focus-within) .tab-close-button {
+    &:is(:hover, :focus-within) :is(.tab-close-button, .tab-reset-button) {
       opacity: 1;
       &:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 10%, transparent) !important; }
       &[aria-disabled] { opacity: .28; cursor: default; background: transparent !important; }
     }
+    &:not([pinned], [nostreka-unloading]) .tab-reset-button,
+    &[pinned][pending]:not([folder-active], [nostreka-unloading]) .tab-reset-button,
+    &[pinned]:is(:not([pending]), [folder-active], [nostreka-unloading]) .tab-close-button {
+      display: none !important;
+    }
+    &[nostreka-unloading] .tab-reset-button { opacity: 0 !important; }
+    &[pending]:not([nostreka-thread]) {
+      & .tab-icon-stack { opacity: .45; filter: saturate(.3); }
+      & .tab-label { color: var(--dim); }
+    }
+    &[multiselected] .tab-background { background: color-mix(in srgb, var(--blue) 13%, transparent) !important; }
+    &[zen-pinned-changed=true] {
+      & .tab-label::before { content: "/"; margin-inline-end: 5px; color: var(--dim); }
+      & .tab-reset-pin-button {
+        position: absolute; inset: 0 auto 0 8px; width: 28px; height: 100%; padding: 0; margin: 0;
+        opacity: 0; z-index: 1;
+      }
+      &:hover .tab-reset-pin-button, &:hover .tab-reset-pin-button image { opacity: 1; }
+      &:hover .tab-icon-stack { opacity: 0; }
+      & .zen-tab-sublabel { display: none; }
+    }
+    &[zen-live-folder-item-id][zen-show-sublabel] {
+      --tab-min-height: 42px;
+      & .tab-label { line-height: 15px; }
+      & .zen-tab-sublabel { display: block; position: static; transform: none; opacity: 1; color: var(--dim); font: 450 11px/14px NostrekaInter, system-ui; }
+    }
+    & .tabbrowser-tab[zen-glance-tab] {
+      flex: none; width: 24px !important; height: 22px !important; min-height: 0; margin: 0 1px 0 0 !important;
+      & .tab-background { margin: 0 !important; border-radius: 7px !important; background: light-dark(white, #ffffff24) !important; }
+      & .tab-content { padding: 0; justify-content: center; }
+      & :is(.tab-close-button, .tab-reset-button, .tab-label-container) { display: none !important; }
+    }
+    & .tab-audio-button { order: 1; margin: 0; width: 24px; height: 100%; }
+    & .tab-context-line { position: absolute; inset: 9px auto 9px 3px; width: 2.5px !important; height: auto; margin: 0; border-radius: 2px; }
+    & .tab-content::after { margin-inline: 8px; }
+    &[nostreka-access]:not([nostreka-access=human]) .tab-content::after { box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 22%, transparent); }
+    & #tab-label-input { background: light-dark(white, #0b0f2080); box-shadow: 0 0 0 1.5px var(--blue); border-radius: 6px; }
     &[nostreka-count]:not(:hover,:focus-within)::after {
       content: attr(nostreka-count); position: absolute; right: 9px; width: 26px; align-self: center;
       text-align: center; color: var(--dim); font: 560 11.5px/1 NostrekaInter, system-ui; pointer-events: none;

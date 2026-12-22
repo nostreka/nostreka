@@ -400,15 +400,41 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     if (records.some(record => ["nostreka-collapsed", "nostreka-fold-hidden", "zen-sidebar-expanded"].includes(record.attributeName)))
       win.gBrowser.tabContainer._invalidateCachedVisibleTabs();
   });
+  // Keep the native unload target under the pointer until it leaves the row.
+  // Otherwise the second click of a double click would delete the pin.
+  win.gBrowser.tabContainer.addEventListener("click", event => {
+    if (event.button || !event.target.matches(".tab-reset-button")) return;
+    const tab = event.target.closest(".tabbrowser-tab[pinned]:not([zen-essential])");
+    if (!tab || !doc.documentElement.matches("[zen-sidebar-expanded=true]")) return;
+    if (tab.hasAttribute("nostreka-unloading")) {
+      event.stopImmediatePropagation();
+      return;
+    }
+    tab.setAttribute("nostreka-unloading", "");
+    tab.addEventListener("mouseleave", () => tab.removeAttribute("nostreka-unloading"), { once: true });
+  }, true);
+  function countFolders(records) {
+    if (records && !records.some(({ target }) => target.matches(".zen-workspace-pinned-tabs-section, .tab-group-container"))) return;
+    for (const folder of workspaces.pinnedTabsContainer.querySelectorAll("zen-folder")) {
+      const count = folder.querySelectorAll("tab:not([zen-empty-tab], [closing], [zen-glance-tab])").length;
+      const label = folder.querySelector(".tab-group-label-container");
+      label.setAttribute("nostreka-count", count);
+      label.toggleAttribute("nostreka-live", !!folder.isLiveFolder);
+    }
+  }
+  const folders = new win.MutationObserver(countFolders);
   function place() {
     const next = workspaces.activeWorkspaceElement?.tabsContainer;
     if (strip === next && door.nextElementSibling === next) return;
     observer.disconnect();
+    folders.disconnect();
     strip?.removeAttribute("nostreka-tabs-label");
     strip = next;
     if (strip) {
       strip.before(door);
       observer.observe(doc.documentElement, { attributeFilter: ["zen-sidebar-expanded"] });
+      folders.observe(workspaces.pinnedTabsContainer, { subtree: true, childList: true });
+      countFolders();
       strip.querySelector("#tabbrowser-arrowscrollbox-periphery").prepend(tabbar);
       observer.observe(strip, {
         subtree: true, childList: true,
@@ -820,6 +846,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
   win.addEventListener("TabSelect", () => hide(false));
   win.addEventListener("unload", () => {
     observer.disconnect();
+    folders.disconnect();
     workspaces.removeChangeListeners(place);
     hide(false);
   }, { once: true });

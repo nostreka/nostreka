@@ -28,7 +28,7 @@ function picker() {
   }
   const source = { isConnected: true };
   const win = { document: { createElementNS: node, createXULElement: node, getElementById: node, createDocumentFragment: node },
-    gZenWorkspaces: { addChangeListeners() {} }, gBrowser: { selectedTab: source }, MutationObserver: class { disconnect() {} },
+    gZenWorkspaces: { addChangeListeners() {} }, gBrowser: { selectedTab: source, tabContainer: node(null, "tabs") }, MutationObserver: class { disconnect() {} },
     addEventListener() {}, setTimeout() {}, clearTimeout() {} };
   const spaces = [{ id: "personal", name: "Personal" }, { id: "work", name: "Warsztat" }];
   const owner = { ready: true, account: "a", name: "Draugr", environmentId: "remote",

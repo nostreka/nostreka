@@ -528,9 +528,9 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     if (query.length < 2) return;
     timer = win.setTimeout(async () => {
       try {
-        const { hits, partial, missed } = await search(select.value || "personal", query);
+        const { hits, partial, truncated, missed } = await search(select.value || "personal", query);
         if (generation !== current) return;
-        results = { hits, partial, missed };
+        results = { hits, partial, truncated, missed };
       } catch {
         if (generation !== current) return;
         results = { partial: true };
@@ -666,6 +666,7 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
       results?.partial ? (results.missed?.length
         ? (pl ? `Nie udało się przeszukać: ${results.missed.join(", ")}.` : `Couldn’t search ${results.missed.join(", ")}.`)
         : (pl ? "Część historii jest niedostępna." : "Some history is unavailable.")) :
+      results?.truncated ? (pl ? "Pokazuję pierwsze 50 wyników." : "Showing the first 50 results.") :
       !count ? (pl ? "Brak wątków" : "No threads") : "";
     if (note) items.append(element("p", "sheet-note", note));
     announcement.textContent = note || (query ? (pl ? "Wyniki" : "Results") + " " + Math.min(limit, count) : "");

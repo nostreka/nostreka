@@ -315,6 +315,7 @@ export function searchResults(results, current, hasHome, spaceId = "personal") {
   const visible = new Set(current.threads.filter(row => !current.home || readable.has(row.spaceId))
     .map(row => JSON.stringify([row.environmentId, row.threadId])));
   let partial = results.partial || (!current.home && hasHome);
+  let truncated = false;
   const missed = new Set();
   const miss = name => { if (name) missed.add(name); };
   if (!current.home && hasHome) miss("Tet");
@@ -333,6 +334,7 @@ export function searchResults(results, current, hasHome, spaceId = "personal") {
     }
     const { host, value } = result;
     partial ||= !!value.partial;
+    truncated ||= !!value.truncated;
     for (const name of value.missed ?? []) miss(name);
     for (const hit of value.hits) {
       const { environmentId, threadId } = hit.ref;
@@ -349,7 +351,7 @@ export function searchResults(results, current, hasHome, spaceId = "personal") {
       if (!answeredEnvs.has(env.environmentId)) miss(env.name);
     }
   }
-  return { hits, partial, ...(missed.size && { missed: [...missed] }) };
+  return { hits, partial, ...(truncated && { truncated: true }), ...(missed.size && { missed: [...missed] }) };
 }
 
 // The Tet channel only identifies jobs. Subscribe to page descriptors through

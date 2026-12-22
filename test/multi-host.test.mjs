@@ -7,6 +7,7 @@ import { connections } from "../build/seszat/client/hosts.mjs";
 import { excerpt, searchThreads } from "../build/seszat/client/search.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
 import { serveWork, workClient } from "../build/seszat/connect/work.mjs";
+import { createContactReader } from "../build/seszat/tet/contact.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { createMemory } from "../build/seszat/tet/memory.mjs";
 import { searchResults } from "../build/seszat/web/page/exchange.js";
@@ -176,8 +177,9 @@ test("search only reports partial when messages were missed and names unsearched
   assert.ok(memResult.gaps.some(g => g.startsWith("Word matches only.")));
   assert.ok(memResult.gaps.some(g => g.includes("searches message text and titles only")));
 
-  // In a --tet-only workspace, missing attachments on an archive hit must not set partial.
-  let contactFails = false;
+  // In a --tet-only workspace, missing attachments on an archive hit must not set partial,
+  // while >50 Tet contact hits stay partial for older clients and report truncated for current ones.
+  let contactReply = { hits: [], partial: false };
   const app = workspace({ hosts: new Map(), emit() {} });
   t.after(() => app.dispose());
   app.setHome({
@@ -188,7 +190,7 @@ test("search only reports partial when messages were missed and names unsearched
       if (method === "changes") return new Promise(() => {});
       if (method === "catalog") return ok({ owner: "dad", homeEnvironmentId: "home", tetOnly: true, available: true, spaces: lib.spaces(), assignments: [] });
       if (method === "search") return ok(await memory.search(spaceId, params.query, { visibleThreads: [] }));
-      if (method === "contactSearch") return ok({ hits: [], partial: contactFails });
+      if (method === "contactSearch") return ok(contactReply);
       throw new Error(method);
     },
   });
@@ -196,10 +198,38 @@ test("search only reports partial when messages were missed and names unsearched
   const clean = await app.searchConversations({ query: "grzejnik w łazience" });
   assert.equal(clean.partial, false);
   assert.equal(clean.missed, undefined);
+  assert.equal(clean.truncated, undefined);
   assert.equal(clean.hits.length, 2);
 
+  // Over 50 contactSearch hits keep partial: true for old/mobile clients and flag truncated: true.
+  const contactReader = createContactReader({
+    home: {
+      environmentId: "home",
+      ready: true,
+      generation: 1,
+      config: { environment: { capabilities: { scopedThreadSearch: true } } },
+      client: {
+        threads: {
+          search: async () => ({
+            matches: Array.from({ length: 51 }, (_, i) => ({ threadId: "tet", messageId: `c${i}`, snippet: "grzejnik w łazience" })),
+          }),
+        },
+      },
+    },
+    lib,
+    conversation: { contact: () => ({ source: "seszat", environmentId: "home", threadId: "tet" }) },
+  });
+  contactReply = await contactReader("contactSearch", { id: "personal" }, { query: "grzejnik w łazience" }, AbortSignal.timeout(5000));
+  assert.equal(contactReply.hits.length, 50);
+  assert.equal(contactReply.partial, true);
+  assert.equal(contactReply.truncated, true);
+  const cut = await app.searchConversations({ query: "grzejnik w łazience" });
+  assert.equal(cut.partial, false);
+  assert.equal(cut.truncated, true);
+  assert.equal(cut.missed, undefined);
+
   // When a source actually fails, partial is true and the missed source is named.
-  contactFails = true;
+  contactReply = { hits: [], partial: true };
   const missedTet = await app.searchConversations({ query: "grzejnik w łazience" });
   assert.equal(missedTet.partial, true);
   assert.deepEqual(missedTet.missed, ["Tet"]);
@@ -222,13 +252,15 @@ test("search only reports partial when messages were missed and names unsearched
   assert.deepEqual(portalMissed.missed, ["Tet", "Draugr"]);
 });
 
-// Catches raw Markdown formatting (**bold**, > blockquotes, links, inline code) leaking into search result excerpts.
-test("search excerpts render Markdown as plain text", async () => {
+// Catches raw Markdown formatting (**bold**, > blockquotes, links, inline code) leaking into search result excerpts, or stripping dropping real matches in URLs or code identifiers.
+test("search excerpts render Markdown as plain text without dropping matches", async () => {
   const archive = excerpt(
     "## Ogrzewanie\n\n**Rekomendacja:**\n\n> Grzejnik w łazience z `termostat_v2` — zobacz [poradnik](https://example.com).",
     "grzejnik w łazience",
   );
   assert.equal(archive, "Ogrzewanie Rekomendacja: Grzejnik w łazience z termostat_v2 — zobacz poradnik.");
+  assert.equal(excerpt("Zobacz [plan](https://firma.pl/docs) dzisiaj.", "firma.pl"), "Zobacz [plan](https://firma.pl/docs) dzisiaj.");
+  assert.equal(excerpt("Użyj `foo__bar__baz` w kodzie.", "foo__bar__baz"), "Użyj `foo__bar__baz` w kodzie.");
 
   const host = {
     environmentId: "work",
@@ -237,11 +269,17 @@ test("search excerpts render Markdown as plain text", async () => {
     client: {
       threads: {
         search: async () => ({
-          matches: [{ threadId: "t1", messageId: "m1", snippet: "> **Rekomendacja…** grzejnik w łazience" }],
+          matches: [
+            { threadId: "t1", messageId: "m1", snippet: "> **Rekomendacja…** grzejnik w łazience" },
+            { threadId: "t1", messageId: "m2", snippet: "Link [plan](https://firma.pl/docs) grzejnik w łazience" },
+          ],
         }),
       },
     },
   };
   const live = await searchThreads(host, ["t1"], "grzejnik w łazience");
   assert.equal(live[0].text, "Rekomendacja… grzejnik w łazience");
+  assert.equal(live[1].text, "Link plan grzejnik w łazience");
+  const liveUrl = await searchThreads(host, ["t1"], "firma.pl");
+  assert.equal(liveUrl[1].text, "Link [plan](https://firma.pl/docs) grzejnik w łazience");
 });

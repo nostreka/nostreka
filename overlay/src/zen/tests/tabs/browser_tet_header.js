@@ -61,7 +61,7 @@ add_task(async function test_tet_header_geometry() {
   const rect = selector => header.querySelector(selector).getBoundingClientRect();
   document.body.append(header);
   try {
-    for (const width of [132, 148, 212, 213, 220, 308, 340, 600]) {
+    for (const width of [132, 148, 188, 189, 212, 213, 220, 308, 340, 600]) {
       header.style.width = width + "px";
       const bar = rect(".threadbar");
       is(bar.width, width, "The sheet fills the header");
@@ -70,7 +70,7 @@ add_task(async function test_tet_header_geometry() {
       ok(rect(".tet").right <= rect(".spaces").left, "Tet leaves room for Spaces");
       const create = rect(".create");
       ok(create.width && create.right <= bar.right, "Create fits at " + width);
-      is(!!rect(".find").width, width > 212, "Search fits alongside the title");
+      is(!!rect(".find").width, width > 188, "Search fits alongside the title");
       is(!!rect(".say").width, width > 212, "Speech follows the available width");
     }
     header.querySelector(".tet").hidden = true;

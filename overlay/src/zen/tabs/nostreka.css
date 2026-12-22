@@ -763,8 +763,11 @@ nostreka-files {
   #nostreka-conversations .tet:has(.say:not(:empty)) :is(.nk-tet-bubble, .nk-tet-badge[data-tone=asking]) { display: none; }
 }
 @container conversations (width <= 212px) {
+  #nostreka-conversations .say { display: none; }
+}
+@container conversations (width <= 188px) {
   #nostreka-conversations {
-    & .find, & .say { display: none; }
+    & .find { display: none; }
     & .avatar { font-size: 42px; }
     & .threadbar { padding: 0 7px 0 3px; }
     & .threads { padding-inline: 6px 2px; }

@@ -9,7 +9,7 @@ import { useMessageFold } from "./message-fold.jsx";
 import { Attachment, InlinePage } from "./artifacts.jsx";
 import { ComposerPendingApprovalActions } from "../t3/ComposerPendingApprovalActions.jsx";
 import { needsReply } from "./details.js";
-import { CopyText, Record, Tool } from "./controls.jsx";
+import { CopyText, PartialJobs, Record, Tool } from "./controls.jsx";
 import { addToChatsLabel, work } from "./actions.js";
 import { Pending } from "./requests.jsx";
 import { flash, report as showError, request, run, t } from "./ui.js";
@@ -275,8 +275,7 @@ export function Helpers({ helpers, waiting, working, state, links, openTab, visi
         {waiting > 0 && <button className="accent" aria-pressed={filter === "waiting"}
           onClick={() => setFilter(filter === "waiting" ? null : "waiting")}>{t("Waiting for you", "Czekają na Ciebie")} · {waiting}</button>}
       </div>
-      {state.libraryAvailable && state.jobsPartial && <small className="warning" role="status">{t("Some computers couldn’t report their jobs.",
-        "Nie udało się pobrać zadań ze wszystkich komputerów.")}</small>}
+      <PartialJobs partial={state.libraryAvailable && state.jobsPartial} />
       {shownJobs.length > 0 && <Record identity={JSON.stringify([shownJobs, state.offline])}
         render={() => shownJobs.map(job => work(job, state.offline))} />}
       <div className="helper-list">{helpers.map(matter =>

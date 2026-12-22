@@ -519,9 +519,10 @@ function mark(tab) {
   tab.toggleAttribute("nostreka-pinned", !!thread?.pinned && !view.attachmentId);
   if (view.attachmentId) {
     const file = owner?.byVersion.get(view.attachmentId);
-    const offline = !owner?.ready || (!catalog && needsHome(view)) || (!file && !view.fileRef && !view.item);
-    notice(tab, owner, offline && !owner?.offlineTimer);
-    if (offline && !owner?.offlineTimer) tab.setAttribute("nostreka-status", "offline");
+    const offline = !owner?.offlineTimer &&
+      (!owner?.ready || (!catalog && needsHome(view)) || (!file && !view.fileRef && !view.item));
+    notice(tab, owner, offline);
+    if (offline) tab.setAttribute("nostreka-status", "offline");
     else tab.removeAttribute("nostreka-status");
     let title = offline || owner.denied ? "File" : file?.title || view.title || "File";
     if (file?.versions.length > 1)
@@ -1755,6 +1756,8 @@ function openSpaces(win, spaceId = "personal", section = "history", query) {
 }
 
 const spaceAddress = id => "nostreka://space/" + id;
+// A host that just dropped keeps its last known state for a moment. See deferOffline.
+const away = owner => !owner?.ready && !owner?.offlineTimer;
 const listedSpace = id => catalog?.spaces.find(s => s.id === id);
 
 function openSpace(win, spaceId, position) {
@@ -2234,7 +2237,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
         time: Date.parse(thread.lastMessageAt) || 0, preview: thread.preview, draft: saved?.draft,
         shareUnavailable: !!(past || thread.archivedAt || thread.settledAt),
         closedId: saved?.closedId,
-        status: owner.ready ? status(thread) : "offline", unread: thread.unread,
+        status: away(owner) ? "offline" : status(thread), unread: thread.unread,
         async open(hit) {
           if (hit?.source === "seszat") await broker("resolve", { ref: hit, spaceId: contactSpace });
           if (hostFor(owner.environmentId) !== owner || owner.denied || !owner.threads.has(thread.id)) return;
@@ -2290,7 +2293,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
   rows.push({ spaceId, title: "Tet", tet: true, source: home.name, unread: !!catalog.unread,
     refs: [contact, ...earlier.map(row => row.ref)].filter(Boolean), draft: sample, preview: thread?.preview,
     time: Date.parse(thread?.lastMessageAt || catalog.contactLastMessageAt || earlier[0]?.createdAt) || 0,
-    status: !catalog.available || !home.ready ? "offline" : thread ? status(thread) : catalog.contactWaiting ? "waiting" : "",
+    status: (!catalog.available && !catalog.offlineTimer) || away(home) ? "offline" : thread ? status(thread) : catalog.contactWaiting ? "waiting" : "",
     async open(ref) {
       if (ref) await broker("resolve", { ref, spaceId, contact: true });
       if (home !== homeHost() || home.denied) return;
@@ -2531,7 +2534,7 @@ export function libraryFiles(win, all) {
         key,
         title: file.title,
         host: owner.name,
-        offline: !owner.ready,
+        offline: away(owner),
         versions: file.versions.length,
         conversation: thread?.title,
         open: (revision) =>
@@ -2547,7 +2550,7 @@ export function libraryFiles(win, all) {
       const owner = homeHost();
       if (!owner || item.kind !== "document") continue;
       result.push({ key: "saved/" + item.id, title: item.name, host: owner.name,
-        offline: !owner.ready, versions: 1, conversation: "Saved in Spaces",
+        offline: away(owner), versions: 1, conversation: "Saved in Spaces",
         open: () => viewFile(win, owner, { spaceId: item.spaceId, item: { id: item.id },
           attachmentId: "saved-" + item.id, title: item.name }),
         openThread: () => openSpaces(win, item.spaceId, "files") });
@@ -3833,12 +3836,12 @@ function localMatches(query, win) {
           thread,
           owner,
           command: (window) =>
-            owner.ready
-              ? openThread(window, owner, thread.id).catch(unavailable)
-              : openSettings(window, "computer"),
+            away(owner)
+              ? openSettings(window, "computer")
+              : openThread(window, owner, thread.id).catch(unavailable),
           extraPayload: {
             prettyName:
-              (owner.ready ? group : "Offline") +
+              (away(owner) ? "Offline" : group) +
               (owner === host && owners.length === 1 ? "" : " · " + owner.name),
           },
         });
@@ -3854,12 +3857,12 @@ function localMatches(query, win) {
             file,
             owner,
             command: (window) =>
-              owner.ready
-                ? openResult(window, file.versions[0], owner, { latest: true }).catch(unavailable)
-                : openSettings(window, "computer"),
+              away(owner)
+                ? openSettings(window, "computer")
+                : openResult(window, file.versions[0], owner, { latest: true }).catch(unavailable),
             extraPayload: {
               prettyName:
-                (owner.ready ? "Files" : "Offline") + (owner === host ? "" : " · " + owner.name),
+                (away(owner) ? "Offline" : "Files") + (owner === host ? "" : " · " + owner.name),
             },
           });
         }
@@ -3960,7 +3963,7 @@ function newThreadLabel() {
   const owner = defaultHost();
   if (!owner) return "Choose a host";
   if (owner.setup) return "Set up local conversations";
-  if (!owner.ready) return owner.name + " · Offline";
+  if (away(owner)) return owner.name + " · Offline";
   const project = projectFor(owner);
   return owner.name + " · " + (project?.title || "No project");
 }

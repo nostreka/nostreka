@@ -232,7 +232,7 @@ function Changes({ entries, comment, state, runId, openFile }) {
         action={() => setFolded(new Set(collapse ? shown.map(e => e.id) : []))} />
     </div>
     <div className="scroll work-log patches" tabIndex={0} aria-label={changes}>
-      {state.offline && !state.quiet && <p role="status">{t("Reconnect to see details.", "Połącz się ponownie, żeby zobaczyć szczegóły.")}</p>}
+      {state.offline && <p role="status">{t("Reconnect to see details.", "Połącz się ponownie, żeby zobaczyć szczegóły.")}</p>}
       {shown.map(entry => {
         const path = entry.files.map(f => f.path).join(", ");
         const open = !folded.has(entry.id);
@@ -297,7 +297,7 @@ function Locations({ state, openFile }) {
     return () => { active = false; };
   }, [threadId, offline]);
   return <>
-    {offline ? !state.quiet && <small>{t("Reconnect to open files.", "Połącz się ponownie, żeby otworzyć pliki.")}</small> :
+    {offline ? <small>{t("Reconnect to open files.", "Połącz się ponownie, żeby otworzyć pliki.")}</small> :
       items === undefined ? <small>{t("Loading…", "Wczytywanie…")}</small> : <LocationList items={items} />}
     <OpenPath state={state} openFile={openFile} />
   </>;
@@ -413,6 +413,7 @@ function useInspection(state, active) {
   const [data, setData] = useState();
   const [error, setError] = useState("");
   const { threadId, offline, running } = state;
+  const loaded = useRef(0);
   useEffect(() => {
     if (!active || offline || !threadId) return;
     let cancelled = false, timer;
@@ -421,9 +422,10 @@ function useInspection(state, active) {
       try {
         const result = await request("inspectThread", { threadId });
         live = result.agents.some(a => !finished(a));
-        if (!cancelled) { setData(result); setError(""); }
+        if (!cancelled) { setData(result); setError(""); loaded.current = Date.now(); }
       } catch (reason) {
-        if (!cancelled) setError(reason.message);
+        // Keep the last details through a host restart.
+        if (!cancelled && !(Date.now() - loaded.current < 45_000)) setError(reason.message);
       }
       if (!cancelled) timer = setTimeout(read, running || live ? 2500 : 6500);
     }
@@ -531,7 +533,7 @@ export function Panel({ state, active, tab, open, files = [], remove, pin, links
       <div className="scroll roster" hidden={!list} tabIndex={0} aria-label={tabsLabel}>
         {data?.partial && <small className="warning">{t("Partial list", "Lista niepełna")}</small>}
         {!tabs.length && !error && <p className="muted">{data ? t("No tabs in this thread.", "W tym wątku nie ma kart.") :
-          state.offline ? !state.quiet && "Offline" : t("Loading…", "Wczytywanie…")}</p>}
+          state.offline ? "Offline" : t("Loading…", "Wczytywanie…")}</p>}
         <ThreadTabs state={state} tabs={tabs} open={open} remove={remove} status={status} />
         <Plan steps={state.workspace?.plan} />
       </div>
@@ -547,7 +549,7 @@ export function Panel({ state, active, tab, open, files = [], remove, pin, links
         <HostPreview key={JSON.stringify([state.readRevision, tab.position.path])} position={tab.position} revision={state.readRevision}
           threadId={state.threadId} links={links} original={original} close={close} comment={comment}
           pinned={tab.pinned || files.some(f => f.position.path === tab.position.path && f.pinned)} pin={pin} /> :
-        <p className="empty" role="status">{state.offline ? !state.quiet && "Offline" : unavailable}</p>}
+        <p className="empty" role="status">{state.offline ? "Offline" : unavailable}</p>}
     </div>}
     {(tab?.kind === "preview" || tab?.kind === "device") && <div className="tab-content">
       <ThreadMedia key={JSON.stringify([tab.tabId, tab.hostId, tab.deviceId])} tab={tab} state={state} close={close} comment={comment} />

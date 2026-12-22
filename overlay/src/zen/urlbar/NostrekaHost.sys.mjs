@@ -447,13 +447,14 @@ async function native(frame) {
   return callbacks.native(frame);
 }
 
-// Only silence presentation. Drop readiness, browser access and grants immediately.
+// Only silence presentation, long enough for a host to restart. Drop readiness, browser access and grants
+// immediately. client/view/app.js holds the open view for the same time.
 function deferOffline(target) {
   target.offlineTimer = setTimeout(() => {
     delete target.offlineTimer;
     callbacks.refreshAvailability();
     notify();
-  }, 20_000);
+  }, 45_000);
 }
 
 function cancelOffline(target) {

@@ -940,9 +940,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         else push(v);
       }
       emit("catalog", { catalog: null });
+      placement.clear();
+      listed = {};
     }
-    placement.clear();
-    listed = {};
+    // The same home keeps its placements until the next catalog, so a reconnect never moves an open thread.
     if (!spec) return;
     homeConfig = spec;
     if (native) emit("catalogPending");

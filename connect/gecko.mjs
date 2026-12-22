@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, readFile, unlink } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { dirname, join } from "node:path";
@@ -27,6 +27,18 @@ async function prepare(path) {
     if (error.code !== "ECONNREFUSED" || (await lstat(path)).ino !== old.ino) throw error;
     await unlink(path);
   } finally { probe.destroy(); }
+}
+
+// Seszat uses Browser instead of Chromium while this directory exists. Keep it
+// while Browser is offline. On a shared host only the device that created it may remove it.
+export function forgetBrowser(home, device) {
+  const dir = join(home, "userdata/browser");
+  try {
+    if (readFileSync(join(dir, "device"), "utf8") === device) rmSync(dir, { recursive: true, force: true });
+  } catch (error) {
+    // Older pairings created an empty directory even without a Browser.
+    if (error.code === "ENOENT") try { rmdirSync(dir); } catch {}
+  }
 }
 
 async function authorized(socket, home) {
@@ -144,8 +156,9 @@ export function executorBridge(home, environment, verify = authorized) {
       if (line.length > 120 * 1024) return socket.destroy();
     }
   }
-  async function listen() {
+  async function listen(device) {
     await prepare(path);
+    writeFileSync(join(dirname(path), "device"), device, { mode: 0o600 });
     const endpoint = createServer(socket => void accept(socket).catch(() => socket.destroy()));
     endpoint.listen(path);
     await once(endpoint, "listening");
@@ -167,7 +180,12 @@ export function executorBridge(home, environment, verify = authorized) {
           route.web || route.browser.device !== route.device) throw new Error("Invalid Browser grant.");
       const client = browserClient(channel, current);
       const info = await client.hello(route);
-      starting ??= listen().catch(error => { starting = null; throw error; });
+      // Turning Browser off removed the directory together with the socket.
+      if (server && !existsSync(path)) {
+        server.close();
+        server = starting = null;
+      }
+      starting ??= listen(route.device).catch(error => { starting = null; throw error; });
       await starting;
       if (!current() || !channel.active) throw new Error("Browser disconnected.");
       const service = { ...info, client, host: route.host, device: route.device, server: ownerId };

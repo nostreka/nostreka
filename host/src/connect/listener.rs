@@ -636,6 +636,7 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
     // Clear any stale Tasks bridge descriptor left behind by a previous crashed listener.
     let _ = std::fs::remove_file(tasks_bridge_path(home));
     let client = ConnectClient::restore(saved.get("credentials").unwrap_or(&Value::Null)).map_err(denied)?;
+    let device = client.id.clone();
     let existing = if external {
         let existing = Existing::new(lock.clone(), saved.clone(), root, home.to_owned()).map_err(|e| AppError::msg(e.0))?;
         let _ = existing.online();
@@ -686,9 +687,13 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
     let reconcile: Option<Reconcile> = {
         let existing = existing.clone();
         let listener = listener.clone();
+        let (work_home, device) = (work_home.clone(), device.clone());
         Some(Arc::new(move |list: Vec<Route>| {
             let existing = existing.clone();
             let listener = listener.clone();
+            if !list.iter().any(|r| r.side == "device" && r.service == "browser") {
+                forget_browser(&work_home, &device);
+            }
             Box::pin(async move {
                 if let Some(existing) = existing {
                     existing.reconcile(&list).await;
@@ -747,6 +752,7 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
                         if error.revoked {
                             listener.reconcile_sync_routes(&[]).await;
                             listener.reconcile_notifications(&[]);
+                            forget_browser(&work_home, &device);
                         }
                         return Ok(());
                     }
@@ -767,6 +773,18 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
         existing.reconcile(&[]).await;
     }
     result
+}
+
+/// Seszat uses Browser instead of Chromium while this directory exists. Keep it
+/// while Browser is offline. On a shared host only the device that created it may remove it.
+fn forget_browser(home: &Path, device: &str) {
+    let dir = home.join("userdata/browser");
+    match std::fs::read_to_string(dir.join("device")) {
+        Ok(owner) if owner == device => _ = std::fs::remove_dir_all(dir),
+        // Older pairings created an empty directory even without a Browser.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => _ = std::fs::remove_dir(dir),
+        _ => {}
+    }
 }
 
 /// Entry point for `nostreka-ai listen HOME [--seszat]`.
@@ -805,4 +823,27 @@ pub fn main(root: &Path, args: &[String]) -> AppResult<()> {
     let home = std::path::absolute(home)?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(run(root, &home, external))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Catches another person's listener on a shared host turning off the environment owner's Browser.
+    #[test]
+    fn only_the_paired_device_forgets_browser() {
+        let home = std::env::temp_dir().join(format!("nostreka-forget-{}", crate::sys::token_hex(8).unwrap()));
+        let dir = home.join("userdata/browser");
+        std::fs::create_dir_all(&dir).unwrap();
+        forget_browser(&home, "owner");
+        assert!(!dir.exists());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("device"), "owner").unwrap();
+        std::fs::write(dir.join("tabs.json"), "{}").unwrap();
+        forget_browser(&home, "other");
+        assert!(dir.exists());
+        forget_browser(&home, "owner");
+        assert!(!dir.exists());
+        std::fs::remove_dir_all(home).unwrap();
+    }
 }

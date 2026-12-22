@@ -8,7 +8,7 @@ import { requireWorkHost } from "../shared/host-grant.mjs";
 import { operator } from "../connect/directory.mjs";
 import { routingDocument } from "../client/model-routing.mjs";
 import { workClient } from "../connect/work.mjs";
-import { executorBridge } from "../connect/gecko.mjs";
+import { executorBridge, forgetBrowser } from "../connect/gecko.mjs";
 import { routes } from "../shared/routes.mjs";
 import { storageClient } from "../shared/storage-protocol.mjs";
 import { readHosts } from "../shared/transport.mjs";
@@ -151,6 +151,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     if (current?.target === target) Object.assign(current, { ready: false, config: null });
   }
   function reconcile(wanted) {
+    if (browser && !wanted.some(r => r.side === "device" && r.service === "browser")) forgetBrowser(local, selfDeviceId);
     const live = wanted.map(route => route.id);
     for (const [environmentId, current] of readers) {
       if (current.connect && (!live.includes(current.routeId) || current.denied)) readers.delete(environmentId);
@@ -366,6 +367,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       await directory?.tick();
       syncGuidanceState();
     } catch (error) {
+      if (error.code === "revoked" && browser && selfDeviceId) forgetBrowser(local, selfDeviceId);
       if (!stat || [401, 403].includes(error.status)) directory?.close();
       else directory?.reset();
       syncGuidanceState();

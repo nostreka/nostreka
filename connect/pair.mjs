@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
 import { ensureEnvironmentId } from "../storage/store.mjs";
+import { forgetBrowser } from "./gecko.mjs";
 
 export const bindingPath = (home, external) => join(home, "userdata/secrets", external ? "seszat.json" : "connect.json");
 
@@ -123,9 +124,6 @@ async function begin(home, name, origin, hostOnly, target = {}, managed = false)
     if (status) checkOperator(data, client, status);
     if (previous?.accountId && previous.accountId !== accountId) throw new Error("Different Connect account.");
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    if (external && (!person || person.subject === target.environmentOwnerSubject)) {
-      mkdirSync(join(external, "userdata/browser"), { recursive: true, mode: 0o700 });
-    }
     if (previous) removeBinding(file, previous);
     writeFileSync(file, JSON.stringify(data), { flag: "wx", mode: 0o600, flush: true });
     if (hostOnly && !managed) listen(home, external);
@@ -205,6 +203,7 @@ async function main(home, command, args) {
       else await client.cancel();
     } catch (error) { if (error.status !== 401) throw error; }
     removeBinding(file, saved);
+    if (!values.tet && !values.browser) forgetBrowser(saved.home ?? home, client.id);
     return;
   }
   let target;

@@ -46,6 +46,10 @@ fn launcher(base: &Path) -> AppResult<(PathBuf, PathBuf)> {
     Ok((path, target))
 }
 
+fn approve(prompt: &str) -> AppResult<bool> {
+    Ok(sys::is_tty(0) && matches!(service::prompt_line(prompt)?.as_str(), "y" | "Y"))
+}
+
 fn preflight(base: &Path) -> AppResult<()> {
     require(
         sys::current_platform() == Some("linux-x64") && sys::getuid() != 0,
@@ -74,13 +78,14 @@ fn preflight(base: &Path) -> AppResult<()> {
     let found = String::from_utf8_lossy(&libs.stdout);
     let mut missing = vec![];
     let os = fs::read_to_string("/etc/os-release")?;
-    let t64 = os.lines().any(|s| {
-        s.starts_with("VERSION_ID=")
-            && matches!(
-                s.split_once('=').unwrap().1.trim_matches('"'),
-                "24.04" | "26.04" | "13"
-            )
-    });
+    let field = |key: &str| {
+        os.lines()
+            .find_map(|line| line.strip_prefix(key))
+            .unwrap_or_default()
+            .trim_matches('"')
+    };
+    let version = field("VERSION_ID=");
+    let t64 = matches!(version, "24.04" | "26.04" | "13");
     for (lib, package) in [
         (
             "libgtk-3.so.0",
@@ -138,14 +143,9 @@ fn preflight(base: &Path) -> AppResult<()> {
                 missing.join(", ")
             ),
         )?;
-        let accepted = sys::is_tty(0)
-            && matches!(
-                service::prompt_line(&format!(
-                    "Install missing Browser dependencies with '{manual}'? [y/N] "
-                ))?
-                .as_str(),
-                "y" | "Y"
-            );
+        let accepted = approve(&format!(
+            "Install missing Browser dependencies with '{manual}'? [y/N] "
+        ))?;
         require(
             accepted
                 && Command::new("sudo")
@@ -156,6 +156,76 @@ fn preflight(base: &Path) -> AppResult<()> {
             &format!("Install Browser dependencies and retry setup. Run {manual}"),
         )?;
     }
+    match runtime::sandbox_probe() {
+        Err(error) if field("ID=") == "ubuntu" && version == "24.04" => ubuntu_sandbox(error),
+        result => result,
+    }
+}
+
+// Ubuntu ships a profile that lets bubblewrap create the sandbox while
+// keeping its children subject to the user namespace restrictions.
+fn ubuntu_sandbox(failure: AppError) -> AppResult<()> {
+    const PROFILE: &str = "/usr/share/apparmor/extra-profiles/bwrap-userns-restrict";
+    const ENABLED: &str = "/etc/apparmor.d/bwrap-userns-restrict";
+    const PARSER: &str = "/usr/sbin/apparmor_parser";
+    let restricted = fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+        .is_ok_and(|value| value.trim() == "1");
+    if !restricted || !Path::new(PARSER).is_file() {
+        return Err(failure);
+    }
+    for path in [
+        ENABLED,
+        "/etc/apparmor.d/bwrap",
+        "/etc/apparmor.d/usr.bin.bwrap",
+        "/etc/apparmor.d/disable/bwrap-userns-restrict",
+        "/etc/apparmor.d/force-complain/bwrap-userns-restrict",
+    ] {
+        require(
+            fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+            "The Browser sandbox check failed. Check the existing bubblewrap AppArmor policy.",
+        )?;
+    }
+    let missing = !Path::new(PROFILE).is_file();
+    eprintln!(
+        "Ubuntu restricts user namespaces. Its bwrap-userns-restrict AppArmor profile applies to all bubblewrap users and may affect other sandboxed apps."
+    );
+    if missing {
+        eprintln!(
+            "This also installs apparmor-profiles, including experimental profiles for other programs in complain mode."
+        );
+    }
+    require(
+        approve("Enable Ubuntu's bubblewrap profile system-wide with sudo? [y/N] ")?,
+        "Ask the administrator to enable Ubuntu's bwrap-userns-restrict profile, then retry setup. See HOST.md.",
+    )?;
+    let sudo = |args: &[&str]| {
+        Command::new("sudo")
+            .args(args)
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    if missing {
+        let install = [
+            "/usr/bin/apt-get",
+            "install",
+            "-y",
+            "--no-install-recommends",
+            "apparmor-profiles",
+        ];
+        require(
+            sudo(&install) && Path::new(PROFILE).is_file(),
+            "Could not install Ubuntu's bubblewrap profile.",
+        )?;
+    }
+    // Add only. Never replace a site policy or an administrator's file.
+    require(
+        sudo(&[PARSER, "-a", PROFILE]),
+        "Could not load Ubuntu's bubblewrap profile. Check the system AppArmor policy.",
+    )?;
+    require(
+        sudo(&["/usr/bin/ln", "-sT", PROFILE, ENABLED]),
+        "The profile is active for this boot only. Check /etc/apparmor.d before retrying setup.",
+    )?;
     runtime::sandbox_probe()
 }
 

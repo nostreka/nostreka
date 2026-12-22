@@ -195,6 +195,16 @@ nostreka-ai setup --role browser
 
 Setup checks the system libraries, fonts, bubblewrap and bsdtar. On supported Debian and Ubuntu hosts it can install missing packages with your approval. The optional Browser download contains a worker with Python and the image codecs. The installer fetches the matching unmodified Firefox from Mozilla, verifies both downloads against the signed Browser release and tests an offline page inside the sandbox. It installs `nostreka-browser.service` separately from your conversation host. Use `--always-on` to keep the service running after logout.
 
+On Ubuntu 24.04, AppArmor can prevent bubblewrap from creating the sandbox. If the check fails on a stock system, setup offers to activate Ubuntu’s `bwrap-userns-restrict` profile. This is a separate, system-wide choice. It can affect other bubblewrap applications. The `apparmor-profiles` package also ships experimental profiles for other programs in complain mode. Browser keeps the kernel restriction and Firefox sandbox enabled, and leaves system packages and profiles in place on removal.
+
+For unattended setup on a dedicated Ubuntu 24.04 host with this restriction, an administrator can enable the same profile first. Check for local policy and stop if a bubblewrap profile is already configured or explicitly disabled.
+
+```sh
+sudo apt-get install --no-install-recommends apparmor-profiles
+sudo /usr/sbin/apparmor_parser -a /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+sudo ln -sT /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+```
+
 If the first download stops, rerun setup with the latest signed Nostreka AI release. It keeps the same Browser identity. Once Browser is installed, use `nostreka-ai-browser update` to upgrade it.
 
 Enter your Connect origin during setup or supply `--origin` and an optional `--name`. Approve **Browser** in Fleet on an unlocked desktop, check which personal hosts and clients will have access, then confirm the owner ID in the terminal. If you skip pairing, run `nostreka-ai-browser pair --origin https://connect.example.org` later with your own origin. Browser accepts no remote requests until paired. The host needs outbound access to Connect, without an incoming public port.

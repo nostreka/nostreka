@@ -106,6 +106,7 @@ pub(super) fn sandbox_probe() -> AppResult<()> {
     require(
         Command::new("/usr/bin/bwrap")
             .args([
+                "--unshare-net",
                 "--unshare-user",
                 "--unshare-pid",
                 "--unshare-ipc",

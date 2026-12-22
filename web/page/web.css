@@ -114,6 +114,7 @@ dialog a.devices { display:block; text-align:center; color:var(--ink); text-unde
 #side button:hover:enabled { color:var(--blue); background:var(--tint) }
 #shortcuts button { position:relative; color:var(--muted) }
 #shortcuts .tet-face { font-size:25px; margin-inline:-3px 6px }
+#shortcuts .tet-face img { display:block; width:1em; height:1em }
 #shortcuts .nk-tet-bubble { font-size:1.3em }
 #shortcuts .nk-tet-badge { display:none }
 #shortcuts button[aria-current=page] { background:var(--tint); color:var(--blue); font-weight:620 }

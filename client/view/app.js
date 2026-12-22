@@ -14,6 +14,9 @@ import { documentView } from "./document.jsx";
 import { forgetFileDrafts, warnBeforeLeaving } from "./space-edit-session.js";
 import { button, el, report, request, reset, t } from "./ui.js";
 
+// The web app draws Tet in its own navigation.
+export { Tet } from "../../overlay/src/zen/urlbar/NostrekaTetAvatar.sys.mjs";
+
 let main = document.querySelector("main");
 let view;
 let previous;

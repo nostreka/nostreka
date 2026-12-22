@@ -4,7 +4,6 @@ import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
 import { waitingAction, waitingCount } from "./integration.js";
 import { jobPages, waitingRows } from "./exchange.js";
 import { button, confirm, dialog, el, icon, openSpaceButton, report, reset, t, tool } from "./ui.js";
-import { Tet } from "./tet-avatar.js";
 
 const query = new URLSearchParams(location.search);
 const callback = query.has("state") && (query.has("code") || query.has("error"));
@@ -736,11 +735,10 @@ function connectionStatus() {
     unavailable.length ? unavailable.join(", ") + " offline" : "";
 }
 
-const tetFace = el("span", "tet-face");
+const tetFace = el("span", "tet-face", Object.assign(el("img"), { src: "./tet-small.svg", alt: "" }));
 let tetAvatar;
 function expressTet() {
-  if (!nav.home) return;
-  tetAvatar ??= new Tet(tetFace, { small: true });
+  if (!tetAvatar || !nav.home) return;
   const { running, topic, job, failed } = nav.contactPresence ?? {};
   tetAvatar.follow({ waiting: !!nav.contactWaiting, unread: nav.unread, working: running || !!job,
     topic: running ? topic : job, job: !!job, failed, looking: current.mode === "tet" });
@@ -1058,8 +1056,11 @@ async function open(route, { reconnect = false, background = reconnect } = {}) {
   browse(false);
   update(value, !reconnect);
   if (!opened) {
-    await import("./app.js");
+    const { Tet } = await import("./app.js");
     opened = true;
+    tetFace.replaceChildren();
+    tetAvatar = new Tet(tetFace, { small: true });
+    expressTet();
   }
   if (choice !== generation) return;
   void recoverSend(view);

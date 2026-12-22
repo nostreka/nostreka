@@ -101,13 +101,14 @@ def main(mode):
             if mac:
                 environment.update(mac_keychain(work, keychain))
             os.umask(0o022)
-            subprocess.run([ROOT / "package.sh", mode], cwd=ROOT, env=environment, check=True)
+            result = subprocess.run([ROOT / "package.sh", mode], cwd=ROOT, env=environment)
         finally:
             if keychain.exists():
                 run("security", "delete-keychain", keychain)
+    return result.returncode
 
 
 if __name__ == "__main__":
     if sys.argv[1:] not in (["--release"], ["--installer"]):
         raise SystemExit("Usage: sign-release.py --release|--installer")
-    main(sys.argv[1])
+    raise SystemExit(main(sys.argv[1]))

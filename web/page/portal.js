@@ -20,7 +20,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   const revokedStorage = new Map();
   const controller = new AbortController();
   const { signal } = controller;
-  let client, names, trusted, saved, opening, timer, waitForHome, control, watching, dirty;
+  let client, names, trusted, saved, opening, timer, waitForHome, slow, control, watching, dirty;
+  let attached = Promise.withResolvers(), tick = Date.now();
   const waiting = [];
   let working = 0;
   let revision = 0;
@@ -29,6 +30,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     ++revision;
     clearTimeout(timer);
     clearTimeout(waitForHome);
+    clearTimeout(slow);
     const previousControl = control;
     control = null;
     previousControl?.close();
@@ -45,13 +47,34 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       host.channel?.close();
     }
   }
-  function suspend() {
-    if (signal.aborted) return;
-    document.documentElement.hidden = true;
-    saved = active()?.route ?? saved;
-    pause();
-    disconnect();
-    if (!document.hidden) timer = setTimeout(watch, 0);
+  function verify() {
+    clearTimeout(timer);
+    timer = setTimeout(watch, 0);
+  }
+  // Losing the socket says nothing about the grants. Keep the page and attach again, also in the background.
+  function detached() {
+    control = null;
+    attached = Promise.withResolvers();
+    verify();
+  }
+  // Timers stop while the computer sleeps or the browser freezes the tab. A socket from
+  // before that can be dead without a close event.
+  function awake() {
+    const slept = Date.now() - tick > 90_000;
+    tick = Date.now();
+    if (!slept || !control) return;
+    const previous = control;
+    detached();
+    previous.close();
+  }
+  // A proxy reload or a short network gap drops the control socket for a moment.
+  // Requests wait for the next one instead of failing.
+  function reattached(requestSignal) {
+    const stop = AbortSignal.any([signal, AbortSignal.timeout(10_000), ...(requestSignal ? [requestSignal] : [])]);
+    return new Promise((resolve, reject) => {
+      stop.addEventListener("abort", () => reject(requestSignal?.aborted ? requestSignal.reason : offline()), { once: true });
+      attached.promise.then(resolve);
+    });
   }
   function stop() {
     controller.abort();
@@ -59,11 +82,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
   function end() {
     if (signal.aborted) return;
-    document.documentElement.hidden = true;
     if (client) void forgetDevice(client.id, trusted);
     stop();
     if (client) forget();
-    document.documentElement.hidden = false;
     gate(t("Access ended", "Dostęp zakończony"),
       t("Sign in again to open your conversations.", "Zaloguj się ponownie, żeby otworzyć rozmowy."),
       button(t("Start again", "Zacznij ponownie"), () => location.reload(), "primary"));
@@ -80,7 +101,6 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     ? t("Lock this browser", "Zablokuj przeglądarkę") : t("Lock this tab", "Zablokuj kartę");
   const exit = () => button(lockLabel(), leave);
   function denied() {
-    document.documentElement.hidden = false;
     gate(t("Couldn’t verify access", "Nie udało się potwierdzić dostępu"),
       t("Your sign-in is still saved. Try again or lock this device.",
         "Dane logowania są nadal zapisane. Spróbuj ponownie lub zablokuj dostęp na tym urządzeniu."), retry(), exit());
@@ -189,6 +209,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         park(host);
       }
       try {
+        if (!control) await reattached(signal);
         const opening = connect(host, false);
         const exchange = await opening;
         signal?.throwIfAborted();
@@ -481,16 +502,6 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     refresh();
   }
 
-  // Only restore a disconnected view if the reader isn't switching to a different one.
-  function reconnect() {
-    const view = active();
-    if (!view || [...hosts.values()].some(host => selected(host) && host.request)) return false;
-    saved = view.route;
-    resetView();
-    refresh();
-    return true;
-  }
-
   function refresh() {
     if (signal.aborted) return;
     const nav = navigation();
@@ -503,6 +514,11 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const owner = saved.operator && [...hosts.values()].find(host => selected(host, saved));
     if (saved.operator && !owner) forgetSaved();
     const ready = nav.home || nav.environments.some(row => row.ready);
+    // Opening usually takes about a second. Explain the wait only when it drags on.
+    if (slow !== null && (owner ? owner.request && !owner.nav : !ready && [...hosts.values()].some(host => host.request))) {
+      slow ??= setTimeout(() => { slow = null; refresh(); }, 4000);
+      return gate(t("Connecting…", "Łączenie…"), "");
+    }
     if (owner && (!owner.request || !owner.nav)) {
       return gate(t("Waiting for your computer", "Czekam na połączenie z komputerem"),
         t("Your conversation will open when it connects. Your draft stays in this tab.",
@@ -573,6 +589,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (!host?.request || !navigable(host.route) || host.blockedUntil > Date.now()) return;
     if (host.reading) { host.changed = true; return; }
     host.reading = true;
+    host.stale = false;
     const request = host.request;
     void limited(async () => {
       if (request !== host.request || signal.aborted) return;
@@ -595,7 +612,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (host.retry || !host.request || signal.aborted || host.route.mode === "offline" || host.blockedUntil === Infinity) return;
     host.retry = setTimeout(() => {
       host.retry = null;
-      if (!document.hidden) readNavigation(host);
+      if (document.hidden) host.stale = true;
+      else readNavigation(host);
     }, Math.max((host.blockedUntil || 0) - Date.now(), host.delay * (0.8 + Math.random() * 0.4)));
     host.delay = Math.min(30000, host.delay * 2);
   }
@@ -660,8 +678,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         if (code === 4003) return revoke(host);
         if (reason === "relay_limited") host.blockedUntil = retryAt || Date.now() + 30000;
         if (storage) return;
-        if (selected(host, active()?.route ?? saved)) {
-          saved = active()?.route ?? saved;
+        const view = active();
+        // The page keeps showing an open conversation and reopens it in place, unless retrying cannot help.
+        if (selected(host, view?.route ?? saved) && (!view || ["relay_limited", "upgrade_required"].includes(reason))) {
+          saved = view?.route ?? saved;
           host.nav = null;
           opening = null;
           resetView();
@@ -700,6 +720,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       clearTimeout(host.idle);
       host.users++;
       try {
+        if (!control) await reattached(requestSignal);
         const opening = connect(host, brief);
         const invoke = await opening;
         if (request !== host.request || opening !== host.opening) throw ended();
@@ -739,14 +760,14 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const connected = !!host.request;
       if (!connected) host.blockedUntil = 0;
       host.request ??= route.service === "storage" ? storageService(host) : service(host);
-      if (navigable(route) && (!connected || !host.nav || refreshAll && !selected(host))) readNavigation(host);
+      if (navigable(route) && (!connected || !host.nav || host.stale || refreshAll && !selected(host))) readNavigation(host);
     }
-    control?.subscribe(document.hidden ? [] : granted.filter(navigable).map(r => r.id));
+    control?.subscribe(granted.filter(navigable).map(r => r.id));
     refresh();
   }
 
   function changed(source) {
-    if (source !== control || signal.aborted || document.hidden) return;
+    if (source !== control || signal.aborted) return;
     if (watching) dirty = true;
     else {
       clearTimeout(timer);
@@ -776,21 +797,23 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
           signal, web: true, onchange: changed,
           onhint(id, source) {
             const host = hosts.get(id);
-            if (source === control && !document.hidden && host && navigable(host.route) && !selected(host)) readNavigation(host);
+            if (source !== control || !host || !navigable(host.route) || selected(host)) return;
+            // Read a hidden tab's changes once, when someone looks at it again.
+            if (document.hidden) host.stale = true;
+            else readNavigation(host);
           },
           onlost(code, source) {
             if (source !== control || signal.aborted) return;
             if (code === 4003) return end();
-            control = null;
-            suspend();
+            detached();
           },
         });
         if (signal.aborted || current !== revision) return endpoint.close();
         control = endpoint;
+        attached.resolve();
       }
       if (control && control.version !== status.version) dirty = true;
-      sync(routes, initial || !control || document.documentElement.hidden);
-      document.documentElement.hidden = document.hidden;
+      sync(routes, initial);
       delay = Math.min(20_000, ...routes.filter(r => r.expires).map(r => r.expires - Date.now()));
     } catch (error) {
       if (signal.aborted || current !== revision) return;
@@ -801,16 +824,14 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       }
       if (error.status === 426) {
         stop();
-        document.documentElement.hidden = false;
         return gate(t("Update required", "Wymagana aktualizacja"),
           t("Reload to use the latest version.", "Odśwież stronę, aby użyć najnowszej wersji."), retry());
       }
-      document.documentElement.hidden = false;
       if (!active()) gate(t("Can’t reach Connect", "Brak połączenia z Connect"),
         t("Check your connection. We’ll keep trying.", "Sprawdź połączenie z siecią. Spróbujemy ponownie."), exit());
     } finally {
       watching = false;
-      if (!signal.aborted && !document.hidden && (current === revision || dirty)) {
+      if (!signal.aborted && (dirty || current === revision && (!document.hidden || !control))) {
         timer = setTimeout(watch, dirty ? 50 : delay);
       }
       dirty = false;
@@ -835,10 +856,16 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (!access || signal.aborted) return;
       ({ client, names, trusted } = access);
       saved = restore(client.id);
-      // A suspended document must lose its channels and verify the current
-      // grants before it can show private data or resume any requests.
-      document.addEventListener("visibilitychange", suspend, { signal });
-      if (document.hidden) return suspend();
+      // A hidden tab keeps its channels, so coming back shows the conversation at once.
+      // Withdrawal still closes them right away, and every return checks the grants.
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) return;
+        awake();
+        verify();
+      }, { signal });
+      const clock = setInterval(awake, 15_000);
+      signal.addEventListener("abort", () => clearInterval(clock), { once: true });
+      if (document.hidden) return;
       await watch();
     } catch (error) {
       if (signal.aborted) return;
@@ -957,7 +984,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (status !== 200) throw failure(status, data.error);
     return data.value;
   }
-  return { start, post, target, leave, lockLabel, unavailable, reconnect, navigation, hostLoad, guidance,
+  return { start, post, target, leave, lockLabel, unavailable, navigation, hostLoad, guidance,
     defaultHost: () => defaultHost(client.id, trusted),
     saveDefaultHost: environmentId => saveDefaultHost(client.id, trusted, environmentId),
     // Until its first reply, a granted computer can still turn out to be the chosen one.

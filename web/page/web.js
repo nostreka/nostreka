@@ -741,7 +741,7 @@ function renderNav(data) {
 
 function connectionStatus() {
   const unavailable = nav.environments.filter(host => !host.ready).map(host => host.name);
-  get("account").querySelector("small").textContent = view.disconnected ? t("Reconnecting…", "Ponowne łączenie…") :
+  get("account").querySelector("small").textContent = view.disconnected || view.reopening ? t("Reconnecting…", "Ponowne łączenie…") :
     unavailable.length ? unavailable.join(", ") + " offline" : "";
 }
 
@@ -1029,10 +1029,7 @@ async function open(route, { reconnect = false, background = reconnect } = {}) {
   try {
     ({ value } = await post("open", { ...route, ...(portal && background && { background }), choice: saved.choice, chatModes, autoTiers, seen: view?.seen }));
   } catch (error) {
-    if (choice === generation) {
-      portal?.reconnect();
-      throw error;
-    }
+    if (choice === generation) throw error;
     return;
   } finally {
     if (choice === generation) opening.hidden = true;
@@ -1115,9 +1112,10 @@ async function observe(active) {
     } catch (error) {
       if (active !== view || error.name === "AbortError") return;
       if (error.status === 410 && opening.hidden) {
-        if (portal?.reconnect()) return;
         try {
-          if (await open(active.route, { reconnect: true })) return;
+          active.reopening = open(active.route, { reconnect: true });
+          connectionStatus();
+          if (await active.reopening) return;
         } catch (retry) {
           if (retry.status === 404 || retry.status === 403) {
             if (portal) return portal.unavailable(active);
@@ -1128,7 +1126,7 @@ async function observe(active) {
             await open({}).catch(() => clear("Access ended"));
             return;
           }
-        }
+        } finally { active.reopening = null; }
       }
       if (!active.disconnected && active === view) {
         active.disconnected = true;
@@ -1237,6 +1235,8 @@ async function openReference({ ref, parentThreadId, spaceId, contact, document }
 }
 
 bind(async (method, params) => {
+  // A dropped channel reopens the same conversation in place. Nothing was sent yet, so act on the reopened one.
+  if (["send", "respond", "startWork"].includes(method)) await view?.reopening?.catch(() => {});
   const active = view;
   if (active?.pages && (method.startsWith("threadMedia") || method === "threadSessionClose"))
     return active.pages.call(method, params);

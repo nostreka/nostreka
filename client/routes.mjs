@@ -100,11 +100,22 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       update.park(service.id);
     }, idleMs);
   }
-  async function use(service, run) {
+  // A restarting host is back within seconds. An action started meanwhile waits for it, before anything is sent.
+  async function reach(service) {
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      try { return await update.acquire(service.id); } catch (error) {
+        if (!(Date.now() - service.lostAt < 45_000) || Date.now() > deadline || [426, 429].includes(error.status) ||
+            services.get(service.id) !== service) throw error;
+      }
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+  }
+  async function use(service, run, acquire = () => update.acquire(service.id)) {
     service.users++;
     clearTimeout(service.idle);
     try {
-      await update.acquire(service.id);
+      await acquire();
       if (services.get(service.id) !== service) fail(503, "Reconnect to the selected host.");
       return await run();
     } finally { service.users--; idle(service); }
@@ -333,6 +344,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
           if (current()) channel.close();
           return;
         }
+        entry.lostAt = undefined;
         // A slow catalog may release its idle hold, never a working route.
         entry.users++;
         const catalogTimeout = setTimeout(() => synced.resolve(false), 30000);
@@ -363,6 +375,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     const entry = services.get(route.id);
     if (entry) {
       clearTimeout(entry.idle);
+      entry.lostAt ??= Date.now();
       if (error?.reason === "relay_limited" && error.retryAt) entry.retryAt = error.retryAt;
     }
     if (removed) services.delete(route.id);
@@ -648,7 +661,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
           await requested[0].synced;
         }
         return run();
-      });
+      }, () => reach(requested[0]));
     } catch (error) {
       if (opening && views.get(args.id) === opening) release(args.id);
       throw error;

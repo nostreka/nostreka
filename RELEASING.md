@@ -144,6 +144,23 @@ In an isolated Arch installation, [add the repository](arch/README.md) and
 confirm that `pacman -Syu` upgrades the previous package. Restart the browser
 as a regular user and check the version and profile in `about:support`.
 
+### Clean up the build machines
+
+The release is finished once both build machines are clean. A full build
+directory takes about 20 GB, and a few leftovers are enough to stop other work
+on a shared machine.
+
+After promotion and the update checks pass, delete this release's build
+directory on each machine, including the checkout, Gecko build tree, QA app
+copies and test profiles. Delete its build containers and images too. The
+installers, MARs and source archive stay available on GitHub. Keep one copy of
+the compiler toolchains (`.mozbuild`) outside the release directory for the next
+build.
+
+If a release is abandoned or rebuilt from a newer commit, delete the superseded
+build as well. Check that no process still uses a directory before deleting it,
+and leave other releases that are still in progress alone.
+
 ## 4. Update the download page
 
 Once the downloads are public, update the version labels and release links in

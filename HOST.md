@@ -406,7 +406,7 @@ When Tet hands a request to a helper, a card appears as soon as the work host co
 
 When Tet needs help preparing its own answer, expand the activity under your question to see what Tet asked and what the helper found. If you ask something else in the meantime, the header shows what is still running in the background. Tet replies at the end of the conversation. You can also ask for both a helper’s report and Tet’s opinion.
 
-Helper threads stay out of the default chat list until you choose **Add to chats**. This keeps the same thread, Space, files and pending questions. The card in Tet becomes a link to the thread. You can still search the history and ask Tet about the work. Threads you already took over, linked to Tet or asked Tet to open for you stay in your chat list.
+Choose **Full conversation** or the helper’s name to read the whole exchange and write directly to the helper inside Tet. Use the back arrow to return to Tet. Choose **Add to chats** to give the conversation its own place in your chat list. This keeps the same thread, Space, files and pending questions. The card in Tet becomes a link to the thread. You can still search the history and ask Tet about the work. Threads you already took over, linked to Tet or asked Tet to open for you stay in your chat list.
 
 Open **Helpers** from Tet to see active and finished work, the messages sent from Tet’s conversation, and any questions or approvals. The thread contains the full exchange, including Tet's instructions. Older results without a recorded delivery time stay available outside the conversation. The home keeps the brief and records corrections before forwarding them. If delivery is unconfirmed, check the sent messages before trying again.
 

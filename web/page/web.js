@@ -954,6 +954,7 @@ function update(data, opening) {
     view.state = data.state;
     const environments = (data.navigation || nav)?.environments;
     current = guidanceState({ ...data.state, platform: "web", multipleHosts: environments?.length > 1,
+      backToTet: view.fromTet && !data.state.parentThreadId,
       ...(portal && { helper: threadHelper(data.navigation || nav, data.state), guidanceAccess: opening ? undefined : current?.guidanceAccess }),
       draftHosts: data.state.mode === "thread" && !data.state.threadId && !view.route.originRef && !view.pending ? environments : undefined });
     rememberThread(current);
@@ -1047,12 +1048,17 @@ async function open(route, { reconnect = false, background = reconnect } = {}) {
   const last = view;
   // The old composer's unmount happens after the bridge switches draft keys.
   if (last) publish({ type: "flushDraft" });
-  if (last?.route.threadId && current.mode === "thread" && !last.route.originRef) lastThread = last.route;
+  if (last?.route.threadId && !last.fromTet && current.mode === "thread" && !last.route.originRef) lastThread = last.route;
   last?.controller.abort();
   if (last) post("close", { id: last.id }).catch(() => {});
   if (value.state.mode === "tet") route.mode = "tet";
   route.environmentId = value.state.environmentId;
+  const rootThreadId = route.parentThreadId || route.threadId;
+  const fromTet = rootThreadId && (current?.mode === "tet" ? current.matters?.some(m =>
+    !m.added && !m.adopted && m.thread?.environmentId === route.environmentId && m.thread?.threadId === rootThreadId) :
+    last?.fromTet && current.environmentId === route.environmentId && (current.parentThreadId || current.threadId) === rootThreadId);
   view = { route, id: value.id, controller: new AbortController(), draft: draftKey(route), choice: saved.choice,
+    fromTet,
     binary: value.binary === true, checkpoint: value.checkpoint === true };
   // Bind answers and their File objects to the same in-memory account, grant and
   // conversation as the message. A channel reconnect replaces only the view.
@@ -1236,7 +1242,9 @@ async function openReference({ ref, parentThreadId, spaceId, contact, document }
 
 bind(async (method, params) => {
   // A dropped channel reopens the same conversation in place. Nothing was sent yet, so act on the reopened one.
-  if (["send", "respond", "startWork"].includes(method)) await view?.reopening?.catch(() => {});
+  if (["send", "respond", "startWork"].includes(method)) {
+    for (const until = Date.now() + 30_000; (view?.reopening || view?.disconnected) && Date.now() < until;) await pause(200);
+  }
   const active = view;
   if (active?.pages && (method.startsWith("threadMedia") || method === "threadSessionClose"))
     return active.pages.call(method, params);

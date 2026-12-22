@@ -16,6 +16,28 @@ const delta = (offset, sequence) => ({ kind: "text-delta", target: "message", id
   offset, sequence, chunk: "!", done: true });
 const sync = { kind: "synchronized" };
 
+// Every host restart used to show "Reconnecting to the conversation…" and lock the composer at once.
+test("a brief stream failure stays silent and a lasting one is reported", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const updates = [], painted = Promise.withResolvers();
+  let broken = false;
+  const client = { async *subscribe(tag, input, { signal }) {
+    if (broken) throw new Error("Socket closed");
+    yield snapshot("Hello", 1);
+    yield sync;
+    broken = true;
+    throw new Error("Socket closed");
+  } };
+  const stream = follow({ ...host, client }, "thread", undefined, value => { updates.push(value); painted.resolve(); });
+  t.after(() => stream.stop());
+  await painted.promise;
+  for (let i = 0; i < 20; i++) await new Promise(setImmediate);
+  t.mock.timers.tick(44_000);
+  assert.equal(updates.some(u => u.error || u.readOnly), false);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(updates.at(-1), { error: "Reconnecting to the conversation…", readOnly: true });
+});
+
 // A bad text offset must never let a truncated reply become current or advance its resume cursor.
 test("resume replays into the matching projection and recovers a missing delta", { timeout: 3000 }, async t => {
   const inputs = [];

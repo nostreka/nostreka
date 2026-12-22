@@ -27,7 +27,7 @@ import {
   readLocal,
 } from "./NostrekaHost.sys.mjs";
 
-import { installTet } from "./NostrekaTet.sys.mjs";
+import { createTetBrowser, installTet } from "./NostrekaTet.sys.mjs";
 import { installConversations, keepSectionOrder, showUndo } from "./NostrekaConversations.sys.mjs";
 export { sortSidebarRows, sidebarInsertionPoint } from "./NostrekaConversations.sys.mjs";
 import { installScreenshots } from "./NostrekaScreenshots.sys.mjs";
@@ -523,9 +523,10 @@ function mark(tab) {
   tab.toggleAttribute("nostreka-pinned", !!thread?.pinned && !view.attachmentId);
   if (view.attachmentId) {
     const file = owner?.byVersion.get(view.attachmentId);
-    const offline = !owner?.ready || (!catalog && needsHome(view)) || (!file && !view.fileRef && !view.item);
-    notice(tab, owner, offline && !owner?.offlineTimer);
-    if (offline && !owner?.offlineTimer) tab.setAttribute("nostreka-status", "offline");
+    const offline = !owner?.offlineTimer &&
+      (!owner?.ready || (!catalog && needsHome(view)) || (!file && !view.fileRef && !view.item));
+    notice(tab, owner, offline);
+    if (offline) tab.setAttribute("nostreka-status", "offline");
     else tab.removeAttribute("nostreka-status");
     let title = offline || owner.denied ? "File" : file?.title || view.title || "File";
     if (file?.versions.length > 1)
@@ -645,6 +646,7 @@ function updateAddress(win) {
 
 function release(view) {
   if (!view?.id) return;
+  if (view.helperBrowser) closeHelper(view);
   view.draftCheck?.reject(new Error("View closed"));
   if (sessions.delete(view.id)) broker("close", { id: view.id }).catch(() => {});
 }
@@ -653,6 +655,17 @@ function valid(entry) {
   if (!entry || sessions.get(entry.view.id) !== entry ||
       entry.browser.browsingContext?.currentWindowGlobal !== entry.document) return false;
   return authorized(entry.context.browsingContext, entry.context.principal, ownerOf(entry.view));
+}
+
+function rootEntry(entry) {
+  while (entry.view.tetParent) entry = entry.view.tetParent;
+  return entry;
+}
+
+function inFront(entry) {
+  if (entry.win.document.hidden || entry.view.helperBrowser) return false;
+  const { win, tab, browser } = rootEntry(entry);
+  return tab ? tab === win.gBrowser.selectedTab : !browser.parentNode.hidden;
 }
 
 function push(entry, event) {
@@ -673,8 +686,13 @@ const localDocument = /\.(?:pdf|docx?|xlsx?|pptx?|od[pts]|png|jpe?g|gif|webp|avi
 function decorateState(entry, state) {
   const { view } = entry;
   if (view.threadTab?.kind === "tasks") return;
+  if (view.tetParent) {
+    state.backToTet = !view.parentThreadId;
+    state.nativeTabs = false;
+  }
   if (view.mode === "tet") {
     view.jobPages = state.threadTabs;
+    view.helpers = state.matters?.filter(m => m.thread && !m.added && !m.adopted).map(m => m.thread);
     state.tetPopover = !entry.tab;
     if (!entry.tab) state.tetSplitBlocked = panels.get(entry.win).splitBlocked();
   }
@@ -725,21 +743,22 @@ function updateGuidanceAccess(_subject, topic, grant) {
 Services.obs.addObserver(updateGuidanceAccess, statusTopic);
 Services.obs.addObserver(updateGuidanceAccess, guidanceRevokedTopic);
 
-// Keep the existing Personal draft and its pending send for the one conversation.
+// The popup and full view share Tet's draft. Each helper has a separate recipient.
 function key(view) {
   return "nostreka.tetDraft." + encodeURIComponent(view.account || "local") + "." +
-    encodeURIComponent(view.environmentId || "default") + ".personal";
+    encodeURIComponent(view.environmentId || "default") +
+    (view.threadId ? ".helper." + encodeURIComponent(view.threadId) : ".personal");
 }
 
 function persist(entry) {
   const { tab, view } = entry;
-  if (view.mode !== "tet") return remember(tab, view);
+  if (view.mode !== "tet" && !view.tetParent) return remember(tab, view);
   const { sealedDraft, sealedPending } = view;
   const pref = key(view);
   if (sealedDraft || sealedPending) Services.prefs.setStringPref(pref, JSON.stringify({ sealedDraft, sealedPending }));
   else Services.prefs.clearUserPref(pref);
   for (const other of sessions.values()) {
-    if (other.view === view || other.view.mode !== "tet" || key(other.view) !== pref) continue;
+    if (other.view === view || (!other.view.tetParent && other.view.mode !== "tet") || key(other.view) !== pref) continue;
     const changed = other.view.sealedDraft !== sealedDraft;
     Object.assign(other.view, { sealedDraft, sealedPending });
     if (changed) push(other, { type: "draft", draft: publicDraft(view) });
@@ -894,7 +913,7 @@ async function native(frame) {
       const pending = view.sealedPending && readLocal(view.sealedPending);
       if (pending?.commandId !== frame.recovered) throw new Error("Send changed");
       if (pending.edited) frame.clearDraft = false;
-    } else if (view.mode === "tet" && entry.submitting?.draft !== view.sealedDraft) {
+    } else if ((view.mode === "tet" || view.tetParent) && entry.submitting?.draft !== view.sealedDraft) {
       // The other composer may already hold the next message.
       frame.clearDraft = false;
     }
@@ -933,6 +952,7 @@ function event(frame) {
 
 function load(browser, view) {
   if (!viewOrigin || !browser?.isConnected) return;
+  if (view.helperBrowser) load(view.helperBrowser, panelViews.get(view.helperBrowser));
   const url = page(view);
   if (browser.currentURI?.specIgnoringRef === url) return setBrowserSurface(browser, view);
   if (view.loading === url) return;
@@ -990,7 +1010,16 @@ function ready(entry) {
   }
   const position = view.sealedDocument && readLocal(view.sealedDocument);
   if (position) view.title = position.name;
-  if (mode === "tet") loadTetDraft(view);
+  if (mode === "tet" || view.tetParent) loadTetDraft(view);
+  else if (threadId && !view.sealedDraft && !view.sealedPending &&
+      catalog?.hiddenHelpers?.[JSON.stringify([environmentId, threadId])] === false) {
+    // Add to chats can happen while this device is offline. Move the draft on first open.
+    loadTetDraft(view);
+    if (view.sealedDraft || view.sealedPending) {
+      saveView(entry.tab, view);
+      Services.prefs.clearUserPref(key(view));
+    }
+  }
   const pending = view.sealedPending && readLocal(view.sealedPending);
   return broker("open", { id, environmentId, threadId: threadTab?.childId ?? threadId,
     parentThreadId: view.parentThreadId, mode, spaceId, projectId,
@@ -1072,7 +1101,7 @@ async function attachPage(entry) {
 }
 
 async function handle(entry, method, params, current = () => valid(entry)) {
-  const { win, view, tab, context } = entry;
+  const { win, view, tab } = entry;
   const owner = ownerOf(view);
   const tet = panels.get(win);
   const { id } = view;
@@ -1169,7 +1198,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "visit":
       // Rewinding the read marker also makes the visible transcript report a visit.
       if (view.unreadRunId && view.unreadRunId === threadFor(view)?.latestRunId) return;
-      if (tab && tab === win.gBrowser.selectedTab && !win.document.hidden) return call(method, params);
+      if ((tab || view.tetParent) && inFront(entry)) return call(method, params);
       return;
     case "getGuidance": case "editGuidance": case "undoGuidance": case "resolveGuidanceProposal":
       if (managed || (owner !== host || !host.ready) &&
@@ -1181,7 +1210,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "openGuidanceSettings":
       return openSettings(win, "guidance", { spaceId: spaceOf(view), work: entry.work });
     case "openProviderSettings":
-      if (!owner || !tab) break;
+      if (!owner || (!tab && !view.tetParent)) break;
       return openSettings(win, "providers", { providerEnvironmentId: owner.environmentId });
     case "draft":
       if (!view.sending) {
@@ -1193,7 +1222,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       if (view.draftCheck && view.draftCheck.token === params.token) view.draftCheck.resolve({ entry, status: params.status });
       return;
     case "modelFavorites": {
-      if (!tab) break;
+      if (!tab && !view.tetParent) break;
       const pref = modelPref(view, "modelFavorites");
       const ids = new Set(JSON.parse(Services.prefs.getStringPref(pref, "[]")));
       if (/^[A-Za-z0-9_-]{43}$/.test(params.id) && typeof params.favorite === "boolean") {
@@ -1268,7 +1297,9 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       load(tab.linkedBrowser, next);
       return;
     }
-    case "chooseProject": if (tab && !view.threadTab && !view.originRef) return chooseProject(owner, context, tab, view); break;
+    case "chooseProject":
+      if ((tab || view.tetParent) && !view.parentThreadId && !view.threadTab && !view.originRef) return chooseProject(owner, entry);
+      break;
     case "openTetTab":
       if (!tab) {
         const page = win.gBrowser.selectedTab;
@@ -1292,7 +1323,9 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "openSpaces": return openSpaces(win, spaceOf(view), params.section);
     case "openSpace": return openSpace(win, params.spaceId);
     case "newThread": await openDraft(win, "", {}, params.spaceId); return;
-    case "openTet": return openTet(win, spaceOf(view));
+    case "openTet":
+      if (view.tetParent) return closeHelper(rootEntry(entry).view, true);
+      return openTet(win, spaceOf(view));
     case "openTask": {
       const { spaceId, issue } = await call("resolveTask", { uid: params.uid });
       if (current()) return openSpace(win, spaceId, { issue });
@@ -1318,12 +1351,28 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     }
     case "openRef": {
       if (params.ref?.source === "seszat" && params.ref.environmentId === view.environmentId) {
+        if (view.tetParent && params.ref.threadId === view.threadId) {
+          if (params.ref.messageId) return call("focusMessage", { messageId: params.ref.messageId });
+          return;
+        }
         const agent = threadTabDescriptor(view, { kind: "agent", childId: params.ref.threadId });
         if (agent) return openThreadTab(entry, { tab: agent, beside: true, focusId: params.ref.messageId });
       }
       const target = await call("reference", { ref: params.ref });
-      if (valid(entry)) return openReference(win, target);
-      return;
+      if (!valid(entry)) return;
+      const { ref } = target;
+      if (view.tetParent && view.parentThreadId && ref.source === "seszat" && ref.environmentId === view.environmentId &&
+          ref.threadId === view.parentThreadId) {
+        closeHelper(view.tetParent.view, true);
+        if (ref.messageId) return broker("update", { id: view.tetParent.view.id, focusId: ref.messageId });
+        return;
+      }
+      if (view.mode === "tet" && ref.source === "seszat" && !target.contact && !target.document &&
+          (catalog?.hiddenHelpers?.[JSON.stringify([ref.environmentId, ref.threadId])] ??
+            view.helpers?.some(h => h.environmentId === ref.environmentId && h.threadId === ref.threadId))) {
+        return openHelper(entry, ref);
+      }
+      return openReference(win, target);
     }
     case "openSaved":
       return viewFile(win, owner, { item: { id: params.id, versionId: params.versionId },
@@ -1393,6 +1442,11 @@ function receive(_, message, context) {
       if (view.draftCheck) push(entry, { type: "draftStatus", token: view.draftCheck.token });
     }
   }, error => {
+    if (method === "ready" && view.tetParent && valid(entry)) {
+      closeHelper(view.tetParent.view, true);
+      push(view.tetParent, { type: "helperUnavailable" });
+      return;
+    }
     if (method === "ready" && valid(entry)) view.draftCheck?.reject(error);
     reply({ error: error.userSafe ? error.message : "The action is unavailable. Try again.",
       status: error.userSafe ? error.status : undefined });
@@ -1488,7 +1542,48 @@ function mountTet(win, browser, spaceId = "personal", ref) {
   load(browser, view);
 }
 
+// Keep Tet's document, scroll position and unfinished replies alive underneath the conversation.
+function openHelper(entry, ref, parentThreadId) {
+  const { win, view, browser } = entry;
+  const owner = hostFor(ref.environmentId);
+  const thread = owner?.threads.get(ref.threadId);
+  if (!owner || owner.denied || !thread || (parentThreadId ? thread.parentId !== parentThreadId : thread.nested))
+    throw new Error("Helper unavailable");
+  if (view.helperBrowser) return;
+  const child = createTetBrowser(win.document, thread.title || "Helper");
+  child.setAttribute("class", "nostreka-helper-view");
+  const helper = { ...threadView(owner, thread, ref.messageId), account: owner.account, tetParent: entry, parentThreadId };
+  panelViews.set(child, helper);
+  view.helperBrowser = child;
+  try {
+    browser.parentNode.append(child);
+    browser.setAttribute("inert", "true");
+    load(child, helper);
+    child.focus();
+  } catch (error) {
+    closeHelper(view, true);
+    throw error;
+  }
+}
+
+function closeHelper(view, focus = false) {
+  const child = view?.helperBrowser;
+  const helper = panelViews.get(child);
+  if (!helper) return;
+  const { browser } = helper.tetParent;
+  release(helper);
+  panelViews.delete(child);
+  delete view.helperBrowser;
+  child.remove();
+  browser.removeAttribute("inert");
+  if (focus) {
+    browser.docShellIsActive = true;
+    browser.focus();
+  }
+}
+
 async function focusTet(win, tab, focusId) {
+  closeHelper(viewFor(tab));
   await focusTab(win, tab, focusId);
   if (!focusId && tab.selected) push(sessions.get(viewFor(tab)?.id), { type: "focus" });
 }
@@ -1510,7 +1605,7 @@ function openTetPopup(win, spaceId = "personal", ref) {
   if (!previous || previous.spaceId !== spaceId || ref || previous.originRef || previous.sealedPending ||
       ownerOf(previous) !== homeHost()) {
     mountTet(win, browser, spaceId, ref);
-  }
+  } else closeHelper(previous, true);
 }
 
 export function openStorageSettings(win) {
@@ -1577,6 +1672,7 @@ function connected(owner) {
 }
 
 function clearView(view, tab) {
+  if (view.tetParent) return closeHelper(view.tetParent.view);
   const entry = sessions.get(view.id);
   if (entry) bridge?.send({ event: { type: "clear" } }, entry.context);
   release(view);
@@ -1591,6 +1687,7 @@ function clearView(view, tab) {
     delete view.originRef;
     delete view.focusId;
     delete view.jobPages;
+    delete view.helpers;
     view.spaceId = "personal";
   }
   try { discardFiles(draft(view).files); } catch { /* Clear access even if the draft cannot be decrypted. */ }
@@ -1606,6 +1703,10 @@ function clearView(view, tab) {
 }
 
 function clearViews(matches) {
+  for (const { view } of sessions.values()) {
+    const helper = panelViews.get(view.helperBrowser);
+    if (helper && matches(helper)) closeHelper(view);
+  }
   for (const win of windows) {
     for (const tab of tabs(win)) {
       const view = viewFor(tab);
@@ -1687,6 +1788,10 @@ function refreshWork(previous) {
     if (!helper?.added || !previous.hiddenHelpers[JSON.stringify([ref.environmentId, ref.threadId])]) continue;
     const owner = hostFor(ref.environmentId);
     const thread = owner?.threads.get(ref.threadId);
+    for (const { view } of sessions.values()) {
+      const child = panelViews.get(view.helperBrowser);
+      if (child?.environmentId === ref.environmentId && child.threadId === ref.threadId) closeHelper(view);
+    }
     if (thread && !owner.denied && !thread.archivedAt && !thread.settledAt) showWork(owner, thread);
   }
 }
@@ -1760,6 +1865,8 @@ function openSpaces(win, spaceId = "personal", section = "history", query) {
 }
 
 const spaceAddress = id => "nostreka://space/" + id;
+// A host that just dropped keeps its last known state for a moment. See deferOffline.
+const away = owner => !owner?.ready && !owner?.offlineTimer;
 const listedSpace = id => catalog?.spaces.find(s => s.id === id);
 
 function openSpace(win, spaceId, position) {
@@ -2085,6 +2192,12 @@ function splitBeside(win, parent, tab) {
 
 async function openThreadTab(entry, { tab: requested, beside, pinned, focusId }) {
   const { win, view } = entry;
+  if (view.tetParent) {
+    if (requested === null && view.parentThreadId) return closeHelper(view.tetParent.view, true);
+    if (requested?.kind !== "agent" || view.parentThreadId || !threadTabDescriptor(view, requested))
+      throw new Error("Subagent unavailable");
+    return openHelper(entry, { environmentId: view.environmentId, threadId: requested.childId, messageId: focusId }, view.threadId);
+  }
   if (requested === null && view.threadTab) return openThread(win, ownerOf(view), view.parentThreadId);
   let parent = view.threadTab ? threadParent(win, view) : entry.tab;
   let tet;
@@ -2241,7 +2354,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
         time: Date.parse(thread.lastMessageAt) || 0, preview: thread.preview, draft: saved?.draft,
         shareUnavailable: !!(past || thread.archivedAt || thread.settledAt),
         closedId: saved?.closedId,
-        status: owner.ready ? status(thread) : "offline", unread: thread.unread,
+        status: away(owner) ? "offline" : status(thread), unread: thread.unread,
         async open(hit) {
           if (hit?.source === "seszat") await broker("resolve", { ref: hit, spaceId: contactSpace });
           if (hostFor(owner.environmentId) !== owner || owner.denied || !owner.threads.has(thread.id)) return;
@@ -2297,7 +2410,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
   rows.push({ spaceId, title: "Tet", tet: true, source: home.name, unread: !!catalog.unread,
     refs: [contact, ...earlier.map(row => row.ref)].filter(Boolean), draft: sample, preview: thread?.preview,
     time: Date.parse(thread?.lastMessageAt || catalog.contactLastMessageAt || earlier[0]?.createdAt) || 0,
-    status: !catalog.available || !home.ready ? "offline" : thread ? status(thread) : catalog.contactWaiting ? "waiting" : "",
+    status: (!catalog.available && !catalog.offlineTimer) || away(home) ? "offline" : thread ? status(thread) : catalog.contactWaiting ? "waiting" : "",
     async open(ref) {
       if (ref) await broker("resolve", { ref, spaceId, contact: true });
       if (home !== homeHost() || home.denied) return;
@@ -2428,19 +2541,17 @@ async function projectForFolder(owner, folder) {
   return created.id;
 }
 
-async function chooseProject(owner, context, tab, view) {
-  const win = tab.ownerDocument.defaultView;
-  const page = context?.browsingContext.currentWindowGlobal;
+async function chooseProject(owner, entry) {
+  const { win, tab, view } = entry;
   const thread = threadFor(view);
   const projectId = thread ? thread.projectId : view.projectId;
   const space = win.gZenWorkspaces.activeWorkspace;
   const current = () => {
     const now = threadFor(view);
     return (
-      tab.isConnected && !tab.closing && ownerOf(view) === owner && owner.ready &&
-      viewFor(tab) === view &&
-      (!context || (win.gBrowser?.selectedTab === tab && context.browsingContext.currentWindowGlobal === page &&
-        authorized(context.browsingContext, context.principal, owner))) &&
+      ownerOf(view) === owner && owner.ready &&
+      (!tab || (tab.isConnected && !tab.closing && viewFor(tab) === view)) &&
+      (!entry.context || (valid(entry) && inFront(entry))) &&
       !view.sending &&
       !closing.has(view) &&
       win.gZenWorkspaces.activeWorkspace === space &&
@@ -2538,7 +2649,7 @@ export function libraryFiles(win, all) {
         key,
         title: file.title,
         host: owner.name,
-        offline: !owner.ready,
+        offline: away(owner),
         versions: file.versions.length,
         conversation: thread?.title,
         open: (revision) =>
@@ -2554,7 +2665,7 @@ export function libraryFiles(win, all) {
       const owner = homeHost();
       if (!owner || item.kind !== "document") continue;
       result.push({ key: "saved/" + item.id, title: item.name, host: owner.name,
-        offline: !owner.ready, versions: 1, conversation: "Saved in Spaces",
+        offline: away(owner), versions: 1, conversation: "Saved in Spaces",
         open: () => viewFile(win, owner, { spaceId: item.spaceId, item: { id: item.id },
           attachmentId: "saved-" + item.id, title: item.name }),
         openThread: () => openSpaces(win, item.spaceId, "files") });
@@ -3366,7 +3477,7 @@ function installThreadMenu(win, locale) {
         }
       });
       if (edit && owner.threadMenu.move) action(section, pl ? "Zmień lokalizację roboczą…" : "Change working location…",
-        () => chooseProject(owner, null, tab, view), !idle || !!settledAt);
+        () => chooseProject(owner, { win, tab, view }), !idle || !!settledAt);
       if (edit && owner.threadMenu.handoff && !thread.fenced) action(section, pl ? "Kontynuuj na innym komputerze…" : "Continue on another machine…", async () => {
         const { options } = await send("threadHandoff.options");
         if (!writable()) return;
@@ -3943,12 +4054,12 @@ function localMatches(query, win) {
           thread,
           owner,
           command: (window) =>
-            owner.ready
-              ? openThread(window, owner, thread.id).catch(unavailable)
-              : openSettings(window, "computer"),
+            away(owner)
+              ? openSettings(window, "computer")
+              : openThread(window, owner, thread.id).catch(unavailable),
           extraPayload: {
             prettyName:
-              (owner.ready ? group : "Offline") +
+              (away(owner) ? "Offline" : group) +
               (owner === host && owners.length === 1 ? "" : " · " + owner.name),
           },
         });
@@ -3964,12 +4075,12 @@ function localMatches(query, win) {
             file,
             owner,
             command: (window) =>
-              owner.ready
-                ? openResult(window, file.versions[0], owner, { latest: true }).catch(unavailable)
-                : openSettings(window, "computer"),
+              away(owner)
+                ? openSettings(window, "computer")
+                : openResult(window, file.versions[0], owner, { latest: true }).catch(unavailable),
             extraPayload: {
               prettyName:
-                (owner.ready ? "Files" : "Offline") + (owner === host ? "" : " · " + owner.name),
+                (away(owner) ? "Offline" : "Files") + (owner === host ? "" : " · " + owner.name),
             },
           });
         }
@@ -4070,7 +4181,7 @@ function newThreadLabel() {
   const owner = defaultHost();
   if (!owner) return "Choose a host";
   if (owner.setup) return "Set up local conversations";
-  if (!owner.ready) return owner.name + " · Offline";
+  if (away(owner)) return owner.name + " · Offline";
   const project = projectFor(owner);
   return owner.name + " · " + (project?.title || "No project");
 }

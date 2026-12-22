@@ -3,8 +3,8 @@ import { memo, useLayoutEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { request, run, t } from "./ui.js";
 
-// Only defer the notice after a live connection. Actions still use the real connection state.
-export function useOfflineGrace(disconnected) {
+// Only defer the notice after a live connection. A restarting host needs up to 45 seconds.
+export function useGrace(disconnected) {
   const [expired, setExpired] = useState(disconnected);
   useLayoutEffect(() => {
     if (!disconnected) {
@@ -12,10 +12,17 @@ export function useOfflineGrace(disconnected) {
       return;
     }
     if (expired) return;
-    const timer = setTimeout(() => setExpired(true), 20_000);
+    const timer = setTimeout(() => setExpired(true), 45_000);
     return () => clearTimeout(timer);
   }, [disconnected, expired]);
   return disconnected && !expired;
+}
+
+// Computers restart and sleep. That is routine, so mention missing jobs only when it lasts, and calmly.
+export function PartialJobs({ partial }) {
+  const brief = useGrace(!!partial);
+  return partial && !brief && <small role="status">{t("Some computers couldn’t report their jobs.",
+    "Nie udało się pobrać zadań ze wszystkich komputerów.")}</small>;
 }
 
 export function Tool({ label, icon: Icon, action, className = "", children, ...props }) {

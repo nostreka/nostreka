@@ -1344,7 +1344,13 @@ export function createMatters(db, {
       // any other end means it came too late. A stop still in flight keeps waiting.
       for (const change of data.changes ?? []) {
         const target = change.stop && unsettled(change) && !sending.has(change.commandId) && data.runs.find(run => run.runId === change.runId);
-        if (!target || !settled(target.status)) continue;
+        if (!target) continue;
+        // A newer turn can start before the home reads how the stopped one ended.
+        if (!settled(target.status) && target.runId !== result.runId) {
+          const ended = await jobResult(s, data.work, signal, { runId: target.runId, inputsOnly: true });
+          if (ended.runId === target.runId && runStatuses.includes(ended.status)) updated = record(data, result, ended) || updated;
+        }
+        if (!settled(target.status)) continue;
         Object.assign(change, target.status === "cancelled" ? { acknowledged: true } : { returned: true });
         updated = true;
       }

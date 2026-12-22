@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash } from "node:crypto";
-import { AuthOrchestrationReadScope, isListedThreadLineage, ProviderRequestKind, sessionGrantsScope } from "@seszat/contracts";
+import { AuthOrchestrationReadScope, isListedThreadLineage, ORCHESTRATION_V2_WS_METHODS, ProviderRequestKind, sessionGrantsScope } from "@seszat/contracts";
 import { DOMParser, onErrorStopParsing } from "@xmldom/xmldom";
 import * as Schema from "effect/Schema";
 import { belongsToThread, expandTranscript, pendingRequests, publishedFile, readAttachment, renderedPage } from "../client/transcript.mjs";
@@ -399,7 +399,7 @@ export async function workResult(host, target = {}, signal) {
       if (error?.apiError?.reason !== "thread_not_found" || await verifyAccess(host, generation, signal) === null) throw error;
       return { runId: null, status: "deleted" };
     }
-    const projection = snapshot?.projection;
+    let projection = snapshot?.projection;
     // A deleted matter thread takes its result copies and card with it.
     if (projection?.thread?.id === threadId && projection.thread.deletedAt != null && ownsThread(host, projection.thread)) {
       return { runId: null, status: "deleted" };
@@ -407,6 +407,15 @@ export async function workResult(host, target = {}, signal) {
     if (!projection || projection.thread?.id !== threadId || projection.thread.deletedAt != null ||
         !ownsThread(host, projection.thread) || !Array.isArray(projection.runs)) {
       return unknown();
+    }
+    // A bounded snapshot leaves out the runs before its window. A long thread's brief, or the last run
+    // the home knows, can be among them, so read the thread's runs on their own.
+    const includes = test => projection.runs.some(run => run?.threadId === threadId && test(run));
+    if ((messageId !== null && !includes(run => run.userMessageId === messageId)) ||
+        [target.after, target.runId].some(id => id && !includes(run => run.id === id))) {
+      const { runs } = await interruptible(client.rpc(ORCHESTRATION_V2_WS_METHODS.getThreadProjection,
+        { threadId, fields: ["runs"] }, signal), signal);
+      projection = { ...projection, runs };
     }
     // A null receipt is a thread adopted without sending an initial message.
     if (messageId === null ? projection.thread.applicationAgent :

@@ -51,7 +51,7 @@ Install the Browser role on a supported Linux x86-64 computer. Use the same Conn
 
 Unlock Fleet in the installed app, add the Browser using its full operator ID, review which personal agent hosts can use it and confirm the owner ID in the terminal. Give each person a separate installation. The app connects to Browser for the view and human input. Personal Seszat hosts connect independently for scoped commands and inspection. The first Browser is the default for new pages. Selecting another leaves open pages where they are. Excluding a host or installed client withdraws its Browser access across installations, independently of Tet.
 
-Select a page under the conversation to watch it. **Take over** and **Hand back** change who can act on that document. Closing the view detaches it. Closing the tab ends the document. Logins start isolated per work host and thread. Sharing logins affects new tabs on that Browser. This version supports public HTTPS pages. Passwords, one-time codes, passkeys and file pickers are unsupported.
+Select a page under the conversation to watch it. **Take over** and **Hand back** change who can act on that document. Closing the view detaches it. Closing the tab ends the document. Logins start isolated per work host and thread. Sharing logins affects new tabs on that Browser. For passwords and one-time codes on public HTTPS pages, use [Private sign-in](../HOST.md#work-on-a-remote-page). Your device's passkeys and file pickers stay local.
 
 ## Connect two people’s Tets
 

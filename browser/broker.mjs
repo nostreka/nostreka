@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash } from "node:crypto";
-import { serveBrowser, validRequest } from "../shared/browser-protocol.mjs";
+import { browserProtocol, serveBrowser, validRequest } from "../shared/browser-protocol.mjs";
 
 const refused = reason => ({ meta: { refused: reason } });
 const name = value => typeof value === "string" && value.length > 0 && value.length <= 512;
@@ -42,9 +42,9 @@ export function browserBroker(worker, manage) {
       const { op, thread, environment, tab, generation } = body;
       if (!live()) return refused("revoked");
       if (op === "hello" && !session.ready) {
-        if (body.protocol !== 1 || generation !== assignment.generation) return refused("incompatible");
+        if (body.protocol !== browserProtocol || generation !== assignment.generation) return refused("incompatible");
         session.ready = true;
-        return { meta: { protocol: 1, browser, worker: worker.id, scope: assignment.scope,
+        return { meta: { protocol: browserProtocol, browser, worker: worker.id, scope: assignment.scope,
           generation, placement: assignment.placement } };
       }
       if (!session.ready) return refused("incompatible");
@@ -101,7 +101,7 @@ export function browserBroker(worker, manage) {
         } else if (op === "command") {
           const command = body.command;
           if (!command || !["go", "point", "key", "sync", "attach", "strip", "inspect", "snapshot", "back",
-            "forward", "reload", "hover", "leave", "drag", "range", "find", "escape", "edit", "paste", "wheel"].includes(command.op))
+            "forward", "reload", "hover", "leave", "drag", "range", "find", "escape", "edit", "paste", "insert", "wheel"].includes(command.op))
             return refused("request");
           if (!owner && !["go", "point", "hover", "edit", "key", "sync", "inspect", "snapshot"].includes(command.op)) return refused("request");
           request = { op, tab, as, generation, ref, command: owner ? command : { ...command, metadataOnly: true } };

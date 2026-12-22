@@ -64,15 +64,34 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   const warmed = new Map();
   const editors = new Map();
   const browserHosts = new Map();
-  function setBrowserHost(id, entry, removed) {
+  const browserWaiters = new Set();
+  function setBrowserHost(id, entry, routeId, revoked = false) {
     const previous = browserHosts.get(id);
-    if (!entry && previous?.route.id !== removed) return;
-    previous?.stop.abort();
+    if (!entry && previous && previous.route.id !== routeId) return;
+    previous?.stop.abort(revoked ? "revoked" : undefined);
     browserHosts.delete(id);
     if (entry && native) {
       const stop = new AbortController();
       browserHosts.set(id, { ...entry, stop, signal: stop.signal });
     }
+    if (entry || revoked) for (const ready of browserWaiters) ready(id);
+  }
+  // A lost channel redials on its own. Give a reopening viewer time to use it.
+  async function browserHost(id, signal) {
+    signal.throwIfAborted();
+    if (!browserHosts.has(id)) {
+      const { promise, resolve } = Promise.withResolvers();
+      const ready = host => { if (host === id) resolve(); };
+      browserWaiters.add(ready);
+      signal.addEventListener("abort", resolve, { once: true });
+      const timer = setTimeout(resolve, 10000);
+      await promise;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", resolve);
+      browserWaiters.delete(ready);
+      signal.throwIfAborted();
+    }
+    return browserHosts.get(id);
   }
   // Native Fleet settings only. This never goes through a conversation's call API.
   async function browserAdmin(method, { host, routeId, tab, worker, generation, tabSet, liveTabs }) {
@@ -508,6 +527,17 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       .toSorted((a, b) => a.closed - b.closed);
   }
 
+  // An open native tab can outlive the work-host connection and its empty
+  // first snapshot. Only reuse the descriptor already verified by Browser.
+  function heldBrowser(v, host) {
+    const saved = v.browserTab;
+    if (!saved || !granted(host) || saved.threadId !== v.ref?.threadId || saved.environmentId !== v.environmentId ||
+        saved.tab.remoteBrowser.peer !== host.browserOperator || saved.routeId !== host.routeId ||
+        v.live.archived || v.live.error || readOnly(v)) return;
+    if (!host.ready || host.suspended || !v.stream?.projection()?.thread || host.threadTabs?.pending)
+      return saved.tab;
+  }
+
   function state(v) {
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
@@ -539,17 +569,18 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       if (!worker?.ready || !granted(worker) || (worker.mediaAllowed && !worker.mediaAllowed())) return [];
       return (worker.threads.get(job.threadId)?.tabs ?? []).filter(t => t.kind === "preview").map(t => ({ ...t, job }));
     });
-    const held = v.viewer?.tab.remoteBrowser && !v.viewer.signal.aborted &&
-      v.viewer.threadId === v.ref?.threadId && v.viewer.environmentId === v.environmentId && (!host?.ready || host.suspended);
-    const threadTabs = held ? [v.viewer.tab] :
+    const held = heldBrowser(v, host);
+    const connectedTab = !!(held && v.threadTab);
+    const threadTabs = held ? [held] :
       current && !current.settledAt ? current.tabs ?? [] : pages?.length ? pages : undefined;
+    if (v.browserTab && !matchMediaTab(threadTabs, v.browserTab.tab)?.remoteBrowser) v.browserTab = undefined;
     if (v.viewer) {
       const tab = matchMediaTab(threadTabs, v.viewer.tab);
       if (!tab || tab.openedAt !== v.viewer.tab.openedAt || tab.sessionThreadId !== v.viewer.tab.sessionThreadId) stopViewer(v);
     }
     const projectId = v.ref && live.projectId !== undefined ? live.projectId : v.projectId;
     return {
-      ...live, ...v.panel, inspectable, workLog: inspectable ? live.workLog : undefined, canFork: owner,
+      ...live, ...v.panel, inspectable: inspectable || connectedTab, workLog: inspectable ? live.workLog : undefined, canFork: owner,
       threadTabs, threadTab: v.threadTab, parentThreadId: v.parentThreadId, nativeTabs: !!native, jobThreads: jobThreads || undefined,
       readRevision: threadRead(v)?.revision,
       matters,
@@ -573,7 +604,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       projectId, project: host?.projects.find(p => p.id === projectId)?.title || (v.originRef?.source === "backup" ? "Nostreka" : archive ? "ChatGPT" : "No project"),
       contactOnly: v.contactOnly, guidanceTargets: guidanceTargets(v, host),
       offline: (v.contactOnly ? !catalog?.available || v.contactOffline :
-        !(homeConfig?.remote && (v.mode === "spaces" || archive)) && !host?.ready) ||
+        !connectedTab && !(homeConfig?.remote && (v.mode === "spaces" || archive)) && !host?.ready) ||
         !!(needsHome(v) && (!catalog || homeOffline)), readOnly: readOnly(v),
       homeOffline: !!(homeOffline && needsHome(v)), guidanceOffline: homeOffline || !!editorFor(v)?.offline,
       canManageStorage: v.mode === "spaces" && canManageStorage(v),
@@ -1544,15 +1575,17 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const viewer = v.viewer;
     const attached = viewer?.tab.remoteBrowser && viewer.id === params.id &&
       ["threadMediaRead", "threadMediaSend", "threadMediaClose", "separateThreadTab"].includes(method);
-    const host = attached ? hosts.get(v.environmentId) : online(hosts, v.environmentId);
+    const reopening = method === "threadMediaOpen" && heldBrowser(v, hosts.get(v.environmentId));
+    const host = attached || reopening ? hosts.get(v.environmentId) : online(hosts, v.environmentId);
     const threadId = v.ref?.threadId;
     function current() {
       ensure(v);
-      if (attached && (!host?.ready || host.suspended) && viewer.threadId === threadId &&
-          viewer.environmentId === v.environmentId && !viewer.signal.aborted) return [viewer.tab];
-      const row = host.threads.get(threadId);
-      if (!ownsConversation(v, host) || hosts.get(v.environmentId) !== host || row.settledAt ||
-          threadId !== v.ref?.threadId || (host.mediaAllowed && !host.mediaAllowed()))
+      const live = hosts.get(v.environmentId);
+      const held = (attached || reopening) && heldBrowser(v, live);
+      if (held) return [held];
+      const row = live?.threads.get(threadId);
+      if (!ownsConversation(v, live) || (!attached && !reopening && live !== host) || row.settledAt ||
+          threadId !== v.ref?.threadId || (live.mediaAllowed && !live.mediaAllowed()))
         fail(403, "Thread access ended.");
       return row.tabs;
     }
@@ -1608,7 +1641,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       return;
     }
     if (!threadId || params.threadId !== threadId) fail(409, "Conversation changed.");
-    const signals = [v.cancel.signal, host.controller.signal];
+    const signals = reopening ? [v.cancel.signal] : [v.cancel.signal, host.controller.signal];
     if (host.mediaAllowed && host.threadReadSignal) signals.push(host.threadReadSignal);
     if (method === "threadDeviceOpen") {
       if (requestSignal) signals.push(requestSignal);
@@ -1620,7 +1653,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (!tab || (v.threadTab && !matchMediaTab([tab], v.threadTab))) fail(404, "Tab unavailable.");
     const remote = tab.remoteBrowser;
     if (remote && (!native || remote.tab !== tab.tabId || remote.peer !== host.browserOperator ||
-        (remote.thread !== threadId && host.threads.get(remote.thread)?.parentId !== threadId)))
+        (!reopening && remote.thread !== threadId && host.threads.get(remote.thread)?.parentId !== threadId)))
       fail(403, "Browser tab does not belong to this conversation.");
     if (method === "threadSessionClose") {
       if (remote) {
@@ -1640,10 +1673,11 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const next = v.viewer = { id: randomUUID(), tab, threadId, environmentId: host.environmentId, signal, stop, reads: 0, sequence: 0, tail: Promise.resolve() };
     try {
       next.session = remote
-        ? await remoteViewer(browserHosts.get(remote.browser), remote, host.environmentId, signal)
+        ? await remoteViewer(await browserHost(remote.browser, signal), remote, host.environmentId, signal)
         : await mediaSession(host, threadId, tab, signal, params.size, params.render);
       signal.throwIfAborted();
       if (v.viewer !== next || !matchMediaTab(current(), tab)) fail(409, "Viewer changed.");
+      if (remote && v.threadTab) v.browserTab = { tab, threadId, environmentId: host.environmentId, routeId: host.routeId };
       if (tab.attention) host.threadTabs?.viewed(tab.tabId);
       // The portal and its work host can run different versions.
       return { id: next.id, pipelined: tab.kind === "preview" };

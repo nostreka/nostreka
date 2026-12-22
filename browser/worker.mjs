@@ -7,7 +7,13 @@ export async function connectWorker(path, onLost) {
   const socket = createConnection({ path });
   await once(socket, "connect");
   const pending = new Map();
-  let sequence = 0;
+  let sequence = 0, watchdog;
+  // Firefox runs one operation at a time, so a request can wait behind slow
+  // pages from another device. Only a worker that stops replying is lost.
+  function watch() {
+    clearTimeout(watchdog);
+    if (pending.size) watchdog = setTimeout(() => socket.destroy(), 40000);
+  }
   async function readFrames() {
     const input = socket.iterator();
     let part = Buffer.alloc(0);
@@ -36,16 +42,14 @@ export async function connectWorker(path, onLost) {
       const entry = pending.get(id);
       if (!entry) throw new Error("Unknown Browser reply.");
       pending.delete(id);
-      clearTimeout(entry.timer);
+      watch();
       entry.resolve({ meta, bytes: frame.subarray(end) });
     }
   }
   void readFrames().catch(() => {
     socket.destroy();
-    for (const entry of pending.values()) {
-      clearTimeout(entry.timer);
-      entry.reject(new Error("Worker disconnected."));
-    }
+    clearTimeout(watchdog);
+    for (const entry of pending.values()) entry.reject(new Error("Worker disconnected."));
     pending.clear();
     onLost?.();
   });
@@ -60,7 +64,8 @@ export async function connectWorker(path, onLost) {
     const line = JSON.stringify({ ...message, id }) + "\n";
     if (Buffer.byteLength(line) > 128 * 1024) return { meta: { refused: "request" } };
     return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject, timer: setTimeout(() => socket.destroy(), 40000) });
+      pending.set(id, { resolve, reject });
+      if (pending.size === 1) watch();
       socket.write(line);
     });
   }

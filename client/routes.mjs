@@ -352,7 +352,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       }
     } else channel.close();
   }, (route, removed, error) => {
-    if (route.service === "browser") return app.setBrowserHost(route.host, null, route.id);
+    if (route.service === "browser") return app.setBrowserHost(route.host, null, route.id, removed);
     if (route.service === "storage") {
       const entry = services.get(route.id);
       if (entry) {

@@ -207,9 +207,13 @@ The Browser service keeps pages alive when you switch tabs or disconnect. Pages 
 
 Choose **Take over** to use the page and **Hand back** to return control. Wait for confirmation before typing. The agent stays paused across turns and reconnects until you hand control back. A second owner device can watch or explicitly take over. Closing the remote tab ends the session for everyone.
 
-Browser supports public HTTPS pages. Each thread starts with separate site storage. During takeover you can choose to share logins across your threads for new tabs. Existing tabs keep their original setting. Storage never carries over from the desktop profile. Remote password and one-time code entry, passkeys, USB security keys and private network sites are unsupported. Use a local tab if the site needs them.
+Browser supports public HTTPS pages. Each work host and thread starts with separate site storage. During takeover you can choose to share logins across your threads for new tabs. Existing tabs keep their original setting. Storage never carries over from the desktop profile.
 
-Private control hides the page from agents and other viewers. It does not isolate storage from tabs that already share it. A second owner device must take over before it can see the page. If you disconnect, take control again and choose **Share again** to resume. Sharing lets the agent act on the signed-in account.
+Choose **Private sign-in** and wait for confirmation. Check the site address in the remote tab before typing or pasting from your password manager. Browser supports password fields and one-time codes, including a single paste into a site that splits the code across boxes. Only text from your paste travels to Firefox. Your desktop password manager cannot autofill the remote site directly.
+
+Private control hides the page from agents and other viewers. It survives reconnects and an explicit takeover on a second owner device. Use a Browser host you trust, as Firefox and the site receive your input there. Other tabs that already share site storage may gain the same sign-in. Finish signing in and check what is visible before choosing **Share again**. This lets the agent see the page and act on the signed-in account.
+
+Remote Firefox cannot use passkeys or USB keys from your device. If a site offers approval on another device, you can complete that step there while keeping this tab private. For a site that requires a local authenticator, a file picker or private network access, use a local tab. Its sign-in stays local.
 
 In the desktop browser, choose **Keep as separate tab** during private control to move the page out of the conversation. **Return to thread** puts the same page back. Moving it leaves control and sign-in state unchanged.
 

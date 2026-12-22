@@ -20,6 +20,9 @@ export async function closeRemoteTab(service, descriptor, environment) {
   if (!meta.closed) fail(409, "Could not close the remote tab.");
 }
 
+const maxOutstanding = 4;
+const backlog = 8 * 1024 * 1024;
+
 // Adapt the direct Browser channel to the existing sandboxed Gecko viewer.
 // There is no capture timer. Only a mounted viewer requests a patch.
 export async function remoteViewer(service, descriptor, environment, signal) {
@@ -29,49 +32,69 @@ export async function remoteViewer(service, descriptor, environment, signal) {
   const mine = () => record.controller === "owner" && record.owner === route.device;
   const frames = [];
   let terminal, waiting, control, bytes = 0, refreshing = false, dirty = false;
-  function publish() {
-    control = { type: "control", renderer: "gecko-v1", remoteBrowser: true,
+  let outstanding = 0, room, shown, repeat = false, delivered = false;
+  function release() {
+    room?.resolve();
+    room = null;
+  }
+  function publish(always = true) {
+    const next = { type: "control", renderer: "gecko-v1", remoteBrowser: true,
       epoch: record.generation, generation: record.generation, private: record.private,
       controller: mine() ? "you" : record.controller === "owner" ? "another-viewer" : "agent",
       interactive: mine(), canOperate: mine(), loginScope: record.partition === "shared" ? "shared" : "thread",
       newTabScope: settings.scope, transport: service.channel.path };
+    // Every click also announces a catalog change. Do not render it again.
+    const text = JSON.stringify(next);
+    if (!always && text === shown) return;
+    shown = text;
+    control = next;
     waiting?.resolve();
   }
-  function apply(next, preference) {
+  function apply(next, preference, always) {
     if (terminal) return;
     if (preference && preference.revision >= settings.revision) settings = preference;
     if (next && next.version >= record.version) {
       if (next.generation !== record.generation) {
         frames.length = bytes = 0;
+        release();
       }
       record = next;
     }
-    publish();
+    publish(always);
   }
-  async function refresh() {
+  async function refresh(always = true) {
     dirty = true;
+    repeat ||= always;
     if (refreshing) return;
     refreshing = true;
     try {
       while (dirty && !terminal) {
-        dirty = false;
+        const answer = repeat;
+        dirty = repeat = false;
         const next = await lookup(service, descriptor, environment);
-        apply(next.record, next.settings);
+        apply(next.record, next.settings, answer);
       }
-    } catch { close(); }
+    } catch (error) { end(error.status === 410 ? 4404 : lost()); }
     finally { refreshing = false; }
   }
-  const unsubscribe = client.subscribe(() => void refresh());
-  function close() {
+  const unsubscribe = client.subscribe(() => void refresh(false));
+  function end(code) {
+    if (terminal) return;
     unsubscribe();
     signal.removeEventListener("abort", close);
-    service.signal.removeEventListener("abort", close);
+    service.signal.removeEventListener("abort", drop);
     frames.length = bytes = 0;
-    terminal = { type: "closed", code: 4003 };
+    terminal = { type: "closed", code };
     waiting?.resolve();
+    release();
   }
+  const close = () => end(4003);
+  // The view reopens by itself after 1012. Ask for that only if this session
+  // has shown a page, or one that breaks its connection would reopen forever.
+  const lost = () => delivered && service.signal.reason !== "revoked" ? 1012 : 4003;
+  const drop = () => end(lost());
   signal.addEventListener("abort", close, { once: true });
-  service.signal.addEventListener("abort", close, { once: true });
+  service.signal.addEventListener("abort", drop, { once: true });
   if (signal.aborted || service.signal.aborted) close();
   publish();
   async function read(cancel, binary = false) {
@@ -96,6 +119,7 @@ export async function remoteViewer(service, descriptor, environment, signal) {
     const frame = frames.shift();
     if (!frame.bytes) return frame;
     bytes -= frame.bytes.length;
+    release();
     if (binary) return frame;
     const { bytes: content, ...meta } = frame;
     return { ...meta, base64: content.toString("base64") };
@@ -119,18 +143,30 @@ export async function remoteViewer(service, descriptor, environment, signal) {
       const { meta } = await client.call({ op: "settings", scope: command.scope, revision: settings.revision });
       return meta.settings ? apply(null, meta.settings) : refresh();
     }
-    const result = await client.call({ ...target, op: "command", command });
+    // The next command must not wait for these pixels. Commands leave in order
+    // and the worker runs them in order. Hold back only a view that falls behind.
+    while (outstanding >= maxOutstanding || bytes > backlog) {
+      await (room ??= Promise.withResolvers()).promise;
+      if (terminal || generation !== record.generation) return;
+    }
+    outstanding++;
+    void client.call({ ...target, op: "command", command })
+      .then(result => receive(result, id, generation))
+      .catch(drop)
+      .finally(() => { outstanding--; release(); });
+  }
+  function receive(result, id, generation) {
     if (terminal || generation !== record.generation) return;
     const { record: next, ...meta } = result.meta;
     if (next?.generation !== undefined && next.generation !== generation ||
         ["expired", "revoked", "controller", "private"].includes(meta.refused)) {
       frames.push({ type: "gecko", id, error: "expired" });
       waiting?.resolve();
-      return refresh();
+      return void refresh();
     }
     if (next && next.version >= record.version) record = next;
+    delivered = true;
     const raw = packet(meta, result.bytes).subarray(4);
-    if (bytes + raw.length > 32 * 1024 * 1024 || frames.length > 128) return close();
     bytes += raw.length;
     for (let at = 0; at < raw.length; at += 256 * 1024) {
       const slice = raw.subarray(at, at + 256 * 1024);

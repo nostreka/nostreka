@@ -26,6 +26,9 @@ const MAX_MESSAGE: usize = 75 * 1024 * 1024;
 const MAX_BINARY: usize = 48 * 1024;
 const MAX_NAME: usize = 512;
 const WINDOW: usize = 8;
+// Match the optional Browser receive window in shared/channel.mjs. Only the
+// device receives images. The broker keeps the default until we opt in.
+const IMAGE_WINDOW: usize = 64;
 const MAX_PENDING_BYTES: usize = 512 * 1024;
 const MAX_PENDING_FRAMES: usize = 128;
 
@@ -414,11 +417,16 @@ impl Channel {
         let _ = self.0.control.send(Control::Signaled(data));
     }
 
+    fn receives_images(&self) -> bool {
+        !self.0.route.host_side && self.0.route.service == "browser"
+    }
+
     /// `link.receive(packet)`: one frame from the relay or the direct path.
     pub fn receive(&self, packet: Vec<u8>) {
         let mut state = self.0.state.lock().unwrap();
+        let pending_limit = if self.receives_images() { 1024 * 1024 } else { MAX_PENDING_BYTES };
         if !self.live_locked(&state)
-            || state.pending_bytes + packet.len() > MAX_PENDING_BYTES
+            || state.pending_bytes + packet.len() > pending_limit
             || state.pending_frames >= MAX_PENDING_FRAMES
         {
             drop(state);
@@ -847,9 +855,10 @@ impl Channel {
             return self.accept_ack(&mut state, n, bytes[0]);
         }
         let incoming = state.lanes[lane].incoming;
+        let window = if lane == 1 && self.receives_images() { IMAGE_WINDOW } else { WINDOW };
         if (if lane == 1 { kind != 4 } else { kind != 1 && kind != 2 })
             || n == 0
-            || n as u64 > incoming as u64 + WINDOW as u64
+            || n as u64 > incoming as u64 + window as u64
         {
             return Err(Disconnected);
         }
@@ -986,7 +995,11 @@ impl Channel {
             state.keys = Some(keys);
         }
         let side = if self.0.route.host_side { "host" } else { "device" };
-        self.signal(&json!({ "hello": side }));
+        let mut hello = json!({ "hello": side });
+        if self.receives_images() {
+            hello["imageWindow"] = json!(IMAGE_WINDOW);
+        }
+        self.signal(&hello);
         Ok(())
     }
 

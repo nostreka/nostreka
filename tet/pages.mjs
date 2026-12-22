@@ -19,7 +19,10 @@ const remembering = ["zapami[eę]t", "pami[eę]ta[jć]", "nie zapom(?:nij|inaj)"
   "note that", "from now on"];
 const remembers = words(remembering);
 const asks = words([...remembering, "pami[eę]ci", "zapom(?:nij|inaj)", "sprostowanie", "poprawka", "pomy[łl]", "jednak",
-  "nie (?:mój|moja|moje|mam|mieszkam)", "to (?:by[łl]|jest)", "forget", "actually", "correction", "i meant", "that was", "no longer"]);
+  "nie (?:mój|moja|moje|mam|mieszkam)", "to (?:by[łl]|jest)", "forget", "actually", "correction", "i meant", "that was", "no longer",
+  "mam na imi[eę]", "nazywam si[eę]", "m[oó]w(?:cie)? (?:mi|do mnie)", "zwracaj(?:cie)? si[eę] do mnie", "my name is", "call me"]);
+// "Jestem Jan" or "I'm Jan": the person's name, said in passing.
+const introduces = /(?<!\p{L})(?:[Jj]estem|I'?m|I am)\s+\p{Lu}/u;
 const minute = 60_000;
 const edits = z.strictObject({
   remove: z.array(z.strictObject({ number: index, reason: z.enum(["outdated", "room"]) })),
@@ -44,8 +47,10 @@ What the person asks you to remember or confirms is their own statement: keep it
 when they call it fictional, hypothetical or an example. Add a claim for every fact they ask you to remember,
 to the end of a long list. A request not to keep one item leaves out that item only. Set asked when the
 person asked you to remember, note or keep the claim in mind, in any wording ("zapamiętaj", "zanotuj",
-"miej na uwadze", "od teraz pamiętaj"), or confirmed it. If a record lists withdrawn claims, the person
-removed them from memory: never add them again from that record, in any wording.
+"miej na uwadze", "od teraz pamiętaj"), or confirmed it. Always keep the person's own name and how they
+want to be addressed on about, however briefly or in passing they say it, and set asked for it.
+If a record lists withdrawn claims, the person removed them from memory: never add them again from that
+record, in any wording.
 Use dates, including when older history arrives late. A correction retracts the mistaken attribution.
 When the person retracts a memory, remove it. The quoted old claim is not new evidence.
 If a record has "corrects", it targets only the claim with that id, even if another has identical
@@ -499,8 +504,9 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
         sql.run`INSERT INTO tet_memory_corrections VALUES(${messageId}, ${correction})`;
         updates++;
       }
-      // A correction or a request to remember or forget only wakes the reader early. The nightly pass sees every message.
-      if (!enabled || !text || !asks.test(text)) return;
+      // A correction, a request to remember or forget, or the person's name only wakes the reader early.
+      // The nightly pass sees every message.
+      if (!enabled || !text || !asks.test(text) && !introduces.test(text)) return;
       sql.run`UPDATE tet_memory SET requested=requested+1`;
       // The person's new request gets an attempt at once, even while an earlier failure waits for its retry.
       retryAt = 0;

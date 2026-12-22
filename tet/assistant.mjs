@@ -867,8 +867,12 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       delete summary.changed;
       delete summary.note;
     }
+    // Seszat cuts a warm context to its budget without a marker, so a page that still does not fit waits. One too
+    // long for any warm turn comes whole with the next fresh session.
+    if (!fits(summary)) delete summary["Co u ciebie"];
     return { text: JSON.stringify(summary), matters: prev?.matters ?? [],
-      notificationId: summary.newEvents?.at(-1)?.id, pageDeferred: !summary["Co u ciebie"] };
+      notificationId: summary.newEvents?.at(-1)?.id, pageDeferred: !summary["Co u ciebie"],
+      rotate: !!delta["Co u ciebie"] && !fits({ "Co u ciebie": delta["Co u ciebie"] }) };
   }
 
   function configuredCatalog() {
@@ -1232,6 +1236,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         (delivered.eventId && notifications.findLast(n => n.eventId === delivered.eventId)?.id) ?? before.lastNotificationId,
       forceFresh: fresh ? (latest.forceFresh === before.forceFresh ? 0 : latest.forceFresh) : latest.forceFresh,
     });
+    if (delivered.rotate) invalidateSession();
     return { context: delivered.text, messageTail };
   }
 

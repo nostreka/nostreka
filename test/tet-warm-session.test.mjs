@@ -248,7 +248,8 @@ test("Tet invalidations survive a queued warm turn and check only read Seszat th
   assert.equal(h.sends.at(-1).freshContext, true);
 });
 
-// A full current page must not swallow an application event or a matter update during warm delivery.
+// A full current page must not swallow an application event or a matter update during warm delivery, and a page of asked
+// claims too long for the warm tail must come whole in a fresh session instead of being cut by Seszat's warm limit.
 test("memory pages follow the prefix, warm tail and Space access", async t => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000);
@@ -266,12 +267,13 @@ test("memory pages follow the prefix, warm tail and Space access", async t => {
     if (sessionState === "warm") assert.ok(Buffer.byteLength(context + messageTail) <= 2048);
     return JSON.parse(context || "{}");
   };
+  let asked = false;
   const publish = async (page, ...texts) => {
     h.lib.importConversation({ source: "chatgpt", environmentId: "home", threadId: randomUUID(), title: page,
       messages: [{ role: "user", author: "You", id: page, text: texts.join(" "), createdAt: "2026-04-04T11:00:00Z" }] }, { spaceId: space.id });
     h.home.client.rpc = async (_, { prompt }) => {
       const { records } = JSON.parse(prompt.split("\n").at(-1));
-      return { output: { remove: [], add: texts.map(text => ({ page, text, tentative: page === "current", asked: false, evidence: [records[0].number] })) } };
+      return { output: { remove: [], add: texts.map(text => ({ page, text, tentative: page === "current", asked, evidence: [records[0].number] })) } };
     };
     await assistant.pages.sync();
   };
@@ -296,6 +298,10 @@ test("memory pages follow the prefix, warm tail and Space access", async t => {
   assert.deepEqual(pending.flatMap(d => d["Co u ciebie"] ?? []), assistant.pages.view("personal").pages["Co u ciebie"]);
   assert.deepEqual(pending.flatMap(d => d.matters?.added ?? []).map(m => m.id), [reminder.id]);
   assert.deepEqual(await turn("warm"), {});
+  asked = true;
+  await publish("current", ...Array.from({ length: 3 }, (_, i) => i + "b".repeat(334)));
+  assert.deepEqual(await turn("warm"), {});
+  assert.deepEqual((await turn("fresh"))["Co u ciebie"], assistant.pages.view("personal").pages["Co u ciebie"]);
   h.lib.updateSpace(space.id, { visibleToOthers: false });
   const fresh = await turn("fresh");
   assert.deepEqual([fresh["O tobie"], fresh["Co u ciebie"]], [[], []]);

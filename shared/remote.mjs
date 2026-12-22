@@ -171,7 +171,7 @@ const homeMethods = new Set([
   "spaceStorageBindings", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder",
   "contact", "contactReference", "contactSearch", "contactFile", "searchSettings", "memoryPages", "contactMemory", "resolveGuidanceProposal", "contactWork", "writeMatter",
   "integrations", "resolveIntegrationAction",
-  "reminders", "changeReminder", "readNotification", "pause", "resume", "cancel", "watch", "helper",
+  "reminders", "changeReminder", "quietHours", "readNotification", "pause", "resume", "cancel", "watch", "helper",
   "reserve", "preparePost", "postOutcome", "sendTet", "respondTet", "stopTet", "cancelQueuedTet",
 ]);
 const homeDownloads = new Set(["contactFile", "openFile", "openSaved"]);

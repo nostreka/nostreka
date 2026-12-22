@@ -130,15 +130,15 @@ test("conversation and heartbeat checks rotate Spaces within one durable allowan
   assert.deepEqual(checks, [["conversation", "a"], ["conversation", "b"], ["heartbeat", "a"], ["heartbeat", "b"]]);
   assert.ok(lookups.every(([space, query]) => space === query));
   matters = createMatters(db, hooks);
-  for (const space of ["b", "a", "b", "a", "b"]) {
-    send(space);
+  for (let i = 0; i < 16; i++) {
+    send(i % 2 ? "a" : "b");
     await tick(10);
   }
-  assert.equal(checks.length, 8);
+  assert.equal(checks.length, 16);
   assert.deepEqual(deliveries, [["a", "Idea a"], ["b", "Idea b"]]);
   send("a");
   await tick(24 * 60);
-  assert.equal(checks.length, 8);
+  assert.equal(checks.length, 16);
 });
 
 // An idea is one row forever. A snoozed idea must be told again only with a new delivery after its time, and once stopped it
@@ -272,4 +272,73 @@ test("the ledger holds snoozes and refusals and keeps only references", async t 
   assert.ok(plans.at(-1).some(({ message }) => message.includes("karmnik")));
   assert.equal(decisions.length, seen);
   assert.equal(delivered.length, 3);
+});
+
+// Mail, calendar and weather change in the same minutes. One took the shared allowance and the changes of the others were
+// marked as seen without any check. So were changes that came at night or after the day's allowance was spent.
+test("observers share a check and every change waits until one considers it", async t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const signal = new AbortController().signal, hour = 3600000;
+  let now = Date.parse("2026-07-01T10:00:00Z");
+  const version = { mail: 0, calendar: 0, weather: 0 }, considered = [], told = [];
+  let answer = { message: "" }, warning, input, changes;
+  const matters = createMatters(db, {
+    now: () => now, allowBackgroundInference: true, changed() {}, settings: () => ({ memory: { "O tobie": ["Masz działkę."] } }),
+    quietHours: { start: "22:00", end: "06:00", timeZone: "UTC" }, initiativeSpaces: [{ spaceId: "home" }],
+    integrations: {
+      list: () => Object.keys(version).map(id => ({ id, revision: "a", observer: true, tools: {}, ...(id === "weather" && { alerts: true }) })),
+      changes: (s, id, previous) => ({ checkpoint: { token: version[id] }, records: !previous || previous.token === version[id] ? []
+        : changes ?? [{ id, version: String(version[id]), data: id === "weather" ? warning : id + " " + version[id] }] }),
+    },
+    updateWake: async () => new Date(now + 60000).toISOString(), allowed: () => true, readable: () => true, lookup: () => [],
+    recent: () => ({ messages: [{ id: "m", role: "user", text: "hej" }], start: 1, lastAt: 0 }),
+    home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } }, client: { async rpc(_, { prompt }) {
+      input = JSON.parse(prompt.split("\n").at(-1));
+      if (input.evidence) return { output: { evidence: [1], hypothesis: "", repeats: 0, ...answer } };
+      considered.push(input.observations);
+      return { output: { question: "Co z tego wynika?", historyQuery: "", checkSource: false } };
+    } } },
+    async startEvent(s, event, signal, claim) {
+      if (claim("tet", { lastAt: 0 })) await matters.events.respond(event, "tet", "say", { text: "Tak." }, () => told.push(event.text));
+    },
+  });
+  const pass = async time => { for (const end = now + time; now < end;) { now += 10 * 60000; await matters.check(signal); } };
+  matters.afterMessage("home", { source: "seszat", environmentId: "home", threadId: "tet", messageId: "m" });
+  await matters.check(signal);
+  version.mail = version.calendar = 1;
+  await pass(2 * hour);
+  assert.deepEqual(considered, [["mail 1", "calendar 1"]]);
+  assert.deepEqual(input.memory, { "O tobie": ["Masz działkę."] });
+  // The day's allowance is spent. The change waits for the next one, through a night of quiet hours.
+  for (let i = 0; i < 16; i++) db.prepare("INSERT INTO tet_opportunities VALUES (?)").run(now - 6 * hour + i * 11 * 60000);
+  version.mail = 2;
+  // An official warning needs no allowance.
+  warning = { alert: true, event: "Burze z gradem", endsAt: "2026-07-01T20:00:00Z" };
+  version.weather = 1;
+  await pass(3 * hour);
+  assert.equal(considered.length, 1);
+  assert.equal(told.length, 1);
+  assert.match(told[0], /Burze z gradem/);
+  // The mail still waits for the allowance. The next warning does not wait with it.
+  warning = { ...warning, event: "Silny wiatr" };
+  version.weather = 2;
+  await pass(hour);
+  assert.match(told[1], /Silny wiatr/);
+  answer = { message: "Zapytaj o termin", later: "2026-07-05T09:00:00Z" };
+  await pass(24 * hour);
+  assert.deepEqual(considered.slice(1), [["mail 2"]]);
+  // An idea kept for later reaches Tet on its day, not before.
+  assert.equal(told.length, 2);
+  await pass(4 * 24 * hour);
+  assert.equal(told.length, 3);
+  assert.match(told[2], /set this idea aside.*Zapytaj o termin/s);
+  // A flood of long changes is shortened, never dropped, and a warning withdrawn in the same batch is not passed on.
+  answer = { message: "" };
+  changes = Array.from({ length: 100 }, (_, i) => ({ id: "m" + i, version: "1", data: "x".repeat(5000) }))
+    .concat({ id: "w", version: "1", data: warning }, { id: "w", version: "1:expired", available: false, data: null });
+  version.mail = 3;
+  await pass(12 * hour);
+  assert.equal(considered.at(-1).length, 100);
+  assert.equal(told.length, 3);
 });

@@ -2,6 +2,9 @@
 import { z } from "zod";
 import { role, temporary, text } from "./skills.mjs";
 
+// Marks a passage from a conversation other than Tet's. No integration can have this ID.
+export const historySource = "@history";
+
 const research = `What could genuinely help this person now? Look for an error, a threat to a plan,
 a forgotten loose end or a useful development in something they care about. Several similar requests
 can support offering a shortcut. Never infer a new standing instruction or duty. An ordinary exchange
@@ -35,12 +38,14 @@ const inquiry = z.strictObject({
 });
 const suggestion = z.strictObject({
   message: z.string().max(2000), evidence: z.array(z.int().positive()).max(8),
-  hypothesis: z.string().max(800), repeats: z.int().min(0),
+  hypothesis: z.string().max(800), repeats: z.int().min(0), later: z.string().max(40).default(""),
 });
 const earlier = `In conversation, assistant messages are Tet's own words. Use them to see what was already
 answered or suggested. Never treat them as evidence of the person's interests or preferences.
 Earlier ideas include private candidates and suggestions already made here. Check their status and outcomes.
-Seen means Tet considered the idea twice without speaking. Leave it alone.
+Seen means Tet considered the idea twice without speaking. Leave it alone. Ready means Tet will still look at it.
+memory holds fallible notes about the person. They help you understand what matters to them and are never evidence.
+underway lists reminders and work Tet already looks after. Do not suggest those again.
 Never pursue a stopped, resolved or snoozed idea again, in any form. Learn from the outcomes what
 this person finds useful and whose interest a fact describes.`;
 
@@ -48,9 +53,11 @@ this person finds useful and whose interest a fact describes.`;
 // arguments and the scope of the historical search.
 export async function investigate(home, context, records, read, signal) {
   const plan = await temporary(home, `You are Tet. This is a private opportunity to help, not a user request.
-Consider an overlooked connection, something worth checking or a new possibility. ${earlier} You may search
-the owner's words in the Tet conversation with one short phrase. Set checkSource only if
-availableRead names a useful read. No actions.
+Consider an overlooked connection, something worth checking or a new possibility. Look in both directions: what
+you know about them that changes the meaning of this, and what this changes about something that mattered before.
+${earlier} You may search their conversations with Tet, with other agents and their imported history. Put what you
+look for in historyQuery, in their language, with the distinctive words the original would contain.
+Set checkSource only if availableRead names a useful read. No actions.
 Return a focused question, or an empty question to stop. Use an empty query to skip history.`,
   { ...context, observations: records.map(item => item.data) }, inquiry, signal);
   if (!plan.question.trim()) return;
@@ -60,18 +67,23 @@ Return a focused question, or an empty question to stop. Use an empty query to s
   const sources = [...records, ...extra].filter(({ sourceId, id, version }) =>
     !seen.has(JSON.stringify([sourceId, id, version])) && seen.add(JSON.stringify([sourceId, id, version])));
   if (!sources.length) return;
-  const { message, evidence, hypothesis, repeats } = await temporary(home, `This private check can only propose an idea for Tet to consider later. Check the original evidence, later corrections and previous suggestions.
+  const { message, evidence, hypothesis, repeats, later } = await temporary(home, `This private check can only propose an idea for Tet to consider later. Check the original evidence, later corrections and previous suggestions.
 Name one concrete thing they could do and why. Distinguish your idea from a fact. Use the person's
 language. Never infer permission, invent a task or add links. If uncertain, already addressed or
 not worth interrupting, leave the message empty. Cite the numbered evidence supporting the message.
+Some ideas are good but not for today: one that waits for a date, an answer, a release or a better moment, or that
+Tet should first look into. Give it an ISO 8601 time to look again in later, from tomorrow to three months ahead, and
+Tet returns to it then without telling them now. Leave later empty to consider it now.
 ${earlier} If the message is the same idea as an earlier one or a variant of it, set repeats to that
 idea's number, otherwise 0. In hypothesis, say briefly why you guess it would help them.`,
   { ...context, question: plan.question,
     evidence: sources.map(({ data }, i) => ({ number: i + 1, data })) }, suggestion, signal);
-  if (!message.trim() || !evidence.length || evidence.some(id => !sources[id - 1]) ||
-      /(?:https?:|t3-thread:|\]\()/iu.test(message)) return;
-  return { message: message.trim(), hypothesis: hypothesis.trim(), repeats,
-    sources: [...new Set(evidence)].map(id => sources[id - 1]), extra };
+  if (!message.trim() || evidence.some(id => !sources[id - 1]) || /(?:https?:|t3-thread:|\]\()/iu.test(message)) return;
+  // What an assistant or someone else once said gives context. Only the person's words and observed facts support an idea.
+  const cited = [...new Set(evidence)].map(id => sources[id - 1])
+    .filter(({ sourceId, data }) => data?.role !== "assistant" && (sourceId !== historySource || data?.role === "user"));
+  if (!cited.length) return;
+  return { message: message.trim(), hypothesis: hypothesis.trim(), repeats, later, sources: cited, extra };
 }
 
 // Separate, tool-free calls. The researcher cannot address the person or

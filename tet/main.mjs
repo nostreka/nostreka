@@ -27,6 +27,7 @@ async function main(path) {
   path = resolve(path);
   const tetDir = dirname(path);
   const config = readConfig(path);
+  config.quietHours ??= { start: "22:00", end: "08:00", timeZone: config.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone };
   const { port, socket, devices, bind = "127.0.0.1" } = config;
   if (bind !== "127.0.0.1" && (socket || bind !== "0.0.0.0")) {
     fail(400, "Use a private socket, loopback or a private HTTPS proxy for Tet.");

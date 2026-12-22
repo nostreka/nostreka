@@ -8,6 +8,7 @@ import { messageContext } from "./catalog.mjs";
 import { memoryContext } from "./conversations.mjs";
 import { createIntegrations } from "./integrations.mjs";
 import { createKata } from "./kata.mjs";
+import { searchTerms } from "../client/search.mjs";
 import { readAttachment } from "../client/transcript.mjs";
 import { answerWork, workFile, workResult } from "./jobs.mjs";
 import { ownsThread } from "./lineage.mjs";
@@ -22,6 +23,7 @@ import {
   migrateLegacyLocalGuidance,
 } from "../shared/owner-library.mjs";
 import { createSkills, evaluateAgentGuidanceEdit, remembering, role } from "./skills.mjs";
+import { historySource } from "./observer.mjs";
 import { parseCall, tools } from "./tools.mjs";
 
 const agentId = "tet";
@@ -68,7 +70,7 @@ function diffById(prev = [], next = []) {
   return { ...(added.length && { added }), ...(changed.length && { changed }), ...(removed.length && { removed }) };
 }
 
-export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers, catalog, conversation, memory, work, config, changed, call, control, tasks = null, homeDir = null, builtins }) {
+export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers, catalog, conversation, memory, work, config, quietHours = config.quietHours, setQuietHours, changed, call, control, tasks = null, homeDir = null, builtins }) {
   const sql = db.createTagStore();
   const now = config.now ?? Date.now;
   const sessionIdleMs = config.sessionIdleMs ?? DEFAULT_SESSION_IDLE_MS;
@@ -531,39 +533,86 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     return lib.canRead(s, ref);
   }
 
-  // Search the owner's words in the Tet conversation accessible to Space s.
+  // Whether Space s may read a post of the Tet conversation, by the Space it was made in.
+  const readablePost = (s, threadId) => id => !!sql.get`SELECT 1 FROM tet_posts p JOIN lib_access a ON a.source=p.spaceId
+    WHERE a.reader=${s} AND p.threadId=${threadId} AND p.kind='tet' AND p.messageId=${id}`;
+
+  // What a private check finds by meaning and words in everything Tet may read from Space s: the Tet
+  // conversation, the person's other threads and imported history.
   async function lookup(s, query, signal) {
     const thread = conversation.contact();
-    if (!thread) return [];
-    const reader = lib.spaces().find(space => space.id === s);
-    if (!reader || reader.archived) return [];
-    const readable = new Set(lib.spaces()
-      .filter(space => space.id === s || (reader.seesOthers && space.visibleToOthers))
-      .map(space => space.id));
-    const { hits } = await memory.search("personal", query, { thread, visibleThreads: [thread], signal });
+    if (!thread || !lib.spaces().some(space => space.id === s && !space.archived)) return [];
+    const terms = searchTerms(query).filter(term => term.length > 1).slice(0, 8);
+    if (!terms.length) return [];
+    const { passages } = await memory.history(s, terms, { signal, question: query, visibleThreads: [thread], workHosts: true,
+      contact: thread, canReadPost: readablePost(s, thread.threadId) });
     const found = [];
-    for (const { ref, role, text } of hits) {
-      if (ref.source !== "seszat" || role !== "user" || !ref.messageId || !conversation.isContact(ref)) continue;
-      const post = sql.get`SELECT p.spaceId, r.length, r.digest FROM tet_requests r
-        JOIN tet_posts p ON p.messageId=r.messageId
-        WHERE r.messageId=${ref.messageId} AND p.kind='tet' AND p.threadId=${ref.threadId}`;
-      if (!post || !readable.has(post.spaceId)) continue;
-      const words = text.slice(0, post.length);
+    for (const { ref, role: from, author, text, title, createdAt } of passages.filter(row => row.match && row.ref.messageId && row.ref.source !== "library")) {
+      // Another agent or a guest can write into the person's threads. Only their own words are theirs.
+      const role = from === "user" && author && !["User", "You"].includes(author) ? "other" : from;
+      if (!conversation.isContact(ref)) {
+        // A restored Tet conversation mixes Spaces. Only the person's signed words from a Space open to this one count.
+        const words = ref.source === "backup" ? backupWords(s, ref)?.slice(0, 1100) : text;
+        if (words) found.push({ sourceId: historySource, id: JSON.stringify(ref), version: digest([ref, createdAt]), data: { role, title, at: createdAt, text: words } });
+        continue;
+      }
+      // Only the person's signed words from the Tet conversation, as they wrote them.
+      const post = role === "user" && sql.get`SELECT length,digest FROM tet_requests WHERE messageId=${ref.messageId}`;
+      if (!post) continue;
+      const words = (await catalog.message("personal", ref)).text.slice(0, post.length);
       if (digest(words) !== post.digest) fail(409, "History changed.");
-      found.push({ sourceId: ref.threadId, id: ref.messageId, version: post.digest,
-        data: { role, text: words.slice(0, 2000) } });
-      if (found.length === 5) break;
+      found.push({ sourceId: ref.threadId, id: ref.messageId, version: post.digest, data: { role, at: createdAt, text: words.slice(0, 2000) } });
     }
-    return found;
+    return found.slice(0, 8);
+  }
+
+  // A restored conversation sits in Personal, and each message keeps the Space it was written in.
+  function backupWords(s, ref) {
+    const { post, text } = lib.open("personal", ref, { before: 0, after: 0 })?.messages[0] ?? {};
+    const words = post && spaceOpen(s, post.spaceId) ? text.slice(0, post.length) : undefined;
+    return words && digest(words) === post.digest ? words : undefined;
+  }
+
+  // The words of a cited message outside the Tet conversation. Undefined while its computer is away.
+  async function historyText(s, ref, signal) {
+    if (ref.source === "backup") return backupWords(s, ref);
+    if (ref.source !== "seszat") return lib.open(s, ref, { before: 0, after: 0 })?.messages[0]?.text;
+    const host = readers.get(ref.environmentId);
+    if (!host?.ready || !granted(host)) return;
+    const found = await host.client.threads.readMessageContext({ threadId: ref.threadId, messageId: ref.messageId, before: 0, after: 0 }).catch(() => null);
+    signal?.throwIfAborted();
+    return found?.target?.text;
+  }
+
+  const spaceOpen = (s, source) => !!sql.get`SELECT 1 FROM lib_access WHERE reader=${s} AND source=${source}`;
+
+  // An assignment to a Space outlives the grant of the computer it is on, so check both. A computer that is
+  // away cannot confirm a thread without an assignment, which belongs to Personal. That alone withdraws nothing.
+  function readableHistory(s, ref) {
+    if (ref.source === "backup") return backupWords(s, ref) !== undefined;
+    if (ref.source !== "seszat") return lib.canRead(s, ref);
+    const host = readers.get(ref.environmentId);
+    if (!granted(host)) return false;
+    // Just after a reconnect the list of threads is still the one from the old connection.
+    if (host.ready && host.lineage?.config === host.config) return lib.canRead(s, ref);
+    const thread = JSON.stringify(liveRef(ref.environmentId, ref.threadId));
+    const removed = key => sql.get`SELECT 1 FROM lib_removed WHERE key=${key}`;
+    if (removed(thread) || removed(JSON.stringify(ref))) return false;
+    // A delegated thread follows its parent, which this home remembers from indexing.
+    let root = thread;
+    for (let depth = 0, parent; depth < 20 && (parent = sql.get`SELECT parent FROM tet_delegations WHERE thread=${root}`?.parent); depth++) {
+      if (removed(parent)) return false;
+      root = parent;
+    }
+    return spaceOpen(s, lib.spaceOf(JSON.parse(root), { requireAssignment: true }) ?? "personal");
   }
 
   // Whether Space s may read an idea's sources now: Tet conversation messages by the Space each was
-  // posted in, with the same switches as search, and integrations by their current grant.
+  // posted in, other messages with the same switches as search, and integrations by their current grant.
   function ideaReadable(s, evidence) {
     const thread = conversation.contact()?.threadId;
-    return evidence.every(({ source, id }) => source === "conversation"
-      ? !!thread && !!sql.get`SELECT 1 FROM tet_posts p JOIN lib_access a ON a.source=p.spaceId
-          WHERE a.reader=${s} AND p.threadId=${thread} AND p.kind='tet' AND p.messageId=${id}`
+    return evidence.every(({ source, id }) => source === "conversation" ? !!thread && readablePost(s, thread)(id)
+      : source === historySource ? readableHistory(s, JSON.parse(id))
       : integrations.list(s).some(row => row.id === source));
   }
 
@@ -582,6 +631,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
           if (post && found.role === "user" && digest(words) === post.digest && item.version === post.digest) text = words.slice(0, 2000);
         } catch { signal.throwIfAborted(); }
       }
+      if (item.source === historySource && ideaReadable(s, [item])) text = (await historyText(s, JSON.parse(item.id), signal))?.slice(0, 2000);
       sources.push({ source: item.source, id: item.id, ...(item.source !== "conversation" || text ? text && { text } : { available: false }) });
     }
     // Decide on access as it is now, just before returning.
@@ -672,7 +722,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   }
 
   const matters = createMatters(db, {
-    home, integrations, changed, deliver, storeFiles, startEvent, eventResult, allowed, jobResult, recent, quietHours: config.quietHours,
+    home, integrations, changed, deliver, storeFiles, startEvent, eventResult, allowed, jobResult, recent, quietHours,
     contact: () => conversation.contact(),
     forgetFiles: id => conversation.forgetFiles(resultPrefix(id)),
     lookup, initiativeSpaces: config.initiativeSpaces, taskReviews, readable: ideaReadable, now,
@@ -688,7 +738,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     jobInSpace: (s, ref) => lib.spaceOf(ref) === s && spaceExists(s),
     dormant: s => !!lib.spaces().find(space => space.id === s)?.archived,
     allowBackgroundInference: config.allowBackgroundInference === true,
-    settings: s => skills.snapshot(s).context, updateWake: () => watches.updateWake(),
+    settings: s => ({ ...skills.snapshot(s).context, memory: pages.view(s).pages }), updateWake: () => watches.updateWake(),
   });
   const threads = agentThreads({ readers, work, lib, conversation, matters });
   // Result copies go with their source: the Tet conversation, or the matter's thread, as the library forgets it.
@@ -704,6 +754,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   // Integration actions carry their receipts, so an approval or a decline on a card reaches Tet's next turn.
   function spaceState(s) {
     return { space: lib.spaces().find(space => space.id === s).name, initiative: matters.initiative(s), people: people.list(s),
+      ...(quietHours && { quietHours: quietHours.start === quietHours.end ? "off" : quietHours.start + "–" + quietHours.end }),
       integrations: integrations.list(s).map(({ id, name, observer, needsSignIn }) => ({ id, name, observer, needsSignIn })),
       releaseFeeds: watches.feeds, workHosts: work.list(), matters: matters.list(s),
       actions: integrations.actions(spaceId => spaceId === s, 10).filter(row => row.spaceId === s).map(({ id, summary, status, outcome }) =>
@@ -736,6 +787,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       "Co u ciebie": state["Co u ciebie"],
       ...(followUp && { followUp }),
       initiative: state.initiative,
+      quietHours: state.quietHours,
       people: state.people,
       integrations: state.integrations,
       releaseFeeds: state.releaseFeeds,
@@ -775,7 +827,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     if (promisesDelta) delta.openPromises = promisesDelta;
     const actionsDelta = diffById(prev?.actions, next.actions);
     if (actionsDelta) delta.actions = actionsDelta;
-    for (const key of ["initiative", "people", "integrations", "releaseFeeds", "workHosts"]) {
+    for (const key of ["initiative", "quietHours", "people", "integrations", "releaseFeeds", "workHosts"]) {
       if (JSON.stringify(prev?.[key] ?? null) !== JSON.stringify(next[key] ?? null)) {
         delta[key] = next[key];
       }
@@ -1077,7 +1129,11 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         helpers, space: s, beforeCall() { check(s, ref, signal); checkLatest(ref); },
       });
       case "ask_person": case "answer_person": return subject.commit(ref.threadId, commandId);
-      case "initiative": return matters.setInitiative(s, ref, args.action);
+      case "initiative": {
+        if (args.action !== "quiet_hours") return matters.setInitiative(s, ref, args.action);
+        const { start, end, timeZone } = setQuietHours({ start: args.start, end: args.end });
+        return { start, end, timeZone };
+      }
       case "watch_release": return watches.create({ spaceId: s, ref, feedId: subject.id, agreement: words, confirmed: true });
       case "change_matter":
         if (subject.kind === "idea") return matters.ideas.change(s, subject.id, args);
@@ -1247,8 +1303,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       const agent = await register();
       check(s, ref, signal);
       if (name === "say") checkLatest(ref);
-      return matters.events.respond(event, threadId, name, args, message => agent.say(threadId, message),
-        name === "defer" && newerMessage(ref));
+      return matters.events.respond(event, threadId, name, args, message => agent.say(threadId, message));
     }
     if (event && name === "write_to_matter" && (event.kind !== "matter" || subject !== args.id || args.answer || args.answers)) {
       fail(403, "Only the person can request this write.");
@@ -1333,9 +1388,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       case "person_request": return people.request(s, threadId, args.messageId);
       case "search_history": {
         const result = await memory.history(s, args.terms, { signal, question: args.question, visibleThreads, workHosts: true,
-          contact: ref, canReadPost: id => !!sql.get`SELECT 1 FROM tet_posts p
-            JOIN lib_access a ON a.source=p.spaceId WHERE a.reader=${s}
-            AND p.threadId=${threadId} AND p.kind='tet' AND p.messageId=${id}` });
+          contact: ref, canReadPost: readablePost(s, threadId) });
         recordReadThreads(result.passages.map(row => row.ref));
         return result;
       }

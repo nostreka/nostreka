@@ -17,10 +17,12 @@ import { createEmbeddings } from "./embeddings.mjs";
 import { createMemory } from "./memory.mjs";
 import { createFollowUps } from "./schedules.mjs";
 import { tetNotifier } from "./notifier.mjs";
+import { createQuietHours } from "./quiet-hours.mjs";
 import { proxyTasksRpc } from "./tasks.mjs";
 import { filterAgentEntries } from "../shared/agent-files.mjs";
 import { parseCall } from "./tools.mjs";
 import { createUpdateMonitor } from "./updates.mjs";
+import { isQuietTime } from "./watch-guidance.mjs";
 import { workHosts } from "./work-hosts.mjs";
 
 // A home serves one person. The database, SDK credentials and schedules never
@@ -60,12 +62,19 @@ export function checkedGuidanceContext(lib, spaceId, contact, work) {
 }
 
 export function createHome(path, config, onChanged = () => {}, tasks = null) {
-  const { owner, homeEnvironmentId, feeds, quietHours, allowBackgroundInference } = config;
+  const { owner, homeEnvironmentId, feeds, allowBackgroundInference } = config;
   if (!config.hosts?.some(h => h.environmentId === homeEnvironmentId) ||
       new Set(config.hosts.map(h => h.environmentId)).size !== config.hosts.length) {
     fail(400, "Configure one owner and a unique home host.");
   }
   const db = openHomeDatabase(path, config);
+  const quietHours = createQuietHours(db, config.quietHours, config.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
+  function setQuietHours(next) {
+    quietHours.set(next);
+    void watches.updateWake().catch(() => {});
+    changed();
+    return quietHours;
+  }
   let watches, assistant, updates, notifier;
   const changed = () => {
     notifier?.sync();
@@ -227,7 +236,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
   const memory = createMemory({ lib, hosts: readers, home, embeddings });
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed });
   const helpers = createDynamicHelpers(db, { home, lib, projectDocumentOp, changed });
-  assistant = createAssistant(db, { home, hosts, readers, lib, helpers, catalog, conversation, memory, work, config, changed, call, control, tasks, homeDir: config.homeDir ?? dirname(path) });
+  assistant = createAssistant(db, { home, hosts, readers, lib, helpers, catalog, conversation, memory, work, config, quietHours, setQuietHours, changed, call, control, tasks, homeDir: config.homeDir ?? dirname(path) });
   updates = createUpdateMonitor(db, {
     home,
     work,
@@ -261,6 +270,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       return Boolean(personal?.seesOthers && spaces.find(row => row.id === spaceId)?.visibleToOthers);
     },
     isEventRun: runId => !!eventRun.get(runId),
+    quiet: () => isQuietTime(quietHours, (config.now ?? Date.now)()),
     send: message => work.notify(message),
     ...(config.now && { now: config.now }),
   });
@@ -928,6 +938,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           unreadEvents: watches.unreadEvents(), memoryRevisions, feeds: watches.feeds, available: home.ready };
       }
       case "reminders": return reminders();
+      case "quietHours": return p.start === undefined && p.end === undefined ? quietHours : setQuietHours(p);
       case "panel": {
         const [panel, local, releaseHelpers, remote] = await Promise.all([
           watches.panel(s), home.tetOnly ? { jobs: [] } : conversation.jobs(s, signal), watches.helpers.status(s), work.jobs(s, signal),

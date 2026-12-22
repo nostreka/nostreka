@@ -235,8 +235,13 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   async function openReply({ archive, space }, environmentId, threadId, signal) {
     const route = { environmentId, threadId, ...modes(environmentId) };
     target(route);
-    const { value: { id } } = await post("open", { ...route, archive }, signal);
+    let { value } = await post("open", { ...route, archive }, signal);
+    const { id } = value;
     Object.assign(views.get(id), { reserved: true, space });
+    // An existing thread takes a message only once its model is known.
+    for (let { loading } = value.state; threadId && loading; loading = value.state?.loading ?? loading) {
+      ({ value } = await post("poll", { id, after: value.version, seen: value.revision }, signal));
+    }
     return id;
   }
 
@@ -263,6 +268,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         for (const { name, mime, size, ref } of contextFiles) {
           if (size > left) {
             context.notAttached[mime.startsWith("image/") ? "pictures" : "otherFiles"]++;
+            const { files: names } = context.entries.findLast(entry => entry.files.includes(name));
+            names.splice(names.indexOf(name), 1);
             continue;
           }
           left -= size;

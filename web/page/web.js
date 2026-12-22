@@ -260,6 +260,10 @@ function clearDraft(key) {
 
 function edit(next) {
   if (view.pending && !view.pending.edited) saveSend(view, { ...view.pending, edited: true });
+  storeDraft(next);
+}
+
+function storeDraft(next) {
   drafts.set(view.draft, { content: next, choice: view.choice, grant: view.route.grant,
     answers: view.answers, cursor: view.cursor });
   if (portal) {
@@ -278,7 +282,8 @@ function edit(next) {
 }
 
 // An unsent reply to an imported chat survives a reload of a trusted browser, sealed like a Space document.
-// The chat keeps one sealed draft, also after a work host continues it.
+// The chat keeps one draft together with its unconfirmed send, also after a work host continues it.
+// Only an answer from the engine that this exact text arrived removes them.
 function replyScope(archive) {
   const route = { mode: "thread", originRef: archive };
   try { portal.target(route); } catch { return; }
@@ -888,10 +893,13 @@ async function recoverSend(active) {
     const { value } = await post("call", { id: active.id, method: "sendOutcome", params: pending.checkpoint },
       active.controller.signal);
     if (!value) throw uncertain();
-    if (view !== active || pending !== active.pending) return;
+    // Text typed meanwhile is a new message.
+    if (view === active) publish({ type: "flushDraft" });
+    if (view !== active || pending.checkpoint !== active.pending?.checkpoint) return;
+    const { edited } = active.pending;
     saveSend(active, null);
     if (pending.method === "startWork") return value;
-    if (pending.method === "send" && !pending.edited) {
+    if (pending.method === "send" && !edited) {
       edit({ text: "" });
       publish({ type: "draft", draft: draft() });
     }
@@ -925,13 +933,13 @@ async function submit(active, method, params, call) {
   if (active.sending || active.checking) throw uncertain();
   const operationId = crypto.randomUUID();
   // An unconfirmed reply to an imported chat goes out again under its own IDs, so the host can only accept it once.
-  const previous = continuing(active) && active.pending?.checkpoint && !active.pending.edited ? active.pending : null;
+  const previous = active.sealed && active.pending?.checkpoint && !active.pending.edited ? active.pending : null;
   saveSend(active, previous ?? { operationId, method, grant: active.route.grant });
   active.sending = true;
   let prepared = false;
   try {
     const checkpoint = await call("prepareSend", { operationId, method, targetEnvironmentId: params.targetEnvironmentId,
-      ...(continuing(active) && { repeat: previous?.checkpoint, bytes: params.files.reduce((sum, { file }) => sum + file.size, 0) }) });
+      ...(active.sealed && { repeat: previous?.checkpoint }), ...(continuing(active) && { bytes: params.files.reduce((sum, { file }) => sum + file.size, 0) }) });
     if (checkpoint.operationId !== operationId || !opening.hidden) throw new DOMException("View changed", "AbortError");
     prepared = true;
     saveSend(active, { ...active.pending, operationId, checkpoint });
@@ -945,7 +953,7 @@ async function submit(active, method, params, call) {
       throw error;
     }
     active.sending = false;
-    if (continuing(active)) return await settle(active, error, previous, call);
+    if (active.sealed) return await settle(active, error, previous, call);
     const result = await recoverSend(active);
     if (result) return result;
     throw uncertain();
@@ -1059,12 +1067,6 @@ function autoTiersKey(environmentId) {
   return slot + ".autoTiers." + environmentId;
 }
 
-// The message can have arrived before the reload. Then only its thread is left to show.
-function keepReply({ draft, route }, { text, pending }, messages) {
-  if (messages.some(message => message.id === pending?.checkpoint?.messageId)) return;
-  drafts.set(draft, { ...drafts.get(draft), content: { ...drafts.get(draft)?.content, text }, grant: route.grant });
-}
-
 function modes(environmentId) {
   return { chatModes: JSON.parse(localStorage.getItem(chatModesKey(environmentId)) || "{}"),
     autoTiers: JSON.parse(localStorage.getItem(autoTiersKey(environmentId)) || "{}") };
@@ -1164,22 +1166,16 @@ async function open(route, { reconnect = false, background = reconnect } = {}) {
   view = { route, id: value.id, controller: new AbortController(), draft: draftKey(route), choice: saved.choice,
     fromTet, sealed,
     binary: value.binary === true, checkpoint: value.checkpoint === true, archive };
-  if (kept) keepReply(view, kept, value.state.messages);
+  if (view.checkpoint) view.pending = JSON.parse(sessionStorage.getItem(sendKey(view)) || "null") ?? kept?.pending;
+  if (kept) drafts.set(view.draft, { ...saved, content: { ...saved.content, text: kept.text }, grant: route.grant });
   // Bind answers and their File objects to the same in-memory account, grant and
   // conversation as the message. A channel reconnect replaces only the view.
   if (portal) {
     view.answers = saved.answers ?? new Map();
     view.cursor = saved.cursor ?? {};
-    if (!saved.answers) edit(draft());
+    if (!saved.answers) storeDraft(draft());
   }
-  if (view.checkpoint) {
-    view.pending = JSON.parse(sessionStorage.getItem(sendKey(view)) || "null");
-    if (route.originRef && kept?.pending?.checkpoint) {
-      view.pending ??= kept.pending;
-      sealReply(view);
-    }
-    if (view.pending && !view.pending.checkpoint) saveSend(view, null);
-  }
+  if (view.pending && !view.pending.checkpoint) saveSend(view, null);
   sessionStorage.setItem(slot + ".route", JSON.stringify(route));
   if (route.mode === "space" || location.hash.startsWith("#space/")) {
     history.replaceState(null, "", location.pathname + location.search + (route.mode === "space" ? "#space/" + route.spaceId : ""));

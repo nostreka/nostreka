@@ -68,13 +68,18 @@ function workHost(t) {
           return { thread: { id: threadId }, target: { role: "user", messageId } };
         },
       } } };
-  const app = workspace({ hosts: new Map([[environmentId, host]]), emit() {}, pickedFile: file => file,
+  const latest = new Map();
+  const work = { host, created, sent, list, latest, slow: false };
+  const message = ({ messageId, text }, threadId) => ({ id: messageId, role: "user", text, files: [], ref: { source: "seszat", environmentId, threadId, messageId } });
+  work.app = workspace({ hosts: new Map([[environmentId, host]]), pickedFile: file => file,
+    emit(type, { id, update }) { if (type === "view" && update.state) latest.set(id, update.state); },
     followThread(_, threadId, focus, update) {
-      queueMicrotask(() => update({ messages: [], requests: [], modelSelection: { instanceId: "codex", model: "example" } }));
+      const messages = () => [...created.map(c => c.initialMessage), ...sent.map(([, m]) => m)].map(m => message(m, threadId));
+      setTimeout(() => update({ messages: messages(), requests: [], modelSelection: { instanceId: "codex", model: "example" } }), work.slow ? 15 : 0);
       return { threadId, stop() {}, projection: () => null, older() {} };
     } });
-  t.after(() => app.dispose());
-  return { host, app, created, sent, list };
+  t.after(() => work.app.dispose());
+  return work;
 }
 
 // Runs the portal itself against a real home and the shared conversation code of a work host.
@@ -92,7 +97,13 @@ async function openPortal(t, { tet, work }) {
       if (data.threadId && !host.threads.has(data.threadId)) throw Object.assign(new Error(), { status: 404 });
       const id = randomUUID();
       const view = await app.open({ ...data, id });
-      return { id, version: 1, state: wire(view), navigation: await toHost("navigation"), revision: randomUUID() };
+      // As the web host does, wait briefly for a quick history.
+      await delay(5);
+      return { id, version: 1, checkpoint: true, state: wire(work.latest.get(id) ?? view), navigation: await toHost("navigation"), revision: randomUUID() };
+    }
+    if (action === "poll") {
+      await delay(5);
+      return { id: data.id, version: 2, state: work.latest.has(data.id) ? wire(work.latest.get(data.id)) : undefined };
     }
     if (action === "close") return app.close(data.id);
     if (data.method === "sendOutcome" && state.lose === "all") throw Object.assign(new Error("Offline"), { status: 503 });
@@ -134,37 +145,30 @@ async function openPortal(t, { tet, work }) {
   return { portal, state, sealed: new Map(), rearchive };
 }
 
-// One browser tab with the page's own code for drafts and sending. A reload keeps only what was sealed.
+// One browser tab running the page's own code for opening, drafts and sending. A reload keeps only what was sealed.
 function tab({ portal, sealed, state }) {
   const web = readFileSync(new URL("../build/seszat/web/page/web.js", import.meta.url), "utf8");
-  const names = "draft|edit|replyScope|sealReply|sendKey|saveSend|recoverSend|submit|settle|keepReply";
+  const names = "draftKey|draft|edit|storeDraft|keepReply|replyScope|sealReply|sendKey|saveSend|recoverSend|submit|settle|modes|chatModesKey|autoTiersKey|openArchive|open";
   const code = [...web.matchAll(new RegExp(`^(?:async )?function (?:${names})\\([\\s\\S]*?^}|^const (?:uncertain|continuing) = [\\s\\S]*?;$`, "gm"))].join("\n");
-  const memory = {}, drafts = new Map();
-  const page = runInNewContext(code + `
-    async function show(route) {
-      portal.target(route);
-      const scope = replyScope(route.archive ?? route.originRef);
-      const kept = await replyDraft(scope);
-      const { value } = await portal.post("open", route);
-      view = { route, id: value.id, state: value.state, checkpoint: true, sealed: scope, draft: "draft", controller: new AbortController() };
-      state.view = view;
-      if (kept) keepReply(view, kept, value.state.messages);
-      if (route.originRef) view.pending = kept?.pending;
-      return value.state;
-    }
-    function send(files = []) {
+  const memory = {}, element = {};
+  const storage = { getItem: k => memory[k] ?? null, setItem: (k, v) => { memory[k] = v; }, removeItem: k => delete memory[k] };
+  return runInNewContext(code + `
+    function update(data) { view.state = current = data.state; state.view = view; }
+    async function show(route) { await open(route); return view.state; }
+    function send() {
       const active = view;
-      return submit(active, "send", { text: draft().text, files }, async (method, params, operationId) =>
-        (await portal.post("call", { id: active.id, method, params, operationId })).value).then(sent => { edit({ text: "" }); return sent; });
+      return submit(active, "send", { text: draft().text, files: [] }, async (method, params, operationId) =>
+        (await post("call", { id: active.id, method, params, operationId })).value).then(sent => { edit({ text: "" }); return sent; });
     }
-    ({ show, send, type: text => edit({ text }), text: () => draft().text })`, { portal, state, crypto, AbortController, DOMException, structuredClone,
-    view: null, drafts, slot: "slot", login: "browser", opening: { hidden: true }, t: en => en, report() {}, publish() {},
-    post: portal.post, sessionStorage: { getItem: k => memory[k] ?? null, setItem: (k, v) => { memory[k] = v; }, removeItem: k => delete memory[k] },
+    ({ show, send, type: text => edit({ text }), text: () => draft().text })`, { portal, state, crypto, AbortController, DOMException,
+    view: null, current: null, lastThread: null, generation: 0, opened: true, choosingHost: false, drafts: new Map(), slot: "slot", login: "browser",
+    opening: { hidden: true }, t: en => en, report() {}, publish() {}, browse() {}, observe() {}, observeArchive() {}, get: () => element,
+    pause: ms => new Promise(resolve => setTimeout(resolve, ms)), post: portal.post, location: { hash: "" }, history: {},
+    sessionStorage: storage, localStorage: storage,
     async replyDraft(scope, value) {
       if (value === undefined) return sealed.has(scope) ? JSON.parse(sealed.get(scope)) : null;
       if (value) sealed.set(scope, JSON.stringify(value)); else sealed.delete(scope);
     } });
-  return page;
 }
 const chat = () => ({ mode: "thread", originRef: archive });
 const texts = ({ created, sent }) => [...created.map(c => c.initialMessage), ...sent.map(([, m]) => m)].map(m => m.text.split("\n")[0]);
@@ -195,6 +199,7 @@ test("two tabs replying at once share one thread and each text is sent once", { 
   assert.deepEqual(payload.entries.map(e => e.text), Array.from({ length: 12 }, (_, i) => "Wpis " + (i + 2)));
   assert.deepEqual(initialMessage.attachments.map(f => f.name), ["zdjecie-12.png"]);
   assert.deepEqual(payload.notAttached, { pictures: 5, otherFiles: 0 });
+  assert.deepEqual(payload.entries.flatMap(e => e.files), ["zdjecie-12.png"]);
 
   const { threads } = exchanges.portalNavigation([{ route: {}, nav: { environments: [], threads: [{ ...live(), title: "Nowy" }] } }],
     [{ route: {}, nav: { home: true, homeId: "home", spaces: [{ id: "personal" }], history: [{ ref: archive, title: "Pomidory",
@@ -228,6 +233,57 @@ test("an unconfirmed reply is sent once, also after a reload", { timeout: 20_000
   const continued = tab(portal);
   await continued.show({ environmentId: "laptop", threadId, archive });
   assert.equal(continued.text(), "Dopisz jeszcze");
+});
+
+async function lostReply(t, { slow }) {
+  const { tet, live } = importedHome(t);
+  const work = workHost(t);
+  const portal = await openPortal(t, { tet, work });
+  return { work, portal,
+    async lose(text) {
+      const page = tab(portal);
+      await page.show(chat());
+      page.type(text);
+      portal.state.lose = "all";
+      await assert.rejects(page.send(), /No confirmation/);
+      work.list();
+      work.slow = slow;
+      return page;
+    },
+    async reload() {
+      const page = tab(portal);
+      await page.show({ environmentId: "laptop", threadId: live().threadId, archive });
+      await delay(20);
+      return page;
+    } };
+}
+
+// Catches a reload into the continuation that forgets which message is unconfirmed while its history still loads.
+test("the continuation settles an unconfirmed reply before its history loads", { timeout: 20_000 }, async t => {
+  const { work, portal, lose, reload } = await lostReply(t, { slow: true });
+  await lose("Pierwsza");
+  const unknown = await reload();
+  assert.equal(unknown.text(), "Pierwsza");
+  portal.state.lose = false;
+  await unknown.send();
+  assert.deepEqual(texts(work), ["Pierwsza"]);
+
+  await lose("Druga");
+  portal.state.lose = false;
+  assert.equal((await reload()).text(), "");
+  assert.equal(portal.sealed.size, 0);
+  assert.deepEqual(texts(work), ["Pierwsza", "Druga"]);
+});
+
+// Catches a reload that deletes text written after the unconfirmed message, once the history shows that message.
+test("text written after an unconfirmed reply survives a reload", { timeout: 20_000 }, async t => {
+  const { work, portal, lose, reload } = await lostReply(t, { slow: false });
+  (await lose("Pierwsza")).type("NEW");
+  portal.state.lose = false;
+  const page = await reload();
+  assert.equal(page.text(), "NEW");
+  await page.send();
+  assert.deepEqual(texts(work), ["Pierwsza", "NEW"]);
 });
 
 // Catches personal instructions reaching an isolated Space, and a reply slipping into an archived one.

@@ -286,6 +286,11 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const list = established ? null :
       await threads.list({ includeArchived: true, includeOlderSettled: true });
     const create = list !== null && !list.some(row => row.id === threadId);
+    // The thread is there although its start was never confirmed. Unless its message is missing, the work already runs.
+    const landed = kind === "work" && !create && await outcome(s, { kind, commandId }, signal).catch(error => {
+      if (error?._tag === "SeszatMessageNotFoundError") return null;
+      throw error;
+    });
     const automatic = kind === "tet" || kind === "work";
     const queue = kind === "tet" ? !create : params.queue;
     const modelSelection = automatic || targetRunId ? undefined : params.modelSelection;
@@ -334,7 +339,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       freshContext, delivery: targetRunId ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
     try {
       if (kind === "tet") await assistant.dispatchTurn(s, fresh, dispatch, { commandId });
-      else await dispatch(false);
+      else if (!landed) await dispatch(false);
     } catch (error) {
       signal.throwIfAborted();
       if (!applicationAgentId || error.status) throw error;

@@ -770,9 +770,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         : work.call(ref.environmentId, "answer", { ...target, space: s, response }, signal);
     },
     recoverJob, taskHost, taskBrief, control,
-    // This computer may already have the thread although its answer was lost. A remote host checks that itself.
-    startTask: async (s, { environmentId, text, commandId }, signal) =>
-      (environmentId === home.environmentId && await conversation.outcome(s, { kind: "work", commandId }, signal).catch(() => null)) ||
+    startTask: (s, { environmentId, text, commandId }, signal) =>
       call("startWork", s, { targetEnvironmentId: environmentId, text, files: [], commandId, requireResult: true }, signal),
     // A work host known to predate matters cannot take a write. One not seen yet may still be current.
     supports: id => id === home.environmentId || work.list().find(row => row.environmentId === id)?.result !== false,

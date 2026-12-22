@@ -1531,6 +1531,8 @@ bind(async (method, params) => {
       if (method === "respond") return call(method, { ...params, files });
       const { text, point, reply, quote, source, targetRunId, queue } = params;
       const archive = continuing(active);
+      // Right after a reload the computer may still be connecting. That is not the same as offline.
+      if (archive) for (const until = Date.now() + 15_000; portal.connecting() && Date.now() < until;) await pause(200);
       if (archive && !portal.replyHost(active.route.originRef)) await chooseReplyHost();
       const sent = await submit(active, method, { text, point, reply, quote, source, files, targetRunId, queue }, call);
       if (view !== active) return;

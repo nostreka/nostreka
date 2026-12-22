@@ -279,6 +279,11 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       (v.originRef?.source === "backup" && !v.prefix) ||
       (v.originRef?.source === "chatgpt" && (!v.prefix || homeConfig?.remote)));
   }
+  // The home cannot run threads. A client with its own work host may still reply there and take this chat along.
+  function continuable(v) {
+    return pairedArchive(v) && !!v.prefix && !isDocument(v.prefix) && !v.live.readOnly &&
+      !catalog?.spaces.find(item => item.id === currentSpace(v))?.archived;
+  }
   // Only versions of the same view with unchanged access may share a live preview.
   // The host independently evaluates the actual provider policy on every request.
   function threadRead(v) {
@@ -523,7 +528,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       contactOnly: v.contactOnly, guidanceTargets: guidanceTargets(v, host),
       offline: (v.contactOnly ? !catalog?.available || v.contactOffline :
         !(homeConfig?.remote && (v.mode === "spaces" || archive)) && !host?.ready) ||
-        !!(needsHome(v) && (!catalog || homeOffline)), readOnly: readOnly(v),
+        !!(needsHome(v) && (!catalog || homeOffline)), readOnly: readOnly(v), continuable: continuable(v) || undefined,
       homeOffline: !!(homeOffline && needsHome(v)), guidanceOffline: homeOffline || !!editorFor(v)?.offline,
       canManageStorage: v.mode === "spaces" && canManageStorage(v),
       storageTransport: v.mode === "spaces" && homeOffline ? home?.transport() : undefined,
@@ -1188,12 +1193,17 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
 
   // A web view owns a single prepared operation. Only this view can consume it.
   // Reopening a view may read the outcome, but cannot dispatch the saved IDs.
-  async function prepareSend(v, { operationId, method, targetEnvironmentId, reservedThreadId }) {
+  async function prepareSend(v, { operationId, method, targetEnvironmentId, reservedThreadId, archive }) {
     if (v.outbox.sending || readOnly(v) || v.mode === "spaces" || !["send", "askMemory", "startWork"].includes(method) ||
         (targetEnvironmentId !== undefined && (method !== "startWork" || typeof targetEnvironmentId !== "string")) ||
         typeof operationId !== "string" || !/^[\da-f-]{36}$/i.test(operationId)) fail(409, "Cannot prepare this send.");
     const pending = await reserveSend(v, method, targetEnvironmentId, { reservedThreadId });
     v.prepared = { operationId, ...pending };
+    if (!archive) return v.prepared;
+    // The home's own record of an imported chat, relayed by a split portal. An older host never confirms it.
+    if (!reservedThreadId || typeof archive !== "object" || !Array.isArray(archive.entries)) fail(400, "Invalid conversation context.");
+    v.prepared.archive = true;
+    v.preparedArchive = archive;
     return v.prepared;
   }
 
@@ -1228,7 +1238,11 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         (v.ref && !same(ref, v.ref)) || !readable(ref)) return null;
     const host = online(hosts, v.environmentId);
     const generation = host.generation;
-    const { thread, target } = await host.client.threads.readMessageContext({ threadId: ref.threadId, messageId, before: 0, after: 0 });
+    const { thread, target } = await host.client.threads.readMessageContext({ threadId: ref.threadId, messageId, before: 0, after: 0 })
+      .catch(error => {
+        if (error?._tag === "SeszatMessageNotFoundError") return {};
+        throw error;
+      });
     ensure(v);
     if (!readable(ref) || host !== online(hosts, v.environmentId) || host.generation !== generation ||
         thread?.id !== ref.threadId || thread.deletedAt || target?.role !== "user" || target.messageId !== messageId) return null;
@@ -1333,6 +1347,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       check();
       await native?.("checkpoint", { id: v.id, pending });
       const attachments = [];
+      // The first reply takes the recent files of an imported chat along. Without them it would only name the photos.
+      if (pairedArchive(v) && pending.create) {
+        for (const { ref } of v.prefix.contextFiles ?? []) attachments.push(await file({ ref, spaceId }));
+      }
       for (const entry of files) {
         attachments.push(entry.ref ? await file({ ref: visibleFile(v, entry.ref).ref, spaceId }) :
           await pickedFile(entry, !contact && !archive));
@@ -1348,9 +1366,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       } else {
         ref = pending.ref;
         const context = [];
-        if (pairedArchive(v) && pending.create && v.prefix.context) {
-          context.push(["archive", "Historical reference only", v.prefix.context]);
-        }
+        const history = prepared?.archive ? v.preparedArchive : pairedArchive(v) && v.prefix.context;
+        if (pending.create && history) context.push(["archive", "Historical reference only", history]);
         if (reply) context.push(["selection", "Reply", reply]);
         if (quote || source) context.push(["selection", "Shared selection", { text: quote || "", ...(source && { source }) }]);
         if (preview) context.push(["selection", "Preview feedback", preview]);

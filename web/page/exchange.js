@@ -249,6 +249,9 @@ export function portalNavigation(executors, homes, names) {
   const placement = new Map(assignments.map(({ ref, spaceId }) => [key(ref), spaceId]));
   const byId = new Map(spaces.map(space => [space.id, space]));
   const environments = [], threads = [];
+  // An imported chat and the thread that continues it are one row. A reservation without a thread is not a continuation yet.
+  const imported = new Map(history.filter(row => row.live && ["chatgpt", "backup"].includes(row.ref?.source)).map(row => [key(row.live), row]));
+  const continued = new Set();
   function add(row) {
     const space = byId.get(row.spaceId);
     if (!space) return;
@@ -273,12 +276,15 @@ export function portalNavigation(executors, homes, names) {
       }
       // Older unassigned threads are still visible in the Personal list.
       const id = key(row);
-      add({ ...row, hiddenHelper: home.nav.hiddenHelpers?.[id], spaceId: placement.has(id) ? placement.get(id) : "personal" });
+      const archive = imported.get(id);
+      if (archive) continued.add(archive);
+      add({ ...row, ...(archive && { originRef: archive.ref, title: archive.title }),
+        hiddenHelper: home.nav.hiddenHelpers?.[id], spaceId: placement.has(id) ? placement.get(id) : "personal" });
     }
   }
   // Imported history is opened through the home, independently of live host grants.
   for (const row of history) {
-    if (!["chatgpt", "backup"].includes(row.ref?.source) || row.isDocument) continue;
+    if (!["chatgpt", "backup"].includes(row.ref?.source) || row.isDocument || continued.has(row)) continue;
     add({ environmentId: homeId, originRef: row.ref, title: row.title, date: row.createdAt, spaceId: row.spaceId, archived: true });
   }
   return { environments, threads, home: !!home, homeId, contact, split: home?.route.host, unread,

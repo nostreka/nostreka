@@ -14,7 +14,7 @@ const navigable = route => route.service === "tet" || route.service === "host";
 const storageEnded = () => failure(401, "Storage access ended.");
 const serviceFor = route => ["tet", "spaces", "space"].includes(route.mode) || route.originRef ? "tet" : "host";
 
-export function connectPortal({ gate, resetView, renderNav, open, active, restore, forget, pause, guidanceChanged }) {
+export function connectPortal({ gate, resetView, renderNav, open, active, restore, forget, pause, guidanceChanged, modes }) {
   const hosts = new Map();
   const views = new Map();
   const revokedStorage = new Map();
@@ -189,6 +189,100 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const ref = await request("reserve", { environmentId, spaceId }, signal);
     if (home.request !== request || ref?.environmentId !== environmentId || !ref.threadId) throw ended();
     return ref.threadId;
+  }
+
+  // The work host that answers an imported chat: where it already continues, the chosen computer or the only one.
+  function replyHost(archive) {
+    const history = grants("tet")[0]?.nav?.history ?? [];
+    const { source, environmentId, threadId } = archive;
+    const live = history.find(({ ref }) => ref.source === source && ref.environmentId === environmentId && ref.threadId === threadId)?.live;
+    const executors = grants("host");
+    const chosen = live?.environmentId ?? defaultHost(client.id, trusted);
+    const host = chosen ? executors.find(h => h.nav?.environments.some(e => e.environmentId === chosen)) :
+      executors.length === 1 ? executors[0] : undefined;
+    const environment = chosen ? host?.nav.environments.find(e => e.environmentId === chosen) : host?.nav?.environments[0];
+    const stays = t(" Your draft stays here.", " Szkic zostaje tutaj.");
+    if (!executors.length) throw failure(503, t("This browser has no access to a computer that can answer. Unlock Fleet with your passphrase to add access.",
+      "Ta przeglądarka nie ma dostępu do komputera, który może odpowiedzieć. Odblokuj Fleet hasłem, żeby go dodać.") + stays);
+    if (!chosen && !host) return null;
+    if (!host?.request || !environment?.ready) {
+      const name = host && (names.get(host.route.host) ?? environment?.name);
+      throw failure(503, (name ? name + t(" is offline.", " jest offline.") :
+        live ? t("The computer with this conversation is offline or access has ended.", "Komputer z tą rozmową jest offline lub dostęp wygasł.") :
+          t("Your default computer is offline or access has ended.", "Domyślny komputer jest offline lub dostęp wygasł.")) + stays);
+    }
+    return environment.environmentId;
+  }
+
+  // A reply to an imported chat runs on a work host. Its view there stays behind the chat until the message is confirmed.
+  async function openReply(environmentId, spaceId, threadId, signal) {
+    const route = { environmentId, spaceId, threadId, ...modes(environmentId) };
+    target(route);
+    const { value: { id } } = await post("open", route, signal);
+    views.get(id).reserved = true;
+    return id;
+  }
+
+  async function prepareReply(view, params, signal) {
+    const { host: home, archive, spaceId } = view;
+    const environmentId = replyHost(archive);
+    if (params.method !== "send" || !environmentId) throw failure(409, "Cannot prepare this send.");
+    closeReply(view);
+    // Reach the host first. The home ties the chat to it for good.
+    let id = await openReply(environmentId, spaceId, undefined, signal);
+    try {
+      const { context, contextFiles = [], ...ref } = await home.request("reserve", { environmentId, spaceId, archive }, signal);
+      if (ref.environmentId !== environmentId || !ref.threadId) throw ended();
+      const files = [];
+      const exists = executor(environmentId).nav.threads.some(row => row.threadId === ref.threadId);
+      if (exists) {
+        void post("close", { id }).catch(() => {});
+        id = await openReply(environmentId, spaceId, ref.threadId, signal);
+      } else {
+        params = { ...params, reservedThreadId: ref.threadId, archive: context };
+        for (const { name, mime, ref } of contextFiles) {
+          const { bytes } = await home.request("call", { id: view.id, method: "openFile", params: { ref } }, signal);
+          files.push({ name, mime, file: new Blob([bytes], { type: mime }) });
+        }
+      }
+      const { value } = await post("call", { id, method: "prepareSend", params }, signal);
+      if (!exists && context && !value.archive) {
+        throw failure(426, t("Update Nostreka on the computer that answers.", "Zaktualizuj Nostrekę na komputerze, który odpowiada."));
+      }
+      view.reply = { id, files };
+      return { value };
+    } catch (error) {
+      void post("close", { id }).catch(() => {});
+      throw error;
+    }
+  }
+
+  async function replyToArchive(view, { method, params, operationId }, signal) {
+    if (method === "prepareSend") return prepareReply(view, params, signal);
+    if (method === "send") {
+      if (!view.reply) throw ended();
+      const { id, files } = view.reply;
+      // The person's own files come first within the limit of one web message.
+      let left = 56 * 1024 * 1024 - params.files.reduce((sum, { file }) => sum + file.size, 0);
+      const earlier = files.filter(({ file }) => file.size <= left && (left -= file.size, true));
+      const reply = await post("call", { id, method, operationId, params: { ...params, files: [...earlier, ...params.files] } }, signal);
+      closeReply(view);
+      return reply;
+    }
+    const { environmentId, threadId } = params.ref;
+    let id;
+    try { id = await openReply(environmentId, view.spaceId, threadId, signal); }
+    catch (error) {
+      if (error.status === 404) return { value: null };
+      throw error;
+    }
+    try { return await post("call", { id, method, params }, signal); }
+    finally { void post("close", { id }).catch(() => {}); }
+  }
+
+  function closeReply(view) {
+    if (view.reply) void post("close", { id: view.reply.id }).catch(() => {});
+    view.reply = undefined;
   }
 
   function storageOffline(host, id) {
@@ -369,8 +463,11 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
 
   async function post(action, data, signal) {
-    const { operator, contact, grant, background, ...body } = data;
+    const { operator, contact, grant, background, archive, ...body } = data;
     const view = views.get(data.id);
+    if (action === "call" && view?.archive && ["prepareSend", "send", "sendOutcome"].includes(body.method)) {
+      return replyToArchive(view, body, signal);
+    }
     if (action === "call" && body.method === "respond" && body.params.addToChats === true && view?.host.route.service === "host") {
       const [home, other] = grants("tet");
       if (other || !home?.request || !home.nav?.homeId) throw offline();
@@ -428,11 +525,14 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (host.route.service === "host") delete body.spaceId;
     }
     if (view) body.id = view.id;
-    if (action === "close") views.delete(data.id);
+    if (action === "close") {
+      views.delete(data.id);
+      if (view.reply) closeReply(view);
+    }
     const request = host.request;
     const fork = body.method === "forkThread";
     if (action === "call" && host.route.service === "host" &&
-        (fork || body.method === "prepareSend" && !active()?.route.threadId)) {
+        (fork || body.method === "prepareSend" && !view.reserved && !active()?.route.threadId)) {
       if (active()?.id !== data.id) throw ended();
       const reservedThreadId = await reserveThread(active().route, fork, signal);
       if (request !== host.request || active()?.id !== data.id) throw ended();
@@ -470,7 +570,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }
     if (action === "open") {
       const id = crypto.randomUUID();
-      views.set(id, { host, id: value.id, spaceId: data.spaceId || "personal" });
+      views.set(id, { host, id: value.id, spaceId: data.spaceId || "personal",
+        archive: host.route.service === "tet" && data.originRef?.source === "backup" ? data.originRef : undefined });
       value.id = id;
     }
     if (action === "open" || action === "poll") {
@@ -985,6 +1086,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return data.value;
   }
   return { start, post, target, leave, lockLabel, unavailable, navigation, hostLoad, guidance,
+    replyHost,
     defaultHost: () => defaultHost(client.id, trusted),
     saveDefaultHost: environmentId => saveDefaultHost(client.id, trusted, environmentId),
     // Until its first reply, a granted computer can still turn out to be the chosen one.

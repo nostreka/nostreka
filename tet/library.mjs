@@ -561,6 +561,11 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return { ...meta, base64: Buffer.from(bytes).toString('base64') };
   }
 
+  function fileSize(ref) {
+    return sql.get`SELECT length(bytes) n FROM lib_files f JOIN lib_messages m USING(seq)
+      WHERE m.thread=${json(threadRef(ref))} AND m.id=${ref.messageId} AND f.id=${ref.fileId}`?.n;
+  }
+
   function revision(row) {
     if (!row) return null;
     const item = { ...JSON.parse(row.data), spaceId: row.spaceId };
@@ -1146,7 +1151,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
   }
 
   return { spaces, space, allSpaces, assignments, linkProjects, renameProject, createSpace, updateSpace, deleteSpace, move, assign, spaceOf, canRead, page,
-    continuation, linkContinuation, importConversation, inventory, remove, threads, open, file,
+    continuation, linkContinuation, importConversation, inventory, remove, threads, open, file, fileSize,
     search, readHit, items, item, documents, versions, versionHistory, note, save, undo,
     spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage, recreateSpaceFolder, uncreatedSpaces, markSpaceFolderCreated };
 }

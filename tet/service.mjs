@@ -954,7 +954,8 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       }
       case "history": {
         const page = conversation.history(s, p);
-        if (!p.before && p.ref?.source === "backup") page.context = conversation.prior(s, p.ref);
+        if (!p.before && p.ref?.source === "backup") Object.assign(page, {
+          context: conversation.prior(s, p.ref), contextFiles: conversation.priorFiles(page, p.ref) });
         return page;
       }
       case "reference": {

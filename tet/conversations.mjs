@@ -239,14 +239,34 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     return { ref, messageId };
   }
 
+  function recent(messages, ref) {
+    const end = ref?.messageId ? messages.findIndex(m => m.id === ref.messageId) + 1 : messages.length;
+    available(end);
+    return messages.slice(Math.max(0, end - 12), end).reverse();
+  }
+
+  // Files of the same last messages, newest first. A client attaches them to the first reply of a continuation.
+  function priorFiles({ messages }, ref) {
+    const files = [];
+    let left = 20 * 1024 * 1024;
+    for (const { ref: message, files: attached } of recent(messages, ref)) {
+      for (const { id, name, mime } of attached.slice(0, 5)) {
+        const file = { ...message, fileId: id };
+        const size = lib.fileSize(file);
+        if (!size || size > left || size > 10 * 1024 * 1024 || files.length >= 10) continue;
+        left -= size;
+        files.push({ name, mime, ref: file });
+      }
+    }
+    return files;
+  }
+
   function prior(s, ref) {
     const { messages } = history(s, { ref });
     if (!messages.length) return;
-    const end = ref?.messageId ? messages.findIndex(m => m.id === ref.messageId) + 1 : messages.length;
-    available(end);
     const entries = [];
     let left = 12000;
-    for (const message of messages.slice(Math.max(0, end - 12), end).reverse()) {
+    for (const message of recent(messages, ref)) {
       if (left <= 0) break;
       const text = message.text.slice(-left);
       left -= text.length;
@@ -498,5 +518,5 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     await stopWork(host, ref.threadId, current, commandId);
     changed();
   }
-  return { contact, personPost, storeFile, storeNotice, jobFiles, jobFile, forgetFiles, isContact, history, prior, prepare, outcome, submit, answer, withdraw, deliver, adopt, job, jobs, control };
+  return { contact, personPost, storeFile, storeNotice, jobFiles, jobFile, forgetFiles, isContact, history, prior, priorFiles, prepare, outcome, submit, answer, withdraw, deliver, adopt, job, jobs, control };
 }

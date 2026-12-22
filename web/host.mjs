@@ -377,8 +377,10 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       if (homeOnly && (mode !== "tet" || params.method === "startWork" || (method === "sendOutcome" && params.kind !== "tet"))) {
         fail(403, "Host access is unavailable.");
       }
+      // The native host re-encodes messages with sorted keys, so the order of fields must not matter.
       const scope = pending => createHash("sha256").update(JSON.stringify([client.id, host?.person?.subject,
-        tet?.owner, environmentId, mode, spaceId, v.originRef, pending])).digest("hex");
+        tet?.owner, environmentId, mode, spaceId, v.originRef, pending], (_, value) =>
+        value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort()) : value)).digest("hex");
       if (method === "prepareSend") {
         const pending = await call(method, params);
         check(v);

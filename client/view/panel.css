@@ -2,9 +2,9 @@
 .conversation-body { display: flex; flex: 1; position: relative; min-height: 0; }
 .main-thread { display: flex; flex: 1; flex-direction: column; min-height: 0; container: chat / size; }
 .conversation .toggle-panel[aria-pressed=true] { color: var(--blue); background: var(--tint); }
-.toggle-panel { position: relative; }
+.top .tool { position: relative; }
 .tab-attention { flex: none; width: 7px; height: 7px; background: var(--blue); border-radius: 50%; }
-.toggle-panel .tab-attention { position: absolute; top: 4px; right: 3px; box-shadow: 0 0 0 2px var(--paper); }
+.top .tool .tab-attention { position: absolute; top: calc(50% - 12px); right: calc(50% - 12px); box-shadow: 0 0 0 2px var(--paper); }
 .pro-panel {
   display: flex;
   flex-direction: column;

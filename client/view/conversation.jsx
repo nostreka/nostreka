@@ -2,7 +2,7 @@
 import { createRef, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { ArrowDown, ArrowLeft, ChevronDown, Columns2, Ellipsis, Eye, Folder, Layers, MessageSquare, MessagesSquare, Minimize2, PanelRight, SquareArrowOutUpRight, Server, SquareTerminal, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ChevronDown, Ellipsis, Eye, Folder, Layers, MessageSquare, MessagesSquare, Minimize2, PanelRight, SquareArrowOutUpRight, Server, SquareTerminal, X } from "lucide-react";
 import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
 import { useTimelineFollow } from "../t3/useTimelineFollow";
 import { report, request, run, t } from "./ui.js";
@@ -24,7 +24,6 @@ import { Panel, ProResults, withTurnChanges } from "./panel.jsx";
 import { Composer, GuidanceButton, Queue } from "./composer.jsx";
 import { canPreview, fileKey, Preview } from "./artifacts.jsx";
 import { changesLabel, fileTab, openFileTab, tabsLabel, useFileTabs } from "./thread-tabs.jsx";
-import { Tet } from "../../overlay/src/zen/urlbar/NostrekaTetAvatar.sys.mjs";
 
 function Header({ state, details, select, canDetail, preview, toggle, focus, panel, togglePanel, links, composer, helpersOpen, toggleHelpers, waiting, working, background }) {
   const { mode, title, recordKind, host, offline, tetPopover } = state;
@@ -51,9 +50,16 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
     state.archived && t("Archived", "Archiwum")].filter(Boolean).join(" · ");
   const space = !tet && state.libraryAvailable && state.spaces.filter(s => !s.archived).length > 1 && currentSpace(state);
   const busy = state.running || state.requests.length > 0;
+  const attention = state.threadTabs?.some(tab => tab.attention) &&
+    <span className="tab-attention" aria-label={t("Needs attention", "Wymaga uwagi")} />;
+  // The popup has no room for every control beside its title. The menu keeps the less frequent ones.
+  const more = tetPopover ? [
+    !preview && toggle && { label: t("Preview", "Podgląd"), symbol: "preview", action: toggle },
+    !preview && togglePanel && { label: tabsLabel, symbol: "panel", action: togglePanel },
+    { label: splitLabel, symbol: "split", action: () => openTetTab(true), blocked: splitReason },
+  ].filter(Boolean) : [];
   const chooseHost = mode === "thread" && !state.threadId && !recordKind && !state.readOnly && state.draftHosts?.length > 1;
   return <header className="top row">
-    {tet && <TetFace state={state} offline={offline} />}
     {state.backToTet || state.parentThreadId ? <Tool icon={ArrowLeft}
       label={state.backToTet ? t("Back to Tet", "Wróć do Teta") : t("Parent thread", "Wątek główny")} action={() => {
         composer.current?.flushDraft();
@@ -91,8 +97,8 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
             onClick={e => run(e.currentTarget, () => request("chooseProject"))}>
             <Folder /><span className="truncate">{state.projectId ? state.project : t("No project", "Bez projektu")}</span>
           </button>}
+        {tet && <GuidanceButton state={state} />}
       </div>
-      {tet && <GuidanceButton state={state} />}
     </div>
     {preview ? <button className="return" onClick={toggle}><MessageSquare />{t("Thread", "Wątek")}</button> : <>
       {toggleHelpers && !helpersOpen && background.length > 0 && <BackgroundChecks checks={background} links={links} />}
@@ -105,62 +111,25 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
         </>}
       </button>}
       {state.inspectable && <ProResults state={state} links={links} details={details} />}
-      {toggle && <button className="view-preview" onClick={toggle} aria-label={t("Preview", "Podgląd")}><Eye /><span>{t("Preview", "Podgląd")}</span></button>}
+      {toggle && !tetPopover && <button className="view-preview" onClick={toggle} aria-label={t("Preview", "Podgląd")}><Eye /><span>{t("Preview", "Podgląd")}</span></button>}
       {canDetail && <div className="views" role="group" aria-label={t("Conversation view", "Widok rozmowy")}>
         <button aria-pressed={!details} title={chat} onClick={() => select(false)}>
           <MessageSquare /><span>{chat}</span></button>
         <button aria-pressed={details} title="Pro" onClick={() => select(true)}>
           <SquareTerminal /><span>Pro</span></button>
       </div>}
-      {togglePanel && <Tool className="toggle-panel" label={tabsLabel} icon={PanelRight} aria-pressed={panel} action={togglePanel}>
-        {state.threadTabs?.some(tab => tab.attention) &&
-          <span className="tab-attention" aria-label={t("Needs attention", "Wymaga uwagi")} />}
-      </Tool>}
+      {togglePanel && !tetPopover && <Tool className="toggle-panel" label={tabsLabel} icon={PanelRight} aria-pressed={panel} action={togglePanel}>
+        {attention}</Tool>}
     </>}
-    {tetPopover && <>
-      <Tool icon={SquareArrowOutUpRight} label={t("Open in tab", "Otwórz w karcie")} action={() => openTetTab(false)} />
-      <Tool icon={Columns2} label={splitLabel} title={splitReason || splitLabel} aria-description={splitReason}
-        disabled={!!splitReason} action={() => openTetTab(true)} />
-    </>}
+    {tetPopover && <Tool icon={SquareArrowOutUpRight} label={t("Open in tab", "Otwórz w karcie")} action={() => openTetTab(false)} />}
     {tetPopover === false && <Tool icon={Minimize2} label={t("Shrink to popup", "Zwiń do okienka")} action={() => {
       composer.current?.flushDraft();
       return request("shrinkTet");
     }} />}
-    <Tool icon={Ellipsis} label={t("Conversation actions", "Opcje rozmowy")} action={() => menu(state, focus)} />
+    <Tool icon={Ellipsis} label={t("Conversation actions", "Opcje rozmowy")} action={() => menu(state, focus, more)}>
+      {tetPopover && attention}</Tool>
     {tetPopover && <Tool icon={X} label={t("Close Tet", "Zamknij Teta")} action={() => request("dismiss")} />}
   </header>;
-}
-
-function TetFace({ state, offline }) {
-  const host = useRef(null);
-  const face = useRef(null);
-  const [typing, setTyping] = useState(false);
-  useLayoutEffect(() => {
-    const tet = face.current = new Tet(host.current);
-    const listeners = new AbortController();
-    const { signal } = listeners;
-    let timer;
-    addEventListener("pointermove", e => tet.point(e.clientX, e.clientY), { passive: true, signal });
-    // Tet listens while the person writes, wherever in the footer the editor is.
-    addEventListener("input", e => {
-      if (!e.target.closest?.(".conversation footer")) return;
-      setTyping(true);
-      clearTimeout(timer);
-      timer = setTimeout(() => setTyping(false), 4000);
-    }, { signal });
-    return () => {
-      listeners.abort();
-      clearTimeout(timer);
-      tet.destroy();
-    };
-  }, []);
-  const { requests, running, presence, workingTopic } = state;
-  const { topic, failed } = presence ?? {};
-  useLayoutEffect(() => {
-    face.current.follow({ offline, waiting: requests.length > 0, working: running || !!workingTopic,
-      topic: running ? topic : workingTopic, job: !!workingTopic, failed, looking: typing });
-  }, [offline, requests.length, running, topic, workingTopic, failed, typing]);
-  return <span className="tet-face" ref={host} onClick={() => face.current.poke()} />;
 }
 
 function Status({ state, isDocument, focus, live }) {

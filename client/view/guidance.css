@@ -6,7 +6,12 @@
   padding: 4px 7px;
   text-align: left;
 }
-.conversation .top .guidance-trigger { margin: 3px 0 0 -7px; color: var(--blue); }
+/* Taller than its line without making the header taller. */
+.conversation .top .guidance-trigger { flex: none; min-height: 28px; margin: -7px 0 -7px 2px; padding: 0 7px; color: var(--blue); }
+/* The menu has it too. */
+@container chat (max-width: 470px) {
+  .conversation .top .guidance-trigger { display: none; }
+}
 .guidance-trigger svg { width: 15px; height: 15px; }
 @container composer (max-width: 520px) {
   .compose-actions .guidance-trigger { flex: none; padding: 0; width: 34px; min-height: 34px; }
@@ -22,6 +27,7 @@
 }
 @media (pointer: coarse) {
   .conversation .guidance-trigger { min-height: 40px; }
+  .conversation .top .guidance-trigger { min-height: 40px; margin-block: -12px; }
 }
 
 dialog.guidance { width: min(520px, 100% - 24px); overflow-wrap: anywhere; }

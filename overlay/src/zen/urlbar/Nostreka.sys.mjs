@@ -3707,7 +3707,7 @@ function installBrowserAccess(win, locale, pickThread) {
   };
 }
 
-function addFleetButton(win) {
+async function addFleetButton(win) {
   const button = win.document.createElementNS("http://www.w3.org/1999/xhtml", "button");
   button.id = "nostreka-sign-in";
   button.type = "button";
@@ -3732,16 +3732,21 @@ function addFleetButton(win) {
   layout.observe(doc.documentElement, { attributeFilter: ["zen-sidebar-expanded", "zen-single-toolbar", "customizing"] });
   win.addEventListener("unload", () => layout.disconnect(), { once: true });
   place();
-  const update = () => {
-    cancelBrowserPrompts();
-    const name = sync.connected || sync.status === "locked" ? (/^pl\b/i.test(Services.locale.requestedLocale) ? "Flota" : "Fleet") : connectAction.label;
+  const fleet = /^pl\b/i.test(Services.locale.requestedLocale) ? "Flota" : "Fleet";
+  button.setAttribute("aria-label", fleet);
+  // The icon opens Fleet even before the saved profile has been restored.
+  const currentName = () => sync.connected || sync.status === "locked" ? fleet : connectAction.label;
+  const initialName = await sync.init(win).then(currentName, () => fleet);
+  if (win.closed) return;
+  const setLabel = name => {
     label.textContent = name;
     button.title = name;
     button.setAttribute("aria-label", name);
   };
+  setLabel(initialName);
+  const update = () => setLabel(currentName());
   Services.obs.addObserver(update, statusTopic);
   win.addEventListener("unload", () => Services.obs.removeObserver(update, statusTopic), { once: true });
-  update();
 }
 
 export function initWindow(win) {
@@ -3757,7 +3762,6 @@ export function initWindow(win) {
       return;
     }
     addFleetButton(win);
-    sync.init(win);
     // Refresh elapsed time on demand, even if a watch has sent no new events for hours.
     win.gBrowser.tabContainer.addEventListener("mouseover", event => {
       const tab = event.target.closest(".tabbrowser-tab[nostreka-status=background]");

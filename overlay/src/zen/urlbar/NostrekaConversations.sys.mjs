@@ -15,6 +15,7 @@ const icons = {
   search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6",
   chat: "M21 12a9 9 0 0 1-13 8l-5 1 1-5a9 9 0 1 1 17-4Z",
   running: "M12 2v4m0 12v4M2 12h4m12 0h4M5 5l3 3m8 8 3 3M5 19l3-3m8-8 3-3",
+  background: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3.2 2",
   waiting: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M9 9a3 3 0 1 1 4 3c-1 .4-1 1-1 2m0 3v.1",
 };
 
@@ -201,8 +202,8 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
   const pl = /^pl\b|-PL$/i.test(locale);
   const title = pl ? "Wątki" : "Threads";
   const compose = pl ? "Nowy wątek" : "New thread";
-  const labels = pl ? { draft: "Szkic", waiting: "Czeka na Ciebie", running: "Pracuje", offline: "Offline" } :
-    { draft: "Draft", waiting: "Waiting for you", running: "Working", offline: "Offline" };
+  const labels = pl ? { draft: "Szkic", waiting: "Czeka na Ciebie", running: "Pracuje", background: "Czeka w tle", offline: "Offline" } :
+    { draft: "Draft", waiting: "Waiting for you", running: "Working", background: "Waiting in the background", offline: "Offline" };
   const path = "http://www.w3.org/2000/svg";
   function element(tag, name, ...children) {
     const node = doc.createElementNS("http://www.w3.org/1999/xhtml", tag);
@@ -729,7 +730,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
         b.setAttribute("tooltiptext", pl ? "Otwórz prywatny wątek" : "Open private thread");
         b.onclick = () => { hide(false); Promise.resolve(row.open()).catch(onError); };
         const line = element("div", "private-thread", b);
-        if (!row.space.archived && ["running", "waiting"].includes(row.status) && !row.tet && row.refs.length) {
+        if (!row.space.archived && row.stoppable && !row.tet && row.refs.length) {
           const cancel = element("button", "", pl ? "Zatrzymaj" : "Stop");
           cancel.onclick = () => stop(row.refs[0], row.spaceId).catch(onError);
           line.append(cancel);
@@ -754,10 +755,13 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
       highlight(heading, name, query, hit || row.tet ? undefined : row.searchTitle);
       const line = element("span", "sheet-line", heading, element("time", "", time));
       if ((!picking || sharing) && row.space) heading.after(marker(row.space));
+      const glyph = element("span", "glyph " + (row.tet ? "tet" : row.status || ""));
       if (!hit && row.unread) {
         const dot = element("span", "unread");
         dot.setAttribute("aria-label", pl ? "Nowa wiadomość" : "Unread message");
-        line.prepend(dot);
+        if (row.status === "background") glyph.append(dot);
+        else line.prepend(dot);
+        heading.classList.add("unread-title");
       }
       const sample = element("span", hit ? "passage" : "clip");
       highlight(sample, hit ? hit.text : draft || row.preview || (sharing ? "" : row.source) || "", query,
@@ -770,13 +774,14 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
         const source = [prefix, row.source].filter(Boolean).join(" · ");
         excerpt.prepend(element("span", "prefix", source + (sample.textContent ? " · " : "")));
       } else if (!hit && labels[state]) excerpt.prepend(element("span", "prefix " + state, labels[state]));
-      const glyph = element("span", "glyph " + (row.tet ? "tet" : row.status || ""));
-      if (!row.tet) glyph.append(icon(["waiting", "running"].includes(row.status) ? row.status : "chat"));
+      if (!row.tet) glyph.append(icon(["waiting", "running", "background"].includes(row.status) ? row.status : "chat"));
       const b = element("button", "sheet-row", glyph, element("span", "words", line, excerpt));
       b.type = "button";
       b.disabled = !!unavailable;
       b.dataset.key = key || (row.refs.length ? keyOf(row.refs[0]) : row.tet ? "tet" : "draft-" + count);
-      b.setAttribute("tooltiptext", [name, row.source].filter(Boolean).join(" · "));
+      const description = row.status === "background" && !sharing && row.background || labels[row.status];
+      if (description) b.setAttribute("aria-description", description);
+      b.setAttribute("tooltiptext", [name, row.source, description].filter(Boolean).join(" · "));
       b.onclick = async () => {
         if (b.disabled || !list.contains(b)) return;
         if (picking) return choose(row);

@@ -4,6 +4,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { setImmediate } from "node:timers/promises";
+import { threadStates } from "../build/seszat/client/hosts.mjs";
 import { threadTabs } from "../build/seszat/client/thread-tabs.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
 import { connectedServices } from "../build/seszat/client/routes.mjs";
@@ -31,7 +32,7 @@ function sidebar(restored = new Promise(() => {})) {
   context.allHosts = () => [...remotes.values()];
   context.createTetBrowser = runInNewContext(chrome("Tet") + "\ncreateTetBrowser");
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, viewFor, mark, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
-    " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, canClearThread, showWork, refreshWork, tetView, persist, sessions," +
+    " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, holdsClose, canClearThread, showWork, refreshWork, tetView, persist, sessions," +
     " handle, bound, page, release })", context);
   const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
     callbacks: { ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
@@ -213,6 +214,34 @@ test("Tet tabs restore the one home draft without storing a copy in SessionStore
   assert.equal(restored.sealedDraft, view.sealedDraft);
   assert.equal(restored.sealedPending, "checkpoint");
   assert.deepEqual([...prefs.keys()], ["nostreka.tetDraft.user.host.personal"]);
+});
+
+// A passive wait must not spin, and a sign-in must not get lost among running threads.
+test("thread activity separates work, background waits and requests for a person", () => {
+  const active = { activeRunId: "run" };
+  const blocked = { ...active, blockedOnThreadWait: true };
+  const task = (kind, flags) => ({ pendingBackgroundTasks: [{ kind, ...flags }] });
+  for (const [row, expected, child] of [
+    [{}, ""], [active, "running"], [blocked, "background"],
+    [{ ...active, pendingRuntimeRequest: {} }, "waiting"],
+    [{ ...active, ...task("command", { needsUserAction: true }) }, "waiting"],
+    [task("command"), ""], [task("monitor"), ""], [task("background_task"), "background"],
+    [task("monitor", { taskId: "pull-request-watch:ci", awaited: true }), "background"],
+    [task("command", { awaited: true }), "background"], [task("subagent"), "running"],
+    [{ pendingBackgroundTasks: [true] }, "running"], [{ runningSubagentCount: 1 }, "running"],
+    [{ runningSubagentCount: 1 }, "background", blocked],
+    [{ ...blocked, runningSubagentCount: 1 }, "running", active],
+    [{ runningSubagentCount: 2 }, "running", blocked],
+    [task("subagent", { childThreadId: "child" }), "background", blocked],
+    [task("subagent"), "background", blocked],
+    [{ activityRunStatus: "running" }, "running"],
+    [active, "waiting", task("monitor", { needsUserAction: true })],
+  ]) {
+    const rows = [{ ...row, id: "parent" }];
+    if (child) rows.push({ id: "child", status: "running", pendingRuntimeRequest: null,
+      lineage: { relationshipToParent: "subagent", parentThreadId: "parent" }, ...child });
+    assert.equal(threadStates(rows).get("parent"), expected);
+  }
 });
 
 // A running badge for delegated work cannot authorize the parent or hide the reason its tabs are unavailable.
@@ -1037,6 +1066,12 @@ test("Threads Clear only takes idle, read threads without a pending draft", () =
     assert.equal(api.canClearThread(parent), false, key);
     delete object[key];
   }
+  Object.assign(thread, { pendingBackgroundTasks: [true], workState: "", holdsCompletion: false });
+  assert.equal(api.canClearThread(parent), false, "an unawaited server still prevents bulk Clear");
+  assert.equal(api.holdsClose(thread), false, "the server accepts an explicit settlement");
+  thread.holdsCompletion = true;
+  assert.ok(api.holdsClose(thread));
+  delete thread.pendingBackgroundTasks;
   owner.ready = false;
   assert.equal(api.canClearThread(parent), false);
 });

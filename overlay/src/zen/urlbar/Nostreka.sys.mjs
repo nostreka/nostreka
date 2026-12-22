@@ -238,6 +238,7 @@ function forget(tab) {
   tab.removeAttribute("nostreka-unread");
   tab.removeAttribute("nostreka-pinned");
   tab.removeAttribute("aria-description");
+  tab.removeAttribute("tooltiptext");
 }
 
 // Connect carries an identity. Only this profile can resolve it to a host,
@@ -405,14 +406,48 @@ function busy(thread) {
   );
 }
 
+function hasWork(thread) {
+  return busy(thread) || thread.runningSubagentCount || thread.workState;
+}
+
 function status(thread) {
   if (!thread) {
     return "offline";
   }
-  if (thread.pendingRuntimeRequest) {
-    return "waiting";
+  if (thread.pendingRuntimeRequest) return "waiting";
+  return thread.workState ?? (busy(thread) || thread.runningSubagentCount ? "running" : "");
+}
+
+// Settling detaches the provider. Unawaited commands and monitors do not hold it,
+// but still protect the thread from bulk Clear, moves and archival.
+function holdsClose(thread) {
+  return thread.activeRunId || thread.pendingRuntimeRequest ||
+    (thread.holdsCompletion ?? thread.pendingBackgroundTasks?.length);
+}
+
+function backgroundLabel(thread, personal, pl) {
+  const parts = [pl ? "Czeka w tle" : "Waiting in the background"];
+  if (personal && thread.backgroundDescription) parts.push(thread.backgroundDescription);
+  if (thread.lastRunEnded) {
+    const minutes = Math.max(0, Math.floor((Date.now() - thread.lastRunEnded) / 60000));
+    const elapsed = new Intl.RelativeTimeFormat(pl ? "pl" : "en", { numeric: "auto" })
+      .format(minutes < 60 ? -minutes : -Math.floor(minutes / 60), minutes < 60 ? "minute" : "hour");
+    parts.push((pl ? "Ostatni przebieg zakończony " : "Last run ended ") + elapsed);
   }
-  return busy(thread) || thread.runningSubagentCount ? "running" : "";
+  return parts.join(" · ");
+}
+
+function describeThread(tab, state, thread, personal, unread, offline) {
+  const pl = /^pl\b/i.test(Services.locale.requestedLocale);
+  const label = state === "background" ? backgroundLabel(thread, personal, pl) :
+    state === "waiting" ? (pl ? "Czeka na Ciebie" : "Waiting for you") :
+    state === "running" ? (pl ? "W toku" : "Working") : offline;
+  const text = [label, unread && (pl ? "Nieprzeczytane" : "Unread")].filter(Boolean).join(" · ");
+  if (text) tab.setAttribute("aria-description", text);
+  else tab.removeAttribute("aria-description");
+  if (state === "background") tab.setAttribute("tooltiptext", text);
+  else tab.removeAttribute("tooltiptext");
+  return label;
 }
 
 // The catalog lookup can omit an offline host. Only reuse a placement from
@@ -552,24 +587,16 @@ function mark(tab) {
           ? status(thread)
           : "";
   notice(tab, owner, state === "offline" && (!viewOrigin || !owner || owner.denied || owner.setup || missingDraftProject(view, owner)));
-  const pl = /^pl\b/i.test(Services.locale.requestedLocale);
-  const descriptions = {
-    running: pl ? "W toku" : "Working",
-    waiting: pl ? "Czeka na odpowiedź" : "Waiting for your answer",
-    offline:
-      owner?.setup ||
+  if (state) tab.setAttribute("nostreka-status", state);
+  else tab.removeAttribute("nostreka-status");
+  setCloseHeld(tab, keepVisible(tab) && (view.sending || (canSettle(owner, thread) && holdsClose(thread))), state);
+  const description = describeThread(tab, state, thread, !hidden && !view.shared && (!space || space.id === "personal"), unread,
+    state === "offline" && (owner?.setup ||
       (missingDraftProject(view, owner)
         ? "Project unavailable"
         : owner
           ? owner.name + (owner.denied ? " · Access denied" : " · Offline. Reconnecting…")
-          : offline ? hostName + " · Offline. Open Fleet to reconnect." : "Host unavailable. Open Fleet to pair."),
-  };
-  if (state) tab.setAttribute("nostreka-status", state);
-  else tab.removeAttribute("nostreka-status");
-  setCloseHeld(tab, keepVisible(tab) && (view.sending || (canSettle(owner, thread) && busy(thread))));
-  const description = [descriptions[state], unread && (pl ? "Nieprzeczytane" : "Unread")].filter(Boolean);
-  if (description.length) tab.setAttribute("aria-description", description.join(" · "));
-  else tab.removeAttribute("aria-description");
+          : offline ? hostName + " · Offline. Open Fleet to reconnect." : "Host unavailable. Open Fleet to pair.")));
   const content = tab.querySelector(".tab-content");
   let marker = content?.querySelector(".nostreka-space");
   if (hidden || view.mode || !content || !space || space.id === "personal") marker?.remove();
@@ -591,7 +618,8 @@ function mark(tab) {
     if (view.mode === "tet") title = "Tet";
     else if (view.threadId && !thread?.title && view.offlineLabel) title = view.offlineLabel;
     else if (!thread && view.sealedDraft) title = "Draft · " + hostName;
-    if (hidden) title = state === "offline" ? "Unavailable" : descriptions[state] || (pl ? "Zakończono" : "Finished");
+    if (hidden) title = state === "offline" ? "Unavailable" : description ||
+      (/^pl\b/i.test(Services.locale.requestedLocale) ? "Zakończono" : "Finished");
     if (tab.label !== title && (!tab.zenStaticLabel || hidden)) {
       tab.ownerDocument.defaultView.gBrowser._setTabLabel(tab, title, {
         isContentTitle: true,
@@ -1494,10 +1522,10 @@ function catalogChanged() {
     const panel = panelViews.get(tet?.browser);
     if (tet?.browser && owner && (!panel?.id || ownerOf(panel) !== owner)) mountTet(win, tet.browser);
     // An older Tet home sends no presence. A home reached through Connect has no thread here.
-    const { running = !!(thread && busy(thread)), topic, job, failed } = catalog?.contactPresence ?? {};
+    const { running = status(thread) === "running", topic, job, failed } = catalog?.contactPresence ?? {};
     tet?.status({ enabled: !!owner && !owner.denied,
       offline: !catalog?.offlineTimer && !owner?.offlineTimer && (!owner?.ready || !catalog?.available),
-      waiting: thread?.pendingRuntimeRequest ?? catalog?.contactWaiting, unread: catalog?.unread || 0, running, topic, job, failed });
+      waiting: thread ? status(thread) === "waiting" : catalog?.contactWaiting, unread: catalog?.unread || 0, running, topic, job, failed });
     win.dispatchEvent(new win.CustomEvent("NostrekaFilesChanged"));
   }
 }
@@ -1668,7 +1696,7 @@ function connected(owner) {
     const browser = panels.get(win)?.browser;
     if (browser && !panelViews.has(browser)) mountTet(win, browser);
   }
-  for (const thread of owner.threads.values()) if (busy(thread) || thread.runningSubagentCount) showWork(owner, thread);
+  for (const thread of owner.threads.values()) if (hasWork(thread)) showWork(owner, thread);
 }
 
 function clearView(view, tab) {
@@ -1753,8 +1781,8 @@ function changed(owner, threads) {
   let refresh = false;
   for (const thread of threads.values()) {
     updateBrowserAccess(thread.id, owner);
-    if (busy(thread) || thread.runningSubagentCount) showWork(owner, thread);
-    else if (thread.settledAt || thread.archivedAt) closeSettled(owner, thread);
+    if (thread.settledAt || thread.archivedAt) closeSettled(owner, thread);
+    else if (hasWork(thread)) showWork(owner, thread);
     else if (thread.latestRunId) refresh = true;
   }
   if (refresh) refreshFiles(owner);
@@ -1780,7 +1808,7 @@ function refreshWork(previous) {
   for (const owner of allHosts()) {
     if (!owner.ready || owner.denied) continue;
     for (const thread of owner.threads.values()) {
-      if (busy(thread) || thread.runningSubagentCount) showWork(owner, thread);
+      if (hasWork(thread)) showWork(owner, thread);
     }
   }
   if (!previous?.hiddenHelpers || previous.account !== catalog.account) return;
@@ -1800,6 +1828,7 @@ function refreshWork(previous) {
 function showWork(owner, thread) {
   if (
     !owner?.ready ||
+    thread.settledAt || thread.archivedAt ||
     isContactThread(owner, thread.id) ||
     thread.createdBy === "system" ||
     thread.nested
@@ -1998,7 +2027,9 @@ function markThreadTab(tab, view, owner, item, hidden, space) {
   tab.toggleAttribute("nostreka-temporary", kind === "file" && !view.pinnedFile);
   tab.toggleAttribute("nostreka-tab-attention", !!item?.attention);
   const unavailable = !item && !owner?.offlineTimer;
-  const state = unavailable ? "offline" : item?.live ? (item.status === "waiting" ? "waiting" : "running") : "";
+  const child = kind === "agent" && item && owner.threads.get(item.childId);
+  const state = unavailable ? "offline" : child?.workState ?? (item?.live ? (item.status === "waiting" ? "waiting" : "running") : "");
+  tab.toggleAttribute("nostreka-unread", !!child?.unread);
   if (state) tab.setAttribute("nostreka-status", state);
   else tab.removeAttribute("nostreka-status");
   notice(tab, owner, unavailable);
@@ -2009,9 +2040,9 @@ function markThreadTab(tab, view, owner, item, hidden, space) {
     if (task) title = task.title;
     else hidden = true;
   }
-  if (unavailable) tab.setAttribute("aria-description", (owner?.name || view.hostName || "Host") +
-    (owner?.denied ? " · Access denied" : owner?.ready || hidden ? " · Unavailable" : " · Offline"));
-  else tab.removeAttribute("aria-description");
+  describeThread(tab, state, child, !hidden && !view.shared && (!space || space.id === "personal"), child?.unread,
+    unavailable && (owner?.name || view.hostName || "Host") +
+      (owner?.denied ? " · Access denied" : owner?.ready || hidden ? " · Unavailable" : " · Offline"));
   if (item?.kind === "changes") {
     if (/^pl\b/i.test(Services.locale.requestedLocale) && title === "Changes") title = "Zmiany";
     if (item.plus || item.minus) title += "  +" + (item.plus || 0) + " −" + (item.minus || 0);
@@ -2340,7 +2371,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
   for (const owner of allHosts()) {
     if (owner.denied) continue;
     for (const thread of owner.threads.values()) {
-      if (waiting && !thread.pendingRuntimeRequest) continue;
+      if (waiting && status(thread) !== "waiting") continue;
       if (thread.nested || isContactThread(owner, thread.id)) continue;
       const ref = { source: "seszat", environmentId: owner.environmentId, threadId: thread.id };
       const key = id(ref);
@@ -2355,6 +2386,9 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
         shareUnavailable: !!(past || thread.archivedAt || thread.settledAt),
         closedId: saved?.closedId,
         status: away(owner) ? "offline" : status(thread), unread: thread.unread,
+        stoppable: !away(owner) && !!(busy(thread) || thread.runningSubagentCount),
+        background: thread.workState === "background" &&
+          backgroundLabel(thread, spaceId === "personal", /^pl\b/i.test(Services.locale.requestedLocale)),
         async open(hit) {
           if (hit?.source === "seszat") await broker("resolve", { ref: hit, spaceId: contactSpace });
           if (hostFor(owner.environmentId) !== owner || owner.denied || !owner.threads.has(thread.id)) return;
@@ -2399,7 +2433,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
       rows.push({ spaceId, title, issue, source: "Kata", refs: [], status: "waiting", time: 0,
         open: () => openSpace(win, spaceId, { issue }) });
     }
-    if (!(thread?.pendingRuntimeRequest ?? catalog.contactWaiting)) return rows;
+    if (!(thread ? status(thread) === "waiting" : catalog.contactWaiting)) return rows;
   }
   const earlier = history.filter(row => row.spaceId === spaceId && row.ref.source === "tet");
   const panel = { account: home.account, environmentId: home.environmentId, spaceId };
@@ -2732,7 +2766,7 @@ export function keepVisible(tab) {
 }
 
 function closeSettled(owner, thread, { includeInspectors = false, skipSessionStore = false } = {}) {
-  if (!owner.ready || busy(thread)) return;
+  if (!owner.ready || holdsClose(thread)) return;
   endBrowserAccess(thread.id, owner);
   for (const win of windows) {
     for (const other of tabs(win)) {
@@ -2795,7 +2829,7 @@ function canClearThread(tab) {
   if (!view.threadId) return true;
   const thread = threadFor(view);
   const selected = tab.ownerDocument.defaultView.gBrowser.selectedTab;
-  return !!thread && !thread.pinned && !thread.unread && !status(thread) &&
+  return !!thread && !thread.pinned && !thread.unread && !hasWork(thread) &&
     !!selected && !belongsTo(viewFor(selected), view) && browserParent(selected) !== tab;
 }
 
@@ -2824,13 +2858,15 @@ function canSettle(owner, thread) {
   return owner?.ready && thread && !thread.readOnly && !thread.recipient && owner.threadMenu?.operate !== false;
 }
 
-function setCloseHeld(tab, held) {
+function setCloseHeld(tab, held, state) {
   const button = tab.closeButton;
-  if (!button || button.hasAttribute("aria-disabled") === !!held) return;
+  if (!button || (!held && !button.hasAttribute("aria-disabled"))) return;
   if (held) {
     button.setAttribute("aria-disabled", "true");
-    button.setAttribute("tooltiptext", /^pl\b/i.test(Services.locale.requestedLocale)
-      ? "Wątek nadal pracuje lub czeka na odpowiedź" : "This thread is working or waiting for an answer");
+    const pl = /^pl\b/i.test(Services.locale.requestedLocale);
+    button.setAttribute("tooltiptext", state === "background"
+      ? (pl ? "W tle nadal trwa zadanie" : "A task is still running in the background")
+      : (pl ? "Wątek nadal pracuje lub czeka na Ciebie" : "This thread is working or waiting for you"));
   } else {
     button.removeAttribute("aria-disabled");
     button.removeAttribute("tooltiptext");
@@ -2844,8 +2880,8 @@ export function holdClose(tab, options, onSettled) {
   const thread = threadFor(view);
   if (view.sending) return true;
   if (!canSettle(owner, thread)) return false;
-  if (view.inspecting && !busy(thread)) return false;
-  if (view.resuming || busy(thread) || closing.has(view)) return true;
+  if (view.inspecting && !holdsClose(thread)) return false;
+  if (view.resuming || holdsClose(thread) || closing.has(view)) return true;
   // The command can be acknowledged before the shell reports the settlement.
   // Wait for that event so even an immediate Undo sees the correct state.
   closing.set(view, { tab, options, onSettled });
@@ -3722,6 +3758,11 @@ export function initWindow(win) {
     }
     addFleetButton(win);
     sync.init(win);
+    // Refresh elapsed time on demand, even if a watch has sent no new events for hours.
+    win.gBrowser.tabContainer.addEventListener("mouseover", event => {
+      const tab = event.target.closest(".tabbrowser-tab[nostreka-status=background]");
+      if (tab && !tab.contains(event.relatedTarget)) mark(tab);
+    });
     if (!windows.size) {
       SessionStore.promiseAllWindowsRestored.then(() => {
         Services.tm.idleDispatchToMainThread(() => {
@@ -3787,7 +3828,7 @@ export function initWindow(win) {
         if (!ownPage) {
           const thread = threadFor(view) || owner?.threads.get(view.sending);
           forget(tab);
-          if (thread && busy(thread)) showWork(owner, thread);
+          if (thread && hasWork(thread)) showWork(owner, thread);
         } else delete view.loading;
       },
     };

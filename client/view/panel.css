@@ -38,6 +38,8 @@
 .roster { padding-block: 6px; }
 .tab-row { gap: 0; margin-inline: 5px; }
 .tab-row > .grow, .device-picker button { text-align: start; gap: 9px; font-weight: 485; min-height: 37px; }
+.tab-row .agent-state { display: flex; position: relative; }
+.tab-row .agent-state .tab-attention { position: absolute; top: -2px; right: -2px; box-shadow: 0 0 0 2px var(--paper); }
 .tab-row .tool { width: 32px; }
 .pro-panel .tab-row svg.done { color: var(--green); }
 .pro-panel .tab-row svg.danger { color: var(--danger); }

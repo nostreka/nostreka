@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, Check, ChevronDown, ChevronRight, ChevronUp, ChevronsDownUp, Circle, CircleAlert,
-  CircleCheck, CircleDashed, CirclePause, FileDiff, Folder, GitBranch, LockKeyhole, Maximize, MessageCircleQuestion,
+  CircleCheck, CircleDashed, CirclePause, Clock, FileDiff, Folder, GitBranch, LockKeyhole, Maximize, MessageCircleQuestion,
   MessageSquare, Minimize, Monitor, PanelsTopLeft, RefreshCw, ShieldAlert, X } from "lucide-react";
 import { Tool } from "./controls.jsx";
 import { splitFilePathPosition } from "../t3/fileLinks";
@@ -26,6 +26,10 @@ const modes = {
 function status(a) {
   if (a.request) return [MessageCircleQuestion, a.request === "user_input" ? t("Question", "Pytanie") :
     t("Decision needed", "Potrzebna decyzja"), "warning"];
+  if (a.workState === "waiting") return [MessageCircleQuestion, t("Waiting for you", "Czeka na Ciebie"), "warning"];
+  if (a.workState === "background") return [Clock, t("Waiting in the background", "Czeka w tle"), "muted"];
+  if (a.workState === "running") return [CircleDashed, t("Working", "W toku"), "accent"];
+  if (a.live && a.workState === "") return [Circle, t("Idle", "Bezczynny"), "muted"];
   switch (a.status) {
     case "pending": case "queued": return [Circle, t("Queued", "W kolejce"), "muted"];
     case "completed": return [CircleCheck, t("Completed", "Gotowe"), "done"];

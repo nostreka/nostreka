@@ -62,7 +62,52 @@ export function personalState(host, thread) {
   return person ? thread.personalStates?.[person] : thread;
 }
 
-function summary(thread, host) {
+// Seszat packages/shared/src/orchestrationV2PendingBackgroundWork.ts is not in the SDK.
+// Keep the old close guard when a host only reports the presence of a task.
+const holdsCompletion = task => !task.kind || task.awaited === true ||
+  task.kind === "subagent" || task.kind === "background_task";
+
+export function threadStates(threads) {
+  const children = new Map();
+  for (const row of threads) {
+    const parent = row.lineage?.parentThreadId;
+    if (!parent || row.lineage.relationshipToParent !== "subagent" || row.deletedAt ||
+        row.lineage.sideChat || row.lineage.workflowStep || !isLiveSubagentShell(row)) continue;
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(row);
+  }
+  const states = new Map();
+  function resolve(row) {
+    if (states.has(row.id)) return states.get(row.id);
+    // A malformed lineage must not recurse indefinitely or conceal activity.
+    states.set(row.id, "running");
+    const tasks = row.pendingBackgroundTasks ?? [];
+    const agents = children.get(row.id) ?? [];
+    const childStates = agents.map(resolve);
+    const active = row.activeRunId || row.activityRunStatus;
+    // Some providers report only a count, or omit the child id on a task.
+    const subagents = tasks.filter(task => task.kind === "subagent");
+    const unseen = row.runningSubagentCount > agents.length || subagents.length > agents.length ||
+      subagents.some(t => t.childThreadId && !agents.some(a => a.id === t.childThreadId));
+    let state = "";
+    if (row.pendingRuntimeRequest || tasks.some(t => t.needsUserAction) || childStates.includes("waiting")) {
+      state = "waiting";
+    } else if ((active && !row.blockedOnThreadWait) || childStates.includes("running") ||
+        unseen || tasks.some(t => !t.kind)) {
+      state = "running";
+    } else if (active || childStates.includes("background") || tasks.some(holdsCompletion)) {
+      state = "background";
+    } else if (row.lineage?.relationshipToParent === "subagent" && !tasks.length && isLiveSubagentShell(row)) {
+      state = row.status === "waiting" ? "waiting" : "running";
+    }
+    states.set(row.id, state);
+    return state;
+  }
+  for (const row of threads) resolve(row);
+  return states;
+}
+
+function summary(thread, host, workState) {
   const { id, title, createdBy, updatedAt, createdAt, projectId, worktreePath, latestRunId,
     activeRunId, pendingRuntimeRequest, settledAt, archivedAt, latestVisibleMessage, runningSubagentCount } = thread;
   // The compact shell omits message bodies. A visit, title edit or settlement
@@ -73,8 +118,11 @@ function summary(thread, host) {
   const child = !thread.deletedAt && !thread.delegatedFrom && !thread.lineage?.sideChat &&
     !thread.lineage?.workflowStep && thread.lineage?.relationshipToParent === "subagent";
   const personal = personalState(host, thread);
+  const tasks = thread.pendingBackgroundTasks ?? [];
+  const personalWork = workState === "background" && !viewer(host) && !thread.ownerSubject && !thread.sharedWith?.length;
   const approval = pendingRuntimeRequest && pendingRuntimeRequest.kind !== "user_input";
   const woke = approval || thread.pendingGuestMessageCount ||
+    tasks.some(task => task.needsUserAction && time(task.needsUserActionAt) > time(personal?.snoozedAt)) ||
     time(pendingRuntimeRequest?.createdAt) > time(personal?.snoozedAt) ||
     (thread.status === "failed" && time(thread.latestRunCompletedAt) > time(personal?.snoozedAt));
   return { id, title, createdBy, updatedAt, createdAt, projectId, worktreePath, latestRunId, activeRunId,
@@ -92,7 +140,11 @@ function summary(thread, host) {
       status: thread.activityRunStatus || thread.latestRunStatus || thread.status }),
     runningSubagentCount, unread: reply > time(personal?.lastVisitedAt),
     pendingRuntimeRequest: !!pendingRuntimeRequest,
-    pendingBackgroundTasks: thread.pendingBackgroundTasks?.length ? [true] : [],
+    workState,
+    ...(tasks.length && { holdsCompletion: tasks.some(holdsCompletion) }),
+    pendingBackgroundTasks: tasks.length ? [true] : [],
+    ...(workState === "background" && { lastRunEnded: time(thread.latestRunCompletedAt),
+      backgroundDescription: personalWork ? tasks.find(t => t.description && holdsCompletion(t))?.description : undefined }),
     nested: !!(thread.delegatedFrom || thread.lineage?.relationshipToParent === "subagent" ||
       thread.lineage?.sideChat || thread.lineage?.workflowStep),
     lastMessageId: latestVisibleMessage?.id, lastRole: latestVisibleMessage?.role,
@@ -194,13 +246,15 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
           if (state !== prevState) writeShellCache(key, environmentId, state, archived, authoritative);
           continue;
         }
+        // A child can change its parent's indicator without changing the parent shell.
+        const states = threadStates(current.threads);
         if (!previous) clearTimeout(firstSnapshot);
         if (previous?.projects !== current.projects) {
           host.projectModels = new Map(current.projects.map(p => [p.id, p.defaultModelSelection]));
         }
         if (!previous) {
           const prior = host.threads;
-          const merged = new Map(current.threads.map(row => [row.id, summary(row, host)]));
+          const merged = new Map(current.threads.map(row => [row.id, summary(row, host, states.get(row.id))]));
           host.projects = projects(current.projects);
           // A cold desktop can show active rows immediately. A portal navigation
           // request or restored catalog needs a complete list including archives.
@@ -245,8 +299,8 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
             activeIds.add(row.id);
             const old = rows.get(row.id);
             rows.delete(row.id);
-            if (row === old) continue;
-            const entry = summary(row, host);
+            if (row === old && host.threads.get(row.id)?.workState === states.get(row.id)) continue;
+            const entry = summary(row, host, states.get(row.id));
             host.threads.set(row.id, entry);
             updates.push(entry);
           }

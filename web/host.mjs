@@ -96,6 +96,14 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
   const history = home ? catalog.history ?? [] : [];
   const spaces = home ? catalog.spaces : [];
   const byId = new Map(spaces.map(space => [space.id, space]));
+  function activity(row, spaceId) {
+    if (!row) return {};
+    const stoppable = busy(row) || !!row.runningSubagentCount;
+    const state = row.workState ?? (row.pendingRuntimeRequest ? "waiting" : stoppable ? "running" : "");
+    return { waiting: state === "waiting", running: state === "running", stoppable,
+      ...(state === "background" && { background: true, lastRunEnded: row.lastRunEnded,
+        backgroundDescription: spaceId === "personal" ? row.backgroundDescription : undefined }) };
+  }
   function add(row) {
     const space = byId.get(row.spaceId);
     if (home && !space) return;
@@ -119,7 +127,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
       const spaceId = catalog?.threadSpaces[key];
       add({ environmentId, threadId: row.id, spaceId, hiddenHelper: catalog?.hiddenHelpers?.[key], title: row.title, date: row.lastMessageAt,
         agents: row.tabs?.filter(tab => tab.kind === "agent").map(tab => ({ threadId: tab.childId, title: tab.title })),
-        waiting: row.pendingRuntimeRequest, running: busy(row) || !!row.runningSubagentCount,
+        ...activity(row, spaceId),
         unread: row.unread, archived: !!row.archivedAt });
     }
   }
@@ -130,7 +138,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
     if (!host || host.denied) continue;
     const live = host.threads.get(row.live?.threadId);
     add({ environmentId, originRef: row.ref, liveThreadId: live?.id, title: row.title, date: live?.lastMessageAt ?? row.createdAt,
-      waiting: live?.pendingRuntimeRequest, running: live && (busy(live) || !!live.runningSubagentCount),
+      ...activity(live, row.spaceId),
       unread: live?.unread, spaceId: row.spaceId, archived: true });
   }
   return { environments, threads, spaces, home, homeId: home ? primary : undefined, defaultEnvironmentId: primary };
@@ -209,7 +217,8 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
   }
   function buildNavigation() {
     const contact = catalog?.contact;
-    const waiting = contact && pool.hosts.get(contact.environmentId)?.threads.get(contact.threadId)?.pendingRuntimeRequest;
+    const thread = contact && pool.hosts.get(contact.environmentId)?.threads.get(contact.threadId);
+    const waiting = thread?.workState == null ? thread?.pendingRuntimeRequest : thread.workState === "waiting";
     const inbox = { unread: catalog?.unread ?? 0, waitingJobs: catalog?.waitingJobs,
       integrationActions: catalog?.integrationActions?.filter(a => a.origin && a.origin.threadId !== contact?.threadId),
       taskLinks: catalog?.taskLinks, decisions: catalog?.decisions, decisionsPartial: catalog?.decisionsPartial,

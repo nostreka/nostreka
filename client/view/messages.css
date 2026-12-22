@@ -111,7 +111,7 @@
 .md-link svg { width: .87em; height: .87em; margin-inline-start: .16em; vertical-align: -.09em; }
 .md-link code { color: inherit; }
 .md-screenshot { display: block; max-width: 100%; padding: 0; border-radius: 10px; overflow: hidden; cursor: zoom-in; }
-.md-screenshot img { display: block; max-width: 100%; height: auto; }
+.md-screenshot img { display: block; max-width: 100%; max-height: 420px; }
 .md-table { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
 .helper-reply .md-table {
   scrollbar-width: thin;
@@ -195,6 +195,17 @@
 .thread-link bdi { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .thread-link svg, .peer-author button svg { width: 13px; height: 13px; color: var(--muted); }
 .reply-header .thread-link:hover:enabled, .peer-author button:hover:enabled { text-decoration: underline; background: none; }
+.helper-progress {
+  margin-inline-start: auto; padding: 3px 5px; gap: 4px; min-height: 30px;
+  flex: none; max-width: 42%; color: var(--blue); font-size: 12px;
+}
+.helper-progress[data-state=working] { color: var(--mint); }
+.helper-progress[data-state=failed] { color: var(--danger); }
+.helper-progress[data-state=cancelled] { color: var(--muted); }
+.helper-progress svg, .consultation svg, .background-checks svg, .check-details svg { width: 14px; height: 14px; }
+.helper-progress[data-state=working]::before, .check-dot {
+  content: ""; flex: none; width: 7px; height: 7px; background: currentColor; border-radius: 50%;
+}
 .thread-options { position: relative; flex: none; }
 .thread-options summary { display: grid; place-items: center; cursor: pointer; border-radius: 8px; width: 30px; height: 30px; }
 .thread-options[open] summary, .thread-options summary:hover { background: var(--fog); }
@@ -235,6 +246,38 @@
 }
 @container message-lane (max-width: 375px) {
   .reply-header time { display: none; }
+  .reply-header:has(.helper-progress) { flex-wrap: wrap; }
+  .reply-header:has(.helper-progress) .thread-link { flex: 1; }
+  .helper-progress { order: 1; flex-basis: 100%; max-width: none; justify-content: start; padding-inline-start: 34px; }
+}
+.consultation > button, .background-checks {
+  color: var(--blue); font-size: 13px; font-weight: 500; text-align: start; gap: 8px; padding: 6px 8px;
+}
+.consultation > button:has(svg:first-child) { color: var(--muted); }
+.consultation > button[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
+.check-details {
+  border-inline-start: 2px solid var(--line); margin: 4px 0 6px 10px;
+  padding-inline-start: 14px; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere;
+}
+.check-details strong { font-size: 12px; color: var(--muted); }
+.check-details p { white-space: pre-wrap; margin-top: 3px; }
+.check-details .row.wrap { gap: 4px; margin-inline-start: -6px; }
+.check-details button { padding: 4px 6px; }
+.background-checks { max-width: min(38%, 360px); background: var(--tint); }
+.checks-popover {
+  position: fixed; inset: 56px 10px auto auto; margin: 0; width: min(390px, 100% - 20px);
+  max-height: min(60dvh, 500px); overflow: auto; background: var(--raised); color: var(--ink);
+  font-size: 14px; border: 1px solid var(--line); border-radius: 13px; box-shadow: var(--lift); padding: 6px 14px;
+}
+.checks-popover details + details { border-top: 1px solid var(--line); }
+.checks-popover summary { padding-block: 8px; cursor: pointer; font-weight: 600; }
+.checks-popover summary small { margin-inline-start: 16px; }
+.checks-popover .check-details { margin-inline-start: 3px; }
+.top:has(.background-checks) .helpers-toggle span { position: absolute; clip-path: inset(50%); }
+@container chat (max-width: 710px) {
+  .conversation .top:has(.background-checks) { flex-wrap: wrap; }
+  .background-checks { order: 1; flex-basis: 100%; max-width: 100%; justify-content: start; }
+  .checks-popover { top: 96px; }
 }
 .helpers-toggle { color: var(--blue); font-size: 13px; padding: 5px 8px; flex: none; }
 .helpers-toggle strong { border-radius: 6px; padding: 3px 6px; font-size: 12px; background: var(--tint); }

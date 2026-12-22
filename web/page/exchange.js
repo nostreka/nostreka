@@ -17,7 +17,8 @@ export function binaryExchange(channel) {
     signal?.throwIfAborted();
     const request = ++next;
     const method = action === "call" && data.method;
-    const download = ["previewFile", "openFile", "openSaved", "spaceFilesDownloadChunk"].includes(method);
+    const hostFile = method === "readThreadResource" && data.params.kind === "download";
+    const download = hostFile || ["previewFile", "openFile", "openSaved", "spaceFilesDownloadChunk"].includes(method);
     const preview = method === "threadMediaRead" && data.params.pipelined;
     const files = ["send", "respond", "spaceFilesUploadChunk"].includes(method) && data.params.files;
     const parts = [];
@@ -41,7 +42,8 @@ export function binaryExchange(channel) {
         failure(503, "This computer is offline. Try again when it reconnects."));
       if (reply.status !== 200) return reject(failure(reply.status, reply.error || "Couldn’t complete the request."));
       const { value } = reply;
-      if (!download && !(preview && value.message?.type === "frame")) return resolve(value);
+      if ((!download && !(preview && value.message?.type === "frame")) || (hostFile && value.kind !== "download"))
+        return resolve(value);
       if ((preview ? value.message.size : value?.size) !== size) return reject(failure(502, "Incomplete attachment."));
       const bytes = new Uint8Array(size);
       let offset = 0;
@@ -244,11 +246,14 @@ export function excludesPersonalGuidance(nav, { environmentId, threadId, spaceId
 export function portalNavigation(executors, homes, names) {
   const home = homes.length === 1 && homes[0].nav?.home ? homes[0] : null;
   const { homeId, contact = null, spaces = [], assignments = [], history = [], files = [], feeds = [], unread,
-    taskLinks, decisions, decisionsPartial, contactWaiting, waitingJobs, integrationActions } = home?.nav ?? {};
+    taskLinks, decisions, decisionsPartial, contactWaiting, contactPresence, waitingJobs, integrationActions } = home?.nav ?? {};
   const key = ({ environmentId, threadId }) => JSON.stringify([environmentId, threadId]);
   const placement = new Map(assignments.map(({ ref, spaceId }) => [key(ref), spaceId]));
   const byId = new Map(spaces.map(space => [space.id, space]));
   const environments = [], threads = [];
+  // An imported chat and the thread that continues it are one row. A reservation without a thread is not a continuation yet.
+  const imported = new Map(history.filter(row => row.live && ["chatgpt", "backup"].includes(row.ref?.source)).map(row => [key(row.live), row]));
+  const continued = new Set();
   function add(row) {
     const space = byId.get(row.spaceId);
     if (!space) return;
@@ -273,16 +278,19 @@ export function portalNavigation(executors, homes, names) {
       }
       // Older unassigned threads are still visible in the Personal list.
       const id = key(row);
-      add({ ...row, hiddenHelper: home.nav.hiddenHelpers?.[id], spaceId: placement.has(id) ? placement.get(id) : "personal" });
+      const archive = imported.get(id);
+      if (archive) continued.add(archive);
+      add({ ...row, ...(archive && { originRef: archive.ref, title: archive.title }),
+        hiddenHelper: home.nav.hiddenHelpers?.[id], spaceId: placement.has(id) ? placement.get(id) : "personal" });
     }
   }
   // Imported history is opened through the home, independently of live host grants.
   for (const row of history) {
-    if (!["chatgpt", "backup"].includes(row.ref?.source) || row.isDocument) continue;
+    if (!["chatgpt", "backup"].includes(row.ref?.source) || row.isDocument || continued.has(row)) continue;
     add({ environmentId: homeId, originRef: row.ref, title: row.title, date: row.createdAt, spaceId: row.spaceId, archived: true });
   }
   return { environments, threads, home: !!home, homeId, contact, split: home?.route.host, unread,
-    spaces, assignments, history, files, feeds, taskLinks, decisions, decisionsPartial, contactWaiting, waitingJobs, integrationActions,
+    spaces, assignments, history, files, feeds, taskLinks, decisions, decisionsPartial, contactWaiting, contactPresence, waitingJobs, integrationActions,
     defaultEnvironmentId: executors.length === 1 ? environments[0]?.environmentId ?? null : null };
 }
 
@@ -315,14 +323,27 @@ export function searchResults(results, current, hasHome, spaceId = "personal") {
   const visible = new Set(current.threads.filter(row => !current.home || readable.has(row.spaceId))
     .map(row => JSON.stringify([row.environmentId, row.threadId])));
   let partial = results.partial || (!current.home && hasHome);
+  let truncated = false;
+  const missed = new Set();
+  const miss = name => { if (name) missed.add(name); };
+  if (!current.home && hasHome) miss("Tet");
+  const answeredEnvs = new Set();
+  let answeredTet = false;
   const hits = [];
   for (const result of results.values) {
+    const isTet = result.host.route?.service === "tet";
+    if (isTet) answeredTet = true;
+    else for (const env of result.host.nav?.environments ?? []) answeredEnvs.add(env.environmentId);
     if (result.host.request !== result.request || result.host.session !== result.session) {
       partial = true;
+      if (isTet) miss("Tet");
+      else for (const env of result.host.nav?.environments ?? []) miss(env.name);
       continue;
     }
     const { host, value } = result;
     partial ||= !!value.partial;
+    truncated ||= !!value.truncated;
+    for (const name of value.missed ?? []) miss(name);
     for (const hit of value.hits) {
       const { environmentId, threadId } = hit.ref;
       if (host.route.service === "tet") {
@@ -332,7 +353,13 @@ export function searchResults(results, current, hasHome, spaceId = "personal") {
           visible.has(JSON.stringify([environmentId, threadId]))) hits.push(hit);
     }
   }
-  return { hits, partial };
+  if (results.partial) {
+    if (current.home && !answeredTet) miss("Tet");
+    for (const env of current.environments ?? []) {
+      if (!answeredEnvs.has(env.environmentId)) miss(env.name);
+    }
+  }
+  return { hits, partial, ...(truncated && { truncated: true }), ...(missed.size && { missed: [...missed] }) };
 }
 
 // The Tet channel only identifies jobs. Subscribe to page descriptors through

@@ -8,6 +8,7 @@ import { oldReactions, originalReply, records } from "./history.js";
 import { Record, Tool } from "./controls.jsx";
 import { Markdown } from "./markdown.jsx";
 import { ReplyQuote } from "./replies.jsx";
+import { Consultation } from "./matters.jsx";
 import { Attachment, fileKey, InlinePage } from "./artifacts.jsx";
 import { Counts } from "./work.jsx";
 import { UserTimelineRow } from "../t3/TimelineUserMessageRow.jsx";
@@ -183,8 +184,11 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
       </div>}
     </>;
   }
-  return <article className={kind} tabIndex={-1} data-message={message.id} aria-label={message.author}
-    data-reply={canReply ? "" : undefined}>{row}</article>;
+  return <>
+    <article className={kind} tabIndex={-1} data-message={message.id} aria-label={message.author}
+      data-reply={canReply ? "" : undefined}>{row}</article>
+    {message.consultations?.map(check => <Consultation key={check.id} check={check} links={links} />)}
+  </>;
 }, (a, b) => {
   if (a.links !== b.links || a.focus !== b.focus || a.signature !== b.signature) return false;
   if (a.message === b.message) return true;

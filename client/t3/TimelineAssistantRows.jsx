@@ -66,7 +66,7 @@ export function AssistantTimelineRow({ message, links, onReplyToResponse, before
     <div className={"body" + (streaming ? " streaming" : "")} dir="auto">
       {before}
       {messageText?.trim() && <Markdown text={messageText} streaming={streaming} streamingId={message.id}
-        links={links} source={message.ref} previewMarkdownFences screenshots />}
+        links={links} source={message.ref} previewMarkdownFences images />}
       {media}
       {after}
     </div>

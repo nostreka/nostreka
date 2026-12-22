@@ -28,7 +28,7 @@ function picker() {
   }
   const source = { isConnected: true };
   const win = { document: { createElementNS: node, createXULElement: node, getElementById: node, createDocumentFragment: node },
-    gZenWorkspaces: { addChangeListeners() {} }, gBrowser: { selectedTab: source }, MutationObserver: class { disconnect() {} },
+    gZenWorkspaces: { addChangeListeners() {} }, gBrowser: { selectedTab: source, tabContainer: node(null, "tabs") }, MutationObserver: class { disconnect() {} },
     addEventListener() {}, setTimeout() {}, clearTimeout() {} };
   const spaces = [{ id: "personal", name: "Personal" }, { id: "work", name: "Warsztat" }];
   const owner = { ready: true, account: "a", name: "Draugr", environmentId: "remote",
@@ -39,8 +39,8 @@ function picker() {
   const open = [], picked = [], errors = [];
   const code = chrome("").match(/^function (?:conversationRows|installBrowserAccess)\([\s\S]*?^}/gm).join("\n");
   const api = runInNewContext(code + "\n({ conversationRows, installBrowserAccess })", {
-    windows: new Set([win]), catalogPending: false, catalog: { spaces, threadSpaces, history: [] }, allHosts: () => [owner, other],
-    tabs: () => [], SessionStore: { getClosedTabDataForWindow: () => [] }, homeHost: () => null, status: () => "",
+    windows: new Set([win]), catalogPending: false, catalog: { spaces, threadSpaces, history: [] }, allHosts: () => [owner, other], away: host => !host.ready,
+    tabs: () => [], SessionStore: { getClosedTabDataForWindow: () => [] }, homeHost: () => null, status: () => "", busy: () => false,
     hostFor: id => id === owner.environmentId && owner, spaceOf: () => "work", isContactThread: () => false,
     openTabFor: () => open[0], threadView: (_, thread) => ({ threadId: thread.id }), sharedReference: tab => tab,
     openView(window, view, background) { assert.equal(window, win); assert.equal(background, true); open.push(view); return view; },

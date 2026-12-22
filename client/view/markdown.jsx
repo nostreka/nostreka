@@ -6,13 +6,12 @@ import { ChatMarkdown, CHAT_MARKDOWN_COMPONENTS } from "../t3/ChatMarkdown.jsx";
 import { request, run, t } from "./ui.js";
 import { CopyText, openReference, Tool } from "./controls.jsx";
 import { documentLink, documentImage } from "./space-path.js";
-import { hostImageUrl } from "./file-links.js";
+import { fileBytes, fileType, readImage } from "./file-links.js";
 
 const Links = createContext(null);
 
 function MissingFile({ position, links, close }) {
   const { path } = position;
-  const current = !path.startsWith("attachment:") && links.canRead(links.source);
   const row = useRef(null);
   useEffect(() => {
     row.current.querySelector("button")?.focus({ preventScroll: true });
@@ -26,14 +25,10 @@ function MissingFile({ position, links, close }) {
       <small>{links.offline ? t("Reconnect to open files.", "Połącz się ponownie, żeby otworzyć pliki.") :
         t("No copy in this reply.", "Brak kopii w odpowiedzi.")}</small>
     </span>
-    {(current || links.askFile) && <div className="row file-actions">
-      {links.askFile && <button className="accent" type="button" onClick={() => {
+    {links.askFile && <div className="row file-actions">
+      <button className="accent" type="button" onClick={() => {
         if (links.askFile(path)) close(false);
-      }}>{t("Ask for file", "Poproś o plik")}</button>}
-      {current && <button className="secondary" type="button" title={path} onClick={() => {
-        close();
-        links.openCurrent(position);
-      }}><span className="truncate">{t("Open on ", "Otwórz · ") + links.host}</span></button>}
+      }}>{t("Ask for file", "Poproś o plik")}</button>
     </div>}
     <div className="row file-tools">
       <CopyText text={path} label={t("Copy path", "Kopiuj ścieżkę")} />
@@ -112,7 +107,8 @@ function target(href, links) {
     try { position.anchor = decodeURIComponent(hash); } catch { return; }
   }
   return { position, action: event => {
-    if (links.source?.currentPath && !decoded.startsWith("attachment:") && links.canRead(links.source)) {
+    const onHost = !decoded.startsWith("attachment:") && links.canRead(links.source);
+    if (onHost && links.source.currentPath) {
       const base = links.source.currentPath;
       const path = /^(?:\/|~\/)/.test(decoded) ? position.path : base.slice(0, base.lastIndexOf("/") + 1) + position.path;
       return links.openCurrent({ ...position, path, fromDisk: true });
@@ -122,6 +118,7 @@ function target(href, links) {
       const named = !decoded.startsWith("attachment:") && position.path !== file.id;
       return links.openFile(file, false, named ? position : undefined);
     }
+    if (onHost) return links.openCurrent(position);
     links.missing({ position, origin: event.currentTarget });
   } };
 }
@@ -155,17 +152,23 @@ function InlineImage({ links, position, alt, fallback }) {
   const revision = links.readRevision;
   const { path, name } = position;
   useEffect(() => {
+    // Every turn changes the revision. Keep an image that has loaded.
+    if (url !== undefined) return;
     let active = true;
+    async function hostImage() {
+      const data = await readImage(input => request("readThreadResource", { threadId, revision, path, ...input }), true);
+      if (active && data.kind === "download")
+        return URL.createObjectURL(new Blob([fileBytes(data)], { type: fileType(path) }));
+    }
     const observer = new IntersectionObserver(([entry]) => {
       if (!entry.isIntersecting || !active) return;
       observer.disconnect();
-      const load = name ? imageSource(position) :
-        request("readThreadResource", { threadId, revision, kind: "image", path, inline: true }).then(hostImageUrl);
-      load.then(src => { if (active) show(src); }, () => {});
+      (name ? imageSource(position) : hostImage()).then(src => { if (active) show(src); }, () => {});
     }, { rootMargin: "160px" });
     observer.observe(node.current);
     return () => { active = false; observer.disconnect(); };
   }, [threadId, revision, path, name]);
+  useEffect(() => () => URL.revokeObjectURL(url), [url]);
   return <span ref={node}>{url ?
     <button className="md-screenshot" title={links.host} type="button" onClick={() => name ? links.openDocument(position) : links.openCurrent(position)}>
       <img src={url} alt={alt} onError={() => show(null)} />
@@ -181,11 +184,11 @@ function ImageLink({ src, alt }) {
     const position = documentImage(src, links.path, links.project);
     return position ? <InlineImage key={src} position={position} links={links} alt={label} fallback={fallback} /> : fallback;
   }
-  if (!links.screenshots || !links.canRead(links.source)) return fallback;
+  if (!links.images || !links.canRead(links.source)) return fallback;
   const position = target(src, links)?.position;
-  if (!position || !/^\/.*\/browser-artifacts\/browser-screenshot-[\w.-]+\.png$/.test(position.path) ||
+  if (!position || position.path.startsWith("attachment:") || !fileType(position.path).startsWith("image/") ||
       links.findFile(links.source, position.path)) return fallback;
-  return <InlineImage key={JSON.stringify([links.readRevision, position.path])} position={position} links={links}
+  return <InlineImage key={position.path} position={position} links={links}
     alt={label} fallback={fallback} />;
 }
 
@@ -195,9 +198,9 @@ const components = {
   img: ImageLink,
 };
 
-export const Markdown = memo(function Markdown({ links, source, screenshots, ...props }) {
+export const Markdown = memo(function Markdown({ links, source, images, ...props }) {
   const [unavailable, missing] = useState(null);
-  const context = useMemo(() => links && { ...links, source, missing, screenshots }, [links, source, screenshots]);
+  const context = useMemo(() => links && { ...links, source, missing, images }, [links, source, images]);
   return <Links.Provider value={context}>
     <ChatMarkdown {...props} components={components} />
     {links && unavailable && <MissingFile position={unavailable.position} links={context} close={(restore = true) => {

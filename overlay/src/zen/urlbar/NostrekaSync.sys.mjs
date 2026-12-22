@@ -921,8 +921,15 @@ class SidebarSync {
     return Promise.all([forget, lock]);
   }
 
-  async fleetUpdates() {
-    if (this.fleet) return this.#client.fleetUpdates();
+  async fleetStatus() {
+    if (this.fleet) return this.#client.fleetStatus();
+  }
+
+  setStun(enabled) {
+    return this.#run(async () => {
+      if (!this.fleet) throw Object.assign(new Error("Unlock Fleet."), { status: 403 });
+      await this.#client.setStun(enabled);
+    });
   }
 
   async browserAdmin(fleet, host, action, target = {}) {

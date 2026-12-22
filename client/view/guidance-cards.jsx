@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useState, useSyncExternalStore } from "react";
-import { Record, useOfflineGrace } from "./controls.jsx";
+import { Record, useGrace } from "./controls.jsx";
 import { run, t } from "./ui.js";
 import { changeText, guidanceAction } from "./guidance.js";
 import { cachedLabel, canUndo, changedLabel, pendingLabel } from "./guidance-session.js";
@@ -58,7 +58,7 @@ export function GuidanceRequests({ state }) {
   const session = state.guidance;
   const { data, at, offline, conflict, drafts } = useSyncExternalStore(session.subscribe, session.snapshot);
   const proposals = data?.proposals?.filter(row => row.threadId === state.threadId) ?? [];
-  const quiet = useOfflineGrace(offline);
+  const quiet = useGrace(offline);
   const showCache = offline && at && !quiet;
   if (!proposals.length && !drafts.length && !showCache) return null;
   return <div className="guidance-requests">

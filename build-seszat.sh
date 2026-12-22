@@ -7,7 +7,7 @@ set -euo pipefail
 unset CDPATH
 cd "$(dirname "$0")"
 root=$PWD
-release=1.2.33
+release=1.2.35
 tasks_release=0.1.0
 lab=$root/build/packlab
 mode=${1-}
@@ -118,6 +118,9 @@ if [[ $mode == --upstream ]]; then
   tasks_temp=''
   viewer_temp=''
   trap 'rm -rf -- "${temp:-}" "${tasks_temp:-}" "${viewer_temp:-}"' EXIT
+  # Everything here downloads again, so workspace cleanup may drop it: https://bford.info/cachedir/
+  mkdir -p "$input_dir"
+  echo 'Signature: 8a477f597d28d172789f06886806bc55' > "$input_dir/CACHEDIR.TAG"
   if ! ([[ -f "$input_dir/SHA256SUMS" ]] && cmp -s seszat/SHA256SUMS "$input_dir/SHA256SUMS" &&
      (cd "$input_dir" && "${sha[@]}" -c "$root/seszat/SHA256SUMS" >/dev/null 2>&1)); then
     url=https://github.com/nostreka/seszat/releases/download/v$release

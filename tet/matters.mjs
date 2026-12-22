@@ -43,12 +43,24 @@ function scheduleReminder(data, now, quietHours) {
   if (!data || !!data.at === !!data.repeat) fail(400, "Choose a single time or a repeating schedule.");
   const due = data.repeat ? occurrence(data.repeat, now) : Date.parse(data.at);
   if (!(due > now)) fail(400, "Choose a future time.");
-  if (isQuietTime(quietHours, due) && !data.duringQuietHours) {
+  // A task makes no noise when it starts. Its result waits in the conversation.
+  if (!data.task && isQuietTime(quietHours, due) && !data.duringQuietHours) {
     fail(400, `That time falls in quiet hours (${quietHours.start}–${quietHours.end}). ` +
       "If the person chose it themselves, repeat the call with duringQuietHours true. Otherwise agree on the time first.");
   }
   return { ...data, at: iso(due) };
 }
+
+// The fields of a task an edit may leave out.
+const taskFields = ({ task, onlyNews, lookups, environmentId }) => task ? { task, onlyNews, lookups, environmentId } : {};
+// A run with nothing to tell, in a task whose person wants to hear only news. A failure or a question always shows.
+const silent = (data, run) => !!data.onlyNews && run?.status === "completed" && !!run.report?.quiet && !run.report.question;
+// One occurrence is one command, however often the home tries to start it.
+const occurrenceId = (id, at) => hash([id, "task", at]);
+const commandOf = id => [id.slice(0, 8), id.slice(8, 12), "8" + id.slice(13, 16), "8" + id.slice(17, 20), id.slice(20, 32)].join("-");
+const lateNotice = ({ title, brief }) => /[ąćęłńóśźż]/i.test(title + brief)
+  ? "Nie mogę jeszcze zacząć zadania „" + title + "”, bo komputer roboczy jest niedostępny. Zrobię je, gdy wróci."
+  : "I can’t start “" + title + "” yet because the work computer is unavailable. I will do it when it is back.";
 
 const day = 24 * 60 * minute;
 const runStatuses = ["working", "waiting", "completed", "failed", "cancelled"];
@@ -89,6 +101,11 @@ const resultEvent = (id, runId) => resultPrefix(id) + runId;
 // A report another agent asked for in the matter's thread, such as a scheduled review, is new to Tet and wakes it.
 function wakeReasons(data, run, status, stopping, final) {
   if (stopping || status === "cancelled") return [];
+  if (data.consultation && run.reportRequired) {
+    if (added(data) || run.runId !== data.runId) return [];
+    if (status === "failed") return ["The consultation failed."];
+    return [run.report?.question ? "The helper needs information." : "Your consultation is ready."];
+  }
   const tell = "You or the person asked to be told when it finishes.";
   const reasons = [];
   if (run.outside && run.report && status === "completed") reasons.push("Another agent asked the helper for this report in its thread.");
@@ -115,7 +132,9 @@ function wakeReasons(data, run, status, stopping, final) {
   return reasons;
 }
 
-function wakeText(title, reasons, published) {
+function wakeText(title, reasons, published, consultation) {
+  if (consultation) return JSON.stringify(title) + ". " + reasons.join(" ") +
+    ' Read the material for your answer with read_matter using id "current". The person has not received a separate report.';
   return "Matter check: " + JSON.stringify(title) + ". " + reasons.join(" ") +
     ' Read the result with read_matter using id "current". Never ask the helper for a report or repeat a completed task. ' +
     (published ? "The helper already answered the person in your conversation. Do not repeat that answer. " :
@@ -123,8 +142,9 @@ function wakeText(title, reasons, published) {
     "Give only a separate answer you promised, a correction or something the person still needs. Otherwise defer.";
 }
 
-function visibleReport(run) {
-  return run?.report ?? (run?.publishedAt != null && run.answer ? { summary: run.answer } : undefined);
+function visibleReport(run, consultation) {
+  return run?.report ?? ((run?.publishedAt != null || (consultation && run?.delivered && run.status === "completed" && run.reportRequired)) &&
+    run.answer ? { summary: run.answer } : undefined);
 }
 
 // Older homes stored a thread-wide driver. Preserve their private work on upgrade.
@@ -164,7 +184,7 @@ function recentEntries(entries, budget, compact) {
 
 export function createMatters(db, {
   home, quietHours, allowBackgroundInference, integrations, updateWake, changed, initiativeSpaces = [], lookup, taskReviews,
-  recent, settings, jobResult, respondJob, jobInSpace, recoverJob, control, deliver, storeFiles, forgetFiles, startEvent, eventResult, allowed, readable, contact, dormant = () => false, now = Date.now,
+  recent, settings, jobResult, respondJob, jobInSpace, recoverJob, taskHost, taskBrief, startTask, control, deliver, storeFiles, forgetFiles, startEvent, eventResult, allowed, readable, contact, dormant = () => false, now = Date.now,
   supports = () => true,
 }) {
   const sql = db.createTagStore();
@@ -187,8 +207,7 @@ export function createMatters(db, {
   CREATE INDEX IF NOT EXISTS tet_due ON tet_matters(status,nextCheck);
   CREATE TABLE IF NOT EXISTS tet_delivered (id TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS tet_paused (spaceId TEXT PRIMARY KEY);
-  CREATE TABLE IF NOT EXISTS tet_opportunities (started INTEGER PRIMARY KEY);
-  CREATE TABLE IF NOT EXISTS tet_card_use (id INTEGER PRIMARY KEY CHECK(id=1))`);
+  CREATE TABLE IF NOT EXISTS tet_opportunities (started INTEGER PRIMARY KEY)`);
   const get = id => sql.get`SELECT * FROM tet_matters WHERE id=${id}`;
   const ideas = createIdeas(db, now);
   function current(row) {
@@ -200,11 +219,13 @@ export function createMatters(db, {
     const { title, at, repeat, duringQuietHours, until, everyMinutes, work, integration, revision, state, runs, runId } = data;
     if (repeat) delete repeat.language;
     const current = runs?.find(run => run.runId === runId);
-    const report = visibleReport(current);
+    const report = visibleReport(current, data.consultation);
     return { id, kind, status, title, risk, revision: row.revision, at, repeat, duringQuietHours, until, everyMinutes, work, integration,
+      ...(data.task && { task: true, onlyNews: data.onlyNews }),
       ...(kind === "monitor" && sourceFor(row.spaceId, integration)?.revision !== revision &&
         { risk: "This integration changed or disconnected. Set up the check again." }),
       ...(kind === "job" && { added: added(data), runId, state: state ?? (status === "delivered" ? "done" : "working") }),
+      ...(data.consultation && { consultation: true }),
       // The person receives the full summary. Tet's context carries its gist and read_matter has the rest.
       ...(report && { report: { summary: report.summary.slice(0, 280), revision: report.revision, ...(report.question && { question: true }) } }),
       nextCheck: status === "active" ? iso(row.nextCheck) : null };
@@ -212,6 +233,12 @@ export function createMatters(db, {
   function list(s) {
     return sql.all`SELECT * FROM tet_matters WHERE spaceId=${s} AND status IN ('active','paused')
       ORDER BY nextCheck`.filter(checkable).map(view);
+  }
+  // Reminders and tasks as Watches shows and edits them.
+  const reminderView = row => ({ ...view(row), ...taskFields(JSON.parse(row.data)) });
+  function reminders(s) {
+    return sql.all`SELECT * FROM tet_matters WHERE spaceId=${s} AND kind='reminder' AND status IN ('active','paused')
+      ORDER BY nextCheck`.map(reminderView);
   }
   function put(id, kind, spaceId, origin, data, due, checkpoint = null) {
     sql.run`INSERT OR IGNORE INTO tet_matters(id,spaceId,kind,origin,data,status,nextCheck,checkpoint)
@@ -265,6 +292,9 @@ export function createMatters(db, {
   // A hidden Space must not leak its title, requests, files, log or page subscription.
   function contactWork(visible) {
     const matters = [], jobThreads = [];
+    const pending = new Map(sql.all`SELECT subject, data->>'runId' AS runId FROM tet_events
+      WHERE kind='matter' AND status IN ('ready','running','saying') AND data->>'consultation'=1 ORDER BY rowid`
+      .map(row => [row.subject, row.runId]));
     for (const row of sql.all`SELECT * FROM tet_matters WHERE kind='job' AND status IN ('active','delivered','cancelled') ORDER BY rowid`) {
       const { id, spaceId } = row;
       const data = JSON.parse(row.data);
@@ -293,8 +323,11 @@ export function createMatters(db, {
           ...(change.files?.length && { files: change.files }) });
       }
       replies.sort((a, b) => a.at - b.at);
-      Object.assign(card, { title, replies, thread: work.ref, runId, stopping, added: added(data), adopted: data.adopted, request,
-        report: visibleReport(current),
+      Object.assign(card, { title, emoji: data.emoji, replies, thread: work.ref, runId, stopping, added: added(data), adopted: data.adopted, request,
+        ...(data.startedAt != null && { startedAt: data.startedAt, originMessageId: JSON.parse(row.origin)?.messageId }),
+        ...(data.consultation && !added(data) && { consultation: true, brief: data.brief,
+          replyPending: !!runId && pending.get(id) === runId && !stopping && !request }),
+        report: visibleReport(current, data.consultation),
         result: current?.delivered && current.files?.length ? resultEvent(id, runId) : undefined,
         // A stopped run owes nothing; only a run that ended on its own can miss its report.
         missingReport: !added(data) && !data.intervened && current?.status === "completed" && current.reportRequired &&
@@ -339,8 +372,6 @@ export function createMatters(db, {
     if (previous) return receipt(previous);
     const cardTarget = { runId: stopping ? runId ?? data.runId : runId, requestId: stopping ? card?.id : requestId,
       visible: stopping ? undefined : visible };
-    // Once the person uses a card directly, Tet stops explaining its helper.
-    sql.run`INSERT OR IGNORE INTO tet_card_use VALUES (1)`;
     if (stopping) return stop(spaceId, { id, commandId, cardTarget }, undefined, signal);
     if (runId !== data.runId || requestId !== card?.id)
       fail(409, "This matter changed.");
@@ -377,11 +408,15 @@ export function createMatters(db, {
   // Keep the full ledger at home. Tet reads the latest reports and writes, with counts for the rest.
   // Tet has read the current run's result once it settled with no write after it, so that run never wakes Tet.
   function read(s, id, tet = false) {
+    const planned = get(id);
+    if (planned?.kind === "reminder" && planned.spaceId === s && JSON.parse(planned.data).task) {
+      return { ...reminderView(planned), runs: earlierRuns(s, id) };
+    }
     const row = matterRow(s, id);
     const data = JSON.parse(row.data);
     const { title, brief, work, runs = [], changes = [] } = data;
     const run = runs.find(entry => entry.runId === data.runId);
-    if (tet && run && settled(run.status) && !openWrites(data) && data.seen !== run.runId) note(id, "$.seen", run.runId);
+    if (tet && !data.consultation && run && settled(run.status) && !openWrites(data) && data.seen !== run.runId) note(id, "$.seen", run.runId);
     const latest = recentEntries(runs, 56000, ({ report, files, answer, ...run }) => ({ ...run, truncated: true,
       ...(answer && { answer: answer.slice(0, 4000) }),
       ...(report && { report: { summary: report.summary, question: report.question, revision: report.revision } }) }));
@@ -396,6 +431,7 @@ export function createMatters(db, {
         ...(first && { questions: [{ id: first.id.slice(0, 300), question: first.question.slice(0, 1400) }] }) };
     }
     return { id, title, brief: brief && bytes(brief) > 8000 ? brief.slice(0, 1200) + "…" : brief,
+      ...(data.consultation && { consultation: true, startedAt: data.startedAt, originMessageId: JSON.parse(row.origin).messageId }),
       adopted: data.adopted, added: added(data), runId: data.runId, state: view(row).state, thread: work.ref, risk: row.risk, request,
       runs: latest, olderRuns: runs.length - latest.length, writes, olderWrites: changes.length - writes.length };
   }
@@ -424,7 +460,7 @@ export function createMatters(db, {
 
   function settleChange(data, change, outcome) {
     Object.assign(change, outcome);
-    if (change.acknowledged && !change.returned && !change.stop && !change.origin && change.publishedAt == null)
+    if (!data.consultation && change.acknowledged && !change.returned && !change.stop && !change.origin && change.publishedAt == null)
       change.publishedAt = publicationTime(data);
   }
 
@@ -513,10 +549,14 @@ export function createMatters(db, {
           (latest.runId !== data.runId || pendingCard(row.id, data, latest)?.card.id !== card?.id)))) fail(409, "This matter changed.");
       if (latest.status === "unknown" && (params.event || params.answer || answers !== undefined)) fail(503, "Work unavailable.");
       // Recheck on the work host, including when a previously queued check arrives late.
-      // Only a failed delegated run with no subsequent direct input can be retried.
+      // Tet may supply a fact to a consultation report. Live requests (including
+      // approvals and takeovers) are always for the person, even on a consultation.
       if (params.event) {
         const run = data.runs?.find(r => r.runId === data.runId);
-        if (!run?.reportRequired || run.outside || run.status !== "failed" || latest.status !== "failed" ||
+        const permitted = params.answer
+          ? data.consultation && run?.status === "completed" && run.report?.question && !card && !answers && !files.length
+          : run?.status === "failed";
+        if (!permitted || !run.reportRequired || run.outside || latest.status !== run.status ||
             latest.runId !== run.runId || !latest.inputs?.length || hasDirectInput(data, latest) ||
             params.event !== "matter/" + hash([row.id, run.runId]) || latest.request || openChanges(data))
           fail(403, "Only the person can request this write.");
@@ -774,8 +814,9 @@ export function createMatters(db, {
     if (existing && existing.status !== "active") return view(existing);
     if (!await allowed(s, origin)) fail(403, "Source unavailable.");
     signal.throwIfAborted();
-    const row = existing ?? put(id, "job", s, origin, { delegated: true, ...data, cardAt: now() }, now() + minute);
-    if (existing) data = JSON.parse(row.data);
+    const startedAt = now();
+    const row = existing ?? put(id, "job", s, origin, { delegated: true, ...data, startedAt, cardAt: startedAt }, startedAt + minute);
+    data = JSON.parse(row.data);
     let dispatched = !!existing;
     try {
       const nextWake = await confirmWake();
@@ -831,6 +872,43 @@ export function createMatters(db, {
     } finally { changed(); }
   }
 
+  // What a task's last runs reported and what the person answered on their cards, newest first.
+  // A thread that was deleted or moved to another Space takes its results with it.
+  function earlierRuns(s, taskId, except = null) {
+    let budget = 16_000;
+    return occurrences(s, taskId).filter(row => row.id !== except && ["active", "delivered"].includes(row.status)).map(row => JSON.parse(row.data))
+      .filter(({ work, runs }) => work && runs?.some(run => run.report) && jobInSpace(s, work.ref)).slice(0, 7).map(({ due, runs = [], changes = [] }) => {
+      const reports = runs.flatMap(run => run.report ? [run.report] : []).map(({ summary, verified, notVerified, quiet }) => ({ summary, verified, notVerified, quiet }));
+      const replies = changes.filter(change => !change.origin && !change.stop && !change.returned).map(change => change.text);
+      return { at: due, reports, ...(replies.length && { replies }) };
+    }).filter(run => (budget -= bytes(run)) > 0);
+  }
+  const occurrences = (s, taskId) => sql.all`SELECT id,status,data FROM tet_matters WHERE kind='job' AND spaceId=${s}
+    AND json_extract(data,'$.taskId')=${taskId} ORDER BY json_extract(data,'$.due') DESC`;
+
+  // Without its saved text no command was ever sent for an occurrence, so it can go without a trace.
+  function dropUnstarted(taskId) {
+    sql.run`DELETE FROM tet_matters WHERE kind='job' AND json_extract(data,'$.taskId')=${taskId}
+      AND json_extract(data,'$.work') IS NULL AND json_extract(data,'$.text') IS NULL`;
+  }
+
+  // Leave the occurrence in the ledger as a matter of its own. Its check starts the helper, so an
+  // offline work host delays it and a restart never starts it twice. A newer occurrence replaces
+  // one that has not started. Old runs that told nothing leave the ledger, so a daily task does not grow it.
+  function plan(row, data, at) {
+    dropUnstarted(row.id);
+    for (const { id, status, data } of occurrences(row.spaceId, row.id).slice(10)) {
+      const { runs, changes, onlyNews } = JSON.parse(data);
+      if (status !== "delivered" || changes?.length || runs?.length !== 1 || !silent({ onlyNews }, runs[0]) || runs[0].files?.length) continue;
+      sql.run`DELETE FROM tet_matters WHERE id=${id} AND status='delivered'`;
+    }
+    const id = occurrenceId(row.id, at);
+    put(id, "job", row.spaceId, JSON.parse(row.origin), { delegated: true, taskId: row.id, due: iso(at), commandId: commandOf(id),
+      ...occurrenceFields(data), cardAt: now() }, now());
+  }
+  const occurrenceFields = ({ title, task, onlyNews, lookups, environmentId, duringQuietHours }) =>
+    ({ title, brief: task, onlyNews, lookups, environmentId, agreed: duringQuietHours });
+
   async function postpone(s, { eventId, at, duringQuietHours }) {
     const [, id] = eventId.split("/");
     const row = id && get(id);
@@ -847,8 +925,20 @@ export function createMatters(db, {
 
   async function manage(s, id, action, reminder, revision) {
     const row = get(id);
-    if (!row || row.spaceId !== s || !checkable(row) || !["pause", "resume", "cancel", "edit"].includes(action)) {
+    if (!row || row.spaceId !== s || !checkable(row) || !["pause", "resume", "cancel", "edit", "run"].includes(action)) {
       fail(404, "Matter unavailable.");
+    }
+    if (action === "run") {
+      const data = JSON.parse(row.data);
+      if (!data.task || !["active", "paused"].includes(row.status)) fail(400, "Choose a recurring task to run.");
+      if (dormant(s)) fail(409, "Restore this Space to run its tasks.");
+      if (!await allowed(s, JSON.parse(row.origin))) fail(403, "Source unavailable.");
+      if (!current(row)) fail(409, "The task changed.");
+      const at = now();
+      plan(row, data, at);
+      soon(occurrenceId(row.id, at));
+      changed();
+      return view(row);
     }
     const editing = action === "edit";
     if (editing && revision !== row.revision) fail(409, "The reminder changed.");
@@ -863,7 +953,7 @@ export function createMatters(db, {
       }
     }
     const saved = JSON.parse(row.data);
-    const replacement = editing ? scheduleReminder(reminder, now(), quietHours) :
+    const replacement = editing ? scheduleReminder({ ...taskFields(saved), ...reminder }, now(), quietHours) :
       action === "resume" && saved.repeat ? { ...saved, at: iso(occurrence(saved.repeat, now())) } : null;
     return reschedule(row, status, replacement);
   }
@@ -875,6 +965,7 @@ export function createMatters(db, {
       nextCheck=${replacement ? Date.parse(replacement.at) : row.nextCheck}
       WHERE id=${id} AND revision=${row.revision}`;
     if (!update.changes) fail(409, "The matter changed.");
+    if (["cancelled", "paused"].includes(status)) dropUnstarted(id);
     changed();
     try { await (status === "active" ? confirmWake() : updateWake()); }
     catch (error) {
@@ -898,7 +989,7 @@ export function createMatters(db, {
   // The observers whose changes an idea came from. Ideas queued before one check could cover several name just one.
   const observed = check => check.sources ?? (check.integration
     ? [{ integration: check.integration, revision: check.observerRevision, previous: check.previous }] : []);
-  const events = createEvents(db, { home, now, quietHours, recent, startEvent, eventResult, ideas, atomic, initiative, allowed, updateWake,
+  const events = createEvents(db, { home, now, quietHours, recent, startEvent, eventResult, ideas, atomic, initiative, allowed, updateWake, changed,
     quietEnd,
     valid({ spaceId: s, kind, subject, eventId, status }, check) {
       if (kind === "idea") {
@@ -915,6 +1006,8 @@ export function createMatters(db, {
       // A retry or deferral is for the same result. Once someone continues the matter,
       // its new run owns the next check. Let the turn that wrote the correction finish.
       const run = data.runs.find(run => run.runId === check.runId);
+      if (check.consultation && (added(data) || data.runId !== check.runId ||
+          data.changes?.slice(check.writes).some(change => !change.returned))) return false;
       if (!check.tell && !check.outside && (added(data) || data.intervened)) return false;
       if (status === "ready" && ((!check.tell && !check.outside && (!delegated(data) || !run?.reportRequired ||
           (run.status === "completed" && !run.report))) || data.runId !== check.currentRun ||
@@ -1150,7 +1243,7 @@ export function createMatters(db, {
       // Tet starts nothing of its own in an archived Space, but keeps what the person agreed to.
       return active() && !(optional && dormant(s)) && await allowed(s, origin) && active();
     };
-    const quiet = () => isQuietTime(quietHours, now()) &&
+    const quiet = () => isQuietTime(quietHours, now()) && !data.task &&
       !(kind === "reminder" && data.duringQuietHours && isQuietTime(quietHours, Date.parse(data.at)));
     if (quiet() && kind !== "job") {
       // A missed reminder waits for the next minute, not a tight overdue timer.
@@ -1164,6 +1257,21 @@ export function createMatters(db, {
       await deliver(s, id, message, signal, () => active() && !quiet());
       sql.run`INSERT OR IGNORE INTO tet_delivered VALUES (${id})`;
     };
+    if (kind === "reminder" && data.task) {
+      const at = Date.parse(data.at);
+      const next = data.repeat ? occurrence(data.repeat, Math.max(at, now())) : null;
+      if (next) data.at = iso(next);
+      let saved;
+      atomic(() => {
+        // Tasks of an archived Space wait until it is restored.
+        if (!dormant(s)) plan(row, data, at);
+        saved = sql.run`UPDATE tet_matters SET data=${JSON.stringify(data)},nextCheck=${next},status=${next ? "active" : "delivered"},
+          risk=NULL,revision=revision+1 WHERE id=${row.id} AND revision=${row.revision}`.changes > 0;
+        if (!saved) throw Object.assign(new Error("The task changed."), { status: 409 });
+      });
+      changed();
+      return saved;
+    }
     if (kind === "reminder") {
       const at = Date.parse(data.at);
       const eventId = `reminder/${row.id}/${data.at}`;
@@ -1183,9 +1291,10 @@ export function createMatters(db, {
     }
     if (kind === "job") {
       if (!data.work) {
-        const work = await recoverJob(s, data);
-        if (!active()) return;
+        const work = data.taskId ? await begin(row, data, signal, valid, post) : await recoverJob(s, data);
+        if (!work || !active()) return;
         data.work = work;
+        delete data.text;
         Object.assign(row, saveJob(row, data));
       }
       if (!active()) return advance(row, "paused", 0, previous, unknown);
@@ -1322,11 +1431,12 @@ export function createMatters(db, {
       atomic(() => {
         const at = now();
         if (subject.runId === data.runId) data.cardAt = at;
-        if (!stopping && run.reportRequired && !run.outside && subject.status === "completed" &&
+        const consultation = data.consultation && run.reportRequired;
+        if (!consultation && !stopping && run.reportRequired && !run.outside && subject.status === "completed" && !silent(data, run) &&
             (run.report || run.answer || run.files?.length)) run.publishedAt = publicationTime(data);
         if (reasons.length) events.queue(s, "matter", row.id, "matter/" + hash([row.id, subject.runId]),
-          { origin, tell: final && data.tell, outside: run.outside, runId: subject.runId, currentRun: data.runId, writes: data.changes?.length ?? 0,
-            text: wakeText(data.title, reasons, run.publishedAt != null) });
+          { origin, consultation, tell: consultation || (final && data.tell), outside: run.outside, runId: subject.runId, currentRun: data.runId, writes: data.changes?.length ?? 0,
+            text: wakeText(data.title, reasons, run.publishedAt != null, consultation) });
         if ((final && (reasons.length || seen)) || (added(data) && stopping && subject.runId === data.runId)) data.tell = false;
         if (final && data.idea) ideas.report(s, data.idea, { matter: row.id, runId: subject.runId, status: subject.status, summary: run.report?.summary });
         run.delivered = true;
@@ -1492,6 +1602,29 @@ export function createMatters(db, {
     return false;
   }
 
+  // Start a task's occurrence with the exact text saved for it, so another attempt repeats the same command.
+  // Until then it follows the task: an edit counts, and an archived Space or a deleted task ends it.
+  async function begin(row, data, signal, valid, post) {
+    const s = row.spaceId;
+    try {
+      if (!data.text) {
+        const task = get(data.taskId);
+        if (dormant(s) || !task || task.status === "cancelled") return void dropUnstarted(data.taskId);
+        Object.assign(data, occurrenceFields(JSON.parse(task.data)));
+        data.environmentId = taskHost(data.environmentId);
+        const text = await taskBrief(s, data, earlierRuns(s, data.taskId, row.id), signal);
+        if (!await valid()) fail(409, "Access changed.");
+        data.text = text;
+        Object.assign(row, saveJob(row, data, row.risk));
+      }
+      return await startTask(s, data, signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (now() - Date.parse(data.due) > 30 * minute) await post("task-late/" + row.id, lateNotice(data));
+      throw error;
+    }
+  }
+
   const checking = new Set();
   async function check(signal, timedOnly = false) {
     const rows = sql.all`SELECT * FROM tet_matters WHERE status='active' AND nextCheck<=${now()}
@@ -1591,7 +1724,7 @@ export function createMatters(db, {
     if (added(data) && data.work) return { space: row.spaceId, ref: data.work.ref };
   }
 
-  return { list, add, launch, adopt, agentMatter, threadMatters, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, ideas,
+  return { list, reminders, add, launch, adopt, agentMatter, threadMatters, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, ideas,
     onCard, contactWork, labelHelpers,
     cardStates(since = 0) {
       const result = [];
@@ -1605,9 +1738,10 @@ export function createMatters(db, {
         const state = data.state ?? (row.status === "active" ? "working" : "done");
         const stopping = stopped(data);
         const run = data.runs?.find(entry => entry.runId === data.runId);
+        if (state === "done" && run?.delivered && silent(data, run)) continue;
         const request = ["approval", "question", "takeover"].includes(state) && !stopping
           ? JSON.parse(row.checkpoint)?.card : undefined;
-        result.push({ id: row.id, spaceId: row.spaceId, title: data.title, state, stopping, cardAt: data.cardAt, request, run });
+        result.push({ id: row.id, spaceId: row.spaceId, title: data.title, state, stopping, cardAt: data.cardAt, request, run, agreed: data.agreed });
       }
       return result;
     },
@@ -1620,8 +1754,14 @@ export function createMatters(db, {
       }
       if (row) soon(row.id);
     },
-    // Tet explains its helper with the first three matters, until the person uses a card directly.
-    explainHelper: () => !sql.get`SELECT 1 FROM tet_card_use` && sql.get`SELECT count(*) AS n FROM tet_matters WHERE kind='job'`.n <= 3,
+    // The newest work Tet handed to a helper. Work in a hidden Space keeps its topic to itself.
+    workingTopic(visible) {
+      for (const row of sql.all`SELECT * FROM tet_matters WHERE kind='job' AND status='active' ORDER BY rowid DESC`) {
+        const data = JSON.parse(row.data);
+        if (!data.delegated || !data.work || (data.state ?? "working") !== "working" || !running(data) || stopped(data)) continue;
+        return visible(row.spaceId) && data.emoji || "🛠️";
+      }
+    },
     waitingJobs: () => contactJobs().map(row => {
       const { work, title } = JSON.parse(row.data);
       const { environmentId, threadId } = work.ref;

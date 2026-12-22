@@ -60,8 +60,9 @@ function windowWithTab(remote, broker = async () => true) {
       io: { newURI: spec => ({ ...uri, spec }) },
       scriptSecurityManager: { createNullPrincipal: () => ({}) },
       uuid: { generateUUID: () => "{" + crypto.randomUUID() + "}" } },
-    Ci: { nsIWebProgressListener: { LOCATION_CHANGE_SAME_DOCUMENT: 1 } },
-    ChromeUtils: { registerWindowActor() {} }, JSWindowActorParent: class {}, setTimeout, clearTimeout,
+    Ci: { nsIWebProgressListener: { LOCATION_CHANGE_SAME_DOCUMENT: 1 },
+      nsIWebNavigation: { LOAD_FLAGS_DISALLOW_INHERIT_PRINCIPAL: 1 } },
+    ChromeUtils: { registerWindowActor() {} }, JSWindowActorParent: class {}, Date, setTimeout, clearTimeout,
     isDevServerURI: () => false, releaseDevServer() {}, broker,
     async startBrowserAccess(target, threadId, runId, access, prepare, personalTab) {
       assert.equal(target, owner);
@@ -164,6 +165,76 @@ for (const remote of [false, true]) {
     await assert.rejects(request("snapshot"));
   });
 
+  // Only the requested top-level fragment change can finish a navigation without a new document.
+  test(route + " allows a fresh snapshot after navigating within a page", async () => {
+    const { drop, choose, request, browser, win } = windowWithTab(remote);
+    drop();
+    await setImmediate();
+    await choose("Give control");
+    const { tabId } = await request("snapshot");
+    const location = (uri, isTopLevel = true) =>
+      win.gBrowser.progress.onLocationChange(browser, { isTopLevel }, null, uri, 1);
+    let target;
+    browser.loadURI = uri => { target = uri; };
+    const url = browser.currentURI.spec.replace("#fragment", "#next");
+    const navigation = request("navigate", { url });
+    location(browser.currentURI);
+    location(target, false);
+    await assert.rejects(request("snapshot"));
+    browser.currentURI = browser.browsingContext.currentWindowGlobal.documentURI = target;
+    location(target);
+    assert.equal((await request("status")).loading, false);
+    const result = await navigation;
+    assert.equal(result.loading, false);
+    assert.equal(result.tabId, tabId);
+    await assert.rejects(request("click"));
+    assert.equal((await request("snapshot")).url, "https://example.org/private");
+    await request("click");
+
+    browser.webProgress.isLoadingDocument = true;
+    assert.equal((await request("navigate", { url: url + "2", readiness: "none" })).loading, true);
+    browser.currentURI = browser.browsingContext.currentWindowGlobal.documentURI = target;
+    location(target);
+    assert.equal((await request("snapshot")).loading, true);
+    await choose("Take over");
+    assert.equal((await request("snapshot")).browserAccess, "watch");
+  });
+
+  // A missing location event or a rejected load must not strand the tab across permission changes.
+  test(route + " recovers a stalled navigation without reusing the old document grant", async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    const { drop, choose, request, browser, actor, turn } = windowWithTab(remote);
+    drop();
+    await setImmediate();
+    await choose("Give control");
+    await request("snapshot");
+    const url = browser.currentURI.spec + "2";
+    browser.loadURI = () => {};
+    const navigation = request("navigate", { url });
+    t.mock.timers.tick(2000);
+    assert.equal((await navigation).loading, false);
+    await assert.rejects(request("click"));
+    await request("snapshot");
+    browser.loadURI = () => { throw new Error("load rejected"); };
+    await assert.rejects(request("navigate", { url }), /load rejected/);
+    assert.equal((await request("status")).loading, false);
+    await request("snapshot");
+    browser.loadURI = () => {};
+    await request("navigate", { url, readiness: "none" });
+    await turn("next");
+    await choose("Take over");
+    assert.equal((await request("status")).loading, true);
+    t.mock.timers.tick(2000);
+    assert.equal((await request("status")).loading, false);
+    const principal = browser.browsingContext.currentWindowGlobal.documentPrincipal;
+    principal.originAttributes.privateBrowsingId = 1;
+    await assert.rejects(request("snapshot"));
+    principal.originAttributes.privateBrowsingId = 0;
+    assert.equal((await request("snapshot")).browserAccess, "watch");
+    assert.equal(actor.grant.control, false);
+    await assert.rejects(request("click"));
+  });
+
   // An in-flight result cannot escape an explicit privacy pause or revive old input on reconnect.
   test(route + " isolates private input and drops stale replies through a reconnect", async () => {
     const { api, drop, choose, request, owner, frame, actor, turn, tab, parent } = windowWithTab(remote);
@@ -247,4 +318,54 @@ test("a late control checkpoint cannot change a newly shared read-only tab", asy
   assert.equal(actor.grant.control, false);
   await request("snapshot");
   await assert.rejects(request("click"));
+});
+
+// Old message buttons used to crowd out the composer, and the actor's own Enter took control back.
+test("a shared tab can edit and submit the visible composer after a long history", async () => {
+  const source = readFileSync(new URL("../overlay/src/zen/urlbar/NostrekaPageChild.sys.mjs", import.meta.url), "utf8")
+    .replace(/^import .*$/gm, "").replace(/^export /gm, "");
+  const actor = runInNewContext(source + "\nnew NostrekaPageChild()", {
+    JSWindowActorChild: class {}, pageErrors: () => [], supportsDiagnostic: () => false, stopDiagnostics() {},
+  });
+  const events = [];
+  actor.manager = { isCurrentGlobal: true, innerWindowId: 7 };
+  actor.sendQuery = async () => true;
+  actor.sendAsyncMessage = name => events.push(name);
+  actor.contentWindow = {
+    innerWidth: 800, innerHeight: 600, addEventListener() {}, removeEventListener() {},
+    KeyboardEvent: class { constructor(type, { key }) { Object.assign(this, { type, key, isTrusted: true }); } },
+  };
+  const control = {
+    localName: "button", isConnected: true, closest: () => null, matches: () => false,
+    checkVisibility: () => true, getClientRects: () => [{}], scrollIntoView() {},
+    getBoundingClientRect: () => ({ top: -50, bottom: -30, left: 10, right: 200 }),
+    getAttribute: name => name === "aria-label" ? "Copy" : null,
+  };
+  const doc = actor.document = {
+    querySelectorAll: () => [...Array(160).fill(control), editor],
+    getSelection: () => ({ selectAllChildren: node => assert.equal(node, editor) }),
+    execCommand(name, _, text) { events.push([name, text]); return true; },
+  };
+  const editor = {
+    ...control, localName: "div", isContentEditable: true, ownerDocument: doc, textContent: "",
+    getAttribute: name => name === "aria-label" ? "Message" : null,
+    getBoundingClientRect: () => ({ top: 500, bottom: 540, left: 10, right: 200 }),
+    focus() { doc.activeElement = this; },
+    dispatchEvent(event) {
+      if (event.type === "keydown") actor.handleEvent(event);
+      events.push(event.type + ":" + event.key);
+      return true;
+    },
+  };
+  const send = (name, input) => actor.receiveMessage({ name, data: { id: "page", control: true, input } });
+  await send("Grant");
+  const { accessibilityTree } = await send("snapshot");
+  assert.equal(accessibilityTree.split("\n").length, 150);
+  const ref = accessibilityTree.match(/textbox "Message" \[ref=([^\]]+)\]/)[1];
+  await send("type", { locator: "aria-ref=" + ref, text: "Hello", clear: true });
+  await send("press", { key: "Enter" });
+  assert.deepEqual(events, [["insertText", "Hello"], "keydown:Enter", "keyup:Enter"]);
+  actor.handleEvent({ isTrusted: true, type: "keydown" });
+  assert.equal(events.at(-1), "TakeBack");
+  assert.equal(await send("press", { key: "Enter" }), null);
 });

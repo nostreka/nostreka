@@ -26,7 +26,9 @@ export const reportSchema = {
     notVerified: notes("State any assumptions, unverified claims and gaps that affect the answer."),
     files: notes("Names of the final files you published in this thread for the person, one per deliverable."),
     question: { type: "string", minLength: 1, maxLength: 2000,
-      description: "Only when you stopped because the person must answer before you can continue: that question, in plain everyday words." },
+      description: "Only when you need more information to continue: the question for the person or, in a consultation, for Tet. Never request approval here." },
+    quiet: { type: "boolean",
+      description: "True only when the brief lets you stay silent and there is nothing worth telling. The person then sees no message." },
     revision: { type: "integer", minimum: 0,
       description: "The highest revision number from Tet's messages in this thread that you have applied. The brief is 1." },
   },
@@ -34,12 +36,12 @@ export const reportSchema = {
 
 // Seszat checked the value against the schema. Keep only the expected fields.
 export function workReport(value) {
-  const { summary, verified, notVerified, files, question, revision } = value ?? {};
+  const { summary, verified, notVerified, files, question, quiet, revision } = value ?? {};
   const notes = list => Array.isArray(list) && list.length <= 20 && list.every(item => typeof item === "string" && item.length <= 500);
   if (typeof summary !== "string" || !summary.trim() || summary.length > 2000 || ![verified, notVerified, files].every(notes) ||
       !Number.isSafeInteger(revision) || revision < 0 ||
       (question !== undefined && (typeof question !== "string" || !question.trim() || question.length > 2000))) return;
-  return { summary, verified, notVerified, files, ...(question && { question }), revision };
+  return { summary, verified, notVerified, files, ...(question && { question }), ...(quiet === true && { quiet }), revision };
 }
 
 export function validId(value, limit = 200) {
@@ -85,20 +87,22 @@ export async function verifyAccess(host, expectedGeneration, signal) {
   return state.generation;
 }
 
-export function workBrief(text, messageId, files) {
+export function workBrief(text, messageId, files, consultation = false) {
   return text + "\n\nAsk the person through a pending request and never act on an unanswered one. Write every question " +
     "and message to them in plain everyday language for someone who is not technical: say what you need and why. Never name " +
     "buttons, panels, tabs, tools or modes; their card already shows the right controls. " +
     "Get exact approval through a pending request only before mail or messages to people outside the household, payments " +
     "and card use, purchases, bookings and form submissions with outside effects, deleting the person's data, and changing " +
     "account access or sharing. Reading public pages and price lists and searching never need permission. " +
+    "The price in a list of results is enough: compare more dates and single legs there, and never press buy to see more. " +
     "For browser work use preview_open with open=true and no profileId on this work host. Keep the shared tab open. " +
     "When a page needs the person, for example to sign in, ask through a pending request whose question starts with the " +
     "line Takeover, followed by what they should do there in plain words, such as signing in to the operator's site. " +
     "Never ask for credentials. Pause until they hand the page back, then check preview_status and get a fresh snapshot. " +
     "If the shared browser is unavailable, tell the person. " +
     "Later messages from Tet in this thread start with their revision number. Apply each one to the work it belongs to. " +
-    "Your summary and final files go directly to the person. Include the answer in the summary. Files are for the person, and Tet sees only their metadata. " +
+    (consultation ? "This is a consultation for Tet. Give Tet the evidence for its answer. Use the report's question for missing facts. Decisions, approvals and page takeovers still require a pending request to the person. " :
+      "Your summary and final files go directly to the person. Include the answer in the summary. Files are for the person, and Tet sees only their metadata. ") +
     "Publish one final file per deliverable here, only once it is final; drafts and intermediate files stay out. Use " +
     "seszat_attachment_prepare_upload, POST the bytes to uploadUrl, then seszat_attachment_publish with the same metadata " +
     "and attachmentId as id. Keep URLs private." +

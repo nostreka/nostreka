@@ -2,7 +2,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ChevronLeft, Download, FileText, RefreshCw } from "lucide-react";
-import { decode, DocumentText, Page } from "./artifacts.jsx";
+import { decode, DocumentText, Page, Pdf } from "./artifacts.jsx";
 import { documentImage, parentPath } from "./space-path.js";
 import { editable, LargeText, SpaceEditor } from "./space-editor.jsx";
 import { download } from "./space-files.js";
@@ -36,15 +36,14 @@ async function htmlPreview(text, name) {
   return images.length ? (page.doctype ? "<!doctype html>" : "") + page.documentElement.outerHTML : text;
 }
 
-function Pdf({ file }) {
+function PdfDocument({ file }) {
   const [src, setSrc] = useState();
   useEffect(() => {
     const url = URL.createObjectURL(new Blob([Uint8Array.fromBase64(file.base64)], { type: "application/pdf" }));
     setSrc(url);
     return () => URL.revokeObjectURL(url);
   }, [file.revisionId]);
-  return navigator.pdfViewerEnabled ? <iframe src={src} title={file.name} /> :
-    <p className="empty"><a href={src} download={file.name}>{t("Download PDF", "Pobierz PDF")}</a></p>;
+  return <Pdf src={src} name={file.name} />;
 }
 
 const Preview = memo(function Preview({ file, text, source, position, openDocument, project }) {
@@ -135,7 +134,7 @@ function ProjectDocument({ state }) {
           <Download />{t("Download", "Pobierz")}
         </button>
       </div> :
-      file.mime === "application/pdf" ? <Pdf file={file} /> :
+      file.mime === "application/pdf" ? <PdfDocument file={file} /> :
       file.mime.startsWith("image/") ? <div className="image-canvas"><img src={"data:" + file.mime + ";base64," + file.base64} alt={name} /></div> :
       preview(file.text)}
   </>;

@@ -1,19 +1,11 @@
 diff --git a/src/zen/images/jar.inc.mn b/src/zen/images/jar.inc.mn
 --- a/src/zen/images/jar.inc.mn
 +++ b/src/zen/images/jar.inc.mn
-@@ -2,6 +2,17 @@
+@@ -2,6 +2,9 @@
  # License, v. 2.0. If a copy of the MPL was not distributed with this
  # file, You can obtain one at http://mozilla.org/MPL/2.0/.
  
-+        content/browser/zen-images/tet-asking-small.svg                         (../../zen/images/tet-asking-small.svg)
-+        content/browser/zen-images/tet-looking-small.svg                        (../../zen/images/tet-looking-small.svg)
-+        content/browser/zen-images/tet-message-small.svg                        (../../zen/images/tet-message-small.svg)
 +        content/browser/zen-images/tet-small.svg                                (../../zen/images/tet-small.svg)
-+        content/browser/zen-images/tet-working-small.svg                        (../../zen/images/tet-working-small.svg)
-+        content/browser/zen-images/tet-asking.svg                               (../../zen/images/tet-asking.svg)
-+        content/browser/zen-images/tet-looking.svg                              (../../zen/images/tet-looking.svg)
-+        content/browser/zen-images/tet-message.svg                              (../../zen/images/tet-message.svg)
-+        content/browser/zen-images/tet-working.svg                              (../../zen/images/tet-working.svg)
 +        content/browser/zen-images/tet.svg                                      (../../zen/images/tet.svg)
 +        content/browser/zen-images/nostreka-horizon.svg                         (../../zen/images/nostreka-horizon.svg)
          content/browser/zen-images/layouts/collapsed.png                        (../../zen/images/layouts/collapsed.png)

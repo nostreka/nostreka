@@ -14,6 +14,7 @@ function makeHarness(db, {
   threadMessages = [],
   runs = [], turnItems = [], registration = {},
   openWatches = [],
+  work = { list: () => [] }, call = () => {},
   threads = new Map(),
   peerHost = null,
   memory = {},
@@ -62,9 +63,9 @@ function makeHarness(db, {
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed() {} });
   const makeAgent = () => {
     const agent = createAssistant(db, {
-      home, hosts, lib, catalog, conversation, memory, work: { list: () => [] },
+      home, hosts, lib, catalog, conversation, memory, work,
       config: { timeZone: "Europe/Warsaw", now: clock, ...config },
-      changed() {}, call: () => {}, control: () => {},
+      changed() {}, call, control: () => {},
     });
     agent.attach({
       feeds: openWatches.length ? [{ id: "seszat", name: "Seszat", github: true }] : [],
@@ -79,6 +80,72 @@ function makeHarness(db, {
     registeredOptions: () => registeredOptions,
   };
 }
+
+// Changing topic must leave the consultation at its source and let Tet answer once, with the original exchange and the latest messages.
+test("a consultation returns to Tet after another question without posting the helper's report", async t => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000), threadMessages = [], events = [], starts = [];
+  let now = Date.parse("2026-12-18T14:00:00Z");
+  const worker = { source: "seszat", environmentId: "work", threadId: "server" };
+  const h = makeHarness(db, { clock: () => now, threadMessages,
+    work: { list: () => [{ environmentId: "work", ready: true, result: true }],
+      call: () => ({ status: "completed", runId: "analysis", userMessageId: "brief", answer: "Średnie obciążenie 20%." }) },
+    call(method, space, args) {
+      starts.push({ method, args });
+      h.lib.assign(worker, space);
+      return { ref: worker, messageId: "brief" };
+    },
+    registration: {
+      startEventTurn(threadId, event) { events.push(event); },
+      say(threadId, { text }) { threadMessages.push({ threadId, text, role: "assistant" }); },
+    },
+  });
+  const agent = h.makeAgent();
+  t.after(() => agent.close());
+  async function ask(text) {
+    const { messageId, ref } = await h.conversation.submit("personal", "tet", { commandId: randomUUID(), text }, signal, agent);
+    const { threadId } = ref;
+    threadMessages.push({ id: messageId, threadId, text, role: "user", createdAt: new Date(now).toISOString() });
+    const use = (name, args) => h.invoke({ threadId, runId: messageId, userMessageId: messageId, name, arguments: args, signal });
+    await use("seszat_turn_context", { sessionState: "fresh" });
+    return { threadId, messageId, use };
+  }
+  const first = await ask("Czy warto kupić serwer?");
+  const params = { consultation: true, environmentId: "work", title: "Serwer", brief: "Sprawdź obciążenie." };
+  await assert.rejects(first.use("start_matter", { ...params, threadOnly: true }), /separate chat/);
+  const { id } = await first.use("start_matter", params);
+  assert.equal(starts[0].args.consultation, true);
+  const card = () => agent.background.contactWork(() => true).matters[0];
+  assert.equal(card().originMessageId, first.messageId);
+  assert.equal(card().startedAt, now);
+  assert.equal(card().brief, params.brief);
+  assert.equal(card().state, "working");
+  assert.equal(agent.background.contactWork(() => false).matters[0].brief, undefined);
+  const reply = "Sprawdzę i wrócę z oceną.";
+  const read = h.home.client.threads.readMessageContext;
+  h.home.client.threads.readMessageContext = async p => ({ ...await read(p),
+    after: [{ role: "assistant", runId: first.messageId, text: reply }, { role: "assistant", runId: "other", text: "Inna sprawa" }] });
+  now += 60_000;
+  await ask("Co z piątkiem?");
+  await agent.background.check(signal);
+  assert.equal(events.length, 1);
+  assert.equal(card().id, id);
+  assert.equal(card().report.summary, "Średnie obciążenie 20%.");
+  assert.deepEqual(card().replies, []);
+  assert.equal(card().replyPending, true);
+  const use = (name, args) => h.invoke({ threadId: first.threadId, runId: "return", event: events[0], name, arguments: args, signal });
+  await use("seszat_turn_context", { sessionState: "fresh" });
+  const { conversation } = await use("read_matter", { id: "current" });
+  assert.equal(conversation.request, "Czy warto kupić serwer?");
+  assert.equal(conversation.reply, reply);
+  assert.equal(conversation.recent.at(-1).text, "Co z piątkiem?");
+  const text = "Wracając do serwera. Na razie bym go nie kupował. Mamy spory zapas.";
+  await use("say", { text });
+  await agent.background.check(signal);
+  assert.equal(card().replyPending, false);
+  assert.equal(events.length, 1);
+  assert.equal(threadMessages.at(-1).text, text);
+});
 
 // Fresh turns must send full state and verified replay, while warm turns omit check-timestamp noise, stay under 2 KiB and survive home restarts.
 test("Tet fresh turns send verified replay while warm turns send slim deltas across home restarts", async t => {

@@ -4,6 +4,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { setImmediate } from "node:timers/promises";
+import { threadStates } from "../build/seszat/client/hosts.mjs";
 import { threadTabs } from "../build/seszat/client/thread-tabs.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
 import { connectedServices } from "../build/seszat/client/routes.mjs";
@@ -24,14 +25,15 @@ function sidebar(restored = new Promise(() => {})) {
   const catalog = { account: "home", threadSpaces: { [key]: "personal" }, assignments: [],
     spaces: [{ id: "personal", name: "Personal", visibleToOthers: true }] };
   const context = { catalog, catalogPending: false, hostFor: id => remotes.get(id), hostRoutes: new Set(["route"]),
-    viewOrigin: "local", sync: {}, browserStopped() {}, Services: { locale: { requestedLocale: "en" },
+    viewOrigin: "local", sync: {}, browserStopped() {}, browserParent() {}, Services: { locale: { requestedLocale: "en" },
       obs: { addObserver() {}, notifyObservers() {} }, prefs: { deleteBranch() {} } }, PathUtils: { join() {} },
     catalogTopic: "", hostsTopic: "", statusTopic: "", guidanceRevokedTopic: "", SessionStore: { promiseAllWindowsRestored: restored,
       setCustomTabValue(tab, key, value) { tab.saved = value; }, getCustomTabValue: tab => tab.saved } };
   context.allHosts = () => [...remotes.values()];
+  context.createTetBrowser = runInNewContext(chrome("Tet") + "\ncreateTetBrowser");
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, viewFor, mark, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
-    " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, showWork, refreshWork, tetView, persist, sessions," +
-    " handle, threadTabDescriptor, decorateState })", context);
+    " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, canStopOnSettle, canClearThread, showWork, refreshWork, tetView, persist, sessions," +
+    " handle, bound, page, release, threadTabDescriptor, decorateState })", context);
   const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
     callbacks: { ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
     loaded: true, usingConnect: false, verified: null, selectedHome: null, broker() {} };
@@ -80,7 +82,7 @@ function sidebar(restored = new Promise(() => {})) {
   }
   const event = (event, denied) => receive({ event, denied, environmentId: "host", routeId: "route",
     projects: [...owner.projects.values()], threads: [...owner.threads.values()] });
-  return { api, owner, catalog, context, key, ref, parent, child, add, layout, parentOf, toggle, restart, event, connectRoutes };
+  return { api, owner, catalog, context, key, ref, parent, child, add, layout, parentOf, toggle, restart, event, connectRoutes, node };
 }
 
 // A work-host reconnect must not cover an attached Browser page or grant its descriptor to a restored tab.
@@ -123,6 +125,106 @@ test("native Browser page remains usable while the work host reconnects", async 
   assert.equal(api.threadTabDescriptor(view), undefined);
 });
 
+// Full conversation must keep Tet mounted and a helper's draft separate, even when a legacy tab exists.
+test("Tet opens a helper in place and returns without adding or selecting a tab", async () => {
+  const { api, context, owner, parent, catalog, key, ref, add, node } = sidebar();
+  const win = parent.ownerDocument.defaultView;
+  const prefs = new Map();
+  context.Services.prefs = { getStringPref: (key, fallback) => prefs.get(key) ?? fallback,
+    setStringPref: (key, value) => prefs.set(key, value), clearUserPref: key => prefs.delete(key) };
+  let nextId = 0;
+  context.Services.uuid = { generateUUID: () => "{" + ++nextId + "}" };
+  context.Services.io = { newURI: url => url };
+  context.Services.scriptSecurityManager = { getSystemPrincipal() {} };
+  context.readLocal = JSON.parse;
+  context.protectLocal = JSON.stringify;
+  context.guidanceAccess = () => null;
+  context.ensureClient = () => {};
+  catalog.homeEnvironmentId = owner.environmentId;
+  catalog.history = [];
+  catalog.hiddenHelpers = { [key]: true };
+  const tab = add(api.tetView(owner));
+  parent.closing = true;
+  parent.linkedBrowser.focus = () => assert.fail("focused a legacy helper tab");
+  win.gBrowser.selectedTab = tab;
+  win.gBrowser.getTabForBrowser = browser => [tab, parent].find(t => t.linkedBrowser === browser);
+  win.gBrowser.addTrustedTab = () => assert.fail("opened a browser tab");
+  const stack = { children: [], append(child) { this.children.push(child); }, get child() { return this.children.at(-1); } };
+  win.document.createXULElement = () => ({ ...node(), isConnected: true, ownerDocument: win.document, focus() {},
+    parentNode: stack, remove() { assert.equal(stack.children.pop(), this); }, loadURI(url) { this.url = url; } });
+  function connect(browser, view) {
+    const principal = { originNoSuffix: "local", originAttributes: {}, equals: other => other === principal };
+    const document = { documentPrincipal: principal, documentURI: { specIgnoringRef: api.page(view) } };
+    const browsingContext = { currentWindowGlobal: document, embedderElement: browser };
+    browsingContext.top = browsingContext;
+    Object.assign(browser, { ownerDocument: win.document, browsingContext });
+    const entry = { ...api.bound(browser), context: { browsingContext, principal }, document };
+    api.sessions.set(view.id, entry);
+    return entry;
+  }
+  win.document.defaultView = win;
+  Object.assign(tab.linkedBrowser, { parentNode: stack, focus() {} });
+  const tet = connect(tab.linkedBrowser, Object.assign(api.viewFor(tab), { id: "tet" }));
+  context.broker = async (method, data) => {
+    if (method === "open") return data.mode === "tet" ? { mode: "tet", matters: [{ thread: ref }] } :
+      { mode: "thread", threadId: data.threadId, parentThreadId: data.parentThreadId, nativeTabs: true };
+    if (method === "close") return;
+    assert.equal(data.method, "reference");
+    return { ref: data.params.ref };
+  };
+  await api.handle(tet, "ready", {});
+  await api.handle(tet, "draft", { text: "for Tet" });
+  const open = async () => {
+    await api.handle(tet, "openRef", { ref: { ...ref, source: "seszat" } });
+    assert.equal(win.gBrowser.selectedTab, tab);
+    assert.ok(stack.child);
+    const helper = connect(stack.child, api.bound(stack.child).view);
+    const state = await api.handle(helper, "ready", {});
+    assert.equal(state.threadId, ref.threadId);
+    assert.equal(state.backToTet, true);
+    assert.equal(state.nativeTabs, false);
+    return { helper, state };
+  };
+  const { helper, state } = await open();
+  assert.equal(state.draft.text, "");
+  await api.handle(helper, "draft", { text: "for helper" });
+  await api.handle(helper, "openThreadTab", { tab: { kind: "agent", childId: "child" } });
+  const agent = connect(stack.child, api.bound(stack.child).view);
+  const nested = await api.handle(agent, "ready", {});
+  assert.equal(nested.parentThreadId, ref.threadId);
+  assert.equal(nested.backToTet, false);
+  await api.handle(agent, "openThreadTab", { tab: null });
+  assert.equal(stack.child, helper.browser);
+  await api.handle(helper, "openTet", {});
+  assert.equal(stack.child, undefined);
+  assert.equal(api.sessions.size, 1);
+  assert.equal(api.viewFor(tab), tet.view);
+  assert.equal(JSON.parse(tet.view.sealedDraft).text, "for Tet");
+  parent.closing = false;
+  delete catalog.hiddenHelpers[key];
+  assert.equal((await open()).state.draft.text, "for helper");
+  catalog.hiddenHelpers[key] = true;
+  const previous = structuredClone(catalog);
+  catalog.hiddenHelpers[key] = false;
+  catalog.assignments.push({ ref, spaceId: "personal", helper: { added: true } });
+  api.refreshWork(previous);
+  assert.equal(stack.child, undefined);
+  parent.linkedBrowser.focus = () => {};
+  await api.handle(tet, "openRef", { ref: { ...ref, source: "seszat" } });
+  assert.equal(win.gBrowser.selectedTab, parent);
+  const chat = connect(parent.linkedBrowser, Object.assign(api.viewFor(parent), { id: "chat" }));
+  const added = await api.handle(chat, "ready", {});
+  assert.equal(added.draft.text, "for helper");
+  assert.equal(added.backToTet, undefined);
+  assert.equal(JSON.parse(parent.saved).sealedDraft, chat.view.sealedDraft);
+  assert.deepEqual([...prefs.keys()], ["nostreka.tetDraft.user.host.personal"]);
+  api.release(chat.view);
+  api.release(tet.view);
+  assert.equal(stack.child, undefined);
+  assert.equal(api.sessions.size, 0);
+  assert.equal(parent.closing, false);
+});
+
 // A restored or duplicated Tet tab must not revive an old draft or lose the popover’s pending send.
 test("Tet tabs restore the one home draft without storing a copy in SessionStore", () => {
   const { api, context, owner, catalog, add } = sidebar();
@@ -152,6 +254,34 @@ test("Tet tabs restore the one home draft without storing a copy in SessionStore
   assert.equal(restored.sealedDraft, view.sealedDraft);
   assert.equal(restored.sealedPending, "checkpoint");
   assert.deepEqual([...prefs.keys()], ["nostreka.tetDraft.user.host.personal"]);
+});
+
+// A passive wait must not spin, and a sign-in must not get lost among running threads.
+test("thread activity separates work, background waits and requests for a person", () => {
+  const active = { activeRunId: "run" };
+  const blocked = { ...active, blockedOnThreadWait: true };
+  const task = (kind, flags) => ({ pendingBackgroundTasks: [{ kind, ...flags }] });
+  for (const [row, expected, child] of [
+    [{}, ""], [active, "running"], [blocked, "background"],
+    [{ ...active, pendingRuntimeRequest: {} }, "waiting"],
+    [{ ...active, ...task("command", { needsUserAction: true }) }, "waiting"],
+    [task("command"), ""], [task("monitor"), ""], [task("background_task"), "background"],
+    [task("monitor", { taskId: "pull-request-watch:ci", awaited: true }), "background"],
+    [task("command", { awaited: true }), "background"], [task("subagent"), "running"],
+    [{ pendingBackgroundTasks: [true] }, "running"], [{ runningSubagentCount: 1 }, "running"],
+    [{ runningSubagentCount: 1 }, "background", blocked],
+    [{ ...blocked, runningSubagentCount: 1 }, "running", active],
+    [{ runningSubagentCount: 2 }, "running", blocked],
+    [task("subagent", { childThreadId: "child" }), "background", blocked],
+    [task("subagent"), "background", blocked],
+    [{ activityRunStatus: "running" }, "running"],
+    [active, "waiting", task("monitor", { needsUserAction: true })],
+  ]) {
+    const rows = [{ ...row, id: "parent" }];
+    if (child) rows.push({ id: "child", status: "running", pendingRuntimeRequest: null,
+      lineage: { relationshipToParent: "subagent", parentThreadId: "parent" }, ...child });
+    assert.equal(threadStates(rows).get("parent"), expected);
+  }
 });
 
 // A running badge for delegated work cannot authorize the parent or hide the reason its tabs are unavailable.
@@ -308,7 +438,7 @@ test("offline SessionStore restore waits for the matching host grant and home", 
   const wrongAccount = s.add(null, { saved: JSON.stringify(other), label: "Private" });
   s.layout();
   assert.equal(wrongAccount.label, "Unavailable");
-  assert.deepEqual([parent.label, child.label, parent.marker.textContent], ["Work", "Review", "Personal"]);
+  assert.deepEqual([parent.label, child.label, parent.marker], ["Work", "Review", undefined]);
   assert.ok(child.hasAttribute("nostreka-ended") && child.hasAttribute("nostreka-fold-hidden"));
   parent.removeAttribute("nostreka-folded");
   s.layout();
@@ -405,7 +535,7 @@ test("a missing lookup masks briefly without invalidating the last verified offl
   s.owner.ready = false;
   s.layout();
   assert.equal(task.label, "Tasks · 1");
-  assert.deepEqual([parent.label, child.label, parent.marker?.textContent], ["Work", "Review", "Personal"]);
+  assert.deepEqual([parent.label, child.label, parent.marker], ["Work", "Review", undefined]);
   s.catalog.threadSpaces[s.key] = null;
   s.layout();
   assert.equal(JSON.parse(parent.saved).lastPlacement, undefined);
@@ -481,6 +611,41 @@ test("a quiet Tet stays online and still wakes on the next Connect hint", async 
   assert.deepEqual(states, [true, true]);
 });
 
+// A click during a host restart used to fail at once. It has to wait for the host and run exactly once.
+test("an action waits for a restarting host but not for one that has been away", { timeout: 5000 }, async () => {
+  const route = { id: "route", side: "device", service: "host", mode: "control" };
+  const host = { environmentId: "env" };
+  const pool = { hosts: new Map(), suspend() {}, park() {},
+    register(spec) { this.hosts.set("env", { ...spec, ready: true }); spec.onReady(true); spec.onSnapshot(); } };
+  let dial, lose, online = true, now = Date.now(), tries = 0;
+  const connect = runInNewContext("(" + connectedServices + ")", {
+    setTimeout: (run, ms) => ms === 500 ? setTimeout(run, 1) : setTimeout(run, ms).unref(), clearTimeout, Date: { now: () => now },
+    identity: () => "person", remote: async () => ({ host }),
+    routes(open, down) {
+      dial = () => open(route, {}, () => true);
+      lose = () => down(route, false);
+      return Object.assign(() => {}, { prune() {}, park() {}, async acquire() {
+        tries++;
+        if (!online) throw new Error("Service offline.");
+      } });
+    },
+  })(pool, {}, () => false, () => {});
+  await dial();
+  let runs = 0;
+  const act = () => connect.command("call", { environmentId: "env" }, async () => ++runs);
+  online = false;
+  lose();
+  const waiting = act();
+  while (tries < 3) await setImmediate();
+  assert.equal(runs, 0);
+  online = true;
+  assert.equal(await waiting, 1);
+  online = false;
+  now += 60_000;
+  await assert.rejects(act(), { message: "Service offline." });
+  assert.equal(runs, 1);
+});
+
 // Switching transports must never signal removal (which deletes drafts), even when a local probe fails.
 test("a local host takes over from Connect only when ready and hands back on failure", async () => {
   const route = { side: "device", service: "host", id: "route", mode: "offline" };
@@ -534,7 +699,7 @@ test("a fresh snapshot cancels the previous offline notice", t => {
   event("snapshot");
   assert.equal(owner.ready, true);
   event("disconnected");
-  t.mock.timers.tick(19_999);
+  t.mock.timers.tick(44_999);
   assert.equal(parent.hasAttribute("nostreka-status"), false);
   t.mock.timers.tick(1);
   assert.equal(parent.getAttribute("nostreka-status"), "offline");
@@ -549,11 +714,11 @@ test("disconnect and revocation have distinct sidebar lifetimes", t => {
     event("disconnected", false);
     delete catalog.threadSpaces[key];
     layout();
-    assert.deepEqual([parent.label, child.label, parent.marker.textContent], ["Work", "Review", "Personal"]);
+    assert.deepEqual([parent.label, child.label, parent.marker], ["Work", "Review", undefined]);
     assert.equal(child.getAttribute("aria-description"), undefined);
     assert.equal(parent.hasAttribute("nostreka-offline-host"), false);
     if (revoke === "removed") {
-      t.mock.timers.tick(15_000);
+      t.mock.timers.tick(40_000);
       event("disconnected", false);
       t.mock.timers.tick(5_000);
       assert.match(child.getAttribute("aria-description"), /Hephaistos.*Offline/);
@@ -882,6 +1047,42 @@ test("Space A cannot follow a link to the child of a private thread in Space B",
   assert.deepEqual(await app.resolveConversation({ ref, spaceId: "B" }), { ref, parentThreadId: "B", spaceId: "B" });
 });
 
+// Sending a large image, PDF or archive as an RPC result would bring back the 1 MiB limit and block the conversation.
+test("host files arrive as streamed bytes up to 50 MiB", { timeout: 3000 }, async t => {
+  const threadId = "thread", environmentId = "host", bytes = Buffer.alloc(3 * 1024 * 1024, 7);
+  const thread = { id: threadId, modelSelection: { model: "test", instanceId: "codex" } };
+  const client = { httpBaseUrl: "http://127.0.0.1:1", async *subscribe(method, input, { signal }) {
+    yield { kind: "snapshot", snapshotSequence: 1, projection: { thread, messages: [], runs: [], subagents: [],
+      visibleTurnItems: [], turnItems: [], runtimeRequests: [] } };
+    yield { kind: "synchronized" };
+    if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve));
+  } };
+  let sizeBytes = bytes.length;
+  const relativeUrl = "/api/assets/claims.signature/report.pdf", fetched = [];
+  const host = { environmentId, client, ready: true, url: "http://127.0.0.1:1", local: true, projects: [],
+    config: { providers: [{ instanceId: "codex", driver: "codex", enabled: true, installed: true, models: [] }],
+      settings: {}, environment: { capabilities: {} } },
+    async fetch(url) { fetched.push(url); return new Response(bytes); },
+    threadReadSignal: new AbortController().signal,
+    readThreadResource: async input => ({ kind: "download", path: input.path, relativeUrl, sizeBytes }),
+    threads: new Map([[threadId, { id: threadId }]]) };
+  const ready = Promise.withResolvers();
+  const app = workspace({ hosts: new Map([[environmentId, host]]), emit(type, data) {
+    if (type === "view" && data.update.state?.readRevision) ready.resolve(data.update.state);
+  } });
+  t.after(() => app.dispose());
+  await app.open({ id: "view", environmentId, threadId });
+  const { readRevision: revision } = await ready.promise;
+  const read = transfer => app.call("view", "readThreadResource", { kind: "download", threadId, revision, path: "report.pdf" }, transfer);
+  assert.deepEqual(Buffer.from((await read()).base64, "base64"), bytes);
+  let streamed = 0;
+  const { size, base64 } = await read({ write(chunk) { streamed += chunk.length; } });
+  assert.deepEqual([size, streamed, base64], [bytes.length, bytes.length, undefined]);
+  sizeBytes = 50 * 1024 * 1024 + 1;
+  assert.deepEqual(await read(), { kind: "unavailable", reason: "too-large" });
+  assert.deepEqual(fetched, [host.url + relativeUrl, host.url + relativeUrl]);
+});
+
 // A child must show live work, open its own files and answer its own requests only while the host confirms its parent.
 test("agent conversations require matching lineage and keep provider children read-only", { timeout: 3000 }, async t => {
   const parentThreadId = "parent", threadId = "child", environmentId = "host";
@@ -939,4 +1140,35 @@ test("agent conversations require matching lineage and keep provider children re
   await assert.rejects(app.call(spec.id, "send", { text: "Hello" }), { status: 409 });
   thread.lineage.parentThreadId = "another";
   assert.equal((await open()).type, "clear");
+});
+
+// Bulk settlement must leave protected conversations and the selected agent's parent open.
+test("Threads Clear only takes idle, read threads without a pending draft", () => {
+  const { api, owner, parent, child } = sidebar();
+  const thread = owner.threads.get("parent");
+  const browser = parent.ownerDocument.defaultView.gBrowser;
+  browser.selectedTab = {};
+  assert.equal(api.canClearThread(parent), true);
+  browser.selectedTab = child;
+  assert.equal(api.canClearThread(parent), false, "selected child");
+  browser.selectedTab = {};
+  for (const [object, key] of [[parent, "selected"], [thread, "pinned"], [thread, "unread"],
+    [thread, "activeRunId"], [thread, "pendingRuntimeRequest"], [thread, "runningSubagentCount"],
+    [api.viewFor(parent), "sealedDraft"], [api.viewFor(parent), "sealedPending"]]) {
+    object[key] = true;
+    assert.equal(api.canClearThread(parent), false, key);
+    delete object[key];
+  }
+  Object.assign(thread, { pendingBackgroundTasks: [true], workState: "", holdsCompletion: false });
+  assert.equal(api.canClearThread(parent), false, "an unawaited server still prevents bulk Clear");
+  assert.equal(api.holdClose(parent, {}), true, "quick close cannot terminate a command");
+  assert.ok(api.canStopOnSettle(thread), "explicit settlement can stop an unawaited server");
+  for (const key of ["holdsCompletion", "activeRunId", "pendingRuntimeRequest", "runningSubagentCount"]) {
+    thread[key] = true;
+    assert.ok(!api.canStopOnSettle(thread), key);
+    thread[key] = false;
+  }
+  delete thread.pendingBackgroundTasks;
+  owner.ready = false;
+  assert.equal(api.canClearThread(parent), false);
 });

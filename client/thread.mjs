@@ -48,6 +48,19 @@ export function follow(host, threadId, focusId, update, resume, parentThreadId) 
   let rendering;
   let focus = focusId;
   let suggestion;
+  let trouble, shown = !!base.projection;
+
+  // The stream often fails just before the connection does, and usually the next attempt works. Once there
+  // is something to read, only a lasting problem is worth a message.
+  function warn(values) {
+    if (!shown) return update(values);
+    trouble ??= setTimeout(() => update(values), 45_000);
+  }
+  function recovered() {
+    clearTimeout(trouble);
+    trouble = undefined;
+    shown = true;
+  }
 
   function invalidate(keepHistory = false) {
     clearTimeout(timer);
@@ -57,7 +70,10 @@ export function follow(host, threadId, focusId, update, resume, parentThreadId) 
     details = new Map();
     latest = null;
   }
-  signal.addEventListener("abort", () => invalidate(), { once: true });
+  signal.addEventListener("abort", () => {
+    invalidate();
+    clearTimeout(trouble);
+  }, { once: true });
 
   async function suggestions() {
     for await (const next of client.subscribe("orchestration.subscribePromptSuggestion", { threadId }, { signal })) {
@@ -147,6 +163,7 @@ export function follow(host, threadId, focusId, update, resume, parentThreadId) 
         message.id === focus && message.ref.threadId === threadId);
       const read = host.config?.environment.capabilities.threadVisitedTracking &&
         reading(host, projection, mapped.messages, state.historyCursor, pages.size);
+      recovered();
       update({ ...mapped, error: undefined, reading: read, hasOlder: !!state.historyCursor, focusId: located ? focus : undefined });
       if (located) focus = undefined;
       if (focus && !latest && state.historyCursor) await older();
@@ -169,7 +186,7 @@ export function follow(host, threadId, focusId, update, resume, parentThreadId) 
     }
     if (!rendering) {
       rendering = paint().catch(() => {
-        if (!signal.aborted) update({ error: "Couldn’t load the whole conversation." });
+        if (!signal.aborted) warn({ error: "Couldn’t load the whole conversation." });
       }).finally(() => {
         rendering = null;
         if (latest) render();
@@ -230,7 +247,7 @@ export function follow(host, threadId, focusId, update, resume, parentThreadId) 
       }
       invalidate(true);
       base = { ...base, synchronized: false };
-      update({ error: "Reconnecting to the conversation…", readOnly: true });
+      warn({ error: "Reconnecting to the conversation…", readOnly: true });
       await delay(backoff, undefined, { signal }).catch(() => {});
       backoff = Math.min(10000, backoff * 2);
     }

@@ -1,0 +1,44 @@
+diff --git a/src/zen/spaces/ZenSpaceManager.mjs b/src/zen/spaces/ZenSpaceManager.mjs
+--- a/src/zen/spaces/ZenSpaceManager.mjs
++++ b/src/zen/spaces/ZenSpaceManager.mjs
+@@ -1485,7 +1485,10 @@
+   }
+ 
+   #getClosableTabs(tabs) {
+-    const remainingTabs = tabs.filter(tab => {
++    return tabs.filter(tab => {
++      if (tab.matches("[zen-empty-tab], [nostreka-view], [nostreka-child], [nostreka-thread], [nostreka-thread-tab]")) {
++        return false;
++      }
+       const attributes = [
+         "selected",
+         "multiselected",
+@@ -1506,10 +1509,10 @@
+       }
+       return true;
+     });
+-    if (remainingTabs.length === 0) {
+-      return tabs; // If no tabs are safe to close, return all to force close
+-    }
+-    return remainingTabs;
++  }
++
++  get closableTabs() {
++    return this.#getClosableTabs(this.#unpinnedTabsInWorkspace(this.activeWorkspace));
+   }
+ 
+   #deleteAllUnpinnedTabsInWorkspace(tabs) {
+@@ -2981,11 +2984,8 @@
+   }
+ 
+   async closeAllUnpinnedTabs() {
+-    const workspaceId = this.activeWorkspace;
+-    const unpinnedTabs = this.#unpinnedTabsInWorkspace(workspaceId);
+-    const closableTabs = this.#getClosableTabs(unpinnedTabs);
+-
+-    if (!closableTabs.length) {
++    const closableTabs = this.closableTabs;
++    if (!closableTabs.length || window.Nostreka?.clearTabs(window, closableTabs)) {
+       return;
+     }
+     if (!this.#deleteAllUnpinnedTabsInWorkspace(closableTabs)) {

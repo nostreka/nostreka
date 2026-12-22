@@ -8,13 +8,17 @@ const args = z.record(z.string(), z.unknown());
 const read = { integration: key, tool: key, args };
 const files = z.array(z.strictObject({ name: z.string().trim().min(1).max(512), messageId: key.optional() })).max(8).optional()
   .describe("Attachments of this conversation to stage onto the matter, by file name. Add the messageId when a name occurs in several messages, and always for an integration image.");
-const tell = z.boolean().optional().describe("True when you need the matter's result to finish your answer, or when the person asked you to tell them when it finishes. The home wakes you once when it settles.");
+const tell = z.boolean().optional().describe("True if you also owe the person a separate answer or notification after this work. Consultations already wake you.");
 const roleMode = z.union([z.enum(["always", "skill"]), z.literal(false)]);
 const tool = (description, shape, change = false) => ({ description, input: z.strictObject(shape), change });
 const duringQuietHours = z.boolean().optional().describe("True when the time falls in quiet hours and the person named that time themselves or agreed to it. Never move a time they chose.");
 const reminder = z.strictObject({
   duringQuietHours,
   title: text, at: instant.optional(),
+  task: z.string().trim().min(1).max(8000).optional().describe("Set it when something must be checked, found or prepared each time. Full instructions for a helper who sees neither this conversation nor your notes: the goal, sources, limits, what the person told you that matters, what is worth telling and the form they like. Leave it out for a fixed message."),
+  onlyNews: z.boolean().optional().describe("Tasks only. True when the person wants to hear about it only if there is something new or worth telling. Otherwise every run reports."),
+  lookups: z.array(z.string().trim().min(2).max(200)).max(5).optional().describe("Tasks only. Short questions about what the person said or will say here. The home searches their history before each run and gives the helper what it finds."),
+  environmentId: key.optional().describe("Tasks only. The work host, when it matters which one."),
   repeat: z.strictObject({
     days: z.array(z.int().min(1).max(7)).min(1).max(7).describe("Weekdays, Monday 1 to Sunday 7."),
     time: key.describe("Local 24-hour HH:MM."), timeZone: key.describe("IANA time zone."),
@@ -44,9 +48,9 @@ const routingPolicy = z.strictObject({
   }),
 });
 const actions = {
-  say: tool("Event turns only. End the turn with one message to the person about this event. Plain text is private.", { text }, true),
-  defer: tool("Event turns only. End silently with a reason and a future time to reconsider this event.",
-    { reason: text, nextCheck: instant }, true),
+  say: tool("Event turns only. End the turn with one message to the person about this event. Plain text is private.", { text: z.string().trim().min(1).max(64000) }, true),
+  defer: tool("Event turns only. End silently with a reason and a future time to reconsider. For a matter that needs no further reply, omit nextCheck.",
+    { reason: text, nextCheck: instant.optional() }, true),
   home: tool("Refresh the current Space's sources, personal instructions, skills, watches and work.", {}),
   ask_person: tool("Ask one connected person’s Tet. Use their exact name from home. A queued question has no answer yet.",
     { person: key, question: text }, true),
@@ -83,7 +87,7 @@ const actions = {
     action: z.enum(["save", "read", "test", "share", "propose_delete"]), name: key, to: key.optional(),
     draft: helperDraft.optional(),
   }),
-  remind: tool("Set a fixed message in the person's language. Use at for one delivery or repeat for the selected days each week. Name the weekday and local time you saved. After midnight, before the person has slept, \"tomorrow morning\" usually means the morning just ahead.",
+  remind: tool("Set a fixed message in the person's language, or with task let a helper do agreed work at that time and bring the result here. Use at for one time or repeat for the selected days each week. Name the weekday and local time you saved. After midnight, before the person has slept, \"tomorrow morning\" usually means the morning just ahead.",
     reminder.shape, true),
   postpone_reminder: tool("Move the just-delivered reminder card to a future instant. Copy the full eventId beginning with reminder/ from the application event. Keep the agreed text and resume any weekly schedule afterwards.",
     { eventId: key, at: instant, duringQuietHours }, true),
@@ -91,14 +95,14 @@ const actions = {
     { feedId: key }, true),
   monitor: tool("Watch a specific authorized read for an agreed change until a deadline. State the condition in title. A one-time lookup does not qualify.",
     { ...read, title: text, everyMinutes: z.int().positive().max(525600), until: instant }, true),
-  change_matter: tool("Pause, resume or cancel a reminder or watch by home ID. To edit a reminder, provide its complete replacement. Cancelling a follow-up does not stop work. For one of your suggestions, pass the eventId of its message: stop it for good when the person refuses it, snooze it until a time, resolve it when it is done or no longer applies, or correct it to record what the person said about it or what came of it. Put their words or the outcome in note.",
-    { id: key, action: z.enum(["pause", "resume", "cancel", "edit", "stop", "snooze", "resolve", "correct"]), reminder: reminder.optional(),
+  change_matter: tool("Pause, resume or cancel a reminder or watch by home ID. To edit a reminder, provide its complete replacement. A recurring task keeps the task fields you leave out. When the person wants its results different, edit its task. Use run to do a task now as well. Cancelling a follow-up does not stop work. For one of your suggestions, pass the eventId of its message: stop it for good when the person refuses it, snooze it until a time, resolve it when it is done or no longer applies, or correct it to record what the person said about it or what came of it. Put their words or the outcome in note.",
+    { id: key, action: z.enum(["pause", "resume", "cancel", "edit", "run", "stop", "snooze", "resolve", "correct"]), reminder: reminder.optional(),
       note: text.max(1000).optional(), until: instant.optional() }, true),
   initiative: tool("Pause or resume unsolicited follow-up for this Space, or set the daily quiet hours when the person asks. Explicitly requested work continues. For quiet_hours give local start and end as HH:MM, the same time twice to turn them off.",
     { action: z.enum(["pause", "resume", "quiet_hours"]), start: key.optional(), end: key.optional() }, true),
   list_spaces: tool("List the person's Spaces with what each is about, its project's repositories, open tasks and last task activity. Archived ones are left out unless you ask for them.",
     { includeArchived: z.boolean().optional() }),
-  edit_space: tool("Create, rename, describe, archive or restore a Space at the person's request. Archiving files it away: its files and tasks stay usable, and reminders and watches keep running. Prefer a description and archiving over renaming a legacy project, because references contain its name.",
+  edit_space: tool("Create, rename, describe, archive or restore a Space at the person's request. Archiving files it away: its files and tasks stay usable, reminders and watches keep running, and recurring tasks wait until it is restored. Prefer a description and archiving over renaming a legacy project, because references contain its name.",
     { space: key.nullable().describe("Space ID or name, or null to create one."), name: z.string().trim().min(1).max(160).optional(),
       description: z.string().trim().max(500).optional().describe("One or two sentences on what the Space is about. An empty string clears it."),
       archived: z.boolean().optional().describe("True archives, false restores.") }, true),
@@ -110,13 +114,15 @@ const actions = {
       matter: key.optional(), from: z.int().positive().optional() }),
   start_matter: tool("For an existing agent thread, pass environmentId and threadId instead of title and brief. This links the thread without sending anything. Then use write_to_matter or stop_matter with the returned id. For a new helper, supply title and brief. Hand work that needs a computer, takes more than a minute or two, waits on the outside world or produces a document to a helper on a ready work host. The brief carries the facts you already know that the work needs, the required result, constraints, sources and limits. Files attached to this message go with it; name earlier attachments of this conversation in files instead. Language is the person's, for the helper's reports.",
     { environmentId: key, threadId: key.optional(), title: text.max(160).optional(), brief: text.optional(),
+      emoji: z.string().max(32).optional().describe("One emoji for what the work is about, such as 🚆 for a train trip. It appears beside your face while the helper works."),
       threadOnly: z.boolean().optional().describe("True when the person asks you to open a separate thread for them, for example 'odpal mi wątek'."),
+      consultation: z.boolean().optional().describe("True for research you need to form your own answer. Only you receive the result to answer in this conversation. Otherwise the helper answers the person directly."),
       language: z.enum(["pl", "en"]).optional(), files, tell,
       idea: key.optional().describe("The eventId of your suggestion when the person asked for this work because of it. Its result is then recorded on the suggestion.") }, true),
-  write_to_matter: tool("Write to a matter's helper by matter ID. Only set answer when passing the person's answer to an open question. Other messages leave the question open. Otherwise it is a correction to the running turn or a new turn. It never answers an approval. Name attachments of this conversation in files.",
+  write_to_matter: tool("Write to the same helper by matter ID. Set answer only to forward the person's answer or supply a known fact requested in a consultation report. Never answer an approval. Name attachments of this conversation in files.",
     { id: key, text, answer: z.boolean().optional(),
       answers: z.record(z.string(), z.union([z.string().max(4000), z.array(z.string().max(4000)).max(16)])).optional(), files, tell }, true),
-  read_matter: tool("Read a matter by ID: its state, pending question, recent runs with their reports, recent writes with revisions, and counts of older entries. For one of your suggestions, pass the eventId of its message to read its idea: the sources, your guess at why it helps and what came of it.",
+  read_matter: tool("Read a matter by ID: its state, pending question, recent runs with their reports, recent writes with revisions, and counts of older entries. For a recurring task it returns the instructions and the last results. For one of your suggestions, pass the eventId of its message to read its idea: the sources, your guess at why it helps and what came of it.",
     { id: key }),
   stop_matter: tool("Stop the running turn of a matter. A stopped matter is cancelled; continue with a new matter.", { id: key }, true),
   model_routing: tool("Inspect connected Seszat harnesses, live model catalogs, usage pools, saved Fleet policy and each host's effective routing (action: 'inspect'), or save a validated ModelRoutingPolicy after owner confirmation (action: 'update'). Inspect the Fleet first. Supply its revision as expectedRevision (null for the first save), and use only slugs and options in its live catalog.",
@@ -135,9 +141,10 @@ export function parseCall(name, input) {
   if (!result.success || JSON.stringify(result.data).length > 256_000) fail(400, "Invalid Tet tool arguments.");
   const args = result.data;
   if (name === "start_matter" && (args.threadId ? args.title || args.brief || args.files || args.idea || args.language ||
-      args.threadOnly !== undefined : !args.title || !args.brief)) {
+      args.threadOnly !== undefined || args.consultation !== undefined : !args.title || !args.brief)) {
     fail(400, "Provide either a threadId or a new title and brief.");
   }
+  if (name === "start_matter" && args.threadOnly && args.consultation) fail(400, "A separate chat cannot be a consultation.");
   if (name === "threads" && (args.threadId ? !args.environmentId || args.status : args.cursor)) {
     fail(400, "To read, provide environmentId and threadId without a status filter.");
   }

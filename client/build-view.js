@@ -8,6 +8,7 @@ const outdir = resolve(process.argv[2]);
 const viewer = resolve(process.argv[3]);
 process.chdir(import.meta.dirname);
 mkdirSync(outdir, { recursive: true });
+// Installed Connect servers publish a fixed list of these files, so keep every name and add none.
 copyFileSync("../overlay/src/zen/images/tet-small.svg", join(outdir, "tet-small.svg"));
 for (const name of ["index.html", "file.html", "file.css", "file.js", "preview.html", "integration.js", "ui.js", "bridge.js"]) {
   copyFileSync(join("view", name), join(outdir, name));

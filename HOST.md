@@ -1,6 +1,6 @@
 # Conversation hosts
 
-Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.33](https://github.com/nostreka/seszat/releases/tag/v1.2.33) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
+Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.35](https://github.com/nostreka/seszat/releases/tag/v1.2.35) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
 
 Closing the browser disconnects the client. Jobs can continue on the host. Ordinary browsing needs neither a host nor an AI account.
 
@@ -79,7 +79,7 @@ To turn off the integration, move the `claude` directory created above outside t
 
 ## Start a conversation
 
-Open **Fleet** at the bottom of the sidebar or from the **☰** menu beside the address bar. In **Hosts**, choose **Use this computer as a host**. Nostreka starts or reconnects to the local service at each launch. A previous local host keeps its projects and history. You can also run this first computer without signing in to Connect.
+Open **Fleet** at the bottom of the sidebar or from the **☰** menu beside it. In **Hosts**, choose **Use this computer as a host**. Nostreka starts or reconnects to the local service at each launch. A previous local host keeps its projects and history. You can also run this first computer without signing in to Connect.
 
 Press Ctrl+T or ⌘T and then Enter to open an empty draft. On the [web](#open-conversations-on-the-web), select **Threads** and then **+**. If several computers are available, select the computer under the title before the first send. Your text and attachments move with the draft. Check the project and model before sending. A new draft uses your project or personal default. If neither is available, choose a model.
 
@@ -103,7 +103,7 @@ In the installed browser, unlock Fleet and choose **Share with an agent…** in 
 
 Select **Tet** between **Spaces** and **Threads** or press `Ctrl+.` or `⌘.`. Tet starts in a popover. Press Escape, click outside it or switch tabs to dismiss it. Tet chooses a model automatically. The avatar shows when Tet is working, needs an answer, has an unread reply or is offline. A new question also brings up a prompt.
 
-Choose **Open in tab** for the full view or **Open in Split View** to put Tet beside the current page. The Tet button is the full view’s home in the sidebar. It lights up when Tet is selected. Use it or the shortcut to return to Tet’s tab set and focus the composer, even in a split. Zen still shows the split as a group and includes Tet in normal tab switching. Search results and attention prompts use the same view.
+Choose **Open in tab** for the full view or **Open in Split View** to put Tet beside the current page. The Tet button is the full view’s home in the sidebar. It lights up when Tet is selected. Tet’s face shows whether it is idle, thinking, working, waiting for you or offline, and the label beside it names the kind of work, such as **Calendar** or **Files**. Use it or the shortcut to return to Tet’s tab set and focus the composer, even in a split. Zen still shows the split as a group and includes Tet in normal tab switching. Search results and attention prompts use the same view.
 
 Closing Tet keeps the full view as your choice. The button reopens it. Choose **Shrink to popup** in Tet’s header to return to the popover and leave any companion page open. Your profile remembers your choice across restarts. Each window can have one full view and keeps it until you close or shrink it. Both views share your draft and any pending send.
 
@@ -127,7 +127,11 @@ Set up the provider on the computer that runs the agent. For example, install th
 
 ## Return to a conversation
 
-Open conversations and drafts appear under **Threads**, below your pins. Pages opened by an agent stay with their conversation. A page you share from **Tabs** moves under its conversation and returns to its previous position when detached. Your folders and split views stay together. Threads waiting for you move to the top. Select one to open the full conversation with the pending question or approval. Your message draft stays separate from the answer. After you answer, the thread returns to its previous position. A dot marks an unread result.
+Open conversations and drafts appear under **Threads**. Pinned tabs, folders and pages are below them under **Tabs**. Pages opened by an agent stay with their conversation. A page you share from **Tabs** moves under its conversation and returns to its previous position when detached. Your folders and split views stay together. Threads waiting for you move to the top. Select one to open the full conversation with the pending question or approval. Your message draft stays separate from the answer. After you answer, the thread returns to its previous position.
+
+The icon beside a thread shows its state. A spinning ring means an agent is working. A clock means the thread only waits for something in the background, such as a build or a watched pull request. Hover over it to see what it waits for and since when. A question mark means it needs you, and a dot marks an unread result.
+
+Hover over **Threads** or **Tabs** and choose **Clear** to close several at once. In **Tabs** it closes every page except the active one and any playing sound or in a call. In **Threads** it closes read conversations with no work left. Pinned items, folders and drafts stay. **Undo** brings everything back. In a narrow sidebar, right-click **Threads** instead.
 
 Select the question mark beside **Threads** to see **Waiting for you** across all Spaces. Each thread with a pending question or approval counts once. Select it to answer in the original conversation. An open task with a `needs-decision` label or a closure proposal counts once. Select it to see the details. Remove the label or close the task in Tasks to clear a labeled decision. The home checks up to 100 labeled tasks every minute. The sidebar shows **9+** for counts above nine. Hover over the count for the full number. A **+** in the tooltip means the task list is incomplete or unavailable. Hidden Spaces contribute to the count without showing titles or Space markers. Select the count again to restore your Space filter.
 
@@ -135,7 +139,7 @@ Select **Threads** or press Ctrl+K or ⌘K in a conversation. Search by title or
 
 When you reopen a thread, Nostreka shows any question or approval request waiting for you. Otherwise it jumps to the first unread reply. Reaching the bottom of the visible conversation marks it as read on the host.
 
-While a job is working or waiting for you, its tab stays visible. Closing an idle conversation moves it to **Settled** on the host. Press Ctrl+Shift+T or ⌘⇧T to undo the close. Your unsent reply stays on this computer.
+While a job is working or waiting, its tab stays visible. If an agent finished but left a command running, such as a development server, closing would stop that command. Right-click the thread and choose **Settle thread and stop its command** to do that. Closing an idle conversation moves it to **Settled** on the host. Press Ctrl+Shift+T or ⌘⇧T to undo the close. Your unsent reply stays on this computer.
 
 Choose **Threads** in the new tab field to browse conversations or type part of a title. Active conversations come first, followed by Settled and Archived. After 30 days without changes, a settled conversation appears under **Archived**. The browser groups these results locally and leaves the host’s retention and sharing settings alone. Reopening a result resumes the same conversation.
 
@@ -147,11 +151,13 @@ Your choice applies to that conversation. New drafts use the default project con
 
 ## Open a file or review code
 
-A file link opens the copy attached to that reply when available. **Ask for file** adds a request to your draft if the copy is missing. You can edit the request before sending. Your text and attachments stay in place.
+A file link opens the copy attached to that reply. Without one, it opens the current file on the host. If neither can be opened, **Ask for file** adds a request to your draft. You can edit the request before sending. Your text and attachments stay in place.
 
-Choose **Current** or **Open on** with the computer's name to read the file on the host. **From reply** returns to the saved copy. To open a file by path, select the folder beside the title in **Chat** or open **Locations** in **Pro**. Relative paths start in the thread's working directory. Append a line number as in `src/main.js:42`. The reader shows the first 1 MiB of text, formats Markdown and shows HTML source without running it.
+When a reply has a saved copy, choose **Current** with the computer's name to read the file on the host. **From reply** returns to the saved copy. To open a file by path, select the folder beside the title in **Chat** or open **Locations** in **Pro**. Relative paths start in the thread's working directory. Append a line number as in `src/main.js:42`. The reader shows the first 1 MiB of text, formats Markdown and shows HTML source without running it.
 
-On hosts with image previews, open PNG, JPEG, GIF and WebP files up to 1 MiB in the same reader. Browser screenshots embedded in an assistant reply can appear directly in the thread. When a reply has no saved copy, this preview depends on the screenshot still being available on the host. Ordinary file links and external images require a click.
+The reader also shows images, PDF files, the text of Word documents and the contents of ZIP archives up to 50 MiB. Select a file in an archive to open it. For other formats, choose **Save a copy**. Images embedded in an assistant reply appear directly in the thread, up to 16 MiB each. Without a saved copy, they depend on the file still being on the host. External images require a click. A host that hasn't been updated yet opens images up to 1 MiB and shows only browser screenshots in the thread.
+
+File contents travel over the same encrypted connection as the conversation: directly between the computers when WebRTC connects them, otherwise through the relay.
 
 Select **Changes this turn** under a reply to review its edits. In **Changes**, open **Git changes** to see work by scripts and other people too. **Working tree** shows changes since the last commit. Choose **Commits** to compare recorded revisions. For a large comparison, open a file to load its diff. Select a line to quote it in your draft.
 
@@ -177,7 +183,7 @@ A reaction stays with the original message. It starts no work and grants no perm
 
 ## Thread tabs
 
-Select a conversation to read the main thread. Expand its arrow in the sidebar or choose **Thread tabs** in the conversation. On the web the same list opens beside the messages. New items leave the current page in place. Select a subagent to open its conversation. You can follow its work, open its files, send messages and answer requests there. Delegated subagents keep their assigned model. For a read-only subagent managed by its provider, message the parent thread instead. Finished subagents fold away under a count. Closing a child view leaves the agent running.
+Select a conversation to read the main thread. Hover over it in the sidebar and select the arrow, or choose **Thread tabs** in the conversation. On the web the same list opens beside the messages. New items leave the current page in place. Select a subagent to open its conversation. You can follow its work, open its files, send messages and answer requests there. Delegated subagents keep their assigned model. For a read-only subagent managed by its provider, message the parent thread instead. Finished subagents fold away under a count. Closing a child view leaves the agent running.
 
 Open a file link to preview it. The next file replaces that preview unless you pin it. On desktop you can also double-click the temporary tab to keep it. File references stay with the client. The host checks access whenever you reopen a file.
 
@@ -286,6 +292,8 @@ The browser checks the environment and protocol and saves the session encrypted 
 ### Connect and shared hosts
 
 [Connect](connect/README.md#use-a-host-or-tet-from-another-machine) is optional. Under **Fleet → Hosts**, choose **Link this host** or use [the operator commands](connect/OWNER.md#grant-access-to-an-existing-browser) on a headless computer. Unlock Fleet to connect to Tet and all paired conversation and storage hosts. The devices try WebRTC and use an end-to-end encrypted relay when needed. No inbound port, VPN or host certificate is required.
+
+If the Connect server offers STUN, it tells each device its public address, so computers behind a router can connect directly. The other computer sees that address. To stop using it on every device in the account, turn off **Find direct connections with STUN** below the computers in **Fleet**. Active connections reconnect when you change it. Such computers then usually use the relay.
 
 To use an existing Seszat installation, [pair the running host](connect/OWNER.md#add-a-shared-seszat-host). Select the original roster subject on a shared installation. Keep the owner’s pairing key private. [Check an assigned profile](connect/README.md#switch-an-assigned-profile) against its original hosts and Tet before switching.
 
@@ -446,9 +454,11 @@ From a paired Nostreka desktop app, web tab, or coding thread, explicit owner re
 
 Paired work hosts offering `tools` and advertising `guidanceSync` can receive filtered work-only snapshots over an encrypted `guidance` route (`access: "sync"`) with explicit owner consent. When the owner enables the opt-in dated local cache (`synced-library-cache.sqlite`), worker turns continue within the cache's max age while Tet home is offline, reject older replayed revisions, and wipe the cache after a confirmed revocation on reconnect. A `sync` route only allows filtered snapshots and `authorize`-gated `agentEditGuidance` calls; direct model-free `editGuidance` and `undoGuidance` calls require either the local private socket (or `standalone-library.json` on an unpaired `--host-only` host) or an explicitly unlocked `access: "edit"` guidance grant. The authenticated owner can also undo via `contactMemory` and decide on pending proposals via `resolveGuidanceProposal` through the Tet contact.
 
-For longer work Tet starts a matter in a helper thread on a work host. The host needs a Connect listener that runs matters. The helper sends its answer and files directly into your conversation with Tet. Choose **Follow up** to write to the helper. Your delivered messages and the helper’s later answers stay together under the first answer, in delivery order. The main message box still addresses Tet.
+When Tet hands a request to a helper, a card appears as soon as the work host confirms the thread. The answer and files arrive on that same card. Choose **Follow up** to write to the helper. Your delivered messages and the helper’s later answers stay together, in delivery order. The main message box still addresses Tet. The work host needs a Connect listener that runs matters.
 
-Helper threads stay out of the default chat list until you choose **Add to chats**. This keeps the same thread, Space, files and pending questions. The first answer in Tet becomes a link to the thread. You can still search the history and ask Tet about the work. Threads you already took over, linked to Tet or asked Tet to open for you stay in your chat list.
+When Tet needs help preparing its own answer, expand the activity under your question to see what Tet asked and what the helper found. If you ask something else in the meantime, the header shows what is still running in the background. Tet replies at the end of the conversation. You can also ask for both a helper’s report and Tet’s opinion.
+
+Choose **Full conversation** or the helper’s name to read the whole exchange and write directly to the helper inside Tet. Use the back arrow to return to Tet. Choose **Add to chats** to give the conversation its own place in your chat list. This keeps the same thread, Space, files and pending questions. The card in Tet becomes a link to the thread. You can still search the history and ask Tet about the work. Threads you already took over, linked to Tet or asked Tet to open for you stay in your chat list.
 
 Open **Helpers** from Tet to see active and finished work, the messages sent from Tet’s conversation, and any questions or approvals. The thread contains the full exchange, including Tet's instructions. Older results without a recorded delivery time stay available outside the conversation. The home keeps the brief and records corrections before forwarding them. If delivery is unconfirmed, check the sent messages before trying again.
 
@@ -471,6 +481,8 @@ To create and check Word and PDF files, a helper needs document tools on the wor
 Set `timeZone` to an IANA zone such as `Europe/London`. If omitted, Tet uses the quiet hours zone or the service's local zone. Quiet hours are 22:00–08:00 unless `quietHours` sets another `start`, `end` (24-hour `HH:MM`) and `timeZone`. Change or turn them off under **Watches**, or ask Tet. That choice replaces the configuration. Suggestions and phone notifications wait until quiet hours end. Reminders you asked for at such a time, replies and anything within an hour of your last message still arrive. A Seszat signal wakes the home for reminders and outstanding work. While online the home also checks active jobs every few seconds. The home checks overdue work after reconnect. Closing a tab leaves it running. Sleep, lost access and quiet hours can delay delivery.
 
 Ask Tet for a fixed reminder once or on selected weekdays at a local time, for example every Monday at 08:00 in Europe/Warsaw. The home delivers the agreed text on a reminder card without using a model. Agree on any quiet-hours exception before saving. To move the card, tell Tet when to remind you again. A skipped clock time moves forward by the clock change and a repeated time fires only once. After sleep or quiet hours, the home delivers one card for missed occurrences, marked late after a minute. Ask Tet or use Watches to edit, pause, resume or cancel a reminder in its Space. Repeating reminders resume at the next scheduled time.
+
+Ask Tet for a recurring task when something has to be checked or prepared each time, for example “every morning at 8 check X and tell me what changed”. At the agreed time the home starts a helper on a ready work host with the saved instructions, the results of the last runs, your replies to them and what it finds in your history for the questions Tet saved with the task. The result arrives as the helper’s card. Ask to hear only about news and a run with nothing to tell stays silent. A task starts during quiet hours without a sound, and your phone rings only if you agreed to it. While no work host is ready the task waits, Tet says so once after half an hour, and a newer run replaces one that has not started. Tasks of an archived Space wait until you restore it. Mail, payments, purchases and forms still need your approval. In Watches you can read and edit the instructions, pause the task or choose **Do it now**.
 
 Set `allowBackgroundInference` to `true` to let Tet use temporary models for memory pages, the release helper writer and agreed monitors. For unsolicited follow-up, also select Spaces below.
 
@@ -659,7 +671,7 @@ To restore on a fresh installation with the home stopped:
 1. Copy `home/tet.sqlite` to `<tet-dir>/tet.sqlite` and `home/tasks.db` to `<tet-dir>/tasks/tasks.db`. Use private directories and files (0700 and 0600) with no old SQLite journals. Open only the restored copies.
 2. Keep the same owner and home environment ID. For a local home, restore `$NOSTREKA_HOME/userdata/environment-id` before setup. You can recover the ID with `SELECT home FROM tet_owner` on the restored database. Recreate private configuration and reconnect Space storage separately.
 3. Run `nostreka-ai restore-threads /path/to/Backup [TET_DIR]` before starting the home. The default destination is `$NOSTREKA_HOME/userdata/secrets/tet`.
-4. Start the home, sign in and pair devices again. Find a conversation in History, open its files or reply from a desktop with a work host. A reply starts a new thread with the archived exchange as context. Native sessions do not resume.
+4. Start the home, sign in and pair devices again. Find a conversation in History, open its files or reply from a desktop or the web app with access to a work host. A reply starts a new thread with the last archived messages and their files as context. The archived chat then opens as that thread. Native sessions do not resume.
 
 ## Open conversations on the web
 

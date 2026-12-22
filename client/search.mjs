@@ -19,6 +19,23 @@ export const stem = word => fold(word).replace(/^(\p{L}{5,})[auiey]$/u, "$1");
 // Every word of a typed query must match, also in a form with another final vowel.
 export const searchTerms = query => [...new Set(query.split(/\s+/u).filter(Boolean).map(stem))];
 
+function matches(text, query) {
+  const folded = fold(text);
+  return folded.includes(fold(query.replace(/\s+/gu, " "))) ||
+    searchTerms(query).every(term => folded.includes(term));
+}
+
+function clean(text) {
+  return text
+    .replace(/```[^\s`]*/g, "")
+    .replace(/(^|\s)(?:>|#{1,6})\s+/g, "$1")
+    .replace(/!?\[([^[\]]+)\]\([^()\s]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*|__|~~/g, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
 // Archive hits carry the entire message. Match the library's accent folding,
 // keeping enough of the original text to recognize a passage deep in a reply.
 // Show the whole phrase where it occurs. Otherwise the text must hold every word;
@@ -38,7 +55,9 @@ export function excerpt(text, query) {
   if (at < 0) return;
   const start = Math.max(0, at - 70);
   const end = at + length + 120;
-  return (start ? "…" : "") + body.slice(start, end) + (end < body.length ? "…" : "");
+  const raw = (start ? "…" : "") + body.slice(start, end) + (end < body.length ? "…" : "");
+  const cleaned = clean(raw);
+  return matches(cleaned, query) ? cleaned : raw;
 }
 
 export async function searchThreads(host, threadIds, query) {
@@ -47,7 +66,13 @@ export async function searchThreads(host, threadIds, query) {
     fail(503, "Scoped conversation search is unavailable.");
   }
   const allowed = new Set(threadIds);
-  const { matches } = await host.client.threads.search({ query: searchTerms(query).join(" "), threadIds, limit: 50 });
-  return matches.filter(m => allowed.has(m.threadId) && m.messageId).map(({ threadId, messageId, snippet }) =>
-    ({ ref: { ...liveRef(host.environmentId, threadId), messageId }, text: answerSnippet(messageId, snippet) }));
+  const { matches: rows } = await host.client.threads.search({ query: searchTerms(query).join(" "), threadIds, limit: 50 });
+  return rows.filter(m => allowed.has(m.threadId) && m.messageId).map(({ threadId, messageId, snippet }) => {
+    const raw = answerSnippet(messageId, snippet).normalize("NFC").replace(/\s+/gu, " ").trim();
+    const cleaned = clean(raw);
+    return {
+      ref: { ...liveRef(host.environmentId, threadId), messageId },
+      text: matches(raw, query) && !matches(cleaned, query) ? raw : cleaned,
+    };
+  });
 }

@@ -9,13 +9,13 @@ import { report, request, run, t } from "./ui.js";
 import { chooseSpace, currentSpace, notifications } from "./spaces.js";
 import { withGuidance } from "./guidance-data.js";
 import { GuidanceRequests } from "./guidance-cards.jsx";
-import { FollowUp, Helpers } from "./matters.jsx";
+import { BackgroundChecks, FollowUp, Helpers } from "./matters.jsx";
 import { Requests } from "./requests.jsx";
 import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
 import { conversationContent, foldWork, helperAuthors, switchView, withWorkLog } from "./details.js";
 import { linkedFile } from "./file-links.js";
-import { openReference, Record, Tool, useOfflineGrace } from "./controls.jsx";
+import { openReference, PartialJobs, Record, Tool, useGrace } from "./controls.jsx";
 import { MessagesTimeline, keyExtractor as rowKey } from "../t3/MessagesTimeline.jsx";
 import { TimelineMinimap } from "../t3/TimelineMinimap.jsx";
 import { buildTimelineRows } from "../t3/timelineRows.js";
@@ -24,11 +24,9 @@ import { Panel, ProResults, withTurnChanges } from "./panel.jsx";
 import { Composer, GuidanceButton, Queue } from "./composer.jsx";
 import { canPreview, fileKey, Preview } from "./artifacts.jsx";
 import { changesLabel, fileTab, openFileTab, tabsLabel, useFileTabs } from "./thread-tabs.jsx";
-import tetIdle from "../../overlay/src/zen/images/tet.svg";
-import tetWorking from "../../overlay/src/zen/images/tet-working.svg";
-import tetAsking from "../../overlay/src/zen/images/tet-asking.svg";
+import { Tet } from "../../overlay/src/zen/urlbar/NostrekaTetAvatar.sys.mjs";
 
-function Header({ state, details, select, canDetail, preview, toggle, focus, panel, togglePanel, links, composer, helpersOpen, toggleHelpers, waiting, working }) {
+function Header({ state, details, select, canDetail, preview, toggle, focus, panel, togglePanel, links, composer, helpersOpen, toggleHelpers, waiting, working, background }) {
   const { mode, title, recordKind, host, offline, tetPopover } = state;
   const tet = mode === "tet";
   const web = state.platform === "web";
@@ -46,8 +44,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
   const name = tet ? "Tet" : !state.threadId && !recordKind ? t("New thread", "Nowy wątek") :
     title || t("Untitled", "Bez tytułu");
   const source = { "group-chat": "ChatGPT group chat", page: "ChatGPT page", library: "ChatGPT library" }[recordKind];
-  const showOffline = offline && !state.quiet;
-  const subtitle = tet ? showOffline ? "Offline" : state.loading && !state.quiet ? t("Connecting…", "Łączenie…") :
+  const subtitle = tet ? offline ? "Offline" : state.loading && !state.quiet ? t("Connecting…", "Łączenie…") :
     state.requests.length ? t("Waiting for you", "Czeka na Ciebie") :
     state.running ? t("Working…", "Pracuję…") : t("Online", "Dostępny") : [source || host,
     details && state.readOnly && state.model,
@@ -56,9 +53,12 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
   const busy = state.running || state.requests.length > 0;
   const chooseHost = mode === "thread" && !state.threadId && !recordKind && !state.readOnly && state.draftHosts?.length > 1;
   return <header className="top row">
-    {tet && <img src={state.requests.length ? tetAsking : state.running ? tetWorking : tetIdle}
-      alt="" width="32" height="32" draggable={false} />}
-    {state.parentThreadId ? <Tool icon={ArrowLeft} label={t("Parent thread", "Wątek główny")} action={() => openThreadTab(null)} /> :
+    {tet && <TetFace state={state} offline={offline} />}
+    {state.backToTet || state.parentThreadId ? <Tool icon={ArrowLeft}
+      label={state.backToTet ? t("Back to Tet", "Wróć do Teta") : t("Parent thread", "Wątek główny")} action={() => {
+        composer.current?.flushDraft();
+        return state.backToTet ? request("openTet", { spaceId: state.spaceId }) : openThreadTab(null);
+      }} /> :
       !tet && <span className="thread-icon">{details ? <SquareTerminal /> : <MessageSquare />}</span>}
     <div className="grow">
       <h1 className="truncate" title={name}>{web && (!tet || panel) ?
@@ -66,7 +66,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
           <span className="truncate">{name}</span><ChevronDown />
         </button> : name}</h1>
       <div className="subtitle row">
-        {tet || showOffline ? <span className={showOffline ? "connection offline" : "connection"} /> : <Server />}
+        {tet || offline ? <span className={offline ? "connection offline" : "connection"} /> : <Server />}
         {chooseHost ? <label className="draft-host row" title={t("Choose computer", "Wybierz komputer")}>
           <span className="truncate">{host}</span><ChevronDown />
           <select aria-label={t("Computer for this thread", "Komputer dla tego wątku")}
@@ -95,6 +95,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
       {tet && <GuidanceButton state={state} />}
     </div>
     {preview ? <button className="return" onClick={toggle}><MessageSquare />{t("Thread", "Wątek")}</button> : <>
+      {toggleHelpers && !helpersOpen && background.length > 0 && <BackgroundChecks checks={background} links={links} />}
       {toggleHelpers && <button className="helpers-toggle" aria-pressed={helpersOpen} onClick={toggleHelpers}
         title={t("Helpers", "Pomocnicy")}>
         {helpersOpen ? <><ArrowLeft aria-hidden />{t("Back to Tet", "Wróć do Teta")}</> : <>
@@ -130,6 +131,38 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
   </header>;
 }
 
+function TetFace({ state, offline }) {
+  const host = useRef(null);
+  const face = useRef(null);
+  const [typing, setTyping] = useState(false);
+  useLayoutEffect(() => {
+    const tet = face.current = new Tet(host.current);
+    const listeners = new AbortController();
+    const { signal } = listeners;
+    let timer;
+    addEventListener("pointermove", e => tet.point(e.clientX, e.clientY), { passive: true, signal });
+    // Tet listens while the person writes, wherever in the footer the editor is.
+    addEventListener("input", e => {
+      if (!e.target.closest?.(".conversation footer")) return;
+      setTyping(true);
+      clearTimeout(timer);
+      timer = setTimeout(() => setTyping(false), 4000);
+    }, { signal });
+    return () => {
+      listeners.abort();
+      clearTimeout(timer);
+      tet.destroy();
+    };
+  }, []);
+  const { requests, running, presence, workingTopic } = state;
+  const { topic, failed } = presence ?? {};
+  useLayoutEffect(() => {
+    face.current.follow({ offline, waiting: requests.length > 0, working: running || !!workingTopic,
+      topic: running ? topic : workingTopic, job: !!workingTopic, failed, looking: typing });
+  }, [offline, requests.length, running, topic, workingTopic, failed, typing]);
+  return <span className="tet-face" ref={host} onClick={() => face.current.poke()} />;
+}
+
 function Status({ state, isDocument, focus, live }) {
   const { offline, homeOffline, host, error, readOnly, requests, running, activity } = state;
   const model = state.currentModel;
@@ -144,7 +177,7 @@ function Status({ state, isDocument, focus, live }) {
     waiting: t("Waiting…", "Czekam…") }[activity] || activity || t("Working…", "Pracuję…");
   return <div className="status" role="status">
     {error && <p className="warning">{error}</p>}
-    {offline ? !state.quiet && <p className="warning">{homeOffline ? "Tet" : host}{t(" is offline.", " jest offline.")}{!readOnly && t(" Your draft stays here.", " Szkic zostaje tutaj.")}</p> :
+    {offline ? <p className="warning">{homeOffline ? "Tet" : host}{t(" is offline.", " jest offline.")}{!readOnly && t(" Your draft stays here.", " Szkic zostaje tutaj.")}</p> :
       readOnly ? !error && !state.loading && <p className="muted">{state.providerNative ?
         t("This subagent is read-only. Message the parent thread.", "Ten subagent jest tylko do odczytu. Napisz w wątku głównym.") :
         isDocument ? t("Read-only document", "Dokument tylko do odczytu") : t("Read-only history", "Historia tylko do odczytu")}</p> :
@@ -214,7 +247,7 @@ function NativeThreadTab({ state }) {
   return <div className="conversation native-tab">
     {state.inspectable ? <Panel key={state.accessRevision} state={state} active={visible} tab={tab} links={links}
       close={close} comment={comment} pin={() => openThreadTab(tab, { pinned: true })} /> :
-      <p className="empty" role="status">{state.error || (state.offline ? !state.quiet && "Offline" : state.loading ?
+      <p className="empty" role="status">{state.error || (state.offline ? "Offline" : state.loading ?
         t("Loading…", "Wczytywanie…") : t("Tab unavailable.", "Karta niedostępna."))}</p>}
   </div>;
 }
@@ -303,7 +336,7 @@ function Conversation({ ref, state }) {
     if (folds.length) setOpen(new Set([...open, ...folds.map(fold => fold.id)]));
   }
   const liveWork = showWork && state.running && !offline && !requests.length && state.activity === "running" && state.activeTurn;
-  const { rows, helpers, waiting } = conversationContent(
+  const { rows, helpers, waiting, background } = conversationContent(
     showWork ? buildTimelineRows(allRows, open, liveWork) : foldWork(allRows, open), state);
   // A result can arrive while the person is reading older messages. Keep their place
   // and let the existing jump control take them to the first new answer.
@@ -318,10 +351,10 @@ function Conversation({ ref, state }) {
     if (!tet || state.loading || !state.matters) return;
     const replies = rows.filter(row => row.helper);
     const previous = lastDelivery.current;
-    lastDelivery.current = new Map(replies.map(row => [row.id, row.latestAt]));
+    lastDelivery.current = new Map(replies.map(row => [row.id, row.latestAt ?? 0]));
     if (!previous) return;
     const last = Math.max(0, ...previous.values());
-    const fresh = replies.filter(row => !row.helper.added &&
+    const fresh = replies.filter(row => !row.helper.added && row.latestAt != null &&
       (previous.has(row.id) ? previous.get(row.id) < row.latestAt : !latest && row.latestAt > last));
     if (fresh.length) setUnseen(ids => [...new Set([...ids, ...fresh.map(row => row.id)])]);
   }, [state.matters, state.loading, latest]);
@@ -612,7 +645,8 @@ function Conversation({ ref, state }) {
       }
     }}>
     <Header state={state} links={links} composer={composer} focus={focusComposer} details={detailed} select={select} canDetail={canDetail} preview={preview}
-      helpersOpen={helpersOpen} waiting={waiting} working={working}
+      helpersOpen={helpersOpen} waiting={waiting} background={background}
+      working={working - background.filter(m => m.state === "working").length}
       toggleHelpers={hasHelpers && (() => { if (overlay) closePanel(false); setShowHelpers(!helpersOpen); })}
       panel={panelOpen} togglePanel={canInspect ? togglePanel : null}
       toggle={preview ? hidePreview : visuals.length && !offline ? () => showPreview(fileKey((selected || visuals[0]).ref)) : null} />
@@ -633,7 +667,7 @@ function Conversation({ ref, state }) {
                   isDocument ? t("Empty document", "Pusty dokument") : readOnly ? t("No messages available.", "Brak dostępnych wiadomości.") :
                   tet ? t("What’s on your mind?", "O czym myślisz?") : t("Send a message to start the conversation.", "Napisz wiadomość, żeby rozpocząć rozmowę.")}</div>}
                 {updates && <div className="updates">
-                  {!tet && state.jobsPartial && <small className="warning" role="status">{t("Some computers couldn’t report their jobs.", "Nie udało się pobrać zadań ze wszystkich komputerów.")}</small>}
+                  {!tet && <PartialJobs partial={state.jobsPartial} />}
                   <Record identity={JSON.stringify([state.jobs, state.notifications, offline])}
                     render={() => [...notifications({ notifications: remaining }), ...(tet ? [] : state.jobs || []).map(job => work(job, offline))]} />
                 </div>}
@@ -684,7 +718,7 @@ function Conversation({ ref, state }) {
 }
 
 function ConversationView({ state, ref }) {
-  const quiet = useOfflineGrace(!!(state.offline || state.loading));
+  const quiet = useGrace(!!state.loading);
   if (quiet) state = { ...state, quiet };
   return state.nativeTabs === true && state.threadTab ?
     <NativeThreadTab state={state} /> : <Conversation state={state} ref={ref} />;

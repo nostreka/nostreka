@@ -6,6 +6,7 @@ import test from "node:test";
 import { remote, serveRemote } from "../build/seszat/shared/remote.mjs";
 import { createAssistant } from "../build/seszat/tet/assistant.mjs";
 import { createCatalog } from "../build/seszat/tet/catalog.mjs";
+import { contactPresence } from "../build/seszat/tet/presence.mjs";
 import { createContactReader } from "../build/seszat/tet/contact.mjs";
 import { createConversations } from "../build/seszat/tet/conversations.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
@@ -410,4 +411,17 @@ test("migrating two per-Space contacts keeps Personal and delivers pending remin
   assert.equal(migrated.contact().threadId, "oldest");
   assert.equal(otherLib.spaceOf({ source: "seszat", environmentId: "home", threadId: "oldest" }), "personal");
   assert.equal(otherLib.spaceOf({ source: "seszat", environmentId: "home", threadId: "newer" }), beta.id);
+});
+
+// A silent background check must not make Tet look busy, and a tool must not leave its topic behind when it ends.
+test("the avatar shows only what Tet's own turn is doing", () => {
+  const thread = { id: "tet" };
+  const run = { id: "run", threadId: "tet", status: "running" };
+  const tool = (toolName, input, status = "running") => ({ type: "dynamic_tool", threadId: "tet", runId: "run", status, toolName, input });
+  const show = (runs, ...turnItems) => contactPresence({ thread, runs, turnItems });
+  assert.deepEqual(show([{ ...run, applicationEvent: { eventId: "check" } }]), { running: false });
+  assert.deepEqual(show([run], tool("ask_memory", {}, "completed")), { running: true, topic: undefined });
+  assert.equal(show([run], tool("ask_memory", {})).topic, "🧠");
+  assert.equal(show([run], tool("read_integration", { integration: "work", tool: "list_events" })).topic, "📅");
+  assert.deepEqual(show([{ ...run, status: "failed" }], tool("ask_memory", {})), { running: false, failed: "run" });
 });

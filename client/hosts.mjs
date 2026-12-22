@@ -16,12 +16,98 @@ import { connectHost, fail, online } from "../shared/seszat.mjs";
 const time = value => Date.parse(value?.toJSON?.() ?? value) || 0;
 const viewer = host => host.person?.subject === host.environmentOwnerSubject ? null : host.person?.subject;
 
+// Outlives individual connections() pools so per-channel web workspaces and desktop
+// reconnects can resume the shell from the last applied sequence.
+const SHELL_CACHE_LIMIT = 8;
+const shellCache = new Map();
+
+function shellCacheKey(host) {
+  return JSON.stringify([
+    host.environmentId,
+    host.url ?? null,
+    host.routeId ?? null,
+    host.person?.subject ?? null,
+    host.environmentOwnerSubject ?? null,
+    Boolean(host.personal),
+  ]);
+}
+
+function readShellCache(key) {
+  const entry = shellCache.get(key);
+  if (!entry) return null;
+  shellCache.delete(key);
+  shellCache.set(key, entry);
+  return entry;
+}
+
+function writeShellCache(key, environmentId, state, archived, authoritative = false) {
+  if (!state.snapshot) return;
+  const existing = shellCache.get(key);
+  if (!authoritative && existing && existing.state.sequence > state.sequence) return;
+  shellCache.delete(key);
+  shellCache.set(key, { environmentId, state, archived });
+  while (shellCache.size > SHELL_CACHE_LIMIT) {
+    shellCache.delete(shellCache.keys().next().value);
+  }
+}
+
+function dropShellCache(environmentId) {
+  for (const [key, entry] of shellCache) {
+    if (entry.environmentId === environmentId) shellCache.delete(key);
+  }
+}
+
 export function personalState(host, thread) {
   const person = viewer(host);
   return person ? thread.personalStates?.[person] : thread;
 }
 
-function summary(thread, host) {
+// Seszat packages/shared/src/orchestrationV2PendingBackgroundWork.ts is not in the SDK.
+// Keep the old close guard when a host only reports the presence of a task.
+const holdsCompletion = task => !task.kind || task.awaited === true ||
+  task.kind === "subagent" || task.kind === "background_task";
+
+export function threadStates(threads) {
+  const children = new Map();
+  for (const row of threads) {
+    const parent = row.lineage?.parentThreadId;
+    if (!parent || row.lineage.relationshipToParent !== "subagent" || row.deletedAt ||
+        row.lineage.sideChat || row.lineage.workflowStep || !isLiveSubagentShell(row)) continue;
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(row);
+  }
+  const states = new Map();
+  function resolve(row) {
+    if (states.has(row.id)) return states.get(row.id);
+    // A malformed lineage must not recurse indefinitely or conceal activity.
+    states.set(row.id, "running");
+    const tasks = row.pendingBackgroundTasks ?? [];
+    const agents = children.get(row.id) ?? [];
+    const childStates = agents.map(resolve);
+    const active = row.activeRunId || row.activityRunStatus;
+    // Some providers report only a count, or omit the child id on a task.
+    const subagents = tasks.filter(task => task.kind === "subagent");
+    const unseen = row.runningSubagentCount > agents.length || subagents.length > agents.length ||
+      subagents.some(t => t.childThreadId && !agents.some(a => a.id === t.childThreadId));
+    let state = "";
+    if (row.pendingRuntimeRequest || tasks.some(t => t.needsUserAction) || childStates.includes("waiting")) {
+      state = "waiting";
+    } else if ((active && !row.blockedOnThreadWait) || childStates.includes("running") ||
+        unseen || tasks.some(t => !t.kind)) {
+      state = "running";
+    } else if (active || childStates.includes("background") || tasks.some(holdsCompletion)) {
+      state = "background";
+    } else if (row.lineage?.relationshipToParent === "subagent" && !tasks.length && isLiveSubagentShell(row)) {
+      state = row.status === "waiting" ? "waiting" : "running";
+    }
+    states.set(row.id, state);
+    return state;
+  }
+  for (const row of threads) resolve(row);
+  return states;
+}
+
+function summary(thread, host, workState) {
   const { id, title, createdBy, updatedAt, createdAt, projectId, worktreePath, latestRunId,
     activeRunId, pendingRuntimeRequest, settledAt, archivedAt, latestVisibleMessage, runningSubagentCount } = thread;
   // The compact shell omits message bodies. A visit, title edit or settlement
@@ -32,8 +118,12 @@ function summary(thread, host) {
   const child = !thread.deletedAt && !thread.delegatedFrom && !thread.lineage?.sideChat &&
     !thread.lineage?.workflowStep && thread.lineage?.relationshipToParent === "subagent";
   const personal = personalState(host, thread);
+  const tasks = thread.pendingBackgroundTasks ?? [];
+  const personalWork = tasks.length && (!workState || workState === "background") &&
+    !viewer(host) && !thread.ownerSubject && !thread.sharedWith?.length;
   const approval = pendingRuntimeRequest && pendingRuntimeRequest.kind !== "user_input";
   const woke = approval || thread.pendingGuestMessageCount ||
+    tasks.some(task => task.needsUserAction && time(task.needsUserActionAt) > time(personal?.snoozedAt)) ||
     time(pendingRuntimeRequest?.createdAt) > time(personal?.snoozedAt) ||
     (thread.status === "failed" && time(thread.latestRunCompletedAt) > time(personal?.snoozedAt));
   return { id, title, createdBy, updatedAt, createdAt, projectId, worktreePath, latestRunId, activeRunId,
@@ -51,7 +141,12 @@ function summary(thread, host) {
       status: thread.activityRunStatus || thread.latestRunStatus || thread.status }),
     runningSubagentCount, unread: reply > time(personal?.lastVisitedAt),
     pendingRuntimeRequest: !!pendingRuntimeRequest,
-    pendingBackgroundTasks: thread.pendingBackgroundTasks?.length ? [true] : [],
+    workState,
+    ...(tasks.length && { holdsCompletion: tasks.some(holdsCompletion) }),
+    pendingBackgroundTasks: tasks.length ? [true] : [],
+    ...(workState === "background" && { lastRunEnded: time(thread.latestRunCompletedAt) }),
+    ...(personalWork && { backgroundDescription: tasks.find(t => t.description &&
+      (!workState || holdsCompletion(t)))?.description }),
     nested: !!(thread.delegatedFrom || thread.lineage?.relationshipToParent === "subagent" ||
       thread.lineage?.sideChat || thread.lineage?.workflowStep),
     lastMessageId: latestVisibleMessage?.id, lastRole: latestVisibleMessage?.role,
@@ -102,89 +197,158 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
 
   async function observe(host, signal, firstSnapshot, synced) {
     const { client, environmentId } = host;
+    const key = shellCacheKey(host);
     let previous;
-    let state = initialShellStreamState;
-    // The unfiltered socket includes settled threads and idle children. Only
-    // the archive needs a separate request. Start both reads in parallel.
-    const archive = client.threads.listArchived();
-    archive.catch(() => {});
-    for await (const item of client.subscribe(ORCHESTRATION_V2_WS_METHODS.subscribeShell, {}, { signal })) {
-      if (signal.aborted) return;
-      // These only change repositoryIdentity, which the catalog doesn't use.
-      // Their sequence can be ahead of pending thread edits.
-      if (item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots !== undefined) continue;
-      state = applyShellStreamItem(state, item);
-      const current = state.snapshot;
-      if (!current || (previous?.threads === current.threads && previous.projects === current.projects)) continue;
-      if (!previous) clearTimeout(firstSnapshot);
-      if (previous?.projects !== current.projects) {
-        host.projectModels = new Map(current.projects.map(p => [p.id, p.defaultModelSelection]));
-      }
-      if (!previous) {
-        const prior = host.threads;
-        const merged = new Map(current.threads.map(row => [row.id, summary(row, host)]));
-        host.projects = projects(current.projects);
-        // A cold desktop can show active rows immediately. A portal navigation
-        // request or restored catalog needs a complete list including archives.
-        const early = native && !prior.size && merged.size;
-        if (early) {
-          host.threads = merged;
-          host.threadTabs.refresh([]);
-          emit("snapshot", { environmentId, threads: [...merged.values()], projects: host.projects });
-          changed(host);
-        }
-        const { threads } = await archive;
+    let cached = readShellCache(key);
+    resubscribe: while (!signal.aborted) {
+      let state = cached ? { snapshot: cached.state.snapshot, sequence: cached.state.sequence, synchronized: false }
+        : initialShellStreamState;
+      let archived = cached?.archived ?? null;
+      const resuming = !!state.snapshot;
+      let confirmed = false;
+      let archiveNeeded = archived === null;
+      // The unfiltered socket includes settled threads and idle children. Only
+      // the archive needs a separate request. Start both reads in parallel on a cold load.
+      let archive = !resuming || archiveNeeded ? client.threads.listArchived() : null;
+      archive?.catch(() => {});
+      const input = resuming
+        ? { afterSequence: state.sequence, requestCompletionMarker: true }
+        : { requestCompletionMarker: true };
+      for await (const item of client.subscribe(ORCHESTRATION_V2_WS_METHODS.subscribeShell, input, { signal })) {
         if (signal.aborted) return;
-        const added = [];
-        for (const row of threads) {
-          if (merged.has(row.id)) continue;
-          const entry = summary(row, host);
-          merged.set(row.id, entry);
-          added.push(entry);
+        // These only change repositoryIdentity, which the catalog doesn't use.
+        // Their sequence can be ahead of pending thread edits.
+        if (item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots !== undefined) continue;
+        if (item.kind === "snapshot-required") {
+          shellCache.delete(key);
+          cached = null;
+          previous = undefined;
+          if (!resuming) return;
+          continue resubscribe;
         }
-        host.threads = merged;
-        host.threadTabs.refresh(added);
-        host.tabs?.refresh();
-        if (!early) emit("snapshot", { environmentId, threads: [...merged.values()], projects: host.projects });
-        else if (added.length) emit("delta", { environmentId, threads: added, removed: [], projects: host.projects });
-        synced.resolve(true);
-        host.onSnapshot?.();
-        host.onSnapshot = null;
-        changed(host, undefined, [...prior.keys()].filter(id => !host.threads.has(id)));
-      } else {
-        const rows = new Map(previous.threads.map(row => [row.id, row]));
-        const updates = [];
-        for (const row of current.threads) {
-          const old = rows.get(row.id);
-          rows.delete(row.id);
-          if (row === old) continue;
-          const item = summary(row, host);
-          host.threads.set(row.id, item);
-          updates.push(item);
+        const prevState = state;
+        state = applyShellStreamItem(state, item);
+        if (item.kind === "synchronized" && typeof item.throughSequence === "number" &&
+            item.throughSequence > state.sequence && state.snapshot) {
+          state = {
+            ...state,
+            sequence: item.throughSequence,
+            snapshot: { ...state.snapshot, snapshotSequence: item.throughSequence },
+          };
         }
-        let removed = [];
-        if (rows.size) {
-          // A removed active row may have moved into the archive.
-          const { threads: all } = await client.threads.listArchived();
-          if (signal.aborted) break;
-          for (const thread of all) {
-            if (!rows.delete(thread.id)) continue;
-            const item = summary(thread, host);
-            host.threads.set(thread.id, item);
-            updates.push(item);
+        const authoritative = item.kind === "snapshot";
+        const mayAffectArchive = authoritative || item.kind === "thread.removed" ||
+          ((item.kind === "thread.updated" || item.kind === "thread.patched") && item.location !== "active");
+        if (mayAffectArchive) archiveNeeded = true;
+        if (authoritative || item.kind === "synchronized") confirmed = true;
+        const current = state.snapshot;
+        // Never publish cached rows or replay deltas before the server confirms the stream.
+        if (!confirmed || !current) continue;
+        if (previous && previous.threads === current.threads && previous.projects === current.projects) {
+          if (state !== prevState) writeShellCache(key, environmentId, state, archived, authoritative);
+          continue;
+        }
+        // A child can change its parent's indicator without changing the parent shell.
+        const states = threadStates(current.threads);
+        if (!previous) clearTimeout(firstSnapshot);
+        if (previous?.projects !== current.projects) {
+          host.projectModels = new Map(current.projects.map(p => [p.id, p.defaultModelSelection]));
+        }
+        if (!previous) {
+          const prior = host.threads;
+          const merged = new Map(current.threads.map(row => [row.id, summary(row, host, states.get(row.id))]));
+          host.projects = projects(current.projects);
+          // A cold desktop can show active rows immediately. A portal navigation
+          // request or restored catalog needs a complete list including archives.
+          const early = native && !prior.size && merged.size && archiveNeeded;
+          if (early) {
+            host.threads = merged;
+            host.threadTabs.refresh([]);
+            emit("snapshot", { environmentId, threads: [...merged.values()], projects: host.projects });
+            changed(host);
           }
-          removed = [...rows.keys()];
-          for (const id of removed) host.threads.delete(id);
-        }
-        if (previous.projects !== current.projects) host.projects = projects(current.projects);
-        if (updates.length || removed.length || previous.projects !== current.projects) {
-          host.threadTabs.refresh(updates);
+          if (archiveNeeded) {
+            const { threads } = await (archive ?? client.threads.listArchived());
+            if (signal.aborted) return;
+            archived = threads.filter(row => !merged.has(row.id));
+          } else {
+            archived = archived.filter(row => !merged.has(row.id));
+          }
+          archive = null;
+          archiveNeeded = false;
+          const added = [];
+          for (const row of archived) {
+            if (merged.has(row.id)) continue;
+            const entry = summary(row, host);
+            merged.set(row.id, entry);
+            added.push(entry);
+          }
+          writeShellCache(key, environmentId, state, archived, authoritative);
+          host.threads = merged;
+          host.threadTabs.refresh(added);
           host.tabs?.refresh();
-          emit("delta", { environmentId, threads: updates, removed, projects: host.projects });
-          changed(host, updates, removed);
+          if (!early) emit("snapshot", { environmentId, threads: [...merged.values()], projects: host.projects });
+          else if (added.length) emit("delta", { environmentId, threads: added, removed: [], projects: host.projects });
+          synced.resolve(true);
+          host.onSnapshot?.();
+          host.onSnapshot = null;
+          changed(host, undefined, [...prior.keys()].filter(id => !host.threads.has(id)));
+        } else {
+          const rows = new Map(previous.threads.map(row => [row.id, row]));
+          const activeIds = new Set();
+          const updates = [];
+          for (const row of current.threads) {
+            activeIds.add(row.id);
+            const old = rows.get(row.id);
+            rows.delete(row.id);
+            if (row === old && host.threads.get(row.id)?.workState === states.get(row.id)) continue;
+            const entry = summary(row, host, states.get(row.id));
+            host.threads.set(row.id, entry);
+            updates.push(entry);
+          }
+          const removed = [];
+          const refreshArchive = rows.size > 0 || mayAffectArchive;
+          if (refreshArchive) {
+            // A removed active row may have moved into the archive, and a remote
+            // archive edit/deletion or authoritative snapshot can also change it.
+            const { threads: all } = await client.threads.listArchived();
+            if (signal.aborted) return;
+            const previousArchived = new Map((archived ?? []).map(row => [row.id, row]));
+            archived = all.filter(row => !activeIds.has(row.id));
+            const nextArchived = new Map(archived.map(row => [row.id, row]));
+            for (const [id, thread] of nextArchived) {
+              const movedFromActive = rows.delete(id);
+              if (movedFromActive || !previousArchived.has(id) ||
+                  (item.kind === "thread.removed" && id === item.threadId)) {
+                const entry = summary(thread, host);
+                host.threads.set(id, entry);
+                updates.push(entry);
+              }
+            }
+            for (const id of rows.keys()) {
+              if (host.threads.delete(id)) removed.push(id);
+            }
+            for (const id of previousArchived.keys()) {
+              if (!activeIds.has(id) && !nextArchived.has(id) && host.threads.delete(id)) {
+                removed.push(id);
+              }
+            }
+          } else if (archived?.length && updates.length) {
+            archived = archived.filter(row => !activeIds.has(row.id));
+          }
+          archiveNeeded = false;
+          writeShellCache(key, environmentId, state, archived, authoritative);
+          if (previous.projects !== current.projects) host.projects = projects(current.projects);
+          if (updates.length || removed.length || previous.projects !== current.projects) {
+            host.threadTabs.refresh(updates);
+            host.tabs?.refresh();
+            emit("delta", { environmentId, threads: updates, removed, projects: host.projects });
+            changed(host, updates, removed);
+          }
         }
+        previous = current;
       }
-      previous = current;
+      return;
     }
   }
 
@@ -206,6 +370,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
       if (!current.ready) {
         host.projectModels = null;
         if (current.denied) {
+          dropShellCache(environmentId);
           current.threads.clear();
           current.projects = [];
           host.onReady?.(false);
@@ -256,7 +421,11 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
         while (!signal.aborted) {
           // A silent initial subscription needs its own retry, even if RPCs still work.
           const attempt = new AbortController();
-          const firstSnapshot = setTimeout(() => attempt.abort(), 75000);
+          const firstSnapshot = setTimeout(() => {
+            // A resume that is never confirmed must not be retried from the same cursor.
+            dropShellCache(environmentId);
+            attempt.abort();
+          }, 75000);
           const synced = Promise.withResolvers();
           host.catalogSynced = synced.promise;
           const reset = () => {
@@ -267,6 +436,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
           try { await observe(host, AbortSignal.any([signal, attempt.signal]), firstSnapshot, synced); } catch (error) {
             if (signal.aborted) return;
             if (isEnvironmentAuthorizationError(error) || [401, 403].includes(error?.status)) {
+              dropShellCache(environmentId);
               host.denied = true;
               host.threads.clear();
               host.projects = [];
@@ -326,8 +496,9 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
     changed(host);
   }
 
-  function detach(environmentId) {
+  function detach(environmentId, { keepCache = false } = {}) {
     const host = hosts.get(environmentId);
+    if (!keepCache || host?.denied) dropShellCache(environmentId);
     if (!host) return;
     hosts.delete(environmentId);
     if (!host.suspended) {
@@ -360,6 +531,11 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
     if (command.type === "thread.delete" && hosts.get(environmentId) === host &&
         host.threads.get(command.threadId)?.archivedAt) {
       host.threads.delete(command.threadId);
+      const cacheKey = shellCacheKey(host);
+      const cached = shellCache.get(cacheKey);
+      if (cached?.archived) {
+        shellCache.set(cacheKey, { ...cached, archived: cached.archived.filter(row => row.id !== command.threadId) });
+      }
       const removed = [command.threadId];
       emit("delta", { environmentId, threads: [], removed, projects: host.projects });
       changed(host, [], removed);

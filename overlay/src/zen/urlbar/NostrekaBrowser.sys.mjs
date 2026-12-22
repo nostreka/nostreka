@@ -95,8 +95,13 @@ function onSharedSite(item) {
     principal.originNoSuffix === uri.prePath && !principal.originAttributes.privateBrowsingId &&
     principal.originAttributes.userContextId === item.container;
 }
+// A load can be cancelled without a location event. The deadline follows
+// the tab through handle rotation, even when the caller didn't wait for it.
+function pendingNavigation(item) {
+  return item?.navigation && Date.now() < item.navigation.deadline ? item.navigation.uri : null;
+}
 const live = item => attached(item) && !item.held &&
-  (!item.personal || item.navigating || onSharedSite(item));
+  (!item.personal || !!pendingNavigation(item) || onSharedSite(item));
 const failure = (tag = "PreviewAutomationControlInterruptedError") => {
   throw Object.assign(new Error("Page unavailable"), { tag });
 };
@@ -527,7 +532,7 @@ async function syncGroup(group, changed) {
   }
 }
 
-function openChild(parent, request, uri, control, group, personal = false) {
+function openChild(parent, request, control, group, personal = false) {
   const { threadId, agentSessionId } = request;
   const owner = group.owner;
   if (!owner.ready || threadOf(parent, owner) !== threadId || !parent.isConnected || parent.closing ||
@@ -553,10 +558,8 @@ function openChild(parent, request, uri, control, group, personal = false) {
   }
   const after = childrenOf(parent).at(-1)?.tab || parent;
   if (!parent.pinned) gb.moveTabAfter(tab, after.splitView ? after.group : after);
-  const item = grant(parent, tab, control, group, agentSessionId, personal);
-  if (uri) navigate(item, uri);
   // Agent requests stay in the background. Only Follow may update an existing split.
-  return item;
+  return grant(parent, tab, control, group, agentSessionId, personal);
 }
 
 // The page is still displayed between runs. Its tunnel belongs to the same
@@ -573,27 +576,32 @@ function openDevServer(item, target, deadline) {
   if (!live(item) || item.personal || !item.control || item.pending || Date.now() >= deadline) failure();
   releaseDevServer(item);
   const uri = devServerURI(item, target, routeAvailable);
-  try { navigate(item, uri, true); }
+  try { navigate(item, uri, deadline, true); }
   catch (error) {
     releaseDevServer(item);
     throw error;
   }
 }
 
-function navigate(item, uri, devServer = false) {
+function navigate(item, uri, deadline, devServer = false) {
   if (!uri || !attached(item) || item.held || (item.personal && isDevServerURI(uri))) failure();
   if (item.personal && item.origin && !item.control) failure();
   stopActor(item);
   item.needsSnapshot = true;
   if (!devServer && item.devServerTarget) releaseDevServer(item);
   item.origin = uri.prePath;
-  item.navigating = true;
-  item.tab.linkedBrowser.loadURI(uri, {
-    triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({
-      userContextId: item.container,
-    }),
-    loadFlags: Ci.nsIWebNavigation.LOAD_FLAGS_DISALLOW_INHERIT_PRINCIPAL,
-  });
+  item.navigation = { uri, deadline };
+  try {
+    item.tab.linkedBrowser.loadURI(uri, {
+      triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({
+        userContextId: item.container,
+      }),
+      loadFlags: Ci.nsIWebNavigation.LOAD_FLAGS_DISALLOW_INHERIT_PRINCIPAL,
+    });
+  } catch (error) {
+    item.navigation = null;
+    throw error;
+  }
 }
 
 function ask(parent, request, uri, owner) {
@@ -678,7 +686,7 @@ function status(item, list, session, group) {
     tabId: active?.tabId ?? null,
     url: active?.url ?? null,
     title: active?.url ? browser.contentTitle : null,
-    loading: !!(item?.navigating || browser?.webProgress?.isLoadingDocument),
+    loading: !!(pendingNavigation(item) || browser?.webProgress?.isLoadingDocument),
     ...(active && {
       control: { owner: active.owner, ownedByCaller: active.ownedByCaller, generation: item.generation },
     }),
@@ -692,7 +700,7 @@ function bind(item) {
   const principal = current?.documentPrincipal;
   if (
     !live(item) ||
-    item.navigating ||
+    pendingNavigation(item) ||
     !principal?.isContentPrincipal ||
     current.isInProcess ||
     principal.originAttributes.userContextId !== item.container ||
@@ -775,13 +783,12 @@ async function snapshot(item, actor, input) {
 }
 
 function checkLoaded(item) {
-  if (item.navigating || !item.waiters?.size || item.tab.linkedBrowser.webProgress.isLoadingDocument) return;
+  if (pendingNavigation(item) || !item.waiters?.size || item.tab.linkedBrowser.webProgress.isLoadingDocument) return;
   for (const finish of item.waiters) finish();
 }
 
 async function loaded(item, deadline) {
-  // A load starts asynchronously. The window progress listener clears
-  // navigating on location change, then wakes us when loading stops.
+  // Wait for the requested location change and for loading to stop.
   if (attached(item) && !item.held && Date.now() < deadline) {
     await new Promise(resolve => {
       const finish = () => {
@@ -873,7 +880,7 @@ export async function browserRequest(request, { environmentId, browserId }) {
     const uri = devServer ? null : newURL(input);
     if (shared && uri && input.reuseExistingTab !== false) {
       // Reusing a shared page must not reload the form or ask for access again.
-      const matches = (tabId ? [item] : list).filter(row => row.personal && !row.navigating &&
+      const matches = (tabId ? [item] : list).filter(row => row.personal && !pendingNavigation(row) &&
         visibleURL(row, row.tab.linkedBrowser.currentURI) === uri.spec);
       if (matches.length === 1) return status(matches[0], list, agentSessionId, group);
     }
@@ -890,7 +897,7 @@ export async function browserRequest(request, { environmentId, browserId }) {
           group.personalTab = true;
         }
         group.session = agentSessionId;
-        item = openChild(parent, request, uri, control, group, true);
+        item = openChild(parent, request, control, group, true);
       } else {
         // A second agent session cannot open a fresh tab into an approved cookie jar.
         if (group?.personalTab && browserId) failure();
@@ -898,13 +905,15 @@ export async function browserRequest(request, { environmentId, browserId }) {
         group.personalTab = false;
         group.access = "control";
         group.session = agentSessionId;
-        item = openChild(parent, request, uri, true, group);
+        item = openChild(parent, request, true, group);
       }
       list.push(item);
-    } else if (uri) navigate(item, uri);
+    }
+    const loadDeadline = Math.min(deadline, Date.now() + 12000);
+    if (uri) navigate(item, uri, loadDeadline);
     if (devServer) {
       try {
-        openDevServer(item, input.target, deadline);
+        openDevServer(item, input.target, loadDeadline);
       } catch (error) {
         if (newTab && live(item) && item.tab.linkedBrowser.currentURI.spec === "about:blank") {
           item.tab.ownerDocument.defaultView.gBrowser.removeTab(item.tab, { animate: false });
@@ -913,7 +922,7 @@ export async function browserRequest(request, { environmentId, browserId }) {
       }
     }
     activePage(item);
-    if (uri || devServer) await loaded(item, Math.min(deadline, Date.now() + 12000));
+    if (uri || devServer) await loaded(item, loadDeadline);
     return status(item, list, agentSessionId, group);
   }
   if (!item) failure("PreviewAutomationTabNotFoundError");
@@ -927,11 +936,11 @@ export async function browserRequest(request, { environmentId, browserId }) {
       return {};
     }
     if (devServer) openDevServer(item, input.target, deadline);
-    else navigate(item, newURL(input));
+    else navigate(item, newURL(input), deadline);
     if (input.readiness !== "none") await loaded(item, deadline);
     return status(item, list, agentSessionId, group);
   }
-  if ((!item.control && !["snapshot", "waitFor"].includes(operation)) || item.navigating) failure();
+  if ((!item.control && !["snapshot", "waitFor"].includes(operation)) || pendingNavigation(item)) failure();
   item.pending = true;
   try {
     const bound = bind(item);
@@ -1293,12 +1302,15 @@ export function initBrowser(win, pickThread) {
       const item = byTab.get(tab);
       if (!item) return;
       if (item.devServerTarget && uri.spec !== "about:blank" && uri.prePath !== item.origin) releaseDevServer(item);
-      if (uri.spec === "about:blank" && item.navigating) return;
-      if (flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT) return;
+      const target = pendingNavigation(item);
+      if (uri.spec === "about:blank" && target) return;
+      // Ignore incidental history updates, but a fragment load can finish here
+      // without replacing the document or emitting another progress event.
+      if ((flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT) && !target?.equals(uri)) return;
       if (item.actor && !item.actor.manager.isCurrentGlobal) stopActor(item);
       item.origin = uri.prePath;
       item.needsSnapshot = true;
-      item.navigating = false;
+      item.navigation = null;
       checkLoaded(item);
       showControls(item);
       if (live(item)) bindCurrent(item);

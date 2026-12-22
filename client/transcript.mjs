@@ -643,10 +643,31 @@ export async function findFile(client, ref) {
   }
 }
 
+// Streams one signed file. Over Connect the bytes use the binary lane and the direct path when there is one.
+export async function readAsset(host, relativeUrl, { write, signal, allowMissing = false } = {}) {
+  if (!/^\/api\/assets\/[\w-]+\.[\w-]+\/[^/?#]+$/.test(relativeUrl)) throw new Error();
+  const response = await host.fetch(origin(host) + relativeUrl, {
+    redirect: "error", credentials: "omit", signal: deadline(signal),
+  });
+  if (allowMissing && (response.status === 404 || response.status === 410)) {
+    await response.body?.cancel();
+    return null;
+  }
+  if (response.status !== 200 || !response.body) throw new Error();
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    if (size > PROVIDER_SEND_TURN_MAX_FILE_BYTES) throw new Error();
+    if (write) await write(chunk);
+    else chunks.push(chunk);
+  }
+  return write ? { size } : { base64: Buffer.concat(chunks).toString("base64") };
+}
+
 export async function readAttachment(host, ref, { write, signal, version, allowMissing = false } = {}) {
   try {
     const { client } = host;
-    const base = origin(host);
     if (ref.source !== "seszat" || !validId(ref.fileId) || !ref.messageId ||
         typeof ref.threadId !== "string" || !ref.threadId || /^\.{1,2}$|[\\/?#\p{Cc}]/u.test(ref.threadId) ||
         (await client.getDescriptor()).environmentId !== ref.environmentId ||
@@ -660,25 +681,10 @@ export async function readAttachment(host, ref, { write, signal, version, allowM
     });
     const asset = /^\/api\/assets\/[\w-]+\.[\w-]+\/([\w-]+)\.[a-z0-9]+$/i.exec(relativeUrl);
     if (asset?.[1] !== file.id) throw new Error();
-    const response = await host.fetch(base + relativeUrl, {
-      redirect: "error", credentials: "omit", signal: deadline(signal),
-    });
-    if (allowMissing && (response.status === 404 || response.status === 410)) {
-      await response.body?.cancel();
-      return null;
-    }
-    if (response.status !== 200 || !response.body) throw new Error();
-    const chunks = [];
-    let size = 0;
-    for await (const chunk of response.body) {
-      size += chunk.length;
-      if (size > PROVIDER_SEND_TURN_MAX_FILE_BYTES) throw new Error();
-      if (write) await write(chunk);
-      else chunks.push(chunk);
-    }
+    const data = await readAsset(host, relativeUrl, { write, signal, allowMissing });
+    if (!data) return null;
     if (!sessionGrantsScope(await client.getSessionState(), AuthOrchestrationReadScope)) throw new Error();
-    const metadata = { id: file.id, name: file.name, mime: file.mime };
-    return write ? { ...metadata, size } : { ...metadata, base64: Buffer.concat(chunks).toString("base64") };
+    return { id: file.id, name: file.name, mime: file.mime, ...data };
   } catch {
     // Signed URLs and server diagnostics must stay out of the view.
     throw new Error("Attachment unavailable or larger than 50 MiB.");

@@ -11,7 +11,7 @@ export const requeued = new Set([silent, overtaken, broken]);
 // One conversation, one outstanding event turn. Queue writes are synchronous with the
 // subject's ledger write. Only dispatch and speech cross the SDK boundary, both by event ID.
 export function createEvents(db, { home, now, quietHours, recent, startEvent, eventResult, ideas, atomic,
-  initiative, updateWake, quietEnd, valid, allowed, fresh }) {
+  initiative, updateWake, quietEnd, valid, allowed, fresh, changed }) {
   const sql = db.createTagStore();
   db.exec(`CREATE TABLE IF NOT EXISTS tet_events (
     eventId TEXT PRIMARY KEY, spaceId TEXT, kind TEXT, subject TEXT, data TEXT, status TEXT,
@@ -24,6 +24,7 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
       if (sql.run`UPDATE tet_events SET status='dropped',reason=${reason} WHERE eventId=${row.eventId} AND status='ready'`.changes &&
           row.kind === "idea") ideas.requeue(row.spaceId, row.subject, row.eventId);
     });
+    if (row.kind === "matter" && JSON.parse(row.data).consultation) changed();
   }
   function queue(space, kind, subject, eventId, data, due = now()) {
     if (get(eventId)) return;
@@ -52,6 +53,7 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
       if (kind === "idea" && !ideas.requeue(spaceId, subject, eventId, next, data.seen && status === "seen")) return;
       if (next) queue(spaceId, kind, subject, next, { ...data, seen: data.seen || status === "seen", reason, ...changes }, due);
     });
+    if (data.consultation) changed();
   }
 
   const quiet = () => isQuietTime(quietHours, now());
@@ -69,7 +71,12 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
   async function respond(event, threadId, name, args, send) {
     const row = active(event, threadId);
     const { eventId } = row;
+    const { link, consultation } = JSON.parse(row.data);
     if (name === "defer") {
+      if (row.kind === "matter" && !args.nextCheck) {
+        finish(row, "seen", args.reason);
+        return { closed: true };
+      }
       const due = Date.parse(args.nextCheck);
       if (!(due > now())) fail(400, "Choose a future next check.");
       // Tet chose the time to look again, so the idea waits for it however old its first observation gets.
@@ -77,9 +84,8 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
       return { deferred: true, nextCheck: args.nextCheck };
     }
     if (!available(row)) fail(409, "Delivery is paused. Use defer.");
-    if (row.kind === "matter" && [...new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(args.text)].length > 2)
+    if (row.kind === "matter" && !consultation && [...new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(args.text)].length > 2)
       fail(400, "Use at most two sentences about the matter.");
-    const { link } = JSON.parse(row.data);
     const text = link ? args.text + "\n\n[↩](" + link + ")" : args.text;
     // Reserve the one disposition before awaiting the network. A lost acknowledgement
     // is reconciled against the actual assistant message when the run settles.
@@ -172,7 +178,7 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
     if (!await fresh(row, data, signal)) return drop(row, "Evidence changed");
     const text = (kind === "idea" ? `Private idea. Use read_matter with id "${eventId}". ` : "") +
       data.text + (data.reason ? "\nPrevious check: " + data.reason : "") +
-      "\nThis is a private event turn. End with say to speak to the person or defer with a reason and a future nextCheck. Plain text stays private.";
+      "\nThis is a private event turn. End with say or defer. Plain text stays private.";
     const started = await startEvent(s, { eventId, kind, text }, signal, (threadId, latest) => {
       // This runs inside the same submission queue as person messages. An event
       // that changed priority, was stopped or went stale during a read loses.

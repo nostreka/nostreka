@@ -31,7 +31,7 @@ export function serveDevice(channel, device, service, current, onHostHello) {
       servePage(channel, device, service.host, service.tet, current, service.client);
     } else return channel.close();
     const close = channel.onclose, receive = channel.onmessage;
-    channel.onclose = () => { try { close(); } finally { finish?.(); } };
+    channel.onclose = code => { try { close(code); } finally { finish?.(code); } };
     channel.onmessage = next => current() ? receive(next) : channel.close();
     channel.onmessage(message);
     if (message.hello === true && Number.isSafeInteger(message.id) && current()) onHostHello?.();
@@ -57,10 +57,16 @@ function servePage(channel, device, host, tet, current, hostClient) {
     if (tet && ["navigation", "open", "search", "resolve"].includes(action)) await app.ensureHome();
     if (!authorized(client)) return channel.close();
     if (action === "reserve" && home) {
-      const { status, data: reply } = await home.request({ method: "reserve", spaceId: data.spaceId,
-        params: { environmentId: data.environmentId } }, signal);
-      if (status !== 200) fail(status, reply.error);
-      return reply.value;
+      const ask = async (method, params) => {
+        const { status, data: reply } = await home.request({ method, spaceId: data.spaceId, params }, signal);
+        if (status !== 200) fail(status, reply.error);
+        return reply.value;
+      };
+      const { archive } = data;
+      const ref = await ask("reserve", { environmentId: data.environmentId, archive });
+      if (!archive) return ref;
+      const { context, contextFiles } = await ask("history", { ref: archive });
+      return { ...ref, context, contextFiles };
     }
     if (action === "hostLoad") {
       if ((!host && !(tet && hostClient)) || !data || typeof data !== "object" || Array.isArray(data) || Object.keys(data).length) {
@@ -77,7 +83,7 @@ function servePage(channel, device, host, tet, current, hostClient) {
     if (action === "resolve" && host) return app.resolve(data.ref);
     return app.request(client, action, data, signal, transfer);
   }
-  channel.onclose = () => { lifetime.abort(); app.dispose(); };
+  channel.onclose = code => { lifetime.abort(); app.dispose({ revoked: code === 4003 }); };
   const binary = channel.binary === true;
   const active = new Map();
   let uploads = 0;
@@ -101,6 +107,7 @@ function servePage(channel, device, host, tet, current, hostClient) {
       }
       // Keep preview bytes off the RPC lane so input replies aren't queued behind images.
       const download = ["openFile", "previewFile", "openSaved", "spaceFilesDownloadChunk"].includes(call) ||
+        (call === "readThreadResource" && data.params?.kind === "download") ||
         (call === "threadMediaRead" && data.params.pipelined);
       const transfer = download ? { signal, write(bytes) {
         if (!authorized(client)) return channel.close();

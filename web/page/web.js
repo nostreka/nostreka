@@ -66,7 +66,7 @@ async function fileDraftTab() {
     id = null;
   }
 }
-let view, nav, current, portal, opened = false;
+let view, nav, current, portal, choosingHost = false, opened = false;
 let generation = 0;
 let loginTimer;
 let lastThread;
@@ -233,7 +233,13 @@ async function signIn(begin) {
   }
 }
 
+// An imported chat has one draft, unconfirmed send and set of files, wherever it is open: at the home or in the thread that continues it.
+const importedChat = ({ mode, archive, originRef }) => !!portal && mode !== "tet" && (archive ?? originRef);
+const filled = d => !!d && !!(d.text || d.files?.length || d.quote || d.source || d.point || d.reply);
+
 function draftKey(route) {
+  const chat = importedChat(route);
+  if (chat) return slot + ".draft." + JSON.stringify(["chat", chat.source, chat.environmentId, chat.threadId, portal.homeGrant()]);
   // Keep the existing Personal draft for Tet, including its pending send.
   const tet = route.mode === "tet";
   const origin = tet ? undefined : route.originRef;
@@ -252,6 +258,15 @@ function draft(key = view.draft) {
   return { files, point, reply, quote, source, text: sessionStorage.getItem(key) || "" };
 }
 
+function moveDraft(from, to, route) {
+  drafts.set(to, drafts.get(from));
+  drafts.delete(from);
+  const pending = sessionStorage.getItem(sendKey({ draft: from, route }));
+  if (!pending) return;
+  sessionStorage.setItem(sendKey({ draft: to, route }), pending);
+  sessionStorage.removeItem(sendKey({ draft: from, route }));
+}
+
 function clearDraft(key) {
   drafts.delete(key);
   sessionStorage.removeItem(key);
@@ -260,9 +275,16 @@ function clearDraft(key) {
 
 function edit(next) {
   if (view.pending && !view.pending.edited) saveSend(view, { ...view.pending, edited: true });
+  storeDraft(next);
+}
+
+function storeDraft(next) {
   drafts.set(view.draft, { content: next, choice: view.choice, grant: view.route.grant,
     answers: view.answers, cursor: view.cursor });
-  if (portal) return;
+  if (portal) {
+    sealReply(view);
+    return;
+  }
   if (next.text) sessionStorage.setItem(view.draft, next.text);
   else sessionStorage.removeItem(view.draft);
   if (next.point || next.reply || next.quote || next.source || next.files?.length || view.choice) {
@@ -272,6 +294,21 @@ function edit(next) {
       point: next.point, reply: next.reply, quote: next.quote, source: next.source, files, choice: view.choice,
     }));
   } else sessionStorage.removeItem(view.draft + ".context");
+}
+
+// An unsent reply to an imported chat survives a reload of a trusted browser, sealed like a Space document.
+// Only an answer from the engine that this exact text arrived removes it and its unconfirmed send.
+function sealReply({ sealed, draft, pending }) {
+  if (!sealed) return;
+  const text = drafts.get(draft)?.content.text;
+  void replyDraft(draft, text ? { text, pending } : null);
+}
+
+function replyDraft(scope, value) {
+  draftTab ??= fileDraftTab();
+  const result = fileDraftIO.then(async () => fileDraft(await fileDraftKey(login), scope, "", value, { tab: await draftTab }));
+  fileDraftIO = result.catch(() => {});
+  return fileDraftIO;
 }
 
 function browse(show) {
@@ -386,11 +423,12 @@ function recent() {
   } else {
     const pending = t("Waiting for you", "Czekają na Ciebie");
     const running = t("In progress", "W toku");
+    const background = t("Waiting in the background", "Czeka w tle");
     const latest = t("Recent", "Ostatnie");
-    const groups = new Map([pending, running, latest, archived].map(label => [label, []]));
+    const groups = new Map([pending, running, background, latest, archived].map(label => [label, []]));
     for (const row of nav.threads.filter(included)) {
       if (row.hiddenHelper) continue;
-      groups.get(row.waiting ? pending : row.archived ? archived : row.running ? running : latest).push(row);
+      groups.get(row.waiting ? pending : row.archived ? archived : row.running ? running : row.background ? background : latest).push(row);
     }
     for (const [label, rows] of groups) {
       if (!rows.length) continue;
@@ -407,6 +445,10 @@ function recent() {
   if (!list.childElementCount && waiting) list.append(el("p", "muted", t("Nothing waiting.", "Nic nie czeka.")));
   else if (!list.childElementCount && !nav.environments.length) list.append(el("p", "muted", executorHelp()));
   else if (!list.childElementCount) list.append(el("p", "muted", t("No threads yet.", "Brak wątków.")));
+}
+
+function rowRoute({ environmentId, threadId, originRef, spaceId }) {
+  return threadId ? { environmentId, threadId, archive: originRef, spaceId } : { environmentId, originRef, spaceId };
 }
 
 function appendThreads(list, rows) {
@@ -428,18 +470,19 @@ function appendThreads(list, rows) {
         continue;
       }
       const b = button("", () => open(row.tet ? { mode: "tet", spaceId } :
-        row.issue ? { mode: "space", spaceId, section: { issue: row.issue } } : { environmentId, threadId, originRef, spaceId }));
+        row.issue ? { mode: "space", spaceId, section: { issue: row.issue } } : rowRoute(row)));
       if ((threadId && threadId === (current.parentThreadId || current.threadId) && environmentId === current.environmentId) ||
           (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
       const host = nav.environments.find(h => h.environmentId === environmentId);
-      const status = row.waiting ? t("Waiting for your answer", "Czeka na odpowiedź") :
+      const status = row.waiting ? t("Waiting for you", "Czeka na Ciebie") :
+        row.background ? t("Waiting in the background", "Czeka w tle") :
         row.running ? t("Working", "W toku") : t("Finished", "Zakończono");
       if (space?.visibleToOthers === false) {
         b.append(el("span", "truncate", status));
         b.title = t("Open private thread", "Otwórz prywatny wątek");
         const line = el("div", "row private-thread", b);
         const target = threadId || row.liveThreadId;
-        if (row.running && target && host?.ready && !space.archived) {
+        if ((row.stoppable ?? row.running) && target && host?.ready && !space.archived) {
           line.append(button(t("Stop", "Zatrzymaj"), () => post("call", { id: view.id, method: "stopListedThread",
             params: { environmentId, threadId: target, spaceId } }, view.controller.signal)));
         }
@@ -453,16 +496,22 @@ function appendThreads(list, rows) {
       b.append(title);
       if (row.unread) {
         title.classList.add("unread");
-        b.append(el("span", "dot"));
+        if (!row.background) b.append(el("span", "dot"));
       }
       if (row.waiting) b.append(el("span", "waiting", "?"));
       else if (row.running) b.append(el("span", "working-ring"));
+      else if (row.background) b.append(el("span", "clock", icon("background"), row.unread && el("span", "dot")));
       else if (row.date) b.append(el("time", "", age(row.timestamp)));
-      const info = [(row.waiting || row.running) && status, row.unread && t("Unread", "Nieprzeczytane"),
+      const info = [(row.waiting || row.running || row.background) && status,
+        row.background && spaceId === "personal" && row.backgroundDescription,
+        row.background && !!row.lastRunEnded && t("Last run ended ", "Ostatni przebieg zakończony ") +
+          new Intl.RelativeTimeFormat(document.documentElement.lang || "en", { numeric: "auto" })
+            .format(-Math.max(0, Math.floor((Date.now() - row.lastRunEnded) / 60000)), "minute"),
+        row.unread && t("Unread", "Nieprzeczytane"),
         row.archived && archived].filter(Boolean).join(" · ");
       if (info) {
         b.title += " · " + info;
-        b.ariaLabel = b.title;
+        b.ariaDescription = info;
       }
       list.append(b);
       if (!waiting && b.ariaCurrent === "page" && (threadId || row.liveThreadId)) {
@@ -544,7 +593,8 @@ function showSearch(query) {
     const key = resultKey(row.originRef || row);
     if (rows.has(key)) continue;
     rows.set(key, row);
-    if (row.liveThreadId) rows.set(resultKey({ environmentId: row.environmentId, threadId: row.liveThreadId }), row);
+    const live = row.liveThreadId || (row.originRef && row.threadId);
+    if (live) rows.set(resultKey({ environmentId: row.environmentId, threadId: live }), row);
     if (included(row) && (row.spaceId === spaceId || seesOthers) &&
         row.space?.visibleToOthers !== false && row.searchTitle.includes(term)) titles.push(row);
   }
@@ -564,9 +614,9 @@ function showSearch(query) {
     list.append(group);
     function more(start) {
       for (const row of titles.slice(start, start + 5)) {
-        const { environmentId, threadId, originRef, spaceId } = row;
+        const { originRef } = row;
         group.append(result(originRef || row, row.title || untitled,
-          () => open({ environmentId, threadId, originRef, spaceId }), row));
+          () => open(rowRoute(row)), row));
       }
       if (titles.length > start + 5) {
         const next = button(t("More threads", "Więcej wątków"), () => {
@@ -605,7 +655,12 @@ function showSearch(query) {
         list.append(b);
       }
       if (seen.size) heading.append(" · " + seen.size);
-      if (value.partial) status.textContent = t("Some messages couldn’t be searched.", "Nie udało się przeszukać wszystkich wiadomości.");
+      if (value.partial) {
+        const names = value.missed?.length ? value.missed.join(", ") : "";
+        status.textContent = names
+          ? t(`Couldn’t search ${names}.`, `Nie udało się przeszukać: ${names}.`)
+          : t("Some messages couldn’t be searched.", "Nie udało się przeszukać wszystkich wiadomości.");
+      } else if (value.truncated) status.textContent = t("Showing the first 50 results.", "Pokazuję pierwsze 50 wyników.");
       else if (!seen.size) status.textContent = t("No matching messages.", "Brak pasujących wiadomości.");
       else status.remove();
     } catch {
@@ -633,9 +688,19 @@ function executorHelp() {
     "Aby otworzyć wątki agentów, wybierz Konto → " + portal.lockLabel() + ". Zaloguj się i odblokuj Fleet ponownie, żeby uzyskać dostęp do nowych komputerów.");
 }
 
+// The portal's own storage is private to this document. Its choice of computer has to survive a reload.
+function defaultHost() {
+  return portal ? portal.defaultHost() : localStorage.getItem(slot + ".defaultHost");
+}
+
+function saveDefaultHost(environmentId) {
+  if (portal) portal.saveDefaultHost(environmentId);
+  else localStorage.setItem(slot + ".defaultHost", environmentId);
+}
+
 function newConversation(spaceId) {
   if (!nav.environments.length) return dialog(t("Connect a computer", "Podłącz komputer"), el("p", "", executorHelp()));
-  const id = localStorage.getItem(slot + ".defaultHost") || (nav.defaultEnvironmentId === undefined ?
+  const id = defaultHost() || (nav.defaultEnvironmentId === undefined ?
     nav.environments.length === 1 && nav.environments[0].environmentId : nav.defaultEnvironmentId);
   if (!id) return chooseComputer(spaceId);
   const host = nav.environments.find(h => h.environmentId === id);
@@ -644,6 +709,20 @@ function newConversation(spaceId) {
       "Domyślny komputer jest offline lub dostęp wygasł. Szkice zostają tutaj.")),
     nav.environments.some(h => h.ready) && button(t("Choose a computer", "Wybierz komputer"), () => chooseComputer(spaceId)));
   return open({ environmentId: id, spaceId });
+}
+
+// Without a default, ask once where imported chats and new threads run.
+function chooseReplyHost() {
+  return new Promise((resolve, reject) => {
+    const box = dialog(t("Choose a computer", "Wybierz komputer"),
+      el("p", "", t("Where should new threads run?", "Na którym komputerze chcesz prowadzić nowe wątki?")),
+      ...nav.environments.filter(h => h.ready).map(h => button(h.name, () => {
+        saveDefaultHost(h.environmentId);
+        resolve();
+        box.close();
+      }, "secondary")));
+    box.addEventListener("close", () => reject(new DOMException("No computer", "AbortError")), { once: true });
+  });
 }
 
 function chooseComputer(spaceId) {
@@ -657,13 +736,13 @@ function chooseComputer(spaceId) {
   if (nav.environments.some(h => h.ready && h.environmentId === current?.environmentId)) select.value = current.environmentId;
   const remember = el("input");
   remember.type = "checkbox";
-  remember.checked = !localStorage.getItem(slot + ".defaultHost") && !nav.defaultEnvironmentId;
+  remember.checked = !defaultHost() && !nav.defaultEnvironmentId;
   const label = el("label", "row", remember, t("Use for new threads", "Używaj dla nowych wątków"));
   confirm(t("Choose a computer", "Wybierz komputer"), [select, label], compose, () => {
     if (!nav.environments.some(h => h.ready && h.environmentId === select.value)) throw new Error(t("Computer offline.", "Komputer jest offline."));
     const environmentId = select.value;
     return open({ environmentId, spaceId }).then(() => {
-      if (remember.checked && current.environmentId === environmentId) localStorage.setItem(slot + ".defaultHost", environmentId);
+      if (remember.checked && current.environmentId === environmentId) saveDefaultHost(environmentId);
     });
   });
 }
@@ -731,12 +810,22 @@ function renderNav(data) {
 
 function connectionStatus() {
   const unavailable = nav.environments.filter(host => !host.ready).map(host => host.name);
-  get("account").querySelector("small").textContent = view.disconnected ? t("Reconnecting…", "Ponowne łączenie…") :
+  get("account").querySelector("small").textContent = view.disconnected || view.reopening ? t("Reconnecting…", "Ponowne łączenie…") :
     unavailable.length ? unavailable.join(", ") + " offline" : "";
+}
+
+const tetFace = el("span", "tet-face", Object.assign(el("img"), { src: "./tet-small.svg", alt: "" }));
+let tetAvatar;
+function expressTet() {
+  if (!tetAvatar || !nav.home) return;
+  const { running, topic, job, failed } = nav.contactPresence ?? {};
+  tetAvatar.follow({ waiting: !!nav.contactWaiting, unread: nav.unread, working: running || !!job,
+    topic: running ? topic : job, job: !!job, failed, looking: current.mode === "tet" });
 }
 
 function refreshSelection() {
   recent();
+  expressTet();
   const working = nav.threads.filter(t => t.running && !t.waiting).length;
   const actions = get("shortcuts");
   const shortcuts = JSON.stringify([current.mode, nav.home, nav.unread, working]);
@@ -746,7 +835,7 @@ function refreshSelection() {
   if (nav.home) {
     const contact = button("Tet", () => open({ mode: "tet" }));
     contact.title = "Tet";
-    contact.prepend(Object.assign(el("img"), { src: "./tet-small.svg", alt: "", width: 25, height: 25 }));
+    contact.prepend(tetFace);
     if (nav.unread) contact.append(el("span", "badge", nav.unread));
     if (current.mode === "tet") contact.ariaCurrent = "page";
     actions.append(contact);
@@ -809,6 +898,7 @@ function saveSend(active, pending) {
   if (pending) sessionStorage.setItem(sendKey(active), JSON.stringify(pending));
   else sessionStorage.removeItem(sendKey(active));
   active.pending = pending;
+  sealReply(active);
 }
 
 const uncertain = () => new Error(t("No confirmation received. Check the conversation before sending again.",
@@ -824,10 +914,13 @@ async function recoverSend(active) {
     const { value } = await post("call", { id: active.id, method: "sendOutcome", params: pending.checkpoint },
       active.controller.signal);
     if (!value) throw uncertain();
-    if (view !== active || pending !== active.pending) return;
+    // Text typed meanwhile is a new message.
+    if (view === active) publish({ type: "flushDraft" });
+    if (view !== active || pending.checkpoint !== active.pending?.checkpoint) return;
+    const { edited } = active.pending;
     saveSend(active, null);
     if (pending.method === "startWork") return value;
-    if (pending.method === "send" && !pending.edited) {
+    if (pending.method === "send" && !edited) {
       edit({ text: "" });
       publish({ type: "draft", draft: draft() });
     }
@@ -841,31 +934,60 @@ async function recoverSend(active) {
   } finally { active.checking = false; }
 }
 
+// An imported chat stays open until its reply is confirmed.
+const continuing = active => !!portal && !!active.route.originRef && !!active.state?.continuable;
+
+async function openContinuation(active, { environmentId, threadId }) {
+  const { originRef: archive, spaceId } = active.route;
+  edit({ text: "" });
+  publish({ type: "draft", draft: draft() });
+  // The host announces a new thread shortly after it accepts the message.
+  for (const until = Date.now() + 10_000; ; await pause(200)) {
+    if (view !== active) return;
+    try { return await open({ environmentId, threadId, archive, spaceId }); }
+    catch (error) { if (error.status !== 404 || Date.now() > until) throw error; }
+  }
+}
+
 async function submit(active, method, params, call) {
   if (!active.checkpoint) return call(method, params);
   if (active.sending || active.checking) throw uncertain();
   const operationId = crypto.randomUUID();
-  const operation = { operationId, method, grant: active.route.grant };
-  saveSend(active, operation);
+  // An unconfirmed reply to an imported chat goes out again under its own IDs, so the host can only accept it once.
+  const previous = active.repeats && active.pending?.checkpoint && !active.pending.edited ? active.pending : null;
+  saveSend(active, previous ?? { operationId, method, grant: active.route.grant });
   active.sending = true;
+  let prepared = false;
   try {
-    const checkpoint = await call("prepareSend", { operationId, method, targetEnvironmentId: params.targetEnvironmentId });
+    const checkpoint = await call("prepareSend", { operationId, method, targetEnvironmentId: params.targetEnvironmentId,
+      ...(active.repeats && { repeat: previous?.checkpoint }), ...(continuing(active) && { bytes: params.files.reduce((sum, { file }) => sum + file.size, 0) }) });
     if (checkpoint.operationId !== operationId || !opening.hidden) throw new DOMException("View changed", "AbortError");
-    saveSend(active, { ...active.pending, checkpoint });
+    prepared = true;
+    saveSend(active, { ...active.pending, operationId, checkpoint });
     const sent = await call(method, params, operationId);
     saveSend(active, null);
     return sent;
   } catch (error) {
     if (view !== active) throw error;
-    if (!active.pending?.checkpoint || (error.status >= 400 && error.status < 500 && error.status !== 410)) {
-      saveSend(active, null);
+    if (!prepared || error.refused || (error.status >= 400 && error.status < 500 && error.status !== 410)) {
+      saveSend(active, error.refused ? null : previous);
       throw error;
     }
     active.sending = false;
+    if (active.repeats) return await settle(active, error, previous, call);
     const result = await recoverSend(active);
     if (result) return result;
     throw uncertain();
   } finally { active.sending = false; }
+}
+
+async function settle(active, error, previous, call) {
+  const sent = await call("sendOutcome", active.pending.checkpoint).catch(() => undefined);
+  // The host refused these IDs twice and does not have the message. Only a new message can go through.
+  const refused = sent === null && previous && error.status === 500;
+  if (sent || refused) saveSend(active, null);
+  if (sent) return sent;
+  throw refused ? new Error(t("The message wasn’t sent. Send it again.", "Wiadomość nie została wysłana. Wyślij ją ponownie.")) : uncertain();
 }
 
 // In the split portal the worker supplies the transcript and the home knows who sent each instruction.
@@ -933,7 +1055,8 @@ function update(data, opening) {
   if (data.state) {
     view.state = data.state;
     const environments = (data.navigation || nav)?.environments;
-    current = guidanceState({ ...data.state, platform: "web", multipleHosts: environments?.length > 1,
+    current = guidanceState({ ...data.state, ...withArchive(view.archive?.state, data.state), platform: "web", multipleHosts: environments?.length > 1,
+      backToTet: view.fromTet && !data.state.parentThreadId,
       ...(portal && { helper: threadHelper(data.navigation || nav, data.state), guidanceAccess: opening ? undefined : current?.guidanceAccess }),
       draftHosts: data.state.mode === "thread" && !data.state.threadId && !view.route.originRef && !view.pending ? environments : undefined });
     rememberThread(current);
@@ -951,6 +1074,12 @@ function update(data, opening) {
   if (data.state && opened) publish({ type: opening ? "open" : "state", state: current });
 }
 
+function withArchive(archive, state) {
+  if (portal && state.continuable) return { readOnly: false };
+  return archive && { title: archive.title, messages: archive.messages.concat(state.messages), hasOlder: archive.hasOlder || state.hasOlder,
+    readOnly: state.readOnly || !!archive.spaces.find(space => space.id === archive.spaceId)?.archived };
+}
+
 function chatModesKey(environmentId) {
   return slot + ".chatModes." + environmentId;
 }
@@ -959,20 +1088,36 @@ function autoTiersKey(environmentId) {
   return slot + ".autoTiers." + environmentId;
 }
 
+function modes(environmentId) {
+  return { chatModes: JSON.parse(localStorage.getItem(chatModesKey(environmentId)) || "{}"),
+    autoTiers: JSON.parse(localStorage.getItem(autoTiersKey(environmentId)) || "{}") };
+}
+
 async function open(route, { reconnect = false, background = reconnect } = {}) {
   const choice = ++generation;
   opening.hidden = true;
   if (portal && !route.mode && !route.environmentId && !route.threadId && !route.originRef) {
     const nav = portal.navigation();
-    const saved = localStorage.getItem(slot + ".defaultHost");
-    const environmentId = saved || nav.defaultEnvironmentId;
-    if (!nav.environments.some(h => h.ready && h.environmentId === environmentId)) {
+    const environmentId = choosingHost ? null : defaultHost() || nav.defaultEnvironmentId;
+    const host = nav.environments.find(h => h.environmentId === environmentId);
+    const ready = nav.environments.filter(h => h.ready);
+    if (environmentId && !host && portal.connecting()) {
+      return gate(t("Waiting for your computer", "Czekam na połączenie z komputerem"),
+        t("A new thread will open when it connects.", "Nowy wątek otworzy się po połączeniu."),
+        ...(ready.length ? [button(t("Choose another computer", "Wybierz inny komputer"), () => {
+          choosingHost = true;
+          return open({});
+        }, "secondary")] : []), button(portal.lockLabel(), leave));
+    }
+    if (!host?.ready) {
       return gate(t("Choose a computer", "Wybierz komputer"),
         environmentId ? t("Your default computer is offline or access has ended.", "Domyślny komputer jest offline lub dostęp wygasł.") :
           t("Where should new threads run?", "Na którym komputerze chcesz prowadzić nowe wątki?"),
-        ...nav.environments.filter(h => h.ready).map(h => button(h.name, async () => {
-          await open({ environmentId: h.environmentId });
-          if (current?.environmentId === h.environmentId) localStorage.setItem(slot + ".defaultHost", h.environmentId);
+        ...ready.map(h => button(h.name, () => {
+          // Save first. Another computer can connect and refresh this page while this one opens.
+          choosingHost = false;
+          saveDefaultHost(h.environmentId);
+          return open({ environmentId: h.environmentId });
         }, "secondary")), button(portal.lockLabel(), leave));
     }
     route.environmentId = environmentId;
@@ -988,20 +1133,29 @@ async function open(route, { reconnect = false, background = reconnect } = {}) {
       if (row) route.section = { name: row.path };
     } catch { /* The grant may have changed. Open the Space instead. */ }
   }
+  // A continued import stays one conversation, as on the desktop: old messages from the home, new ones from the work host.
+  if (portal && route.threadId && !route.parentThreadId) {
+    route.archive ??= portal.navigation().threads.find(row => row.environmentId === route.environmentId && row.threadId === route.threadId)?.originRef;
+  }
+  const imported = !!importedChat(route);
+  const key = draftKey(route);
+  const kept = imported && !drafts.has(key) && await replyDraft(key);
+  if (imported && !kept && !filled(drafts.get(key)?.content)) {
+    // While the home was away, the same thread opened as an ordinary one. Its draft belongs to the chat.
+    const plain = draftKey({ ...route, archive: undefined });
+    if (plain !== key && filled(drafts.get(plain)?.content)) moveDraft(plain, key, route);
+  }
   const saved = portal ? drafts.get(draftKey(route)) ?? {} :
     JSON.parse(sessionStorage.getItem(draftKey(route) + ".context") || "{}");
-  const chatModes = route.environmentId && JSON.parse(localStorage.getItem(chatModesKey(route.environmentId)) || "{}");
-  const autoTiers = route.environmentId && JSON.parse(localStorage.getItem(autoTiersKey(route.environmentId)) || "{}");
+  const { chatModes, autoTiers } = route.environmentId ? modes(route.environmentId) : {};
   // Keep the previous draft mounted for recovery, but never offer its send target during navigation.
   opening.hidden = !view || reconnect;
+  const earlier = route.archive && openArchive(route).catch(() => null);
   let value;
   try {
     ({ value } = await post("open", { ...route, ...(portal && background && { background }), choice: saved.choice, chatModes, autoTiers, seen: view?.seen }));
   } catch (error) {
-    if (choice === generation) {
-      portal?.reconnect();
-      throw error;
-    }
+    if (choice === generation) throw error;
     return;
   } finally {
     if (choice === generation) opening.hidden = true;
@@ -1016,27 +1170,42 @@ async function open(route, { reconnect = false, background = reconnect } = {}) {
     post("close", { id: value.id }).catch(() => {});
     return open({ ...route, environmentId: value.state.environmentId }, { reconnect, background });
   }
+  const archive = earlier && await Promise.race([earlier, pause(3000)]);
+  if (choice !== generation) {
+    post("close", { id: value.id }).catch(() => {});
+    if (archive) post("close", { id: archive.id }).catch(() => {});
+    return;
+  }
   const last = view;
   // The old composer's unmount happens after the bridge switches draft keys.
   if (last) publish({ type: "flushDraft" });
-  if (last?.route.threadId && current.mode === "thread" && !last.route.originRef) lastThread = last.route;
+  if (last?.route.threadId && !last.fromTet && current.mode === "thread" && !last.route.originRef) lastThread = last.route;
   last?.controller.abort();
   if (last) post("close", { id: last.id }).catch(() => {});
   if (value.state.mode === "tet") route.mode = "tet";
-  route.environmentId = value.state.environmentId;
+  // The home reports a reserved chat under its work host. The chat itself still opens at the home.
+  if (!portal || !route.originRef) route.environmentId = value.state.environmentId;
+  const rootThreadId = route.parentThreadId || route.threadId;
+  const fromTet = rootThreadId && (current?.mode === "tet" ? current.matters?.some(m =>
+    !m.added && !m.adopted && m.thread?.environmentId === route.environmentId && m.thread?.threadId === rootThreadId) :
+    last?.fromTet && current.environmentId === route.environmentId && (current.parentThreadId || current.threadId) === rootThreadId);
   view = { route, id: value.id, controller: new AbortController(), draft: draftKey(route), choice: saved.choice,
-    binary: value.binary === true, checkpoint: value.checkpoint === true };
+    fromTet, sealed: imported, repeats: imported,
+    binary: value.binary === true, checkpoint: value.checkpoint === true, archive };
+  if (view.checkpoint) view.pending = JSON.parse(sessionStorage.getItem(sendKey(view)) || "null");
+  if (kept) {
+    drafts.set(view.draft, { content: { text: kept.text } });
+    // Keep it for the next view of this chat too, not only for this one.
+    if (view.checkpoint && !view.pending && kept.pending) saveSend(view, kept.pending);
+  }
   // Bind answers and their File objects to the same in-memory account, grant and
   // conversation as the message. A channel reconnect replaces only the view.
   if (portal) {
     view.answers = saved.answers ?? new Map();
     view.cursor = saved.cursor ?? {};
-    if (!saved.answers) edit(draft());
+    storeDraft(draft());
   }
-  if (view.checkpoint) {
-    view.pending = JSON.parse(sessionStorage.getItem(sendKey(view)) || "null");
-    if (view.pending && !view.pending.checkpoint) saveSend(view, null);
-  }
+  if (view.pending && !view.pending.checkpoint) saveSend(view, null);
   sessionStorage.setItem(slot + ".route", JSON.stringify(route));
   if (route.mode === "space" || location.hash.startsWith("#space/")) {
     history.replaceState(null, "", location.pathname + location.search + (route.mode === "space" ? "#space/" + route.spaceId : ""));
@@ -1046,13 +1215,60 @@ async function open(route, { reconnect = false, background = reconnect } = {}) {
   browse(false);
   update(value, !reconnect);
   if (!opened) {
-    await import("./app.js");
+    const { Tet } = await import("./app.js");
     opened = true;
+    tetFace.replaceChildren();
+    tetAvatar = new Tet(tetFace, { small: true });
+    expressTet();
   }
   if (choice !== generation) return;
-  void recoverSend(view);
+  if (!continuing(view)) void recoverSend(view);
   void observe(view);
+  if (route.archive) void observeArchive(view);
   return true;
+}
+
+async function openArchive({ archive, spaceId }, signal) {
+  const route = { mode: "thread", spaceId: portal.spaceOf(archive) ?? spaceId, originRef: archive };
+  portal.target(route);
+  return (await post("open", route, signal)).value;
+}
+
+async function observeArchive(active) {
+  const { signal } = active.controller;
+  const show = navigation => update({ version: active.after, revision: active.seen, state: active.state, navigation });
+  let page = active.archive, failed = false;
+  while (active === view) {
+    try {
+      if (!page) {
+        page = active.archive = await openArchive(active.route, signal);
+        if (active !== view) break;
+        show();
+      }
+      const { value } = await post("poll", { id: page.id, after: page.version, seen: page.revision }, signal);
+      if (active !== view) break;
+      failed = false;
+      page = active.archive = { ...page, ...value };
+      show(value.navigation);
+    } catch (error) {
+      if (active !== view) break;
+      page = undefined;
+      if ([401, 403, 404].includes(error.status)) {
+        // Access to the home ended. Its messages must not outlive it on screen.
+        const from = active.draft;
+        void replyDraft(from, null);
+        active.sealed = false;
+        active.archive = active.route.archive = undefined;
+        active.draft = draftKey(active.route);
+        if (drafts.has(from)) moveDraft(from, active.draft, active.route);
+        return show();
+      }
+      // A dropped connection keeps them. The next pass opens a fresh view of the home.
+      if (failed) await pause(2500);
+      failed = true;
+    }
+  }
+  if (page) post("close", { id: page.id }).catch(() => {});
 }
 
 async function observe(active) {
@@ -1073,7 +1289,7 @@ async function observe(active) {
       if (recovered && !value.state) current = { ...current, offline: active.state.offline };
       update(value);
       if (recovered && !value.navigation) connectionStatus();
-      if (recovered || value.navigation) void recoverSend(active);
+      if ((recovered || value.navigation) && !continuing(active)) void recoverSend(active);
       if (recovered && !value.state) {
         if (!value.navigation) syncJobPages();
         publish({ type: "state", state: current });
@@ -1081,9 +1297,10 @@ async function observe(active) {
     } catch (error) {
       if (active !== view || error.name === "AbortError") return;
       if (error.status === 410 && opening.hidden) {
-        if (portal?.reconnect()) return;
         try {
-          if (await open(active.route, { reconnect: true })) return;
+          active.reopening = open(active.route, { reconnect: true });
+          connectionStatus();
+          if (await active.reopening) return;
         } catch (retry) {
           if (retry.status === 404 || retry.status === 403) {
             if (portal) return portal.unavailable(active);
@@ -1094,7 +1311,7 @@ async function observe(active) {
             await open({}).catch(() => clear("Access ended"));
             return;
           }
-        }
+        } finally { active.reopening = null; }
       }
       if (!active.disconnected && active === view) {
         active.disconnected = true;
@@ -1203,11 +1420,19 @@ async function openReference({ ref, parentThreadId, spaceId, contact, document }
 }
 
 bind(async (method, params) => {
+  // A dropped channel reopens the same conversation in place. Nothing was sent yet, so act on the reopened one.
+  if (["send", "respond", "startWork"].includes(method)) {
+    for (const until = Date.now() + 30_000; (view?.reopening || view?.disconnected) && Date.now() < until;) await pause(200);
+  }
   const active = view;
   if (active?.pages && (method.startsWith("threadMedia") || method === "threadSessionClose"))
     return active.pages.call(method, params);
   const call = async (method, params, operationId) => {
-    const { value } = await post("call", { id: active.id, method, params, operationId }, active.controller.signal);
+    // The home holds the old messages of a continued import with their files.
+    const old = active.archive && (method === "older" ? !active.state.hasOlder :
+      ["previewFile", "openFile", "reference"].includes(method) && params.ref?.source === active.route.archive.source);
+    const { id } = old ? active.archive : active;
+    const { value } = await post("call", { id, method, params, operationId }, active.controller.signal);
     if (active !== view) throw new DOMException("View changed", "AbortError");
     return value;
   };
@@ -1317,8 +1542,14 @@ bind(async (method, params) => {
       if (selected !== generation || view !== active || !opening.hidden) throw new DOMException("View changed", "AbortError");
       if (method === "respond") return call(method, { ...params, files });
       const { text, point, reply, quote, source, targetRunId, queue } = params;
+      const archive = continuing(active);
+      // Right after a reload the computer may still be connecting. That is not the same as offline.
+      if (archive) for (const until = Date.now() + 15_000; portal.connecting() && Date.now() < until;) await pause(200);
+      if (view === active && archive && !portal.replyHost(active.route.originRef)) await chooseReplyHost();
+      if (view !== active) throw new DOMException("View changed", "AbortError");
       const sent = await submit(active, method, { text, point, reply, quote, source, files, targetRunId, queue }, call);
       if (view !== active) return;
+      if (archive) return openContinuation(active, sent);
       rememberThread(sent);
       edit({ text: "" });
       return;
@@ -1355,11 +1586,16 @@ bind(async (method, params) => {
       const key = draftKey(route);
       publish({ type: "flushDraft" });
       const content = draft();
-      const filled = d => d.text || d.files?.length || d.quote || d.source || d.point || d.reply;
-      if (!filled(content)) return open(route);
+      const move = async () => {
+        const switched = await open(route);
+        // The last computer chosen for a new thread is the default next time.
+        if (switched) saveDefaultHost(environmentId);
+        return switched;
+      };
+      if (!filled(content)) return move();
       if (filled(draft(key)) || sessionStorage.getItem(sendKey({ draft: key, route })))
         throw new Error(t("There’s already a draft on this computer.", "Na tym komputerze jest już szkic."));
-      if (await open(route) && view.draft === key) {
+      if (await move() && view.draft === key) {
         edit(content);
         clearDraft(active.draft);
         publish({ type: "draft", draft: content });
@@ -1475,7 +1711,7 @@ if (callback) {
   get("heading").textContent = t("Return to Nostreka", "Wróć do Nostreki");
 } else if (isPortal) {
   const { connectPortal } = await import("./portal.js");
-  portal = connectPortal({ gate, resetView, renderNav, open, active: () => view, guidanceChanged,
+  portal = connectPortal({ gate, resetView, renderNav, open, active: () => view, guidanceChanged, modes,
     pause() { sessionStorage.removeItem(slot + ".route"); },
     forget(grant) {
       publish({ type: "forgetFileDrafts", grant });

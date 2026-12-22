@@ -35,9 +35,10 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
   function idle(target) {
     clearTimeout(target.idle);
     if (!target.lazy || target.users || target.guided?.size) return;
+    // Stay open past tet/matters.mjs's 15 s running-job retry so consecutive checks share one channel.
     target.idle = setTimeout(() => {
       if (!target.users && targets.get(target.id) === target && update.park(target.id)) target.request = null;
-    }, 5000);
+    }, 30_000);
   }
   async function invoke(target, action, fields, signal) {
     target.users++;

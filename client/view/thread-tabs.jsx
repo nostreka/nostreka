@@ -114,7 +114,7 @@ function TabRow({ tab, native, open, remove, status }) {
   const title = tabTitle(tab);
   const [Status, label, style] = tab.kind === "agent" ? status(tab) : [];
   return <div className="tab-row row">
-    <button className="grow" title={tab.position?.path || title}
+    <button className="grow" title={tab.position?.path || (label ? title + " · " + label : title)} aria-description={label}
       onClick={event => run(event.currentTarget, () => open(tab))}>
       <Icon /><span className="truncate grow">{title}</span>
       {tab.pinned && <Pin aria-label={t("Pinned", "Przypięta")} />}

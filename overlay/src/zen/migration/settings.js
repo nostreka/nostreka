@@ -1023,6 +1023,21 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  let stun;
+  function showStun() {
+    get("stunChoice").hidden = stun === undefined;
+    get("stun").checked = !!stun;
+  }
+  get("stun").addEventListener("change", () => {
+    const enabled = get("stun").checked;
+    run(async () => {
+      try {
+        await sync.setStun(enabled);
+        stun = enabled;
+      } finally { showStun(); }
+    });
+  });
+
   const noRollbackTarget = "Nothing to roll back: no armed release and no previous release.";
   function updateReason(reason) {
     switch (reason) {
@@ -1268,10 +1283,15 @@ window.addEventListener("DOMContentLoaded", () => {
     for (const state of releases.values()) state.read();
     if (readingRollout === fleet) return;
     readingRollout = fleet;
-    const updates = await sync.fleetUpdates().catch(() => null);
+    const status = await sync.fleetStatus().catch(() => null);
     if (readingRollout !== fleet) return;
     readingRollout = null;
     if (fleet !== sync.fleet || controller.signal.aborted) return;
+    if (status && !busy) {
+      stun = status.stun;
+      showStun();
+    }
+    const updates = status && status.updates;
     if (JSON.stringify(rollout) === JSON.stringify(updates)) return;
     rollout = updates;
     showRollout();
@@ -1619,7 +1639,8 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     if (editorScope !== scope) {
       releases.clear();
-      rollout = readingRollout = undefined;
+      rollout = readingRollout = stun = undefined;
+      showStun();
     }
     for (const id of releases.keys()) {
       if (!devices.some(d => d.id === id && d.operator && !d.session)) releases.delete(id);

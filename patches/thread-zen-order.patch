@@ -1,0 +1,60 @@
+diff --git a/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch b/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch
+--- a/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch
++++ b/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch
+@@ -48,5 +48,5 @@
+ +        continue;
+ +      }
+-+      if (!item.pinned && !item.hasAttribute("zen-glance-tab")) {
+++      if (!item.pinned && !item.hasAttribute("zen-glance-tab") && !item.closest("[zen-sidebar-expanded=true] [nostreka-thread-row]")) {
+ +        break;
+ +      }
+@@ -1335,4 +1335,14 @@
+        this.selectedTab = newTab;
+      }
++@@ -8950,7 +9342,8 @@ export class Tabbrowser {
++       return;
++     }
++ 
++-    const tabs = this.visibleTabs;
+++    const tabs = [...this.visibleTabs];
+++    this.documentGlobal.Nostreka?.sortSidebarRows(tabs);
++     const indexOfTab1 = tabs.indexOf(aTab1);
++     const indexOfTab2 = tabs.indexOf(aTab2);
++ 
+ @@ -9512,7 +9904,7 @@ export class Tabbrowser {
+        // preventDefault(). It will still raise the window if appropriate.
+diff --git a/src/browser/components/tabbrowser/content/tabs-mjs.patch b/src/browser/components/tabbrowser/content/tabs-mjs.patch
+--- a/src/browser/components/tabbrowser/content/tabs-mjs.patch
++++ b/src/browser/components/tabbrowser/content/tabs-mjs.patch
+@@ -140,5 +140,5 @@
+  
+    get allSplitViews() {
+-@@ -1088,28 +1121,35 @@ export class MozTabbrowserTabs extends MozElements.TabsBase {
++@@ -1088,28 +1121,36 @@ export class MozTabbrowserTabs extends MozElements.TabsBase {
+        return this.#focusableItems;
+      }
+@@ -181,4 +181,5 @@
+        }
+      }
+++    window.Nostreka?.sortSidebarRows(focusableItems);
+ +    focusableItems.forEach(item => {
+ +      item.elementIndex = elementIndex++;
+diff --git a/src/toolkit/content/widgets/tabbox-js.patch b/src/toolkit/content/widgets/tabbox-js.patch
+--- a/src/toolkit/content/widgets/tabbox-js.patch
++++ b/src/toolkit/content/widgets/tabbox-js.patch
+@@ -53,4 +53,15 @@
+          // The selectedIndex setter ignores invalid values
+          // such as -1 if |val| isn't one of our child nodes.
++@@ -1089,6 +1107,10 @@
++         return tab;
++       }
++ 
++       let children = this.allTabs;
+++      if (this.id == "tabbrowser-tabs" && window.Nostreka) {
+++        children = [...children];
+++        window.Nostreka.sortSidebarRows(children);
+++      }
++       let i = children.indexOf(tab);
++       if (i < 0) {
+ @@ -1111,7 +1129,7 @@
+          if (tab == startTab) {

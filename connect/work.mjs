@@ -332,7 +332,7 @@ export function serveWork(channel, path, grant, host) {
         files = receive(id, files);
         const guided = await guide(space, ref.threadId);
         const report = requireResult && { outputSchema: reportSchema };
-        if (requireResult) text = workBrief(text, initialMessageId, files);
+        if (requireResult) text = workBrief(text, initialMessageId, files, rest.consultation);
         const attachments = await outgoing(files, host, signal);
         await send(host, ref, { text, attachments, ...report }, { create: true, automatic: true, commandId, messageId: initialMessageId, signal });
         if (guided) return { ref, messageId: initialMessageId, guided: true };

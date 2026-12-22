@@ -2,10 +2,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { aborted } from "node:util";
 import { open as openFile } from "node:fs/promises";
-import { WS_METHODS } from "@seszat/contracts";
+import { PROVIDER_SEND_TURN_MAX_FILE_BYTES, WS_METHODS } from "@seszat/contracts";
 import { readHosts, storageRoute } from "../shared/transport.mjs";
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, refreshModelRoutingPreview, routingPreviewKey, send } from "../shared/seszat.mjs";
-import { findFile, forkableRuns, readAttachment, outgoing, replySelection, validPoint } from "./transcript.mjs";
+import { findFile, forkableRuns, readAsset, readAttachment, outgoing, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
 import { chunkSize } from "./space-download.mjs";
 import { connectHome, followContact, spaceFileMethods, spaceFileReads, tetRequest } from "./home.mjs";
@@ -262,9 +262,9 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const currentHome = homeConfig;
     const connected = home && catalog && !homeOffline;
     async function searchHome(stop) {
-      const { hits, gaps } = await library("search", spaceId, { query }, stop);
+      const { hits, gaps = [], partial: incomplete, missed = [] } = await library("search", spaceId, { query }, stop);
       if (currentHome !== homeConfig || homeOffline) fail(409, "Access changed.");
-      return { partial: !!gaps.length, hits: hits.flatMap(({ ref, text, title }) => {
+      return { partial: incomplete ?? !!gaps.length, missed, hits: hits.flatMap(({ ref, text, title }) => {
         if (!ref.messageId || ref.source === "library" ||
             (ref.source === "seszat" && hosts.get(ref.environmentId)?.threads.get(ref.threadId)?.nested)) return [];
         const snippet = excerpt(text, query);
@@ -272,20 +272,34 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         return snippet ? [{ ref, text: snippet, title, contact }] : [];
       }) };
     }
-    if (connected && !homeConfig.remote && !catalog.tetOnly) return searchHome(signal);
+    if (connected && !homeConfig.remote && !catalog.tetOnly) {
+      const { partial, missed, hits } = await searchHome(signal);
+      return { partial, ...(missed.length && { missed }), hits };
+    }
     // Independent home and host grants never borrow one another's access.
+    const missed = new Set();
+    const miss = name => { if (name) missed.add(name); };
     let partial = !!currentHome && !connected;
+    let truncated = false;
+    if (partial) miss("Tet");
     const sources = [...hosts.values()].filter(granted).sort((a, b) => Number(b.ready) - Number(a.ready));
     const contact = connected ? home : null;
     if (contact) sources.unshift(contact);
+    const answered = new Set();
     const groups = await readHosts(sources, async (source, stop) => {
       if (currentHome !== homeConfig) fail(409, "Access changed.");
       if (source === contact) {
         const [history, live] = await Promise.all([searchHome(stop), contact.call("contactSearch", spaceId, { query }, stop)]);
+        answered.add(source);
+        const livePartial = !!(live.partial && !live.truncated);
+        const sourceMissed = [...history.missed, ...(livePartial ? ["Tet"] : [])];
         return { hits: [...history.hits.filter(hit => !hit.contact),
-          ...live.hits.map(hit => ({ ...hit, title: "Tet", contact: true }))], partial: history.partial || live.partial };
+          ...live.hits.map(hit => ({ ...hit, title: "Tet", contact: true }))],
+          partial: history.partial || livePartial, truncated: !!live.truncated, missed: sourceMissed };
       }
-      return useHost(source, host => search(host, stop));
+      const result = await useHost(source, host => search(host, stop));
+      answered.add(source);
+      return result;
     }, signal);
     async function search(host, stop) {
       stop.throwIfAborted();
@@ -301,17 +315,25 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       return { host, generation, synced, hits: matches };
     }
     if (currentHome !== homeConfig || (contact && (contact !== home || homeOffline))) fail(409, "Access changed.");
-    const hits = groups.values.flatMap(({ host, generation, synced, hits, partial: missing }) => {
+    if (groups.partial) {
+      for (const source of sources) {
+        if (!answered.has(source)) miss(source === contact ? "Tet" : source.name);
+      }
+    }
+    const hits = groups.values.flatMap(({ host, generation, synced, hits, partial: missing, truncated: cut, missed: groupMissed }) => {
       partial ||= !!missing;
+      truncated ||= !!cut;
+      for (const name of groupMissed ?? []) miss(name);
       if (!host) return hits;
       if (!granted(host) || !host.ready || hosts.get(host.environmentId) !== host ||
           host.generation !== generation || host.catalogSynced !== synced) {
         partial = true;
+        miss(host.name);
         return [];
       }
       return hits.map(hit => ({ ...hit, title: host.threads.get(hit.ref.threadId)?.title }));
     });
-    return { partial: partial || groups.partial,
+    return { partial: partial || groups.partial, ...(truncated && { truncated: true }), ...(missed.size && { missed: [...missed] }),
       hits: hits.filter(hit => hit.contact ? hit.ref.source === "tet" || contactRef(hit.ref) : visible(hit)) };
   }
   async function resolveConversation({ ref, spaceId = "personal", contact }) {
@@ -354,6 +376,11 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       isDocument(v.prefix) || (pairedArchive(v) && !granted(hosts.get(v.environmentId))) ||
       (v.originRef?.source === "backup" && !v.prefix) ||
       (v.originRef?.source === "chatgpt" && (!v.prefix || homeConfig?.remote)));
+  }
+  // The home cannot run threads. A client with its own work host may still reply there and take this chat along.
+  function continuable(v) {
+    return pairedArchive(v) && !!v.prefix && !isDocument(v.prefix) && !v.live.readOnly &&
+      !catalog?.spaces.find(item => item.id === currentSpace(v))?.archived;
   }
   // Only versions of the same view with unchanged access may share a live preview.
   // The host independently evaluates the actual provider policy on every request.
@@ -607,6 +634,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       jobs: v.panel.jobs?.filter(job => visible(job) && !matters?.some(m => same(m.thread, job.ref))),
       notifications: v.panel.notifications?.filter(visible),
       unreadEvents: v.mode === "tet" ? catalog?.unreadEvents : undefined,
+      workingTopic: v.mode === "tet" && !homeOffline ? catalog?.contactPresence?.job : undefined,
       recordKind: v.prefix?.recordKind, archived: live.archived ?? v.prefix?.archived,
       ...choiceFor(v, host).view,
       loading: v.contactOnly ? v.contactOffline === undefined : !!v.ref && (direct(v) || !!v.stream) && !modelSelection && !live.error,
@@ -617,7 +645,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       contactOnly: v.contactOnly, guidanceTargets: guidanceTargets(v, host),
       offline: (v.contactOnly ? !catalog?.available || v.contactOffline :
         !connectedTab && !(homeConfig?.remote && (v.mode === "spaces" || archive)) && !host?.ready) ||
-        !!(needsHome(v) && (!catalog || homeOffline)), readOnly: readOnly(v),
+        !!(needsHome(v) && (!catalog || homeOffline)), readOnly: readOnly(v), continuable: continuable(v) || undefined,
       homeOffline: !!(homeOffline && needsHome(v)), guidanceOffline: homeOffline || !!editorFor(v)?.offline,
       canManageStorage: v.mode === "spaces" && canManageStorage(v),
       storageTransport: v.mode === "spaces" && homeOffline ? home?.transport() : undefined,
@@ -1034,9 +1062,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         else push(v);
       }
       emit("catalog", { catalog: null });
+      placement.clear();
+      listed = {};
     }
-    placement.clear();
-    listed = {};
+    // The same home keeps its placements until the next catalog, so a reconnect never moves an open thread.
     if (!spec) return;
     homeConfig = spec;
     if (native) emit("catalogPending");
@@ -1262,14 +1291,14 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     await host.client.threads.react(v.ref.threadId, message.itemId, reaction);
   }
 
-  async function reserveThread(v, spaceId, signal, { fork = false, reservedThreadId } = {}) {
+  async function reserveThread(v, spaceId, signal, { fork = false, reservedThreadId, repeat } = {}) {
     const host = online(hosts, v.environmentId);
     const { environmentId } = host;
     if (!fork && v.ref) return { ref: v.ref, create: pairedArchive(v) && !host.threads.has(v.ref.threadId) };
     // A split portal reserves on its Tet channel before preparing the host's create.
     if (reservedThreadId !== undefined) {
       if (native || home || standaloneLibrary || typeof reservedThreadId !== "string" ||
-          !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(reservedThreadId) || host.threads.has(reservedThreadId))
+          !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(reservedThreadId) || (!repeat && host.threads.has(reservedThreadId)))
         fail(409, "Invalid thread reservation.");
       return { ref: liveRef(environmentId, reservedThreadId), create: true };
     }
@@ -1281,21 +1310,29 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
 
   // A web view owns a single prepared operation. Only this view can consume it.
   // Reopening a view may read the outcome, but cannot dispatch the saved IDs.
-  async function prepareSend(v, { operationId, method, targetEnvironmentId, reservedThreadId }) {
+  async function prepareSend(v, { operationId, method, targetEnvironmentId, reservedThreadId, archive, repeat }) {
     if (v.outbox.sending || readOnly(v) || v.mode === "spaces" || !["send", "askMemory", "startWork"].includes(method) ||
         (targetEnvironmentId !== undefined && (method !== "startWork" || typeof targetEnvironmentId !== "string")) ||
         typeof operationId !== "string" || !/^[\da-f-]{36}$/i.test(operationId)) fail(409, "Cannot prepare this send.");
-    const pending = await reserveSend(v, method, targetEnvironmentId, { reservedThreadId });
+    if (repeat && ![repeat.commandId, repeat.messageId].every(id => typeof id === "string" && /^[\da-f-]{36}$/i.test(id)))
+      fail(400, "Invalid send operation.");
+    const pending = await reserveSend(v, method, targetEnvironmentId, { reservedThreadId, repeat });
     v.prepared = { operationId, ...pending };
+    if (!archive) return v.prepared;
+    // The home's own record of an imported chat, relayed by a split portal. An older host never confirms it.
+    if (!reservedThreadId || typeof archive !== "object" || !Array.isArray(archive.entries)) fail(400, "Invalid conversation context.");
+    v.prepared.archive = true;
+    v.preparedArchive = archive;
     return v.prepared;
   }
 
-  async function reserveSend(v, method, targetEnvironmentId, { commandId = randomUUID(), reservedThreadId } = {}) {
+  // The engine replays a command it already accepted. Repeating an unconfirmed message under its own IDs never sends it twice.
+  async function reserveSend(v, method, targetEnvironmentId, { reservedThreadId, repeat, commandId = repeat?.commandId ?? randomUUID() } = {}) {
     const spaceId = currentSpace(v);
     const kind = method === "startWork" ? "work" : v.mode === "tet" ? "tet" : v.originRef && !pairedArchive(v) ? "archive" : "thread";
     const { signal } = v.cancel;
     const { ref, messageId, create } = kind === "thread" ?
-      { ...await reserveThread(v, spaceId, signal, { reservedThreadId }), messageId: randomUUID() } :
+      { ...await reserveThread(v, spaceId, signal, { reservedThreadId, repeat }), messageId: repeat?.messageId ?? randomUUID() } :
       await library("preparePost", spaceId, { kind, commandId, origin: v.originRef, targetEnvironmentId }, signal);
     ensure(v);
     if (spaceId !== currentSpace(v)) fail(409, "The conversation changed.");
@@ -1318,13 +1355,19 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       return result.ref;
     }
     if ((!direct(v) && !pairedArchive(v)) || ref?.source !== "seszat" || v.environmentId !== ref.environmentId ||
-        (v.ref && !same(ref, v.ref)) || !readable(ref)) return null;
+        (v.ref && !same(ref, v.ref)) || (!pending.create && !readable(ref))) return null;
+    // A new thread can hold the message before the host lists it. Ask the engine instead of reading its absence as "not sent".
     const host = online(hosts, v.environmentId);
+    const person = host.person?.subject ?? null;
     const generation = host.generation;
-    const { thread, target } = await host.client.threads.readMessageContext({ threadId: ref.threadId, messageId, before: 0, after: 0 });
+    const { thread, target } = await host.client.threads.readMessageContext({ threadId: ref.threadId, messageId, before: 0, after: 0 })
+      .catch(error => {
+        if (error?._tag === "SeszatMessageNotFoundError") return {};
+        throw error;
+      });
     ensure(v);
-    if (!readable(ref) || host !== online(hosts, v.environmentId) || host.generation !== generation ||
-        thread?.id !== ref.threadId || thread.deletedAt || target?.role !== "user" || target.messageId !== messageId) return null;
+    if (host !== online(hosts, v.environmentId) || host.generation !== generation ||
+        thread?.id !== ref.threadId || (!readable(ref) && (thread.ownerSubject ?? person) !== person) || thread.deletedAt || target?.role !== "user" || target.messageId !== messageId) return null;
     return ref;
   }
 
@@ -1426,6 +1469,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       check();
       await native?.("checkpoint", { id: v.id, pending });
       const attachments = [];
+      // The first reply takes the recent files of an imported chat along. Without them it would only name the photos.
+      if (pairedArchive(v) && pending.create) {
+        for (const { ref } of v.prefix.contextFiles ?? []) attachments.push(await file({ ref, spaceId }));
+      }
       for (const entry of files) {
         attachments.push(entry.ref ? await file({ ref: visibleFile(v, entry.ref).ref, spaceId }) :
           await pickedFile(entry, !contact && !archive));
@@ -1441,9 +1488,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       } else {
         ref = pending.ref;
         const context = [];
-        if (pairedArchive(v) && pending.create && v.prefix.context) {
-          context.push(["archive", "Historical reference only", v.prefix.context]);
-        }
+        const history = prepared?.archive ? v.preparedArchive : pairedArchive(v) && v.prefix.context;
+        if (pending.create && history) context.push(["archive", "Historical reference only", history]);
         if (reply) context.push(["selection", "Reply", reply]);
         if (quote || source) context.push(["selection", "Shared selection", { text: quote || "", ...(source && { source }) }]);
         if (preview) context.push(["selection", "Preview feedback", preview]);
@@ -1468,6 +1514,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
           await send(host, ref, message, { ...pending, projectId: v.projectId ?? null, modelSelection, routedComplexity,
             delivery: steering ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
         } catch (error) {
+          if (error?.threadIdTaken) fail(409, "This conversation already continues in another window.");
           if (routedComplexity) loadRoutingPreview(v, host, true);
           throw error;
         }
@@ -1808,7 +1855,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         const { kind, revision, path, locationId, rangeId } = params;
         if (!read || read.revision !== revision || read.threadId !== params.threadId) fail(403, "File access unavailable.");
         const input = { kind, threadId: read.threadId };
-        if (kind === "file" || kind === "image" || (kind === "diff" && path !== undefined)) {
+        if (["file", "image", "download"].includes(kind) || (kind === "diff" && path !== undefined)) {
           if (typeof path !== "string" || !path || path.length > 4096 || path.includes("\0") ||
               (kind !== "diff" && path.startsWith("attachment:"))) fail(400, "Invalid file.");
           input.path = path;
@@ -1821,10 +1868,18 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
             fail(400, "Invalid Git selection.");
           }
           Object.assign(input, { locationId, rangeId });
-        } else if (kind !== "file" && kind !== "changes") fail(400, "Unknown request.");
+        } else if (!["file", "download", "changes"].includes(kind)) fail(400, "Unknown request.");
         const signal = transfer?.signal ? AbortSignal.any([transfer.signal, read.signal]) : read.signal;
-        const value = await read.host.readThreadResource(input, signal);
+        let value = await read.host.readThreadResource(input, signal);
         signal.throwIfAborted();
+        if (value.kind === "download") {
+          // An image in a reply loads by itself. A very large one waits for a click.
+          const max = params.inline ? 16 * 1024 * 1024 : PROVIDER_SEND_TURN_MAX_FILE_BYTES;
+          value = value.sizeBytes > max ? { kind: "unavailable", reason: "too-large" } :
+            { kind: "download", path: value.path,
+              ...await readAsset(read.host, value.relativeUrl, { write: transfer?.write, signal }) };
+          signal.throwIfAborted();
+        }
         ensure(v);
         if (threadRead(v) !== read) fail(403, "File access changed.");
         return value;

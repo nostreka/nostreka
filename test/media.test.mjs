@@ -244,14 +244,14 @@ test("the Browser directory follows its own device's grant and nothing else", { 
   assert.ok(!existsSync(dir));
   await mkdir(dir);
   await writeFile(join(dir, "tabs.json"), JSON.stringify({ tabs: [{ peer: device }] }));
-  await writeFile(join(dir, "notes.txt"), "");
+  await writeFile(join(dir, "tabs.json.backup"), "");
   forgetBrowser(home, other, true);
   assert.ok(existsSync(join(dir, "tabs.json")));
   moveBrowser(home, device, other);
   forgetBrowser(home, device, true);
   assert.ok(existsSync(join(dir, "tabs.json")));
   forgetBrowser(home, other, false);
-  assert.deepEqual(await readdir(dir), ["notes.txt"]);
+  assert.deepEqual(await readdir(dir), ["tabs.json.backup"]);
 });
 
 // The preview host waits for an ack of each frame, so a frame lost before the caller listens stalls the view.

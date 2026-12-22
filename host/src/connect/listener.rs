@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
@@ -724,7 +724,7 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
     }
     let pid = if external { None } else { runtime_pid(home) };
     let browser_dir = work_home.join("userdata/browser");
-    let (mut asked, mut owner) = (false, false);
+    let mut asked: Option<Instant> = None;
     let result = async {
         while !stop.stopped() && read_binding(&path).ok().flatten().as_ref() == Some(&saved) {
             if !external && (runtime_pid(home) != pid || !pid.is_some_and(|p| crate::sys::kill_exists(p as i32))) {
@@ -758,12 +758,14 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
                             Some(owner) => owner == device,
                             // An empty directory from AI .59 names nobody. On a shared
                             // server only the environment owner's pairing may remove it.
+                            // A failed check can be temporary, so ask again later.
                             None => match &existing {
                                 Some(existing) if saved.get("person").is_some_and(|p| truthy(Some(p))) => {
-                                    if !std::mem::replace(&mut asked, true) {
-                                        owner = existing.browser_server().await.is_ok();
+                                    let ask = asked.is_none_or(|at| at.elapsed() >= Duration::from_secs(60));
+                                    if ask {
+                                        asked = Some(Instant::now());
                                     }
-                                    owner
+                                    ask && existing.browser_server().await.is_ok()
                                 }
                                 _ => true,
                             },
@@ -814,7 +816,10 @@ fn forget_browser(dir: &Path) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if ["agent.sock", "device", "tabs.json"].contains(&&*name) || name.starts_with("tabs.json.") {
+        let unfinished = name.strip_prefix("tabs.json.").is_some_and(|id| {
+            id.len() == 36 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
+        });
+        if ["agent.sock", "device", "tabs.json"].contains(&&*name) || unfinished {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -884,10 +889,11 @@ mod tests {
         assert_eq!(browser_device(&dir).as_deref(), Some(""));
         std::fs::write(dir.join("device"), "new").unwrap();
         assert_eq!(browser_device(&dir).as_deref(), Some("new"));
-        std::fs::write(dir.join("notes.txt"), "mine").unwrap();
+        std::fs::write(dir.join("tabs.json.0b9f5c1e-6a57-4c1b-9a51-0d5f4f0e7a11"), "").unwrap();
+        std::fs::write(dir.join("tabs.json.backup"), "mine").unwrap();
         forget_browser(&dir);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        std::fs::remove_file(dir.join("notes.txt")).unwrap();
+        std::fs::remove_file(dir.join("tabs.json.backup")).unwrap();
         forget_browser(&dir);
         assert!(!dir.exists());
     }

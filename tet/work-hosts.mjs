@@ -151,7 +151,6 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     if (current?.target === target) Object.assign(current, { ready: false, config: null });
   }
   function reconcile(wanted) {
-    if (browser && !wanted.some(r => r.side === "device" && r.service === "browser")) forgetBrowser(local, selfDeviceId, true);
     const live = wanted.map(route => route.id);
     for (const [environmentId, current] of readers) {
       if (current.connect && (!live.includes(current.routeId) || current.denied)) readers.delete(environmentId);
@@ -345,7 +344,12 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
         key = current;
         selfDeviceId = client.id;
         directory = operator(saved, client, update, {
-          file, people, services: local ? ["host", "tet"] : ["tet"], signal: stop.signal, reconcile, onStatus,
+          file, people, services: local ? ["host", "tet"] : ["tet"], signal: stop.signal, reconcile,
+          // Runs only once the listing matches the live control version, unlike `reconcile`.
+          onStatus(status, id, routes) {
+            if (browser && !routes.some(r => r.side === "device" && r.service === "browser")) forgetBrowser(local, id, true);
+            onStatus?.(status, id);
+          },
           async observe(service, signal, hint) {
             if (local) return observe(local, saved, null, service, signal, hint);
             let after;

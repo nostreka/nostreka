@@ -86,6 +86,7 @@ function threadRows(strip, parentOf, disclosure) {
   for (const tab of children) {
     const parent = families.size ? parentOf(tab) : null;
     const family = parent && families.get(rowOf(parent));
+    if (!family) rowOf(tab).removeAttribute("nostreka-nested");
     const ended = tab.hasAttribute("nostreka-ended");
     // An orphan with a draft must remain reachable even after its parent closes.
     if (!family && tab.hasAttribute("nostreka-thread-tab") && !tab.hasAttribute("nostreka-separate")) {
@@ -100,7 +101,15 @@ function threadRows(strip, parentOf, disclosure) {
   }
   const pinned = [], first = [], rest = [];
   for (const [row, { parent, rows, ended }] of families) {
-    disclosure(parent, rows.length + ended.length, ended.length);
+    const children = [...rows, ...ended];
+    const visible = children.filter(child => !child.hasAttribute("nostreka-fold-hidden") || child.selected);
+    row.toggleAttribute("nostreka-family", visible.length > 0 && !parent.hasAttribute("nostreka-helper"));
+    for (const child of children) {
+      child.toggleAttribute("nostreka-nested", true);
+      child.toggleAttribute("nostreka-family-end", child === visible.at(-1));
+    }
+    const local = children.filter(child => child.hasAttribute("nostreka-child")).length;
+    disclosure(parent, Math.max(children.length, Number(parent.getAttribute("nostreka-has-tabs") || 0) + local), ended.length);
     // An explicitly opened helper remains accessible under Tabs, with its children.
     if (parent.hasAttribute("nostreka-helper")) continue;
     (pinnedRows.has(row) ? pinned : waiting.has(row) ? first : rest).push(row, ...rows, ...ended);
@@ -306,6 +315,8 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     const ended = parent.getAttribute("nostreka-finished-count") || restoredEnded;
     const folded = parent.hasAttribute("nostreka-folded");
     const shown = parent.hasAttribute("nostreka-show-ended");
+    if (folded && count) parent.setAttribute("nostreka-count", count);
+    else parent.removeAttribute("nostreka-count");
     function control(name, symbol, label, active, toggle, visible) {
       let buttonNode = content.querySelector("." + name);
       if (!visible) {
@@ -337,7 +348,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     }
     control("nostreka-fold", "disclosure",
       folded ? (pl ? "Rozwiń wątek" : "Expand thread") : (pl ? "Zwiń wątek" : "Collapse thread"),
-      !folded, "nostreka-folded", count || ended || parent.hasAttribute("nostreka-has-tabs"));
+      !folded, "nostreka-folded", count || ended);
     control("nostreka-finished", "finished", (pl ? "Zakończone" : "Finished") + " · " + ended,
       shown, "nostreka-show-ended", ended && !folded);
   }
@@ -360,6 +371,9 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
       if (rows.has(row)) continue;
       row.style.removeProperty("--nostreka-thread-order");
       row.removeAttribute("nostreka-thread-row");
+      row.removeAttribute("nostreka-family");
+      row.removeAttribute("nostreka-family-end");
+      row.removeAttribute("nostreka-nested");
       changed = true;
     }
     ordered = rows;

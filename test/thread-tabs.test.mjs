@@ -267,7 +267,7 @@ test("offline SessionStore restore waits for the matching host grant and home", 
   const wrongAccount = s.add(null, { saved: JSON.stringify(other), label: "Private" });
   s.layout();
   assert.equal(wrongAccount.label, "Unavailable");
-  assert.deepEqual([parent.label, child.label, parent.marker.textContent], ["Work", "Review", "Personal"]);
+  assert.deepEqual([parent.label, child.label, parent.marker], ["Work", "Review", undefined]);
   assert.ok(child.hasAttribute("nostreka-ended") && child.hasAttribute("nostreka-fold-hidden"));
   parent.removeAttribute("nostreka-folded");
   s.layout();
@@ -364,7 +364,7 @@ test("a missing lookup masks briefly without invalidating the last verified offl
   s.owner.ready = false;
   s.layout();
   assert.equal(task.label, "Tasks · 1");
-  assert.deepEqual([parent.label, child.label, parent.marker?.textContent], ["Work", "Review", "Personal"]);
+  assert.deepEqual([parent.label, child.label, parent.marker], ["Work", "Review", undefined]);
   s.catalog.threadSpaces[s.key] = null;
   s.layout();
   assert.equal(JSON.parse(parent.saved).lastPlacement, undefined);
@@ -508,7 +508,7 @@ test("disconnect and revocation have distinct sidebar lifetimes", t => {
     event("disconnected", false);
     delete catalog.threadSpaces[key];
     layout();
-    assert.deepEqual([parent.label, child.label, parent.marker.textContent], ["Work", "Review", "Personal"]);
+    assert.deepEqual([parent.label, child.label, parent.marker], ["Work", "Review", undefined]);
     assert.equal(child.getAttribute("aria-description"), undefined);
     assert.equal(parent.hasAttribute("nostreka-offline-host"), false);
     if (revoke === "removed") {

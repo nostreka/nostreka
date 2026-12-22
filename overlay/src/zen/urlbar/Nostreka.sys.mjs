@@ -223,6 +223,8 @@ function forget(tab) {
   tab.removeAttribute("nostreka-ended");
   tab.removeAttribute("nostreka-finished-count");
   tab.removeAttribute("nostreka-has-tabs");
+  tab.removeAttribute("nostreka-count");
+  setCloseHeld(tab, false);
   tabSnapshots.delete(tab);
   tab.removeAttribute("nostreka-folded");
   tab.removeAttribute("nostreka-show-ended");
@@ -504,7 +506,8 @@ function mark(tab) {
   }
   if (tabSnapshots.has(tab) && tabSnapshots.get(tab) !== thread && (thread || owner?.ready || owner?.denied)) {
     tabSnapshots.set(tab, thread);
-    tab.toggleAttribute("nostreka-has-tabs", !!thread?.tabs?.length);
+    if (thread?.tabs?.length) tab.setAttribute("nostreka-has-tabs", thread.tabs.length);
+    else tab.removeAttribute("nostreka-has-tabs");
     tab.toggleAttribute("nostreka-tab-attention", !!thread?.tabs?.some(t => t.attention));
     const finished = thread?.tabs?.filter(t => t.kind === "agent" && !t.live).length;
     if (finished) tab.setAttribute("nostreka-finished-count", finished);
@@ -561,12 +564,13 @@ function mark(tab) {
   };
   if (state) tab.setAttribute("nostreka-status", state);
   else tab.removeAttribute("nostreka-status");
+  setCloseHeld(tab, keepVisible(tab) && (view.sending || (canSettle(owner, thread) && busy(thread))));
   const description = [descriptions[state], unread && (pl ? "Nieprzeczytane" : "Unread")].filter(Boolean);
   if (description.length) tab.setAttribute("aria-description", description.join(" · "));
   else tab.removeAttribute("aria-description");
   const content = tab.querySelector(".tab-content");
   let marker = content?.querySelector(".nostreka-space");
-  if (hidden || view.mode || !content || !space) marker?.remove();
+  if (hidden || view.mode || !content || !space || space.id === "personal") marker?.remove();
   else {
     if (!marker) {
       marker = tab.ownerDocument.createElementNS("http://www.w3.org/1999/xhtml", "span");
@@ -2039,7 +2043,9 @@ function scheduleThreadTabs(parent, revealEnded = false) {
       const current = viewFor(child);
       if (current.separateThreadTab) wanted.delete(threadTabKey(current.threadTab));
     }
-    parent.toggleAttribute("nostreka-has-tabs", wanted.size > 0);
+    const available = [...wanted.keys()].filter(key => !dismissed?.has(key)).length;
+    if (available) parent.setAttribute("nostreka-has-tabs", available);
+    else parent.removeAttribute("nostreka-has-tabs");
     parent.toggleAttribute("nostreka-tab-attention", Array.from(wanted.values()).some(t => t.attention));
     for (const child of children) {
       const current = viewFor(child);
@@ -2694,13 +2700,30 @@ function clearThread(win, tab) {
 }
 
 
+function canSettle(owner, thread) {
+  return owner?.ready && thread && !thread.readOnly && !thread.recipient && owner.threadMenu?.operate !== false;
+}
+
+function setCloseHeld(tab, held) {
+  const button = tab.closeButton;
+  if (!button || button.hasAttribute("aria-disabled") === !!held) return;
+  if (held) {
+    button.setAttribute("aria-disabled", "true");
+    button.setAttribute("tooltiptext", /^pl\b/i.test(Services.locale.requestedLocale)
+      ? "Wątek nadal pracuje lub czeka na odpowiedź" : "This thread is working or waiting for an answer");
+  } else {
+    button.removeAttribute("aria-disabled");
+    button.removeAttribute("tooltiptext");
+  }
+}
+
 export function holdClose(tab, options, onSettled) {
   if (!keepVisible(tab)) return false;
   const view = viewFor(tab);
   const owner = ownerOf(view);
   const thread = threadFor(view);
   if (view.sending) return true;
-  if (!owner?.ready || !thread || thread.readOnly || thread.recipient || owner.threadMenu?.operate === false) return false;
+  if (!canSettle(owner, thread)) return false;
   if (view.inspecting && !busy(thread)) return false;
   if (view.resuming || busy(thread) || closing.has(view)) return true;
   // The command can be acknowledged before the shell reports the settlement.

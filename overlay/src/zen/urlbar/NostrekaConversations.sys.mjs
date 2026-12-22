@@ -3,6 +3,7 @@
 import { waitingAction, waitingCount } from "./NostrekaIntegration.sys.mjs";
 
 const icons = {
+  clear: "M4 20h16M7 16l9-12 4 3-9 12c-2 1-5 1-7-1 1-1 2-1 3-2Z",
   disclosure: "m9 6 6 6-6 6",
   finished: "m5 12 4 4L19 6",
   chats: "M5 4h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H8l-5 4V6a2 2 0 0 1 2-2ZM9 18h7l5 3V9",
@@ -14,6 +15,7 @@ const icons = {
   search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6",
   chat: "M21 12a9 9 0 0 1-13 8l-5 1 1-5a9 9 0 1 1 17-4Z",
   running: "M12 2v4m0 12v4M2 12h4m12 0h4M5 5l3 3m8 8 3 3M5 19l3-3m8-8 3-3",
+  background: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3.2 2",
   waiting: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M9 9a3 3 0 1 1 4 3c-1 .4-1 1-1 2m0 3v.1",
 };
 
@@ -46,9 +48,11 @@ export function sortSidebarRows(rows) {
   for (let i = rows.length - 1; i >= 0; i--) {
     if (rows[i].matches(":is([nostreka-collapsed],[nostreka-fold-hidden]):not([selected])")) rows.splice(i, 1);
   }
+  const expanded = rows[0]?.ownerDocument.documentElement.getAttribute("zen-sidebar-expanded") === "true";
   const rank = item => {
-    // The pinned strip includes non-tab children such as its separator.
-    if (item.pinned || item.parentElement?.classList.contains("zen-workspace-pinned-tabs-section")) return -Infinity;
+    if (item.closest("[zen-essential]")) return -Infinity;
+    if (item.pinned || item.closest(".zen-workspace-pinned-tabs-section")) return expanded ? -1 : -Infinity;
+    if (item.id === "tabbrowser-arrowscrollbox-periphery") return -2;
     return Number(rowOf(item).style.getPropertyValue("--nostreka-thread-order"));
   };
   rows.sort((a, b) => rank(a) - rank(b));
@@ -85,6 +89,7 @@ function threadRows(strip, parentOf, disclosure) {
   for (const tab of children) {
     const parent = families.size ? parentOf(tab) : null;
     const family = parent && families.get(rowOf(parent));
+    if (!family) rowOf(tab).removeAttribute("nostreka-nested");
     const ended = tab.hasAttribute("nostreka-ended");
     // An orphan with a draft must remain reachable even after its parent closes.
     if (!family && tab.hasAttribute("nostreka-thread-tab") && !tab.hasAttribute("nostreka-separate")) {
@@ -99,7 +104,15 @@ function threadRows(strip, parentOf, disclosure) {
   }
   const pinned = [], first = [], rest = [];
   for (const [row, { parent, rows, ended }] of families) {
-    disclosure(parent, rows.length + ended.length, ended.length);
+    const children = [...rows, ...ended];
+    const visible = children.filter(child => !child.hasAttribute("nostreka-fold-hidden") || child.selected);
+    row.toggleAttribute("nostreka-family", visible.length > 0 && !parent.hasAttribute("nostreka-helper"));
+    for (const child of children) {
+      child.toggleAttribute("nostreka-nested", true);
+      child.toggleAttribute("nostreka-family-end", child === visible.at(-1));
+    }
+    const local = children.filter(child => child.hasAttribute("nostreka-child")).length;
+    disclosure(parent, Math.max(children.length, Number(parent.getAttribute("nostreka-has-tabs") || 0) + local), ended.length);
     // An explicitly opened helper remains accessible under Tabs, with its children.
     if (parent.hasAttribute("nostreka-helper")) continue;
     (pinnedRows.has(row) ? pinned : waiting.has(row) ? first : rest).push(row, ...rows, ...ended);
@@ -148,7 +161,40 @@ export function keepSectionOrder(win) {
   for (const type of ["dragover", "drop"]) strip.addEventListener(type, guard, true);
 }
 
-export function installConversations(win, { locale, parentOf, expand, hasHome, openSpaces, space, shortcutSpace, spaces, entries, waitingRows, decide, search, create, stop, onError }) {
+// Settlements can arrive separately. Keep every confirmed close undoable until the toast expires.
+export function showUndo(win, undo) {
+  const doc = win.document;
+  const pl = /^pl\b/i.test(Services.locale.requestedLocale);
+  let toast = doc.getElementById("nostreka-undo");
+  if (!toast) {
+    toast = doc.createElement("div");
+    toast.id = "nostreka-undo";
+    toast.setAttribute("role", "status");
+    toast.actions = [];
+    const button = doc.createElement("button");
+    button.textContent = pl ? "Cofnij" : "Undo";
+    button.onclick = async () => {
+      win.clearTimeout(toast.timer);
+      toast.remove();
+      const results = await Promise.allSettled(toast.actions.reverse().map(async run => run()));
+      if (!win.closed && results.some(result => result.status === "rejected")) {
+        for (const [i, result] of results.entries()) {
+          if (result.status === "rejected") showUndo(win, toast.actions[i]);
+        }
+        doc.getElementById("nostreka-undo").firstChild.textContent = pl ? "Nie udało się przywrócić" : "Couldn’t restore";
+      }
+    };
+    toast.append(doc.createElement("span"), button);
+    doc.getElementById("browser").append(toast);
+  }
+  toast.actions.push(undo);
+  toast.firstChild.textContent = (pl ? "Zamknięto " : "Closed ") + toast.actions.length;
+  win.clearTimeout(toast.timer);
+  toast.timer = win.setTimeout(() => toast.remove(), 8000);
+}
+
+
+export function installConversations(win, { locale, parentOf, expand, canClearThread, clearThread, hasHome, openSpaces, space, shortcutSpace, spaces, entries, waitingRows, decide, search, create, stop, onError }) {
   const doc = win.document;
   const workspaces = win.gZenWorkspaces;
   const area = doc.getElementById("zen-tabbox-wrapper");
@@ -156,8 +202,8 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
   const pl = /^pl\b|-PL$/i.test(locale);
   const title = pl ? "Wątki" : "Threads";
   const compose = pl ? "Nowy wątek" : "New thread";
-  const labels = pl ? { draft: "Szkic", waiting: "Czeka na Ciebie", running: "Pracuje", offline: "Offline" } :
-    { draft: "Draft", waiting: "Waiting for you", running: "Working", offline: "Offline" };
+  const labels = pl ? { draft: "Szkic", waiting: "Czeka na Ciebie", running: "Pracuje", background: "Czeka w tle", offline: "Offline" } :
+    { draft: "Draft", waiting: "Waiting for you", running: "Working", background: "Waiting in the background", offline: "Offline" };
   const path = "http://www.w3.org/2000/svg";
   function element(tag, name, ...children) {
     const node = doc.createElementNS("http://www.w3.org/1999/xhtml", tag);
@@ -211,21 +257,58 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
   }
   const waitingButton = button("waiting-filter", "waiting", waitingLabel, toggleWaiting);
   const filterLabel = pl ? "Filtruj wątki według Space" : "Filter threads by Space";
-  const filterButton = button("filter", "filter", filterLabel, () => {
-    if (shade.hidden || picking) {
-      hide(false);
-      show();
+  const find = button("find", "search", pl ? "Szukaj wątków" : "Search threads", () => {
+    if (picking) hide(false);
+    if (shade.hidden) show();
+    else {
+      showChoices(false);
+      input.focus({ preventScroll: true });
     }
-    showChoices(true);
   });
-  filterButton.hidden = spaces().length < 2;
   const spacesButton = button("spaces", "spaces", "Spaces", openSpaces, true);
   spacesButton.hidden = !hasHome();
-  const tetButton = element("button", "tet", element("span", "avatar"));
+  const tetButton = element("button", "tet", element("span", "avatar"), element("span", "say"));
   tetButton.addEventListener("click", () => hide());
   tetButton.hidden = true;
-  const door = element("div", "", element("div", "bridge", spacesButton, tetButton,
-    element("div", "threadbar", toggle, waitingButton, filterButton, button("create", "plus", compose, () => start()))));
+  const clearLabel = pl ? "Wyczyść" : "Clear";
+  function clearButton(label, action) {
+    const b = button("clear", "clear", label, action);
+    b.append(element("span", "", clearLabel));
+    b.hidden = true;
+    return b;
+  }
+  function candidates() {
+    return [...ordered].filter(row => row.hasAttribute("nostreka-thread") && canClearThread(row));
+  }
+  const clearThreads = clearButton(pl ? "Zamknij przeczytane bezczynne wątki" : "Close idle, read threads",
+    () => candidates().forEach(clearThread));
+  toggle.addEventListener("contextmenu", event => {
+    if (clearThreads.hidden || clearThreads.offsetWidth) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const popup = doc.createXULElement("menupopup");
+    const item = doc.createXULElement("menuitem");
+    item.label = clearThreads.getAttribute("aria-label");
+    item.addEventListener("command", () => clearThreads.click());
+    popup.append(item);
+    doc.getElementById("mainPopupSet").append(popup);
+    popup.addEventListener("popuphidden", () => popup.remove(), { once: true });
+    popup.openPopupAtScreen(event.screenX, event.screenY, true, event);
+  });
+  const clearPages = clearButton(pl ? "Zamknij pozostałe karty" : "Close other tabs",
+    () => workspaces.closeAllUnpinnedTabs());
+  const newTab = button("create", "plus", pl ? "Nowa karta" : "New tab",
+    () => doc.getElementById("cmd_newNavigatorTab").doCommand());
+  newTab.addEventListener("contextmenu", event => {
+    event.preventDefault();
+    event.stopPropagation();
+    doc.getElementById("zenCreateNewPopup").openPopupAtScreen(event.screenX, event.screenY, true, event);
+  });
+  const tabbar = element("div", "nostreka-tabbar", element("span", "", pl ? "Karty" : "Tabs"), clearPages, newTab);
+  for (const type of ["mousedown", "click", "dblclick"]) tabbar.addEventListener(type, e => e.stopPropagation());
+
+  const door = element("div", "", element("div", "sky", tetButton, spacesButton),
+    element("div", "threadbar", toggle, clearThreads, waitingButton, find, button("create", "plus", compose, () => start())));
   door.id = "nostreka-conversations";
   door.setAttribute("skipintoolbarset", "true");
   for (const type of ["mousedown", "click", "dblclick"]) door.addEventListener(type, e => e.stopPropagation());
@@ -235,6 +318,8 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     const ended = parent.getAttribute("nostreka-finished-count") || restoredEnded;
     const folded = parent.hasAttribute("nostreka-folded");
     const shown = parent.hasAttribute("nostreka-show-ended");
+    if (folded && count) parent.setAttribute("nostreka-count", count);
+    else parent.removeAttribute("nostreka-count");
     function control(name, symbol, label, active, toggle, visible) {
       let buttonNode = content.querySelector("." + name);
       if (!visible) {
@@ -266,7 +351,7 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     }
     control("nostreka-fold", "disclosure",
       folded ? (pl ? "Rozwiń wątek" : "Expand thread") : (pl ? "Zwiń wątek" : "Collapse thread"),
-      !folded, "nostreka-folded", count || ended || parent.hasAttribute("nostreka-has-tabs"));
+      !folded, "nostreka-folded", count || ended);
     control("nostreka-finished", "finished", (pl ? "Zakończone" : "Finished") + " · " + ended,
       shown, "nostreka-show-ended", ended && !folded);
   }
@@ -281,40 +366,82 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
       const value = String(order++);
       if (row.style.getPropertyValue("--nostreka-thread-order") !== value) {
         row.style.setProperty("--nostreka-thread-order", value);
+        row.setAttribute("nostreka-thread-row", "");
         changed = true;
       }
     }
     for (const row of ordered) {
       if (rows.has(row)) continue;
       row.style.removeProperty("--nostreka-thread-order");
+      row.removeAttribute("nostreka-thread-row");
+      row.removeAttribute("nostreka-family");
+      row.removeAttribute("nostreka-family-end");
+      row.removeAttribute("nostreka-nested");
       changed = true;
     }
     ordered = rows;
     if (changed) win.gBrowser.tabContainer._invalidateCachedVisibleTabs();
     if (!strip) return;
+    updateClear();
     if (rows.size) strip.setAttribute("nostreka-tabs-label", pl ? "Karty" : "Tabs");
     else strip.removeAttribute("nostreka-tabs-label");
   }
+  function updateClear() {
+    clearThreads.hidden = !candidates().length;
+    clearPages.hidden = !workspaces.closableTabs.length;
+  }
+  win.addEventListener("TabSelect", updateClear);
+  door.addEventListener("mouseenter", updateClear);
+  tabbar.addEventListener("mouseenter", updateClear);
+  win.addEventListener("NostrekaFilesChanged", updateClear);
   const observer = new win.MutationObserver(records => {
     if (records.some(({ target }) => target === strip || target.matches(
       ".tabbrowser-tab, tab-group, .tab-group-container"
     ))) layout();
-    if (records.some(record => ["nostreka-collapsed", "nostreka-fold-hidden"].includes(record.attributeName)))
+    if (records.some(record => ["nostreka-collapsed", "nostreka-fold-hidden", "zen-sidebar-expanded"].includes(record.attributeName)))
       win.gBrowser.tabContainer._invalidateCachedVisibleTabs();
   });
+  // Keep the native unload target under the pointer until it leaves the row.
+  // Otherwise the second click of a double click would delete the pin.
+  win.gBrowser.tabContainer.addEventListener("click", event => {
+    if (event.button || !event.target.matches(".tab-reset-button")) return;
+    const tab = event.target.closest(".tabbrowser-tab[pinned]:not([zen-essential])");
+    if (!tab || !doc.documentElement.matches("[zen-sidebar-expanded=true]")) return;
+    if (tab.hasAttribute("nostreka-unloading")) {
+      event.stopImmediatePropagation();
+      return;
+    }
+    tab.setAttribute("nostreka-unloading", "");
+    tab.addEventListener("mouseleave", () => tab.removeAttribute("nostreka-unloading"), { once: true });
+  }, true);
+  function countFolders(records) {
+    if (records && !records.some(({ target }) => target.matches(".zen-workspace-pinned-tabs-section, .tab-group-container"))) return;
+    for (const folder of workspaces.pinnedTabsContainer.querySelectorAll("zen-folder")) {
+      const count = folder.querySelectorAll("tab:not([zen-empty-tab], [closing], [zen-glance-tab])").length;
+      const label = folder.querySelector(".tab-group-label-container");
+      label.setAttribute("nostreka-count", count);
+      label.toggleAttribute("nostreka-live", !!folder.isLiveFolder);
+    }
+  }
+  const folders = new win.MutationObserver(countFolders);
   function place() {
     const next = workspaces.activeWorkspaceElement?.tabsContainer;
     if (strip === next && door.nextElementSibling === next) return;
     observer.disconnect();
+    folders.disconnect();
     strip?.removeAttribute("nostreka-tabs-label");
     strip = next;
     if (strip) {
       strip.before(door);
+      observer.observe(doc.documentElement, { attributeFilter: ["zen-sidebar-expanded"] });
+      folders.observe(workspaces.pinnedTabsContainer, { subtree: true, childList: true });
+      countFolders();
+      strip.querySelector("#tabbrowser-arrowscrollbox-periphery").prepend(tabbar);
       observer.observe(strip, {
         subtree: true, childList: true,
         attributeFilter: ["nostreka-thread", "nostreka-helper", "nostreka-child", "nostreka-thread-tab", "nostreka-separate", "nostreka-collapsed",
           "nostreka-folded", "nostreka-fold-hidden", "nostreka-show-ended", "nostreka-ended", "nostreka-finished-count", "nostreka-has-tabs",
-          "nostreka-status", "nostreka-pinned", "nostreka-offline-host", "hidden", "closing", "split-view", "split-view-group"],
+          "nostreka-status", "nostreka-pinned", "nostreka-unread", "pictureinpicture", "soundplaying", "sharing", "multiselected", "nostreka-offline-host", "hidden", "closing", "split-view", "split-view-group"],
       });
     } else door.remove();
     layout();
@@ -462,12 +589,10 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     for (const id of selected) if (!byId.has(id)) selected.delete(id);
     const filtered = !waiting && selected.size || "";
     const label = filtered ? filterLabel + " · " + filtered : filterLabel;
-    for (const b of [filterButton, filterToggle]) {
-      b.replaceChildren(icon("filter"), b === filterButton && filtered > 9 ? "9+" : filtered);
-      b.setAttribute("aria-label", label);
-      b.setAttribute("tooltiptext", label);
-      b.setAttribute("aria-pressed", !!filtered);
-    }
+    filterToggle.replaceChildren(icon("filter"), filtered);
+    filterToggle.setAttribute("aria-label", label);
+    filterToggle.setAttribute("tooltiptext", label);
+    filterToggle.setAttribute("aria-pressed", !!filtered);
     filterToggle.hidden = !!picking || all.length < 2;
     if (filterToggle.hidden) showChoices(false);
     if (select.length !== choices.length || choices.some((s, i) =>
@@ -605,7 +730,7 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
         b.setAttribute("tooltiptext", pl ? "Otwórz prywatny wątek" : "Open private thread");
         b.onclick = () => { hide(false); Promise.resolve(row.open()).catch(onError); };
         const line = element("div", "private-thread", b);
-        if (!row.space.archived && ["running", "waiting"].includes(row.status) && !row.tet && row.refs.length) {
+        if (!row.space.archived && row.stoppable && !row.tet && row.refs.length) {
           const cancel = element("button", "", pl ? "Zatrzymaj" : "Stop");
           cancel.onclick = () => stop(row.refs[0], row.spaceId).catch(onError);
           line.append(cancel);
@@ -630,10 +755,13 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
       highlight(heading, name, query, hit || row.tet ? undefined : row.searchTitle);
       const line = element("span", "sheet-line", heading, element("time", "", time));
       if ((!picking || sharing) && row.space) heading.after(marker(row.space));
+      const glyph = element("span", "glyph " + (row.tet ? "tet" : row.status || ""));
       if (!hit && row.unread) {
         const dot = element("span", "unread");
         dot.setAttribute("aria-label", pl ? "Nowa wiadomość" : "Unread message");
-        line.prepend(dot);
+        if (row.status === "background") glyph.append(dot);
+        else line.prepend(dot);
+        heading.classList.add("unread-title");
       }
       const sample = element("span", hit ? "passage" : "clip");
       highlight(sample, hit ? hit.text : draft || row.preview || (sharing ? "" : row.source) || "", query,
@@ -646,13 +774,14 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
         const source = [prefix, row.source].filter(Boolean).join(" · ");
         excerpt.prepend(element("span", "prefix", source + (sample.textContent ? " · " : "")));
       } else if (!hit && labels[state]) excerpt.prepend(element("span", "prefix " + state, labels[state]));
-      const glyph = element("span", "glyph " + (row.tet ? "tet" : row.status || ""));
-      if (!row.tet) glyph.append(icon(["waiting", "running"].includes(row.status) ? row.status : "chat"));
+      if (!row.tet) glyph.append(icon(["waiting", "running", "background"].includes(row.status) ? row.status : "chat"));
       const b = element("button", "sheet-row", glyph, element("span", "words", line, excerpt));
       b.type = "button";
       b.disabled = !!unavailable;
       b.dataset.key = key || (row.refs.length ? keyOf(row.refs[0]) : row.tet ? "tet" : "draft-" + count);
-      b.setAttribute("tooltiptext", [name, row.source].filter(Boolean).join(" · "));
+      const description = row.status === "background" && !sharing && row.background || labels[row.status];
+      if (description) b.setAttribute("aria-description", description);
+      b.setAttribute("tooltiptext", [name, row.source, description].filter(Boolean).join(" · "));
       b.onclick = async () => {
         if (b.disabled || !list.contains(b)) return;
         if (picking) return choose(row);
@@ -725,12 +854,12 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
   win.addEventListener("TabSelect", () => hide(false));
   win.addEventListener("unload", () => {
     observer.disconnect();
+    folders.disconnect();
     workspaces.removeChangeListeners(place);
     hide(false);
   }, { once: true });
   win.addEventListener("NostrekaFilesChanged", () => {
     spacesButton.hidden = !hasHome();
-    filterButton.hidden = spaces().length < 2;
     win.clearTimeout(update);
     update = win.setTimeout(() => {
       update = null;

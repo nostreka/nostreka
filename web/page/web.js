@@ -423,11 +423,12 @@ function recent() {
   } else {
     const pending = t("Waiting for you", "Czekają na Ciebie");
     const running = t("In progress", "W toku");
+    const background = t("Waiting in the background", "Czeka w tle");
     const latest = t("Recent", "Ostatnie");
-    const groups = new Map([pending, running, latest, archived].map(label => [label, []]));
+    const groups = new Map([pending, running, background, latest, archived].map(label => [label, []]));
     for (const row of nav.threads.filter(included)) {
       if (row.hiddenHelper) continue;
-      groups.get(row.waiting ? pending : row.archived ? archived : row.running ? running : latest).push(row);
+      groups.get(row.waiting ? pending : row.archived ? archived : row.running ? running : row.background ? background : latest).push(row);
     }
     for (const [label, rows] of groups) {
       if (!rows.length) continue;
@@ -473,14 +474,15 @@ function appendThreads(list, rows) {
       if ((threadId && threadId === (current.parentThreadId || current.threadId) && environmentId === current.environmentId) ||
           (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
       const host = nav.environments.find(h => h.environmentId === environmentId);
-      const status = row.waiting ? t("Waiting for your answer", "Czeka na odpowiedź") :
+      const status = row.waiting ? t("Waiting for you", "Czeka na Ciebie") :
+        row.background ? t("Waiting in the background", "Czeka w tle") :
         row.running ? t("Working", "W toku") : t("Finished", "Zakończono");
       if (space?.visibleToOthers === false) {
         b.append(el("span", "truncate", status));
         b.title = t("Open private thread", "Otwórz prywatny wątek");
         const line = el("div", "row private-thread", b);
         const target = threadId || row.liveThreadId;
-        if (row.running && target && host?.ready && !space.archived) {
+        if ((row.stoppable ?? row.running) && target && host?.ready && !space.archived) {
           line.append(button(t("Stop", "Zatrzymaj"), () => post("call", { id: view.id, method: "stopListedThread",
             params: { environmentId, threadId: target, spaceId } }, view.controller.signal)));
         }
@@ -494,16 +496,22 @@ function appendThreads(list, rows) {
       b.append(title);
       if (row.unread) {
         title.classList.add("unread");
-        b.append(el("span", "dot"));
+        if (!row.background) b.append(el("span", "dot"));
       }
       if (row.waiting) b.append(el("span", "waiting", "?"));
       else if (row.running) b.append(el("span", "working-ring"));
+      else if (row.background) b.append(el("span", "clock", icon("background"), row.unread && el("span", "dot")));
       else if (row.date) b.append(el("time", "", age(row.timestamp)));
-      const info = [(row.waiting || row.running) && status, row.unread && t("Unread", "Nieprzeczytane"),
+      const info = [(row.waiting || row.running || row.background) && status,
+        row.background && spaceId === "personal" && row.backgroundDescription,
+        row.background && !!row.lastRunEnded && t("Last run ended ", "Ostatni przebieg zakończony ") +
+          new Intl.RelativeTimeFormat(document.documentElement.lang || "en", { numeric: "auto" })
+            .format(-Math.max(0, Math.floor((Date.now() - row.lastRunEnded) / 60000)), "minute"),
+        row.unread && t("Unread", "Nieprzeczytane"),
         row.archived && archived].filter(Boolean).join(" · ");
       if (info) {
         b.title += " · " + info;
-        b.ariaLabel = b.title;
+        b.ariaDescription = info;
       }
       list.append(b);
       if (!waiting && b.ariaCurrent === "page" && (threadId || row.liveThreadId)) {

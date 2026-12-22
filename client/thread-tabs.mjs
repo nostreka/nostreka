@@ -108,7 +108,7 @@ export function threadTabs(host, notify) {
     for (const row of host.threads.values()) {
       if (row.parentId) add(row.parentId, { kind: "agent", childId: row.id,
         title: row.title || "Subagent",
-        live: row.live, status: row.status });
+        live: row.live, status: row.status, workState: row.workState });
     }
     // Preserve identity across unrelated shell deltas and never publish a
     // second update for a parent already in the current snapshot.

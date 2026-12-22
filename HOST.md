@@ -79,7 +79,7 @@ To turn off the integration, move the `claude` directory created above outside t
 
 ## Start a conversation
 
-Open **Fleet** at the bottom of the sidebar or from the **☰** menu beside the address bar. In **Hosts**, choose **Use this computer as a host**. Nostreka starts or reconnects to the local service at each launch. A previous local host keeps its projects and history. You can also run this first computer without signing in to Connect.
+Open **Fleet** at the bottom of the sidebar or from the **☰** menu beside it. In **Hosts**, choose **Use this computer as a host**. Nostreka starts or reconnects to the local service at each launch. A previous local host keeps its projects and history. You can also run this first computer without signing in to Connect.
 
 Press Ctrl+T or ⌘T and then Enter to open an empty draft. On the [web](#open-conversations-on-the-web), select **Threads** and then **+**. If several computers are available, select the computer under the title before the first send. Your text and attachments move with the draft. Check the project and model before sending. A new draft uses your project or personal default. If neither is available, choose a model.
 
@@ -103,7 +103,7 @@ In the installed browser, unlock Fleet and choose **Share with an agent…** in 
 
 Select **Tet** between **Spaces** and **Threads** or press `Ctrl+.` or `⌘.`. Tet starts in a popover. Press Escape, click outside it or switch tabs to dismiss it. Tet chooses a model automatically. The avatar shows when Tet is working, needs an answer, has an unread reply or is offline. A new question also brings up a prompt.
 
-Choose **Open in tab** for the full view or **Open in Split View** to put Tet beside the current page. The Tet button is the full view’s home in the sidebar. It lights up when Tet is selected. Tet’s face shows whether it is idle, thinking, working, waiting for you or offline, and the bubble beside it shows what the work is about. Use it or the shortcut to return to Tet’s tab set and focus the composer, even in a split. Zen still shows the split as a group and includes Tet in normal tab switching. Search results and attention prompts use the same view.
+Choose **Open in tab** for the full view or **Open in Split View** to put Tet beside the current page. The Tet button is the full view’s home in the sidebar. It lights up when Tet is selected. Tet’s face shows whether it is idle, thinking, working, waiting for you or offline, and the label beside it names the kind of work, such as **Calendar** or **Files**. Use it or the shortcut to return to Tet’s tab set and focus the composer, even in a split. Zen still shows the split as a group and includes Tet in normal tab switching. Search results and attention prompts use the same view.
 
 Closing Tet keeps the full view as your choice. The button reopens it. Choose **Shrink to popup** in Tet’s header to return to the popover and leave any companion page open. Your profile remembers your choice across restarts. Each window can have one full view and keeps it until you close or shrink it. Both views share your draft and any pending send.
 
@@ -127,7 +127,11 @@ Set up the provider on the computer that runs the agent. For example, install th
 
 ## Return to a conversation
 
-Open conversations and drafts appear under **Threads**, below your pins. Pages opened by an agent stay with their conversation. A page you share from **Tabs** moves under its conversation and returns to its previous position when detached. Your folders and split views stay together. Threads waiting for you move to the top. Select one to open the full conversation with the pending question or approval. Your message draft stays separate from the answer. After you answer, the thread returns to its previous position. A dot marks an unread result.
+Open conversations and drafts appear under **Threads**. Pinned tabs, folders and pages are below them under **Tabs**. Pages opened by an agent stay with their conversation. A page you share from **Tabs** moves under its conversation and returns to its previous position when detached. Your folders and split views stay together. Threads waiting for you move to the top. Select one to open the full conversation with the pending question or approval. Your message draft stays separate from the answer. After you answer, the thread returns to its previous position.
+
+The icon beside a thread shows its state. A spinning ring means an agent is working. A clock means the thread only waits for something in the background, such as a build or a watched pull request. Hover over it to see what it waits for and since when. A question mark means it needs you, and a dot marks an unread result.
+
+Hover over **Threads** or **Tabs** and choose **Clear** to close several at once. In **Tabs** it closes every page except the active one and any playing sound or in a call. In **Threads** it closes read conversations with no work left. Pinned items, folders and drafts stay. **Undo** brings everything back. In a narrow sidebar, right-click **Threads** instead.
 
 Select the question mark beside **Threads** to see **Waiting for you** across all Spaces. Each thread with a pending question or approval counts once. Select it to answer in the original conversation. An open task with a `needs-decision` label or a closure proposal counts once. Select it to see the details. Remove the label or close the task in Tasks to clear a labeled decision. The home checks up to 100 labeled tasks every minute. The sidebar shows **9+** for counts above nine. Hover over the count for the full number. A **+** in the tooltip means the task list is incomplete or unavailable. Hidden Spaces contribute to the count without showing titles or Space markers. Select the count again to restore your Space filter.
 
@@ -135,7 +139,7 @@ Select **Threads** or press Ctrl+K or ⌘K in a conversation. Search by title or
 
 When you reopen a thread, Nostreka shows any question or approval request waiting for you. Otherwise it jumps to the first unread reply. Reaching the bottom of the visible conversation marks it as read on the host.
 
-While a job is working or waiting for you, its tab stays visible. Closing an idle conversation moves it to **Settled** on the host. Press Ctrl+Shift+T or ⌘⇧T to undo the close. Your unsent reply stays on this computer.
+While a job is working or waiting, its tab stays visible. If an agent finished but left a command running, such as a development server, closing would stop that command. Right-click the thread and choose **Settle thread and stop its command** to do that. Closing an idle conversation moves it to **Settled** on the host. Press Ctrl+Shift+T or ⌘⇧T to undo the close. Your unsent reply stays on this computer.
 
 Choose **Threads** in the new tab field to browse conversations or type part of a title. Active conversations come first, followed by Settled and Archived. After 30 days without changes, a settled conversation appears under **Archived**. The browser groups these results locally and leaves the host’s retention and sharing settings alone. Reopening a result resumes the same conversation.
 
@@ -179,7 +183,7 @@ A reaction stays with the original message. It starts no work and grants no perm
 
 ## Thread tabs
 
-Select a conversation to read the main thread. Expand its arrow in the sidebar or choose **Thread tabs** in the conversation. On the web the same list opens beside the messages. New items leave the current page in place. Select a subagent to open its conversation. You can follow its work, open its files, send messages and answer requests there. Delegated subagents keep their assigned model. For a read-only subagent managed by its provider, message the parent thread instead. Finished subagents fold away under a count. Closing a child view leaves the agent running.
+Select a conversation to read the main thread. Hover over it in the sidebar and select the arrow, or choose **Thread tabs** in the conversation. On the web the same list opens beside the messages. New items leave the current page in place. Select a subagent to open its conversation. You can follow its work, open its files, send messages and answer requests there. Delegated subagents keep their assigned model. For a read-only subagent managed by its provider, message the parent thread instead. Finished subagents fold away under a count. Closing a child view leaves the agent running.
 
 Open a file link to preview it. The next file replaces that preview unless you pin it. On desktop you can also double-click the temporary tab to keep it. File references stay with the client. The host checks access whenever you reopen a file.
 

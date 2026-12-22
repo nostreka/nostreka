@@ -20,7 +20,7 @@ const editable = (el) =>
   (el.localName === "input" &&
     ["text", "search", "email", "url", "tel", "number"].includes(el.type));
 
-const optionDisabled = (option) => option.disabled || !!option.closest("optgroup")?.disabled;
+const optionDisabled = (option) => option.matches(":disabled");
 const optionShown = (option) =>
   [option, option.closest("optgroup")].every(
     (el) => !el || el.ownerDocument.defaultView.getComputedStyle(el).display !== "none"
@@ -45,12 +45,27 @@ function optionList(select, limit) {
 
 // A value wins over a label. Duplicates in a single select resolve to one option,
 // keeping the current one when it already matches.
-function matchingOptions(select, wanted) {
+function chooseOptions(select, values) {
+  const wanted = new Set(values);
+  if (select.matches(":disabled") || (!select.multiple && wanted.size > 1)) return null;
   const options = Array.from(select.options);
-  let matches = options.filter((o) => o.value === wanted);
-  if (!matches.length) matches = options.filter((o) => o.label === wanted && optionShown(o));
-  matches = matches.filter((o) => !optionDisabled(o));
-  return select.multiple ? matches : matches.filter((o) => o.selected).concat(matches).slice(0, 1);
+  const chosen = new Set();
+  for (const value of wanted) {
+    let matches = options.filter((o) => o.value === value);
+    if (!matches.length) matches = options.filter((o) => o.label === value && optionShown(o));
+    const enabled = matches.filter((o) => !optionDisabled(o));
+    if (!enabled.length) return null;
+    if (select.multiple) for (const option of enabled) chosen.add(option);
+    else chosen.add(enabled.find((o) => o.selected) ?? enabled[0]);
+  }
+  if (options.every((o) => o.selected === chosen.has(o))) return false;
+  if (select.multiple) {
+    for (const option of options) option.selected = chosen.has(option);
+  } else {
+    // Deselecting the last option directly makes Gecko reselect the first.
+    select.selectedIndex = options.findIndex((o) => chosen.has(o));
+  }
+  return true;
 }
 
 function typeInEditor(el, { clear, text }) {
@@ -237,15 +252,9 @@ export class NostrekaPageChild extends JSWindowActorChild {
       if (editingHost(el)) return typeInEditor(el, input) ? {} : null;
       el.value = (input.clear ? "" : el.value) + input.text;
     } else if (name === "select" && el.localName === "select" && Array.isArray(input.values)) {
-      const matches = [...new Set(input.values)].map((wanted) => matchingOptions(el, wanted));
-      if ((!el.multiple && matches.length > 1) || matches.some((found) => !found.length)) return null;
-      const chosen = new Set(matches.flat());
-      const options = Array.from(el.options);
-      const before = options.map((o) => o.selected);
-      for (const option of options)
-        if (option.selected !== chosen.has(option)) option.selected = chosen.has(option);
-      if (options.every((o, i) => o.selected === before[i]))
-        return { selected: Array.from(el.selectedOptions, (o) => o.value) };
+      const changed = chooseOptions(el, input.values);
+      if (changed === null) return null;
+      if (!changed) return { selected: Array.from(el.selectedOptions, (o) => o.value) };
     } else return null;
     for (const type of ["input", "change"])
       el.dispatchEvent(new win.Event(type, { bubbles: true }));

@@ -394,15 +394,12 @@ test("a shared tab lists dropdown options and selects them by value or label", a
       getAttribute: attribute => attribute === "aria-label" ? name : null,
       dispatchEvent: event => events.push(event.type),
       get selectedOptions() { return this.options.filter(option => option.selected); },
+      set selectedIndex(index) { this.options.forEach((o, i) => { o.selected = i === index; }); },
     };
-    select.options = items.map(([value, label, { selected = false, group, ...state } = {}]) => ({
-      value, label, disabled: false, ownerDocument: doc, ...state,
+    select.options = items.map(([value, label, { group, ...state } = {}]) => ({
+      value, label, selected: false, ownerDocument: doc, ...state,
       closest: () => group && { ownerDocument: doc, ...group },
-      get selected() { return selected; },
-      set selected(on) {
-        if (on && !multiple) for (const option of select.options) option.selected = false;
-        selected = on;
-      },
+      matches: selector => selector === ":disabled" && (state.disabled || group?.disabled),
     }));
     return select;
   };
@@ -439,9 +436,11 @@ test("a shared tab lists dropdown options and selects them by value or label", a
   assert.deepEqual(await pick(0, "Small"), [["Small"], [4], sent]);
   for (const values of [["Medium sold out"], ["x"], ["Grouped"], ["Secret"], ["missing"], ["s", "m"]])
     assert.deepEqual(await pick(0, ...values), [null, [4], []]);
+  assert.deepEqual(await pick(0), [[], [], sent]);
+  assert.deepEqual(await pick(0), [[], [], []]);
   assert.deepEqual(await pick(1, "Banana", "c"), [["b", "c"], [1, 2], sent]);
   assert.deepEqual(await pick(1, "c", "b"), [["b", "c"], [1, 2], []]);
   assert.deepEqual(await pick(1), [[], [], sent]);
   await send("snapshot");
-  assert.deepEqual(await pick(0, "s"), [null, [4], []]);
+  assert.deepEqual(await pick(0, "s"), [null, [], []]);
 });

@@ -51,8 +51,9 @@ What the person asks you to remember or confirms is their own statement: keep it
 when they call it fictional, hypothetical or an example. Add a claim for every fact they ask you to remember,
 to the end of a long list. A request not to keep one item leaves out that item only. Set asked when the
 person asked you to remember, note or keep the claim in mind, in any wording ("zapamiętaj", "zanotuj",
-"miej na uwadze", "od teraz pamiętaj"), or confirmed it. Always keep the person's own name and how they
-want to be addressed on about, however briefly or in passing they say it, and set asked for it.
+"miej na uwadze", "od teraz pamiętaj"), or confirmed it. When the person gives their own name or how they
+want to be addressed, keep it on about, however briefly or in passing they say it, and set asked for it.
+Never write a claim about what they did not say, such as a missing name.
 If a record lists withdrawn claims, the person removed them from memory: never add them again from that
 record, in any wording. A record with review was read before and its claims are already kept: add only what the
 person asked to keep and is still missing, never again a fact the pages hold in any wording.

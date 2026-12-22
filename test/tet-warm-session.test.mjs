@@ -468,51 +468,51 @@ test("memory reads a request to remember at once and tells Tet whether it is kep
   assert.equal(await say("Zapamiętaj, że grządki są za szopą.", garden.id), "off");
 });
 
-// A full page silently dropped the claim the person asked to remember and still marked the message as read.
-test("a claim that does not fit waits for room and never displaces an asked claim", async t => {
+// A merge of claims without a new message stopped the reader for good, and one rejected answer held back every later
+// message. A merge must land, and a bad answer must hold back only its own message, which is read again later.
+test("a merge lands and a rejected answer holds back only its own message", async t => {
   using db = new DatabaseSync(":memory:");
   let now = Date.parse("2026-12-18T14:25:42Z");
   const h = makeHarness(db, { clock: () => now, config: { allowBackgroundInference: true } });
   const agent = h.makeAgent();
   t.after(() => agent.close());
   const { pages } = agent;
+  const warn = t.mock.method(console, "warn", () => {});
   const note = text => h.lib.importConversation({ source: "chatgpt", environmentId: "home", threadId: randomUUID(), title: "Notatki",
     messages: [{ role: "user", author: "You", id: randomUUID(), text, createdAt: new Date(now).toJSON() }] });
-  const inputs = [], answers = [];
-  h.home.client.rpc = async (_, { prompt }) => {
-    inputs.push(JSON.parse(prompt.split("\n").at(-1)));
-    return { output: answers.shift()(inputs.at(-1)) };
-  };
-  const claim = (text, asked, evidence) => ({ page: "current", text, tentative: false, asked, evidence });
-  const filler = "ą".repeat(190);
-  note("Zapamiętaj, że w piątki odbieram Stasia. Remontuję łazienkę, sadzę ogród i naprawiam rower.");
-  answers.push(({ records: [r] }) => ({ remove: [], add: [claim("Odbierasz Stasia w piątki. " + filler, true, [r.number]),
-    ...["Remontujesz łazienkę. ", "Sadzisz ogród. ", "Naprawiasz rower. "].map(text => claim(text + filler, false, [r.number]))] }));
-  await pages.sync();
+  let reply;
+  h.home.client.rpc = async (_, { prompt }) => ({ output: reply(JSON.parse(prompt.split("\n").at(-1))) });
+  const claim = (page, text, asked, evidence) => ({ page, text, tentative: false, asked, evidence });
+  const texts = () => pages.view("personal").claims.map(c => c.text);
   const seen = () => db.prepare("SELECT count(*) n FROM tet_memory_seen").get().n;
-  const topics = () => pages.view("personal").claims.map(c => c.text.split(".")[0]);
-  const read = seen();
-  assert.deepEqual(topics(), ["Odbierasz Stasia w piątki", "Remontujesz łazienkę", "Sadzisz ogród", "Naprawiasz rower"]);
 
-  note("Zapamiętaj, że Staś ma pianino w środy.");
-  const piano = number => claim("Staś ma pianino w środy. " + "ą".repeat(80), true, [number]);
-  answers.push(({ records: [r] }) => ({ remove: [], add: [piano(r.number)] }),
-    ({ records: [r] }) => ({ remove: [{ number: 1, reason: "room" }], add: [piano(r.number)] }));
+  note("Zapamiętaj, że w piątki odbieram Stasia, a w środy Staś ma pianino. Remontuję łazienkę.");
+  reply = ({ records: [r] }) => ({ remove: [], add: [claim("current", "Odbierasz Stasia w piątki.", true, [r.number]),
+    claim("current", "Staś ma pianino w środy.", true, [r.number]), claim("current", "Remontujesz łazienkę.", false, [r.number])] });
   await pages.sync();
-  // Evicting the asked claim would have made room, but only for another asked claim while inferred ones stay.
-  assert.equal(seen(), read);
-  assert.deepEqual(topics(), ["Odbierasz Stasia w piątki", "Remontujesz łazienkę", "Sadzisz ogród", "Naprawiasz rower"]);
-  assert.equal(inputs[1].pages.current.budget, 1750);
-  assert.ok(inputs[1].pages.current.bytes > 1600);
-  assert.equal(inputs[1].rejected, undefined);
-  assert.deepEqual(inputs[2].rejected.over.map(o => o.page), ["current"]);
+  const read = seen();
+
+  note("Zapamiętaj, że Kuba ma 6 lat.");
+  note("Zapamiętaj, że Teresa ma urodziny 14 maja.");
+  // Any batch with Kuba gets an answer citing a record that does not exist.
+  reply = ({ records }) => records.some(r => r.data.includes("Kuba")) ? { remove: [], add: [claim("about", "Kuba ma 6 lat.", true, [99])] } : {
+    remove: [{ number: 1, reason: "room" }, { number: 2, reason: "room" }],
+    add: [claim("current", "Odbierasz Stasia w piątki, a w środy Staś ma pianino.", false, [1, 2]),
+      claim("current", "Remontujesz łazienkę w tym roku.", false, [3]), claim("about", "Teresa ma urodziny 14 maja.", true, [records[0].number])],
+  };
+  await pages.sync();
+  assert.deepEqual(texts(), ["Remontujesz łazienkę.", "Odbierasz Stasia w piątki, a w środy Staś ma pianino.", "Teresa ma urodziny 14 maja."]);
+  assert.ok(pages.view("personal").claims[1].asked);
+  assert.equal(seen(), read + 1);
+  assert.equal(pages.state("personal"), "delayed");
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments[0]), ["Tet memory: maintenance deferred (answer rejected)."]);
 
   now += 5 * 60_000;
-  answers.push(({ records: [r] }) => ({ remove: [{ number: 2, reason: "room" }], add: [piano(r.number)] }));
+  reply = ({ records: [r] }) => ({ remove: [], add: [claim("about", "Kuba ma 6 lat.", true, [r.number])] });
   await pages.sync();
-  assert.equal(seen(), read + 1);
-  assert.deepEqual(topics(), ["Odbierasz Stasia w piątki", "Sadzisz ogród", "Naprawiasz rower", "Staś ma pianino w środy"]);
-  assert.ok(pages.view("personal").claims.at(-1).asked);
+  assert.equal(seen(), read + 2);
+  assert.equal(texts().at(-1), "Kuba ma 6 lat.");
+  assert.equal(pages.state("personal"), "current");
 });
 
 // An idea told on a private source must never show a passage or anything derived from it once that Space is hidden, even

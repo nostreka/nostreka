@@ -24,9 +24,10 @@ export function showMemory() {
   const removed = new Map();
   let baseline, last, requestId = 0;
 
-  async function change(params) {
+  async function change(params, confirm) {
     const current = ++requestId;
     const result = await request("memoryPages", params);
+    confirm?.(result);
     if (box.open && current === requestId) render(result);
   }
 
@@ -59,14 +60,13 @@ export function showMemory() {
     if (unavailable) row.append(el("small", "", t("Source temporarily unavailable.", "Źródło jest chwilowo niedostępne.")));
     // Removal needs no model, so it works even where memory updates are off.
     const remove = button(t("Remove", "Usuń"), async () => {
-      const page = last.claims.filter(c => c.page === claim.page);
-      removed.set(id, { claim, position: page.findIndex(c => c.id === id) });
-      try {
-        await change({ remove: id });
-      } catch (error) {
-        removed.delete(id);
-        throw error;
-      }
+      const position = last.claims.filter(c => c.page === claim.page).findIndex(c => c.id === id);
+      // An older home answers with the entry still in place.
+      await change({ remove: id }, result => {
+        if (result.claims.some(c => c.id === id)) throw Error(t("Update Tet’s home to remove entries here.",
+          "Zaktualizuj dom Teta, aby usuwać tu wpisy."));
+        removed.set(id, { claim, position });
+      });
     });
     const controls = el("div", "row wrap", ...links, el("span", "grow"));
     row.append(controls);

@@ -666,8 +666,8 @@ test("removing a memory entry applies at once, survives a rebuild from the same 
   const { home, tet } = guidanceHome(t);
   const lib = createLibrary(home.db);
   const text = "Podlewasz pomidory we wtorki.";
-  const say = (threadId, words) => lib.importConversation({ source: "chatgpt", environmentId: "home", threadId, title: "Ogród",
-    messages: [{ role: "user", author: "You", id: threadId, text: words, createdAt: "2026-04-04T11:00:00Z" }] });
+  const say = (threadId, words, createdAt = "2026-04-04T11:00:00Z") => lib.importConversation({ source: "chatgpt", environmentId: "home",
+    threadId, title: "Ogród", messages: [{ role: "user", author: "You", id: threadId, text: words, createdAt }] });
   say("first", "Zapamiętaj, że podlewam pomidory we wtorki.");
   const ideas = createIdeas(home.db, Date.now);
   const inputs = [];
@@ -698,9 +698,10 @@ test("removing a memory entry applies at once, survives a rebuild from the same 
   assert.deepEqual(inputs.at(-1).records.map(r => r.withdrawn), [[text]]);
   assert.deepEqual((await memory({})).claims, []);
   assert.deepEqual((await memory({ restore: claim.id })).claims, [claim]);
-  await memory({ remove: claim.id });
+  // An older client asks for the removal as a correction without replacement text.
+  assert.deepEqual((await memory({ id: claim.id, replacement: null, language: "pl" })).claims, []);
   // A later request to remember the same fact counts again, as its own entry.
-  say("again", "Jednak zapamiętaj, że podlewam pomidory we wtorki.");
+  say("again", "Jednak zapamiętaj, że podlewam pomidory we wtorki.", new Date(Date.now() + 1000).toJSON());
   await pass();
   const [again] = (await memory({})).claims;
   assert.equal(again.text, text);

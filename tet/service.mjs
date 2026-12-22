@@ -615,13 +615,15 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         // Removing an entry and undoing that need no model and send nothing to the conversation.
         if (p.restore !== undefined) assistant.pages.restore(s, p.restore);
         const visible = () => assistant.pages.view(s, { forOwner: true });
-        if (p.remove !== undefined) {
-          if (!visible().claims.some(c => c.id === p.remove)) fail(409, "Memory changed.");
-          assistant.pages.withdraw(p.remove);
+        // Older clients ask for a removal as a correction without replacement text.
+        const removal = p.remove ?? (p.replacement === null ? p.id : undefined);
+        if (removal !== undefined) {
+          if (!visible().claims.some(c => c.id === removal)) fail(409, "Memory changed.");
+          assistant.pages.withdraw(removal);
         }
         const { claims, revision } = visible();
         const canCorrect = assistant.pages.canCorrect(s);
-        if (p.id !== undefined) {
+        if (p.id !== undefined && removal === undefined) {
           if (!canCorrect) fail(403, "Memory updates unavailable.");
           const claim = claims.find(c => c.id === p.id);
           if (!claim) fail(409, "Memory changed.");

@@ -12,6 +12,7 @@ import { connectHome, followContact, spaceFileMethods, spaceFileReads, tetReques
 import { allowedModes, inspect, modelLabel } from "./inspection.mjs";
 import { follow } from "./thread.mjs";
 import { matchMediaTab, openDevice } from "./thread-tabs.mjs";
+import { closeRemoteTab, remoteViewer } from "./browser-service.mjs";
 import { mediaSession } from "./thread-media.mjs";
 import { excerpt, searchQuery, searchThreads } from "./search.mjs";
 import { AUTO_TIERS, availableMode, modeChoice, picker } from "./models.mjs";
@@ -62,6 +63,81 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   const views = new Map();
   const warmed = new Map();
   const editors = new Map();
+  const browserHosts = new Map();
+  const redialing = new Map();
+  const browserWaiters = new Set();
+  function setBrowserHost(id, entry, routeId, revoked = false) {
+    const previous = browserHosts.get(id);
+    const route = previous?.route.id ?? redialing.get(id);
+    if (!entry && route && route !== routeId) return;
+    previous?.stop.abort(revoked ? "revoked" : undefined);
+    browserHosts.delete(id);
+    if (entry && native) {
+      const stop = new AbortController();
+      browserHosts.set(id, { ...entry, stop, signal: stop.signal });
+    }
+    if (entry || revoked) {
+      redialing.delete(id);
+      for (const ready of browserWaiters) ready(id, revoked);
+    } else if (previous) redialing.set(id, routeId);
+  }
+  // An unknown destination may have no grant. A previously active route,
+  // however, redials until its next handshake or withdrawal. Keep just the
+  // pending open, never the old viewer's commands or pixels.
+  async function browserHost(id, signal) {
+    signal.throwIfAborted();
+    if (!browserHosts.has(id)) {
+      const { promise, resolve } = Promise.withResolvers();
+      const ready = (host, revoked) => { if (host === id) resolve(revoked); };
+      browserWaiters.add(ready);
+      signal.addEventListener("abort", resolve, { once: true });
+      const timer = redialing.has(id) ? undefined : setTimeout(resolve, 10000);
+      const revoked = await promise;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", resolve);
+      browserWaiters.delete(ready);
+      signal.throwIfAborted();
+      if (revoked) fail(403, "Browser access ended.");
+    }
+    return browserHosts.get(id);
+  }
+  // Native Fleet settings only. This never goes through a conversation's call API.
+  async function browserAdmin(method, { host, routeId, tab, worker, generation, tabSet, liveTabs }) {
+    const service = browserHosts.get(host);
+    if (!service || service.route.id !== routeId || service.info.scope !== "owner")
+      fail(403, "Browser access unavailable.");
+    async function request(body) {
+      service.signal.throwIfAborted();
+      const { meta } = await service.client.call(body);
+      service.signal.throwIfAborted();
+      if (meta.refused) fail(503, "Browser unavailable.");
+      return meta;
+    }
+    if (method === "browserCloseTab") {
+      if (worker !== service.info.worker || !tab || !Number.isSafeInteger(generation))
+        fail(409, "Tab changed.");
+      const result = await request({ op: "close", tab, worker, generation });
+      if (!result.closed) fail(409, "Tab changed.");
+      return result;
+    }
+    if (method === "browserStatus") {
+      // Bracket the maintenance snapshot so a same-count replacement cannot
+      // bind the displayed inventory to a different restart token.
+      const before = await request({ op: "catalog" });
+      const status = await request({ op: "status" });
+      const { tabs } = await request({ op: "catalog" });
+      const ids = rows => rows.map(row => row.tab).sort();
+      const stable = tabs.length === status.liveTabs && JSON.stringify(ids(before.tabs)) === JSON.stringify(ids(tabs));
+      return { ...status, tabs, tabSet: stable ? status.tabSet : null };
+    }
+    if (method !== "browserUpdate" && method !== "browserRestart") fail(400, "Invalid Browser action.");
+    const status = await request({ op: "status" });
+    if (status.managedImage !== false) fail(403, "Managed Browser.");
+    if (method === "browserUpdate") return request({ op: "update" });
+    if (!/^[a-f0-9]{64}$/.test(tabSet) || status.tabSet !== tabSet || status.liveTabs !== liveTabs ||
+        status.pendingOpens !== 0 || status.draining !== false) return { accepted: false };
+    return request({ op: "restart", tabSet });
+  }
   const storageHosts = new Map();
   const storageMeta = new Map();
   const placement = new Map();
@@ -486,6 +562,17 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       .toSorted((a, b) => a.closed - b.closed);
   }
 
+  // An open native tab can outlive the work-host connection and its empty
+  // first snapshot. Only reuse the descriptor already verified by Browser.
+  function heldBrowser(v, host) {
+    const saved = v.browserTab;
+    if (!saved || !granted(host) || saved.threadId !== v.ref?.threadId || saved.environmentId !== v.environmentId ||
+        saved.tab.remoteBrowser.peer !== host.browserOperator || saved.routeId !== host.routeId ||
+        v.live.archived || v.live.error || readOnly(v)) return;
+    if (!host.ready || host.suspended || !v.stream?.projection()?.thread || host.threadTabs?.pending)
+      return saved.tab;
+  }
+
   function state(v) {
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
@@ -517,14 +604,22 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       if (!worker?.ready || !granted(worker) || (worker.mediaAllowed && !worker.mediaAllowed())) return [];
       return (worker.threads.get(job.threadId)?.tabs ?? []).filter(t => t.kind === "preview").map(t => ({ ...t, job }));
     });
-    const threadTabs = current && !current.settledAt ? current.tabs ?? [] : pages?.length ? pages : undefined;
+    const held = heldBrowser(v, host);
+    const connectedTab = !!(held && v.threadTab);
+    const threadTabs = held ? [held] :
+      current && !current.settledAt ? current.tabs ?? [] : pages?.length ? pages : undefined;
+    if (v.browserTab) {
+      const current = matchMediaTab(threadTabs, v.browserTab.tab);
+      if (!current?.remoteBrowser || current.remoteBrowserState === "expired") v.browserTab = undefined;
+    }
     if (v.viewer) {
       const tab = matchMediaTab(threadTabs, v.viewer.tab);
-      if (!tab || tab.openedAt !== v.viewer.tab.openedAt || tab.sessionThreadId !== v.viewer.tab.sessionThreadId) stopViewer(v);
+      if (!tab || tab.remoteBrowserState === "expired" || tab.openedAt !== v.viewer.tab.openedAt ||
+          tab.sessionThreadId !== v.viewer.tab.sessionThreadId) stopViewer(v);
     }
     const projectId = v.ref && live.projectId !== undefined ? live.projectId : v.projectId;
     return {
-      ...live, ...v.panel, inspectable, workLog: inspectable ? live.workLog : undefined, canFork: owner,
+      ...live, ...v.panel, inspectable: inspectable || connectedTab, workLog: inspectable ? live.workLog : undefined, canFork: owner,
       threadTabs, threadTab: v.threadTab, parentThreadId: v.parentThreadId, nativeTabs: !!native, jobThreads: jobThreads || undefined,
       readRevision: threadRead(v)?.revision,
       matters,
@@ -548,7 +643,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       projectId, project: host?.projects.find(p => p.id === projectId)?.title || (v.originRef?.source === "backup" ? "Nostreka" : archive ? "ChatGPT" : "No project"),
       contactOnly: v.contactOnly, guidanceTargets: guidanceTargets(v, host),
       offline: (v.contactOnly ? !catalog?.available || v.contactOffline :
-        !(homeConfig?.remote && (v.mode === "spaces" || archive)) && !host?.ready) ||
+        !connectedTab && !(homeConfig?.remote && (v.mode === "spaces" || archive)) && !host?.ready) ||
         !!(needsHome(v) && (!catalog || homeOffline)), readOnly: readOnly(v), continuable: continuable(v) || undefined,
       homeOffline: !!(homeOffline && needsHome(v)), guidanceOffline: homeOffline || !!editorFor(v)?.offline,
       canManageStorage: v.mode === "spaces" && canManageStorage(v),
@@ -1535,14 +1630,20 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   // live tab before sending input or returning pixels from an outstanding read.
   async function media(v, method, params, transfer) {
     const requestSignal = transfer?.signal;
-    const host = online(hosts, v.environmentId);
-    const threadId = v.ref?.threadId;
     const viewer = v.viewer;
+    const attached = viewer?.tab.remoteBrowser && viewer.id === params.id &&
+      ["threadMediaRead", "threadMediaSend", "threadMediaClose", "separateThreadTab"].includes(method);
+    const reopening = method === "threadMediaOpen" && heldBrowser(v, hosts.get(v.environmentId));
+    const host = attached || reopening ? hosts.get(v.environmentId) : online(hosts, v.environmentId);
+    const threadId = v.ref?.threadId;
     function current() {
       ensure(v);
-      const row = host.threads.get(threadId);
-      if (!ownsConversation(v, host) || hosts.get(v.environmentId) !== host || row.settledAt ||
-          threadId !== v.ref?.threadId || (host.mediaAllowed && !host.mediaAllowed()))
+      const live = hosts.get(v.environmentId);
+      const held = (attached || reopening) && heldBrowser(v, live);
+      if (held) return [held];
+      const row = live?.threads.get(threadId);
+      if (!ownsConversation(v, live) || (!attached && !reopening && live !== host) || row.settledAt ||
+          threadId !== v.ref?.threadId || (live.mediaAllowed && !live.mediaAllowed()))
         fail(403, "Thread access ended.");
       return row.tabs;
     }
@@ -1598,7 +1699,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       return;
     }
     if (!threadId || params.threadId !== threadId) fail(409, "Conversation changed.");
-    const signals = [v.cancel.signal, host.controller.signal];
+    const signals = reopening ? [v.cancel.signal] : [v.cancel.signal, host.controller.signal];
     if (host.mediaAllowed && host.threadReadSignal) signals.push(host.threadReadSignal);
     if (method === "threadDeviceOpen") {
       if (requestSignal) signals.push(requestSignal);
@@ -1608,7 +1709,16 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     }
     const tab = matchMediaTab(tabs, params.tab);
     if (!tab || (v.threadTab && !matchMediaTab([tab], v.threadTab))) fail(404, "Tab unavailable.");
+    const remote = tab.remoteBrowser;
+    if (remote && (!native || remote.tab !== tab.tabId || remote.peer !== host.browserOperator ||
+        (!reopening && remote.thread !== threadId && host.threads.get(remote.thread)?.parentId !== threadId)))
+      fail(403, "Browser tab does not belong to this conversation.");
+    if (remote && tab.remoteBrowserState === "expired") fail(410, "This remote tab has expired.");
     if (method === "threadSessionClose") {
+      if (remote) {
+        await closeRemoteTab(browserHosts.get(remote.browser), remote, host.environmentId);
+        return;
+      }
       if (tab.kind === "device" && (tab.openedAt !== params.tab.openedAt || tab.sessionThreadId !== params.tab.sessionThreadId))
         fail(409, "Device session changed.");
       const { tabId, hostId, deviceId } = tab;
@@ -1618,12 +1728,15 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     }
     stopViewer(v);
     const stop = new AbortController();
-    const signal = AbortSignal.any([...signals, stop.signal]);
-    const next = v.viewer = { id: randomUUID(), tab, signal, stop, reads: 0, sequence: 0, tail: Promise.resolve() };
+    const signal = AbortSignal.any(remote ? [v.cancel.signal, stop.signal] : [...signals, stop.signal]);
+    const next = v.viewer = { id: randomUUID(), tab, threadId, environmentId: host.environmentId, signal, stop, reads: 0, sequence: 0, tail: Promise.resolve() };
     try {
-      next.session = await mediaSession(host, threadId, tab, signal, params.size, params.render);
+      next.session = remote
+        ? await remoteViewer(await browserHost(remote.browser, signal), remote, host.environmentId, signal)
+        : await mediaSession(host, threadId, tab, signal, params.size, params.render);
       signal.throwIfAborted();
       if (v.viewer !== next || !matchMediaTab(current(), tab)) fail(409, "Viewer changed.");
+      if (remote && v.threadTab) v.browserTab = { tab, threadId, environmentId: host.environmentId, routeId: host.routeId };
       if (tab.attention) host.threadTabs?.viewed(tab.tabId);
       // The portal and its work host can run different versions.
       return { id: next.id, pipelined: tab.kind === "preview" };
@@ -2249,5 +2362,5 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     for (const id of editors.keys()) setGuidance(id, null);
     home?.close();
   }
-  return { routingSettings, setHome, setStorageHost, suspendStorageHost, setStandalone, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, stopListedThread, resolveIntegrationAction, dispose };
+  return { routingSettings, setHome, setBrowserHost, browserAdmin, setStorageHost, suspendStorageHost, setStandalone, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, stopListedThread, resolveIntegrationAction, dispose };
 }

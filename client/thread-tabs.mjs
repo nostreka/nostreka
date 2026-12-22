@@ -5,7 +5,7 @@ import { PREVIEW_ZOOM_LEVELS, WS_METHODS } from "@seszat/contracts";
 import { isEnvironmentAuthorizationError } from "@seszat/sdk";
 import { fail } from "../shared/seszat.mjs";
 
-function previewTab({ tabId, navStatus, revealRequest }, seen) {
+function previewTab({ tabId, navStatus, revealRequest, remoteBrowser, remoteBrowserState }, seen) {
   // URLs can contain login challenges or tokens. Do not copy them into the
   // sidebar, search index or saved view when a site has no title yet.
   let origin;
@@ -14,7 +14,7 @@ function previewTab({ tabId, navStatus, revealRequest }, seen) {
     if (url.protocol === "https:" || url.protocol === "http:") origin = url.origin;
   } catch {}
   const title = navStatus.title;
-  return { kind: "preview", tabId, origin,
+  return { kind: "preview", tabId, origin, ...(remoteBrowser && { remoteBrowser, remoteBrowserState }),
     title: title && !/^https?:\/\//i.test(title) ? title : origin || "Browser",
     attention: revealRequest?.force === true && revealRequest.id !== seen };
 }
@@ -52,10 +52,12 @@ export function threadTabs(host, notify) {
   const { client, controller: { signal } } = host;
   const previews = new Map(), changes = new Map(), seen = new Map();
   const viewers = new Set();
+  let shellPending = true, previewsPending = !!host.config.environment.capabilities.serverBrowser;
   let sessions = [];
   let previous = new Map();
 
   function refresh(updates) {
+    if (updates) shellPending = false;
     const grouped = new Map();
     function add(id, tab) {
       const row = host.threads.get(id);
@@ -70,7 +72,7 @@ export function threadTabs(host, notify) {
     for (const preview of previews.values()) {
       if (preview.runtime !== "server") continue;
       // Background automation belongs in the list without taking focus.
-      if (preview.reveal === false && !preview.automationOwner) {
+      if (preview.reveal === false && !preview.automationOwner && !preview.remoteBrowser) {
         const opener = previews.get(preview.openerTabId);
         if (!opener || opener.threadId !== preview.threadId || opener.reveal === false) continue;
       }
@@ -182,6 +184,11 @@ export function threadTabs(host, notify) {
     for (const row of snapshot.sessions) previews.set(row.tabId, row);
     for (const id of seen.keys()) if (!previews.has(id)) seen.delete(id);
     refresh();
+    // A native Browser tab may be waiting for a row absent from this snapshot.
+    if (previewsPending) {
+      previewsPending = false;
+      if (!shellPending) notify([]);
+    }
     while (!stop.aborted) {
       const { value: event, done } = await pending;
       if (stop.aborted || done || event.serverEpoch !== snapshot.serverEpoch || event.revision > revision + 1) return;
@@ -219,7 +226,13 @@ export function threadTabs(host, notify) {
       const attempt = new AbortController();
       try { await observe(AbortSignal.any([signal, attempt.signal])); }
       catch (error) {
-        if (signal.aborted || isEnvironmentAuthorizationError(error) || [401, 403, 404].includes(error?.status)) break;
+        if (signal.aborted || isEnvironmentAuthorizationError(error) || [401, 403, 404].includes(error?.status)) {
+          if (!signal.aborted && observe === observePreviews && previewsPending) {
+            previewsPending = false;
+            notify([]);
+          }
+          break;
+        }
       } finally {
         attempt.abort();
         if (observe === observePreviews) previews.clear();
@@ -233,5 +246,5 @@ export function threadTabs(host, notify) {
     void watch(observePreviews);
     void watch(observeDevices);
   }
-  return { refresh, edited, viewed, watchNavigation, zoom };
+  return { refresh, edited, viewed, watchNavigation, zoom, get pending() { return shellPending || previewsPending; } };
 }

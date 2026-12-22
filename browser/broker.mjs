@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: MPL-2.0
+import { createHash } from "node:crypto";
+import { browserProtocol, serveBrowser, validRequest } from "../shared/browser-protocol.mjs";
+
+const refused = reason => ({ meta: { refused: reason } });
+const name = value => typeof value === "string" && value.length > 0 && value.length <= 512;
+
+// Only the authenticated route supplies the caller. The worker owns the
+// documents and the ordering of run, controller and storage transitions.
+export function browserBroker(worker, manage) {
+  const peers = new Map(), generations = new Map();
+  function changed() {
+    for (const peer of peers.values()) if (peer.owner && peer.ready) peer.notify();
+  }
+  function connect(route, channel, current) {
+    const { host: browser, device: peer, browser: assignment } = route;
+    if (route.side !== "host" || route.service !== "browser" || route.web ||
+        assignment?.host !== browser || assignment.device !== peer || assignment.route !== route.id ||
+        !["executor", "owner"].includes(assignment.scope)) return channel.close();
+    const owner = assignment.scope === "owner";
+    const runs = new Map();
+    const session = { channel, owner, ready: false };
+    peers.get(peer)?.channel.close();
+    peers.set(peer, session);
+    const live = () => current() && peers.get(peer) === session && channel.active;
+    function disconnect() {
+      if (peers.get(peer) !== session) return;
+      peers.delete(peer);
+      runs.clear();
+      void worker.call({ op: "disconnect", peer }).catch(() => worker.close());
+    }
+    function describe(record) {
+      const row = { ...record, browser, worker: worker.id };
+      if (row.private && (!owner || row.owner !== peer)) {
+        row.title = null;
+        row.origin = null;
+      }
+      if (!owner) row.owner = null;
+      return row;
+    }
+    async function handle(body, id) {
+      const { op, thread, environment, tab, generation } = body;
+      if (!live()) return refused("revoked");
+      if (op === "hello" && !session.ready) {
+        if (body.protocol !== browserProtocol || generation !== assignment.generation) return refused("incompatible");
+        session.ready = true;
+        return { meta: { protocol: browserProtocol, browser, worker: worker.id, scope: assignment.scope,
+          generation, placement: assignment.placement } };
+      }
+      if (!session.ready) return refused("incompatible");
+      if (!owner && (!name(environment) || !name(thread))) return refused("request");
+      if (op === "catalog") {
+        const { meta } = await worker.call({ op: "catalog" });
+        if (!meta.catalog) return refused(meta.refused ?? "busy");
+        const tabs = meta.catalog.tabs.filter(t => owner ||
+          t.peer === peer && t.thread === thread && t.environment === environment).map(describe);
+        return { meta: { tabs, revision: meta.catalog.revision, ...(owner && { settings: preferences }) } };
+      }
+      if (owner && ["status", "update", "restart"].includes(op)) {
+        if (!manage || op === "restart" && !/^[a-f0-9]{64}$/.test(body.tabSet)) return refused("request");
+        return { meta: await manage(op, body.tabSet).catch(() => ({ refused: "unavailable" })) };
+      }
+      const key = JSON.stringify([environment, thread]);
+      if (owner && (op === "run" || op === "open")) return refused("request");
+      if (op === "run") {
+        if (body.run !== null && !name(body.run)) return refused("request");
+        if (body.run === null && runs.get(key)?.run !== body.previousRun) return refused("revoked");
+        const binding = { run: body.run };
+        runs.set(key, binding);
+        const result = await worker.call({ op, peer, environment, thread, run: body.run });
+        if (runs.get(key) !== binding || !live()) return refused("revoked");
+        const value = result.meta.generation;
+        if (!body.run || value == null) runs.delete(key);
+        else binding.generation = value;
+        return result;
+      }
+      const binding = runs.get(key);
+      if (!owner && (!binding || binding.run !== body.run || binding.generation == null ||
+          body.execution !== binding.generation)) return refused("revoked");
+      const as = owner ? { role: "owner", peer }
+        : { role: "executor", peer, environment, thread, generation: binding.generation };
+      const valid = () => live() && (owner || runs.get(key) === binding);
+      const namespace = owner ? peer : createHash("sha256").update(JSON.stringify([peer, environment, thread])).digest("base64url");
+      const ref = namespace + ":" + id;
+      let request;
+      if (op === "open" && !owner) {
+        if (assignment.placement !== "open" || body.assignment !== assignment.generation)
+          return refused("existing-only");
+        request = { op, as, url: body.url, ref };
+      } else if (op === "outcome" && validRequest(body.ref)) {
+        request = { op, ref: namespace + ":" + body.ref };
+      } else if (op === "settings" && owner) {
+        request = { op, as, scope: body.scope, revision: body.revision, ref };
+      } else {
+        if (body.worker !== worker.id || !name(tab)) return refused("expired");
+        if (!Number.isSafeInteger(generation)) return refused("controller");
+        if (op === "control" && owner) {
+          request = { op, tab, as, generation, controller: body.controller, private: body.private === true, ref };
+        } else if (op === "close") {
+          request = { op, tab, as, generation, ref };
+        } else if (op === "command") {
+          const command = body.command;
+          if (!command || !["go", "point", "key", "sync", "attach", "strip", "inspect", "snapshot", "back",
+            "forward", "reload", "hover", "leave", "drag", "range", "find", "escape", "edit", "paste", "insert", "wheel"].includes(command.op))
+            return refused("request");
+          if (!owner && !["go", "point", "hover", "edit", "key", "sync", "inspect", "snapshot"].includes(command.op)) return refused("request");
+          request = { op, tab, as, generation, ref, command: owner ? command : { ...command, metadataOnly: true } };
+        } else return refused("request");
+      }
+      const { meta, bytes } = await worker.call(request);
+      if (op === "outcome") {
+        const disposition = meta.outcome?.disposition;
+        return { meta: { disposition: disposition === "done" ? "completed" : disposition ?? "unknown" }, valid };
+      }
+      if (meta.settings && meta.settings.revision >= preferences.revision) preferences = meta.settings;
+      if (meta.record) {
+        const record = meta.record;
+        generations.set(record.tab, Math.max(generations.get(record.tab) ?? 0, record.generation));
+        meta.record = describe(record);
+      }
+      if (meta.closed) generations.delete(tab);
+      if (["control", "close", "settings", "open"].includes(op) || op === "command" && !meta.refused &&
+          ["go", "point", "key"].includes(request.command.op)) changed();
+      const usable = () => valid() && (!meta.record ||
+        generations.get(meta.record.tab) === meta.record.generation);
+      if (!usable()) return refused("revoked");
+      if (!owner && body.command?.op !== "snapshot" && bytes?.length) return refused("incompatible");
+      return { meta, bytes, valid: usable };
+    }
+    session.notify = serveBrowser(channel, live, handle, disconnect);
+  }
+  let preferences = worker.hello.settings;
+  return connect;
+}

@@ -34,6 +34,7 @@ export function stream(threadId, tab, canvas, handlers) {
   function fail(error) {
     if (stopped) return;
     close();
+    if (tab.remoteBrowser && error?.status === 410) return handlers.expired();
     handlers.error(error?.status === 403 ? denied : typeof error === "string" ? error : disconnected);
   }
 
@@ -153,6 +154,7 @@ export function stream(threadId, tab, canvas, handlers) {
         close();
         return handlers.retry();
       }
+      if (incoming.code === 4404 && tab.remoteBrowser) return fail({ status: 410 });
       return fail(incoming.code === 4404 ? t("This tab was closed.", "Karta została zamknięta.") :
         incoming.code === 4503 ? t("The host browser needs setup.", "Przeglądarka na hoście wymaga konfiguracji.") :
           disconnected);

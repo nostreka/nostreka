@@ -121,7 +121,7 @@ impl UpdateRecord {
     }
 }
 
-fn lock(base: &Path) -> AppResult<File> {
+pub(crate) fn lock(base: &Path) -> AppResult<File> {
     let lock = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -143,7 +143,7 @@ fn write(base: &Path, record: &UpdateRecord) -> AppResult<()> {
     sys::write_state_atomic(&base.join("update.json"), &serde_json::to_value(record)?)
 }
 
-fn point(base: &Path, link: &str, target: &OsStr) -> AppResult<()> {
+pub(crate) fn point(base: &Path, link: &str, target: &OsStr) -> AppResult<()> {
     let tmp = sys::create_temp_dir(base, ".tmp-update-")?;
     let staged = tmp.path().join(link);
     std::os::unix::fs::symlink(target, &staged)?;
@@ -217,7 +217,7 @@ pub fn start(base: &Path, root: &Path, config: &ManagedConfig) -> AppResult<bool
     }
     if let Some(armed) = record.armed.clone() {
         let release = base.join(&armed);
-        let copied = if record.attempts == 0 {
+        let copied = if record.attempts == 0 && config.role != "browser" {
             databases
                 .migrates(&release)
                 .and_then(|engine| databases.copy(engine))

@@ -49,6 +49,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: host
+      - name: Check Browser worker assembly and signed runtime staging
+        run: node --test host/tests/browser-assembly.mjs host/tests/browser-runtime.mjs
       - name: Build, package and smoke-test macOS host and AI packages
         env:
           NOSTREKA_AI_UPDATE_KEY_B64: ${{ vars.NOSTREKA_AI_UPDATE_KEY_B64 }}

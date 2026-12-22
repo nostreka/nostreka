@@ -334,6 +334,7 @@ impl LocalHost {
             );
         }
         if !self.tet_only {
+            cmd.env("SESZAT_BROWSER_SOCKET", self.home.join("userdata/browser/agent.sock"));
             cmd.env(
                 "NOSTREKA_LOCAL_TASKS_FILE",
                 if self.scoped_guidance {

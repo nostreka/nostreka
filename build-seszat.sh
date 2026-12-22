@@ -7,7 +7,7 @@ set -euo pipefail
 unset CDPATH
 cd "$(dirname "$0")"
 root=$PWD
-release=1.2.35
+release=1.2.36
 tasks_release=0.1.0
 lab=$root/build/packlab
 mode=${1-}
@@ -249,14 +249,14 @@ if [[ $mode == --client ]]; then
   cp "$host_bin_dir/nostreka-install" "$stage/nostreka-install"
   cp ai-release.mjs "$stage/ai-release.mjs"
   cp "${NOSTREKA_AI_UPDATE_KEY:-updates/nostreka-ai.pub.pem}" "$stage/nostreka-ai.pub.pem"
-  cp shared/{seszat,providers,answer,remote,notify,media,routes,transport,control,channel,storage-protocol}.mjs "$stage/shared/"
+  cp shared/{seszat,providers,answer,remote,notify,media,routes,transport,control,channel,storage-protocol,browser-protocol}.mjs "$stage/shared/"
   bash seszat/inputs.sh --client > "$stage/inputs.sha256"
 else
   bash seszat/inputs.sh --engine | cmp - "$stage/engine.sha256" || {
     echo 'Engine inputs changed. Run ./build-seszat.sh --package.' >&2; exit 1
   }
-  rm -rf "$stage"/{client,connect,defaults,overlay,shared,storage,tet,web}
-  mkdir -p "$stage"/{client,connect,overlay/src/zen/urlbar,shared,storage,tet,web/page}
+  rm -rf "$stage"/{browser,client,connect,defaults,overlay,shared,storage,tet,web}
+  mkdir -p "$stage"/{browser,client,connect,overlay/src/zen/urlbar,shared,storage,tet,web/page}
   cp "$host_bin_dir/nostreka-ai" "$stage/nostreka-ai"
   cp ai-release.mjs HOST.md seszat/{COPYING,COPYING.LESSER} "$stage/"
   node ai-release.mjs stage "$stage"
@@ -270,6 +270,7 @@ else
   cp overlay/src/zen/urlbar/NostrekaConnect.sys.mjs "$stage/overlay/src/zen/urlbar/"
   cp shared/*.mjs "$stage/shared/"
   cp storage/*.mjs "$stage/storage/"
+  cp browser/{broker,main,runtime,worker}.mjs "$stage/browser/"
   cp tet/{*.mjs,LICENSE-Nod,NOTICE} "$stage/tet/"
   cat > "$stage/NOTICE" <<EOF
 Nostreka AI revision: $revision
@@ -331,7 +332,7 @@ if [[ $mode == --client ]]; then
 else
   test -x "$stage/nostreka-ai"
   test -x "$stage/ntsk"
-  for file in tasks/{LICENSE,NOTICE} web/main.mjs web/page/{index.html,portal.js,exchange.js} connect/{owner.mjs,directory.mjs,gecko.mjs,OWNER.md} overlay/src/zen/urlbar/NostrekaConnect.sys.mjs \
+  for file in tasks/{LICENSE,NOTICE} web/main.mjs web/page/{index.html,portal.js,exchange.js} browser/{broker,main,runtime,worker}.mjs connect/{owner.mjs,directory.mjs,gecko.mjs,OWNER.md} overlay/src/zen/urlbar/NostrekaConnect.sys.mjs \
       shared/{host-grant,library-parser,library-store,git-sources,owner-library}.mjs tet/{main,tasks,devices,library-main}.mjs node_modules/@seszat/server/dist/bin.mjs; do
     test -s "$stage/$file" || { echo "Missing $file" >&2; exit 1; }
   done

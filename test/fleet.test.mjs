@@ -78,6 +78,7 @@ async function fleet(t, services = ["host"], peers = []) {
   const info = { fleet: 1, wire: 2, salt: origin, instance: "test" };
   const devices = [];
   const routes = [];
+  info.browser = { version: 1, generation: 0 };
   let box, route;
   t.mock.method(globalThis, "fetch", async (url, options) => {
     const body = JSON.parse(options.body);
@@ -97,12 +98,35 @@ async function fleet(t, services = ["host"], peers = []) {
           manager: here.manager, devices: devices.map(({ auth, updates, stun, stunOff, ...d }) => d),
           routes: routes.map(r => ({ ...r, issuer: devices[0].id, sender: devices[0].publicKey,
             box: r.host === here.id ? r.hostBox : r.deviceBox, mode: "control" })) });
+      case "/v1/browser": {
+        if (!here.manager || body.generation !== info.browser.generation ||
+          body.previous !== createHash("sha256").update(box).digest("base64url")) {
+          return new Response(null, { status: 409 });
+        }
+        const generation = ++info.browser.generation;
+        for (const { host, device } of body.withdraw) {
+          routes.find(r => !r.pending && r.host === host && r.device === device && r.service === "browser").pending = true;
+        }
+        for (const grant of body.grants) {
+          const prior = routes.find(r => r.id === grant.id);
+          if (prior) {
+            assert.equal(prior.hostAuth, grant.hostAuth);
+            assert.equal(prior.deviceAuth, grant.deviceAuth);
+            Object.assign(prior, grant, { generation });
+          } else routes.push({ ...grant, generation });
+        }
+        box = body.box ?? box;
+        return Response.json({ generation });
+      }
       case "/v1/stun":
         assert.ok(here.manager);
         Object.assign(here, body.enabled ? { stun: "stun:connect.example:3478", stunOff: undefined } : { stun: undefined, stunOff: true });
         break;
       case "/v1/vault":
         if (!body.box) return Response.json({ box });
+        if (info.browser.generation && body.generation !== info.browser.generation) {
+          return new Response(null, { status: 409 });
+        }
         if (box && body.previous !== createHash("sha256").update(box).digest("base64url")) {
           return new Response(null, { status: 409 });
         }
@@ -658,6 +682,54 @@ test("importGuidance mints a source-scoped operator-to-operator route decrypted 
   assert.equal(workRoute.guidance.access, "import");
   assert.equal(homeRoute.guidance.sourceId, "repo-src-1");
   assert.equal(workRoute.guidance.sourceId, "repo-src-1");
+});
+
+// A stale unlock or an unmarked web profile must never gain Browser rights after a withdrawal.
+test("Browser access is pinned to installed peers and moves new tabs without rotating the channel", async t => {
+  const { owner, origin, phrase, host, routes } = await fleet(t, ["host", "tools"]);
+  const stale = await Connect.restore(owner.credentials());
+  const old = await Connect.begin(origin, "Web");
+  await old.unlockFleet(phrase);
+  await old.allowFleet({ recipient: old.id });
+  await owner.unlockFleet(phrase, undefined, { installed: true });
+  await owner.allowFleet({ recipient: owner.id });
+  const add = async name => {
+    const operator = await Connect.begin(origin, name, undefined, { operator: true, services: ["browser"] });
+    await owner.addFleetHost({ id: operator.id, services: ["browser"], name });
+    return operator;
+  };
+  const first = await add("A"), second = await add("B");
+  const browserRoutes = async client => (await client.routes(await client.status(), client === owner ? undefined : owner.id))
+    .filter(r => r.service === "browser");
+  const ownerRoutes = await browserRoutes(owner);
+  assert.equal(ownerRoutes[0].browser.scope, "owner");
+  const [a, b] = await browserRoutes(host);
+  assert.deepEqual([a.browser.placement, b.browser.placement], ["open", "existing-only"]);
+  assert.equal(a.browser.scope, "executor");
+  assert.equal(routes.filter(r => r.service === "browser" && r.device === old.id).length, 0);
+  await stale.unlockFleet(phrase, undefined, { installed: true });
+  await owner.saveBrowserAccess({ primary: second.id });
+  assert.deepEqual((await browserRoutes(owner)).map(r => r.browser), ownerRoutes.map(r => r.browser));
+  const [before, after] = await browserRoutes(host);
+  assert.equal(before.id, a.id);
+  assert.equal(before.secret, a.secret);
+  assert.deepEqual([before.browser.placement, after.browser.placement], ["existing-only", "open"]);
+  assert.deepEqual((await browserRoutes(first)).find(r => r.id === a.id).browser, before.browser);
+  await owner.saveBrowserAccess({ peer: host.id, enabled: false });
+  await assert.rejects(stale.saveBrowserAccess({ peer: host.id, enabled: true }), { status: 409 });
+  await owner.reconcileFleetRoles();
+  assert.deepEqual(await browserRoutes(host), []);
+  await owner.saveBrowserAccess({ peer: host.id, enabled: true });
+  assert.notEqual((await browserRoutes(host))[0].id, a.id);
+  // Marking a host shared withdraws existing access until the owner opts back in.
+  await owner.setFleetDevice(host.id, { ...owner.fleetDevices[host.id], household: true });
+  assert.deepEqual(await browserRoutes(host), []);
+  await owner.saveBrowserAccess({ peer: host.id, enabled: true });
+  assert.equal((await browserRoutes(host))[0].browser.scope, "executor");
+  const web = await Connect.begin(origin, "Web after Browser activation");
+  await web.unlockFleet(phrase);
+  await web.allowFleet({ recipient: web.id, web: true });
+  assert.equal(routes.some(r => r.device === web.id && r.service === "browser"), false);
 });
 
 // Catches regressions where a storage host must find its backup writer in a directory that never lists its peers.

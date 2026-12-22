@@ -723,6 +723,9 @@ impl Directory {
                     }
                 })
             };
+            let subscriptions: Vec<_> = wanted.iter().filter(|r| r.side == "device" && r.service == "browser")
+                .map(|r| r.id.as_str()).collect();
+            control.subscribe(&subscriptions);
             self.0.routes.update(wanted, Some(control), Some(authorized), Some(revoked));
             self.watch_allowed();
             self.0.state.lock().unwrap().backoff = 500;

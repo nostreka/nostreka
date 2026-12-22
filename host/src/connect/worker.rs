@@ -311,15 +311,16 @@ impl Worker {
         .await
     }
 
-    /// Hand an outbound device-side `"storage"` channel (JSON + binary frames) to the worker.
-    pub async fn open_storage(
+    /// Hand an outbound device-side Storage or Browser channel (JSON + binary frames) to the worker.
+    pub async fn open_outbound(
         &self,
         route: &Route,
         channel: Channel,
         events: mpsc::UnboundedReceiver<ChannelEvent>,
+        server: Option<Value>,
     ) -> bool {
         self.open_channel(
-            |ch| json!({ "t": "storage-open", "ch": ch, "route": route }),
+            |ch| json!({ "t": format!("{}-open", route.service), "ch": ch, "route": route, "server": server }),
             channel,
             events,
             Box::new(|| {}),

@@ -7,9 +7,9 @@ if [[ $(uname -s) == Darwin ]]; then sha=(shasum -a 256); else sha=(sha256sum); 
 if [[ ${1-} == --client ]]; then
   "${sha[@]}" build-seszat.sh seszat/{SHA256SUMS,inputs.sh,stage.py,T3-LICENSE,werift-LICENSE,client/package{,-lock}.json} \
     LICENSE TRADEMARK.md ai-release.mjs updates/nostreka-ai.pub.pem \
-    host/notices.py host/licenses/*/* host/Cargo.{toml,lock} host/src/*.rs host/src/connect/*.rs host/src/bin/*.rs \
+    host/notices.py host/licenses/*/* host/Cargo.{toml,lock} host/src/*.rs host/src/*/*.rs \
     client/*.mjs client/build-view.js client/remote-tabs.sha256 client/package{,-lock}.json client/t3/* client/view/* \
-    overlay/src/zen/images/tet*.svg shared/{seszat,providers,answer,remote,notify,media,routes,transport,control,channel,storage-protocol}.mjs
+    overlay/src/zen/images/tet*.svg shared/{seszat,providers,answer,remote,notify,media,routes,transport,control,channel,storage-protocol,browser-protocol}.mjs
   exit 0
 fi
 "${sha[@]}" build-seszat.sh seszat/{SHA256SUMS,standalone.patch,inputs.sh,stage.py,launcher,tools/package{,-lock}.json} tasks/SHA256SUMS
@@ -21,10 +21,10 @@ if [[ ${1-} != --engine ]]; then
     done < <(find defaults -type f | LC_ALL=C sort)
   fi
   "${sha[@]}" LICENSE TRADEMARK.md seszat/{T3-LICENSE,werift-LICENSE,COPYING,COPYING.LESSER} \
-    host/notices.py host/licenses/*/* host/Cargo.{toml,lock} host/src/*.rs host/src/connect/*.rs host/src/bin/*.rs ai-release.mjs HOST.md \
+    host/notices.py host/licenses/*/* host/Cargo.{toml,lock} host/src/*.rs host/src/*/*.rs ai-release.mjs HOST.md \
     client/*.mjs client/build-view.js client/remote-tabs.sha256 client/package{,-lock}.json client/t3/* client/view/* \
     web/*.mjs web/page/* overlay/nostreka/nostreka.svg overlay/src/zen/images/tet*.svg \
-    connect/{*.mjs,OWNER.md,README.md} \
+    browser/{broker,main,runtime,worker}.mjs connect/{*.mjs,OWNER.md,README.md} \
     overlay/src/zen/urlbar/NostrekaConnect.sys.mjs shared/*.mjs storage/*.mjs tet/{*.mjs,LICENSE-Nod,NOTICE} \
     "${defaults_files[@]}"
 fi

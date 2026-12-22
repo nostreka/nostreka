@@ -180,9 +180,10 @@ function* units(state) {
 }
 
 const validId = id => typeof id === "string" && /^[\w-]{43}$/.test(id);
-const deviceKinds = ["browser", "mobile", "host", "storage"];
+const deviceKinds = ["browser", "mobile", "host", "storage", "browser-host"];
 
 function inferHostKind(services) {
+  if (services?.length === 1 && services[0] === "browser") return "browser-host";
   return Array.isArray(services) && services.length > 0 && services.every(s => s === "storage")
     ? "storage" : "host";
 }
@@ -206,6 +207,8 @@ function normalizeFleetDevices(rawDevices, hosts = [], { allowUnknownKind = fals
       devices[id] = normalizeDeviceMeta(entry, { allowUnknownKind });
       if (validId(entry.computer)) devices[id].computer = entry.computer;
       if (entry.household === true) devices[id].household = true;
+      if (entry.native === true) devices[id].native = true;
+      if (typeof entry.browserAccess === "boolean") devices[id].browserAccess = entry.browserAccess;
     }
   }
   for (const host of hosts) {
@@ -502,10 +505,12 @@ export class Connect {
       const row = status.devices.find(d => d.id === id && d.operator && !d.pending &&
         !d.blocked && d.approvedBy === this.id);
       requireValid(row && typeof name === "string" && name.trim() && name.length <= 60 &&
-        services.length && services.every(s => ["host", "tet", "tools", "storage"].includes(s) && row.services.includes(s)), 403);
+        services.length && services.every(s => ["host", "tet", "tools", "storage", "browser"].includes(s) && row.services.includes(s)), 403);
       return { id, name: name.trim(), services };
     });
     requireValid(new Set(pins.map(h => h.id)).size === pins.length);
+    // Browser enrollment needs the guarded policy transaction after setup.
+    requireValid(pins.every(p => !p.services.includes("browser")), 409);
     const initial = normalizeFleetDevices(devices, pins);
     if (!Object.hasOwn(initial, this.id) && typeof this.name === "string" && this.name.trim()) {
       initial[this.id] = { name: this.name.trim().slice(0, 60), kind: "browser" };
@@ -517,7 +522,7 @@ export class Connect {
     this.#credentials.sealed = true;
   }
 
-  async #writeVault(key, salt, hosts, devices, previous, check) {
+  async #sealVault(key, salt, hosts, devices) {
     const body = await encrypt(key, this.#vaultContext(), utf8.encode(JSON.stringify({
       credentials: { ...this.#credentials, owner: this.id }, hosts, devices,
     })));
@@ -526,8 +531,13 @@ export class Connect {
     bytes.set(body, salt.length);
     const box = encode(bytes);
     requireValid(box.length <= 65536, 413);
+    return box;
+  }
+
+  async #writeVault(key, salt, hosts, devices, previous, check) {
+    const box = await this.#sealVault(key, salt, hosts, devices);
     check?.();
-    await this.#request("vault", { box, previous });
+    await this.#request("vault", { box, previous, generation: this.#directory?.browser?.generation });
     requireValid((await this.#request("vault", {})).box === box, 409);
     return fingerprint(box);
   }
@@ -599,7 +609,7 @@ export class Connect {
     return { manager, status, hosts: value.hosts, devices, key, salt, previous };
   }
 
-  async unlockFleet(passphrase, signal, { remembered, remember, localOperators } = {}) {
+  async unlockFleet(passphrase, signal, { remembered, remember, localOperators, installed = false } = {}) {
     this.lock();
     const generation = this.#generation;
     const opened = await this.#openVault(passphrase, signal, { remembered, remember });
@@ -627,7 +637,7 @@ export class Connect {
     if (status.devices.some(d => d.id === this.id && d.sidebar && !d.pending && !d.blocked)) {
       this.#credentials.syncOwner = manager.id;
     }
-    this.#fleet = { manager, owner: manager.id, hosts, devices, key, salt, previous };
+    this.#fleet = { manager, owner: manager.id, hosts, devices, key, salt, previous, installed };
     return { owner: manager.id, recipient: this.id,
       ...fleetHosts(structuredClone(hosts), status.devices),
       devices: structuredClone(devices),
@@ -691,18 +701,22 @@ export class Connect {
     const device = status.devices.find(d => d.id === id);
     if (!device) return null;
     requireValid(device.operator && !device.blocked && (device.pending || device.approvedBy === fleet.owner) &&
-      Array.isArray(device.services) && device.services.length && device.services.every(s => ["host", "tet", "tools", "storage"].includes(s)), 403);
+      Array.isArray(device.services) && device.services.length && device.services.every(s => ["host", "tet", "tools", "storage", "browser"].includes(s)), 403);
     return { id, services: [...device.services], pending: device.pending };
   }
 
   // The caller supplies the ID from the private local broker or the entire
   // fingerprint from the other terminal. A directory label never selects it.
-  async addFleetHost({ id, name, services, agents = true }) {
+  async addFleetHost({ id, name, services, agents = true, browser = true, exclude = [] }) {
     const fleet = this.#fleet;
     requireValid(fleet?.manager && typeof name === "string" && name.trim() && name.length <= 60 &&
       !fleet.hosts.some(h => h.id === id) && Array.isArray(services), 403);
     const pin = { id, name: name.trim(), services: [...services] };
-    requireValid(typeof agents === "boolean");
+    requireValid(typeof agents === "boolean" && typeof browser === "boolean");
+    if (services.includes("browser")) {
+      requireValid(services.length === 1 && fleet.installed, 403);
+      pin.placement = fleet.hosts.some(h => h.placement === "open") ? "existing-only" : "open";
+    }
     pin.roles = { home: services.includes("tet") && !fleet.hosts.some(h => h.services.includes("tet")),
       agents: services.includes("tools") && agents };
     const check = () => requireValid(this.#fleet === fleet, 403);
@@ -711,15 +725,23 @@ export class Connect {
     requireValid(JSON.stringify(device.services) === JSON.stringify(pin.services), 409);
     const { manager, previous, key, salt } = fleet;
     const hosts = [...fleet.hosts, pin];
-    const devices = { ...fleet.devices, [pin.id]: { name: pin.name, kind: inferHostKind(pin.services) } };
+    const devices = { ...fleet.devices, [pin.id]: { name: pin.name, kind: inferHostKind(pin.services),
+      ...(services.includes("host") && { browserAccess: browser }) } };
+    if (services.includes("browser")) {
+      requireValid(Array.isArray(exclude) && exclude.every(peer =>
+        fleet.hosts.some(h => h.id === peer && h.services.includes("host"))), 403);
+      for (const peer of exclude) devices[peer] = { ...devices[peer], browserAccess: false };
+    }
     check();
     if (device.pending) {
       // Only an operator binding is created here. No route or sync key is issued.
       await manager.#request("approve", { id, trustOperator: true });
     }
-    const next = await manager.#writeVault(key, salt, hosts, devices, previous, check);
-    check();
-    this.#fleet = { ...fleet, hosts, devices, previous: next };
+    if (!await this.#browserPolicy(fleet, hosts, devices)) {
+      const next = await manager.#writeVault(key, salt, hosts, devices, previous, check);
+      check();
+      this.#fleet = { ...fleet, hosts, devices, previous: next };
+    }
     return structuredClone(hosts);
   }
 
@@ -729,7 +751,10 @@ export class Connect {
     const meta = normalizeDeviceMeta(entry);
     const current = fleet.devices?.[id];
     if (current?.computer) meta.computer = current.computer;
+    if (current?.native) meta.native = true;
+    if (current?.browserAccess !== undefined) meta.browserAccess = current.browserAccess;
     if ((entry.household ?? current?.household) === true) meta.household = true;
+    if (meta.household && !current?.household && current?.browserAccess) meta.browserAccess = false;
     if (current && current.name === meta.name && current.kind === meta.kind && current.household === meta.household) {
       return {
         hosts: structuredClone(fleet.hosts),
@@ -741,9 +766,11 @@ export class Connect {
     const hosts = fleet.hosts.map(h => h.id === id ? { ...h, name: meta.name } : h);
     const devices = { ...fleet.devices, [id]: meta };
     check();
-    const next = await manager.#writeVault(key, salt, hosts, devices, previous, check);
-    check();
-    this.#fleet = { ...fleet, hosts, devices, previous: next };
+    if (!await this.#browserPolicy(fleet, hosts, devices)) {
+      const next = await manager.#writeVault(key, salt, hosts, devices, previous, check);
+      check();
+      this.#fleet = { ...fleet, hosts, devices, previous: next };
+    }
     return {
       hosts: structuredClone(hosts),
       devices: structuredClone(devices),
@@ -759,6 +786,7 @@ export class Connect {
     const devices = { ...fleet.devices };
     delete devices[id];
     check();
+    if (await this.#browserPolicy(fleet, hosts, devices)) return true;
     const next = await manager.#writeVault(key, salt, hosts, devices, previous, check);
     check();
     this.#fleet = { ...fleet, hosts, devices, previous: next };
@@ -843,6 +871,14 @@ export class Connect {
       }
     }
     check();
+    if (!scoped && fleet.installed && fleet.devices[this.id]?.native !== true) {
+      const devices = { ...fleet.devices, [this.id]: { ...fleet.devices[this.id], name, kind: "browser", native: true } };
+      if (!await this.#browserPolicy(fleet, hosts, devices)) {
+        const previous = await manager.#writeVault(fleet.key, fleet.salt, hosts, devices, fleet.previous, check);
+        check();
+        Object.assign(fleet, { devices, previous });
+      }
+    }
     if (scoped) {
       const pins = hosts.map(({ id, name }) => ({ id, name,
         services: selected.filter(s => s.host === id).map(s => s.service) })).filter(h => h.services.length);
@@ -921,12 +957,115 @@ export class Connect {
     return fleetHosts(structuredClone(hosts), status.devices);
   }
 
+  // A pin marks the selected installation. Access belongs to an approved
+  // peer, independently of whether that peer may run jobs for Tet.
+  async saveBrowserAccess({ primary, peer, enabled }) {
+    const fleet = this.#fleet;
+    requireValid(this.canManageProviders && fleet.installed && (primary === undefined) !== (peer === undefined), 403);
+    let { hosts, devices } = fleet;
+    if (primary !== undefined) {
+      requireValid(hosts.some(h => h.id === primary && h.services.includes("browser")), 409);
+      hosts = hosts.map(h => h.services.includes("browser")
+        ? { ...h, placement: h.id === primary ? "open" : "existing-only" } : h);
+    } else {
+      requireValid(typeof enabled === "boolean" && (devices[peer]?.native === true ||
+        hosts.some(h => h.id === peer && h.services.includes("host"))), 403);
+      devices = { ...devices, [peer]: { ...devices[peer], browserAccess: enabled } };
+    }
+    await this.#browserPolicy(fleet, hosts, devices);
+    return { hosts: structuredClone(hosts), devices: structuredClone(devices) };
+  }
+
+  async #browserPolicy(fleet, hosts, devices, status = null) {
+    const { manager, previous, key, salt } = fleet;
+    const check = () => requireValid(this.#fleet === fleet && this.canManageProviders, 409);
+    const changed = hosts !== fleet.hosts || devices !== fleet.devices;
+    const browsers = hosts.filter(h => h.services.includes("browser"));
+    if (!browsers.length && !fleet.hosts.some(h => h.services.includes("browser"))) return false;
+    requireValid(fleet.installed, 403);
+    status ??= await manager.status();
+    check();
+    const generation = status.browser?.generation;
+    requireValid(status.manager && status.browser?.version === 1 && Number.isSafeInteger(generation), 426);
+    requireValid(browsers.filter(h => h.placement === "open").length <= 1, 409);
+    const active = status.routes.filter(r => !r.pending && r.service === "browser");
+    const withdraw = [], grants = [];
+    const peers = status.devices.filter(d => !d.pending && !d.blocked && !d.temporary &&
+      !d.session && !d.web && (d.id === manager.id || d.approvedBy === manager.id));
+    const executors = new Set(hosts.filter(h => h.services.includes("host")).map(h => h.id));
+    for (const browser of browsers) {
+      const host = peers.find(d => d.id === browser.id && d.operator && d.services.length === 1 &&
+        d.services[0] === "browser");
+      if (!host) continue;
+      for (const target of peers) {
+        const meta = devices[target.id];
+        if (!meta || meta.browserAccess === false || (meta.household && !(target.operator && meta.browserAccess))) continue;
+        if (target.operator ? !executors.has(target.id) || !target.services.includes("host")
+          : !meta.native) continue;
+        const previousRoute = active.find(r => r.host === host.id && r.device === target.id);
+        const assignment = {
+          scope: target.operator ? "executor" : "owner",
+          // Changing the default must leave every owner viewer connected.
+          placement: target.operator && browser.placement === "open" ? "open" : "existing-only",
+          generation: generation + 1,
+        };
+        const grant = await manager.#browserGrant(host, target, assignment, previousRoute);
+        if (grant) grants.push(grant);
+        if (previousRoute) active.splice(active.indexOf(previousRoute), 1);
+      }
+    }
+    for (const { host, device } of active) withdraw.push({ host, device });
+    if (!changed && !grants.length && !withdraw.length) return false;
+    const box = changed ? await manager.#sealVault(key, salt, hosts, devices) : undefined;
+    check();
+    const response = await manager.#request("browser", { previous, generation, box, grants, withdraw });
+    requireValid(response.generation === generation + 1, 409);
+    const digest = box ? await fingerprint(box) : previous;
+    check();
+    manager.#directory.browser = { version: 1, generation: response.generation };
+    Object.assign(fleet, { hosts, devices, previous: digest });
+    return true;
+  }
+
+  async #browserGrant(operator, target, assignment, current) {
+    const host = operator.id, device = target.id, service = "browser";
+    const id = current?.id ?? random();
+    const purpose = `fleet/1/route/${id}/${host}/${device}/browser/`;
+    let secret, hostToken, deviceToken;
+    if (current) {
+      // Only the issuer can reseal both envelopes. A placement change keeps
+      // the executor grant and its keys, including on the previous Browser.
+      const read = async (peer, side) => open(await this.#wrappingKey(peer.publicKey, this.id, peer.id),
+        purpose + side, current[side + "Box"]);
+      const a = await read(operator, "host"), b = await read(target, "device");
+      requireValid(validId(id) && current.issuer === this.id && validId(a.secret) && a.secret === b.secret &&
+        validId(a.token) && validId(b.token) && a.browser?.generation === current.generation &&
+        a.browser.scope === assignment.scope && JSON.stringify(a.browser) === JSON.stringify(b.browser), 403);
+      if (a.browser.placement === assignment.placement) return null;
+      secret = a.secret;
+      hostToken = a.token;
+      deviceToken = b.token;
+    } else {
+      secret = random();
+      hostToken = random();
+      deviceToken = random();
+    }
+    const browser = { ...assignment, host, device, route: id,
+      ...(assignment.scope === "owner" && { native: device }) };
+    return { id, host, device, service,
+      hostAuth: await fingerprint(hostToken), deviceAuth: await fingerprint(deviceToken),
+      hostBox: await this.#wrap(operator, purpose + "host", { browser, secret, token: hostToken }),
+      deviceBox: await this.#wrap(target, purpose + "device", { browser, secret, token: deviceToken }) };
+  }
+
   async reconcileFleetRoles() {
     const fleet = this.#fleet;
     requireValid(this.canManageProviders, 403);
     const { manager, previous } = fleet;
     const check = () => requireValid(this.#fleet === fleet, 403);
-    const status = await manager.status();
+    let status = await manager.status();
+    check();
+    if (await this.#browserPolicy(fleet, fleet.hosts, fleet.devices, status)) status = await manager.status();
     check();
     const { devices, routes } = status;
     const { hosts, unlistedHosts } = fleetHosts(fleet.hosts, devices);
@@ -999,8 +1138,8 @@ export class Connect {
     }
     const updated = mutations.length ? await manager.status() : status;
     check();
-    return { routes: updated.routes.filter(r => ["tools", "storage"].includes(r.service) &&
-      hosts.some(h => h.id === r.device) && hosts.some(h => h.id === r.host))
+    return { routes: updated.routes.filter(r => ["tools", "storage", "browser"].includes(r.service) &&
+      (r.service === "browser" || hosts.some(h => h.id === r.device)) && hosts.some(h => h.id === r.host))
       .map(({ id, host, device, service, pending }) => ({ id, host, device, service, pending })) };
   }
 
@@ -1130,6 +1269,7 @@ export class Connect {
   }
 
   async #route(devices, recipient, { host, service, device, expires, guidance, tetRouteId, web, editKey, backupWriter, allowTools }) {
+    requireValid(service !== "browser", 403);
     if (service === "tet") requireValid(allowTools === true, 403);
     const operator = devices.find(d => d.id === host && !d.blocked && !d.pending && d.operator && d.approvedBy === this.id);
     requireValid(operator && serves(operator.services, service), 403);
@@ -1173,8 +1313,8 @@ export class Connect {
       requireValid([host, device, id].every(validId) && host !== device && issuer === pin &&
         issuer === await fingerprint(sender) && ["control", "offline"].includes(route.mode) &&
         typeof service === "string" && /^[a-z0-9-]{1,32}$/.test(service), 403);
-      if (!["tet", "tools", "host", "guidance", "storage", "manage"].includes(service)) continue;
-      requireValid(operatorPin ? side === "host" || service === "tools" || service === "guidance" || service === "storage" :
+      if (!["tet", "tools", "host", "guidance", "storage", "manage", "browser"].includes(service)) continue;
+      requireValid(operatorPin ? side === "host" || service === "tools" || service === "guidance" || service === "storage" || service === "browser" :
         side === "device" && service !== "tools" && (!this.#credentials.mobile || service !== "guidance") &&
         fleet.hosts.some(h => h.id === host && serves(h.services, service)), 403);
       if (service === "manage") {
@@ -1185,12 +1325,25 @@ export class Connect {
       const tabEdit = !operatorPin && fleet.web && service === "guidance";
       if (tabEdit && !fleet.edits.has(id)) continue;
       const purpose = `fleet/1/route/${id}/${host}/${device}/${service}/${side}`;
-      const { secret, token, expires, guidance, tetRouteId, web, backupWriter } = tabEdit
+      const { secret, token, expires, guidance, tetRouteId, web, backupWriter, browser } = tabEdit
         ? await open(fleet.edits.get(id), purpose, route.box) : await this.#unwrap(route, purpose);
       requireValid(validId(secret) && validId(token) && (expires === undefined || Number.isSafeInteger(expires)), 403);
       requireValid((web === undefined || web === true && service !== "tools") &&
         (operatorPin || !!web === !!fleet.web && (!web || tabEdit || expires === undefined)), 403);
       if (service === "manage") requireValid(!web && expires === undefined && tetRouteId === undefined, 403);
+      if (service === "browser") {
+        if (!operatorPin && !fleet.installed) continue;
+        requireValid(!web && !route.web && expires === undefined && route.expires === undefined && !tetRouteId && !guidance &&
+          !self.session && !self.temporary && !self.web && !this.#credentials.mobile && !this.#credentials.web &&
+          status.browser?.version === 1 && Number.isSafeInteger(route.generation) && route.generation > 0 &&
+          route.generation <= status.browser.generation && browser?.generation === route.generation &&
+          browser.route === id && browser.host === host && browser.device === device &&
+          ["open", "existing-only"].includes(browser.placement) &&
+          (browser.scope === "executor" && !browser.native || browser.scope === "owner" && browser.native === device) &&
+          (side === "host" ? self.operator && self.services.length === 1 && self.services[0] === "browser" :
+            operatorPin ? browser.scope === "executor" && self.services.includes("host") :
+              browser.scope === "owner" && fleet.installed && fleet.devices[device]?.native), 403);
+      }
       if (expires <= Date.now()) continue;
       let scope;
       if (service === "guidance") {
@@ -1202,6 +1355,7 @@ export class Connect {
       }
       result.push({ id, host, device, service, side, web, guidance: scope, tetRouteId, mode: route.mode, origin: this.origin,
         stun: status.stun, secret, token, expires, fleetUnlocked: !operatorPin,
+        ...(service === "browser" && { browser }),
         ...(!operatorPin && self.session === true && { session: true }),
         ...(backupWriter === true && operatorPin && service === "storage" && side === "host" && { backupWriter: true }) });
     }

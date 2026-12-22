@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
+import { browserBroker } from "../build/seszat/browser/broker.mjs";
+import { connectWorker } from "../build/seszat/browser/worker.mjs";
+import { remoteViewer } from "../build/seszat/client/browser-service.mjs";
+import { workspace } from "../build/seszat/client/workspace.mjs";
+import { browserClient, packet } from "../build/seszat/shared/browser-protocol.mjs";
+import { encryptedChannel } from "../build/seszat/shared/channel.mjs";
+
+const random = () => randomBytes(32).toString("base64url");
+const operator = random();
+const image = randomBytes(300_000);
+
+async function until(check) {
+  for (const deadline = Date.now() + 5000; !check();) {
+    assert.ok(Date.now() < deadline, "Timed out.");
+    await delay(2);
+  }
+}
+
+// Two tabs behind the real broker. Tests decide when each command finishes.
+function browser() {
+  const settings = { scope: "thread", revision: 0 };
+  const tabs = ["one", "two"].map(tab => ({ tab, environment: "work", thread: "thread", peer: "agent", version: 1,
+    generation: 1, partition: "thread", controller: "executor", owner: null, private: false }));
+  const jobs = [];
+  const connect = browserBroker({ id: "boot", hello: { settings }, async call(q) {
+    if (q.op === "catalog") return { meta: { catalog: { revision: 1, tabs: structuredClone(tabs) } } };
+    const record = tabs.find(row => row.tab === q.tab);
+    if (q.op === "control") {
+      const owner = q.controller === "owner";
+      Object.assign(record, { controller: q.controller, owner: owner ? q.as.peer : null, private: q.private,
+        generation: record.generation + 1, version: record.version + 1 });
+      return { meta: { record: { ...record } } };
+    }
+    if (q.op !== "command") return { meta: {} };
+    const job = { q, ...Promise.withResolvers() };
+    job.finish = (bytes = image) => job.resolve({ meta: { n: q.command.n, record: { ...record } }, bytes });
+    jobs.push(job);
+    return job.promise;
+  } });
+  return { connect, jobs, tabs };
+}
+
+// Real AES-GCM endpoints over in-memory links. Every connection is one owner device.
+async function attach(t, connect, device = random()) {
+  const grant = { id: random(), host: operator, device, service: "browser", secret: random(), mode: "control",
+    browser: { host: operator, device, scope: "owner", placement: "open", generation: 1 } };
+  grant.browser.route = grant.id;
+  const host = {}, viewer = {};
+  function start(link, peer, side) {
+    const ready = Promise.withResolvers();
+    Object.assign(link, {
+      id: 1, nonce: random(), alive: () => !link.closed, useRelay() {},
+      signal: message => queueMicrotask(() => peer.signaled(message)),
+      forward: bytes => peer.receive(bytes),
+      stop(code, reason) { if (link.closed) return; link.closed = true; link.finish(code, reason); peer.stop(code, reason); },
+    });
+    link.channel = encryptedChannel({ ...grant, side }, link, { Peer: null, onopen: ready.resolve });
+    return ready.promise;
+  }
+  const both = Promise.all([start(host, viewer, "host"), start(viewer, host, "device")]);
+  t.after(() => host.stop());
+  host.connected(viewer.nonce);
+  viewer.connected(host.nonce);
+  await both;
+  host.relayed(true);
+  viewer.relayed(true);
+  const route = { ...grant, side: "device" }, { channel } = viewer;
+  connect({ ...route, side: "host" }, host.channel, () => !host.closed);
+  const client = browserClient(channel), info = await client.hello(route);
+  const lost = new AbortController(), close = channel.onclose;
+  channel.onclose = code => { close(code); lost.abort(); };
+  return { route, channel, client, info, device, signal: lost.signal };
+}
+
+const descriptor = tab => ({ browser: operator, worker: "boot", tab, thread: "thread", peer: "agent" });
+async function watch(t, service, tab) {
+  const viewer = await remoteViewer(service, descriptor(tab), "work", new AbortController().signal);
+  t.after(() => viewer.close());
+  const { epoch } = await viewer.read();
+  return { viewer, epoch, command: (id, op = "attach", at = epoch) =>
+    viewer.send({ type: "gecko", epoch: at, id, command: { op, n: id } }) };
+}
+async function reply(viewer) {
+  const parts = [];
+  for (;;) {
+    const frame = await viewer.read(undefined, true);
+    if (frame?.type !== "frame") return frame;
+    parts.push(frame.bytes);
+    if (frame.more) continue;
+    const raw = Buffer.concat(parts), end = 4 + raw.readUInt32BE();
+    assert.equal(raw.length, frame.total);
+    return { id: frame.gecko, meta: JSON.parse(raw.toString("utf8", 4, end)), bytes: raw.subarray(end) };
+  }
+}
+
+// A click must reach Firefox while an earlier image is still in transit, in order and only so far ahead.
+test("viewer commands overlap in order and stop at a bounded backlog", { timeout: 10000 }, async t => {
+  const { connect, jobs } = browser();
+  const service = await attach(t, connect);
+  const { viewer, command } = await watch(t, service, "one");
+  let sent = 0;
+  const sending = (async () => { for (let id = 1; id <= 6; id++) { await command(id); sent = id; } })();
+  await until(() => jobs.length === 4);
+  await delay(20);
+  assert.deepEqual([sent, jobs.length], [4, 4]);
+  for (let i = 0; i < 6; i++) {
+    await until(() => jobs[i]);
+    jobs[i].finish();
+    const { id, meta, bytes } = await reply(viewer);
+    assert.deepEqual([id, meta.n], [i + 1, i + 1]);
+    assert.deepEqual(bytes, image);
+  }
+  await sending;
+  assert.deepEqual(jobs.map(job => job.q.command.n), [1, 2, 3, 4, 5, 6]);
+
+  // A view that stops reading holds later commands back instead of losing its session.
+  const large = randomBytes(9 * 1024 * 1024);
+  const received = Promise.withResolvers(), deliver = service.channel.onbinary;
+  let remaining;
+  service.channel.onbinary = (id, chunk) => {
+    remaining ??= 4 + new DataView(chunk.buffer, chunk.byteOffset).getUint32(0);
+    deliver(id, chunk);
+    remaining -= chunk.length;
+    if (!remaining) received.resolve();
+  };
+  await command(7);
+  await until(() => jobs[6]);
+  jobs[6].finish(large);
+  await received.promise;
+  await setImmediate();
+  let accepted = false;
+  const held = command(8).then(() => { accepted = true; });
+  await delay(20);
+  assert.deepEqual([accepted, jobs.length], [false, 7]);
+  assert.deepEqual((await reply(viewer)).bytes, large);
+  await held;
+  await until(() => jobs.length === 8);
+  assert.equal(viewer.terminal, undefined);
+});
+
+// Taking private control during an image must withdraw those pixels without closing the device's other tabs.
+test("a control change withdraws one reply and keeps both devices connected", { timeout: 10000 }, async t => {
+  const { connect, jobs } = browser();
+  const [first, second] = [await attach(t, connect), await attach(t, connect)];
+  const one = await watch(t, first, "one"), two = await watch(t, first, "two"), other = await watch(t, second, "one");
+  const gate = Promise.withResolvers(), reading = Promise.withResolvers(), deliver = second.channel.onbinary;
+  second.channel.onbinary = async (...args) => {
+    reading.resolve();
+    await gate.promise;
+    return deliver(...args);
+  };
+  await other.command(1);
+  await until(() => jobs.length === 1);
+  // Keep the reply larger than a full Browser receive window.
+  jobs[0].finish(randomBytes(1024 * 1024));
+  await reading.promise;
+  await one.viewer.send({ type: "takeControl", private: true });
+  const mine = await one.viewer.read();
+  assert.deepEqual([mine.controller, mine.private], ["you", true]);
+  gate.resolve();
+  let control;
+  do {
+    control = await other.viewer.read(undefined, true);
+    assert.notEqual(control?.type, "frame", "Pixels from before the private session.");
+    assert.notEqual(control?.type, "closed", "The control change closed the channel.");
+  } while (control?.type !== "control");
+  assert.deepEqual([control.controller, control.private], ["another-viewer", true]);
+  await assert.rejects(other.command(2, "attach", control.epoch), { status: 403 });
+  // Input from before the change never reaches Firefox.
+  await one.command(3, "point");
+  await two.command(4);
+  await until(() => jobs.length === 2);
+  assert.equal(jobs[1].q.command.n, 4);
+  jobs[1].finish();
+  assert.deepEqual((await reply(two.viewer)).bytes, image);
+  assert.ok(first.channel.active && second.channel.active);
+  assert.equal((await second.client.call({ op: "catalog" })).meta.tabs[0].title, null);
+});
+
+// A dropped channel must reopen the page by itself and never repeat a click whose result was lost.
+test("a viewer reopens on the next channel without replaying input", { timeout: 10000 }, async t => {
+  const { connect, jobs } = browser();
+  const tab = { kind: "preview", tabId: "one", remoteBrowser: descriptor("one") };
+  const row = { id: "thread", tabs: [tab] };
+  const host = { environmentId: "work", ready: true, generation: 1, controller: new AbortController(), projects: [],
+    browserOperator: "agent", threads: new Map([[row.id, row]]),
+    config: { environment: { capabilities: {} }, providers: [], settings: {} } };
+  let state, projection = { thread: row };
+  const app = workspace({ hosts: new Map([["work", host]]), native: true,
+    emit(type, payload) { if (type === "view") state = payload.update.state; },
+    followThread: (_, threadId) => ({ threadId, stop() {}, projection: () => projection }) });
+  t.after(() => app.dispose());
+  await app.open({ id: "view", environmentId: "work", threadId: "thread", threadTab: tab });
+  const call = (method, params) => app.call("view", method, params);
+  const service = await attach(t, connect);
+  app.setBrowserHost(operator, service);
+  const old = await call("threadMediaOpen", { threadId: "thread", tab });
+  await call("threadMediaSend", { id: old.id, data: { type: "takeControl", private: true } });
+  const { epoch } = await call("threadMediaRead", { id: old.id });
+  const send = (id, op) => call("threadMediaSend", { id: old.id, data: { type: "gecko", epoch, id, command: { op, n: id } } });
+  await send(1, "attach");
+  await until(() => jobs.length === 1);
+  // The native tab must stay mounted while the work host reconnects, including its initial snapshot.
+  const visible = () => {
+    assert.equal(state.inspectable, true);
+    assert.equal(state.offline, false);
+    assert.deepEqual(state.threadTabs, [tab]);
+  };
+  host.ready = false;
+  host.controller.abort();
+  app.changed(host, []);
+  visible();
+  jobs[0].finish();
+  assert.equal((await call("threadMediaRead", { id: old.id })).type, "frame");
+  Object.assign(host, { ready: true, generation: 2, controller: new AbortController() });
+  projection = undefined;
+  app.changed(host, []);
+  visible();
+  await send(2, "point");
+  await until(() => jobs.length === 2);
+  host.ready = false;
+  app.changed(host, []);
+  visible();
+  service.channel.close();
+  app.setBrowserHost(operator, null, service.route.id);
+  assert.deepEqual(await call("threadMediaRead", { id: old.id }), { type: "closed", code: 1012 });
+  await call("threadMediaClose", { id: old.id });
+  await assert.rejects(call("threadMediaOpen", { threadId: "thread", tab: { ...tab, tabId: "two" } }));
+  // A route that comes back after the first-open timeout must still wake the original view.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const reopening = call("threadMediaOpen", { threadId: "thread", tab });
+  app.setBrowserHost(operator, null, "older-route", true);
+  await setImmediate();
+  t.mock.timers.tick(22000);
+  t.mock.timers.reset();
+  const replacement = await attach(t, connect, service.device);
+  app.setBrowserHost(operator, replacement);
+  const next = await reopening;
+  jobs[1].finish();
+  const control = await call("threadMediaRead", { id: next.id });
+  assert.deepEqual([control.controller, control.epoch, control.private], ["you", epoch, true]);
+  host.ready = true;
+  projection = { thread: row };
+  host.threadTabs = { pending: true };
+  row.tabs = undefined;
+  app.changed(host, []);
+  visible();
+  row.tabs = [tab];
+  host.threadTabs.pending = false;
+  app.changed(host, []);
+  visible();
+  await delay(20);
+  assert.equal(jobs.length, 2);
+  // Withdrawal ends a pending redial only for the matching route.
+  app.setBrowserHost(operator, null, replacement.route.id);
+  const withdrawn = assert.rejects(call("threadMediaOpen", { threadId: "thread", tab }), { status: 403 });
+  app.setBrowserHost(operator, null, replacement.route.id, true);
+  await withdrawn;
+  host.denied = true;
+  app.changed(host, []);
+  assert.equal(state, undefined);
+  await assert.rejects(call("threadMediaRead", { id: next.id }));
+});
+
+// One device's slow pages must not make the broker drop every device while Firefox is still working.
+test("only a worker that stops replying is disconnected", { timeout: 10000 }, async t => {
+  const home = await mkdtemp(join(tmpdir(), "browser-worker-"));
+  const ids = [];
+  let socket;
+  const server = createServer(peer => {
+    socket = peer;
+    peer.on("error", () => {});
+    peer.on("data", data => {
+      for (const line of data.toString().trim().split("\n")) {
+        const { id, op } = JSON.parse(line);
+        if (op === "hello") peer.write(packet({ id, protocol: 1, worker: "boot", lastId: 0 }));
+        else ids.push(id);
+      }
+    });
+  });
+  t.after(async () => { socket?.destroy(); server.close(); await rm(home, { recursive: true, force: true }); });
+  server.listen(join(home, "s"));
+  await once(server, "listening");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let lost = false;
+  const worker = await connectWorker(join(home, "s"), () => { lost = true; });
+  const settle = async check => { for (let i = 0; i < 5000 && !check(); i++) await setImmediate(); assert.ok(check()); };
+  const calls = [1, 2, 3].map(() => worker.call({ op: "command" }));
+  await settle(() => ids.length === 3);
+  for (let i = 0; i < 2; i++) {
+    t.mock.timers.tick(25000);
+    socket.write(packet({ id: ids[i], n: i }));
+    assert.equal((await calls[i]).meta.n, i);
+  }
+  assert.equal(lost, false);
+  const failed = assert.rejects(calls[2], /Worker disconnected/);
+  t.mock.timers.tick(40000);
+  await failed;
+  assert.equal(lost, true);
+});

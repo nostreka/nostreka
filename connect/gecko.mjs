@@ -1,97 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-// One Connect tools grant can also carry browser tabs in the opposite
-// direction. Work RPCs use numeric IDs. Each local tab connection gets a
-// fresh string ID so a delayed packet can never enter a replacement socket.
-import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync } from "node:fs";
-import { lstat, mkdir, unlink } from "node:fs/promises";
+import { lstat, mkdir, readFile, unlink } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
-import { dirname, isAbsolute } from "node:path";
-
-const browserId = id => typeof id === "string" && /^gecko:[a-f0-9-]{36}$/.test(id);
-const maxLine = 128 * 1024;
-const piece = 48 * 1024;
-
-export function geckoPath(route, env = process.env) {
-  // A tools grant alone never enables browser access. Both endpoints
-  // select that pairing and supply their own private socket path.
-  if (route.service !== "tools" || route.mode !== "control" || route.web ||
-      !route.id || !route.host || !["host", "device"].includes(route.side)) return;
-  // A work host has a single owner browser. Tet can serve several work hosts.
-  const grants = env.NOSTREKA_GECKO_GRANTS?.split(",").map(id => id.trim()).filter(Boolean);
-  if (!grants?.includes(route.id) || (route.side === "host" && grants.length !== 1)) return;
-  const path = route.side === "device" ? env.NOSTREKA_GECKO_SOCKET : env.NOSTREKA_GECKO_RELAY;
-  if (path && isAbsolute(path)) return path;
-}
-
-function connections(channel, onMessage, onBinary, stop) {
-  const tabs = new Map();
-  const { onmessage, onbinary, onclose } = channel;
-  channel.onmessage = message => {
-    if (!browserId(message.id)) return onmessage(message);
-    onMessage(tabs, message.id, message.gecko);
-  };
-  if (onBinary) channel.onbinary = (id, bytes) =>
-    browserId(id) ? onBinary(tabs.get(id), bytes) : onbinary(id, bytes);
-  channel.onclose = code => {
-    stop?.();
-    for (const socket of tabs.values()) socket.destroy();
-    tabs.clear();
-    onclose?.(code);
-  };
-  return tabs;
-}
-
-function end(channel, tabs, id) {
-  if (!tabs.delete(id)) return;
-  void channel.send({ id, gecko: null }).catch(() => channel.close());
-}
-
-function drop(tabs, id) {
-  tabs.get(id)?.destroy();
-  tabs.delete(id);
-}
-
-// Tet connects only to its locally configured Firefox. Never accept a socket
-// address or an environment namespace from the other end of the channel.
-export function serveGecko(channel, path, environmentId, device) {
-  async function replies(tabs, id, socket) {
-    try {
-      for await (const bytes of socket) {
-        for (let offset = 0; offset < bytes.length; offset += piece) {
-          if (!tabs.has(id)) return;
-          await channel.sendBinary(id, bytes.subarray(offset, offset + piece));
-        }
-      }
-    } catch {
-      // The broker invalidates its references on EOF. Never retry a click.
-    } finally {
-      socket.destroy();
-      end(channel, tabs, id);
-    }
-  }
-  connections(channel, (tabs, id, command) => {
-    if (command === null) return drop(tabs, id);
-    let socket = tabs.get(id);
-    if (!socket) {
-      if (command?.op !== "bind" || command.environment !== environmentId || tabs.size >= 128) {
-        void channel.send({ id, gecko: null }).catch(() => channel.close());
-        return;
-      }
-      command = { op: "bind", environment: JSON.stringify([device, environmentId]),
-        thread: command.thread, tab: command.tab };
-      socket = createConnection({ path });
-      tabs.set(id, socket);
-      void replies(tabs, id, socket);
-    } else if (command?.op === "bind") {
-      return socket.destroy();
-    }
-    const line = JSON.stringify(command ?? null) + "\n";
-    if (Buffer.byteLength(line) > maxLine || socket.writableLength > maxLine * 2) return socket.destroy();
-    socket.write(line);
-  });
-}
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { browserClient, packet, validRequest } from "../shared/browser-protocol.mjs";
 
 async function prepare(path) {
   const parent = dirname(path);
@@ -114,50 +29,164 @@ async function prepare(path) {
   } finally { probe.destroy(); }
 }
 
-// The local Seszat broker already serializes requests per tab. Keep the
-// binary path flow-controlled all the way to its reader.
-export async function relayGecko(channel, path, signal) {
-  await prepare(path);
-  signal.throwIfAborted();
-  const server = createServer(socket => {
-    if (signal.aborted || tabs.size >= 128) return socket.destroy();
-    const id = "gecko:" + randomUUID();
-    tabs.set(id, socket);
-    void commands(socket, id);
-  });
-  async function commands(socket, id) {
-    let line = Buffer.alloc(0);
-    try {
-      for await (const data of socket) {
-        line = line.length ? Buffer.concat([line, data]) : data;
-        for (let at; (at = line.indexOf(10)) >= 0;) {
-          if (at >= maxLine || !tabs.has(id)) return;
-          const gecko = JSON.parse(line.toString("utf8", 0, at));
-          line = line.subarray(at + 1);
-          await channel.send({ id, gecko });
-        }
-        if (line.length >= maxLine) return;
+async function authorized(socket, home) {
+  const child = spawn(fileURLToPath(new URL("../nostreka-ai", import.meta.url)),
+    ["listen", "--check-browser-peer", home], { stdio: [socket, "ignore", "ignore"], timeout: 5000 });
+  return (await once(child, "exit"))[0] === 0;
+}
+
+const refused = reason => ({ meta: { refused: reason } });
+
+// Private, PID-checked endpoint for the local server. Only this process holds
+// Connect grants. The socket never carries viewport updates or owner input.
+export function executorBridge(home, environment, verify = authorized) {
+  const path = join(home, "userdata/browser/agent.sock");
+  const services = new Map(), sockets = new Set(), bindings = new Map();
+  let server, starting;
+  const keyOf = thread => JSON.stringify([environment, thread]);
+  function lose(socket) {
+    sockets.delete(socket);
+    for (const [key, record] of bindings) {
+      if (record.socket !== socket) continue;
+      bindings.delete(key);
+      for (const service of services.values()) {
+        void service.client.call({ op: "run", environment, thread: record.thread,
+          run: null, previousRun: record.run }).catch(() => service.client.close());
       }
-    } catch {
-      // Invalid input or a disconnected route ends this binding.
-    } finally {
-      socket.destroy();
-      end(channel, tabs, id);
     }
   }
-  try {
-    server.listen(path);
-    await once(server, "listening", { signal });
-    signal.throwIfAborted();
-    chmodSync(path, 0o600);
-  } catch (error) {
-    server.close();
-    throw error;
+  async function handle(socket, body) {
+    const { id, op, run, thread, browser, tab } = body;
+    if (op === "hello") return { meta: { protocol: 1 } };
+    if (body.environment !== environment || typeof thread !== "string" || !thread || thread.length > 512)
+      return refused("request");
+    const peers = [...services.values()];
+    if (op === "catalog") {
+      const results = await Promise.all(peers.map(async s => {
+        const { meta } = await s.client.call({ op, environment, thread });
+        if (!Array.isArray(meta.tabs) || services.get(s.host) !== s) return;
+        return { browser: s.host, tabs: meta.tabs.filter(t => t.browser === s.host &&
+          t.peer === s.device && t.thread === thread && t.environment === environment) };
+      }));
+      const live = results.filter(Boolean);
+      return { meta: { tabs: live.flatMap(r => r.tabs), online: live.map(r => r.browser) } };
+    }
+    const key = keyOf(thread), binding = bindings.get(key);
+    if (op === "run") {
+      if (run === null) {
+        if (!binding || socket !== binding.socket || binding.run !== body.previousRun) return refused("revoked");
+        bindings.delete(key);
+      } else if (typeof run !== "string" || !run || run.length > 512) return refused("request");
+      if (!peers.length) return refused("offline");
+      const next = { socket, thread, run, executions: new Map() };
+      if (run !== null) bindings.set(key, next);
+      await Promise.all(peers.map(async service => {
+        const { meta } = await service.client.call({ op, environment, thread, run, previousRun: body.previousRun });
+        if (meta.refused || run !== null && meta.generation == null) throw new Error("Run expired.");
+        next.executions.set(service, meta.generation);
+      }));
+      if (run !== null && bindings.get(key) !== next) return refused("revoked");
+      return { meta: { ok: true } };
+    }
+    if (!binding || binding.run !== run || binding.socket !== socket) return refused("revoked");
+    if (!["open", "command", "close", "outcome"].includes(op)) return refused("request");
+    if (op === "outcome" && !browser && validRequest(body.ref)) {
+      const known = (await Promise.all(peers.map(async service => {
+        const execution = binding.executions.get(service);
+        if (execution == null) return;
+        const { meta } = await service.client.call({ op, environment, thread, run, execution, ref: body.ref });
+        return meta.disposition;
+      }))).filter(d => d && d !== "unknown" && d !== "absent");
+      if (bindings.get(key) !== binding) return refused("revoked");
+      return { meta: { disposition: known.length === 1 ? known[0] : "unknown" } };
+    }
+    const candidates = peers.filter(s => op === "open" ? s.placement === "open" : s.host === browser);
+    if (candidates.length !== 1) return refused(op === "open" ? "no-default" : "offline");
+    const [service] = candidates;
+    const execution = binding.executions.get(service);
+    if (execution == null) return refused("revoked");
+    const result = await service.client.call({ op, environment, thread, run, tab, execution,
+      assignment: service.generation, worker: body.worker ?? service.worker, url: body.url,
+      generation: body.generation, command: body.command, ref: body.ref }, id);
+    if (bindings.get(key) !== binding || services.get(service.host) !== service) return refused("revoked");
+    return result;
   }
-  // Failed listeners must leave the ordinary work channel untouched.
-  server.on("error", () => channel.close());
-  const tabs = connections(channel, (tabs, id) => drop(tabs, id), (socket, bytes) => {
-    if (!socket || socket.destroyed) return;
-    return new Promise(resolve => socket.write(bytes, () => resolve()));
-  }, () => server.close());
+  async function accept(socket) {
+    if (sockets.size >= 16) return socket.destroy();
+    sockets.add(socket);
+    socket.on("error", () => socket.destroy());
+    socket.once("close", () => lose(socket));
+    if (!await verify(socket, home) || socket.destroyed) return socket.destroy();
+    // A replacement server may connect before the listener has dropped its old grants.
+    const peers = [...services.values()];
+    if (!peers.length) return socket.destroy();
+    if (peers[0].server) {
+      const { ownerId } = JSON.parse(await readFile(join(home, "userdata/server-runtime.json"), "utf8"));
+      if (peers.some(peer => peer.server !== ownerId || services.get(peer.host) !== peer)) return socket.destroy();
+    }
+    let line = Buffer.alloc(0);
+    const pending = new Set();
+    for await (const bytes of socket) {
+      line = Buffer.concat([line, bytes]);
+      for (let at; (at = line.indexOf(10)) >= 0;) {
+        if (at > 120 * 1024 || pending.size >= 24) return socket.destroy();
+        const body = JSON.parse(line.toString("utf8", 0, at));
+        line = line.subarray(at + 1);
+        const { id } = body;
+        if (!validRequest(id) || pending.has(id)) return socket.destroy();
+        pending.add(id);
+        void handle(socket, body).then(({ meta, bytes }) => {
+          if (socket.destroyed) return;
+          if (socket.writableLength > 32 * 1024 * 1024) return socket.destroy();
+          socket.write(packet({ ...meta, id }, bytes));
+        }).catch(() => socket.destroy()).finally(() => pending.delete(id));
+      }
+      if (line.length > 120 * 1024) return socket.destroy();
+    }
+  }
+  async function listen() {
+    await prepare(path);
+    const endpoint = createServer(socket => void accept(socket).catch(() => socket.destroy()));
+    endpoint.listen(path);
+    await once(endpoint, "listening");
+    chmodSync(path, 0o600);
+    server = endpoint;
+    endpoint.on("error", () => close());
+  }
+  function close() {
+    for (const socket of sockets) socket.destroy();
+    for (const service of services.values()) service.client.close();
+    services.clear();
+    server?.close();
+    server = starting = null;
+  }
+  return {
+    close,
+    async open(route, channel, current, ownerId) {
+      if (route.side !== "device" || route.browser?.scope !== "executor" || route.service !== "browser" ||
+          route.web || route.browser.device !== route.device) throw new Error("Invalid Browser grant.");
+      const client = browserClient(channel, current);
+      const info = await client.hello(route);
+      starting ??= listen().catch(error => { starting = null; throw error; });
+      await starting;
+      if (!current() || !channel.active) throw new Error("Browser disconnected.");
+      const service = { ...info, client, host: route.host, device: route.device, server: ownerId };
+      if ([...services.values()].some(peer => peer.server !== ownerId)) {
+        for (const socket of sockets) socket.destroy();
+        for (const peer of services.values()) peer.client.close();
+        services.clear();
+      }
+      const previous = channel.onclose;
+      channel.onclose = code => {
+        if (services.get(route.host) === service) {
+          services.delete(route.host);
+          // The next authenticated Seszat connection must establish fresh runs.
+          for (const socket of sockets) socket.destroy();
+        }
+        previous?.(code);
+      };
+      services.get(route.host)?.client.close();
+      services.set(route.host, service);
+    },
+  };
 }

@@ -10,7 +10,6 @@ import { hostUpdate } from "./updates.mjs";
 import { serveDevice } from "../web/channel.mjs";
 import { attach } from "../web/host.mjs";
 import { serveWork } from "./work.mjs";
-import { geckoPath } from "./gecko.mjs";
 import { serveGuidance } from "./guidance.mjs";
 
 // Each channel owns a separate scoped session. The monitor verifies the
@@ -77,7 +76,7 @@ export async function serveHost({ home, saved, route, channel, current, host, te
     await serveGuidance(channel, route, tet, current);
   } else if (route.service === "tools") {
     serveWork(channel, join(home, "userdata/secrets/work.sqlite"), route.id, {
-      ...host, client: probe, ready: true, geckoRelay: geckoPath(route),
+      ...host, client: probe, ready: true,
       ...(receiver && { guidance: receiver, peer: route.device }),
       ...(gitSources && { gitSources }),
     });

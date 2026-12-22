@@ -60,7 +60,7 @@ fn read_managed_config(path: &Path) -> AppResult<Option<ManagedConfig>> {
     Ok(Some(serde_json::from_str(&text)?))
 }
 
-fn prompt_line(prompt: &str) -> AppResult<String> {
+pub(crate) fn prompt_line(prompt: &str) -> AppResult<String> {
     print!("{prompt}");
     io::stdout().flush()?;
     let mut line = String::new();
@@ -809,7 +809,7 @@ fn launchd_plist_content(base: &Path, home: &str, legacy: bool) -> Vec<u8> {
 }
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-fn systemd_unit_content(base: &Path, legacy: bool) -> AppResult<Vec<u8>> {
+pub(crate) fn systemd_unit_content(base: &Path, legacy: bool) -> AppResult<Vec<u8>> {
     let base_str = base.to_string_lossy();
     require(
         !base_str.chars().any(|c| matches!(c, '\n' | '\r' | '\0')),
@@ -934,8 +934,7 @@ fn stop_service_hint() -> String {
 
 /// `systemctl --user`, also from non-interactive SSH, which may not set the
 /// user's runtime directory where the user manager listens.
-#[cfg(not(target_os = "macos"))]
-fn systemctl(args: &[&str]) -> AppResult<bool> {
+pub(crate) fn systemctl(args: &[&str]) -> AppResult<bool> {
     let mut cmd = Command::new("systemctl");
     cmd.arg("--user").args(args);
     if std::env::var_os("XDG_RUNTIME_DIR").is_none_or(|dir| dir.is_empty()) {

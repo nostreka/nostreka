@@ -701,7 +701,11 @@ function inFront(entry) {
 function push(entry, event) {
   if (!valid(entry)) return;
   if (entry.view.threadTab && !threadTabDescriptor(entry.view)) return;
-  if (event.state) decorateState(entry, event.state);
+  if (event.state) {
+    const attached = entry.browserTab;
+    decorateState(entry, event.state);
+    if (attached && !event.state.threadTab) return refreshThreadTab(entry.win, entry.tab);
+  }
   bridge.send({ event }, entry.context);
 }
 
@@ -727,6 +731,11 @@ function decorateState(entry, state) {
     if (!entry.tab) state.tetSplitBlocked = panels.get(entry.win).splitBlocked();
   }
   if (view.threadTab && view.threadTab.kind !== "agent") {
+    // The client keeps this page in the view while the new preview catalog
+    // is pending. Confirmed expiry or removal ends that exception.
+    if (entry.browserTab && !state.threadTabs?.some(t => t.remoteBrowser && t.remoteBrowserState !== "expired" &&
+        t.tabId === view.threadTab.tabId))
+      delete entry.browserTab;
     state.threadTab = threadTabDescriptor(view);
     state.separateThreadTab = !!view.separateThreadTab;
     return;
@@ -1223,7 +1232,17 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       if (result?.tab && valid(entry)) view.openingDevice = threadTabKey(result.tab);
       return result;
     }
-    case "threadMediaOpen": case "threadMediaSend": case "threadMediaRead": case "threadMediaClose": case "threadSessionClose":
+    case "threadMediaOpen": {
+      const page = view.threadTab && threadTabDescriptor(view);
+      const attachment = page?.remoteBrowser && page.tabId === params.tab?.tabId &&
+        { owner, routeId: owner.routeId, threadId: threadFor(view).id, page };
+      const result = await call(method, params);
+      // Only a live, verified viewer can outlast the work-host connection.
+      // This stays on the document session and never enters SessionStore.
+      if (attachment && current()) entry.browserTab = attachment;
+      return result;
+    }
+    case "threadMediaSend": case "threadMediaRead": case "threadMediaClose": case "threadSessionClose":
       return call(method, params);
     case "visit":
       // Rewinding the read marker also makes the visible transcript report a visit.
@@ -2001,14 +2020,19 @@ function taskTabs(view, thread, space) {
 function threadTabDescriptor(view, ref = view.threadTab) {
   const thread = threadFor(view);
   const owner = ownerOf(view);
-  if (!thread || thread.nested || !owner?.ready || (!catalog && needsHome(view))) return;
+  if (!thread || thread.nested || owner.denied || (!catalog && needsHome(view))) return;
+  if (ref.kind === "preview" && (thread.settledAt || thread.archivedAt)) return;
+  const entry = ref.kind === "preview" && ref === view.threadTab && sessions.get(view.id);
+  const held = entry?.view === view && entry.browserTab;
+  const page = held && held.owner === owner && held.routeId === owner.routeId &&
+    held.threadId === thread.id && held.page.tabId === ref.tabId ? held.page : undefined;
+  if (!owner.ready) return page;
   if (ref.kind === "tasks") return taskTabs(view, thread).find(tab => tab.spaceId === ref.spaceId);
   if (ref.kind === "agent") {
     const child = owner.threads.get(ref.childId);
     if (!child || child.parentId !== thread.id) return;
     return { kind: "agent", childId: child.id, title: child.title || "Subagent", live: child.live, status: child.status };
   }
-  if (ref.kind === "preview" && (thread.settledAt || thread.archivedAt)) return;
   if (ref.kind === "file") {
     if (!ref.position) {
       try { ref.position = readLocal(ref.sealedPosition); } catch { return; }
@@ -2018,7 +2042,7 @@ function threadTabDescriptor(view, ref = view.threadTab) {
   const key = threadTabKey(ref);
   const item = thread.tabs?.find(tab => threadTabKey(tab) === key);
   if (ref.kind === "changes") return { ...item, ...ref, title: item?.title || "Changes" };
-  return item;
+  return item ?? page;
 }
 
 function markThreadTab(tab, view, owner, item, hidden, space) {
@@ -2200,7 +2224,7 @@ function scheduleThreadTabs(parent, revealEnded = false) {
     if (parent.hidden || parent.hasAttribute("nostreka-folded") ||
         (workspace && workspace !== win.gZenWorkspaces.activeWorkspace)) return;
     for (const [key, item] of wanted) {
-      if (!key || dismissed?.has(key)) continue;
+      if (!key || dismissed?.has(key) || item.remoteBrowserState === "expired") continue;
       if (item.kind === "agent" && !item.live && !parent.hasAttribute("nostreka-show-ended")) continue;
       addThreadTab(parent, threadTabRef(item));
     }

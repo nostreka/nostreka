@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { relayGecko } from "./gecko.mjs";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile } from "@seszat/contracts";
 import { publishRouting, routingCatalog, routingDocument, routingSnapshot } from "../client/model-routing.mjs";
 import { outgoing, pendingRequests } from "../client/transcript.mjs";
@@ -173,7 +172,6 @@ export function serveWork(channel, path, grant, host) {
     messageId TEXT, PRIMARY KEY(grantId,commandId));
     CREATE TABLE IF NOT EXISTS routing_sync (grantId TEXT PRIMARY KEY, revision TEXT NOT NULL)`);
   const { environmentId, name, client } = host;
-  let relay;
   // The listener has already verified the tools grant and the local identity.
   // Non-owner people on shared installations cannot change environment routing.
   const routing = !host.person || host.environmentOwnerSubject === host.person.subject;
@@ -267,16 +265,7 @@ export function serveWork(channel, path, grant, host) {
     // Result 3 stays compatible with homes that predate thread adoption.
     // History 1: the read-only history actions below for Tet's memory.
     if (action === "hello") return { name, environmentId, result: 3, adopt: true, prepare: true, guidanceSync: true,
-      modelRouting: routing, gitSources: typeof host.gitSources === "function", history: 1,
-      ...(routing && host.geckoRelay && { gecko: 1 }) };
-    if (action === "gecko" && routing && host.geckoRelay) {
-      relay ??= relayGecko(channel, host.geckoRelay, signal).catch(error => {
-        relay = undefined;
-        throw error;
-      });
-      await relay;
-      return true;
-    }
+      modelRouting: routing, gitSources: typeof host.gitSources === "function", history: 1 };
     if (action === "routingCatalog" && routing) {
       const config = await client.getConfig();
       if (!config.environment.capabilities.threadModelRouting) fail(426, "Model routing unavailable.");

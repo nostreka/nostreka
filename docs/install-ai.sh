@@ -4,6 +4,7 @@
 # Usage:
 #   curl -fsSL https://nostreka.com/install-ai.sh | sh
 #   curl -fsSL https://nostreka.com/install-ai.sh | sh -s -- setup --origin https://connect.example.org
+#   curl -fsSL https://nostreka.com/install-ai.sh | sh -s -- setup --role browser
 set -eu
 
 FEED_URL="${NOSTREKA_AI_FEED_URL:-https://raw.githubusercontent.com/nostreka/nostreka/browser-updates/updates/ai/latest.json}"
@@ -19,11 +20,48 @@ need() {
   command -v "$1" >/dev/null 2>&1 || die "Missing required command: $1"
 }
 
+run_cmd() {
+  cmd="$1"
+  shift
+  if [ ! -t 0 ] && ( : </dev/tty ) 2>/dev/null; then
+    "$cmd" "$@" </dev/tty
+  else
+    "$cmd" "$@"
+  fi
+}
+
 case "$(uname -s):$(uname -m)" in
   Linux:x86_64) platform="linux-x64" ;;
   Darwin:arm64) platform="darwin-arm64" ;;
   *) die "Nostreka AI currently supports Linux x86-64 and macOS Apple silicon." ;;
 esac
+
+case "${XDG_DATA_HOME:-}" in
+  /*) data_home="$XDG_DATA_HOME" ;;
+  *) data_home="$HOME/.local/share" ;;
+esac
+
+# Resolve the role before checking or updating a conversation host. A failed
+# first Browser download may need a newer installer to finish setup.
+browser_setup=false
+if [ "${1:-}" = setup ]; then
+  previous=
+  for arg in "$@"; do
+    if [ "$previous" = --role ] && [ "$arg" = browser ]; then
+      browser_setup=true
+      break
+    fi
+    previous=$arg
+  done
+fi
+if [ "$browser_setup" = true ]; then
+  [ "$platform" = linux-x64 ] || die "Browser requires Linux x86-64."
+  browser_dir="$data_home/nostreka-browser"
+  if [ -d "$browser_dir/runtime" ] && [ -x "$browser_dir/ai/nostreka-ai" ]; then
+    run_cmd "$browser_dir/ai/nostreka-ai" "$@"
+    exit 0
+  fi
+fi
 
 need curl
 need tar
@@ -56,10 +94,6 @@ printf '%s' "$tag" | grep -Eq '^ai-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' |
 [ -n "$build" ] || die "Invalid Nostreka AI build number."
 printf '%s' "$expected_sha" | grep -Eq '^[0-9a-f]{64}$' || die "Missing checksum for $platform."
 
-case "${XDG_DATA_HOME:-}" in
-  /*) data_home="$XDG_DATA_HOME" ;;
-  *) data_home="$HOME/.local/share" ;;
-esac
 ai_dir="$data_home/nostreka/ai"
 installed="$ai_dir/nostreka-ai"
 bin_dir="${NOSTREKA_BIN_DIR:-$HOME/.local/bin}"
@@ -75,17 +109,7 @@ link_bin() {
   done
 }
 
-run_cmd() {
-  cmd="$1"
-  shift
-  if [ ! -t 0 ] && [ -r /dev/tty ]; then
-    "$cmd" "$@" </dev/tty
-  else
-    "$cmd" "$@"
-  fi
-}
-
-if [ -x "$installed" ] && [ ! -f "$ai_dir/local-session.py" ]; then
+if [ "$browser_setup" = false ] && [ -x "$installed" ] && [ ! -f "$ai_dir/local-session.py" ]; then
   cur_build=""
   if [ -f "$ai_dir/release.json" ]; then
     cur_build=$(sed -n 's/.*"build":[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$ai_dir/release.json")
@@ -125,7 +149,7 @@ grep -Fq "$PUBKEY_SPKI" "$tmp/nostreka-ai/release.json" || die "Downloaded relea
 
 if [ "$#" -gt 0 ] && [ "$1" = "setup" ]; then
   run_cmd "$tmp/nostreka-ai/nostreka-ai" "$@"
-  link_bin
+  if [ "$browser_setup" = false ]; then link_bin; fi
   exit 0
 fi
 

@@ -149,7 +149,7 @@ function GeckoFrame({ session, epoch, interactive, title, inert }) {
     }} />;
 }
 
-function Surface({ threadId, tab, host, close, retry, readOnly, native, separate, comment }) {
+function Surface({ threadId, tab, host, close, retry, expired, readOnly, native, separate, comment }) {
   const device = tab.kind === "device" && tab.platform;
   const canvas = useRef(), stage = useRef(), viewport = useRef(), session = useRef(), pointer = useRef();
   const [control, setControl] = useState();
@@ -168,7 +168,7 @@ function Surface({ threadId, tab, host, close, retry, readOnly, native, separate
   const mine = control?.controller === "you" && control.canOperate && (device || control.interactive);
   const locked = mine && control.private === true;
   const granted = device ? control?.canOperate : !control?.interactive || control.canOperate;
-  const available = !!control && !error && !readOnly && granted && control.controller !== "another-viewer";
+  const available = !!control && !error && !readOnly && granted && (control.remoteBrowser || control.controller !== "another-viewer");
   const enabled = available && !pending;
   const act = enabled && mine;
   const input = !gecko && act && painted && !confirm && !menu && !control.dialog;
@@ -187,7 +187,7 @@ function Surface({ threadId, tab, host, close, retry, readOnly, native, separate
     let hide;
     const cursor = pointer.current;
     session.current = stream(threadId, tab, canvas.current, {
-      viewer: device ? undefined : geckoViewer,
+      viewer: device ? undefined : geckoViewer, expired,
       stage: stage.current, viewport, ready: setPainted, waiting: () => setDelayed(true), retry, menu: setMenu, reply: setReply,
       // Paint the address and canvas together, including redirects during sign-in.
       origin: value => flushSync(() => setOrigin(value)),
@@ -336,7 +336,8 @@ function Surface({ threadId, tab, host, close, retry, readOnly, native, separate
   const pendingLabel = pending === "release" ? t("Handing back…", "Oddawanie sterowania…") :
     pending === "take" ? t("Taking over…", "Przejmowanie sterowania…") : connecting;
   const reconnect = error || delayed && !painted;
-  const awaiting = !device && canTake && (control.controller === "unclaimed" || delayed) ?
+  const awaiting = tab.remoteBrowser && !control ? t("Connecting to Browser…", "Łączenie z usługą Browser…") :
+    !device && canTake && (control.controller === "unclaimed" || delayed) ?
     t("If this tab is private, take control to see it.", "Jeśli karta jest prywatna, przejmij sterowanie, żeby ją zobaczyć.") :
     control?.controller === "another-viewer" ? watching : t("Waiting for the screen…", "Czekam na obraz…");
   const place = separate ? t("Return to thread", "Przenieś do wątku") :
@@ -450,6 +451,7 @@ export function ThreadMedia({ tab, state, close, comment }) {
   const container = useRef();
   const [visible, show] = useState(false);
   const [attempt, retry] = useState(0);
+  const [expired, setExpired] = useState(false);
   useLayoutEffect(() => {
     let onScreen = false;
     const visibility = () => {
@@ -469,13 +471,17 @@ export function ThreadMedia({ tab, state, close, comment }) {
   }, []);
   const current = state.threadTabs?.find(row => row.kind === tab.kind &&
     (tab.kind === "preview" ? row.tabId === tab.tabId : row.deviceId === tab.deviceId && row.hostId === tab.hostId));
+  const gone = expired || current?.remoteBrowserState === "expired";
   return <section ref={container} className="thread-media" aria-label={tab.title}>
-    {visible && (!current || state.offline ? <div className="preview-message" role="status">
-      <p>{state.offline ? "Offline" : t("Session unavailable.", "Sesja niedostępna.")}</p>
+    {visible && (gone || !current || state.offline ? <div className="preview-message" role="status">
+      <p>{gone ? t("This remote tab has expired. Ask the agent to open a new page.",
+        "Ta zdalna karta wygasła. Poproś agenta o otwarcie nowej strony.") :
+        state.offline ? "Offline" : t("Session unavailable.", "Sesja niedostępna.")}</p>
       <button className="secondary" onClick={close}>{closeLabel}</button>
     </div> : <Surface key={JSON.stringify([state.threadId, current.tabId, current.hostId, current.deviceId,
       current.openedAt, current.sessionThreadId, attempt])}
       threadId={state.threadId} tab={current} host={state.host} readOnly={state.readOnly || state.archived} native={!!state.threadTab}
+      expired={() => setExpired(true)}
       close={close} separate={state.separateThreadTab === true} comment={comment} retry={() => retry(value => value + 1)} />)}
   </section>;
 }

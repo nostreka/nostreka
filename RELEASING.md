@@ -96,6 +96,24 @@ changing the host archive.
    `updates/ai/latest.json` on the `browser-updates` branch (verifying monotonic
    `build` increase and readback).
 
+### Browser runtime for remote tabs
+
+The optional Linux x86-64 Browser runtime has its own build sequence. Before enabling Browser in Fleet, deploy a Connect release that supports Browser grants. Prepare the clients and worker together.
+
+1. Pick a published Remote Tabs commit for the viewer and worker. Download `https://codeload.github.com/nostreka/remote-tabs/tar.gz/COMMIT` using its full 40-character hash. Compare the extracted viewer sources with the reviewed commit. Record the SHA-256 of the downloaded archive and the filename `remote-tabs-COMMIT.tar.gz` in [client/remote-tabs.sha256](client/remote-tabs.sha256). The uncompressed Git export used to build the worker has its own digest.
+2. Pin the Seszat release with the Browser adapter using `./build-seszat.sh --bump VERSION`. Verify the inputs with `./build-seszat.sh --upstream`. Build the AI and desktop client packages with those pins. Run `python3 sources.py --ai` from the committed revision to check the source bundle. Changes to the native overlay also require a desktop browser build.
+3. Follow the [worker assembly and qualification instructions](browser/README.md) using the same Remote Tabs commit. Verify Mozilla's signed checksums, test the worker and Firefox together in the release sandbox and produce a signed manifest. Set the supported AI build interval to releases tested with this worker. Check the renderer and wire versions and verify the final files without access to the private signing key.
+
+Keep the runtime compatible with the installed AI builds as well as the new one. Test the oldest supported pair jumping directly to the new feeds, since offline hosts can miss releases. A host updates one component at a time. If neither candidate works with the installed counterpart, the host keeps the running pair until a compatible release appears.
+
+For official releases, qualify with a throwaway key and commit the new Browser build number, worker and Firefox records from that payload to `browser/qualified.json`. Publish the exact worker archive with its notices at the pinned Remote Tabs release URL. Firefox remains hosted by Mozilla.
+
+Run **Sign Browser runtime** on green `main`. It checks both downloads against the pins and signs for the matching AI build in the protected release environment. Download the `browser-manifest` artifact and repeat `runtime-release.mjs verify` with that build as both AI bounds and the production public key. Publish the monotonically newer manifest to `updates/browser/latest.json` on `browser-updates`. Read it back and verify the signature before promoting the matching AI feed. After a gap, **Update when idle** checks both feeds again.
+
+For managed images, stage the exact signed manifest with `node browser/runtime.mjs stage-pinned DEST AI_BUILD SIGNED_MANIFEST_FILE` from the signed AI package. Run `node browser/runtime.mjs qualify DEST AI_BUILD TEMP_PARENT` as an unprivileged user on the target platform. Set `NOSTREKA_BROWSER_RUNTIME` to the absolute runtime directory and `NOSTREKA_HOME` to a private per-person persistent volume. Use `nostreka-ai serve --browser-only` and pair the installation once with `nostreka-ai connect pair --browser --origin https://connect.example.org`, substituting the deployment's Connect origin.
+
+Before replacing an image, check `nostreka-ai maintenance status` and acquire `nostreka-ai maintenance drain`. If busy, defer replacement. Check `nostreka-ai status` for the expected versions and a healthy service while the hold is in place. Release the hold with `nostreka-ai maintenance release` after verification or cancellation. Confirm both `ready: true` and `draining: false` before sending new opens.
+
 ## 3. Releasing the browser (local builds + GitHub publication)
 
 The packaged browser bundles `ai-release.mjs` and the Ed25519 public key

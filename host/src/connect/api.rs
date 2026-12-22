@@ -519,11 +519,11 @@ impl ConnectClient {
             )?;
             // Skip owner-issued routes for newer services this binary does not implement yet,
             // so adding a Connect service does not knock older hosts offline or retire sync grants.
-            if !["tet", "tools", "host", "guidance", "storage", "manage"].contains(&service) {
+            if !["tet", "tools", "host", "guidance", "storage", "manage", "browser"].contains(&service) {
                 continue;
             }
             require(
-                side == "host" || service == "tools" || service == "guidance" || service == "storage",
+                side == "host" || service == "tools" || service == "guidance" || service == "storage" || service == "browser",
                 403,
             )?;
             let (id, host, device) = (id.unwrap_or_default(), host.unwrap_or_default(), device.unwrap_or_default());
@@ -547,6 +547,26 @@ impl ConnectClient {
                     403,
                 )?;
             }
+            let browser = if service == "browser" {
+                let b = field("browser").ok_or_else(ApiError::malformed)?;
+                let generation = safe_integer(route.get("generation")).unwrap_or(0);
+                let capability = &status["browser"];
+                require(
+                    side == "device" && own["services"].as_array().is_some_and(|s| s.iter().any(|v| v == "host"))
+                        && !truthy(own.get("session")) && !truthy(own.get("temporary"))
+                        && expires.is_none() && web.is_none() && !truthy(route.get("web"))
+                        && route.get("expires").is_none() && field("tetRouteId").is_none() && field("guidance").is_none()
+                        && capability["version"] == 1 && generation > 0
+                        && safe_integer(capability.get("generation")).is_some_and(|n| generation <= n)
+                        && b["generation"] == generation && b["host"] == host && b["device"] == device
+                        && b["route"] == id && b["scope"] == "executor" && b.get("native").is_none()
+                        && (b["placement"] == "open" || b["placement"] == "existing-only"),
+                    403,
+                )?;
+                Some(b.clone())
+            } else {
+                None
+            };
             let expires = safe_integer(expires);
             if expires.is_some_and(|expires| expires <= now_ms()) {
                 continue;
@@ -580,6 +600,7 @@ impl ConnectClient {
                     side: side.into(),
                     web: web.map(|_| true),
                     guidance,
+                    browser,
                     tet_route_id: tet.and_then(Value::as_str).filter(|t| !t.is_empty()).map(String::from),
                     mode: mode.into(),
                     origin: self.origin.clone(),

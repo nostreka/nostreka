@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+pub mod browser;
 pub mod connect;
 pub mod error;
 pub mod http;

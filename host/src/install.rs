@@ -29,6 +29,8 @@ pub struct ReleaseMetadata {
 
 pub enum InstallSource<'a> {
     SelfDir,
+    /// Retry an interrupted first Browser setup before any runtime went live.
+    BrowserBootstrap,
     SignedLatest {
         update_only: bool,
     },
@@ -112,7 +114,7 @@ fn is_release_dir_name(name: &OsStr) -> bool {
     hex.len() == 16 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn is_verified_release_dir(path: &Path, expected_name: &OsStr) -> bool {
+pub(crate) fn is_verified_release_dir(path: &Path, expected_name: &OsStr) -> bool {
     if !is_release_dir_name(expected_name) {
         return false;
     }
@@ -230,25 +232,26 @@ pub fn prune(base: &Path, keep: usize, previous: Option<&Path>) {
     }
 }
 
+pub(crate) const REQUIRED_FILES: &[&str] = &[
+    "node",
+    "nostreka-ai",
+    "ntsk",
+    "seszat",
+    "tet/main.mjs",
+    "tet/tasks.mjs",
+    "tet/library-main.mjs",
+    "shared/library-store.mjs",
+    "shared/owner-library.mjs",
+    "shared/providers.mjs",
+    "ai-release.mjs",
+    "connect/listener.mjs",
+    "connect/worker.mjs",
+    "connect/pair.mjs",
+    "node_modules/@seszat/server/dist/bin.mjs",
+    "node_modules/@seszat/sdk/dist/index.js",
+];
+
 pub fn validate(source: &Path) -> AppResult<()> {
-    const REQUIRED_FILES: &[&str] = &[
-        "node",
-        "nostreka-ai",
-        "ntsk",
-        "seszat",
-        "tet/main.mjs",
-        "tet/tasks.mjs",
-        "tet/library-main.mjs",
-        "shared/library-store.mjs",
-        "shared/owner-library.mjs",
-        "shared/providers.mjs",
-        "ai-release.mjs",
-        "connect/listener.mjs",
-        "connect/worker.mjs",
-        "connect/pair.mjs",
-        "node_modules/@seszat/server/dist/bin.mjs",
-        "node_modules/@seszat/sdk/dist/index.js",
-    ];
     for name in REQUIRED_FILES {
         let path = source.join(name);
         let Ok(meta) = fs::metadata(&path) else {
@@ -398,9 +401,12 @@ pub fn install(
 
     // Download and verify without install.lock, so a stopping or confirming
     // service never waits for a download.
-    let is_signed_upgrade = !matches!(source_mode, InstallSource::SelfDir);
+    let is_signed_upgrade = matches!(
+        source_mode,
+        InstallSource::Update { .. } | InstallSource::SignedLatest { .. }
+    );
     let mut source = match source_mode {
-        InstallSource::SelfDir => exe_dir.to_path_buf(),
+        InstallSource::SelfDir | InstallSource::BrowserBootstrap => exe_dir.to_path_buf(),
         InstallSource::Update { tag, skip } => {
             match update(base, tag, skip, tmp.path(), exe_dir)? {
                 FetchResult::UpToDate => return Ok(InstallOutcome::UpToDate),
@@ -497,18 +503,21 @@ pub fn install(
         // inside their own update path, so allow a one-time direct upgrade from a newer
         // release signed with the same key.
         let legacy = is_legacy_python_release(&current);
-        let legacy_signed_upgrade = legacy
-            && source_meta
-                .as_ref()
-                .is_some_and(|src| src.key == cur_meta.key && src.build > cur_meta.build);
-        if !legacy_signed_upgrade {
-            if legacy {
-                return Err(AppError::msg(
-                    "Use a signed Nostreka AI release newer than the installed build to upgrade",
-                ));
-            }
+        let bootstrap = matches!(source_mode, InstallSource::BrowserBootstrap)
+            && !base.join("runtime").is_symlink()
+            && !base.join("runtime").try_exists()?
+            && !base.join("host/state").try_exists()?;
+        if !(legacy || bootstrap) {
             return Err(AppError::msg(
                 "Use the installed nostreka-ai update for signed upgrades",
+            ));
+        }
+        if !source_meta
+            .as_ref()
+            .is_some_and(|src| src.key == cur_meta.key && src.build > cur_meta.build)
+        {
+            return Err(AppError::msg(
+                "Use a newer signed Nostreka AI release with the same update key",
             ));
         }
     }
@@ -542,10 +551,10 @@ pub fn install(
     }
 
     if fs::canonicalize(&current).ok().as_deref() == Some(target.as_path()) {
-        return Ok(if matches!(source_mode, InstallSource::SelfDir) {
-            InstallOutcome::Installed(current)
-        } else {
+        return Ok(if is_signed_upgrade {
             InstallOutcome::UpToDate
+        } else {
+            InstallOutcome::Installed(current)
         });
     }
 
@@ -599,11 +608,15 @@ pub(crate) fn candidate_build(base: &Path, release: &Path) -> Option<u64> {
     valid.then_some(candidate.build)
 }
 
-pub fn link_user_bins(base: &Path) -> AppResult<()> {
-    let bin_dir = match std::env::var_os("NOSTREKA_BIN_DIR") {
+pub(crate) fn bin_dir() -> AppResult<PathBuf> {
+    Ok(match std::env::var_os("NOSTREKA_BIN_DIR") {
         Some(v) if !v.is_empty() => PathBuf::from(v),
         _ => sys::home_dir()?.join(".local/bin"),
-    };
+    })
+}
+
+pub fn link_user_bins(base: &Path) -> AppResult<()> {
+    let bin_dir = bin_dir()?;
     fs::create_dir_all(&bin_dir)?;
     let tmp = sys::create_temp_dir(&bin_dir, ".tmp-nostreka-link-")?;
     for name in ["nostreka-ai", "ntsk"] {

@@ -102,6 +102,8 @@ pub struct Route {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guidance: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tet_route_id: Option<String>,
     /// `"control"` or `"offline"`.
     pub mode: String,

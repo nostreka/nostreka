@@ -268,11 +268,11 @@ export function operator(saved, client, update, { file, services, select, reconc
       }
       allowed = wanted;
       retryAt = 0;
-      const storageSubs = wanted.filter(r => r.side === "device" && r.service === "storage").map(r => r.id).sort();
-      const subKey = storageSubs.join(",");
+      const subscriptions = wanted.filter(r => r.side === "device" && ["storage", "browser"].includes(r.service)).map(r => r.id).sort();
+      const subKey = subscriptions.join(",");
       if (subKey !== lastSubscribed) {
         lastSubscribed = subKey;
-        control.subscribe(storageSubs);
+        control.subscribe(subscriptions);
       }
       update(wanted, control, { authorized, revoked });
       if (people) {

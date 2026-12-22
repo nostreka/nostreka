@@ -344,6 +344,10 @@ impl Control {
         self.close(4000, true);
     }
 
+    pub fn subscribe(&self, ids: &[&str]) {
+        self.send(&json!({ "type": "subscribe", "ids": ids }));
+    }
+
     /// `control.hint(service)`.
     pub fn hint(&self, service: &str) {
         self.send(&json!({ "type": "hint", "service": service }));

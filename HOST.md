@@ -31,7 +31,7 @@ Tet syncs the Fleet `ModelRoutingPolicy` to paired work hosts over the encrypted
 
 The setup and pairing commands use `connect pair --no-listen` internally. The supervisor starts the listener, including on subsequent logins. A dedicated Tet home handles Connect in its own process. Leave manual listener startup to installations that manage their own processes.
 
-All installers put the service under `$XDG_DATA_HOME/nostreka/ai` (by default `~/.local/share/nostreka/ai`). It stays separate from your history and browser profile. Installation alone does not grant access to your computer.
+Conversation hosts live under `$XDG_DATA_HOME/nostreka/ai` (by default `~/.local/share/nostreka/ai`), separate from your history and browser profile. Installation alone does not grant access to your computer. For remote tabs, [install the Browser service](#install-browser-on-a-dedicated-host) separately.
 
 Linux requires `libatomic.so.1` (and `libvulkan.so.1` for the optional Vulkan transcription backend). macOS needs no additional system runtime.
 
@@ -191,15 +191,61 @@ Choose **Open a device** in **Thread tabs** to select a simulator or emulator on
 
 ## Browse with an agent
 
-The host runs its browser even when you switch tabs. Pages opened by the agent appear under the conversation without changing your current view. Select one to watch it. A page opened by a subagent carries its name.
+### Install Browser on a dedicated host
 
-Choose **Take over** to use the page and **Hand back** to return control. The address bar, history buttons and zoom controls act on the remote browser. On hosts that retain control, switching tabs or disconnecting keeps the agent paused until you take control again and hand it back. Closing the browser tab ends the session on the host for everyone.
+Browser requires a signed Nostreka AI release with Browser support, Linux x86-64 with glibc 2.35 or later, a systemd user manager and at least 3 GiB free. In **Fleet → Add computer → Remote browser**, copy the command with your Connect address. Run it as the account that will own the service. To enter the address later, use the following command.
 
-On a supported host, take control and choose **Point out a change** to quote an element in the main conversation. The draft identifies the tab, site, position and element without copying the page text. Check the draft before sending it. The page can change after you select an element.
+```sh
+curl -fsSL https://nostreka.com/install-ai.sh | sh -s -- setup --role browser
+```
 
-**Private sign-in** requires a host that confirms private control. Wait for that confirmation and check the site before entering anything. The agent and other viewers cannot see the private tab. If you disconnect, take control again and choose **Share again** to resume. Sharing lets the agent act on the signed-in account. Other pages can still use any login state they share with this page. The remote browser cannot use your local extensions, passkeys or USB security keys.
+This installs Browser under `$XDG_DATA_HOME/nostreka-browser` (by default `~/.local/share/nostreka-browser`) and links `~/.local/bin/nostreka-ai-browser`. It leaves an existing conversation host and its command links alone. If you already have a compatible Nostreka AI executable, you can run the same setup directly.
 
-In the desktop browser, choose **Keep as separate tab** during private control to move the page out of the conversation. **Return to thread** puts the same page back. The page still runs on the host. Moving it leaves control and sign-in state unchanged.
+```sh
+nostreka-ai setup --role browser
+```
+
+Setup checks the system libraries, fonts, bubblewrap and bsdtar. On supported Debian and Ubuntu hosts it can install missing packages with your approval. The optional Browser download contains a worker with Python and the image codecs. The installer fetches the matching unmodified Firefox from Mozilla, verifies both downloads against the signed Browser release and tests an offline page inside the sandbox. It installs `nostreka-browser.service` separately from your conversation host. Use `--always-on` to keep the service running after logout.
+
+On Ubuntu 24.04, AppArmor can prevent bubblewrap from creating the sandbox. If the check fails on a stock system, setup offers to activate Ubuntu’s `bwrap-userns-restrict` profile. This is a separate, system-wide choice. It can affect other bubblewrap applications. The `apparmor-profiles` package also ships experimental profiles for other programs in complain mode. Browser keeps the kernel restriction and Firefox sandbox enabled, and leaves system packages and profiles in place on removal.
+
+For unattended setup on a dedicated Ubuntu 24.04 host with this restriction, an administrator can enable the same profile first. Check for local policy and stop if a bubblewrap profile is already configured or explicitly disabled.
+
+```sh
+sudo apt-get install --no-install-recommends apparmor-profiles
+sudo /usr/sbin/apparmor_parser -a /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+sudo ln -sT /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+```
+
+If the first download stops, repeat the install command. Setup keeps the same Browser identity. Once Browser is installed, repeating setup uses its installed version. Run `nostreka-ai-browser update` to upgrade it.
+
+Enter your Connect origin during setup or supply `--origin` and an optional `--name`. Approve **Browser** in Fleet on an unlocked desktop, check which personal hosts and clients will have access, then confirm the owner ID in the terminal. If you skip pairing, run `nostreka-ai-browser pair --origin https://connect.example.org` later with your own origin. Browser accepts no remote requests until paired. The host needs outbound access to Connect, without an incoming public port.
+
+Use one Browser installation and profile per person. Enabled personal Seszat hosts share that person's default Browser. Switching the default sends future opens to it and keeps earlier tabs on their original Browser. A desktop connects directly to that Browser through Connect. A web session has no Browser grant.
+
+On a shared Seszat server, only the environment owner's pairing can use Browser. A host marked shared in Fleet starts with access off. Enable access in that host's settings if you want the owner's agents to use Browser. For an existing installation, start the updated Seszat server after the host has connected to Browser so it can find the private socket. Other people on that server keep their own conversations and cannot use this Browser.
+
+Run `nostreka-ai-browser status` for service and update state. A healthy service can briefly pause new tabs during an update. Wait for `ready: true` and `draining: false` before opening a page.
+
+`nostreka-ai-browser update` checks for verified updates. Normal restarts wait for live pages and pending opens, including pages with a disconnected viewer. In Fleet, check the affected tabs before requesting an immediate restart. This discards live pages and unsaved input. A managed image uses its deployment system for updates. For a user installation use `nostreka-ai-browser repair` to repair setup or `nostreka-ai-browser remove` to unpair and disable the service while retaining the profile. Adding `--delete-profile` to removal also deletes the stored profile.
+
+### Work on a remote page
+
+The Browser service keeps pages alive when you switch tabs or disconnect. Pages opened by the agent appear under the conversation without changing your current view. Select one to watch it. A page opened by a subagent carries its name. Each agent can access only its own thread's remote tabs.
+
+An open tab reconnects automatically when Browser comes back. If Firefox itself restarts, the page expires. Ask the agent to open a new page and check whether any pending action succeeded before repeating it. Browser never resubmits a form on reconnect.
+
+Choose **Take over** to use the page and **Hand back** to return control. Wait for confirmation before typing. The agent stays paused across turns and reconnects until you hand control back. A second owner device can watch or explicitly take over. Closing the remote tab ends the session for everyone.
+
+Browser supports public HTTPS pages. Each work host and thread starts with separate site storage. During takeover you can choose to share logins across your threads for new tabs. Existing tabs keep their original setting. Storage never carries over from the desktop profile.
+
+Choose **Private sign-in** and wait for confirmation. Check the site address in the remote tab before typing or pasting from your password manager. Browser supports password fields and one-time codes, including a single paste into a site that splits the code across boxes. Only text from your paste travels to Firefox. Your desktop password manager cannot autofill the remote site directly.
+
+Private control hides the page from agents and other viewers. It survives reconnects and an explicit takeover on a second owner device. Use a Browser host you trust, as Firefox and the site receive your input there. Other tabs that already share site storage may gain the same sign-in. Finish signing in and check what is visible before choosing **Share again**. This lets the agent see the page and act on the signed-in account.
+
+Remote Firefox cannot use passkeys or USB keys from your device. If a site offers approval on another device, you can complete that step there while keeping this tab private. For a site that requires a local authenticator, a file picker or private network access, use a local tab. Its sign-in stays local.
+
+In the desktop browser, choose **Keep as separate tab** during private control to move the page out of the conversation. **Return to thread** puts the same page back. Moving it leaves control and sign-in state unchanged.
 
 ### Use tabs on this computer
 

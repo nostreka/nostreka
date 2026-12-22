@@ -8,6 +8,7 @@ import { connectRoute } from "../shared/transport.mjs";
 import { endpoint, fail, granted, requirePerson, requirePersonal } from "../shared/seszat.mjs";
 import { remoteProviders } from "../shared/providers.mjs";
 import { remote, remoteOrigin } from "../shared/remote.mjs";
+import { browserClient } from "../shared/browser-protocol.mjs";
 import { storageClient } from "../shared/storage-protocol.mjs";
 import { draftAccount } from "./hosts.mjs";
 import { connectHome } from "./home.mjs";
@@ -42,7 +43,7 @@ async function verify({ host, tet }, signal) {
 // Probe on temporary channels, without registering hosts, emitting a snapshot,
 // reading drafts or changing the running profile. Preserve its draft namespace.
 export async function checkRoutes(config, list, directory) {
-  const assignments = list.filter(route => !["guidance", "storage", "manage"].includes(route.service));
+  const assignments = list.filter(route => !["guidance", "storage", "manage", "browser"].includes(route.service));
   match(assignments.length === config.hosts.length + Number(!!config.tet) && new Set(list.map(r => r.id)).size === list.length);
   const expected = new Map(config.hosts.map(host => [host.environmentId, host]));
   const result = { hosts: [] };
@@ -258,6 +259,13 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       app.setGuidance(route.id, guidanceSession(channel, route, current));
       return;
     }
+    if (route.service === "browser") {
+      if (!current() || !fleet.has(route.id) || route.browser?.scope !== "owner") return channel.close();
+      const client = browserClient(channel, () => current() && control?.active && fleet.has(route.id));
+      const info = await client.hello(route);
+      if (current()) app.setBrowserHost(route.host, { client, route, info, channel });
+      return;
+    }
     if (route.service === "storage") {
       const client = storageClient(channel);
       const info = await client.hello();
@@ -329,7 +337,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       const ready = Promise.withResolvers();
       const synced = Promise.withResolvers();
       entry.synced = synced.promise;
-      pool.register({ ...host, name: pin?.name ?? host.name, routeId: route.id, draftAccount: pin?.account,
+      pool.register({ ...host, browserOperator: route.host, name: pin?.name ?? host.name, routeId: route.id, draftAccount: pin?.account,
         readAllowed: () => current() && control?.active && fleet.has(route.id),
         browserAllowed: () => current() && control?.active && route.expires === undefined && fleet.has(route.id),
         onReady: ready.resolve,
@@ -356,6 +364,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       }
     } else channel.close();
   }, (route, removed, error) => {
+    if (route.service === "browser") return app.setBrowserHost(route.host, null, route.id, removed);
     if (route.service === "storage") {
       const entry = services.get(route.id);
       if (entry) {
@@ -436,7 +445,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       updateNetwork();
       // The transport can change while a draft is open. Keep the same person
       // and the same draft namespace as the encrypted remote channel.
-      pool.register({ ...grant, loopback: true, routeId: id, name: pin?.name ?? grant.name,
+      pool.register({ ...grant, browserOperator: entry.browserOperator, loopback: true, routeId: id, name: pin?.name ?? grant.name,
         draftAccount: pin?.account ?? draftAccount({ ...grant, url: remoteOrigin }),
         browserAllowed: () => local === entry });
       entry.host = pool.hosts.get(environmentId);
@@ -514,14 +523,16 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     const wanted = selected ?? (!assignedHome() && homes.length === 1 ? homes[0].id : null);
     const contact = homes.find(r => r.id === wanted && r.side === "device" && r.fleetUnlocked &&
       r.device === directory?.device);
-    targets = list.filter(r => r.side === "device" && (r.service === "host" || r.service === "storage" || (r.service === "tet" && r.id === wanted) ||
+    targets = list.filter(r => r.side === "device" && (r.service === "host" || r.service === "storage" ||
+      (r.service === "browser" && r.fleetUnlocked && r.device === directory?.device && r.browser?.scope === "owner") ||
+      (r.service === "tet" && r.id === wanted) ||
       (r.service === "guidance" && r.fleetUnlocked === true && contact &&
         r.host === contact.host && r.device === contact.device && r.guidance?.access === "edit")));
     // The privileged client marks verified routes while locally unlocked.
     // Route refreshes can remove that access without reopening the channel.
     fleet.clear();
     for (const route of targets) {
-      if (route.fleetUnlocked === true && ["host", "tet", "storage"].includes(route.service) &&
+      if (route.fleetUnlocked === true && ["host", "tet", "storage", "browser"].includes(route.service) &&
           route.mode === "control" && route.device === directory?.device) fleet.add(route.id);
     }
     for (const host of pool.hosts.values()) {

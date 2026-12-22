@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Sign Browser runtime
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  sign:
+    if: github.ref == 'refs/heads/main'
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Match the green AI build and verify both published archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          build=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA" \
+            --jq '.workflow_runs | max_by(.run_number) | select(.conclusion == "success") | .run_number')
+          test "$build" -gt 0
+          echo "AI_BUILD=$build" >> "$GITHUB_ENV"
+          node --input-type=module <<'JS'
+          import { download } from "./browser/runtime.mjs";
+          import pins from "./browser/qualified.json" with { type: "json" };
+          for (const name of ["worker", "firefox"]) await download(pins[name], process.env.RUNNER_TEMP + "/" + name);
+          JS
+      - name: Sign the qualified runtime for this AI build
+        env:
+          NOSTREKA_AI_SIGNING_KEY_B64: ${{ secrets.NOSTREKA_AI_SIGNING_KEY_B64 }}
+        run: node browser/runtime-release.mjs sign-pinned
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-manifest
+          path: latest.json
+          if-no-files-found: error
+          retention-days: 7

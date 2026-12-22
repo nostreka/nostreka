@@ -125,6 +125,7 @@ export function routes(open, down) {
           route.host !== entry.route.host || route.side !== entry.route.side ||
           route.web !== entry.route.web || route.origin !== entry.route.origin ||
           route.backupWriter !== entry.route.backupWriter || route.tetRouteId !== entry.route.tetRouteId ||
+          route.browser?.generation !== entry.route.browser?.generation ||
           JSON.stringify(route.guidance) !== JSON.stringify(entry.route.guidance)) {
         entry.parked = false;
         detach(entry, false);

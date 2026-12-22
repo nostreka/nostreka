@@ -33,7 +33,7 @@ function sidebar(restored = new Promise(() => {})) {
   context.createTetBrowser = runInNewContext(chrome("Tet") + "\ncreateTetBrowser");
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, viewFor, mark, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
     " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, canStopOnSettle, canClearThread, showWork, refreshWork, tetView, persist, sessions," +
-    " handle, bound, page, release })", context);
+    " handle, bound, page, release, threadTabDescriptor, decorateState })", context);
   const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
     callbacks: { ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
     loaded: true, usingConnect: false, verified: null, selectedHome: null, broker() {} };
@@ -84,6 +84,46 @@ function sidebar(restored = new Promise(() => {})) {
     projects: [...owner.projects.values()], threads: [...owner.threads.values()] });
   return { api, owner, catalog, context, key, ref, parent, child, add, layout, parentOf, toggle, restart, event, connectRoutes, node };
 }
+
+// A work-host reconnect must not cover an attached Browser page or grant its descriptor to a restored tab.
+test("native Browser page remains usable while the work host reconnects", async () => {
+  const { api, context, owner, add } = sidebar();
+  const row = owner.threads.get("parent");
+  const page = { kind: "preview", tabId: "page", remoteBrowser: { tab: "page", worker: "boot" } };
+  row.tabs = [page];
+  const tab = add({ id: "open", parentThreadId: row.id, threadTab: { kind: "preview", tabId: page.tabId } });
+  const view = api.viewFor(tab);
+  const entry = { view, tab, win: tab.ownerDocument.defaultView };
+  api.sessions.set(view.id, entry);
+  context.broker = async () => ({ id: "viewer" });
+  await api.handle(entry, "threadMediaOpen", { tab: page }, () => true);
+  owner.ready = false;
+  assert.equal(api.threadTabDescriptor(view), page);
+  assert.equal(api.threadTabDescriptor({ ...view, id: "restored" }), undefined);
+  assert.equal(api.threadTabDescriptor({ ...view }), undefined);
+  const route = owner.routeId;
+  owner.routeId = "another-route";
+  assert.equal(api.threadTabDescriptor(view), undefined);
+  owner.routeId = route;
+  owner.threads.set("other", { id: "other" });
+  view.parentThreadId = "other";
+  assert.equal(api.threadTabDescriptor(view), undefined);
+  view.parentThreadId = row.id;
+  await api.handle(entry, "threadMediaRead", { id: "viewer" }, () => true);
+  owner.ready = true;
+  row.tabs = undefined;
+  assert.equal(api.threadTabDescriptor(view), page);
+  owner.denied = true;
+  assert.equal(api.threadTabDescriptor(view), undefined);
+  owner.denied = false;
+  api.decorateState(entry, { threadTabs: [{ ...page, remoteBrowserState: "expired" }] });
+  assert.equal(api.threadTabDescriptor(view), undefined);
+  row.tabs = [page];
+  await api.handle(entry, "threadMediaOpen", { tab: page }, () => true);
+  row.tabs = undefined;
+  api.decorateState(entry, { threadTabs: [] });
+  assert.equal(api.threadTabDescriptor(view), undefined);
+});
 
 // Full conversation must keep Tet mounted and a helper's draft separate, even when a legacy tab exists.
 test("Tet opens a helper in place and returns without adding or selecting a tab", async () => {
@@ -864,14 +904,31 @@ test("subagent previews use the original thread for watch, navigation, zoom and 
   ]);
 });
 
-// A privacy close must overtake both a decoding frame and a missing earlier reply.
-test("preview discards pending pixels as soon as a later read reports closure", async () => {
-  const reads = [], events = [], decode = Promise.withResolvers();
+function mediaStream(overrides) {
   const source = readFileSync(new URL("../client/view/thread-media-stream.js", import.meta.url), "utf8");
-  const stream = runInNewContext(source.replace(/^import .*$/gm, "").replace("export ", "") + "\nstream", {
+  return runInNewContext(source.replace(/^import .*$/gm, "").replace("export ", "") + "\nstream", {
     t: text => text, window: Object.assign(new EventTarget(), { devicePixelRatio: 1 }),
     ResizeObserver: class { observe() {} disconnect() {} }, clearTimeout, Blob,
     call: async () => ({ id: "viewer", pipelined: true }),
+    ...overrides,
+  });
+}
+
+// Losing Firefox or closing the page on another device must retire the view without offering a retry.
+test("remote tab expiry before and after the first read is terminal", async () => {
+  const events = [];
+  const open = stream => stream("thread", { kind: "preview", remoteBrowser: {} }, {}, { stage: {},
+    expired: () => events.push("expired"), error: () => events.push("error"), retry: () => events.push("retry") });
+  open(mediaStream({ async call() { throw Object.assign(new Error(), { status: 410 }); } }));
+  open(mediaStream({ async request() { return { sequence: 0, message: { type: "closed", code: 4404 } }; } }));
+  await setImmediate();
+  assert.deepEqual(events, ["expired", "expired"]);
+});
+
+// A privacy close must overtake both a decoding frame and a missing earlier reply.
+test("preview discards pending pixels as soon as a later read reports closure", async () => {
+  const reads = [], events = [], decode = Promise.withResolvers();
+  const stream = mediaStream({
     request() { const read = Promise.withResolvers(); reads.push(read); return read.promise; },
     createImageBitmap: () => decode.promise,
   });

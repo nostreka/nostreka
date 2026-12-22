@@ -151,7 +151,8 @@ export function createContactReader({ home, lib, conversation, assistant }) {
           if (text) hits.push({ ref: message.ref, text });
         }
       }
-      return { hits: hits.slice(0, 50), partial: partial || hits.length > 50 };
+      const truncated = hits.length > 50;
+      return { hits: hits.slice(0, 50), partial: partial || truncated, ...(truncated && !partial && { truncated: true }) };
     }
     if (method === "contact" && !ref) {
       return { ref: null, version: "empty", title: "Tet", messages: [], workLog: [], requests: [],

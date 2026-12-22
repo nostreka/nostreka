@@ -195,6 +195,12 @@ export function createMemory({ lib, hosts, home, embeddings }) {
     // Brief progress updates can separate a question from the reply that resolves it.
     const around = manual ? { before: 1, after: 1 } : { before: 3, after: 3 };
     const gaps = new Set();
+    let partial = false;
+    const missed = new Set();
+    const miss = name => {
+      partial = true;
+      if (name) missed.add(name);
+    };
     const candidates = new Map();
     const permittedThreads = new Set();
     const sessions = new Map();
@@ -222,13 +228,20 @@ export function createMemory({ lib, hosts, home, embeddings }) {
       gaps.add(`${host.name} searches message text and titles only. Attachment details and author names are unavailable.`);
       if (visible.length > limit) {
         gaps.add(`Message search on ${host.name} covers the ${limit} most recent conversations.`);
+        miss(host.name);
       }
-      if (query.length > 200) return gaps.add('Seszat message queries cannot exceed 200 characters.');
+      if (query.length > 200) {
+        miss(host.name);
+        return gaps.add('Seszat message queries cannot exceed 200 characters.');
+      }
       const pending = visible.slice(0, limit).values();
       async function find(row) {
         signal?.throwIfAborted();
         const ref = liveRef(environmentId, row.id);
-        if (!canRead(ref)) return gaps.add(gap);
+        if (!canRead(ref)) {
+          miss(host.name);
+          return gaps.add(gap);
+        }
         try {
           const { navigation, match, totalMatches, complete } = await client.threads.searchInThread({
             threadId: row.id, query, skills: [],
@@ -236,10 +249,14 @@ export function createMemory({ lib, hosts, home, embeddings }) {
           signal?.throwIfAborted();
           const entries = navigation ?? (match ? [match] : []);
           const count = entries.reduce((n, entry) => n + (entry.count ?? 1), 0);
-          if (complete === false || count < totalMatches) gaps.add(gap);
+          if (complete === false || count < totalMatches) {
+            miss(host.name);
+            gaps.add(gap);
+          }
           for (const { entryId } of entries) candidate({ ...ref, messageId: entryId }, 1, iso(row.updatedAt));
         } catch {
           signal?.throwIfAborted();
+          miss(host.name);
           gaps.add(gap);
         }
       }
@@ -255,10 +272,16 @@ export function createMemory({ lib, hosts, home, embeddings }) {
       const { environmentId, client, auth, config } = host;
       const permitted = allowed && !ownGrant(host) && new Set(allowed.get(environmentId)?.map(ref => ref.threadId));
       if (permitted && !permitted.size) return;
-      if (!granted(host)) return gaps.add('A source is unavailable.');
+      if (!granted(host)) {
+        miss(host.name);
+        return gaps.add('A source is unavailable.');
+      }
       sessions.set(environmentId, { host, client, auth, config });
       const gap = `${host.name} could not be fully searched.`;
-      if (!host.ready) return gaps.add(gap);
+      if (!host.ready) {
+        miss(host.name);
+        return gaps.add(gap);
+      }
       const scoped = config?.environment?.capabilities?.scopedThreadSearch === true;
       if (!scoped && !manual) return gaps.add(`${host.name} supports manual history search only.`);
       try {
@@ -271,7 +294,10 @@ export function createMemory({ lib, hosts, home, embeddings }) {
           (!permitted || permitted.has(row.id)) &&
           canRead(liveRef(environmentId, row.id)));
         if (!visible.length) {
-          if (thread) gaps.add('The conversation is unavailable.');
+          if (thread) {
+            partial = true;
+            gaps.add('The conversation is unavailable.');
+          }
           return;
         }
         if (manual) {
@@ -280,12 +306,16 @@ export function createMemory({ lib, hosts, home, embeddings }) {
           }
         }
         if (!scoped) return findInThreads(host, visible, gap, signal);
-        if (config.environment.capabilities.scopedThreadSearch !== true) return gaps.add(gap);
+        if (config.environment.capabilities.scopedThreadSearch !== true) {
+          miss(host.name);
+          return gaps.add(gap);
+        }
         const threadIds = new Set(visible.map(row => row.id));
         for (const id of threadIds) permittedThreads.add(key(liveRef(environmentId, id)));
         const ids = [...threadIds];
         const searches = await Promise.all(queries.map(async query => {
           if (query.length < 2 || query.length > 200) {
+            miss(host.name);
             gaps.add('Seszat message queries must be between 2 and 200 characters.');
             return [];
           }
@@ -294,6 +324,7 @@ export function createMemory({ lib, hosts, home, embeddings }) {
             return matches;
           } catch {
             signal?.throwIfAborted();
+            miss(host.name);
             gaps.add(gap);
             return [];
           }
@@ -312,6 +343,7 @@ export function createMemory({ lib, hosts, home, embeddings }) {
         }
       } catch {
         signal?.throwIfAborted();
+        miss(host.name);
         gaps.add(gap);
       }
     }
@@ -320,12 +352,24 @@ export function createMemory({ lib, hosts, home, embeddings }) {
       if (thread && selected.length && !listed(selected[0], thread.threadId)) {
         await loadThreads(hosts, [thread]).catch(() => {});
       }
-      if (thread && (!selected.length || !lib.canRead(spaceId, thread))) gaps.add('The conversation is unavailable.');
-      else if (multiple) {
+      if (thread && (!selected.length || !lib.canRead(spaceId, thread))) {
+        partial = true;
+        gaps.add('The conversation is unavailable.');
+      } else if (multiple) {
         const ready = selected.filter(host => host.ready && granted(host));
-        if (ready.length !== selected.length) gaps.add('A source is unavailable.');
-        const batch = await readHosts(ready, discover, signal, 5000);
-        if (batch.partial) gaps.add('Some computers did not finish searching.');
+        if (ready.length !== selected.length) {
+          gaps.add('A source is unavailable.');
+          for (const host of selected) if (!host.ready || !granted(host)) miss(host.name);
+        }
+        const finished = new Set();
+        const batch = await readHosts(ready, async (host, stop) => {
+          await discover(host, stop);
+          finished.add(host.environmentId);
+        }, signal, 5000);
+        if (batch.partial) {
+          gaps.add('Some computers did not finish searching.');
+          for (const host of ready) if (!finished.has(host.environmentId)) miss(host.name);
+        }
       } else await Promise.all(selected.map(host => discover(host, signal)));
     }
     signal?.throwIfAborted();
@@ -372,15 +416,25 @@ export function createMemory({ lib, hosts, home, embeddings }) {
         return await context(sessions.get(ref.environmentId).host, ref, canRead, around, inContact(ref) ? posts : undefined);
       } catch {
         signal?.throwIfAborted();
+        miss(sessions.get(ref.environmentId)?.host?.name);
         gaps.add('Some message context is unavailable.');
       }
     }
     let live;
     if (multiple) {
       const groups = Map.groupBy(ranked, row => row.ref.environmentId);
-      const batch = await readHosts([...groups.values()], (rows, stop) =>
-        Promise.all(rows.map(row => passageFor(row, stop))), signal, 4000);
-      if (batch.partial) gaps.add('Some message context is unavailable.');
+      const finishedContext = new Set();
+      const batch = await readHosts([...groups.entries()], async ([environmentId, rows], stop) => {
+        const out = await Promise.all(rows.map(row => passageFor(row, stop)));
+        finishedContext.add(environmentId);
+        return out;
+      }, signal, 4000);
+      if (batch.partial) {
+        gaps.add('Some message context is unavailable.');
+        for (const environmentId of groups.keys()) {
+          if (!finishedContext.has(environmentId)) miss(sessions.get(environmentId)?.host?.name);
+        }
+      }
       live = batch.values.flat();
     } else live = await Promise.all(ranked.map(row => passageFor(row, signal)));
     signal?.throwIfAborted();
@@ -431,7 +485,7 @@ export function createMemory({ lib, hosts, home, embeddings }) {
       return unchanged.every(Boolean) && used.every(hit => hit.ref.source === 'seszat'
         ? visible(hit) : isDeepStrictEqual(hit, localHit(lib.readHit(spaceId, hit.ref, around), terms)));
     }
-    return { hits, gaps: [...gaps], terms, recheck };
+    return { hits, gaps: [...gaps], partial, missed: [...missed], terms, recheck };
   }
 
   // A person's search matches every word, also when a longer word differs by a final Polish case
@@ -441,10 +495,10 @@ export function createMemory({ lib, hosts, home, embeddings }) {
   async function search(spaceId, query, { meaning, ...options } = {}) {
     query = checkQuery(query);
     const terms = searchTerms(query);
-    const { hits, gaps } = await interruptible(retrieve(spaceId, [terms.join(' ')], { ...options, terms, phrase: query,
+    const { hits, gaps, partial, missed } = await interruptible(retrieve(spaceId, [terms.join(' ')], { ...options, terms, phrase: query,
       ...meaning && { question: query, canReadPost: () => true } }, 'manual'), options.signal);
     options.signal?.throwIfAborted();
-    return { hits, gaps };
+    return { hits, gaps, partial, ...(missed.length && { missed }) };
   }
 
   async function history(spaceId, input, options) {

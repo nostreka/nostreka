@@ -19,12 +19,26 @@ export const stem = word => fold(word).replace(/^(\p{L}{5,})[auiey]$/u, "$1");
 // Every word of a typed query must match, also in a form with another final vowel.
 export const searchTerms = query => [...new Set(query.split(/\s+/u).filter(Boolean).map(stem))];
 
+export function plainText(text) {
+  return text
+    .replace(/^\s*```[^\n]*$/gmu, "")
+    .replace(/^\s*(?:>\s*)+/gmu, "")
+    .replace(/^\s*#{1,6}\s+/gmu, "")
+    .replace(/^\s*[-*+]\s+/gmu, "")
+    .replace(/^\s*(?:[-*_]\s*){3,}$/gmu, "")
+    .replace(/!?\[([^\]]+)\]\([^)\n]+\)/gu, "$1")
+    .replace(/`([^`\n]+)`/gu, "$1")
+    .replace(/(\*\*|__|~~)(?=\S)(.+?)(?<=\S)\1/gu, "$2")
+    .replace(/(?<![\p{L}\p{N}])(\*|_)(?=\S)([^*\n_]+?)(?<=\S)\1(?![\p{L}\p{N}])/gu, "$2")
+    .replace(/(?:^|\s)(?:\*\*|__|~~)(?=\S)|(?<=\S)(?:\*\*|__|~~)(?=$|\s)/gu, m => m.startsWith(" ") ? " " : "");
+}
+
 // Archive hits carry the entire message. Match the library's accent folding,
 // keeping enough of the original text to recognize a passage deep in a reply.
 // Show the whole phrase where it occurs. Otherwise the text must hold every word;
 // a match in an author or attachment name alone has no excerpt.
 export function excerpt(text, query) {
-  const body = text.normalize("NFC").replace(/\s+/gu, " ").trim();
+  const body = plainText(text).normalize("NFC").replace(/\s+/gu, " ").trim();
   const folded = fold(body);
   let at = folded.indexOf(fold(query.replace(/\s+/gu, " "))), length = query.length;
   if (at < 0) {
@@ -48,6 +62,8 @@ export async function searchThreads(host, threadIds, query) {
   }
   const allowed = new Set(threadIds);
   const { matches } = await host.client.threads.search({ query: searchTerms(query).join(" "), threadIds, limit: 50 });
-  return matches.filter(m => allowed.has(m.threadId) && m.messageId).map(({ threadId, messageId, snippet }) =>
-    ({ ref: { ...liveRef(host.environmentId, threadId), messageId }, text: answerSnippet(messageId, snippet) }));
+  return matches.filter(m => allowed.has(m.threadId) && m.messageId).map(({ threadId, messageId, snippet }) => ({
+    ref: { ...liveRef(host.environmentId, threadId), messageId },
+    text: plainText(answerSnippet(messageId, snippet)).normalize("NFC").replace(/\s+/gu, " ").trim(),
+  }));
 }

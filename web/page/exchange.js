@@ -315,14 +315,25 @@ export function searchResults(results, current, hasHome, spaceId = "personal") {
   const visible = new Set(current.threads.filter(row => !current.home || readable.has(row.spaceId))
     .map(row => JSON.stringify([row.environmentId, row.threadId])));
   let partial = results.partial || (!current.home && hasHome);
+  const missed = new Set();
+  const miss = name => { if (name) missed.add(name); };
+  if (!current.home && hasHome) miss("Tet");
+  const answeredEnvs = new Set();
+  let answeredTet = false;
   const hits = [];
   for (const result of results.values) {
+    const isTet = result.host.route?.service === "tet";
+    if (isTet) answeredTet = true;
+    else for (const env of result.host.nav?.environments ?? []) answeredEnvs.add(env.environmentId);
     if (result.host.request !== result.request || result.host.session !== result.session) {
       partial = true;
+      if (isTet) miss("Tet");
+      else for (const env of result.host.nav?.environments ?? []) miss(env.name);
       continue;
     }
     const { host, value } = result;
     partial ||= !!value.partial;
+    for (const name of value.missed ?? []) miss(name);
     for (const hit of value.hits) {
       const { environmentId, threadId } = hit.ref;
       if (host.route.service === "tet") {
@@ -332,7 +343,13 @@ export function searchResults(results, current, hasHome, spaceId = "personal") {
           visible.has(JSON.stringify([environmentId, threadId]))) hits.push(hit);
     }
   }
-  return { hits, partial };
+  if (results.partial) {
+    if (current.home && !answeredTet) miss("Tet");
+    for (const env of current.environments ?? []) {
+      if (!answeredEnvs.has(env.environmentId)) miss(env.name);
+    }
+  }
+  return { hits, partial, ...(missed.size && { missed: [...missed] }) };
 }
 
 // The Tet channel only identifies jobs. Subscribe to page descriptors through

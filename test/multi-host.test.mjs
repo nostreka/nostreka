@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { connections } from "../build/seszat/client/hosts.mjs";
+import { excerpt, searchThreads } from "../build/seszat/client/search.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
 import { serveWork, workClient } from "../build/seszat/connect/work.mjs";
+import { createLibrary } from "../build/seszat/tet/library.mjs";
+import { createMemory } from "../build/seszat/tet/memory.mjs";
+import { searchResults } from "../build/seszat/web/page/exchange.js";
 
 // A sleeping machine must not hold back a healthy search or let a replaced session contribute hits.
 test("search returns partial results from the current hosts while others wake", async t => {
@@ -115,4 +120,128 @@ test("search waits for the full catalog and reports a timed-out or interrupted s
   pool.suspend("env");
   assert.deepEqual(await app.searchConversations({ query: "here" }), { partial: true, hits: [] });
   assert.equal(searches, 1);
+});
+
+// Catches non-coverage search gaps (missing attachments, unavailable semantic search, text-only hosts) marking a complete search as partial, and missing source names when a source is actually skipped.
+test("search only reports partial when messages were missed and names unsearched sources", async t => {
+  using db = new DatabaseSync(":memory:");
+  const lib = createLibrary(db);
+  const now = "2026-12-20T10:00:00.000Z";
+  lib.importConversation({
+    source: "chatgpt",
+    environmentId: "import",
+    threadId: "lazienka",
+    title: "Ogrzewanie łazienki",
+    messages: [
+      {
+        id: "m1",
+        role: "user",
+        author: "Tata",
+        text: "Jaki grzejnik w łazience wybrać?",
+        createdAt: now,
+        files: [{ id: "f1", name: "plan.png", mime: "image/png", missing: true }],
+      },
+      {
+        id: "m2",
+        role: "assistant",
+        author: "ChatGPT",
+        text: "**Rekomendacja:**\n\n> Grzejnik w łazience najlepiej dobrać z zapasem mocy.",
+        createdAt: now,
+      },
+    ],
+  });
+  const textOnlyHost = {
+    environmentId: "old",
+    name: "OldMac",
+    ready: true,
+    config: { environment: { capabilities: { scopedThreadSearch: false } } },
+    client: {
+      threads: {
+        list: async () => [{ id: "t1", title: "Notatki", updatedAt: now }],
+        searchInThread: async () => ({ navigation: [], totalMatches: 0, complete: true }),
+      },
+    },
+  };
+  const homeHost = { environmentId: "home", name: "Athena", ready: true, config: { environment: { capabilities: { scopedThreadSearch: true } } } };
+  const memory = createMemory({ lib, hosts: new Map([["home", homeHost], ["old", textOnlyHost]]), home: homeHost });
+
+  const memResult = await memory.search("personal", "grzejnik w łazience", {
+    meaning: true,
+    visibleThreads: [{ source: "seszat", environmentId: "old", threadId: "t1" }],
+  });
+  assert.equal(memResult.hits.length, 2);
+  assert.equal(memResult.partial, false);
+  assert.equal(memResult.missed, undefined);
+  assert.ok(memResult.gaps.includes("Some attachments are missing."));
+  assert.ok(memResult.gaps.some(g => g.startsWith("Word matches only.")));
+  assert.ok(memResult.gaps.some(g => g.includes("searches message text and titles only")));
+
+  // In a --tet-only workspace, missing attachments on an archive hit must not set partial.
+  let contactFails = false;
+  const app = workspace({ hosts: new Map(), emit() {} });
+  t.after(() => app.dispose());
+  app.setHome({
+    remote: true,
+    homeEnvironmentId: "home",
+    async request({ method, spaceId, params }) {
+      const ok = value => ({ status: 200, data: { value } });
+      if (method === "changes") return new Promise(() => {});
+      if (method === "catalog") return ok({ owner: "dad", homeEnvironmentId: "home", tetOnly: true, available: true, spaces: lib.spaces(), assignments: [] });
+      if (method === "search") return ok(await memory.search(spaceId, params.query, { visibleThreads: [] }));
+      if (method === "contactSearch") return ok({ hits: [], partial: contactFails });
+      throw new Error(method);
+    },
+  });
+  await app.refresh();
+  const clean = await app.searchConversations({ query: "grzejnik w łazience" });
+  assert.equal(clean.partial, false);
+  assert.equal(clean.missed, undefined);
+  assert.equal(clean.hits.length, 2);
+
+  // When a source actually fails, partial is true and the missed source is named.
+  contactFails = true;
+  const missedTet = await app.searchConversations({ query: "grzejnik w łazience" });
+  assert.equal(missedTet.partial, true);
+  assert.deepEqual(missedTet.missed, ["Tet"]);
+
+  const offlineHost = { environmentId: "draugr", name: "Draugr", ready: false, config: null };
+  const offlineMem = createMemory({ lib, hosts: new Map([["home", homeHost], ["draugr", offlineHost]]), home: homeHost });
+  const missedHost = await offlineMem.search("personal", "grzejnik w łazience", {
+    visibleThreads: [{ source: "seszat", environmentId: "draugr", threadId: "t2" }],
+  });
+  assert.equal(missedHost.partial, true);
+  assert.deepEqual(missedHost.missed, ["Draugr"]);
+
+  // Portal aggregation names unsearched hosts from results.partial and home offline state.
+  const portalMissed = searchResults(
+    { values: [], partial: true },
+    { home: false, spaces: [], threads: [], environments: [{ environmentId: "draugr", name: "Draugr" }] },
+    true,
+  );
+  assert.equal(portalMissed.partial, true);
+  assert.deepEqual(portalMissed.missed, ["Tet", "Draugr"]);
+});
+
+// Catches raw Markdown formatting (**bold**, > blockquotes, links, inline code) leaking into search result excerpts.
+test("search excerpts render Markdown as plain text", async () => {
+  const archive = excerpt(
+    "## Ogrzewanie\n\n**Rekomendacja:**\n\n> Grzejnik w łazience z `termostat_v2` — zobacz [poradnik](https://example.com).",
+    "grzejnik w łazience",
+  );
+  assert.equal(archive, "Ogrzewanie Rekomendacja: Grzejnik w łazience z termostat_v2 — zobacz poradnik.");
+
+  const host = {
+    environmentId: "work",
+    ready: true,
+    config: { environment: { capabilities: { scopedThreadSearch: true } } },
+    client: {
+      threads: {
+        search: async () => ({
+          matches: [{ threadId: "t1", messageId: "m1", snippet: "> **Rekomendacja…** grzejnik w łazience" }],
+        }),
+      },
+    },
+  };
+  const live = await searchThreads(host, ["t1"], "grzejnik w łazience");
+  assert.equal(live[0].text, "Rekomendacja… grzejnik w łazience");
 });

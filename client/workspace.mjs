@@ -186,9 +186,13 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const currentHome = homeConfig;
     const connected = home && catalog && !homeOffline;
     async function searchHome(stop) {
-      const { hits, gaps } = await library("search", spaceId, { query }, stop);
+      const { hits, gaps = [], partial: incomplete, missed = [] } = await library("search", spaceId, { query }, stop);
       if (currentHome !== homeConfig || homeOffline) fail(409, "Access changed.");
-      return { partial: !!gaps.length, hits: hits.flatMap(({ ref, text, title }) => {
+      const partial = incomplete ?? gaps.some(gap =>
+        gap !== "Some attachments are missing." &&
+        !gap.startsWith("Word matches only.") &&
+        !gap.endsWith("Attachment details and author names are unavailable."));
+      return { partial, missed, hits: hits.flatMap(({ ref, text, title }) => {
         if (!ref.messageId || ref.source === "library" ||
             (ref.source === "seszat" && hosts.get(ref.environmentId)?.threads.get(ref.threadId)?.nested)) return [];
         const snippet = excerpt(text, query);
@@ -196,20 +200,32 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         return snippet ? [{ ref, text: snippet, title, contact }] : [];
       }) };
     }
-    if (connected && !homeConfig.remote && !catalog.tetOnly) return searchHome(signal);
+    if (connected && !homeConfig.remote && !catalog.tetOnly) {
+      const { partial, missed, hits } = await searchHome(signal);
+      return { partial, ...(missed.length && { missed }), hits };
+    }
     // Independent home and host grants never borrow one another's access.
+    const missed = new Set();
+    const miss = name => { if (name) missed.add(name); };
     let partial = !!currentHome && !connected;
+    if (partial) miss("Tet");
     const sources = [...hosts.values()].filter(granted).sort((a, b) => Number(b.ready) - Number(a.ready));
     const contact = connected ? home : null;
     if (contact) sources.unshift(contact);
+    const answered = new Set();
     const groups = await readHosts(sources, async (source, stop) => {
       if (currentHome !== homeConfig) fail(409, "Access changed.");
       if (source === contact) {
         const [history, live] = await Promise.all([searchHome(stop), contact.call("contactSearch", spaceId, { query }, stop)]);
+        answered.add(source);
+        const sourceMissed = [...history.missed, ...(live.partial ? ["Tet"] : [])];
         return { hits: [...history.hits.filter(hit => !hit.contact),
-          ...live.hits.map(hit => ({ ...hit, title: "Tet", contact: true }))], partial: history.partial || live.partial };
+          ...live.hits.map(hit => ({ ...hit, title: "Tet", contact: true }))],
+          partial: history.partial || live.partial, missed: sourceMissed };
       }
-      return useHost(source, host => search(host, stop));
+      const result = await useHost(source, host => search(host, stop));
+      answered.add(source);
+      return result;
     }, signal);
     async function search(host, stop) {
       stop.throwIfAborted();
@@ -225,17 +241,24 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       return { host, generation, synced, hits: matches };
     }
     if (currentHome !== homeConfig || (contact && (contact !== home || homeOffline))) fail(409, "Access changed.");
-    const hits = groups.values.flatMap(({ host, generation, synced, hits, partial: missing }) => {
+    if (groups.partial) {
+      for (const source of sources) {
+        if (!answered.has(source)) miss(source === contact ? "Tet" : source.name);
+      }
+    }
+    const hits = groups.values.flatMap(({ host, generation, synced, hits, partial: missing, missed: groupMissed }) => {
       partial ||= !!missing;
+      for (const name of groupMissed ?? []) miss(name);
       if (!host) return hits;
       if (!granted(host) || !host.ready || hosts.get(host.environmentId) !== host ||
           host.generation !== generation || host.catalogSynced !== synced) {
         partial = true;
+        miss(host.name);
         return [];
       }
       return hits.map(hit => ({ ...hit, title: host.threads.get(hit.ref.threadId)?.title }));
     });
-    return { partial: partial || groups.partial,
+    return { partial: partial || groups.partial, ...(missed.size && { missed: [...missed] }),
       hits: hits.filter(hit => hit.contact ? hit.ref.source === "tet" || contactRef(hit.ref) : visible(hit)) };
   }
   async function resolveConversation({ ref, spaceId = "personal", contact }) {

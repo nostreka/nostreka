@@ -605,7 +605,12 @@ function showSearch(query) {
         list.append(b);
       }
       if (seen.size) heading.append(" · " + seen.size);
-      if (value.partial) status.textContent = t("Some messages couldn’t be searched.", "Nie udało się przeszukać wszystkich wiadomości.");
+      if (value.partial) {
+        const names = value.missed?.length ? value.missed.join(", ") : "";
+        status.textContent = names
+          ? t(`Couldn’t search ${names}.`, `Nie udało się przeszukać: ${names}.`)
+          : t("Some messages couldn’t be searched.", "Nie udało się przeszukać wszystkich wiadomości.");
+      }
       else if (!seen.size) status.textContent = t("No matching messages.", "Brak pasujących wiadomości.");
       else status.remove();
     } catch {

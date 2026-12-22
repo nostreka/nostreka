@@ -2,6 +2,7 @@
 // Catches regressions in signed AI latest-feed verification, rollback rejection, up-to-date short-circuiting
 // and reading the packaged engine's migration head.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,6 +26,39 @@ function makeSignedEnvelope(privateKey, { tag, build, linuxSha, darwinSha, origi
     signature: sign(null, bytes, privateKey).toString("base64"),
   };
 }
+
+// The one-line Browser installer must never update a sibling host, even on a retry.
+test("piped Browser setup bootstraps separately and reuses a complete Browser offline", t => {
+  const home = mkdtempSync(join(tmpdir(), "nostreka-browser-setup-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const executable = (path, body) => writeFileSync(join(home, path), `#!/bin/sh\n${body}\n`, { mode: 0o700 });
+  const script = readFileSync(new URL("../docs/install-ai.sh", import.meta.url));
+  const setup = () => spawnSync("/bin/sh", ["-s", "--", "setup", "--always-on", "--role", "browser"], {
+    input: script, timeout: 10000, env: { HOME: home, XDG_DATA_HOME: home, PATH: `${home}:/usr/bin:/bin` },
+  }).status;
+  mkdirSync(join(home, "nostreka/ai"), { recursive: true });
+  executable("nostreka/ai/nostreka-ai", "exit 35");
+  writeFileSync(join(home, "nostreka/ai/release.json"), '{"build":1}');
+  executable("uname", 'if [ "$1" = -s ]; then echo Linux; else echo x86_64; fi');
+  const sha = "a".repeat(64);
+  const feed = makeSignedEnvelope(generateKeyPairSync("ed25519").privateKey, {
+    tag: "ai-v0.1.0", build: 2, linuxSha: sha, darwinSha: sha,
+  });
+  writeFileSync(join(home, "feed"), JSON.stringify(feed));
+  executable("curl", `while [ "$#" -gt 0 ] && [ "$1" != --output ]; do shift; done
+case "$3" in
+  */latest.json) cp "$HOME/feed" "$2" ;;
+  */nostreka-ai-linux-x64.tar.gz) exit 43 ;;
+  *) exit 44 ;;
+esac`);
+  assert.equal(setup(), 43, "request a Browser bootstrap archive even beside an older host");
+  mkdirSync(join(home, "nostreka-browser/ai"), { recursive: true });
+  executable("nostreka-browser/ai/nostreka-ai", '[ "$*" = "setup --always-on --role browser" ]');
+  assert.equal(setup(), 43, "a partial installation still needs the current installer");
+  mkdirSync(join(home, "nostreka-browser/runtime"));
+  executable("curl", "exit 45");
+  assert.equal(setup(), 0, "repeat setup with the installed Browser and no network");
+});
 
 test("validate accepts signed latest tag and rejects invalid tags, origins or signatures", () => {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");

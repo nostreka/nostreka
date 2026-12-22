@@ -31,7 +31,7 @@ Tet syncs the Fleet `ModelRoutingPolicy` to paired work hosts over the encrypted
 
 The setup and pairing commands use `connect pair --no-listen` internally. The supervisor starts the listener, including on subsequent logins. A dedicated Tet home handles Connect in its own process. Leave manual listener startup to installations that manage their own processes.
 
-All installers put the service under `$XDG_DATA_HOME/nostreka/ai` (by default `~/.local/share/nostreka/ai`). It stays separate from your history and browser profile. Installation alone does not grant access to your computer.
+Conversation hosts live under `$XDG_DATA_HOME/nostreka/ai` (by default `~/.local/share/nostreka/ai`), separate from your history and browser profile. Installation alone does not grant access to your computer. For remote tabs, [install the Browser service](#install-browser-on-a-dedicated-host) separately.
 
 Linux requires `libatomic.so.1` (and `libvulkan.so.1` for the optional Vulkan transcription backend). macOS needs no additional system runtime.
 
@@ -187,7 +187,13 @@ Choose **Open a device** in **Thread tabs** to select a simulator or emulator on
 
 ### Install Browser on a dedicated host
 
-Use a signed Nostreka AI release that supports Browser. Run this as the account that will own the service on Linux x86-64 with glibc 2.35 or later, a systemd user manager and at least 3 GiB free.
+Browser requires a signed Nostreka AI release with Browser support, Linux x86-64 with glibc 2.35 or later, a systemd user manager and at least 3 GiB free. Run setup as the account that will own the service.
+
+```sh
+curl -fsSL https://nostreka.com/install-ai.sh | sh -s -- setup --role browser
+```
+
+This installs Browser under `$XDG_DATA_HOME/nostreka-browser` (by default `~/.local/share/nostreka-browser`) and links `~/.local/bin/nostreka-ai-browser`. It leaves an existing conversation host and its command links alone. If you already have a compatible Nostreka AI executable, you can run the same setup directly.
 
 ```sh
 nostreka-ai setup --role browser
@@ -205,7 +211,7 @@ sudo /usr/sbin/apparmor_parser -a /usr/share/apparmor/extra-profiles/bwrap-usern
 sudo ln -sT /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
 ```
 
-If the first download stops, rerun setup with the latest signed Nostreka AI release. It keeps the same Browser identity. Once Browser is installed, use `nostreka-ai-browser update` to upgrade it.
+If the first download stops, repeat the install command. Setup keeps the same Browser identity. Once Browser is installed, repeating setup uses its installed version. Run `nostreka-ai-browser update` to upgrade it.
 
 Enter your Connect origin during setup or supply `--origin` and an optional `--name`. Approve **Browser** in Fleet on an unlocked desktop, check which personal hosts and clients will have access, then confirm the owner ID in the terminal. If you skip pairing, run `nostreka-ai-browser pair --origin https://connect.example.org` later with your own origin. Browser accepts no remote requests until paired. The host needs outbound access to Connect, without an incoming public port.
 

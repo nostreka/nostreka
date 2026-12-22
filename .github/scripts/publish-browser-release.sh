@@ -142,10 +142,11 @@ check_green_main() {
     die "Latest push CI run on main for $sha is not green."
 }
 
-# GitHub reports the SHA-256 of what it stored.
+# GitHub reports the SHA-256 of what it stored. Only the release list includes drafts.
 check_uploads() {
   local published name expected
-  published=$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[] | "\(.digest) \(.name)"')
+  published=$(gh api "repos/$repo/releases?per_page=30" \
+    --jq ".[] | select(.tag_name == \"$tag\") | .assets[] | \"\(.digest) \(.name)\"")
   while read -r expected name; do
     grep -Fxq "sha256:$expected $name" <<<"$published" || die "GitHub has no matching copy of $name"
   done < "$dir/SHA256SUMS"

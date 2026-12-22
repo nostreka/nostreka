@@ -39,6 +39,24 @@ function clock(t) {
   return ms => t.mock.timers.tick(ms);
 }
 
+// Frames and ACKs cross WebCrypto in real time. Move the clock only once none is
+// in flight, or a delivered frame looks stalled and drops the direct path.
+function settledClock(t) {
+  const tick = clock(t);
+  let pending = 0;
+  for (const name of ["encrypt", "decrypt"]) {
+    const run = crypto.subtle[name].bind(crypto.subtle);
+    t.mock.method(crypto.subtle, name, (...args) => {
+      pending++;
+      return run(...args).finally(() => { pending--; });
+    });
+  }
+  return async ms => {
+    do await new Promise(setImmediate); while (pending);
+    tick(ms);
+  };
+}
+
 // A deep queue used to retransmit each successive head even while ACKs were advancing.
 test("relay waits for progress, retries a lost frame and still expires a dead link", { timeout: 5000 }, async t => {
   const tick = clock(t);
@@ -184,7 +202,7 @@ test("cancellation overtakes a stalled upload without dropping the channel", { t
 // An unread attachment must fail its own request and release the binary window without taking down RPC.
 test("a stalled HTTP reader releases the direct path for other requests", { timeout: 10000 }, async t => {
   const { remote, serveRemote } = await import("../build/seszat/shared/remote.mjs");
-  const tick = clock(t);
+  const tick = settledClock(t);
   let data;
   class Peer {
     iceGatheringState = "complete";
@@ -216,13 +234,13 @@ test("a stalled HTTP reader releases the direct path for other requests", { time
   const read = async () => (await peer.fetch(peer.url + "/api/auth/session")).text();
   const failed = assert.rejects(upload(), /fetch failed/);
   await blocked.promise;
-  tick(3000);
+  await tick(3000);
   assert.equal(await read(), "ok");
-  tick(5500);
+  await tick(5500);
   await failed;
   stall = false;
   assert.equal(await (await upload()).text(), String(body.length));
-  tick(8000);
+  await tick(8000);
   assert.equal(device.channel.path, "direct");
   assert.equal(await read(), "ok");
 });

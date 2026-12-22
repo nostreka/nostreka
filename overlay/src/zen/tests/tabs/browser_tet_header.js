@@ -61,13 +61,14 @@ add_task(async function test_tet_header_geometry() {
   const rect = selector => header.querySelector(selector).getBoundingClientRect();
   document.body.append(header);
   try {
-    for (const width of [132, 148, 188, 189, 212, 213, 220, 308, 340, 600]) {
+    for (const width of [132, 144, 148, 188, 189, 212, 213, 220, 308, 340, 600]) {
       header.style.width = width + "px";
       const bar = rect(".threadbar");
       is(bar.width, width, "The sheet fills the header");
       is(bar.height, 42, "The bar stays on one line");
       is(rect(".avatar").bottom - bar.top, 2, "Tet stands on the edge");
       ok(rect(".tet").right <= rect(".spaces").left, "Tet leaves room for Spaces");
+      if (width >= 144) is(rect(".threads span").left - bar.left, 14, "Threads aligns with Tabs");
       const create = rect(".create");
       ok(create.width && create.right <= bar.right, "Create fits at " + width);
       is(!!rect(".find").width, width > 188, "Search fits alongside the title");

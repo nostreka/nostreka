@@ -3720,7 +3720,8 @@ export function initWindow(win) {
     if (win.closed) {
       return;
     }
-    sync.init(win).then(() => { if (!win.closed) addFleetButton(win); });
+    addFleetButton(win);
+    sync.init(win);
     if (!windows.size) {
       SessionStore.promiseAllWindowsRestored.then(() => {
         Services.tm.idleDispatchToMainThread(() => {

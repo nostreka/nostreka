@@ -23,7 +23,7 @@
 ## What it does
 
 - **Conversations live in your sidebar.** Keep agent threads beside localhost, pull requests and docs in Split View. Closing an idle tab leaves running work on its host; reopening it brings back unread replies and pending approvals.
-- **Share browser tabs safely.** Watch an agent test a page, click **Take over** to step in, use **Private sign-in** to hide credentials from the agent and other viewers, or **Point out a change** directly on an element or image.
+- **Share browser tabs safely.** Watch an agent test a page, click **Take over** to step in, use **Private sign-in** to hide credentials from the agent and other viewers, or **Point out a change** directly on an element or image. For remote work, [set up Browser](HOST.md#install-browser-on-a-dedicated-host) to keep a separate Firefox profile on a Linux host.
 - **Chat and Pro views on the same thread.** Switch between a quiet chat view and full work logs, Git changes, subagent tabs and device previews without changing the model or losing your draft.
 - **Any harness, one setup.** Run the agent harnesses you already use (including [Codex CLI](https://developers.openai.com/codex/cli/), [Claude Code](HOST.md#use-a-local-claude-code-installation), Antigravity, OpenCode, and ACP agents) with shared rules, skills, and routing. Projects, files and conversation history stay on the computer running the host.
 - **Work across computers without opening ports.** Pair another machine directly over HTTPS or link hosts through an optional end-to-end encrypted [Connect](https://github.com/nostreka/connect) relay with WebRTC and encrypted sidebar sync.
@@ -41,11 +41,11 @@ Install via [Homebrew](homebrew/README.md) (signed and notarized `Nostreka.app`)
 brew install --cask nostreka/tap/nostreka
 ```
 
-Or download the `.dmg` from [Browser · v0.1.0-alpha.23](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.23).
+Or download the `.dmg` from [Browser · v0.1.0-alpha.24](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.24).
 
 ### Linux (x86-64)
 
-Download the standalone `.tar.gz` from [Browser · v0.1.0-alpha.23](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.23) into a writable directory (updates apply automatically via [signed updates](updates/README.md)), or install `nostreka-bin` on Arch Linux from the [signed pacman repository](arch/README.md).
+Download the standalone `.tar.gz` from [Browser · v0.1.0-alpha.24](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.24) into a writable directory (updates apply automatically via [signed updates](updates/README.md)), or install `nostreka-bin` on Arch Linux from the [signed pacman repository](arch/README.md).
 
 ### Headless or additional hosts
 
@@ -60,7 +60,7 @@ Add `-s -- setup` to register a background service (`systemd --user` on Linux or
 ## Quick start
 
 1. **Launch Nostreka.** It uses [Zen 1.27.1b](https://github.com/zen-browser/desktop/releases/tag/1.27.1b) and Firefox 162.0.1 with its own profile. To bring in an existing Zen sidebar, bookmarks or history, open **☰ → Import browser data…**.
-2. **Turn on a local host.** Open **Fleet** at the bottom of the sidebar (or **☰ → Fleet**) → **Hosts → This computer**. Nostreka downloads and verifies the signed [Nostreka AI](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.58) runtime automatically.
+2. **Turn on a local host.** Open **Fleet** at the bottom of the sidebar (or **☰ → Fleet**) → **Hosts → This computer**. Nostreka downloads and verifies the signed [Nostreka AI](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.59) runtime automatically.
 3. **Sign in to your agent CLI.** On the host computer, make sure [Codex CLI](https://developers.openai.com/codex/cli/) (`codex login`) is on your `PATH`, or set up your [local Claude Code installation](HOST.md#use-a-local-claude-code-installation).
 4. **Start a conversation.** Press <kbd>Ctrl</kbd>+<kbd>T</kbd> or <kbd>⌘</kbd>+<kbd>T</kbd> and press Enter for a new draft, or select text on any page and choose **Ask about selection**. Pick a project folder below the title whenever a task needs one—even partway through a thread.
 
@@ -84,8 +84,8 @@ Useful shortcuts:
 ## Documentation, verification and upgrading
 
 - **Full guides:** [Conversation hosts & Tet (`HOST.md`)](HOST.md) · [Sync & Fleet (`connect/README.md`)](connect/README.md) · [Build from source (`BUILDING.md`)](BUILDING.md) · [macOS build (`BUILDING-macOS.md`)](BUILDING-macOS.md) · [Releasing (`RELEASING.md`)](RELEASING.md)
-- **Current releases:** [Browser `v0.1.0-alpha.23`](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.23) installs [Nostreka AI `ai-v0.1.0-alpha.58`](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.58) (build 852, including [Seszat 1.2.35](https://github.com/nostreka/seszat/releases/tag/v1.2.35)). Nostreka AI updates separately and can keep running while the browser restarts.
-- **Checksums and sources:** Every release publishes `SHA256SUMS`, per-file `.sha256` sidecars (`sha256sum -c FILE.sha256` on Linux, `shasum -a 256 -c FILE.sha256` on macOS) and matching source archives, including the [0.1a23 browser source](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.23/nostreka-c0937760bc87a1a834cbe4650e62d5eae9209dff-source.tar). See [BUILDING.md#distribution](BUILDING.md#distribution) and [earlier browser sources](BUILDING.md#earlier-browser-sources).
+- **Current releases:** [Browser `v0.1.0-alpha.24`](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.24) installs [Nostreka AI `ai-v0.1.0-alpha.59`](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.59) (build 875, including [Seszat 1.2.36](https://github.com/nostreka/seszat/releases/tag/v1.2.36)). Nostreka AI updates separately and can keep running while the browser restarts.
+- **Checksums and sources:** Every release publishes `SHA256SUMS`, per-file `.sha256` sidecars (`sha256sum -c FILE.sha256` on Linux, `shasum -a 256 -c FILE.sha256` on macOS) and matching source archives, including the [0.1a24 browser source](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.24/nostreka-ffa9cde88a2b9f22599c35a63e0360ebd524f399-source.tar). See [BUILDING.md#distribution](BUILDING.md#distribution) and [earlier browser sources](BUILDING.md#earlier-browser-sources).
 - **Upgrading from earlier alphas:** If you run AI `0.1a5` or `0.1a6`, [upgrade the local host once from the terminal](HOST.md#keep-an-existing-installation) before enabling local conversations. Portal operators should [update operators before enabling the new web client](https://github.com/nostreka/connect/blob/v0.2.3/README.md#upgrade-from-022). If you run Tet, [check the Codex CLI version and profile requirements](HOST.md#tet-as-a-personal-assistant) before upgrading.
 
 ## Credits and license

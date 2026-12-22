@@ -26,8 +26,8 @@ export async function fakeMicrosoft(dir, { clientId, secret, now = Date.now, sub
   const fake = { items, requests, secrets, uploads, sub, revoked: false, granted: undefined, throttle: 0,
     // One-shot faults: cut a download or an upload part after so many bytes, or lose the answer to the last part.
     cutDownload: 0, cutUpload: 0, loseLast: false, beforeLast: undefined,
-    // onPart(from) runs before a part is stored, onSession() before a new session is answered. contentHost serves them.
-    onPart: undefined, onSession: undefined, contentHost: undefined };
+    // sameSecond is the time of every save in the history. onPart(from) runs before a part is stored, onSession() before a new session is answered. contentHost serves them.
+    sameSecond: undefined, onPart: undefined, onSession: undefined, contentHost: undefined };
   let saved = 0; // Every save gets its own time in the version history.
   const save = item => (item.saves ??= []).push(saved = Math.max(saved + 1, now()));
 
@@ -167,7 +167,7 @@ export async function fakeMicrosoft(dir, { clientId, secret, now = Date.now, sub
       monitors.set(key, child(target, name) ? { status: "failed", error: { code: "nameAlreadyExists" } } : { status: "completed", resourceId: copy(item, target, name).id });
       return { status: 202, headers: { location: `https://api.onedrive.com/monitor/${key}` } };
     }
-    if (action === "/versions") return { body: { value: item.saves.map(at => ({ id: String(at), lastModifiedDateTime: new Date(at).toISOString() })).reverse() } };
+    if (action === "/versions") return { body: { value: item.saves.map(at => ({ id: String(at), lastModifiedDateTime: fake.sameSecond ?? new Date(at).toISOString() })).reverse() } };
     if (action === "/children") return listing(children(item.id), url);
     const search = /^\/search\(q='(.*)'\)$/.exec(action);
     if (search) {

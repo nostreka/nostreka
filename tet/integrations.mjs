@@ -234,7 +234,7 @@ function remote(bank, scope, stop, secrets, deps) {
 // The person may sign in to another account, or disconnect, while an operation waits for its server.
 function stillCurrent(bank, deps) {
   try {
-    deps.settings.current(bank);
+    return deps.settings.current(bank);
   } catch {
     fail(409, "This integration was signed in again or disconnected during this operation. Check what it did before trying again.");
   }
@@ -333,7 +333,7 @@ async function session(bank, signal, deps, work) {
       // retry carries the person's answer to the server's question: { inputResponses, requestState }. A remote
       // server may answer with { resultType: "input_required" } instead of a result.
       call: async (name, args, retry) => {
-        deps.settings.current(bank);
+        stillCurrent(bank, deps);
         const params = { name, arguments: args, ...retry };
         const tool = listed.find(tool => tool.name === name);
         // On 2026-07-28 SDK 2.4.0 would validate a server's question as the tool's result. The home passes the
@@ -732,7 +732,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     return session(bank, signal, deps, async ({ tools, call, hide }) => {
       const found = offered(await tools(), tool);
       if (!found) fail(403, "The integration does not offer this tool.");
-      const latest = deps.settings.current(bank);
+      const latest = stillCurrent(bank, deps);
       if (!latest.spaces.includes(spaceId)) fail(403, "This integration is unavailable here.");
       const kind = classOf(latest, found);
       permit(kind, use);
@@ -835,7 +835,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       return session(bank, signal, deps, async ({ tools, call }) => {
         const found = offered(await tools(), tool);
         if (!found) fail(403, "The integration does not offer this tool.");
-        const latest = deps.settings.current(bank);
+        const latest = stillCurrent(bank, deps);
         if (!latest.spaces.includes(spaceId)) fail(403, "This integration is unavailable here.");
         const kind = classOf(latest, found);
         permit(kind, "any");

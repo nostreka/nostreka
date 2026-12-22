@@ -78,7 +78,7 @@ function microsoft({ token, overrides } = {}) {
 // Stub home: fake Microsoft, Map-backed state, a per-name lock and a fixed clock.
 function home({ env = {}, state = new Map(), token, overrides, config = {} } = {}) {
   const { calls, fetch } = microsoft({ token, overrides });
-  const locks = new Map();
+  const locks = new Map(), hidden = new Set();
   const entry = settings({ clientId, clientSecretEnv: "MS_SECRET", ...config });
   const ctx = {
     secret: field => ({ MS_SECRET: "client-secret", ...env })[entry[field]],
@@ -88,12 +88,13 @@ function home({ env = {}, state = new Map(), token, overrides, config = {} } = {
       locks.set(name, run.catch(() => {}));
       return run;
     },
+    hide: value => hidden.add(value),
     now: () => start,
     timeZone: "Europe/Warsaw",
     signal: new AbortController().signal,
     fetch,
   };
-  return { ctx, entry, calls, state };
+  return { ctx, entry, calls, state, hidden };
 }
 
 async function connect({ ctx, entry }) {
@@ -108,7 +109,7 @@ const signedIn = () => new Map([["grant", { refreshToken: "RT0" }], ["subject", 
 const selected = () => new Map([...signedIn(), ["folder", { driveId: "D1", folderId: "P", name: "Photos" }]]);
 const graphCalls = calls => calls.filter(call => call.url.origin === "https://graph.microsoft.com");
 
-// Catches a refresh that keeps using the old refresh token or never persists Microsoft's rotated one.
+// Catches a refresh that keeps using the old refresh token, never persists Microsoft's rotated one or doesn't hide it.
 test("refreshing an access token persists the rotated refresh token for the next operation", async () => {
   const stub = home({ state: signedIn() });
   const client = await connect(stub);
@@ -117,6 +118,7 @@ test("refreshing an access token persists the rotated refresh token for the next
   assert.deepEqual([refresh.form.grant_type, refresh.form.refresh_token, refresh.form.client_secret], ["refresh_token", "RT0", "client-secret"]);
   assert.deepEqual(stub.state.get("grant"), { refreshToken: "RT1", accessToken: "AT1", expiresAt: start + 3600_000 });
   assert.ok(graphCalls(stub.calls).every(call => call.authorization === "Bearer AT1"));
+  assert.ok(["RT0", "RT1", "AT1"].every(token => stub.hidden.has(token)));
 
   stub.state.set("grant", { ...stub.state.get("grant"), expiresAt: start });
   await (await connect(stub)).callTool({ name: "list_folders", arguments: {} });

@@ -3,6 +3,9 @@
 // must lead there before file contents or a request for them are sent.
 const contentHosts = /(^|\.)(1drv\.com|onedrive\.com|live\.com|microsoftpersonalcontent\.com|sharepoint\.com|svc\.ms)$/i;
 
+// Characters no OneDrive name has. Names come back from outside, so they are checked in both directions.
+export const refusedCharacters = /["*:<>?/\\|\p{Cc}]/u;
+
 export function isContentAddress(address) {
   const url = URL.parse(address);
   return url?.protocol === "https:" && !url.username && !url.password && !url.port && contentHosts.test(url.hostname);

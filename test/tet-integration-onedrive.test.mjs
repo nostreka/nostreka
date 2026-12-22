@@ -80,7 +80,10 @@ test("one sign-in connects OneDrive, refreshes for days and ends with disconnect
   await signIn(id);
   assert.equal(remembered(), 0);
 
+  // Disconnecting between the tool list and the call is a change of the connection, not a failure of OneDrive.
+  const late = call(id, "list_files");
   await rpc({ op: "disconnect", id });
+  await assert.rejects(late, { status: 409 });
   const before = fake.requests.length;
   await assert.rejects(call(id, "list_files"), { status: 404 });
   await assert.rejects(home.transfer("personal", undefined, "download_file", { id: folder.id }), { status: 404 });
@@ -155,6 +158,8 @@ test("files are found, organized and deleted without overwriting anything that c
   const [plan] = (await act("list_files", { folderId: shortcut.id })).items;
   assert.equal((await act("read_file", { id: plan.id })).text, "plan");
   const link = await act("file_details", { id: shortcut.id });
+  assert.equal((await act("move_item", { id: shortcut.id, name: "Skrót", version: link.version })).name, "Skrót");
+  await act("move_item", { id: shortcut.id, name: "Wspólne" });
   await home.resolve((await call(id, "delete_item", { id: shortcut.id, name: "Wspólne", version: link.version, contents: link.contents })).actionId, true);
   assert.ok(shortcut.recycled && !shared.recycled);
 
@@ -197,8 +202,8 @@ test("an upload that outlives its sign-in never reaches the next account", async
   assert.equal((await home.transfer("personal", id, "upload_file", args)).address, next.address);
 });
 
-// Catches a folder deleted with more in it than the card showed, and the top level deleted, moved or renamed.
-test("deleting a folder takes only what the person saw, and never the top level", async t => {
+// Catches a folder deleted with more in it than the card showed, and the top level deleted, moved, renamed or downloaded.
+test("deleting a folder takes only what the person saw, and the top level is never touched whole", async t => {
   const { fake, home, rpc, call, signIn } = await setup(t);
   const { id } = await rpc({ op: "add", source: "builtin", kind: "microsoft" });
   await signIn(id);
@@ -222,6 +227,7 @@ test("deleting a folder takes only what the person saw, and never the top level"
     const { name, version, contents } = parsed(await call(id, "file_details", { id: root }));
     const { actionId } = await call(id, "delete_item", { id: root, name, version, contents });
     assert.match((await home.resolve(actionId, true)).outcome.error, /can't be deleted/);
+    await assert.rejects(home.transfer("personal", id, "download_file", { id: root }), /whole OneDrive is not downloaded/);
     await assert.rejects(call(id, "move_item", { id: root, name: "Inny" }), /can't be moved or renamed/);
   }
   assert.ok(fake.items.has("ROOT"));

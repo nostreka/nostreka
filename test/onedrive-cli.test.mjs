@@ -58,7 +58,7 @@ async function setup(t) {
   const output = [];
   function start(...args) {
     const child = spawn(process.execPath, ["--import", redirect, script, ...args], { cwd: join(dir, "work"),
-      env: { PATH: process.env.PATH, FAKE_MICROSOFT: fake.url, NTSK_SERVER: url, NTSK_AUTH_TOKEN: token, SESZAT_THREAD_ID: "thread" } });
+      env: { PATH: process.env.PATH, FAKE_MICROSOFT: fake.url, NTSK_SERVER: url, NTSK_AUTH_TOKEN: token, SESZAT_THREAD_ID: "thread", ...(state.fullDisk && { FAKE_FULL_DISK: "1" }) } });
     const text = { out: "", err: "" };
     child.stdout.on("data", data => { text.out += data; });
     child.stderr.on("data", data => { text.err += data; });
@@ -153,14 +153,54 @@ test("a changed file is refused on the way up and never mixed on the way down", 
   const all = await run("get", folder.id, "-o", "folder");
   assert.deepEqual([all.code, all.value.files, all.value.failed], [1, 2, 1]);
   assert.ok(fs.existsSync(join(dir, "folder/Głęboko/pusty.txt")) && !fs.existsSync(join(dir, "ucieczka.txt")));
+  const addresses = () => fake.requests.filter(({ url }) => url.search.includes("downloadUrl")).length, before = addresses();
   assert.equal((await run("get", folder.id, "-o", "folder")).value.unchanged, 2);
+  assert.equal(addresses(), before);
   noLeaks();
+});
+
+// Catches a download that ignores --force, writes through a link that leads elsewhere, replaces one unasked, lets a name
+// reach the terminal raw, or goes on asking for files after the disk is full.
+test("a folder download respects links, names and a full disk", { timeout: 60_000 }, async t => {
+  const { dir, fake, state, run } = await setup(t);
+  const folder = fake.add({ name: "Zdjęcia" }), inner = fake.add({ name: "Rok", parent: folder.id });
+  const plan = fake.add({ name: "plan.txt", parent: folder.id, content: "nowy" });
+  fake.add({ name: "lato.jpg", parent: inner.id, content: "x" });
+  fake.add({ name: "\u001b[31mzły\u009b.txt", parent: folder.id, content: "x" });
+  for (const name of ["elsewhere", "real"]) fs.mkdirSync(join(dir, name));
+  fs.symlinkSync("real", join(dir, "named"));
+  fs.symlinkSync("../elsewhere", join(dir, "real/Rok"));
+  fs.symlinkSync("nowhere", join(dir, "real/plan.txt"));
+  const first = await run("get", folder.id, "-o", "named");
+  assert.deepEqual([first.code, first.value.files, first.value.failed], [1, 0, 3]);
+  assert.deepEqual(fs.readdirSync(join(dir, "elsewhere")), []);
+  assert.ok(fs.lstatSync(join(dir, "real/plan.txt")).isSymbolicLink());
+  assert.ok(!/[\u001b\u009b]/.test(JSON.stringify(first.value.problems).replaceAll("\\u001b", "")) && !first.err.includes("\u001b"));
+
+  const get = (...more) => run("get", plan.id, "-o", "plan.txt", ...more);
+  await get();
+  const { mtime } = fs.statSync(join(dir, "plan.txt"));
+  fs.writeFileSync(join(dir, "plan.txt"), "inny");
+  fs.utimesSync(join(dir, "plan.txt"), mtime, mtime);
+  assert.equal((await get()).value.unchanged, true);
+  assert.equal((await get("--force")).code, 0);
+  assert.equal(fs.readFileSync(join(dir, "plan.txt"), "utf8"), "nowy");
+
+  const many = fake.add({ name: "Dużo" });
+  for (let n = 0; n < 40; n++) fake.add({ name: `${n}.txt`, parent: many.id, content: "treść" });
+  const before = fake.requests.length;
+  state.fullDisk = true;
+  const full = await run("get", many.id);
+  assert.equal(full.code, 1);
+  assert.match(full.err, /ENOSPC.*stopped/);
+  assert.ok(fake.requests.length - before < 20);
 });
 
 // Catches a save by someone else during the final megabytes being overwritten, or replaced without a word when it falls
 // into the very last part.
 test("a save by someone else near the end of an upload is never lost silently", { timeout: 60_000 }, async t => {
-  const { dir, fake, run, noLeaks } = await setup(t);
+  const { dir, fake, state, run, noLeaks } = await setup(t);
+  fake.sameSecond = "2026-12-22T12:00:00Z";
   const item = fake.add({ name: "zeszyt.xlsx", content: "stary" }), theirs = randomBytes(1000), mine = randomBytes(12 * mb);
   fs.writeFileSync(join(dir, "zeszyt.xlsx"), mine);
   const version = async () => (await run("get", item.id, "-o", `v${Math.random()}`)).value.version;
@@ -177,8 +217,12 @@ test("a save by someone else near the end of an upload is never lost silently", 
   const overtaken = await put();
   assert.deepEqual([overtaken.code, overtaken.value.overtaken], [2, true]);
   assert.match(overtaken.value.note, /version history/);
-  fake.beforeLast = undefined;
-  const quiet = await put();
+  // The home is offline just when the upload ends. The last check waits for it.
+  fake.beforeLast = () => { state.offline = true; };
+  const waited = put();
+  await until(() => state.offline && state.refused);
+  state.offline = false;
+  const quiet = await waited;
   assert.deepEqual([quiet.code, quiet.value.note], [0, undefined]);
   noLeaks();
 });

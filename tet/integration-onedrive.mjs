@@ -5,7 +5,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
-import { fetchContent, isContentAddress } from "../shared/onedrive.mjs";
+import { fetchContent, isContentAddress, refusedCharacters } from "../shared/onedrive.mjs";
 import { fileText, kindOf } from "./file-text.mjs";
 
 const api = "https://graph.microsoft.com/v1.0";
@@ -89,7 +89,7 @@ function refusal(code, status) {
 // OneDrive refuses these anyway, but only after an upload has started and without saying what is wrong.
 function checkedName(value) {
   const clean = value.normalize("NFC");
-  if (/["*:<>?/\\|\p{Cc}]/u.test(clean) || /^\s|[\s.]$/.test(clean) || clean.startsWith("~$") ||
+  if (refusedCharacters.test(clean) || /^\s|[\s.]$/.test(clean) || clean.startsWith("~$") ||
       /^(?:\.lock|desktop\.ini|con|prn|aux|nul|com\d|lpt\d)$/i.test(clean) || clean.includes("_vti_"))
     throw new Failure(`OneDrive does not accept the name ${JSON.stringify(clean)}. Names can't contain " * : < > ? / \\ | or start or end with a space, and a few are reserved.`, { status: 400 });
   return clean;
@@ -371,7 +371,13 @@ export function fileTools(tool, { requireWrite, request, subject }, ctx) {
   }, async ({ id: ref, folderId, name: wanted, version: known }) => {
     if (!folderId && !wanted) throw new Failure("Give a new folder, a new name or both.", { status: 400 });
     await requireWrite();
-    if (isRoot(ref, await get(ref))) throw new Failure("The top level of OneDrive can't be moved or renamed.", { status: 400 });
+    const item = await get(ref);
+    if (isRoot(ref, item)) throw new Failure("The top level of OneDrive can't be moved or renamed.", { status: 400 });
+    let etag = known && etagOf(known);
+    if (known && item.remoteItem) { // file_details gives a shortcut the version of the file it leads to.
+      if (known !== versionOf(item) && known !== versionOf((await open(ref)).item)) throw changed();
+      etag = item.eTag;
+    }
     const body = wanted ? { name: checkedName(wanted) } : {};
     if (folderId) {
       const folder = await openFolder(folderId);
@@ -379,8 +385,7 @@ export function fileTools(tool, { requireWrite, request, subject }, ctx) {
         throw new Failure("OneDrive can't move between your files and someone else's shared folder. Copy it there instead.", { status: 400 });
       body.parentReference = { id: folder.item.id };
     }
-    const moved = await send(address(ref), { method: "PATCH", schema: entry, body,
-      ...(known && { etag: etagOf(known) }) });
+    const moved = await send(address(ref), { method: "PATCH", schema: entry, body, etag });
     return result(describe(moved, driveOf(ref)));
   });
 
@@ -410,24 +415,29 @@ export function fileTools(tool, { requireWrite, request, subject }, ctx) {
   }, async ({ id: ref }) => {
     const { ref: file, item } = await open(ref);
     const details = { ...describe(item, driveOf(file)), id: ref };
+    if (isRoot(file, item)) throw new Failure("Choose a folder. The whole OneDrive is not downloaded at once.", { status: 400 });
     if (item.folder) return result(details);
     return { ...result(details), _meta: { "nostreka/transfer": { address: await contentAddress(file) } } };
   });
 
   const savesOf = async base => (await send(`${base}/versions?$select=id,lastModifiedDateTime`, { schema: versions })).value
     .map(({ lastModifiedDateTime }) => Date.parse(lastModifiedDateTime));
-  const newestSave = base => savesOf(base).then(saves => Math.max(...saves), () => undefined);
+  // The newest save and how many share its time. Counting from there also finds another save in the same second.
+  const newestSave = base => savesOf(base).then(saves => {
+    const at = Math.max(...saves);
+    return { at, count: saves.filter(time => time === at).length };
+  }, () => undefined);
 
   // Microsoft documents a deferred commit that could publish an upload only if the file is still the same. Several projects
   // report that personal accounts refuse it with HTTP 400 (learn.microsoft.com/answers/questions/6073091 and 6078939), so
-  // it isn't used. The command checks the version right before a last part
-  // of at most 320 KiB. A save that still slips in between stays in the version history, and this finds it.
+  // it isn't used. The command checks the version right before a last part of at most 320 KiB. A save that still slips in
+  // between stays in the version history, and this finds it.
   async function finished(key, details, replaced) {
     const latest = remembered("uploads", key)?.latest;
     remember("uploads", key);
     if (!replaced) return result({ saved: details });
     const saves = latest && await savesOf(replaced).catch(() => undefined);
-    return result({ saved: details, ...(saves ? { overtaken: saves.filter(at => at > latest).length > 1 } : { unchecked: true }) });
+    return result({ saved: details, ...(saves ? { overtaken: saves.filter(time => time >= latest.at).length - latest.count > 1 } : { unchecked: true }) });
   }
 
   tool("upload_file", {

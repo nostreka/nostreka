@@ -278,7 +278,7 @@ async function main(path) {
       } catch (error) {
         // Upstream errors can include prompts or signed URLs. Only send our own errors.
         if (revoked() || response.writableEnded) return;
-        const safe = [400, 403, 404, 405, 409, 413, 416, 401, 502, 503].includes(error.status);
+        const safe = [400, 403, 404, 405, 409, 413, 416, 401, 429, 502, 503, 504].includes(error.status);
         if (!response.headersSent) {
           response.setHeader("Content-Type", "application/json");
           response.statusCode = safe ? error.status : 502;

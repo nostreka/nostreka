@@ -5,13 +5,13 @@
 // An address opens its file to anyone who has it, so it is never printed, written down or included in an error.
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, open, rename, rm, stat, statfs, utimes } from "node:fs/promises";
+import { lstat, mkdir, open, rename, rm, stat, statfs, utimes } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { fetchContent, isContentAddress } from "../shared/onedrive.mjs";
+import { fetchContent, isContentAddress, refusedCharacters } from "../shared/onedrive.mjs";
 import { apiJson, turnBridge } from "./files-cli.mjs";
 
 const HELP = `\
@@ -21,15 +21,20 @@ Usage: nostreka-ai onedrive get <id> [-o|--out <path>] [--force] [--integration 
 
 Find ids and versions with the OneDrive tools (search_files, list_files, file_details).
 get saves a file, or a folder with everything in it. For a folder, --out is the folder to fill.
+It keeps local files that are already there. --force downloads them again and overwrites them.
 Run the same command again to continue an interrupted transfer.`;
 
 const PART = 10 * 1024 * 1024; // Microsoft requires a multiple of 320 KiB and recommends 5 to 10 MiB.
 const LAST = 320 * 1024; // The last part of an upload publishes the file, so it is as short as Microsoft allows.
 const PATIENCE_MS = 5 * 60_000; // How long to keep trying without any progress.
 const AT_ONCE = 4; // Files of a folder.
+// The whole disk is full, over its quota, read-only or failing, so no other file would fit either.
+const NO_DISK = new Set(["ENOSPC", "EDQUOT", "EROFS", "EIO"]);
 const PASSING = new Set([408, 429, 500, 502, 503, 504]);
 
 const failure = (status, message) => Object.assign(new Error(message), { status });
+// Names come from OneDrive and could carry control sequences for the terminal.
+const printable = text => text.replace(/[^\P{Cc}\n]/gu, "\uFFFD");
 const megabytes = bytes => `${(bytes / 1024 / 1024).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
 
 // Waits between attempts, longer each time, and gives up after PATIENCE_MS without progress.
@@ -51,7 +56,7 @@ function reporter(name, total) {
   return done => {
     if (Date.now() - last < 15_000) return;
     last = Date.now();
-    console.error(`${name}: ${megabytes(done)} of ${megabytes(total)}`);
+    console.error(printable(`${JSON.stringify(name)}: ${megabytes(done)} of ${megabytes(total)}`));
   };
 }
 
@@ -121,22 +126,29 @@ const retryAfter = response => Number(response.headers.get("retry-after"));
 
 // A name from OneDrive becomes one path segment here and nothing else.
 function localName(name) {
-  if (!name || name === "." || name === ".." || /[/\\\0]/.test(name)) throw failure(400, `${JSON.stringify(name)} can't be saved under that name here.`);
+  if (!name || name === "." || name === ".." || refusedCharacters.test(name)) throw failure(400, `${JSON.stringify(name)} can't be saved under that name here.`);
   return name;
 }
 
-const details = path => stat(path).catch(error => {
+const missing = error => {
   if (error.code !== "ENOENT") throw error;
-});
+};
+const details = path => stat(path).catch(missing);
+const isLink = async path => !!(await lstat(path).catch(missing))?.isSymbolicLink();
 
-async function download(home, file, destination, force) {
-  const { id, name } = file;
+// Whether the file is already here. Without --force, anything else in its place is refused.
+async function isPresent(file, destination, force) {
   const present = await details(destination);
-  if (present) {
-    if (!present.isFile()) throw failure(409, `${destination} exists and is not a file.`);
-    if (present.size === file.size && Math.abs(present.mtimeMs - Date.parse(file.modified)) < 1000) return { unchanged: true };
-    if (!force) throw failure(409, `${destination} already exists and differs. Use --force to overwrite it, or another --out.`);
-  }
+  if (present && !present.isFile()) throw failure(409, `${destination} exists and is not a file.`);
+  if (force) return false;
+  if (present?.size === file.size && Math.abs(present.mtimeMs - Date.parse(file.modified)) < 1000) return true;
+  if (present) throw failure(409, `${destination} already exists and differs. Use --force to overwrite it, or another --out.`);
+  if (await isLink(destination)) throw failure(409, `${destination} is a link that leads nowhere. Use --force to replace it, or another --out.`);
+  return false;
+}
+
+async function download(home, file, destination) {
+  const { id, name } = file;
   const partial = version => join(dirname(destination), `.onedrive-${createHash("sha256").update(`${id}\n${version}`).digest("hex").slice(0, 16)}.part`);
   const waiting = patience(), report = reporter(name, file.size);
   let current = file, part = partial(current.version);
@@ -164,7 +176,7 @@ async function download(home, file, destination, force) {
       await pipeline(response.body ? Readable.fromWeb(response.body) : Readable.from([]), count, createWriteStream(part, { flags: done ? "a" : "w", mode: 0o600 }));
       if (done !== current.size) throw failure(503, "OneDrive ended the download early.");
     } catch (error) {
-      if (error.code && error.syscall && !/^(?:read|connect)$/.test(error.syscall)) throw failure(500, `Could not write ${destination}: ${error.code}`);
+      if (error.code && error.syscall && !/^(?:read|connect)$/.test(error.syscall)) throw Object.assign(failure(500, `Could not write ${destination}: ${error.code}`), { code: error.code });
       if (error.status && error.status !== 503) throw error;
       await waiting.wait(error.status ? error : failure(503, "The connection to OneDrive was interrupted."), pause);
       // Addresses expire within minutes, so every attempt gets a new one and sees whether the file is still the same.
@@ -184,10 +196,9 @@ async function download(home, file, destination, force) {
 }
 
 async function downloadFolder(home, folder, destination, force) {
-  if (folder.id === "root") throw failure(400, "Choose a folder. The whole OneDrive is not downloaded at once.");
   await mkdir(destination, { recursive: true });
   const { bavail, bsize } = await statfs(destination);
-  if (folder.size > bavail * bsize) throw failure(507, `${folder.name} takes ${megabytes(folder.size)} and only ${megabytes(bavail * bsize)} is free here.`);
+  if (folder.size > bavail * bsize) throw failure(507, `${JSON.stringify(folder.name)} takes ${megabytes(folder.size)} and only ${megabytes(bavail * bsize)} is free here.`);
   const summary = { folder: folder.name, saved: destination, files: 0, bytes: 0, unchanged: 0, shortcuts: 0, failed: 0, problems: [] };
   const problem = (path, error) => {
     summary.failed++;
@@ -207,18 +218,20 @@ async function downloadFolder(home, folder, destination, force) {
             localName(item.name);
             if (item.shared) summary.shortcuts++; // It leads out of this folder.
             else if (item.type === "folder") {
+              // Only the folder the person named may be a link. One inside it would lead out of it.
+              if (await isLink(target)) throw failure(409, "There is a link in place of this folder, so nothing was saved through it.");
               await mkdir(target, { recursive: true });
               folders.push({ id: item.id, path: target });
-            } else {
-              const saved = await download(home, await home.transfer("download_file", { id: item.id }, patience()), target, force);
-              if (saved.unchanged) summary.unchanged++;
-              else {
-                summary.files++;
-                summary.bytes += saved.size;
-              }
+            } else if (await isPresent(item, target, force)) summary.unchanged++;
+            else {
+              const saved = await download(home, await home.transfer("download_file", { id: item.id }, patience()), target);
+              summary.files++;
+              summary.bytes += saved.size;
             }
           } catch (error) {
-            if ([401, 503].includes(error.status)) throw error; // Nothing else would work either.
+            // Nothing else would work either.
+            if ([401, 503].includes(error.status)) throw error;
+            if (NO_DISK.has(error.code)) throw failure(507, `Could not write ${target}: ${error.code}. The download stopped there. Run the same command again to continue.`);
             problem(target, error);
           }
         }
@@ -235,7 +248,8 @@ async function get(home, id, { out, force }) {
   let destination = resolve(out ?? localName(item.name));
   if (out && (await details(destination))?.isDirectory()) destination = join(destination, localName(item.name));
   await mkdir(dirname(destination), { recursive: true });
-  const { unchanged, version = item.version, size = item.size } = await download(home, item, destination, force);
+  const unchanged = await isPresent(item, destination, force);
+  const { version, size } = unchanged ? item : await download(home, item, destination);
   return { id, name: item.name, version, size, saved: destination, ...(unchanged && { unchanged }) };
 }
 
@@ -325,8 +339,9 @@ async function put(home, source, { folder, name, replace, version }) {
         offset = undefined; // Ask OneDrive which parts it has.
       }
     }
-    // The upload is done, so a home that is offline now only costs the new version and the last check.
-    const { saved, overtaken, unchecked } = await home.transfer("upload_file", { ...args, step: "finished" }).catch(() => ({}));
+    // The upload is done, so a home that stays offline only costs the new version and the last check.
+    waiting.progress();
+    const { saved, overtaken, unchecked } = await home.transfer("upload_file", { ...args, step: "finished" }, waiting).catch(() => ({}));
     const notes = [
       overtaken && "Someone else also saved this file in OneDrive in the same moment. Both versions are in its version history. Compare them before going on.",
       !confirmed && "The connection broke at the very end. OneDrive has a new file of the right size, but did not confirm that it is this one. Open it to make sure.",
@@ -358,7 +373,7 @@ export async function runOneDriveCli(argv, env = process.env) {
   if (!["get", "put"].includes(command) || !subject || extra.length) throw failure(400, HELP);
   const home = connection(values.integration, env);
   const done = await (command === "get" ? get : put)(home, subject, values);
-  console.log(JSON.stringify(done, null, 2));
+  console.log(printable(JSON.stringify(done, null, 2)));
   return done.failed ? 1 : done.overtaken ? 2 : 0;
 }
 
@@ -366,7 +381,7 @@ if (import.meta.main) {
   runOneDriveCli(process.argv.slice(2)).then(
     code => process.exit(code),
     error => {
-      console.error(error?.status ? error.message : `The transfer failed${error?.code ? ` (${error.code})` : ""}.`);
+      console.error(printable(error?.status ? error.message : `The transfer failed${error?.code ? ` (${error.code})` : ""}.`));
       process.exit(error?.status === 409 ? 2 : 1);
     },
   );

@@ -147,6 +147,12 @@ function account(config, ctx) {
     return grant;
   }
 
+  // Neither token of a stored grant may come back in a result, whatever Microsoft echoes.
+  function hidden(grant) {
+    for (const token of [grant?.refreshToken, grant?.accessToken]) if (token) ctx.hide(token);
+    return grant;
+  }
+
   async function refresh(grant) {
     if (!config.clientId) throw new Failure("This managed Microsoft entry has no clientId.");
     const secret = config.clientSecretEnv && ctx.secret("clientSecretEnv");
@@ -196,7 +202,7 @@ function account(config, ctx) {
       expiresAt: ctx.now() + token.data.expires_in * 1000,
       ...(readOnly ? { write: false } : grants(token.data.scope, writes) && { write: true }),
     };
-    ctx.state.set("grant", next);
+    ctx.state.set("grant", hidden(next));
     if (token.data.scope && !grants(token.data.scope, reads))
       throw new Failure("The Microsoft grant does not allow reading files. Sign in again and allow it.", { signIn: true });
     return next.accessToken;
@@ -214,10 +220,10 @@ function account(config, ctx) {
       }
     }
     const fresh = grant => grant?.accessToken && grant.accessToken !== rejected && grant.expiresAt > ctx.now() + 60_000;
-    const stored = ctx.state.get("grant");
+    const stored = hidden(ctx.state.get("grant"));
     if (fresh(stored)) return stored.accessToken;
     return ctx.lock("grant", async () => {
-      const grant = ctx.state.get("grant") ?? seed();
+      const grant = hidden(ctx.state.get("grant") ?? seed());
       if (!grant?.refreshToken) throw new Failure(signInAgain, { signIn: true });
       return fresh(grant) ? grant.accessToken : refresh(grant);
     });

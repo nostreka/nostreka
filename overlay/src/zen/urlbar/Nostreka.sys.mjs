@@ -3559,7 +3559,23 @@ function addFleetButton(win) {
   const label = win.document.createElementNS(button.namespaceURI, "span");
   button.append(label);
   button.addEventListener("click", () => openSettings(win));
-  win.document.getElementById("zen-sidebar-foot-buttons")?.before(button);
+  const doc = win.document;
+  const footer = doc.getElementById("zen-sidebar-foot-buttons");
+  const menu = doc.getElementById("PanelUI-button");
+  // Move the real menu so its shortcuts, badge, popup anchor and customization stay native.
+  function place() {
+    if (doc.documentElement.matches("[zen-sidebar-expanded=true]:not([customizing])")) {
+      footer.prepend(button);
+      footer.append(menu);
+    } else {
+      footer.before(button);
+      if (menu.parentElement === footer) doc.getElementById("nav-bar").append(menu);
+    }
+  }
+  const layout = new win.MutationObserver(place);
+  layout.observe(doc.documentElement, { attributeFilter: ["zen-sidebar-expanded", "zen-single-toolbar", "customizing"] });
+  win.addEventListener("unload", () => layout.disconnect(), { once: true });
+  place();
   const update = () => {
     cancelBrowserPrompts();
     const name = sync.connected || sync.status === "locked" ? (/^pl\b/i.test(Services.locale.requestedLocale) ? "Flota" : "Fleet") : connectAction.label;

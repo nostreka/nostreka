@@ -30,7 +30,8 @@ function sidebar(restored = new Promise(() => {})) {
       setCustomTabValue(tab, key, value) { tab.saved = value; }, getCustomTabValue: tab => tab.saved } };
   context.allHosts = () => [...remotes.values()];
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, viewFor, mark, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
-    " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, showWork, refreshWork, tetView, persist, sessions })", context);
+    " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, showWork, refreshWork, tetView, persist, sessions," +
+    " handle, threadTabDescriptor, decorateState })", context);
   const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
     callbacks: { ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
     loaded: true, usingConnect: false, verified: null, selectedHome: null, broker() {} };
@@ -81,6 +82,41 @@ function sidebar(restored = new Promise(() => {})) {
     projects: [...owner.projects.values()], threads: [...owner.threads.values()] });
   return { api, owner, catalog, context, key, ref, parent, child, add, layout, parentOf, toggle, restart, event, connectRoutes };
 }
+
+// A work-host reconnect must not cover an attached Browser page or grant its descriptor to a restored tab.
+test("native Browser page remains usable while the work host reconnects", async () => {
+  const { api, context, owner, add } = sidebar();
+  const row = owner.threads.get("parent");
+  const page = { kind: "preview", tabId: "page", remoteBrowser: { tab: "page", worker: "boot" } };
+  row.tabs = [page];
+  const tab = add({ id: "open", parentThreadId: row.id, threadTab: { kind: "preview", tabId: page.tabId } });
+  const view = api.viewFor(tab);
+  const entry = { view, tab, win: tab.ownerDocument.defaultView };
+  api.sessions.set(view.id, entry);
+  context.broker = async () => ({ id: "viewer" });
+  await api.handle(entry, "threadMediaOpen", { tab: page }, () => true);
+  owner.ready = false;
+  assert.equal(api.threadTabDescriptor(view), page);
+  assert.equal(api.threadTabDescriptor({ ...view, id: "restored" }), undefined);
+  assert.equal(api.threadTabDescriptor({ ...view }), undefined);
+  const route = owner.routeId;
+  owner.routeId = "another-route";
+  assert.equal(api.threadTabDescriptor(view), undefined);
+  owner.routeId = route;
+  owner.threads.set("other", { id: "other" });
+  view.parentThreadId = "other";
+  assert.equal(api.threadTabDescriptor(view), undefined);
+  view.parentThreadId = row.id;
+  await api.handle(entry, "threadMediaRead", { id: "viewer" }, () => true);
+  owner.ready = true;
+  row.tabs = undefined;
+  assert.equal(api.threadTabDescriptor(view), page);
+  owner.denied = true;
+  assert.equal(api.threadTabDescriptor(view), undefined);
+  owner.denied = false;
+  api.decorateState(entry, { threadTabs: [] });
+  assert.equal(api.threadTabDescriptor(view), undefined);
+});
 
 // A restored or duplicated Tet tab must not revive an old draft or lose the popover’s pending send.
 test("Tet tabs restore the one home draft without storing a copy in SessionStore", () => {

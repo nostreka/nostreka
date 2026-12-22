@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // Keep compaction of large private copies off the home service's event loop.
+import { renameSync } from "node:fs";
 import { join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { workerData } from "node:worker_threads";
@@ -41,5 +42,8 @@ for (const name of ["tet.sqlite", "tasks.db"]) {
   } else if (exists.get("external_root_bindings")) {
     copy.exec("UPDATE external_root_bindings SET claim_token='', claim_started_at=NULL");
   }
-  copy.exec("VACUUM");
+  // A plain VACUUM builds its copy in the system's temporary folder, which a container may keep far smaller
+  // than the database. Compact into a file beside it instead.
+  copy.prepare("VACUUM INTO ?").run(target + ".compact");
+  renameSync(target + ".compact", target);
 }

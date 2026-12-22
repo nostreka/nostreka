@@ -137,10 +137,12 @@ export function notifications(state) {
 
 const weekdays = t(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], ["Pon", "Wt", "Śr", "Czw", "Pt", "Sob", "Niedz"]);
 
-function editReminder({ title, repeat, at, duringQuietHours }, change) {
-  const message = field(t("Reminder", "Przypomnienie"), true, title);
+function editReminder({ title, task, onlyNews, repeat, at, duringQuietHours }, change) {
+  const message = field(task ? t("Name", "Nazwa") : t("Reminder", "Przypomnienie"), !task, title);
   const time = field(t("Time", "Godzina"));
-  const fields = [message, time];
+  const work = task && field(t("What to do", "Co zrobić"), true, task);
+  if (work) work.rows = 12;
+  const fields = [message, ...(work ? [work] : []), time];
   let schedule;
   if (repeat) {
     time.type = "time";
@@ -182,21 +184,27 @@ function editReminder({ title, repeat, at, duringQuietHours }, change) {
   const exception = el("input");
   exception.type = "checkbox";
   exception.checked = !!duringQuietHours;
-  fields.push(el("label", "row", exception, t("Allow this reminder during quiet hours", "Zezwól na to przypomnienie w godzinach ciszy")));
-  const box = confirm(t("Edit reminder", "Edytuj przypomnienie"), fields, t("Save", "Zapisz"), async () => {
-    if (!message.value.trim() || !time.value)
+  const news = el("input");
+  news.type = "checkbox";
+  news.checked = !!onlyNews;
+  if (task) fields.push(el("label", "row", news, t("Only tell me when there is something new", "Pisz tylko, gdy jest coś nowego")));
+  fields.push(el("label", "row", exception, task ? t("Notify my phone during quiet hours", "Powiadamiaj telefon w godzinach ciszy")
+    : t("Allow this reminder during quiet hours", "Zezwól na to przypomnienie w godzinach ciszy")));
+  const box = confirm(task ? t("Edit task", "Edytuj zadanie") : t("Edit reminder", "Edytuj przypomnienie"), fields, t("Save", "Zapisz"), async () => {
+    if (!message.value.trim() || !time.value || (work && !work.value.trim()))
       throw new Error(t("Enter a message and schedule.", "Podaj treść i termin."));
-    await change("edit", { title: message.value.trim(), ...schedule(), duringQuietHours: exception.checked });
+    await change("edit", { title: message.value.trim(), ...schedule(), duringQuietHours: exception.checked,
+      ...(work && { task: work.value.trim(), onlyNews: news.checked }) });
   });
   fields.at(-1).after(box.querySelector("[role=alert]"));
 }
 
 function reminderRows(rows) {
-  if (!rows.length) return [el("p", "muted", t("Ask Tet to set a reminder.", "Poproś Teta o przypomnienie."))];
+  if (!rows.length) return [el("p", "muted", t("Ask Tet to remind you or to do something regularly.", "Poproś Teta o przypomnienie albo o coś, co ma robić regularnie."))];
   return rows.map(row => {
-    const { id, title, repeat, status, risk } = row;
+    const { id, title, task, onlyNews, repeat, status, risk } = row;
     const pause = status === "active";
-    const schedule = repeat ? weekdays.filter((_, i) => repeat.days.includes(i + 1)).join(", ") +
+    const schedule = repeat ? (repeat.days.length === 7 ? t("Every day", "Codziennie") : weekdays.filter((_, i) => repeat.days.includes(i + 1)).join(", ")) +
       " · " + repeat.time + " " + repeat.timeZone : date(row.at);
     async function change(action, reminder) {
       let updated;
@@ -212,10 +220,18 @@ function reminderRows(rows) {
       item.replaceWith(next);
       if (focused) next.querySelector("button").focus();
     }
-    const cancel = t("Cancel reminder", "Usuń przypomnienie");
+    const cancel = task ? t("Delete task", "Usuń zadanie") : t("Cancel reminder", "Usuń przypomnienie");
+    const started = el("small", "muted");
+    started.setAttribute("role", "status");
     const item = el("section", "item", el("h3", "", title),
-      el("small", "", !pause && t("Paused · ", "Wstrzymano · "), schedule), risk && el("p", "warning", risk),
+      el("small", "", !pause && t("Paused · ", "Wstrzymano · "), schedule, onlyNews && t(" · only news", " · tylko nowości")), risk && el("p", "warning", risk),
+      task && el("details", "", el("summary", "", t("What Tet does", "Co robi Tet")), el("div", "passage", task)),
       el("div", "row wrap",
+        task && button(t("Do it now", "Zrób teraz"), async () => {
+          await request("changeReminder", { id, action: "run", revision: row.revision });
+          item.append(started);
+          started.textContent = t("Started. The result will arrive in your conversation with Tet.", "Rozpoczęte. Wynik przyjdzie w rozmowie z Tetem.");
+        }),
         button(pause ? t("Pause", "Wstrzymaj") : t("Resume", "Wznów"), () => change(pause ? "pause" : "resume")),
         button(t("Edit", "Edytuj"), () => editReminder(row, change)),
         button(cancel, () => confirm(cancel + "?", [el("p", "", title)], cancel, () => change("cancel"), true), "danger")));

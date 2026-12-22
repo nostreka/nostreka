@@ -222,8 +222,8 @@ export function tetNotifier({ file, home, contact, cards, visible, isEventRun, s
     const since = store.since;
     if (!event || since === null || event.at < since || event.at < now() - notificationWindow) return;
     // At night only what the person arranged or is waiting for right now reaches the phone: a reminder,
-    // an answer to their message, and anything within an hour of their last message to Tet.
-    if (event.kind !== "tet-reminder" && !event.subject.startsWith("reply:") && now() - lastInput > awake && quiet()) {
+    // an answer to their message, a task they agreed to at night, and anything within an hour of their last message to Tet.
+    if (event.kind !== "tet-reminder" && !event.agreed && !event.subject.startsWith("reply:") && now() - lastInput > awake && quiet()) {
       held.set(event.subject, event);
       return;
     }
@@ -282,6 +282,7 @@ export function tetNotifier({ file, home, contact, cards, visible, isEventRun, s
       for (const card of cards?.(cutoff) ?? []) {
         const event = matterCardEvent(card, visible ? visible(card.spaceId) : true);
         if (!event || event.at < cutoff) continue;
+        event.agreed = card.agreed;
         next.set(event.subject, event);
         if (!sameEvent(seenCards.get(event.subject), event)) void check(ref.threadId, event);
       }

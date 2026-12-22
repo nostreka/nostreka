@@ -106,3 +106,70 @@ test("a quiet-hours exception survives a lost acknowledgement and restart", asyn
   assert.notEqual(notices[2].id, eventId);
   assert.equal(notices[2].message, message);
 });
+
+// A task that starts twice, vanishes when the work computer is away, or forgets what it already told is worse than none.
+test("a recurring task runs once per occurrence, waits for its computer and passes on what earlier runs told", async t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  let now = Date.parse("2026-05-04T05:00Z"), online = true, loseAck = true;
+  const started = new Map(), done = new Map(), briefs = [], notices = [];
+  const restart = () => createMatters(db, {
+    now: () => now, home: { ready: true }, changed() {}, allowed: () => true, jobInSpace: () => true, recent: () => ({}),
+    updateWake: async () => new Date(now + 60000).toISOString(), startEvent() {},
+    quietHours: { start: "22:00", end: "08:30", timeZone: "Europe/Warsaw" },
+    async deliver(s, id, message) { notices.push(message); },
+    taskHost: () => online ? "laptop" : assert.fail("offline"),
+    async taskBrief(s, data, earlier) { briefs.push(structuredClone(earlier)); return data.brief + briefs.length; },
+    async startTask(s, { commandId, text }) {
+      if (!online) throw new Error("offline");
+      assert.equal(started.get(commandId) ?? text, text, "another attempt repeats the same command");
+      started.set(commandId, text);
+      if (loseAck) { loseAck = false; throw new Error("Missing acknowledgement"); }
+      return { ref: { source: "seszat", environmentId: "laptop", threadId: commandId }, messageId: "m" };
+    },
+    jobResult: async (s, { ref }) => ({ runId: ref.threadId, userMessageId: "m", asked: true, status: "working", ...done.get(ref.threadId) }),
+  });
+  let matters = restart();
+  const daily = { days: [1, 2, 3, 4, 5, 6, 7], time: "08:00", timeZone: "Europe/Warsaw" };
+  // The start of a task makes no noise, so quiet hours need no agreement.
+  const { id, revision } = await matters.add("personal", {}, "reminder", { title: "Przegląd", task: "Sprawdź nabory.", onlyNews: true, repeat: daily }, signal);
+  const tick = async (at, times = 3) => { now = Date.parse(at); for (let i = 0; i < times; i++, now += 20_000) await matters.check(signal); };
+  const cards = () => matters.contactWork(() => true).matters;
+  const finish = report => done.set([...started.keys()].at(-1), { status: "completed", report: { verified: [], notVerified: [], files: [], revision: 1, ...report } });
+  await tick("2026-05-04T06:00:00Z", 1);
+  matters = restart();
+  await tick("2026-05-04T06:00:30Z");
+  assert.equal(started.size, 1);
+  finish({ summary: "Nabór A do 5 maja." });
+  await tick("2026-05-04T06:05:00Z");
+  assert.deepEqual(cards().map(card => card.replies.map(reply => reply.text)), [["Nabór A do 5 maja."]]);
+
+  // Nothing new: the run stays inspectable, and the person sees no message.
+  await tick("2026-05-05T06:00:00Z");
+  finish({ summary: "Bez zmian.", quiet: true });
+  await tick("2026-05-05T06:05:00Z");
+  assert.deepEqual(cards().map(card => card.replies.length), [1, 0]);
+  assert.equal(matters.cardStates().length, 1);
+  assert.deepEqual(briefs.map(earlier => earlier.map(run => run.reports[0].summary)), [[], ["Nabór A do 5 maja."]]);
+
+  // The work computer is away for a day. The person hears it once, and only the newest run starts.
+  online = false;
+  await tick("2026-05-06T06:00:00Z");
+  assert.deepEqual(notices, []);
+  await tick("2026-05-06T07:00:00Z");
+  await tick("2026-05-07T06:00:00Z", 1);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /Przegląd/);
+  online = true;
+  await tick("2026-05-07T06:01:00Z");
+  assert.equal(started.size, 3);
+
+  // An edit of the time alone keeps the instructions.
+  assert.equal(matters.reminders("personal")[0].revision > revision, true);
+  const edited = await matters.manage("personal", id, "edit", { title: "Przegląd", repeat: { ...daily, time: "09:00" } }, matters.reminders("personal")[0].revision);
+  assert.equal(edited.task, true);
+  assert.equal(matters.reminders("personal")[0].task, "Sprawdź nabory.");
+  await matters.manage("personal", id, "run");
+  await tick("2026-05-07T06:30:00Z", 2);
+  assert.equal(started.size, 4);
+});

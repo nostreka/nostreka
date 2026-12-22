@@ -27,6 +27,8 @@ export const reportSchema = {
     files: notes("Names of the final files you published in this thread for the person, one per deliverable."),
     question: { type: "string", minLength: 1, maxLength: 2000,
       description: "Only when you stopped because the person must answer before you can continue: that question, in plain everyday words." },
+    quiet: { type: "boolean",
+      description: "True only when the brief lets you stay silent and there is nothing worth telling. The person then sees no message." },
     revision: { type: "integer", minimum: 0,
       description: "The highest revision number from Tet's messages in this thread that you have applied. The brief is 1." },
   },
@@ -34,12 +36,12 @@ export const reportSchema = {
 
 // Seszat checked the value against the schema. Keep only the expected fields.
 export function workReport(value) {
-  const { summary, verified, notVerified, files, question, revision } = value ?? {};
+  const { summary, verified, notVerified, files, question, quiet, revision } = value ?? {};
   const notes = list => Array.isArray(list) && list.length <= 20 && list.every(item => typeof item === "string" && item.length <= 500);
   if (typeof summary !== "string" || !summary.trim() || summary.length > 2000 || ![verified, notVerified, files].every(notes) ||
       !Number.isSafeInteger(revision) || revision < 0 ||
       (question !== undefined && (typeof question !== "string" || !question.trim() || question.length > 2000))) return;
-  return { summary, verified, notVerified, files, ...(question && { question }), revision };
+  return { summary, verified, notVerified, files, ...(question && { question }), ...(quiet === true && { quiet }), revision };
 }
 
 export function validId(value, limit = 200) {

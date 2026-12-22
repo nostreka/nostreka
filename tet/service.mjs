@@ -689,7 +689,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       // A dedicated home can contribute the Tet conversation, never worker threads.
       p = { ...p, visibleThreads: current ? [current] : [] };
     }
-    const reminders = () => assistant.background.list(s).filter(row => row.kind === "reminder");
+    const reminders = () => assistant.background.reminders(s);
     switch (method) {
       case "memoryPages": {
         if (!ownerRequest || space.archived) fail(403, "Use your own Tet home.");
@@ -985,7 +985,8 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       case "changeReminder": {
         const { args } = parseCall("change_matter", { id: p.id, action: p.action, reminder: p.reminder });
         available(reminders().some(row => row.id === args.id));
-        return assistant.background.manage(s, args.id, args.action, args.reminder, p.revision);
+        const updated = await assistant.background.manage(s, args.id, args.action, args.reminder, p.revision);
+        return reminders().find(row => row.id === args.id) ?? updated;
       }
       case "stopWork": return assistant.background.stop(s, p, undefined, signal);
     }

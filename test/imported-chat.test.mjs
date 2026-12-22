@@ -365,6 +365,28 @@ test("a desktop reply takes the recent files of an imported chat along", async t
   assert.match(JSON.stringify(created[0].initialMessage.context), /Wpis 13/);
 });
 
+// Catches an imported chat that stays empty on the desktop because the work host answered before the home sent its history.
+// The page keeps the last view that arrives while it opens.
+test("an imported chat opens with its messages when the work host answers first", async t => {
+  const { tet } = importedHome(t);
+  const { host } = workHost(t);
+  host.config.environment.capabilities.threadModelRouting = true;
+  host.client.rpc = async () => ({});
+  const views = [];
+  const app = workspace({ hosts: new Map([["laptop", host]]), followThread() {},
+    emit(type, { update }) { if (type === "view") views.push(update.state.messages.length); } });
+  t.after(() => app.dispose());
+  app.setHome(homeGrant({ ...tet, async request(call, signal) {
+    if (call.method === "history") await delay(50);
+    return tet.request(call, signal);
+  } }));
+  await app.refresh();
+  const { messages } = await app.open({ id: "desktop", environmentId: "laptop", originRef: archive });
+  assert.equal(views[0], 0);
+  assert.equal(messages.length, 14);
+  assert.equal(views.at(-1), 14);
+});
+
 // Catches a recovery check that fails because the native host returns the same fields in another order.
 test("a send is recognized after its fields were reordered on the way", async t => {
   const ref = { source: "seszat", environmentId: "home", threadId: "contact" };

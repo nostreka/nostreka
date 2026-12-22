@@ -4,6 +4,9 @@ import { fail, granted } from "../shared/seszat.mjs";
 import { isQuietTime } from "./watch-guidance.mjs";
 
 const minute = 60_000;
+// Why the home itself queued a check again. Any other reason is Tet's own.
+const silent = "Turn ended silently", overtaken = "A person message took priority", broken = "Turn failed";
+export const requeued = new Set([silent, overtaken, broken]);
 
 // One conversation, one outstanding event turn. Queue writes are synchronous with the
 // subject's ledger write. Only dispatch and speech cross the SDK boundary, both by event ID.
@@ -63,13 +66,14 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
     return row;
   }
 
-  async function respond(event, threadId, name, args, send, interrupted) {
+  async function respond(event, threadId, name, args, send) {
     const row = active(event, threadId);
     const { eventId } = row;
     if (name === "defer") {
       const due = Date.parse(args.nextCheck);
       if (!(due > now())) fail(400, "Choose a future next check.");
-      finish(row, "deferred", args.reason, due, interrupted ? { history: undefined } : {});
+      // Tet chose the time to look again, so the idea waits for it however old its first observation gets.
+      finish(row, "deferred", args.reason, due, row.kind === "idea" && !JSON.parse(row.data).until ? { later: true } : {});
       return { deferred: true, nextCheck: args.nextCheck };
     }
     if (!available(row)) fail(409, "Delivery is paused. Use defer.");
@@ -116,15 +120,15 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
       if (result.runId) return waitForTurn(row.threadId, result.runId, signal);
       const data = JSON.parse(row.data);
       if (result === "said") finish(row, "said", null);
-      else if (result === "completed") finish(row, "seen", "Turn ended silently", data.seen ? null : now());
-      else if (result === "interrupted") finish(row, "interrupted", "A person message took priority", now(), { history: undefined });
+      else if (result === "completed") finish(row, "seen", silent, data.seen ? null : now());
+      else if (result === "interrupted") finish(row, "interrupted", overtaken, now());
       else {
         const delay = Math.min(15 * minute, (data.delay ?? 30_000) * 2);
         if (result === "missing" && row.status === "running") {
           // No accepted run. Keep its exact private input and idempotency key.
           sql.run`UPDATE tet_events SET status='ready',due=${now() + delay},data=json_set(data,'$.delay',${delay})
             WHERE eventId=${row.eventId}`;
-        } else finish(row, "failed", "Turn failed", now() + delay, { delay });
+        } else finish(row, "failed", broken, now() + delay, { delay });
       }
     }
     if (quiet()) return;
@@ -165,7 +169,7 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
       return false;
     }
     if (held(history)) return;
-    if (!await fresh(row, data, history, signal)) return drop(row, "Evidence changed");
+    if (!await fresh(row, data, signal)) return drop(row, "Evidence changed");
     const text = (kind === "idea" ? `Private idea. Use read_matter with id "${eventId}". ` : "") +
       data.text + (data.reason ? "\nPrevious check: " + data.reason : "") +
       "\nThis is a private event turn. End with say to speak to the person or defer with a reason and a future nextCheck. Plain text stays private.";
@@ -178,8 +182,12 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
       sql.run`UPDATE tet_events SET status='running',threadId=${threadId},started=${now()} WHERE eventId=${eventId}`;
       if (kind === "idea") {
         for (const other of sql.all`SELECT * FROM tet_events WHERE kind='idea' AND status='ready' AND due<=${now()}
-            AND spaceId NOT IN (SELECT spaceId FROM tet_paused)`)
-          drop(other, "One suggestion per quiet spell");
+            AND spaceId NOT IN (SELECT spaceId FROM tet_paused)`) {
+          const { later, alert } = JSON.parse(other.data);
+          if (!later && !alert) drop(other, "One suggestion per quiet spell");
+          // A warning or an idea kept for this time waits for its own turn.
+          else sql.run`UPDATE tet_events SET due=${now() + (alert ? 10 : 240) * minute} WHERE eventId=${other.eventId}`;
+        }
       }
       return true;
     });

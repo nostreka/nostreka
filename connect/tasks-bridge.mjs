@@ -169,7 +169,7 @@ export function createTasksBridge({ home, author = "seszat", environmentId = nul
         parentThreadId: ctx?.parentThreadId ?? null,
       }, signal),
     // The sync grant adds this host's environment, so a pending action links to the calling thread here.
-    integrations: (method, params, signal) => callHomeSync(method, params, signal),
+    callHome: (method, params, signal) => callHomeSync(method, params, signal),
   });
 
   function enqueue(task) {
@@ -211,7 +211,8 @@ export function createTasksBridge({ home, author = "seszat", environmentId = nul
         return sendJson(response, 401, { error: "Tasks access denied." });
       }
       const rawUrl = request.url ?? "";
-      if (rawUrl.startsWith("/files/") || rawUrl.startsWith("/integrations/") || rawUrl === "/mcp" || rawUrl.startsWith("/mcp?")) {
+      if (rawUrl.startsWith("/files/") || rawUrl.startsWith("/integrations/") || rawUrl.startsWith("/spaces/") ||
+          rawUrl === "/mcp" || rawUrl.startsWith("/mcp?")) {
         return await handleAgentFilesHttp(request, response, filesBackend, { signal });
       }
       const timeoutTimer = setTimeout(() => {

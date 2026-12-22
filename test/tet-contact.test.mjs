@@ -223,10 +223,12 @@ test("Tet uses one conversation across Spaces while keeping each reminder's Spac
           assert.equal(delivery, "queue");
           messages.set(messageId, { threadId, messageId, runId: messageId, role: "user", text, createdAt: new Date().toISOString() });
         },
-        async readMessageContext({ threadId, messageId }) {
+        async readMessageContext({ threadId, messageId, before }) {
           assert.ok(!messageId.startsWith("async-answer:"));
+          // The engine refuses to return more than ten earlier messages at a time.
+          if (before > 10) throw new Error("Invalid request.");
           const target = messages.get(messageId);
-          return { thread: threads.get(threadId), target };
+          return { thread: threads.get(threadId), target, before: [] };
         },
         async *subscribe(threadId) {
           yield { state: { projection: { thread: threads.get(threadId), runs: [], messages: [], visibleTurnItems: [],
@@ -279,6 +281,7 @@ test("Tet uses one conversation across Spaces while keeping each reminder's Spac
 
   // Only the registered next turn can move the card after it leaves the active list.
   const reply = await conversation.submit(workshop.id, "tet", { commandId: randomUUID(), text: "Przełóż na jutro" }, signal, assistant);
+  await assert.rejects(tool(second.messageId, "read_file", { name: "umowa.pdf" }), /No attachment named/);
   const nextDay = new Date(tomorrow);
   nextDay.setDate(nextDay.getDate() + 1);
   const postpone = { eventId: notifications[0].eventId, at: nextDay.toISOString() };
@@ -311,11 +314,11 @@ test("Tet uses one conversation across Spaces while keeping each reminder's Spac
   assert.deepEqual(starts.map(({ method, space }) => [method, space]), [["startWork", workshop.id]]);
   assert.equal(db.prepare("SELECT kind FROM tet_runs WHERE runId='choice'").get().kind, "answer");
 
-  // Archiving the agreed Space must still block delivery of its reminders.
+  // Filing a Space away must not silence a reminder agreed there.
   lib.updateSpace(workshop.id, { archived: true });
   db.prepare("UPDATE tet_matters SET nextCheck = 0 WHERE id = ?").run(secondReminder.id);
   await assistant.background.check(signal);
-  assert.equal(notifications.length, 1);
+  assert.deepEqual(notifications.map(row => row.text), ["Check lathe", "Oil spindle"]);
 });
 
 // Upgrading a database with two per-Space contacts must keep Personal, leave the other thread in its Space and deliver pending reminders into the one conversation.

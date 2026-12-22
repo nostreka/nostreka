@@ -59,9 +59,8 @@ function message(id, ref, release) {
   };
 }
 
-function view(row) {
+function view(row, hours = JSON.parse(row.delivery)?.quietHours) {
   const { id, agreement, status, lastCheckedAt, risk, helperVersion } = row;
-  const hours = JSON.parse(row.delivery)?.quietHours;
   const defer = hours && hours.start !== hours.end
     ? ` Delivery waits until a check outside ${hours.start}–${hours.end} (${hours.timeZone}).` : '';
   return {
@@ -172,7 +171,7 @@ export function createWatches(db, hooks) {
     }
     sql.run`UPDATE tet_watches SET status = 'active', risk = NULL, revision = revision + 1
       WHERE id = ${row.id}`;
-    return view(get(row.id));
+    return view(get(row.id), hooks.quietHours);
   }
 
   async function create(input) {
@@ -181,7 +180,7 @@ export function createWatches(db, hooks) {
     return change(id, async () => {
       const row = get(id);
       if (!configured(row ?? source) || !await allowed(source)) throw failure(404, 'Source unavailable');
-      if (row && row.status !== 'pending') return view(row);
+      if (row && row.status !== 'pending') return view(row, hooks.quietHours);
       const baseline = await read(source);
       if (!await allowed(source)) throw failure(404, 'Source unavailable');
       const delivery = await prepare(source);
@@ -198,7 +197,7 @@ export function createWatches(db, hooks) {
       const row = get(id);
       if (!row || row.status === 'pending' || !configured(row) || (spaceId !== undefined && row.spaceId !== spaceId) ||
           !await allowed(scope(row))) throw failure(404, 'Watch unavailable');
-      if (row.status === status || ['delivered', 'cancelled'].includes(row.status)) return view(row);
+      if (row.status === status || ['delivered', 'cancelled'].includes(row.status)) return view(row, hooks.quietHours);
       if (status === 'active') {
         if (!row.release) await read(scope(row), row);
         if (!await allowed(scope(row))) throw failure(404, 'Source unavailable');
@@ -207,7 +206,7 @@ export function createWatches(db, hooks) {
       sql.run`UPDATE tet_watches SET status = ${status}, risk = NULL, revision = revision + 1
         WHERE id = ${id} AND status IN ('active', 'paused')`;
       await removeSchedule(id);
-      return view(get(id));
+      return view(get(id), hooks.quietHours);
     });
   }
 
@@ -234,8 +233,9 @@ export function createWatches(db, hooks) {
   // Seszat acknowledges an identical retry even if the original reply was lost.
   async function send(row) {
     const { id, spaceId, revision } = row;
-    const { destination, quietHours, event } = JSON.parse(row.delivery);
-    const quiet = () => isQuietTime(quietHours, now());
+    const { destination, quietHours: agreed, event } = JSON.parse(row.delivery);
+    // The person's current quiet hours replace those from the day the watch was made.
+    const quiet = () => isQuietTime(hooks.quietHours ?? agreed, now());
     if (quiet()) return { result: 'quiet' };
     const current = async () => await allowed(scope(row)) && configured(row) &&
       get(id)?.revision === revision && !quiet();
@@ -341,7 +341,7 @@ export function createWatches(db, hooks) {
       }));
       for (const [index, row] of batch.entries()) {
         if (!visible[index]) continue;
-        const watch = view(row);
+        const watch = view(row, hooks.quietHours);
         watches.push(watch);
         if (row.status === 'delivered') notifications.push({
           id: row.id, watchId: row.id, spaceId, ref: watch.ref, agreement: row.agreement,

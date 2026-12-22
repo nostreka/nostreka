@@ -106,6 +106,28 @@ export function workBrief(text, messageId, files) {
       messageId + " and its zero-based index." : "");
 }
 
+// An answer, to a request or to a question in the last report, continues the turn that asked.
+// Any other message that opens a turn starts work of its own.
+function opens(messageId, turn, runs) {
+  if (messageId !== turn.userMessageId) return;
+  const previous = runs[runs.indexOf(turn) - 1];
+  const answer = messageId.startsWith("async-answer:") || !!(previous && runReport(runs, previous)?.question);
+  return answer ? { answers: true } : { starts: turn.id };
+}
+
+// Only the newest run asked for a report can owe it, and the report belongs to exactly one
+// run: the one executing when it was submitted, which is the asked run or a later turn
+// that paid what it owed. Runs of a thread execute one after another in ordinal order.
+// Projections carry Effect DateTime values; an accepted output carries an ISO string.
+const time = value => Date.parse(value?.toJSON?.() ?? value);
+function runReport(runs, run) {
+  const asked = runs.findLast(candidate => candidate.outputSchema && candidate.ordinal <= run.ordinal);
+  const submitted = asked?.output && time(asked.output.submittedAt);
+  const owner = submitted && runs.filter(candidate => candidate.ordinal >= asked.ordinal &&
+    (candidate.startedAt ?? candidate.workStartedAt) && time(candidate.startedAt ?? candidate.workStartedAt) <= submitted).at(-1);
+  return owner?.id === run.id ? workReport(asked.output.value) : undefined;
+}
+
 // Seszat also delivers system notices, scheduled tasks and other agents' messages with role "user".
 export function personMessage(message) {
   return message.role === "user" && message.createdBy === "user" && !message.senderThreadId && !message.scheduledTaskId;
@@ -396,16 +418,7 @@ export async function workResult(host, target = {}, signal) {
       return { runId: null, status: "idle" };
     }
     if (!run) return unknown();
-    // Only the newest run asked for a report can owe it, and the report belongs to exactly one
-    // run: the one executing when it was submitted, which is the asked run or a later turn
-    // that paid what it owed. Runs of a thread execute one after another in ordinal order.
-    // Projections carry Effect DateTime values; an accepted output carries an ISO string.
-    const time = value => Date.parse(value?.toJSON?.() ?? value);
-    const asked = runs.findLast(candidate => candidate.outputSchema && candidate.ordinal <= run.ordinal);
-    const submitted = asked?.output && time(asked.output.submittedAt);
-    const owner = submitted && runs.filter(candidate => candidate.ordinal >= asked.ordinal &&
-      (candidate.startedAt ?? candidate.workStartedAt) && time(candidate.startedAt ?? candidate.workStartedAt) <= submitted).at(-1);
-    const report = owner?.id === run.id && workReport(asked.output.value);
+    const report = runReport(runs, run);
     // The home learns every run after the last one it knows, so none is skipped between checks.
     const known = runs.findIndex(candidate => candidate.id === target.after);
     // A run Seszat resumes after a restart, or one that answers the previous run's question, continues that run.
@@ -418,7 +431,17 @@ export async function workResult(host, target = {}, signal) {
         message.threadId === threadId && personMessage(message)), message => message.runId);
       for (const turn of runs) {
         for (const message of messages.get(turn.id) ?? []) {
-          inputs.push({ id: message.id, at: time(message.createdAt) });
+          inputs.push({ id: message.id, at: time(message.createdAt), ...opens(message.id, turn, runs) });
+        }
+      }
+      // A long turn can push the message that opened it out of the snapshot.
+      if (run.userMessageId && !(projection.messages ?? []).some(message => message.id === run.userMessageId)) {
+        let found;
+        try { found = await interruptible(client.threads.readMessageContext({ threadId, messageId: run.userMessageId, before: 0, after: 0 }), signal); }
+        catch { if (signal?.aborted) return unknown(); }
+        // Only messages someone else wrote name an author.
+        if (found?.target?.role === "user" && !found.target.author && found.target.runId === run.id && found.target.turnItemId) {
+          inputs.push({ id: run.userMessageId, at: time(found.target.createdAt), ...opens(run.userMessageId, run, runs) });
         }
       }
     }
@@ -478,7 +501,10 @@ export async function workResult(host, target = {}, signal) {
       if (pages >= MAX_HISTORY_PAGES || visited.has(cursor)) return unknown(run.id);
       visited.add(cursor);
       pages += 1;
-      const page = await interruptible(client.threads.getHistoryPage(threadId, { cursor, throughEntryId: run.userMessageId }), signal);
+      const older = through => interruptible(client.threads.getHistoryPage(threadId, { cursor, ...through }), signal);
+      let page = await older({ throughEntryId: run.userMessageId });
+      // For a run more than 1,000 items back the engine jumps to a page with a gap before this one. Walk there instead.
+      if (page?.detached) page = await older();
       if (!page || !Array.isArray(page.items) || page.detached || page.nextCursor === cursor) return unknown(run.id);
       if (page.hasMoreHistory && !page.nextCursor) return unknown(run.id);
       rows = prependUnique(localRows(page.items, threadId), rows);

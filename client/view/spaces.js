@@ -14,7 +14,9 @@ function searchable(state, space) {
 function edit(space, afterCreate) {
   const name = field(t("Space name", "Nazwa Space"), false, space?.name);
   name.readOnly = !!space?.kataProject;
-  const fields = [name];
+  const description = field(t("Description (optional)", "Opis (opcjonalnie)"), true, space?.description);
+  description.maxLength = 500;
+  const fields = [name, description];
   function toggle(label, detail, checked) {
     const input = Object.assign(el("input"), { type: "checkbox", role: "switch", checked, ariaLabel: label });
     fields.push(el("label", "row", el("span", "grow", label, el("small", "", detail)), input));
@@ -27,7 +29,8 @@ function edit(space, afterCreate) {
     t("Other Spaces can find content saved here.", "Inne Spaces mogą znaleźć zapisane tu treści."),
     space?.visibleToOthers ?? true);
   confirm(space ? t("Edit Space", "Edytuj Space") : t("Create a Space", "Utwórz Space"), fields, space ? t("Save changes", "Zapisz zmiany") : t("Create", "Utwórz"), async () => {
-    const params = { name: name.value.trim(), seesOthers: seesOthers.checked, visibleToOthers: visibleToOthers.checked };
+    const params = { name: name.value.trim(), description: description.value.trim(),
+      seesOthers: seesOthers.checked, visibleToOthers: visibleToOthers.checked };
     if (!params.name) throw new Error(t("Enter a Space name.", "Podaj nazwę Space."));
     if (space) await request("editSpace", { id: space.id, ...params });
     else {
@@ -115,7 +118,8 @@ function settings(state, disclosures) {
     disclosures.set(space.id, details);
     list.append(el("section", "item space-row",
       el("div", "row wrap", el("div", "grow",
-        el("h3", "", space.name, space.archived ? t(" · Archived", " · W archiwum") : ""), location), actions),
+        el("h3", "", space.name, space.archived ? t(" · Archived", " · W archiwum") : ""),
+        space.description ? el("p", "truncate", space.description) : null, location), actions),
       details));
   }
   return list;
@@ -219,8 +223,49 @@ function reminderRows(rows) {
   });
 }
 
+// Tet's quiet hours for every Space. Saved as soon as a time changes.
+function quietHours({ start, end, timeZone }) {
+  const time = (label, value) => {
+    const input = field(label, false, value);
+    input.type = "time";
+    input.required = true;
+    return input;
+  };
+  const off = start === end;
+  const on = el("input");
+  on.type = "checkbox";
+  on.checked = !off;
+  const from = time(t("Quiet from", "Cisza od"), off ? "22:00" : start);
+  const to = time(t("Quiet until", "Cisza do"), off ? "08:00" : end);
+  const elsewhere = timeZone !== Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const times = el("div", "row wrap", from, el("span", "", "–"), to, elsewhere && el("small", "", timeZone));
+  const saved = el("small", "muted");
+  saved.setAttribute("role", "status");
+  times.hidden = off;
+  async function save() {
+    times.hidden = !on.checked;
+    if (on.checked && (!from.value || !to.value || from.value === to.value)) return;
+    saved.textContent = "";
+    try {
+      await request("quietHours", on.checked ? { start: from.value, end: to.value } : { start: "00:00", end: "00:00" });
+      saved.textContent = t("Saved", "Zapisano");
+    } catch (error) { report(error); }
+  }
+  for (const input of [on, from, to]) input.addEventListener("change", save);
+  return el("section", "item", el("label", "row", on, el("strong", "", t("Quiet hours", "Godziny ciszy"))), times,
+    el("p", "muted", t("Tet's suggestions and phone notifications wait until quiet hours end. Reminders you set for that time still arrive.",
+      "Propozycje Teta i powiadomienia na telefon czekają do końca ciszy. Przypomnienia ustawione na ten czas przychodzą normalnie.")), saved);
+}
+
+// A home that predates the setting simply shows no section.
+async function quietSection() {
+  const hours = await request("quietHours").catch(() => null);
+  return hours?.start ? quietHours(hours) : null;
+}
+
 export async function showReminders() {
-  dialog(t("Watches", "Obserwowane"), ...reminderRows(await request("reminders")));
+  const [rows, quiet] = await Promise.all([request("reminders"), quietSection()]);
+  dialog(t("Watches", "Obserwowane"), ...reminderRows(rows), ...(quiet ? [quiet] : []));
 }
 
 const watchStatus = {
@@ -262,7 +307,9 @@ function helperRow(state, helper) {
 }
 
 function watches(state) {
-  const list = el("section", "", el("h2", "", t("Watches", "Obserwowane")), ...notifications(state),
+  const quiet = el("div");
+  void quietSection().then(section => section && quiet.replaceWith(section));
+  const list = el("section", "", el("h2", "", t("Watches", "Obserwowane")), quiet, ...notifications(state),
     ...reminderRows(state.reminders ?? []));
   if (state.feeds.length && !state.watches.length) list.append(el("p", "muted", t("To watch a release, choose the bell below a message.", "Aby obserwować wydanie, wybierz dzwonek pod wiadomością.")));
   for (const watch of state.watches) {

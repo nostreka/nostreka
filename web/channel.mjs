@@ -101,6 +101,7 @@ function servePage(channel, device, host, tet, current, hostClient) {
       }
       // Keep preview bytes off the RPC lane so input replies aren't queued behind images.
       const download = ["openFile", "previewFile", "openSaved", "spaceFilesDownloadChunk"].includes(call) ||
+        (call === "readThreadResource" && data.params?.kind === "download") ||
         (call === "threadMediaRead" && data.params.pipelined);
       const transfer = download ? { signal, write(bytes) {
         if (!authorized(client)) return channel.close();

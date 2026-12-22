@@ -111,7 +111,7 @@
 .md-link svg { width: .87em; height: .87em; margin-inline-start: .16em; vertical-align: -.09em; }
 .md-link code { color: inherit; }
 .md-screenshot { display: block; max-width: 100%; padding: 0; border-radius: 10px; overflow: hidden; cursor: zoom-in; }
-.md-screenshot img { display: block; max-width: 100%; height: auto; }
+.md-screenshot img { display: block; max-width: 100%; max-height: 420px; }
 .md-table { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
 .helper-reply .md-table {
   scrollbar-width: thin;

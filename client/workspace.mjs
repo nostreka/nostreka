@@ -2,10 +2,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { aborted } from "node:util";
 import { open as openFile } from "node:fs/promises";
-import { WS_METHODS } from "@seszat/contracts";
+import { PROVIDER_SEND_TURN_MAX_FILE_BYTES, WS_METHODS } from "@seszat/contracts";
 import { readHosts, storageRoute } from "../shared/transport.mjs";
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, refreshModelRoutingPreview, routingPreviewKey, send } from "../shared/seszat.mjs";
-import { findFile, forkableRuns, readAttachment, outgoing, replySelection, validPoint } from "./transcript.mjs";
+import { findFile, forkableRuns, readAsset, readAttachment, outgoing, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
 import { chunkSize } from "./space-download.mjs";
 import { connectHome, followContact, spaceFileMethods, spaceFileReads, tetRequest } from "./home.mjs";
@@ -1719,7 +1719,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         const { kind, revision, path, locationId, rangeId } = params;
         if (!read || read.revision !== revision || read.threadId !== params.threadId) fail(403, "File access unavailable.");
         const input = { kind, threadId: read.threadId };
-        if (kind === "file" || kind === "image" || (kind === "diff" && path !== undefined)) {
+        if (["file", "image", "download"].includes(kind) || (kind === "diff" && path !== undefined)) {
           if (typeof path !== "string" || !path || path.length > 4096 || path.includes("\0") ||
               (kind !== "diff" && path.startsWith("attachment:"))) fail(400, "Invalid file.");
           input.path = path;
@@ -1732,10 +1732,18 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
             fail(400, "Invalid Git selection.");
           }
           Object.assign(input, { locationId, rangeId });
-        } else if (kind !== "file" && kind !== "changes") fail(400, "Unknown request.");
+        } else if (!["file", "download", "changes"].includes(kind)) fail(400, "Unknown request.");
         const signal = transfer?.signal ? AbortSignal.any([transfer.signal, read.signal]) : read.signal;
-        const value = await read.host.readThreadResource(input, signal);
+        let value = await read.host.readThreadResource(input, signal);
         signal.throwIfAborted();
+        if (value.kind === "download") {
+          // An image in a reply loads by itself. A very large one waits for a click.
+          const max = params.inline ? 16 * 1024 * 1024 : PROVIDER_SEND_TURN_MAX_FILE_BYTES;
+          value = value.sizeBytes > max ? { kind: "unavailable", reason: "too-large" } :
+            { kind: "download", path: value.path,
+              ...await readAsset(read.host, value.relativeUrl, { write: transfer?.write, signal }) };
+          signal.throwIfAborted();
+        }
         ensure(v);
         if (threadRead(v) !== read) fail(403, "File access changed.");
         return value;

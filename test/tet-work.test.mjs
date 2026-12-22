@@ -260,6 +260,35 @@ test("direct answers complete a delegation, but new work in the thread stays the
   assert.deepEqual(sent, []);
 });
 
+// Only a factual question in a consultation report can go back to the helper through Tet, never a live request or an approval.
+test("a consultation can clarify a fact with Tet without answering a pending request", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000), writes = [], events = [];
+  let now = 100;
+  const result = { runId: "one", status: "completed", userMessageId: "brief", inputs: [{ id: "brief" }],
+    report: { summary: "Brak zakresu", question: "Który miesiąc?", revision: 1 } };
+  const matters = createMatters(db, {
+    home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+    allowed: () => true, jobInSpace: () => true, recent: () => ({}), jobResult: () => result,
+    startEvent(s, event, signal, claim) { if (claim("tet")) events.push(event); },
+    control(s, action, params) { writes.push(params); return { runId: "two" }; },
+  });
+  const { id } = await matters.launch("personal", { messageId: "ask" },
+    { commandId: crypto.randomUUID(), title: "Test", consultation: true }, signal,
+    () => ({ ref: { environmentId: "worker", threadId: "work" }, messageId: "brief" }));
+  now += 60_000;
+  await matters.check(signal, true);
+  const { eventId } = events[0];
+  const answer = () => matters.write("personal", { id, event: eventId, answer: true, text: "Grudzień" }, { messageId: eventId }, signal);
+  result.request = { kind: "approval", id: "approval" };
+  await assert.rejects(answer(), /Only the person/);
+  delete result.request;
+  assert.equal((await answer()).accepted, true);
+  assert.equal(writes.length, 1);
+  assert.match(writes[0].text, /Grudzień$/);
+  assert.deepEqual(matters.contactWork(() => true).matters[0].replies, []);
+});
+
 // Adding a thread must survive restart without changing its open question, delivering a stale draft or scheduling a retry.
 test("Add to chats shares the same thread, leaves its request open and suppresses automatic writes", async () => {
   using db = new DatabaseSync(":memory:");

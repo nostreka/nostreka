@@ -400,6 +400,12 @@ export function createMatters(db, {
       runs: latest, olderRuns: runs.length - latest.length, writes, olderWrites: changes.length - writes.length };
   }
 
+  // The newest run of a matter that finished a file with this name, from the full ledger.
+  function fileRun(s, id, name) {
+    const { work, runs = [] } = JSON.parse(matterRow(s, id).data);
+    return { thread: work.ref, runId: runs.findLast(run => run.files?.some(file => file.name === name))?.runId };
+  }
+
   // Tet waits for a running matter within its turn: the home tells it when the matter settles instead.
   function tell(s, id) {
     const row = matterRow(s, id);
@@ -1585,7 +1591,7 @@ export function createMatters(db, {
     if (added(data) && data.work) return { space: row.spaceId, ref: data.work.ref };
   }
 
-  return { list, add, launch, adopt, agentMatter, threadMatters, write, stop, read, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, ideas,
+  return { list, add, launch, adopt, agentMatter, threadMatters, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, ideas,
     onCard, contactWork, labelHelpers,
     cardStates(since = 0) {
       const result = [];

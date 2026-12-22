@@ -1260,8 +1260,6 @@ export function createMatters(db, {
           if (own) past.delivered = updated = true;
           else earlier.push([past, ended]);
         }
-        // With an older work host the turns before have to be settled to tell whether the person started this one.
-        updated = learn(data, result) || updated;
         for (const [past, ended] of earlier) {
           // A run another one continues is judged and delivered only through that one.
           const continued = data.runs.some(run => run.continues === past.runId);
@@ -1272,6 +1270,8 @@ export function createMatters(db, {
           }
           past.delivered = updated = true;
         }
+        // With an older work host the turns before have to be settled to tell whether the person started this one.
+        updated = learn(data, result) || updated;
       }
       // The current request is independent of previously delivered replies.
       const requestChanged = pending?.card.id !== previous?.card?.id;

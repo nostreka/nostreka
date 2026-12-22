@@ -596,10 +596,14 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     // Just after a reconnect the list of threads is still the one from the old connection.
     if (host.ready && host.lineage?.config === host.config) return lib.canRead(s, ref);
     const thread = JSON.stringify(liveRef(ref.environmentId, ref.threadId));
-    if (sql.get`SELECT 1 FROM lib_removed WHERE key IN (${thread},${JSON.stringify(ref)})`) return false;
+    const removed = key => sql.get`SELECT 1 FROM lib_removed WHERE key=${key}`;
+    if (removed(thread) || removed(JSON.stringify(ref))) return false;
     // A delegated thread follows its parent, which this home remembers from indexing.
     let root = thread;
-    for (let depth = 0, parent; depth < 20 && (parent = sql.get`SELECT parent FROM tet_delegations WHERE thread=${root}`?.parent); depth++) root = parent;
+    for (let depth = 0, parent; depth < 20 && (parent = sql.get`SELECT parent FROM tet_delegations WHERE thread=${root}`?.parent); depth++) {
+      if (removed(parent)) return false;
+      root = parent;
+    }
     return spaceOpen(s, lib.spaceOf(JSON.parse(root), { requireAssignment: true }) ?? "personal");
   }
 

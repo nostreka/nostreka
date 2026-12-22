@@ -442,6 +442,27 @@ test("taking a thread over ends Tet's promise, and an unreadable earlier turn ne
   assert.equal(wakes.length, 2);
 });
 
+// An older work host does not say who opened a turn. When the home saw the person's turn only after it ended, Tet reported it.
+test("a person's turn first seen after it ended does not wake Tet", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000), wakes = [];
+  let now = 0, result = { runId: "one", userMessageId: "brief", status: "working" };
+  const matters = createMatters(db, {
+    home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+    allowed: () => true, jobInSpace: () => true, recent: () => ({}),
+    jobResult: async (_, __, ___, { runId } = {}) => runId ? { runId, status: "completed" } : result,
+    startEvent: (s, event, signal, claim) => captureWake(matters, wakes, event, claim),
+  });
+  await matters.launch("personal", {}, { commandId: crypto.randomUUID(), title: "Karta", tell: true }, signal,
+    () => ({ ref: { source: "seszat", environmentId: "worker", threadId: "work" }, messageId: "brief" }));
+  const poll = () => { now += 60000; return matters.check(signal, true); };
+  await poll();
+  result = { runId: "two", userMessageId: "typed", status: "completed", answer: "Gotowe.", runs: ["one", "two"], inputs: [{ id: "typed" }] };
+  await poll();
+  await poll();
+  assert.deepEqual(wakes, []);
+});
+
 // A finished turn more than 1,000 items back comes on a page cut off from the newer ones. It read as unknown for good.
 test("a result far back in a long thread is still read", async () => {
   const run = (id, ordinal, status) => ({ id, threadId: "t", ordinal, status, userMessageId: "ask-" + id, startedAt: "2026-01-01T00:00:00Z" });

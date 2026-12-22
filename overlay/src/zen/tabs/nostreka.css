@@ -244,14 +244,14 @@
 .tabbrowser-tab[nostreka-temporary] .tab-label { font-style: italic; }
 .tabbrowser-tab[nostreka-ended]:not([selected],:hover) .tab-content { opacity: .75; }
 /* A single gutter on either side keeps the icon and close targets fixed as rows change. */
-:root[zen-sidebar-expanded=true] #nostreka-conversations + .zen-workspace-normal-tabs-section {
+:root[zen-sidebar-expanded=true] .workspace-arrowscrollbox:has(> #nostreka-conversations) {
   container: sidebar-rows / inline-size;
   --ink: light-dark(#142748, #f1f6ff);
   --dim: light-dark(#566884, #aab8d3);
   --blue: light-dark(#245aea, #90b3ff);
   --family: light-dark(#dce6f5b0, #ffffff0c);
 
-  & .tabbrowser-tab:not([split-view], [zen-glance-tab]) {
+  & .zen-workspace-normal-tabs-section .tabbrowser-tab:not([split-view], [zen-glance-tab]) {
     --tab-min-height: 34px;
     --tab-margin-block: 0px;
     --zen-active-tab-scale: 1;
@@ -345,7 +345,7 @@
     }
   }
 }
-@container sidebar-rows (width <= 216px) {
+@container sidebar-rows (width <= 226px) {
   :root[zen-sidebar-expanded=true] #nostreka-conversations + .zen-workspace-normal-tabs-section .tabbrowser-tab:not([split-view], [zen-glance-tab]) {
     & .nostreka-space { font-size: 0; }
     & .nostreka-space::before { margin: 0; }
@@ -804,10 +804,29 @@ nostreka-files {
 }
 .nostreka-tabbar { display: none; }
 :root[zen-sidebar-expanded=true] {
+  & .workspace-arrowscrollbox:has(> #nostreka-conversations) {
+    /* Keep Zen's two native containers for moves and session restore. Only the
+       layout is flattened. The sheet scrolls with the header (5 + 50 + 42px). */
+    & #nostreka-conversations { order: -2147483647; }
+    &::part(scrollbox) {
+      --floor: light-dark(#f7fafe, #222c41);
+      background: linear-gradient(var(--floor), color-mix(in srgb, var(--floor) 72%, transparent) 60%, transparent)
+        center 97px / calc(100% - 2 * var(--zen-toolbox-padding)) calc(100% - 97px) local no-repeat;
+    }
+    &:has(.tet[hidden] + .spaces[hidden])::part(scrollbox) {
+      background-position-y: 47px; background-size: calc(100% - 2 * var(--zen-toolbox-padding)) calc(100% - 47px);
+    }
+    & .zen-workspace-pinned-tabs-section { order: -1 !important; }
+    &:has(> .zen-workspace-normal-tabs-section > :is(tab, tab-group):not([nostreka-thread-row], [zen-empty-tab], [hidden], [closing]))
+      .zen-workspace-pinned-tabs-section:has(> :is(tab, zen-folder, tab-group):not([hidden], [closing]))::after {
+      content: ""; order: 1; margin: 6px 14px; height: 1px; background: light-dark(#7f98cb52, #b7ccff30);
+    }
+  }
   & #nostreka-conversations + .zen-workspace-normal-tabs-section {
-    background-image: linear-gradient(var(--floor), color-mix(in srgb, var(--floor) 72%, transparent) 60%, transparent);
+    display: contents;
+    & > :is(.tabbrowser-tab, tab-group) { margin-inline: var(--zen-toolbox-padding) !important; }
     & #tabbrowser-arrowscrollbox-periphery {
-      order: -2 !important; margin: 9px 0 0 !important;
+      order: -2 !important; margin: 9px var(--zen-toolbox-padding) 0 !important;
       & #tabs-newtab-button { display: none !important; }
     }
   }

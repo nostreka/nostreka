@@ -56,13 +56,16 @@ add_task(function test_thread_navigation_order() {
   }
   const page = row("page");
   const second = row("second");
-  row("older", -1);
-  const newest = row("newest", -2);
-  row("child", -3).setAttribute("nostreka-fold-hidden", "true");
+  row("older", -3);
+  const newest = row("newest", -4);
+  row("child", -5).setAttribute("nostreka-fold-hidden", "true");
+  row("tile").setAttribute("zen-essential", "true");
   row("pin").pinned = true;
   const rows = Array.from(strip.children);
   window.Nostreka.sortSidebarRows(rows);
-  Assert.deepEqual(rows.map(item => item.id), ["pin", "newest", "older", "page", "second"],
+  const expanded = document.documentElement.getAttribute("zen-sidebar-expanded") === "true";
+  const expected = expanded ? ["tile", "newest", "older", "pin"] : ["tile", "pin", "newest", "older"];
+  Assert.deepEqual(rows.map(item => item.id), [...expected, "page", "second"],
                    "Keyboard navigation follows visible sidebar order, skipping folded children");
   is(window.Nostreka.sidebarInsertionPoint(newest), page, "Inserting before a thread targets the start of Tabs");
   is(window.Nostreka.sidebarInsertionPoint(second), second, "An ordinary tab keeps its insertion point");

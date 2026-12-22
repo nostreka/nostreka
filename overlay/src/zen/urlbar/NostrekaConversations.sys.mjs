@@ -47,9 +47,11 @@ export function sortSidebarRows(rows) {
   for (let i = rows.length - 1; i >= 0; i--) {
     if (rows[i].matches(":is([nostreka-collapsed],[nostreka-fold-hidden]):not([selected])")) rows.splice(i, 1);
   }
+  const expanded = rows[0]?.ownerDocument.documentElement.getAttribute("zen-sidebar-expanded") === "true";
   const rank = item => {
-    // The pinned strip includes non-tab children such as its separator.
-    if (item.pinned || item.parentElement?.classList.contains("zen-workspace-pinned-tabs-section")) return -Infinity;
+    if (item.closest("[zen-essential]")) return -Infinity;
+    if (item.pinned || item.closest(".zen-workspace-pinned-tabs-section")) return expanded ? -1 : -Infinity;
+    if (item.id === "tabbrowser-arrowscrollbox-periphery") return -2;
     return Number(rowOf(item).style.getPropertyValue("--nostreka-thread-order"));
   };
   rows.sort((a, b) => rank(a) - rank(b));
@@ -395,7 +397,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     if (records.some(({ target }) => target === strip || target.matches(
       ".tabbrowser-tab, tab-group, .tab-group-container"
     ))) layout();
-    if (records.some(record => ["nostreka-collapsed", "nostreka-fold-hidden"].includes(record.attributeName)))
+    if (records.some(record => ["nostreka-collapsed", "nostreka-fold-hidden", "zen-sidebar-expanded"].includes(record.attributeName)))
       win.gBrowser.tabContainer._invalidateCachedVisibleTabs();
   });
   function place() {
@@ -406,6 +408,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     strip = next;
     if (strip) {
       strip.before(door);
+      observer.observe(doc.documentElement, { attributeFilter: ["zen-sidebar-expanded"] });
       strip.querySelector("#tabbrowser-arrowscrollbox-periphery").prepend(tabbar);
       observer.observe(strip, {
         subtree: true, childList: true,

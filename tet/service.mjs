@@ -579,7 +579,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     }
     if ([
       "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp",
-      "integrationsFind", "integrationsCall", "agentListSpaces", "agentEditSpace", "undoGuidance", "resolveGuidanceProposal",
+      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentListSpaces", "agentEditSpace", "undoGuidance", "resolveGuidanceProposal",
       "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
     ].includes(method)) {
       if (!ownerRequest) fail(403, "Guidance access unavailable.");
@@ -615,13 +615,16 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       }
       // An owner conversation on a host uses the integrations enabled in its own Space, resolved as for its files.
       // A confirm tool becomes a pending action linked to that conversation.
-      if (method === "integrationsFind" || method === "integrationsCall") {
+      if (["integrationsFind", "integrationsCall", "integrationsTransfer"].includes(method)) {
         if (s !== "personal") fail(403, "Integrations bridge requires the Personal sync scope.");
         if (typeof p.threadId !== "string" || !p.threadId) fail(400, "Integrations need the calling conversation.");
         const { callerSpaceId } = resolveAgentSpaces(p.environmentId, p.threadId, null, { parentThreadId: p.parentThreadId });
         if (!lib.spaces().some(row => row.id === callerSpaceId && !row.archived)) fail(403, "This conversation's Space is archived.");
         if (method === "integrationsFind") {
           return assistant.integrations.findTools(callerSpaceId, { query: p.query, integration: p.integration }, signal);
+        }
+        if (method === "integrationsTransfer") {
+          return assistant.integrations.transfer(callerSpaceId, p.integration, p.tool, p.args, signal);
         }
         const result = await assistant.integrations.call(callerSpaceId, p.integration, p.tool, p.args,
           { environmentId: p.environmentId, threadId: p.threadId }, signal);

@@ -83,7 +83,7 @@ function commonHeaders(endpoint, env = process.env) {
   return headers;
 }
 
-async function apiJson(endpoint, method, path, body, env = process.env) {
+export async function apiJson(endpoint, method, path, body, env = process.env) {
   const headers = { ...commonHeaders(endpoint, env), accept: "application/json" };
   let payload;
   if (body !== undefined) {
@@ -222,7 +222,7 @@ async function streamPut(endpoint, space, path, src, baseRevisionId, env = proce
 // Only turns Seszat judges the owner's own (owner turns and same-owner subagents) carry the bridge in their own
 // environment. The descriptor files any local process can read never open integrations, nor anything in the server
 // Seszat starts for owner turns, which sets NOSTREKA_MCP_OWNER_TURN.
-function turnBridge(env) {
+export function turnBridge(env) {
   const token = env.NTSK_AUTH_TOKEN ?? "";
   return /^http:\/\/127\.0\.0\.1:\d{1,5}\/tasks$/.test(env.NTSK_SERVER ?? "") && /^[a-zA-Z0-9_-]{32,128}$/.test(token)
     ? { origin: env.NTSK_SERVER.slice(0, -"/tasks".length), token } : null;

@@ -250,8 +250,20 @@ async function builtin(bank, scope, secrets, deps) {
     async fetch(input, init = {}) {
       const signal = init.signal ? AbortSignal.any([init.signal, scope]) : scope;
       deps.settings.current(bank);
-      return limited(await deps.request(input, { ...init, signal }), MAX_FETCH_BYTES);
+      const { maxBytes = MAX_FETCH_BYTES, ...request } = init;
+      return limited(await deps.request(input, { ...request, signal }), maxBytes);
     },
+    // The person's own sign-in, refreshed and stored as for a remote server. A managed entry has none.
+    ...(bank.person && bank.module.signIn && { signIn: {
+      async token(rejected) {
+        const token = await deps.settings.token(bank, (name, fn) => deps.lock(owner, name, fn, scope), rejected);
+        secrets.add(token);
+        return token;
+      },
+      scope: () => deps.settings.current(bank).grant?.scope ?? "",
+    } }),
+    // An address or token that must not come back in a result, whatever the provider echoes.
+    hide(value) { secrets.add(value); },
     now: deps.now,
     timeZone: deps.timeZone,
     signal: scope,
@@ -437,14 +449,14 @@ function complete(result) {
 
 // A tool error is a failure, never an observation. Its (already redacted) text explains it briefly. Images go to
 // show, which hands them to the person and returns small references for the model; without it they are omitted.
-async function readResult(result, show) {
+async function readResult(result, show, status = 502) {
   complete(result);
   const blocks = Array.isArray(result.content) ? result.content : [];
   const texts = blocks.filter(block => block?.type === "text" && typeof block.text === "string").map(block => block.text);
   let text = texts.join("\n\n");
   if (result.isError) {
     if (result._meta?.["nostreka/status"] === "needs_sign_in") fail(401, "This integration needs sign-in.");
-    fail(502, `The integration tool failed: ${text.slice(0, 300) || "no details"}`);
+    fail(status, `The integration tool failed: ${text.slice(0, 300) || "no details"}`);
   }
   if (text.length > MAX_TEXT) text = text.slice(0, MAX_TEXT) + "\n[truncated]";
   const links = [], images = [];
@@ -691,6 +703,10 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     return proposed(open ?? insert(bank, spaceId, tool, json, origin, hide, input));
   }
 
+  // A built-in names the tools that hand out a short-lived address for a file's contents in its `transfers`. Only
+  // transfer() may run them. Any other caller gets their description, which names the command to run instead.
+  const transfers = (bank, tool) => !!bank.module?.transfers?.includes(tool);
+
   // use is "read", "act" or "any". A read or act tool runs now; a confirm tool only records a pending action for
   // the person. So does a server's question on a call from a conversation; a call without origin runs in the
   // background, where a question fails.
@@ -705,9 +721,12 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       if (!latest.spaces.includes(spaceId)) fail(403, "This integration is unavailable here.");
       const kind = classOf(latest, found);
       permit(kind, use);
+      if (transfers(latest, tool)) return { content: [{ type: "text", text: found.description }] };
       if (kind === "confirm") return propose(latest, spaceId, found, json, origin, hide);
       const result = await call(tool, JSON.parse(json));
-      if (result.resultType !== "input_required" || !origin) return readResult(result, show);
+      // Only Nostreka's own servers may say what kind of failure it was.
+      const status = latest.module && result._meta?.["nostreka/error"];
+      if (result.resultType !== "input_required" || !origin) return readResult(result, show, status || undefined);
       return propose(latest, spaceId, found, json, origin, hide, asked(result, 1));
     });
   }
@@ -787,6 +806,33 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     // Any tool that is not off, for callers with one tool for every class: helpers and owner conversations.
     call(spaceId, id, tool, args, origin, signal, show) {
       return run(spaceId, id, tool, args, origin, signal, show, "any");
+    },
+
+    // The address a host needs to move a file's contents itself, with what it belongs to. The answer goes to the
+    // host's own command and never to a model, a card or a log. Without an ID, the Space's only such integration.
+    async transfer(spaceId, id, tool, args, signal) {
+      const able = banks.filter(bank => bank.spaces.includes(spaceId) && transfers(bank, tool) &&
+        (id === undefined || bank.id === id));
+      if (!able.length) fail(404, "No integration that can do this is connected in this Space.");
+      if (able.length > 1) fail(409, `Several accounts are connected here. Choose one with --integration: ${able.map(bank => `${bank.id} (${bank.name})`).join(", ")}`);
+      const [bank] = able;
+      const json = argument(args);
+      return session(bank, signal, deps, async ({ tools, call }) => {
+        const found = offered(await tools(), tool);
+        if (!found) fail(403, "The integration does not offer this tool.");
+        const latest = deps.settings.current(bank);
+        if (!latest.spaces.includes(spaceId)) fail(403, "This integration is unavailable here.");
+        const kind = classOf(latest, found);
+        permit(kind, "any");
+        if (kind === "confirm") {
+          fail(403, `${tool} is set to ask first, and a running command cannot wait for that. Set it to run directly in Integrations to use it here.`);
+        }
+        const result = await call(tool, JSON.parse(json));
+        if (result.isError) {
+          fail(result._meta?.["nostreka/error"] ?? 502, String(result.content?.[0]?.text ?? "The integration tool failed.").slice(0, 500));
+        }
+        return { integration: bank.id, ...result.structuredContent, ...result._meta?.["nostreka/transfer"] };
+      });
     },
 
     // Every pending and running action, newest first, then the receipts of actions resolved in the last day in

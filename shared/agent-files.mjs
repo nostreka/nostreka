@@ -121,6 +121,7 @@ async function streamUploadChunks(readable, chunkSize, onChunk, signal) {
 const HOME_ROUTES = new Map([
   ["/integrations/find", ["integrationsFind", ["query", "integration"]]],
   ["/integrations/call", ["integrationsCall", ["integration", "tool", "args"]]],
+  ["/integrations/transfer", ["integrationsTransfer", ["integration", "tool", "args"]]],
   ["/spaces/list", ["agentListSpaces", ["includeArchived"]]],
   ["/spaces/edit", ["agentEditSpace", ["space", "name", "description", "archived"]]],
 ]);

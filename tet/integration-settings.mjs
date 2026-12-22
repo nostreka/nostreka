@@ -79,8 +79,10 @@ function credentials(entry, fields, previous, { secrets = {}, token }) {
 
 export function integrationSettings({ store, managed, builtins, declare, revisionOf, secret, reload, changed,
   now, oauth, request, test }) {
-  const providers = Object.values(builtins).filter(module => module.fields).map(({ kind, fields }) =>
-    ({ kind, name: kind[0].toUpperCase() + kind.slice(1), fields }));
+  // A built-in that signs in is offered once Nostreka has a client for it.
+  const providers = Object.values(builtins).filter(module => module.fields && (!module.signIn || module.signIn.clientId))
+    .map(({ kind, title, fields, signIn }) =>
+      ({ kind, name: title ?? kind[0].toUpperCase() + kind.slice(1), fields, ...(signIn && { signIn: true }) }));
   const fixed = new Map(managed.map(bank => [bank.id, bank]));
   const results = new Map();
   let people;
@@ -124,10 +126,10 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
     return latest;
   }
 
-  function publish(id, row, { client, keepConnection } = {}) {
+  function publish(id, row, { client, keepConnection, clearState } = {}) {
     if (row && !(row.entry.disconnected && people.get(id)?.failure)) prepare(row);
     const expireActions = !fixed.has(id) && (!row || row.entry.disconnected);
-    store.write(id, row, { client, keepConnection, expireActions });
+    store.write(id, row, { client, keepConnection, expireActions, clearState });
     if (!keepConnection && !fixed.has(id)) results.delete(id);
     load();
     changed();
@@ -170,12 +172,14 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
     const keys = new Set(Object.keys(settings ?? {}).filter(key => key.endsWith("Env")));
     if (person) for (const field of bank.module?.fields ?? []) if (field.type === "secret") keys.add(field.name);
     const token = secret(bank, "token");
-    const secrets = kind ? Object.fromEntries([...keys].map(key => [key, stateOf(secret(bank, key))]))
+    const signsIn = person && bank.module?.signIn;
+    const secrets = kind ? { ...Object.fromEntries([...keys].map(key => [key, stateOf(secret(bank, key))])),
+      ...(signsIn && { grant: stateOf(grant) }) }
       : { token: stateOf(token), grant: stateOf(grant), clientSecret: stateOf(own?.clientSecret) };
     const auth = kind ? (kind === "microsoft" ? "oauth" : keys.size ? "token" : "none")
       : token || bank.tokenEnv ? "token" : grant || info || bank.issuer ? "oauth" : "none";
     // A built-in that needs no credential, such as weather, is connected as soon as it is configured.
-    const connected = kind ? auth === "none" || [...keys].some(key => secret(bank, key)) : token || grant;
+    const connected = signsIn ? grant : kind ? auth === "none" || [...keys].some(key => secret(bank, key)) : token || grant;
     const state = connected ? "connected" : bank.issuer && !own && !bank.disconnected ? "needs_client" : "not_connected";
     return {
       id, name, source: person ? bank.source : "managed", readOnly: !person,
@@ -288,7 +292,8 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
       await revocation;
       return next ? view(next) : { id, removed: true };
     }
-    if (bank.kind) invalid();
+    const provider = bank.module?.signIn;
+    if (bank.kind && !provider?.clientId) invalid();
     if (op === "signIn") {
       const { redirectUri } = p;
       const target = typeof redirectUri === "string" && URL.parse(redirectUri);
@@ -297,7 +302,7 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
       // Revalidate an entry with unreadable credentials before starting a replacement sign-in.
       const start = bank.failure ? save(bank, { secrets: {} })
         : bank.person.setup ? save(bank, {}, { keepConnection: true }) : bank;
-      const result = await oauth.begin({ id, url: start.url, catalogAuth: catalogItem(start)?.auth }, redirectUri);
+      const result = await oauth.begin({ id, url: start.url, catalogAuth: catalogItem(start)?.auth, provider }, redirectUri);
       signal?.throwIfAborted();
       const latest = current(start);
       if (result.needsClient) {
@@ -313,11 +318,14 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
       const result = await oauth.complete({ state, code, iss, error });
       signal?.throwIfAborted();
       if (result.id !== id) invalid();
-      const entry = { ...current(bank).person.entry, disconnected: false, issuer: result.grant.issuer };
-      const signed = save(bank, { entry, secrets: { grant: JSON.stringify(result.grant) } });
-      const item = catalogItem(signed);
+      const latest = current(bank);
+      const entry = { ...latest.person.entry, disconnected: false, ...(!bank.kind && { issuer: result.grant.issuer }) };
+      // What a built-in remembers, such as a chosen folder, belongs to the account it was signed in to.
+      const signed = save(bank, { entry, secrets: { grant: JSON.stringify(result.grant) } },
+        { clearState: !!provider && latest.grant?.subject !== result.grant.subject });
+      const item = provider ? { test: provider.profile, account: provider.profile.account } : catalogItem(signed);
       if (!signed.grant.account && item?.account) {
-        // GitHub and Todoist offer an authenticated profile read instead of an ID token.
+        // GitHub, Todoist and built-ins offer an authenticated profile read instead of an address in the ID token.
         try {
           const account = await test(signed, item.test, signal, item.account);
           if (account) {

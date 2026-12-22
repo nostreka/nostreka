@@ -148,7 +148,10 @@ test("folders list the personal drive without shortcuts, and tools declare their
   const client = await connect(home({ state: signedIn() }));
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(tool => [tool.name, tool.annotations?.readOnlyHint, tool._meta?.["nostreka/class"]]), [
-    ["list_folders", true, undefined], ["select_photo_folder", false, "act"], ["find_photos", true, undefined]]);
+    ["list_folders", true, undefined], ["select_photo_folder", false, "act"], ["find_photos", true, undefined],
+    ["search_files", true, undefined], ["list_files", true, undefined], ["file_details", true, undefined], ["read_file", true, undefined],
+    ["create_folder", false, "act"], ["copy_item", false, "act"], ["copy_status", true, undefined], ["move_item", false, "act"],
+    ["delete_item", false, undefined], ["download_file", true, undefined], ["upload_file", false, "act"]]);
   const listed = await client.callTool({ name: "list_folders", arguments: {} });
   assert.deepEqual(listed.structuredContent, { folders: [{ folderId: "P", name: "Photos" }, { folderId: "X", name: "Docs" }] });
   assert.deepEqual(JSON.parse(listed.content[0].text), listed.structuredContent);
@@ -253,7 +256,9 @@ test("the home serves the registered Microsoft built-in with its classes and pre
   const { status, tools } = await integrations.inspect("personal", "onedrive");
   assert.equal(status, "available");
   assert.deepEqual(Object.fromEntries(tools.map(tool => [tool.name, tool.class])),
-    { list_folders: "read", select_photo_folder: "act", find_photos: "read" });
+    { list_folders: "read", select_photo_folder: "act", find_photos: "read", search_files: "read", list_files: "read",
+      file_details: "read", read_file: "read", create_folder: "act", copy_item: "act", copy_status: "read", move_item: "act",
+      delete_item: "confirm", download_file: "read", upload_file: "act" });
 
   const args = { from: "2024-05-02", through: "2024-05-02" };
   const show = async images => images.map((image, index) => ({ name: `photo-${index + 1}.jpg`, mime: image.mime, messageId: "integration/x" }));

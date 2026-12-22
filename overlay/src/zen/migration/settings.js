@@ -1103,7 +1103,9 @@ window.addEventListener("DOMContentLoaded", () => {
         if (!available()) return;
         const { ai, runtime, tabs, liveTabs, managedImage } = status;
         const since = seconds => new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
-        const parts = [status.ready && !status.offline ? t("Ready", "Gotowa") : t("Unavailable", "Niedostępna"),
+        const availability = !status.ready || status.offline ? t("Unavailable", "Niedostępna")
+          : status.draining ? t("New tabs paused", "Wstrzymano otwieranie kart") : t("Ready", "Gotowa");
+        const parts = [availability,
           "AI · " + releaseText(ai), runtime.active && "Firefox " + runtime.active.firefox.version + " · " + runtime.active.build,
           managedImage && t("Managed image", "Obraz zarządzany"),
           ai.pendingSince && t(`AI update waiting since ${since(ai.pendingSince)}`, `Aktualizacja AI czeka od ${since(ai.pendingSince)}`),

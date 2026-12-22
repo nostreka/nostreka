@@ -132,16 +132,22 @@ async function searchSettings() {
 
 export const addToChatsLabel = t("Add to chats", "Dodaj do czatów");
 
-export function menu(state, focus) {
+export function menu(state, focus, more = []) {
   const actions = el("div", "choices");
   const { spaceId } = state;
   const tet = state.mode === "tet";
   const active = state.running || state.requests.length;
-  const add = (name, symbol, fn) => actions.append(button(name, () => {
-    box.close();
-    return fn();
-  }, "choice", symbol));
+  const add = (name, symbol, fn, blocked) => {
+    const b = button(name, () => {
+      box.close();
+      return fn();
+    }, "choice", symbol);
+    b.disabled = !!blocked;
+    if (blocked) b.title = blocked;
+    actions.append(b);
+  };
   add(t("New thread", "Nowy wątek"), "add", () => request("newThread"));
+  for (const { label, symbol, action, blocked } of more) add(label, symbol, action, blocked);
   if (state.helper?.matterId && !state.helper.added && !state.helper.adopted && !state.offline && !state.readOnly) {
     add(addToChatsLabel, "add", () => request("respond", { addToChats: true, matterId: state.helper.matterId,
       threadId: state.threadId, commandId: crypto.randomUUID() }));

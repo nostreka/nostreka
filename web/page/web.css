@@ -113,7 +113,7 @@ dialog a.devices { display:block; text-align:center; color:var(--ink); text-unde
 #side button { justify-content:start; text-align:left; font-size:13.5px; letter-spacing:-.016em; font-weight:510; padding:0 11px; gap:11px; min-height:36px; border-radius:10px }
 #side button:hover:enabled { color:var(--blue); background:var(--tint) }
 #shortcuts button { position:relative; color:var(--muted) }
-#shortcuts .tet-face { font-size:25px; margin-inline:-3px 6px }
+#shortcuts .tet-face { flex:none; font-size:25px; margin-inline:-3px 6px; --nk-tet-surface:var(--paper) }
 #shortcuts .tet-face img { display:block; width:1em; height:1em }
 #shortcuts .nk-tet-bubble { font-size:1.3em }
 #shortcuts .nk-tet-badge { display:none }

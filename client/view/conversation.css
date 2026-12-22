@@ -24,7 +24,6 @@
 @container chat (max-width: 710px) {
   .conversation .top { padding-inline: 16px; }
 }
-.tet-face { flex: none; font-size: 34px; margin-inline: 1px 13px; --nk-tet-surface: var(--paper); }
 .thread-icon { border-radius: 9px; display: grid; place-items: center; width: 32px; height: 32px; background: var(--fog); color: var(--blue); margin-inline-end: 4px; flex: none; }
 .conversation .view-preview, .conversation .return { min-height: 28px; font-size: 12px; font-weight: 500; border: 1px solid var(--line); padding: 4px 8px; border-radius: 7px; gap: 4px; }
 .view-preview svg { height: 15px; width: 15px; }

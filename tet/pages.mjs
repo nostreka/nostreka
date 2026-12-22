@@ -19,6 +19,9 @@ const remembering = ["zapami[eę]t", "pami[eę]ta[jć]", "nie zapom(?:nij|inaj)"
   "we[źz] pod uwag", "od (?:teraz|dzi[śs]|tej pory)", "remember", "don'?t forget", "keep in mind", "bear in mind", "make a note",
   "note that", "from now on"];
 const remembers = words(remembering);
+// A long request to remember (over 300 characters or three list items) is read a second time.
+const long = data => typeof data === "string" && data.length <= 12000 && remembers.test(data) &&
+  (data.length > 300 || (data.match(/^\s*(?:[-*•–]|\d+[.)])\s/gmu)?.length ?? 0) >= 3);
 const asks = words([...remembering, "pami[eę]ci", "zapom(?:nij|inaj)", "sprostowanie", "poprawka", "pomy[łl]", "jednak",
   "nie (?:mój|moja|moje|mam|mieszkam)", "to (?:by[łl]|jest)", "forget", "actually", "correction", "i meant", "that was", "no longer",
   "mam na imi[eę]", "nazywam si[eę]", "m[oó]w(?:cie)? (?:mi|do mnie)", "zwracaj(?:cie)? si[eę] do mnie", "my name is", "call me"]);
@@ -51,7 +54,8 @@ person asked you to remember, note or keep the claim in mind, in any wording ("z
 "miej na uwadze", "od teraz pamiętaj"), or confirmed it. Always keep the person's own name and how they
 want to be addressed on about, however briefly or in passing they say it, and set asked for it.
 If a record lists withdrawn claims, the person removed them from memory: never add them again from that
-record, in any wording.
+record, in any wording. A record with review was read before and its claims are already kept: add only what the
+person asked to keep and is still missing, never again a fact the pages hold in any wording.
 Use dates, including when older history arrives late. A correction retracts the mistaken attribution.
 When the person retracts a memory, remove it. The quoted old claim is not new evidence.
 If a record has "corrects", it targets only the claim with that id, even if another has identical
@@ -343,7 +347,8 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
         // (a restored backup keeps the message under another source).
         const texts = withdrawn.filter(c => c.sources.some(s => origin(s) === origin(source)) &&
           c.sources.every(s => readable(s) || batch.some(row => origin(row.source) === origin(s)))).map(c => c.text);
-        return { number: shown.length + i + 1, at: source.createdAt, data, corrects, ...(texts.length && { withdrawn: texts }) };
+        return { number: shown.length + i + 1, at: source.createdAt, data, corrects, ...(texts.length && { withdrawn: texts }),
+          ...(batch[i].review && { review: true }) };
       }),
     };
     const { remove, add } = await temporary(home, instructions, input, edits, stop.signal, "complex").catch(error => {
@@ -409,11 +414,13 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
     const rows = (await collect(updated)).sort((a, b) => late.has(a.source.version) - late.has(b.source.version));
     // A correction waits for the claim it targets to be readable again.
     const hidden = new Set(read().claims.filter(c => !c.sources.every(readable)).map(c => c.id));
-    // Only the final chunk marks the whole original as processed.
+    // Only the final chunk marks the whole original as processed. The first reading of a long request to remember
+    // leaves a mark of its own, and the message is read after the second.
     let queue = rows.filter(({ source, corrects }) => readable(source) && !hidden.has(corrects)).flatMap(({ source, data, corrects }) => {
       const parts = typeof data === "string" ? data.match(/[\s\S]{1,12000}/gu) : [data];
-      return parts.map((part, i) => ({ source, data: part, corrects,
-        checkpoint: i === parts.length - 1 ? source.version : source.version + ":" + i }));
+      const review = long(data) && !!sql.get`SELECT 1 FROM tet_memory_seen WHERE version=${source.version + ":first"}`;
+      return parts.map((part, i) => ({ source, data: part, corrects, review, first: long(data) && !review,
+        checkpoint: i < parts.length - 1 ? source.version + ":" + i : long(data) && !review ? source.version + ":first" : source.version }));
     }).filter(({ source, checkpoint }) => checkpoint === source.version || !sql.get`SELECT 1 FROM tet_memory_seen WHERE version=${checkpoint}`);
     // Without new messages, one call tidies Co u ciebie.
     let tidy = !rows.length && read().claims.some(c => c.page === "current");
@@ -437,12 +444,19 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
       if (error && !error.rejected) throw error;
       tidy = false;
       if (!error) {
-        queue = queue.slice(batch.length);
+        // The second reading follows at once, or in the next pass after the call cap.
+        const again = batch.filter(row => row.first).map(row => ({ ...row, first: false, review: true, checkpoint: row.source.version }));
+        queue = [...again, ...queue.slice(batch.length)];
         saved += batch.length;
         width *= 2;
       } else if (versions.size > 1) {
         refused = true;
         width = Math.floor(versions.size / 2);
+      } else if (batch[0].review) {
+        // A rejected second reading keeps what the first one kept.
+        sql.run`INSERT OR IGNORE INTO tet_memory_seen VALUES(${batch[0].source.version})`;
+        queue = queue.filter(row => !versions.has(row.source.version));
+        saved++;
       } else {
         refused = held = true;
         for (const version of versions) late.add(version);

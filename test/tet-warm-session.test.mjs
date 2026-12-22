@@ -423,7 +423,8 @@ test("memory preserves the selected claim through an outage and an unchanged pas
 
 // Common Polish requests ("zanotuj", "miej na uwadze", "od teraz pamiętaj") waited for the nightly pass, and Tet confirmed
 // every request as saved. The reader must wake at once, and each turn must tell Tet whether memory has caught up, also
-// a turn the engine starts before the home counts its request.
+// a turn the engine starts before the home counts its request. The reader also left items of a long list out while Tet
+// said it was noting all of them: such a message is read a second time, and a rejected second answer keeps the first.
 test("memory reads a request to remember at once and tells Tet whether it is kept yet", async t => {
   using db = new DatabaseSync(":memory:");
   const threadMessages = [];
@@ -478,6 +479,18 @@ test("memory reads a request to remember at once and tells Tet whether it is kep
   assert.equal(early, "writing");
   sdk.send = async (threadId, payload) => { await send(threadId, payload); post(threadId, payload); };
   await assistant.pages.sync();
+  const reads = [];
+  h.home.client.rpc = async (_, { prompt }) => {
+    const { records: [r] } = JSON.parse(prompt.split("\n").at(-1));
+    reads.push(!!r.review);
+    return { output: { remove: [], add: [{ page: "about", text: reads.length === 1 ? "Teresa ma urodziny 14 maja." : "?",
+      tentative: false, asked: false, evidence: [reads.length === 1 ? r.number : 999] }] } };
+  };
+  await say("Zapamiętaj:\n- Teresa ma urodziny 14 maja.\n- Kuba lubi pociągi.\n- Piec serwisuje pan Marek.");
+  await assistant.pages.sync();
+  assert.deepEqual(reads, [false, true]);
+  assert.deepEqual(assistant.pages.view("personal").claims.map(c => c.text), ["Teresa ma urodziny 14 maja."]);
+  assert.equal(assistant.pages.state("personal"), "current");
   h.home.client.rpc = async () => { throw Error("offline"); };
   await say("Zapamiętaj, że podlewam pomidory we wtorki.");
   await assistant.pages.sync();

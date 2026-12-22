@@ -53,7 +53,7 @@ function windowWithTab(remote, broker = async () => true) {
   const frame = { environmentId, ...(remote && { browserId: "browser" }) };
   const sandbox = {
     host, hostFor: id => id === environmentId ? owner : undefined, allHosts: () => [owner],
-    activeBrowserRun: () => true, sharedReference: row => row === parent ? { threadId, environmentId } : null,
+    activeBrowserRun: () => true, browserThread: row => row === parent ? { threadId, environmentId } : null,
     PrivateBrowsingUtils: { isWindowPrivate: () => false }, BrowserWindowTracker: { orderedWindows: [win] },
     ContextualIdentityService: { create: () => ({ userContextId: 1 }), getPublicIdentityFromId: () => true },
     Services: { locale: { regionalPrefsLocales: ["en-US"] }, prefs: { getStringPref: () => "", setStringPref() {} },

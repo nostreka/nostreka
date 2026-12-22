@@ -679,8 +679,9 @@ function decorateState(entry, state) {
   }
   if (view.threadTab && view.threadTab.kind !== "agent") {
     // The client keeps this page in the view while the new preview catalog
-    // is pending. An authoritative empty catalog ends that exception.
-    if (entry.browserTab && !state.threadTabs?.some(t => t.remoteBrowser && t.tabId === view.threadTab.tabId))
+    // is pending. Confirmed expiry or removal ends that exception.
+    if (entry.browserTab && !state.threadTabs?.some(t => t.remoteBrowser && t.remoteBrowserState !== "expired" &&
+        t.tabId === view.threadTab.tabId))
       delete entry.browserTab;
     state.threadTab = threadTabDescriptor(view);
     state.separateThreadTab = !!view.separateThreadTab;
@@ -2075,7 +2076,7 @@ function scheduleThreadTabs(parent, revealEnded = false) {
     if (parent.hidden || parent.hasAttribute("nostreka-folded") ||
         (workspace && workspace !== win.gZenWorkspaces.activeWorkspace)) return;
     for (const [key, item] of wanted) {
-      if (!key || dismissed?.has(key)) continue;
+      if (!key || dismissed?.has(key) || item.remoteBrowserState === "expired") continue;
       if (item.kind === "agent" && !item.live && !parent.hasAttribute("nostreka-show-ended")) continue;
       addThreadTab(parent, threadTabRef(item));
     }

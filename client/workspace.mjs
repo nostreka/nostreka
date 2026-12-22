@@ -581,10 +581,14 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const connectedTab = !!(held && v.threadTab);
     const threadTabs = held ? [held] :
       current && !current.settledAt ? current.tabs ?? [] : pages?.length ? pages : undefined;
-    if (v.browserTab && !matchMediaTab(threadTabs, v.browserTab.tab)?.remoteBrowser) v.browserTab = undefined;
+    if (v.browserTab) {
+      const current = matchMediaTab(threadTabs, v.browserTab.tab);
+      if (!current?.remoteBrowser || current.remoteBrowserState === "expired") v.browserTab = undefined;
+    }
     if (v.viewer) {
       const tab = matchMediaTab(threadTabs, v.viewer.tab);
-      if (!tab || tab.openedAt !== v.viewer.tab.openedAt || tab.sessionThreadId !== v.viewer.tab.sessionThreadId) stopViewer(v);
+      if (!tab || tab.remoteBrowserState === "expired" || tab.openedAt !== v.viewer.tab.openedAt ||
+          tab.sessionThreadId !== v.viewer.tab.sessionThreadId) stopViewer(v);
     }
     const projectId = v.ref && live.projectId !== undefined ? live.projectId : v.projectId;
     return {
@@ -1663,6 +1667,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (remote && (!native || remote.tab !== tab.tabId || remote.peer !== host.browserOperator ||
         (!reopening && remote.thread !== threadId && host.threads.get(remote.thread)?.parentId !== threadId)))
       fail(403, "Browser tab does not belong to this conversation.");
+    if (remote && tab.remoteBrowserState === "expired") fail(410, "This remote tab has expired.");
     if (method === "threadSessionClose") {
       if (remote) {
         await closeRemoteTab(browserHosts.get(remote.browser), remote, host.environmentId);

@@ -207,6 +207,8 @@ Run `nostreka-ai-browser status` for service and update state. A healthy service
 
 The Browser service keeps pages alive when you switch tabs or disconnect. Pages opened by the agent appear under the conversation without changing your current view. Select one to watch it. A page opened by a subagent carries its name. Each agent can access only its own thread's remote tabs.
 
+An open tab reconnects automatically when Browser comes back. If Firefox itself restarts, the page expires. Ask the agent to open a new page and check whether any pending action succeeded before repeating it. Browser never resubmits a form on reconnect.
+
 Choose **Take over** to use the page and **Hand back** to return control. Wait for confirmation before typing. The agent stays paused across turns and reconnects until you hand control back. A second owner device can watch or explicitly take over. Closing the remote tab ends the session for everyone.
 
 Browser supports public HTTPS pages. Each work host and thread starts with separate site storage. During takeover you can choose to share logins across your threads for new tabs. Existing tabs keep their original setting. Storage never carries over from the desktop profile.

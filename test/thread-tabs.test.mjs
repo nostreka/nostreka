@@ -114,6 +114,11 @@ test("native Browser page remains usable while the work host reconnects", async 
   owner.denied = true;
   assert.equal(api.threadTabDescriptor(view), undefined);
   owner.denied = false;
+  api.decorateState(entry, { threadTabs: [{ ...page, remoteBrowserState: "expired" }] });
+  assert.equal(api.threadTabDescriptor(view), undefined);
+  row.tabs = [page];
+  await api.handle(entry, "threadMediaOpen", { tab: page }, () => true);
+  row.tabs = undefined;
   api.decorateState(entry, { threadTabs: [] });
   assert.equal(api.threadTabDescriptor(view), undefined);
 });
@@ -734,14 +739,31 @@ test("subagent previews use the original thread for watch, navigation, zoom and 
   ]);
 });
 
-// A privacy close must overtake both a decoding frame and a missing earlier reply.
-test("preview discards pending pixels as soon as a later read reports closure", async () => {
-  const reads = [], events = [], decode = Promise.withResolvers();
+function mediaStream(overrides) {
   const source = readFileSync(new URL("../client/view/thread-media-stream.js", import.meta.url), "utf8");
-  const stream = runInNewContext(source.replace(/^import .*$/gm, "").replace("export ", "") + "\nstream", {
+  return runInNewContext(source.replace(/^import .*$/gm, "").replace("export ", "") + "\nstream", {
     t: text => text, window: Object.assign(new EventTarget(), { devicePixelRatio: 1 }),
     ResizeObserver: class { observe() {} disconnect() {} }, clearTimeout, Blob,
     call: async () => ({ id: "viewer", pipelined: true }),
+    ...overrides,
+  });
+}
+
+// Losing Firefox or closing the page on another device must retire the view without offering a retry.
+test("remote tab expiry before and after the first read is terminal", async () => {
+  const events = [];
+  const open = stream => stream("thread", { kind: "preview", remoteBrowser: {} }, {}, { stage: {},
+    expired: () => events.push("expired"), error: () => events.push("error"), retry: () => events.push("retry") });
+  open(mediaStream({ async call() { throw Object.assign(new Error(), { status: 410 }); } }));
+  open(mediaStream({ async request() { return { sequence: 0, message: { type: "closed", code: 4404 } }; } }));
+  await setImmediate();
+  assert.deepEqual(events, ["expired", "expired"]);
+});
+
+// A privacy close must overtake both a decoding frame and a missing earlier reply.
+test("preview discards pending pixels as soon as a later read reports closure", async () => {
+  const reads = [], events = [], decode = Promise.withResolvers();
+  const stream = mediaStream({
     request() { const read = Promise.withResolvers(); reads.push(read); return read.promise; },
     createImageBitmap: () => decode.promise,
   });

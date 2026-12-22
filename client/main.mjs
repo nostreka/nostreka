@@ -334,6 +334,8 @@ input.on("line", line => {
   updateRoutes.command(method, args ?? {}, () => command(method, args, transfer)).then(value => {
     write({ id, value, mediaSize: body?.length }, body);
   }, error => {
+    if (method === "call" && args?.method === "threadMediaOpen" && error.status === 410)
+      return write({ id, error: "This tab has expired.", status: 410 });
     const safe = [400, 401, 403, 404, 409, 413, 426, 429, 502, 503].includes(error.status);
     const message = error.name === "AbortError" ? "Stopped." :
       safe ? error.message : "The request could not be completed. Check your connection and try again.";

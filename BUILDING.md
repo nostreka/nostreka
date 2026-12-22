@@ -15,7 +15,7 @@ On Linux, install Git, Bash and Docker. Allow at least 40 GiB of free space for 
 
 `./build.sh --prepare` uses Bash and Git to prepare the [pinned Zen revision](zen.rev), apply the [patches](patches) and copy the [overlay](overlay). Both platforms exclude Zen’s Nucleo and SF SVGs and use the overlay’s icon manifest. The full build uses Zen’s Surfer to obtain the Firefox release and import Zen’s changes. Mozilla’s tools compile and package the browser. After import, run `python3 -B test/browser-icons.py` to check that the manifest preserves every upstream icon URL on Linux and macOS.
 
-Edit the inputs in this repository. Generated sources and caches live under `build/`. Every run restores the generated sources first, then applies the current patches and overlay. If you edited a generated file, find it in Git under `refs/nostreka/previous` in the same checkout. The compiler cache in `build/home` lets later builds reuse unchanged code.
+Edit the inputs in this repository. Generated sources and caches live under `build/`. Every run restores the generated sources first, then applies the current patches and overlay. If you edited a generated file, find it in Git under `refs/nostreka/previous` in the same checkout. ccache lets later builds reuse unchanged code.
 
 ## Seszat release inputs
 

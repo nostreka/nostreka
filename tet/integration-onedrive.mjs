@@ -418,8 +418,9 @@ export function fileTools(tool, { requireWrite, request, subject }, ctx) {
     .map(({ lastModifiedDateTime }) => Date.parse(lastModifiedDateTime));
   const newestSave = base => savesOf(base).then(saves => Math.max(...saves), () => undefined);
 
-  // Personal OneDrive has no working way to publish an upload only if the file is still the same: Microsoft documents a
-  // deferred commit, but real accounts refuse it with HTTP 400. The command checks the version right before a last part
+  // Microsoft documents a deferred commit that could publish an upload only if the file is still the same. Several projects
+  // report that personal accounts refuse it with HTTP 400 (learn.microsoft.com/answers/questions/6073091 and 6078939), so
+  // it isn't used. The command checks the version right before a last part
   // of at most 320 KiB. A save that still slips in between stays in the version history, and this finds it.
   async function finished(key, details, replaced) {
     const latest = remembered("uploads", key)?.latest;

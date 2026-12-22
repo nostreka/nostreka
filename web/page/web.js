@@ -1184,8 +1184,12 @@ async function open(route, { reconnect = false, background = reconnect } = {}) {
   view = { route, id: value.id, controller: new AbortController(), draft: draftKey(route), choice: saved.choice,
     fromTet, sealed: imported, repeats: imported,
     binary: value.binary === true, checkpoint: value.checkpoint === true, archive };
-  if (view.checkpoint) view.pending = JSON.parse(sessionStorage.getItem(sendKey(view)) || "null") ?? kept?.pending;
-  if (kept) drafts.set(view.draft, { content: { text: kept.text } });
+  if (view.checkpoint) view.pending = JSON.parse(sessionStorage.getItem(sendKey(view)) || "null");
+  if (kept) {
+    drafts.set(view.draft, { content: { text: kept.text } });
+    // Keep it for the next view of this chat too, not only for this one.
+    if (view.checkpoint && !view.pending && kept.pending) saveSend(view, kept.pending);
+  }
   // Bind answers and their File objects to the same in-memory account, grant and
   // conversation as the message. A channel reconnect replaces only the view.
   if (portal) {
@@ -1533,7 +1537,8 @@ bind(async (method, params) => {
       const archive = continuing(active);
       // Right after a reload the computer may still be connecting. That is not the same as offline.
       if (archive) for (const until = Date.now() + 15_000; portal.connecting() && Date.now() < until;) await pause(200);
-      if (archive && !portal.replyHost(active.route.originRef)) await chooseReplyHost();
+      if (view === active && archive && !portal.replyHost(active.route.originRef)) await chooseReplyHost();
+      if (view !== active) throw new DOMException("View changed", "AbortError");
       const sent = await submit(active, method, { text, point, reply, quote, source, files, targetRunId, queue }, call);
       if (view !== active) return;
       if (archive) return openContinuation(active, sent);

@@ -258,11 +258,16 @@ async function lostReply(t, { slow }) {
     } };
 }
 
-// Catches a reload into the continuation that forgets which message is unconfirmed while its history still loads.
+// Catches a reload into the continuation that forgets which message is unconfirmed, while its history still loads
+// or once the person looks at another chat and comes back.
 test("the continuation settles an unconfirmed reply before its history loads", { timeout: 20_000 }, async t => {
   const { work, portal, lose, reload } = await lostReply(t, { slow: true });
   await lose("Pierwsza");
   const unknown = await reload();
+  const { route } = portal.state.view;
+  await unknown.show({ environmentId: "laptop" });
+  await unknown.show({ ...route });
+  await delay(20);
   assert.equal(unknown.text(), "Pierwsza");
   portal.state.lose = false;
   await unknown.send();

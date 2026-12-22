@@ -124,6 +124,7 @@ input:not([type=checkbox],[type=radio]), select, textarea {
   border: 1px solid var(--edge);
 }
 ::placeholder { color: var(--muted); opacity: 1; }
+.row > input[type=time] { width: auto; }
 input:is([type=checkbox],[type=radio]) { margin: 0; width: 16px; height: 16px; flex: none; }
 input[role=switch] {
   appearance: none; width: 34px; height: 20px; border-radius: 12px; cursor: pointer;

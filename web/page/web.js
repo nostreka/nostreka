@@ -1125,7 +1125,7 @@ function addFiles(incoming, restore) {
   const files = [...next.files || []];
   if (restore && (!opening.hidden || next.text || files.length || next.reply || next.quote || next.source || next.point)) return false;
   for (const file of incoming) {
-    if (file.size > 50 * 1024 * 1024) return report(new Error("Choose a file up to 50 MiB."));
+    if (file.size > 50 * 1024 * 1024) return report(new Error(t("Choose a file up to 50 MiB.", "Wybierz plik do 50 MiB.")));
     files.push({ id: crypto.randomUUID(), name: file.name, size: file.size,
       mime: file.type || "application/octet-stream", file });
   }
@@ -1138,7 +1138,7 @@ function showFile(file) {
   const type = file.mime.split(";")[0].toLowerCase();
   const bytes = file.bytes ?? Uint8Array.fromBase64(file.base64);
   const url = URL.createObjectURL(new Blob([bytes], { type }));
-  const download = el("a", "", "Save a copy");
+  const download = el("a", "", t("Save a copy", "Zapisz kopię"));
   download.href = url;
   download.download = file.name;
   const box = dialog(file.name, download);
@@ -1166,13 +1166,13 @@ function showFile(file) {
 
 function chooseProject() {
   const select = el("select");
-  select.ariaLabel = "Project";
+  select.ariaLabel = t("Project", "Projekt");
   const host = nav.environments.find(h => h.environmentId === current.environmentId);
-  select.append(new Option("No project", ""), ...host.projects.map(p => new Option(p.title, p.id)));
+  select.append(new Option(t("No project", "Bez projektu"), ""), ...host.projects.map(p => new Option(p.title, p.id)));
   select.value = current.projectId || "";
   const active = view;
-  confirm("Choose project", [select], "Use project", async () => {
-    if (active !== view) throw new Error("Conversation changed.");
+  confirm(t("Choose project", "Wybierz projekt"), [select], t("Use project", "Użyj projektu"), async () => {
+    if (active !== view) throw new Error(t("Conversation changed.", "Rozmowa się zmieniła."));
     const projectId = select.value || null;
     await post("call", { id: view.id, method: "project", params: { projectId } });
     if (!current.threadId) {
@@ -1335,7 +1335,7 @@ bind(async (method, params) => {
     }
     case "openLink": {
       const url = new URL(params.url);
-      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("Invalid link.");
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error(t("Invalid link.", "Nieprawidłowy link."));
       window.open(url.href, "_blank", "noopener,noreferrer");
       return;
     }

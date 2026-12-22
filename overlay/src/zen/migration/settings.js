@@ -895,14 +895,15 @@ window.addEventListener("DOMContentLoaded", () => {
     if (fleet.hosts.some(h => h.services.includes("browser"))) {
       for (const device of group) {
         const pin = fleetHost(device.id), meta = fleet.devices[device.id];
-        if (device.blocked || meta?.household) continue;
+        if (device.blocked || (meta?.household && !pin?.services.includes("host"))) continue;
         if (pin?.services.includes("browser")) {
           if (pin.placement === "open") body.append(line(t("Default for new tabs", "Domyślna dla nowych kart")));
           else body.append(line(button(t("Use for new tabs", "Używaj dla nowych kart"),
             () => saveRoles(fleet, { browser: { primary: device.id } }))));
         } else if (pin?.services.includes("host") || meta?.native) {
-          const label = device.operator ? browserHere : t("View and control remote tabs", "Podgląd i sterowanie zdalnymi kartami");
-          const toggle = roleSwitch(body, meta.browserAccess !== false, label);
+          const label = meta?.household ? t("Allow agents of the Seszat owner only", "Zezwól tylko agentom właściciela Seszata")
+            : device.operator ? browserHere : t("View and control remote tabs", "Podgląd i sterowanie zdalnymi kartami");
+          const toggle = roleSwitch(body, meta?.browserAccess ?? !meta?.household, label);
           toggle.dataset.focus = "browser:" + device.id;
           toggle.addEventListener("change", () => {
             const enabled = toggle.checked;

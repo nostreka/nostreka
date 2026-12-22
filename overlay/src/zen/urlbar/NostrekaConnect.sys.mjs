@@ -754,6 +754,7 @@ export class Connect {
     if (current?.native) meta.native = true;
     if (current?.browserAccess !== undefined) meta.browserAccess = current.browserAccess;
     if ((entry.household ?? current?.household) === true) meta.household = true;
+    if (meta.household && !current?.household && current?.browserAccess) meta.browserAccess = false;
     if (current && current.name === meta.name && current.kind === meta.kind && current.household === meta.household) {
       return {
         hosts: structuredClone(fleet.hosts),
@@ -998,7 +999,7 @@ export class Connect {
       if (!host) continue;
       for (const target of peers) {
         const meta = devices[target.id];
-        if (!meta || meta.browserAccess === false || meta.household) continue;
+        if (!meta || meta.browserAccess === false || (meta.household && !(target.operator && meta.browserAccess))) continue;
         if (target.operator ? !executors.has(target.id) || !target.services.includes("host")
           : !meta.native) continue;
         const previousRoute = active.find(r => r.host === host.id && r.device === target.id);

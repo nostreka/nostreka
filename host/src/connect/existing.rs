@@ -226,6 +226,15 @@ async fn installation(home: &Path, tag: &str, revoking: bool) -> Result<Installa
     Ok(Installation { environment_id, local, owner_id, label: format!("Connect {tag}") })
 }
 
+// Browser has one private endpoint per environment. A per-person pairing
+// may serve that endpoint only while its subject is the admitted owner.
+fn browser_owner(person: &Value, people: &Value) -> bool {
+    let subject = str_of(person, "subject");
+    !subject.is_empty()
+        && str_of(people, "environmentOwnerSubject") == subject
+        && people["people"].as_array().is_some_and(|rows| rows.iter().any(|p| str_of(p, "subject") == subject))
+}
+
 /// `personSession(session, tag)`: OIDC clients can present the same label;
 /// the CLI has no HTTP request metadata.
 fn person_session(session: &Value, tag: &str) -> bool {
@@ -551,6 +560,29 @@ impl Existing {
         owner.map_err(|_| SessionError("Could not verify the Seszat owner.".into()))
     }
 
+    pub async fn browser_server(&self) -> Result<Value, SessionError> {
+        let tag = "00000000000000000000000000000000";
+        let server = installation(&self.home, tag, false).await?;
+        if server.environment_id != str_of(&self.saved, "environmentId") {
+            return fail("Seszat installation changed.");
+        }
+        if let Some(person) = self.saved.get("person").filter(|p| super::truthy(Some(p))) {
+            let owner = self.probe_owner(&server, async |client| {
+                let people = client.rpc("people.get", json!({})).await?;
+                Ok(browser_owner(person, &people))
+            }).await?;
+            if !owner {
+                return fail("Only the environment owner can connect a Browser.");
+            }
+        } else {
+            self.probe_owner(&server, require_personal).await?;
+        }
+        if self.runtime().as_ref().and_then(|r| r.get("ownerId")) != Some(&server.owner_id) {
+            return fail("Seszat server changed.");
+        }
+        Ok(server.owner_id)
+    }
+
     /// `attachSeszat(saved, tag)`.
     async fn attach(&self, tag: &str, mode: AttachMode) -> Result<Value, SessionError> {
         let installation = installation(&self.home, tag, false).await?;
@@ -767,6 +799,19 @@ pub fn parse_time(value: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shared host must not expose its Browser via another person's or a removed owner's pairing.
+    #[test]
+    fn browser_requires_the_admitted_environment_owner() {
+        let owner = json!({"subject": "owner"});
+        let other = json!({"subject": "other"});
+        let mut people = json!({"environmentOwnerSubject": "owner", "people": [owner, other]});
+        assert!(browser_owner(&owner, &people));
+        assert!(!browser_owner(&other, &people));
+        people["people"] = json!([other]);
+        assert!(!browser_owner(&owner, &people));
+        assert!(!browser_owner(&Value::Null, &Value::Null));
+    }
 
     /// Catches session expiries read differently from `Date.parse`, which decides renewal.
     #[test]

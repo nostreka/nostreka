@@ -123,7 +123,9 @@ async function begin(home, name, origin, hostOnly, target = {}, managed = false)
     if (status) checkOperator(data, client, status);
     if (previous?.accountId && previous.accountId !== accountId) throw new Error("Different Connect account.");
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    if (external && !person) mkdirSync(join(external, "userdata/browser"), { recursive: true, mode: 0o700 });
+    if (external && (!person || person.subject === target.environmentOwnerSubject)) {
+      mkdirSync(join(external, "userdata/browser"), { recursive: true, mode: 0o700 });
+    }
     if (previous) removeBinding(file, previous);
     writeFileSync(file, JSON.stringify(data), { flag: "wx", mode: 0o600, flush: true });
     if (hostOnly && !managed) listen(home, external);
@@ -158,12 +160,12 @@ export async function cancelLocalPair(home, id) {
 async function seszatTarget(file) {
   const home = resolve(process.env.SESZAT_HOME || join(homedir(), ".local/share/seszat"));
   const { inspectSeszat } = await import("../shared/host-grant.mjs");
-  const { environmentId, people } = await inspectSeszat(home);
+  const { environmentId, people, environmentOwnerSubject } = await inspectSeszat(home);
   if (!people.length) return { file, home, environmentId };
   const saved = binding(file);
   if (saved) {
     if (!people.some(p => p.subject === saved.person?.subject)) throw new Error("Person no longer admitted.");
-    return { file, home, environmentId, person: saved.person };
+    return { file, home, environmentId, environmentOwnerSubject, person: saved.person };
   }
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
   try {
@@ -176,7 +178,7 @@ async function seszatTarget(file) {
       const path = join(home, "userdata/oidc.json");
       if (lstatSync(path, { throwIfNoEntry: false })) prefix = JSON.parse(readFileSync(path, "utf8")).sessionSubjectPrefix;
     }
-    return { file, home, environmentId, person: { subject: person.subject, prefix: prefix ?? "oidc:" } };
+    return { file, home, environmentId, environmentOwnerSubject, person: { subject: person.subject, prefix: prefix ?? "oidc:" } };
   } finally { prompt.close(); }
 }
 

@@ -317,9 +317,10 @@ impl Worker {
         route: &Route,
         channel: Channel,
         events: mpsc::UnboundedReceiver<ChannelEvent>,
+        server: Option<Value>,
     ) -> bool {
         self.open_channel(
-            |ch| json!({ "t": format!("{}-open", route.service), "ch": ch, "route": route }),
+            |ch| json!({ "t": format!("{}-open", route.service), "ch": ch, "route": route, "server": server }),
             channel,
             events,
             Box::new(|| {}),

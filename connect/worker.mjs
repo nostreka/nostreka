@@ -292,14 +292,14 @@ async function open({ ch, route, host, tet }) {
   }
 }
 
-async function openBrowser({ ch, route }) {
+async function openBrowser({ ch, route, server }) {
   const channel = shim(ch);
   try {
-    if (init.saved.person) throw new Error("Personal host required.");
+    if (init.external && !server) throw new Error("Missing verified Seszat server.");
     const { executorBridge } = await import("./gecko.mjs");
     if (!channel.active) return;
     browser ??= executorBridge(init.saved.home ?? init.home, init.saved.environmentId);
-    await browser.open(route, channel, () => channel.active);
+    await browser.open(route, channel, () => channel.active, server);
     post({ t: "opened", ch, ok: channel.active });
   } catch {
     const entry = channels.get(ch);

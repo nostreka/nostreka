@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync } from "node:fs";
-import { lstat, mkdir, unlink } from "node:fs/promises";
+import { lstat, mkdir, readFile, unlink } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -117,6 +117,13 @@ export function executorBridge(home, environment, verify = authorized) {
     socket.on("error", () => socket.destroy());
     socket.once("close", () => lose(socket));
     if (!await verify(socket, home) || socket.destroyed) return socket.destroy();
+    // A replacement server may connect before the listener has dropped its old grants.
+    const peers = [...services.values()];
+    if (!peers.length) return socket.destroy();
+    if (peers[0].server) {
+      const { ownerId } = JSON.parse(await readFile(join(home, "userdata/server-runtime.json"), "utf8"));
+      if (peers.some(peer => peer.server !== ownerId || services.get(peer.host) !== peer)) return socket.destroy();
+    }
     let line = Buffer.alloc(0);
     const pending = new Set();
     for await (const bytes of socket) {
@@ -155,7 +162,7 @@ export function executorBridge(home, environment, verify = authorized) {
   }
   return {
     close,
-    async open(route, channel, current) {
+    async open(route, channel, current, ownerId) {
       if (route.side !== "device" || route.browser?.scope !== "executor" || route.service !== "browser" ||
           route.web || route.browser.device !== route.device) throw new Error("Invalid Browser grant.");
       const client = browserClient(channel, current);
@@ -163,7 +170,12 @@ export function executorBridge(home, environment, verify = authorized) {
       starting ??= listen().catch(error => { starting = null; throw error; });
       await starting;
       if (!current() || !channel.active) throw new Error("Browser disconnected.");
-      const service = { ...info, client, host: route.host, device: route.device };
+      const service = { ...info, client, host: route.host, device: route.device, server: ownerId };
+      if ([...services.values()].some(peer => peer.server !== ownerId)) {
+        for (const socket of sockets) socket.destroy();
+        for (const peer of services.values()) peer.client.close();
+        services.clear();
+      }
       const previous = channel.onclose;
       channel.onclose = code => {
         if (services.get(route.host) === service) {

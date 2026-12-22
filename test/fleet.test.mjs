@@ -124,6 +124,9 @@ async function fleet(t, services = ["host"], peers = []) {
         break;
       case "/v1/vault":
         if (!body.box) return Response.json({ box });
+        if (info.browser.generation && body.generation !== info.browser.generation) {
+          return new Response(null, { status: 409 });
+        }
         if (box && body.previous !== createHash("sha256").update(box).digest("base64url")) {
           return new Response(null, { status: 409 });
         }
@@ -718,6 +721,15 @@ test("Browser access is pinned to installed peers and moves new tabs without rot
   assert.deepEqual(await browserRoutes(host), []);
   await owner.saveBrowserAccess({ peer: host.id, enabled: true });
   assert.notEqual((await browserRoutes(host))[0].id, a.id);
+  // Marking a host shared withdraws existing access until the owner opts back in.
+  await owner.setFleetDevice(host.id, { ...owner.fleetDevices[host.id], household: true });
+  assert.deepEqual(await browserRoutes(host), []);
+  await owner.saveBrowserAccess({ peer: host.id, enabled: true });
+  assert.equal((await browserRoutes(host))[0].browser.scope, "executor");
+  const web = await Connect.begin(origin, "Web after Browser activation");
+  await web.unlockFleet(phrase);
+  await web.allowFleet({ recipient: web.id, web: true });
+  assert.equal(routes.some(r => r.device === web.id && r.service === "browser"), false);
 });
 
 // Catches regressions where a storage host must find its backup writer in a directory that never lists its peers.

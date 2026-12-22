@@ -223,6 +223,8 @@ Enter your Connect origin during setup or supply `--origin` and an optional `--n
 
 Use one Browser installation and profile per person. Enabled personal Seszat hosts share that person's default Browser. Switching the default sends future opens to it and keeps earlier tabs on their original Browser. A desktop connects directly to that Browser through Connect. A web session has no Browser grant.
 
+On a shared Seszat server, only the environment owner's pairing can use Browser. A host marked shared in Fleet starts with access off. Enable access in that host's settings if you want the owner's agents to use Browser. For an existing installation, start the updated Seszat server after the host has connected to Browser so it can find the private socket. Other people on that server keep their own conversations and cannot use this Browser.
+
 Run `nostreka-ai-browser status` for service and update state. A healthy service can briefly pause new tabs during an update. Wait for `ready: true` and `draining: false` before opening a page.
 
 `nostreka-ai-browser update` checks for verified updates. Normal restarts wait for live pages and pending opens, including pages with a disconnected viewer. In Fleet, check the affected tabs before requesting an immediate restart. This discards live pages and unsaved input. A managed image uses its deployment system for updates. For a user installation use `nostreka-ai-browser repair` to repair setup or `nostreka-ai-browser remove` to unpair and disable the service while retaining the profile. Adding `--delete-profile` to removal also deletes the stored profile.

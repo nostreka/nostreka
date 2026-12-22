@@ -237,8 +237,7 @@ impl Listener {
     }
 
     fn receives_outbound(&self, route: &Route) -> bool {
-        route.side == "device"
-            && (route.service == "storage" || (route.service == "browser" && !truthy(self.saved.get("person"))))
+        route.side == "device" && matches!(route.service.as_str(), "storage" | "browser")
     }
 
     fn owner_library_needs_attach(&self) -> bool {
@@ -486,7 +485,20 @@ impl Service for ListenerService {
                     channel.close();
                     return false;
                 }
-                return listener.worker.open_outbound(&route, channel, events).await;
+                let server = if let (Some(existing), "browser") = (&listener.existing, route.service.as_str()) {
+                    let Ok(server) = existing.browser_server().await else {
+                        channel.close();
+                        return false;
+                    };
+                    if !current.get() {
+                        channel.close();
+                        return false;
+                    }
+                    Some(server)
+                } else {
+                    None
+                };
+                return listener.worker.open_outbound(&route, channel, events, server).await;
             }
             if route.service != "guidance" {
                 return listener.serve(route, channel, events, current).await;

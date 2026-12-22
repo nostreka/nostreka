@@ -424,7 +424,7 @@ test("memory preserves the selected claim through an outage and an unchanged pas
 // Common Polish requests ("zanotuj", "miej na uwadze", "od teraz pamiętaj") waited for the nightly pass, and Tet confirmed
 // every request as saved. The reader must wake at once, and each turn must tell Tet whether memory has caught up, also
 // a turn the engine starts before the home counts its request. The reader also left items of a long list out while Tet
-// said it was noting all of them: such a message is read a second time, and a rejected second answer keeps the first.
+// said it was noting all of them: such a message is read a second time, which keeps what the first reading kept.
 test("memory reads a request to remember at once and tells Tet whether it is kept yet", async t => {
   using db = new DatabaseSync(":memory:");
   const threadMessages = [];
@@ -479,17 +479,21 @@ test("memory reads a request to remember at once and tells Tet whether it is kep
   assert.equal(early, "writing");
   sdk.send = async (threadId, payload) => { await send(threadId, payload); post(threadId, payload); };
   await assistant.pages.sync();
+  // The first second reading removes the claim the first one kept, the next one gives an invalid answer.
   const reads = [];
   h.home.client.rpc = async (_, { prompt }) => {
     const { records: [r] } = JSON.parse(prompt.split("\n").at(-1));
     reads.push(!!r.review);
-    return { output: { remove: [], add: [{ page: "about", text: reads.length === 1 ? "Teresa ma urodziny 14 maja." : "?",
-      tentative: false, asked: false, evidence: [reads.length === 1 ? r.number : 999] }] } };
+    const first = { page: "about", text: r.data.split("\n")[1].slice(2), tentative: false, asked: false, evidence: [r.number] };
+    return { output: !r.review ? { remove: [], add: [first] } : reads.length === 2 ? { remove: [{ number: 1, reason: "outdated" }], add: [] }
+      : { remove: [], add: [{ ...first, evidence: [999] }] } };
   };
   await say("Zapamiętaj:\n- Teresa ma urodziny 14 maja.\n- Kuba lubi pociągi.\n- Piec serwisuje pan Marek.");
   await assistant.pages.sync();
-  assert.deepEqual(reads, [false, true]);
-  assert.deepEqual(assistant.pages.view("personal").claims.map(c => c.text), ["Teresa ma urodziny 14 maja."]);
+  await say("Zapamiętaj też:\n- Ania mieszka w Gdańsku.\n- Kuba ma 6 lat.\n- Brydż jest w czwartki.");
+  await assistant.pages.sync();
+  assert.deepEqual(reads, [false, true, false, true]);
+  assert.deepEqual(assistant.pages.view("personal").claims.map(c => c.text), ["Teresa ma urodziny 14 maja.", "Ania mieszka w Gdańsku."]);
   assert.equal(assistant.pages.state("personal"), "current");
   h.home.client.rpc = async () => { throw Error("offline"); };
   await say("Zapamiętaj, że podlewam pomidory we wtorki.");

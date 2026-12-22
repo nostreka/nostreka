@@ -56,7 +56,7 @@ want to be addressed, keep it on about, however briefly or in passing they say i
 Never write a claim about what they did not say, such as a missing name.
 If a record lists withdrawn claims, the person removed them from memory: never add them again from that
 record, in any wording. A record with review was read before and its claims are already kept: add only what the
-person asked to keep and is still missing, never again a fact the pages hold in any wording.
+person asked to keep and is still missing, never again a fact the pages hold in any wording, and remove nothing.
 Use dates, including when older history arrives late. A correction retracts the mistaken attribution.
 When the person retracts a memory, remove it. The quoted old claim is not new evidence.
 If a record has "corrects", it targets only the claim with that id, even if another has identical
@@ -362,9 +362,12 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
     if (remove.some(r => r.number > shown.length) || add.some(a => a.evidence.some(n => n > evidence.length))) {
       throw failure("unknown number", true);
     }
+    // A second reading only adds: what the first reading of the same message kept stays.
+    const reviewed = new Set(batch.filter(row => row.review).map(row => row.source.version));
+    const removal = remove.filter(({ number }) => !shown[number - 1].sources.some(s => reviewed.has(s.version)));
     // Accept additions first. A claim rests on a record or on claims offered for removal; one citing only claims
     // that stay adds nothing.
-    const offered = new Set(remove.map(({ number }) => shown[number - 1]));
+    const offered = new Set(removal.map(({ number }) => shown[number - 1]));
     const added = [];
     for (const { page, text, tentative, asked, evidence: ids } of add) {
       if (!ids.some(id => id > shown.length || offered.has(shown[id - 1]))) continue;
@@ -380,7 +383,7 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
     }
     // An asked claim leaves only as outdated or merged into an accepted claim that cites it.
     const cited = new Set(added.flatMap(c => c.ids));
-    const removed = new Set(remove.filter(({ number, reason }) => reason === "outdated" || !shown[number - 1].asked || cited.has(number))
+    const removed = new Set(removal.filter(({ number, reason }) => reason === "outdated" || !shown[number - 1].asked || cited.has(number))
       .map(({ number }) => shown[number - 1]));
     const kept = claims.filter(c => !removed.has(c));
     // Inferred additions give way on a page that outgrows its budget. Asked claims always stay, and the next

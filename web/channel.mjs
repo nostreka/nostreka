@@ -57,10 +57,16 @@ function servePage(channel, device, host, tet, current, hostClient) {
     if (tet && ["navigation", "open", "search", "resolve"].includes(action)) await app.ensureHome();
     if (!authorized(client)) return channel.close();
     if (action === "reserve" && home) {
-      const { status, data: reply } = await home.request({ method: "reserve", spaceId: data.spaceId,
-        params: { environmentId: data.environmentId } }, signal);
-      if (status !== 200) fail(status, reply.error);
-      return reply.value;
+      const ask = async (method, params) => {
+        const { status, data: reply } = await home.request({ method, spaceId: data.spaceId, params }, signal);
+        if (status !== 200) fail(status, reply.error);
+        return reply.value;
+      };
+      const { archive } = data;
+      const ref = await ask("reserve", { environmentId: data.environmentId, archive });
+      if (!archive) return ref;
+      const { context, contextFiles } = await ask("history", { ref: archive });
+      return { ...ref, context, contextFiles };
     }
     if (action === "hostLoad") {
       if ((!host && !(tet && hostClient)) || !data || typeof data !== "object" || Array.isArray(data) || Object.keys(data).length) {

@@ -37,7 +37,7 @@ test("task links resolve and open the task in its Space on desktop and web", asy
   }]));
   const portal = runInNewContext(source("web/page/portal.js").replace(/^import .*$/gm, "")
     .replace("export function", "function").replace("const hosts = new Map();", "") + "\nconnectPortal({})",
-    { hosts, portalNavigation, AbortController, crypto });
+    { hosts, portalNavigation, AbortController, crypto, t: en => en });
   const { value: thread } = await portal.post("open", { mode: "thread", operator: "host", threadId: "thread" });
   const web = (post, id) => runInNewContext(source("web/page/web.js").match(/^bind\(async [\s\S]*?^}, sessionStorage\);/m)[0], {
     bind: callback => callback, sessionStorage: {}, view: { id, controller: {} }, post,

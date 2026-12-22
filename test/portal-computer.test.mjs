@@ -7,7 +7,7 @@ import { runInNewContext } from "node:vm";
 // Catches asking for a computer on every visit, including while the chosen one is still connecting.
 test("the portal reopens the chosen computer, even when it connects last", async () => {
   const web = readFileSync(new URL("../web/page/web.js", import.meta.url), "utf8");
-  const code = web.match(/^(async )?function (defaultHost|saveDefaultHost|open)\([\s\S]*?^}/gm).join("\n");
+  const code = web.match(/^(async )?function (defaultHost|saveDefaultHost|modes|open)\([\s\S]*?^}|^const importedChat = .*$/gm).join("\n");
   let saved = null;
   function visit() {
     const environments = [{ environmentId: "fast", name: "Fast", ready: true }];

@@ -12,13 +12,14 @@ const titles = { about: "O tobie", current: "Co u ciebie" };
 const budgets = { about: 4000, current: 1750 };
 const index = z.int().positive();
 const maxBatches = 4;
-// A request to remember or forget, or a correction, in Polish or English, at the start of a word.
-const asks = new RegExp(String.raw`(?<!\p{L})(?:` + [
-  "zapami[eę]t", "pami[eę]ta[jć]", "pami[eę]ci", "zanotuj", "notuj", "zapisz sobie", "miej na uwadze", "we[źz] pod uwag",
-  "od (?:teraz|dzi[śs]|tej pory)", "zapom(?:nij|inaj)", "sprostowanie", "poprawka", "pomy[łl]", "jednak",
-  "nie (?:mój|moja|moje|mam|mieszkam)", "to (?:by[łl]|jest)", "remember", "keep in mind", "bear in mind", "make a note",
-  "note that", "forget", "from now on", "actually", "correction", "i meant", "that was", "no longer",
-].join("|") + ")", "iu");
+// Requests to remember, and corrections or requests to forget, in Polish or English, at the start of a word.
+const words = list => new RegExp(String.raw`(?<!\p{L})(?:${list.join("|")})`, "iu");
+const remembering = ["zapami[eę]t", "pami[eę]ta[jć]", "nie zapom(?:nij|inaj)", "zanotuj", "notuj", "zapisz sobie", "miej na uwadze",
+  "we[źz] pod uwag", "od (?:teraz|dzi[śs]|tej pory)", "remember", "don'?t forget", "keep in mind", "bear in mind", "make a note",
+  "note that", "from now on"];
+const remembers = words(remembering);
+const asks = words([...remembering, "pami[eę]ci", "zapom(?:nij|inaj)", "sprostowanie", "poprawka", "pomy[łl]", "jednak",
+  "nie (?:mój|moja|moje|mam|mieszkam)", "to (?:by[łl]|jest)", "forget", "actually", "correction", "i meant", "that was", "no longer"]);
 const minute = 60_000;
 const edits = z.strictObject({
   remove: z.array(z.strictObject({ number: index, reason: z.enum(["outdated", "room"]) })),
@@ -354,8 +355,10 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
       if (withdrawn.some(c => c.text === text && !sources.some(s => Date.parse(s.createdAt) > Date.parse(c.removedAt)))) continue;
       const id = digest([page, text, tentative, sources.map(s => s.version)]);
       if (claims.some(c => c.id === id && !removed.has(c)) || added.some(c => c.id === id)) continue;
-      const merged = ids.some(id => shown[id - 1]?.asked && removed.has(shown[id - 1]));
-      added.push({ id, page, text, tentative, asked: asked || merged, sources, revision: revision + 1 });
+      // A claim from a message that asks to remember, or merged from an asked claim, counts as asked whatever the reader says.
+      const requested = ids.some(id => id > shown.length ? remembers.test(batch[id - shown.length - 1].data) : removed.has(shown[id - 1]) &&
+        shown[id - 1].asked);
+      added.push({ id, page, text, tentative, asked: asked || requested, sources, revision: revision + 1 });
     }
     // Inferred additions give way on a page that outgrows its budget. Asked claims always stay, and the next
     // pass sees the page over budget.

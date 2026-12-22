@@ -1,39 +1,65 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// Mutable job state belongs in Helpers. Only a delivered reply joins the conversation.
 export function needsReply(matter) {
-  return !matter.stopping && ["question", "approval", "takeover"].includes(matter.state);
+  return !matter.stopping && !matter.replyPending && ["question", "approval", "takeover"].includes(matter.state);
 }
 
-export function conversationContent(messages, { matters = [], integrationActions = [], hasOlder }) {
+export function conversationContent(messages, { matters = [], integrationActions = [], hasOlder, threadId }) {
   const events = integrationActions.map(action => ({ id: "integration/" + action.id, action, at: Date.parse(action.createdAt) }));
   const start = hasOlder ? Date.parse(messages[0]?.createdAt) : -Infinity;
+  const consultations = new Map();
+  const background = [];
+  const fromPerson = m => m.role === "user" && !m.agent && !m.failed && !m.queuedRunId &&
+    (!threadId || m.ref?.threadId === threadId);
+  const latest = matters.length ? messages.findLast(fromPerson) : null;
   for (const matter of matters) {
-    const { id, title, thread, replies = [], state, stopping, added, adopted, runId } = matter;
-    // The first delivery anchors the whole exchange. A follow-up never moves it past Tet's later answers.
+    const { id, title, thread, replies = [], state, stopping, added, adopted, runId, startedAt, originMessageId } = matter;
+    if (!thread) continue;
+    if (matter.consultation && !added) {
+      // Only the original question gets a disclosure. Tet's answer comes through the normal message stream.
+      const { brief, replyPending, missingReport, canStop } = matter;
+      const completed = state === "done" || (state === "question" && !matter.request);
+      const check = { id, title, thread, state, stopping, startedAt, brief, replyPending, missingReport, canStop,
+        summary: completed ? matter.report?.summary : undefined,
+        files: completed && matter.result ? matter.files : undefined };
+      if (originMessageId) {
+        const group = consultations.get(originMessageId) ?? [];
+        group.push(check);
+        consultations.set(originMessageId, group);
+      }
+      if (latest && originMessageId !== latest.id && (originMessageId || startedAt < Date.parse(latest.createdAt)) &&
+          (replyPending || state === "working" || needsReply(matter))) background.push(check);
+      continue;
+    }
+    // Older matters have no stable start time. Preserve their original first-delivery anchor.
     const first = replies.findIndex(r => !r.own);
-    if (!thread || first < 0 || replies[first].at < start) continue;
     const reply = replies[first];
+    const anchored = !adopted && Number.isFinite(startedAt);
+    const at = anchored ? startedAt : reply?.at;
+    if (at == null || at < start) continue;
+    const key = anchored ? "matter/" + id : reply.id;
     const last = replies.findLast(r => !r.own);
-    const current = last.id === "matter/" + id + "/" + runId;
+    const current = last?.id === "matter/" + id + "/" + runId;
     const action = added || stopping || state === "cancelled" ? "thread" :
       !current || needsReply(matter) || state !== "done" ? "activity" : "reply";
-    events.push({ id: reply.id, at: reply.at, reply: added ? { id: reply.id, at: reply.at } : reply,
-      followups: added ? [] : replies.slice(first + 1), latestAt: added ? reply.at : last.at,
-      helper: { id, title, thread, action, added, adopted, runId, requestId: matter.request?.id } });
+    events.push({ id: key, at, reply: !added && reply ? reply : { id: key, at },
+      followups: added || !reply ? [] : replies.slice(first + 1), latestAt: added ? at : last?.at,
+      helper: { id, title, thread, action, added, adopted, runId, requestId: matter.request?.id,
+        ...(anchored && !added && { state, stopping, missingReport: matter.missingReport }) } });
   }
-  const rows = events.length ? [] : messages;
-  if (events.length) {
+  const rows = events.length || consultations.size ? [] : messages;
+  if (events.length || consultations.size) {
     events.sort((a, b) => a.at - b.at);
     let next = 0;
     for (const message of messages) {
       const at = Date.parse(message.createdAt);
       while (next < events.length && events[next].at < at) rows.push(events[next++]);
-      rows.push(message);
+      const checks = consultations.get(message.id);
+      rows.push(checks && fromPerson(message) ? { ...message, consultations: checks } : message);
     }
     rows.push(...events.slice(next));
   }
-  return { rows, helpers: matters.toReversed(), waiting: matters.filter(needsReply).length };
+  return { rows, background, helpers: matters.toReversed(), waiting: matters.filter(needsReply).length };
 }
 
 export function helperAuthors(messages, { helper, environmentId, threadId }) {

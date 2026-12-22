@@ -9,7 +9,7 @@ import { report, request, run, t } from "./ui.js";
 import { chooseSpace, currentSpace, notifications } from "./spaces.js";
 import { withGuidance } from "./guidance-data.js";
 import { GuidanceRequests } from "./guidance-cards.jsx";
-import { FollowUp, Helpers } from "./matters.jsx";
+import { BackgroundChecks, FollowUp, Helpers } from "./matters.jsx";
 import { Requests } from "./requests.jsx";
 import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
@@ -26,7 +26,7 @@ import { canPreview, fileKey, Preview } from "./artifacts.jsx";
 import { changesLabel, fileTab, openFileTab, tabsLabel, useFileTabs } from "./thread-tabs.jsx";
 import { Tet } from "../../overlay/src/zen/urlbar/NostrekaTetAvatar.sys.mjs";
 
-function Header({ state, details, select, canDetail, preview, toggle, focus, panel, togglePanel, links, composer, helpersOpen, toggleHelpers, waiting, working }) {
+function Header({ state, details, select, canDetail, preview, toggle, focus, panel, togglePanel, links, composer, helpersOpen, toggleHelpers, waiting, working, background }) {
   const { mode, title, recordKind, host, offline, tetPopover } = state;
   const tet = mode === "tet";
   const web = state.platform === "web";
@@ -92,6 +92,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
       {tet && <GuidanceButton state={state} />}
     </div>
     {preview ? <button className="return" onClick={toggle}><MessageSquare />{t("Thread", "Wątek")}</button> : <>
+      {toggleHelpers && !helpersOpen && background.length > 0 && <BackgroundChecks checks={background} links={links} />}
       {toggleHelpers && <button className="helpers-toggle" aria-pressed={helpersOpen} onClick={toggleHelpers}
         title={t("Helpers", "Pomocnicy")}>
         {helpersOpen ? <><ArrowLeft aria-hidden />{t("Back to Tet", "Wróć do Teta")}</> : <>
@@ -332,7 +333,7 @@ function Conversation({ ref, state }) {
     if (folds.length) setOpen(new Set([...open, ...folds.map(fold => fold.id)]));
   }
   const liveWork = showWork && state.running && !offline && !requests.length && state.activity === "running" && state.activeTurn;
-  const { rows, helpers, waiting } = conversationContent(
+  const { rows, helpers, waiting, background } = conversationContent(
     showWork ? buildTimelineRows(allRows, open, liveWork) : foldWork(allRows, open), state);
   // A result can arrive while the person is reading older messages. Keep their place
   // and let the existing jump control take them to the first new answer.
@@ -347,10 +348,10 @@ function Conversation({ ref, state }) {
     if (!tet || state.loading || !state.matters) return;
     const replies = rows.filter(row => row.helper);
     const previous = lastDelivery.current;
-    lastDelivery.current = new Map(replies.map(row => [row.id, row.latestAt]));
+    lastDelivery.current = new Map(replies.map(row => [row.id, row.latestAt ?? 0]));
     if (!previous) return;
     const last = Math.max(0, ...previous.values());
-    const fresh = replies.filter(row => !row.helper.added &&
+    const fresh = replies.filter(row => !row.helper.added && row.latestAt != null &&
       (previous.has(row.id) ? previous.get(row.id) < row.latestAt : !latest && row.latestAt > last));
     if (fresh.length) setUnseen(ids => [...new Set([...ids, ...fresh.map(row => row.id)])]);
   }, [state.matters, state.loading, latest]);
@@ -641,7 +642,8 @@ function Conversation({ ref, state }) {
       }
     }}>
     <Header state={state} links={links} composer={composer} focus={focusComposer} details={detailed} select={select} canDetail={canDetail} preview={preview}
-      helpersOpen={helpersOpen} waiting={waiting} working={working}
+      helpersOpen={helpersOpen} waiting={waiting} background={background}
+      working={working - background.filter(m => m.state === "working").length}
       toggleHelpers={hasHelpers && (() => { if (overlay) closePanel(false); setShowHelpers(!helpersOpen); })}
       panel={panelOpen} togglePanel={canInspect ? togglePanel : null}
       toggle={preview ? hidePreview : visuals.length && !offline ? () => showPreview(fileKey((selected || visuals[0]).ref)) : null} />

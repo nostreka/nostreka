@@ -75,3 +75,80 @@ test("one delivery anchors the exchange and becomes a link to the same conversat
   assert.equal(link.reply.text, undefined);
   assert.equal(matter.replies.length, 4);
 });
+
+// A start, a stop or a new turn must never move the card or count as a new delivery.
+test("a visible delegation owns a single slot from start through delivery and adding to Chats", () => {
+  const messages = ["ask", "later"].map((id, i) => ({ id, createdAt: new Date(i * 500).toISOString() }));
+  const matter = { id: "m", title: "Builds", thread: { threadId: "job" }, startedAt: 100, runId: "1",
+    replies: [{ id: "early", own: true, at: 150, text: "Early message" }] };
+  const timeline = () => conversationContent(messages, { matters: [matter,
+    { ...matter, id: "private", thread: undefined }, { ...matter, id: "existing", adopted: {} },
+    { ...matter, id: "scheduled", startedAt: undefined, cardAt: 100 }] }).rows;
+  for (const state of ["working", "question", "failed", "cancelled"]) {
+    Object.assign(matter, { state, cardAt: 700 });
+    const rows = timeline();
+    assert.deepEqual(rows.map(row => row.id), ["ask", "matter/m", "later"]);
+    assert.equal(rows[1].helper.state, state);
+    assert.equal(rows[1].latestAt, undefined);
+    assert.deepEqual(rows[1].followups, []);
+  }
+  matter.added = true;
+  assert.equal(timeline()[1].helper.action, "thread");
+  Object.assign(matter, { state: "done", added: false });
+  const reply = { id: "matter/m/1", at: 800, text: "Result", files: [{ id: "page" }] };
+  const next = { id: "own", own: true, at: 900, text: "Continue" };
+  matter.replies.push(reply, next);
+  const row = timeline()[1];
+  assert.equal(row.id, "matter/m");
+  assert.equal(row.at, 100);
+  assert.equal(row.latestAt, 800);
+  assert.equal(row.helper.action, "reply");
+  assert.equal(row.reply, reply);
+  assert.deepEqual(row.followups, [next]);
+  assert.deepEqual(conversationContent(messages.slice(1), { matters: [matter], hasOlder: true }).rows, messages.slice(1));
+  matter.added = true;
+  assert.equal(timeline()[1].id, row.id);
+  assert.equal(timeline()[1].reply.text, undefined);
+  assert.deepEqual(timeline()[1].followups, []);
+});
+
+// Only a later question moves a consultation into the header. Its report must never impersonate a Tet answer.
+test("consultation details stay with the original question while Tet replies at the end", () => {
+  const messages = [{ id: "ask", role: "user" }, { id: "ack", role: "assistant" }];
+  const matter = { id: "m", consultation: true, originMessageId: "ask", startedAt: 10, title: "Builds",
+    brief: "Check servers", thread: { threadId: "job" }, state: "working",
+    report: { summary: "Not finished" }, log: [{ status: "unconfirmed", text: "unconfirmed change" }] };
+  const matters = [matter, { ...matter, id: "hidden", title: "private", thread: undefined }];
+  const timeline = () => conversationContent(messages, { matters });
+  assert.deepEqual(timeline().background, []);
+  assert.equal(timeline().rows[0].consultations[0].brief, matter.brief);
+  assert.equal(timeline().rows[0].consultations[0].summary, undefined);
+  messages.push({ role: "user", id: "later" });
+  matters.push({ ...matter, id: "next", originMessageId: "later" });
+  Object.assign(matter, { state: "question", replyPending: true, report: { summary: "Checked" },
+    replies: [{ id: "matter/m/1", at: 30, text: "standalone" }] });
+  assert.deepEqual(timeline().background.map(m => m.id), ["m"]);
+  assert.equal(timeline().rows[2].consultations[0].id, "next");
+  assert.equal(timeline().background[0].replyPending, true);
+  assert.equal(timeline().waiting, 0);
+  assert.doesNotMatch(JSON.stringify(timeline().rows), /standalone/);
+  messages.push({ role: "user", id: "third" });
+  assert.deepEqual(timeline().background.map(m => m.id), ["m", "next"]);
+  Object.assign(matter, { replyPending: false, state: "done", replies: [], files: [{ id: "file", name: "Builds.pdf" }] });
+  assert.equal(timeline().rows[0].consultations[0].files, undefined);
+  matter.result = "matter/m/1";
+  messages.push({ role: "assistant", id: "answer", text: "Tet's conclusion" });
+  const { rows, background } = timeline();
+  assert.deepEqual(background.map(m => m.id), ["next"]);
+  assert.deepEqual(rows.map(row => row.id), messages.map(m => m.id));
+  assert.equal(rows.at(-1), messages.at(-1));
+  assert.equal(rows[0].consultations[0].summary, "Checked");
+  assert.deepEqual(rows[0].consultations[0].files, matter.files);
+  assert.doesNotMatch(JSON.stringify(rows), /unconfirmed change|private/);
+  matter.added = true;
+  const links = timeline().rows.filter(row => row.helper);
+  assert.equal(links.length, 1);
+  assert.equal(links[0].helper.action, "thread");
+  assert.equal(links[0].reply.text, undefined);
+  assert.equal(timeline().rows[0].consultations, undefined);
+});

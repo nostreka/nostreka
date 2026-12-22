@@ -697,7 +697,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         signal.throwIfAborted();
         if (!granted(home) || lib.space(s).archived) fail(403, "Access changed.");
         // Removing an entry and undoing that need no model and send nothing to the conversation.
-        if (p.restore !== undefined) assistant.pages.restore(s, p.restore);
+        if (p.restore !== undefined) await assistant.pages.restore(s, p.restore);
         const visible = () => assistant.pages.view(s, { forOwner: true });
         // Older clients ask for a removal as a correction without replacement text.
         const removal = p.remove ?? (p.replacement === null ? p.id : undefined);

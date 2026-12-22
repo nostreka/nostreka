@@ -11,7 +11,8 @@ const titles = { about: "O tobie", current: "Co u ciebie" };
 // pending follow-up in the 2 KiB warm tail.
 const budgets = { about: 4000, current: 1750 };
 const index = z.int().positive();
-const maxBatches = 4;
+// Model calls in one pass, splits and re-reads included.
+const maxCalls = 4;
 // Requests to remember, and corrections or requests to forget, in Polish or English, at the start of a word.
 const words = list => new RegExp(String.raw`(?<!\p{L})(?:${list.join("|")})`, "iu");
 const remembering = ["zapami[eę]t", "pami[eę]ta[jć]", "nie zapom(?:nij|inaj)", "zanotuj", "notuj", "zapisz sobie", "miej na uwadze",
@@ -99,6 +100,8 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
   let timer, running, retryAt = 0, backoff = 5 * minute;
   const stamps = new Map();
   const unavailable = new Set();
+  // Messages whose answer was rejected on its own go after the others, so they don't use up the next pass.
+  const late = new Set();
   let updates = 0;
 
   function read() {
@@ -333,9 +336,10 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
       pages: Object.fromEntries(Object.entries(budgets).map(([page, budget]) => [page, { bytes: size(claims, page), budget }])),
       claims: shown.map(({ id, page, text, tentative, asked = false }, i) => ({ number: i + 1, id, page, text, tentative, asked })),
       records: batch.map(({ source, data, corrects }, i) => {
-        // Name a removed claim only while every source of it is still readable.
-        const texts = withdrawn.filter(c => c.sources.some(s => origin(s) === origin(source)) && c.sources.every(readable))
-          .map(c => c.text);
+        // Name a removed claim only while every source of it is readable, here or as a record of this batch
+        // (a restored backup keeps the message under another source).
+        const texts = withdrawn.filter(c => c.sources.some(s => origin(s) === origin(source)) &&
+          c.sources.every(s => readable(s) || batch.some(row => origin(row.source) === origin(s)))).map(c => c.text);
         return { number: shown.length + i + 1, at: source.createdAt, data, corrects, ...(texts.length && { withdrawn: texts }) };
       }),
     };
@@ -343,34 +347,39 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
       throw error?.name === "ZodError" ? failure("invalid answer", true) : error;
     });
     await prune(batch.map(row => row.source));
-    if (read().revision !== revision || !complete()) throw failure("sources changed");
+    // A removal or an undo meanwhile is no failure: read the pages again.
+    if (read().revision !== revision) throw Object.assign(failure("pages changed"), { again: true });
+    if (!complete()) throw failure("sources changed");
     if (remove.some(r => r.number > shown.length) || add.some(a => a.evidence.some(n => n > evidence.length))) {
       throw failure("unknown number", true);
     }
-    const cited = new Set(add.flatMap(a => a.evidence));
-    // An asked claim leaves only as outdated or merged into a claim that cites it.
-    const removed = new Set(remove.filter(({ number, reason }) => reason === "outdated" || !shown[number - 1].asked || cited.has(number))
-      .map(({ number }) => shown[number - 1]));
+    // Accept additions first. A claim rests on a record or on claims offered for removal; one citing only claims
+    // that stay adds nothing.
+    const offered = new Set(remove.map(({ number }) => shown[number - 1]));
     const added = [];
     for (const { page, text, tentative, asked, evidence: ids } of add) {
-      // A claim rests on a record or on claims it replaces. One citing only claims that stay adds nothing.
-      if (!ids.some(id => id > shown.length || removed.has(shown[id - 1]))) continue;
+      if (!ids.some(id => id > shown.length || offered.has(shown[id - 1]))) continue;
       const sources = [...new Map(ids.flatMap(id => evidence[id - 1]).map(s => [s.version, s])).values()];
       // Only a message newer than the person's removal brings the fact back.
       if (withdrawn.some(c => c.text === text && !sources.some(s => Date.parse(s.createdAt) > Date.parse(c.removedAt)))) continue;
       const id = digest([page, text, tentative, sources.map(s => s.version)]);
-      if (claims.some(c => c.id === id && !removed.has(c)) || added.some(c => c.id === id)) continue;
+      if (claims.some(c => c.id === id && !offered.has(c)) || added.some(c => c.id === id)) continue;
       // A claim from a message that asks to remember, or merged from an asked claim, counts as asked whatever the reader says.
-      const requested = ids.some(id => id > shown.length ? remembers.test(batch[id - shown.length - 1].data) : removed.has(shown[id - 1]) &&
+      const requested = ids.some(id => id > shown.length ? remembers.test(batch[id - shown.length - 1].data) : offered.has(shown[id - 1]) &&
         shown[id - 1].asked);
-      added.push({ id, page, text, tentative, asked: asked || requested, sources, revision: revision + 1 });
+      added.push({ id, page, text, tentative, asked: asked || requested, sources, revision: revision + 1, ids });
     }
+    // An asked claim leaves only as outdated or merged into an accepted claim that cites it.
+    const cited = new Set(added.flatMap(c => c.ids));
+    const removed = new Set(remove.filter(({ number, reason }) => reason === "outdated" || !shown[number - 1].asked || cited.has(number))
+      .map(({ number }) => shown[number - 1]));
+    const kept = claims.filter(c => !removed.has(c));
     // Inferred additions give way on a page that outgrows its budget. Asked claims always stay, and the next
     // pass sees the page over budget.
-    let next = [...claims.filter(c => !removed.has(c)), ...added];
+    let next = [...kept, ...added.filter(c => !kept.some(k => k.id === c.id)).map(({ ids, ...claim }) => claim)];
     for (const page of Object.keys(budgets)) {
       while (size(next, page) > budgets[page] && size(next, page) > size(claims, page)) {
-        const last = next.findLast(c => c.page === page && !c.asked && added.includes(c));
+        const last = next.findLast(c => c.page === page && !c.asked && !kept.includes(c));
         if (!last) break;
         next = next.filter(c => c !== last);
       }
@@ -390,17 +399,23 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
 
   // A rejected answer must not hold back other messages. Split the batch at message boundaries and
   // keep going. A message rejected on its own stays unread for the next pass.
-  async function settle(batch, held) {
-    try {
-      return await revise(batch);
-    } catch (error) {
-      if (!error.rejected) throw error;
-    }
+  async function settle(batch, pass) {
+    let error;
+    do {
+      if (pass.calls === maxCalls) return void (pass.cut = true);
+      pass.calls++;
+      error = await revise(batch).then(() => null, error => error);
+    } while (error?.again);
+    if (!error) return;
+    if (!error.rejected) throw error;
     const versions = [...new Set(batch.map(row => row.source.version))];
-    if (versions.length < 2) return versions.forEach(version => held.add(version));
+    if (versions.length < 2) {
+      pass.rejected++;
+      return versions.forEach(version => { pass.held.add(version); late.add(version); });
+    }
     const first = new Set(versions.slice(0, versions.length / 2));
-    await settle(batch.filter(row => first.has(row.source.version)), held);
-    await settle(batch.filter(row => !first.has(row.source.version)), held);
+    await settle(batch.filter(row => first.has(row.source.version)), pass);
+    if (!pass.cut) await settle(batch.filter(row => !first.has(row.source.version)), pass);
   }
 
   async function maintain() {
@@ -409,12 +424,12 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
     if (!requested && night && (night === day || time < "03:00")) return;
     await prune();
     const updated = new Map();
-    const rows = await collect(updated);
+    const rows = (await collect(updated)).sort((a, b) => late.has(a.source.version) - late.has(b.source.version));
     // A correction waits for the claim it targets to be readable again.
     const hidden = new Set(read().claims.filter(c => !c.sources.every(readable)).map(c => c.id));
-    const held = new Set();
-    let batch = [], size = 0, calls = 0;
-    for (const { source, data, corrects } of rows) {
+    const pass = { calls: 0, rejected: 0, held: new Set(), cut: false };
+    let batch = [], size = 0;
+    rows: for (const { source, data, corrects } of rows) {
       if (!readable(source) || hidden.has(corrects)) continue;
       // Only the final chunk marks the whole original as processed.
       const parts = typeof data === "string" ? data.match(/[\s\S]{1,12000}/gu) : [data];
@@ -423,19 +438,21 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
         if (checkpoint !== source.version && sql.get`SELECT 1 FROM tet_memory_seen WHERE version=${checkpoint}`) continue;
         const length = JSON.stringify(part).length + 100;
         if (size + length > 48000 && batch.length) {
-          await settle(batch, held);
-          // Keep the state honest and continue in the next pass.
-          if (++calls === maxBatches) return void sql.run`UPDATE tet_memory SET requested=requested+1`;
+          await settle(batch, pass);
+          if (pass.cut) break rows;
           batch = [];
           size = 0;
         }
-        if (held.has(source.version)) break;
+        if (pass.held.has(source.version)) break;
         batch.push({ source, data: part, checkpoint, corrects });
         size += length;
       }
     }
-    if (batch.length || (!rows.length && read().claims.some(c => c.page === "current"))) await settle(batch, held);
-    if (held.size) throw failure("answer rejected");
+    if (!pass.cut && (batch.length || (!rows.length && read().claims.some(c => c.page === "current")))) await settle(batch, pass);
+    // Messages that went through stay read. A rejected answer, also in a tidy-up without messages, waits for a retry.
+    if (pass.rejected) throw failure("answer rejected");
+    // At the call cap the rest follows in the next pass, and the state stays writing.
+    if (pass.cut) return void sql.run`UPDATE tet_memory SET requested=requested+1`;
     for (const [key, stamp] of updated) stamps.set(key, stamp);
     sql.run`UPDATE tet_memory SET night=${day}, requested=requested-${requested}`;
   }
@@ -454,11 +471,13 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
   }
 
   return { view, prune, sync, canCorrect: spaceId => enabled && allowed(spaceId),
-    // What happens now to a request to remember in this Space. Tet words its reply from this.
-    state(spaceId) {
+    // What happens now to a request to remember in this Space. Tet words its reply from this. A turn can start
+    // before its own message is counted, so a message that wakes the reader means writing.
+    state(spaceId, text) {
       if (!enabled || !allowed(spaceId)) return "off";
       if (now() < retryAt) return "delayed";
-      return sql.get`SELECT requested FROM tet_memory`.requested ? "writing" : "current";
+      const waking = !!text && (asks.test(text) || introduces.test(text));
+      return waking || sql.get`SELECT requested FROM tet_memory`.requested ? "writing" : "current";
     },
     // The person's removal applies at once, without a model, and can be undone.
     withdraw(id) {
@@ -476,7 +495,10 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
       invalidateSession();
       changed();
     },
-    restore(reader, id) {
+    async restore(reader, id) {
+      // The removed claim is off the pages, so its hosts' threads are checked here before it comes back.
+      const stored = sql.get`SELECT claim FROM tet_memory_withdrawn WHERE claimId=${id}`;
+      if (stored) await prune(JSON.parse(stored.claim).sources);
       const row = sql.get`SELECT claim,position FROM tet_memory_withdrawn WHERE claimId=${id}`;
       const { removedAt, ...claim } = row ? JSON.parse(row.claim) : {};
       if (!claim.sources?.every(s => valid(s) && allowed(s.spaceId, reader))) fail(409, "Memory changed.");

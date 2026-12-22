@@ -1187,13 +1187,16 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
 
   // A fresh session gets the whole state and a bounded replay of the conversation; a warm one only what
   // changed since the last turn. The session state records what was told, so the next turn continues from it.
-  async function turnContext(s, messageId, turn, fresh, followUp) {
+  async function turnContext(s, messageId, turn, fresh, followUp, words) {
     if (fresh && !turn.pagesChecked) await pages.prune();
     const before = readSession();
     const digestBefore = invalidationDigest(s);
     const messageTail = `[Local time: ${localTimeMinute.format(now())} (${timeZone})]`;
     const answering = fresh && messageId.startsWith("async-answer:");
     const [currentSnapshot, history] = await Promise.all([snapshotState(s), answering ? recent(s, true, 0, messageId) : recent(s)]);
+    // The turn may start before its own message is counted, and a warm session lacks a newer O tobie until it rotates.
+    currentSnapshot.memory = pages.state(s, words);
+    if (!fresh && digestBefore !== before.invalidationDigest && currentSnapshot.memory === "current") currentSnapshot.memory = "writing";
     const { notifications } = history;
     const replay = [];
     let newEvents = [];
@@ -1292,7 +1295,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         WHERE p.threadId=${threadId} AND r.runId IS NOT NULL AND r.kind!='event' AND r.rowid <
           (SELECT rowid FROM tet_runs WHERE messageId=${messageId}) ORDER BY r.rowid DESC LIMIT 1`;
       return turnContext(s, messageId, current, input?.sessionState !== "warm", previous?.deferred
-        ? "The previous action waited for this message. Handle both requests together, applying any correction." : undefined);
+        ? "The previous action waited for this message. Handle both requests together, applying any correction." : undefined, words);
     }
     const { args, change } = parseCall(name, input);
     // The run already identifies this matter. Resolve the reference before signing a write.

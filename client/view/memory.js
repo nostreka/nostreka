@@ -24,25 +24,22 @@ export function showMemory() {
   const removed = new Map();
   let baseline, last, requestId = 0;
 
+  // Answers can arrive out of order. Render the newest pages after every confirmed change.
+  function show(result) {
+    if (last && result.revision < last.revision) result = last;
+    if (box.open) render(result);
+  }
+
   async function change(params, confirm) {
-    const current = ++requestId;
     const result = await request("memoryPages", params);
     confirm?.(result);
-    if (box.open && current === requestId) render(result);
+    show(result);
   }
 
   function removedRow(claim) {
     return el("li", "", el("p", "", el("del", "", claim.text)),
-      el("div", "row wrap", el("span", "grow"), button(t("Undo", "Cofnij"), async () => {
-        const entry = removed.get(claim.id);
-        removed.delete(claim.id);
-        try {
-          await change({ restore: claim.id });
-        } catch (error) {
-          removed.set(claim.id, entry);
-          throw error;
-        }
-      })),
+      el("div", "row wrap", el("span", "grow"), button(t("Undo", "Cofnij"),
+        () => change({ restore: claim.id }, () => removed.delete(claim.id)))),
       el("small", "", t("Removed from Tet’s memory. The original conversation stays in history.",
         "Usunięto z pamięci Teta. Pierwotna rozmowa zostaje w historii.")));
   }
@@ -135,7 +132,7 @@ export function showMemory() {
     const { claims } = result;
     function section(page, title) {
       const items = claims.filter(c => c.page === page && !removed.has(c.id));
-      for (const { claim, position } of removed.values()) {
+      for (const { claim, position } of [...removed.values()].sort((a, b) => a.position - b.position)) {
         if (claim.page === page && !items.some(item => item.id === claim.id)) items.splice(position, 0, claim);
       }
       const gone = baseline.filter(c => c.page === page && !items.some(item => item.id === c.id)).length;
@@ -154,7 +151,7 @@ export function showMemory() {
     try {
       const result = await request("memoryPages");
       baseline ??= result.previous;
-      if (box.open && current === requestId) render(result);
+      show(result);
     } catch (error) {
       if (!box.open || current !== requestId) return;
       content.replaceChildren(button(t("Try again", "Spróbuj ponownie"), refreshMemory));

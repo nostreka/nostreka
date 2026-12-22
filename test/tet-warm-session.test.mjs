@@ -422,7 +422,8 @@ test("memory preserves the selected claim through an outage and an unchanged pas
 });
 
 // Common Polish requests ("zanotuj", "miej na uwadze", "od teraz pamiętaj") waited for the nightly pass, and Tet confirmed
-// every request as saved. The reader must wake at once, and each turn must tell Tet whether memory has caught up.
+// every request as saved. The reader must wake at once, and each turn must tell Tet whether memory has caught up, also
+// a turn the engine starts before the home counts its request.
 test("memory reads a request to remember at once and tells Tet whether it is kept yet", async t => {
   using db = new DatabaseSync(":memory:");
   const threadMessages = [];
@@ -465,6 +466,18 @@ test("memory reads a request to remember at once and tells Tet whether it is kep
   }
   assert.equal(idle, "current");
   assert.equal(assistant.pages.state("personal"), "current");
+  let early;
+  sdk.send = async (threadId, payload) => {
+    await send(threadId, payload);
+    post(threadId, payload);
+    early = JSON.parse((await h.invoke({ threadId, runId: payload.messageId, userMessageId: payload.messageId,
+      name: "seszat_turn_context", arguments: { sessionState: "fresh" }, signal: t.signal })).context).memory;
+  };
+  await h.conversation.submit("personal", "tet", { commandId: randomUUID(), text: "Zapisz sobie, że w soboty jeżdżę na działkę." },
+    t.signal, assistant);
+  assert.equal(early, "writing");
+  sdk.send = async (threadId, payload) => { await send(threadId, payload); post(threadId, payload); };
+  await assistant.pages.sync();
   h.home.client.rpc = async () => { throw Error("offline"); };
   await say("Zapamiętaj, że podlewam pomidory we wtorki.");
   await assistant.pages.sync();
@@ -475,7 +488,8 @@ test("memory reads a request to remember at once and tells Tet whether it is kep
 });
 
 // A merge of claims without a new message stopped the reader for good, and one rejected answer held back every later
-// message. A merge must land, and a bad answer must hold back only its own message, which is read again later.
+// message. A merge must land, and a bad answer must hold back only its own message, which is read again later. A rejected
+// answer in a tidy-up without messages counted as success.
 test("a merge lands and a rejected answer holds back only its own message", async t => {
   using db = new DatabaseSync(":memory:");
   let now = Date.parse("2026-12-18T14:25:42Z");
@@ -518,6 +532,83 @@ test("a merge lands and a rejected answer holds back only its own message", asyn
   await pages.sync();
   assert.equal(seen(), read + 2);
   assert.equal(texts().at(-1), "Kuba ma 6 lat.");
+  assert.equal(pages.state("personal"), "current");
+
+  db.exec("UPDATE tet_memory SET requested=requested+1");
+  now += 60_000;
+  reply = () => ({ remove: [], add: [claim("about", "Kuba ma 6 lat.", true, [99])] });
+  await pages.sync();
+  assert.equal(pages.state("personal"), "delayed");
+  assert.equal(warn.mock.calls.length, 2);
+});
+
+// With more unread messages than one pass reaches and answers that kept failing, a pass made 28 model calls, reported
+// success and ran again every minute while the state said writing.
+test("a pass makes at most four model calls, reports a rejected answer and moves a large import forward", async t => {
+  using db = new DatabaseSync(":memory:");
+  let now = Date.parse("2026-12-18T14:25:42Z");
+  const h = makeHarness(db, { clock: () => now, config: { allowBackgroundInference: true } });
+  const agent = h.makeAgent();
+  t.after(() => agent.close());
+  const { pages } = agent;
+  const warn = t.mock.method(console, "warn", () => {});
+  let calls = 0;
+  // Any batch with the first note gets an answer citing a record that does not exist.
+  h.home.client.rpc = async (_, { prompt }) => {
+    calls++;
+    return { output: { remove: [], add: prompt.includes("ZŁY") ? [{ page: "about", text: "?", tentative: false, asked: false, evidence: [99] }] : [] } };
+  };
+  const seen = () => db.prepare("SELECT count(*) n FROM tet_memory_seen").get().n;
+  // Eighteen notes of 11,000 characters fill five batches.
+  h.lib.importConversation({ source: "chatgpt", environmentId: "home", threadId: "import", title: "Import",
+    messages: Array.from({ length: 18 }, (_, i) => ({ role: "user", author: "You", id: "m" + i,
+      text: (i ? "notatka " : "ZŁY ") + i + " " + "a".repeat(11_000), createdAt: new Date(now + i * 1000).toJSON() })) });
+  const pass = async () => { calls = 0; await pages.sync(); return calls; };
+  assert.equal(await pass(), 4);
+  assert.equal(seen(), 1);
+  assert.equal(pages.state("personal"), "delayed");
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments[0]), ["Tet memory: maintenance deferred (answer rejected)."]);
+  now += 5 * 60_000;
+  assert.equal(await pass(), 4);
+  assert.equal(seen(), 17);
+  assert.equal(pages.state("personal"), "writing");
+  now += 60_000;
+  assert.equal(await pass(), 1);
+  assert.equal(seen(), 17);
+  assert.equal(pages.state("personal"), "delayed");
+  assert.equal(warn.mock.calls.length, 2);
+});
+
+// A removal for room went through although the claim meant to replace it was dropped, so an asked fact was lost, and a
+// removal while the reader worked deferred it for minutes.
+test("an asked claim stays when its replacement is dropped, and a removal during a pass reads the pages again", async t => {
+  using db = new DatabaseSync(":memory:");
+  let now = Date.parse("2026-12-18T14:25:42Z");
+  const h = makeHarness(db, { clock: () => now, config: { allowBackgroundInference: true } });
+  const agent = h.makeAgent();
+  t.after(() => agent.close());
+  const { pages } = agent;
+  const note = text => h.lib.importConversation({ source: "chatgpt", environmentId: "home", threadId: randomUUID(), title: "Notatki",
+    messages: [{ role: "user", author: "You", id: randomUUID(), text, createdAt: new Date(now).toJSON() }] });
+  let reply, during;
+  h.home.client.rpc = async (_, { prompt }) => {
+    during?.();
+    during = undefined;
+    return { output: reply(JSON.parse(prompt.split("\n").at(-1))) };
+  };
+  const claim = (text, evidence) => ({ page: "current", text, tentative: false, asked: true, evidence });
+  note("Zapamiętaj, że w piątki odbieram Stasia, a w środy Staś ma pianino.");
+  reply = ({ records: [r] }) => ({ remove: [], add: [claim("Odbierasz Stasia w piątki.", [r.number]), claim("Staś ma pianino w środy.", [r.number])] });
+  await pages.sync();
+  const [, piano] = pages.view("personal").claims;
+  now += 60_000;
+  note("Zapamiętaj, że Kuba ma 6 lat.");
+  // The person removes the piano while the reader works. The reader then folds the pick-up into the removed text.
+  during = () => pages.withdraw(piano.id);
+  reply = ({ records: [r] }) => ({ remove: [{ number: 1, reason: "room" }],
+    add: [claim("Staś ma pianino w środy.", [1]), claim("Kuba ma 6 lat.", [r.number])] });
+  await pages.sync();
+  assert.deepEqual(pages.view("personal").claims.map(c => c.text), ["Odbierasz Stasia w piątki.", "Kuba ma 6 lat."]);
   assert.equal(pages.state("personal"), "current");
 });
 

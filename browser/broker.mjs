@@ -100,10 +100,11 @@ export function browserBroker(worker, manage) {
           request = { op, tab, as, generation, ref };
         } else if (op === "command") {
           const command = body.command;
-          if (!command || !["go", "point", "key", "sync", "attach", "strip", "inspect", "snapshot", "back",
-            "forward", "reload", "hover", "leave", "drag", "range", "find", "escape", "edit", "paste", "insert", "wheel"].includes(command.op))
-            return refused("request");
-          if (!owner && !["go", "point", "hover", "edit", "key", "sync", "inspect", "snapshot"].includes(command.op)) return refused("request");
+          const allowed = owner
+            ? ["go", "point", "key", "sync", "attach", "strip", "inspect", "snapshot", "back",
+              "forward", "reload", "hover", "leave", "drag", "range", "find", "escape", "edit", "paste", "insert", "wheel"]
+            : ["go", "point", "hover", "edit", "key", "sync", "inspect", "snapshot", "select", "wheel", "download"];
+          if (!command || !allowed.includes(command.op)) return refused("request");
           request = { op, tab, as, generation, ref, command: owner ? command : { ...command, metadataOnly: true } };
         } else return refused("request");
       }
@@ -120,11 +121,12 @@ export function browserBroker(worker, manage) {
       }
       if (meta.closed) generations.delete(tab);
       if (["control", "close", "settings", "open"].includes(op) || op === "command" && !meta.refused &&
-          ["go", "point", "key"].includes(request.command.op)) changed();
+          ["go", "point", "key", "select"].includes(request.command.op)) changed();
       const usable = () => valid() && (!meta.record ||
         generations.get(meta.record.tab) === meta.record.generation);
       if (!usable()) return refused("revoked");
-      if (!owner && body.command?.op !== "snapshot" && bytes?.length) return refused("incompatible");
+      if (!owner && !["snapshot", "download"].includes(request.command?.op) && bytes?.length)
+        return refused("incompatible");
       return { meta, bytes, valid: usable };
     }
     session.notify = serveBrowser(channel, live, handle, disconnect);

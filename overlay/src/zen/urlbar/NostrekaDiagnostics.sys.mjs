@@ -18,10 +18,10 @@ export function supportsDiagnostic(operation) {
   return ["waitFor", "hover", "setColorScheme", "evaluate"].includes(operation);
 }
 
-export async function diagnose({ item, actor, request, deadline, live }) {
+export async function diagnose({ item, actor, request, deadline, current }) {
   const { operation, input } = request;
   const check = () => {
-    if (!live(item) || item.actor !== actor || !actor.manager.isCurrentGlobal) fail(interrupted);
+    if (!current()) fail(interrupted);
     if (Date.now() >= deadline) fail(timeout);
   };
   check();

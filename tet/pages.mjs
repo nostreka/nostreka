@@ -57,7 +57,8 @@ Never write a claim about what they did not say, such as a missing name.
 If a record lists withdrawn claims, the person removed them from memory: never add them again from that
 record, in any wording. A record with review was read before and its claims are already kept: add only what the
 person asked to keep and is still missing, never again a fact the pages hold in any wording, and remove nothing.
-Use dates, including when older history arrives late. A correction retracts the mistaken attribution.
+Use dates, including when older history arrives late. A plan for a season, month or weekday without a year
+("latem", "w czerwcu") means the next one after its record's date. A correction retracts the mistaken attribution.
 When the person retracts a memory, remove it. The quoted old claim is not new evidence.
 If a record has "corrects", it targets only the claim with that id, even if another has identical
 wording. If that id is gone, ignore the correction.

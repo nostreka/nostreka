@@ -24,7 +24,7 @@ function sidebar(restored = new Promise(() => {})) {
   const catalog = { account: "home", threadSpaces: { [key]: "personal" }, assignments: [],
     spaces: [{ id: "personal", name: "Personal", visibleToOthers: true }] };
   const context = { catalog, catalogPending: false, hostFor: id => remotes.get(id), hostRoutes: new Set(["route"]),
-    viewOrigin: "local", sync: {}, browserStopped() {}, Services: { locale: { requestedLocale: "en" },
+    viewOrigin: "local", sync: {}, browserStopped() {}, browserParent() {}, Services: { locale: { requestedLocale: "en" },
       obs: { addObserver() {}, notifyObservers() {} }, prefs: { deleteBranch() {} } }, PathUtils: { join() {} },
     catalogTopic: "", hostsTopic: "", statusTopic: "", guidanceRevokedTopic: "", SessionStore: { promiseAllWindowsRestored: restored,
       setCustomTabValue(tab, key, value) { tab.saved = value; }, getCustomTabValue: tab => tab.saved } };
@@ -887,8 +887,13 @@ test("agent conversations require matching lineage and keep provider children re
 test("Threads Clear only takes idle, read threads without a pending draft", () => {
   const { api, owner, parent, child } = sidebar();
   const thread = owner.threads.get("parent");
+  const browser = parent.ownerDocument.defaultView.gBrowser;
+  browser.selectedTab = {};
   assert.equal(api.canClearThread(parent), true);
-  for (const [object, key] of [[parent, "selected"], [child, "selected"], [thread, "pinned"], [thread, "unread"],
+  browser.selectedTab = child;
+  assert.equal(api.canClearThread(parent), false, "selected child");
+  browser.selectedTab = {};
+  for (const [object, key] of [[parent, "selected"], [thread, "pinned"], [thread, "unread"],
     [thread, "activeRunId"], [thread, "pendingRuntimeRequest"], [thread, "runningSubagentCount"],
     [api.viewFor(parent), "sealedDraft"], [api.viewFor(parent), "sealedPending"]]) {
     object[key] = true;

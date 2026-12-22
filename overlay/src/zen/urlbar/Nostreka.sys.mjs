@@ -2,6 +2,7 @@
 
 import { PrivateBrowsingUtils } from "resource://gre/modules/PrivateBrowsingUtils.sys.mjs";
 import { WebChannel } from "resource://gre/modules/WebChannel.sys.mjs";
+import { SessionHistory } from "resource://gre/modules/sessionstore/SessionHistory.sys.mjs";
 import { SessionStore } from "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs";
 import {
   allHosts,
@@ -2644,13 +2645,21 @@ function closeSettled(owner, thread, { includeInspectors = false, skipSessionSto
 // Keep a snapshot for batches larger than the user's Recently Closed limit.
 function tabUndo(win, tab) {
   const id = tab.id;
-  const state = SessionStore.getTabState(tab);
-  const userContextId = tab.userContextId;
+  const state = JSON.parse(SessionStore.getTabState(tab));
+  // The SessionStore cache can still be empty after a recent navigation.
+  const context = tab.linkedBrowser.browsingContext;
+  if (!tab.hasAttribute("pending") && context?.sessionHistory?.count) {
+    const { entries, index } = SessionHistory.collectFromParent(context.currentURI.spec, true, context.sessionHistory);
+    Object.assign(state, { entries, index });
+  }
+  const tabIndex = tab.index;
   return () => {
     if (win.document.getElementById(id)) return;
     const closed = SessionStore.getClosedTabDataForWindow(win).find(row => row.state.zenSyncId === id);
     if (closed && SessionStore.undoCloseById(closed.closedId, false, win)) return;
-    const restored = win.gBrowser.addTrustedTab("about:blank", { inBackground: true, userContextId });
+    const restored = win.gBrowser.addTrustedTab(null, {
+      skipLoad: true, tabIndex, userContextId: state.userContextId, zenWorkspaceId: state.zenWorkspace,
+    });
     willReopen(restored);
     SessionStore.setTabState(restored, state);
   };
@@ -2674,8 +2683,9 @@ function canClearThread(tab) {
       view.sealedDraft || view.sealedPending || view.sending || view.resuming || closing.has(view)) return false;
   if (!view.threadId) return true;
   const thread = threadFor(view);
+  const selected = tab.ownerDocument.defaultView.gBrowser.selectedTab;
   return !!thread && !thread.pinned && !thread.unread && !status(thread) &&
-    !threadChildren(tab).some(child => child.selected);
+    !!selected && !belongsTo(viewFor(selected), view) && browserParent(selected) !== tab;
 }
 
 function clearThread(win, tab) {
@@ -2698,7 +2708,6 @@ function clearThread(win, tab) {
   win.gBrowser.removeTab(tab, options);
   if (tab.closing || !tab.isConnected) showUndo(win, undo);
 }
-
 
 function canSettle(owner, thread) {
   return owner?.ready && thread && !thread.readOnly && !thread.recipient && owner.threadMenu?.operate !== false;

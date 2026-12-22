@@ -32,7 +32,7 @@ function sidebar(restored = new Promise(() => {})) {
   context.allHosts = () => [...remotes.values()];
   context.createTetBrowser = runInNewContext(chrome("Tet") + "\ncreateTetBrowser");
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, viewFor, mark, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
-    " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, holdsClose, canClearThread, showWork, refreshWork, tetView, persist, sessions," +
+    " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, canStopOnSettle, canClearThread, showWork, refreshWork, tetView, persist, sessions," +
     " handle, bound, page, release })", context);
   const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
     callbacks: { ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
@@ -1068,9 +1068,13 @@ test("Threads Clear only takes idle, read threads without a pending draft", () =
   }
   Object.assign(thread, { pendingBackgroundTasks: [true], workState: "", holdsCompletion: false });
   assert.equal(api.canClearThread(parent), false, "an unawaited server still prevents bulk Clear");
-  assert.equal(api.holdsClose(thread), false, "the server accepts an explicit settlement");
-  thread.holdsCompletion = true;
-  assert.ok(api.holdsClose(thread));
+  assert.equal(api.holdClose(parent, {}), true, "quick close cannot terminate a command");
+  assert.ok(api.canStopOnSettle(thread), "explicit settlement can stop an unawaited server");
+  for (const key of ["holdsCompletion", "activeRunId", "pendingRuntimeRequest", "runningSubagentCount"]) {
+    thread[key] = true;
+    assert.ok(!api.canStopOnSettle(thread), key);
+    thread[key] = false;
+  }
   delete thread.pendingBackgroundTasks;
   owner.ready = false;
   assert.equal(api.canClearThread(parent), false);

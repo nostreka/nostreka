@@ -393,7 +393,7 @@
       display: none !important;
     }
     &[nostreka-unloading] .tab-reset-button { opacity: 0 !important; }
-    &[pending]:not([nostreka-thread]) {
+    &[pending]:not([nostreka-view], [nostreka-child]) {
       & .tab-icon-stack { opacity: .45; filter: saturate(.3); }
       & .tab-label { color: var(--dim); }
     }

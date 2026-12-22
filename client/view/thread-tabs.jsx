@@ -116,11 +116,10 @@ function TabRow({ tab, native, open, remove, status }) {
   return <div className="tab-row row">
     <button className="grow" title={tab.position?.path || (label ? title + " · " + label : title)} aria-description={label}
       onClick={event => run(event.currentTarget, () => open(tab))}>
-      <Icon /><span className="truncate grow" style={tab.unread ? { fontWeight: 680 } : undefined}>{title}</span>
+      <Icon /><span className="truncate grow">{title}</span>
       {tab.pinned && <Pin aria-label={t("Pinned", "Przypięta")} />}
       {tab.kind === "changes" && <Counts item={{ additions: tab.plus, deletions: tab.minus }} />}
-      {Status && <span className="agent-state"><Status className={style} aria-label={label} />
-        {tab.unread && <span className="tab-attention" aria-label={t("Unread", "Nieprzeczytane")} />}</span>}
+      {Status && <Status className={style} aria-label={label} />}
       {tab.attention && <span className="tab-attention" aria-label={t("Needs attention", "Wymaga uwagi")} />}
     </button>
     {native && !tab.job && (tab.kind !== "agent" || tab.childId) &&

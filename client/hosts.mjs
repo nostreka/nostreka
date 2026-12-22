@@ -119,7 +119,8 @@ function summary(thread, host, workState) {
     !thread.lineage?.workflowStep && thread.lineage?.relationshipToParent === "subagent";
   const personal = personalState(host, thread);
   const tasks = thread.pendingBackgroundTasks ?? [];
-  const personalWork = workState === "background" && !viewer(host) && !thread.ownerSubject && !thread.sharedWith?.length;
+  const personalWork = tasks.length && (!workState || workState === "background") &&
+    !viewer(host) && !thread.ownerSubject && !thread.sharedWith?.length;
   const approval = pendingRuntimeRequest && pendingRuntimeRequest.kind !== "user_input";
   const woke = approval || thread.pendingGuestMessageCount ||
     tasks.some(task => task.needsUserAction && time(task.needsUserActionAt) > time(personal?.snoozedAt)) ||
@@ -143,8 +144,9 @@ function summary(thread, host, workState) {
     workState,
     ...(tasks.length && { holdsCompletion: tasks.some(holdsCompletion) }),
     pendingBackgroundTasks: tasks.length ? [true] : [],
-    ...(workState === "background" && { lastRunEnded: time(thread.latestRunCompletedAt),
-      backgroundDescription: personalWork ? tasks.find(t => t.description && holdsCompletion(t))?.description : undefined }),
+    ...(workState === "background" && { lastRunEnded: time(thread.latestRunCompletedAt) }),
+    ...(personalWork && { backgroundDescription: tasks.find(t => t.description &&
+      (!workState || holdsCompletion(t)))?.description }),
     nested: !!(thread.delegatedFrom || thread.lineage?.relationshipToParent === "subagent" ||
       thread.lineage?.sideChat || thread.lineage?.workflowStep),
     lastMessageId: latestVisibleMessage?.id, lastRole: latestVisibleMessage?.role,

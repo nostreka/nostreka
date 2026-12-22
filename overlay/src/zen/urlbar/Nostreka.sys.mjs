@@ -420,7 +420,7 @@ function status(thread) {
 
 // Settling detaches the provider. Unawaited commands and monitors do not hold it,
 // but still protect the thread from bulk Clear, moves and archival.
-function holdsClose(thread) {
+function blocksSettlement(thread) {
   return thread.activeRunId || thread.pendingRuntimeRequest ||
     (thread.holdsCompletion ?? thread.pendingBackgroundTasks?.length);
 }
@@ -589,8 +589,10 @@ function mark(tab) {
   notice(tab, owner, state === "offline" && (!viewOrigin || !owner || owner.denied || owner.setup || missingDraftProject(view, owner)));
   if (state) tab.setAttribute("nostreka-status", state);
   else tab.removeAttribute("nostreka-status");
-  setCloseHeld(tab, keepVisible(tab) && (view.sending || (canSettle(owner, thread) && holdsClose(thread))), state);
-  const description = describeThread(tab, state, thread, !hidden && !view.shared && (!space || space.id === "personal"), unread,
+  const personal = !hidden && !view.shared && (!space || space.id === "personal");
+  setCloseHeld(tab, keepVisible(tab) && (view.sending || (canSettle(owner, thread) && busy(thread))), state,
+    !view.sending && thread, personal);
+  const description = describeThread(tab, state, thread, personal, unread,
     state === "offline" && (owner?.setup ||
       (missingDraftProject(view, owner)
         ? "Project unavailable"
@@ -2029,7 +2031,6 @@ function markThreadTab(tab, view, owner, item, hidden, space) {
   const unavailable = !item && !owner?.offlineTimer;
   const child = kind === "agent" && item && owner.threads.get(item.childId);
   const state = unavailable ? "offline" : child?.workState ?? (item?.live ? (item.status === "waiting" ? "waiting" : "running") : "");
-  tab.toggleAttribute("nostreka-unread", !!child?.unread);
   if (state) tab.setAttribute("nostreka-status", state);
   else tab.removeAttribute("nostreka-status");
   notice(tab, owner, unavailable);
@@ -2040,7 +2041,7 @@ function markThreadTab(tab, view, owner, item, hidden, space) {
     if (task) title = task.title;
     else hidden = true;
   }
-  describeThread(tab, state, child, !hidden && !view.shared && (!space || space.id === "personal"), child?.unread,
+  describeThread(tab, state, child, !hidden && !view.shared && (!space || space.id === "personal"), false,
     unavailable && (owner?.name || view.hostName || "Host") +
       (owner?.denied ? " · Access denied" : owner?.ready || hidden ? " · Unavailable" : " · Offline"));
   if (item?.kind === "changes") {
@@ -2766,7 +2767,7 @@ export function keepVisible(tab) {
 }
 
 function closeSettled(owner, thread, { includeInspectors = false, skipSessionStore = false } = {}) {
-  if (!owner.ready || holdsClose(thread)) return;
+  if (!owner.ready || blocksSettlement(thread)) return;
   endBrowserAccess(thread.id, owner);
   for (const win of windows) {
     for (const other of tabs(win)) {
@@ -2858,18 +2859,34 @@ function canSettle(owner, thread) {
   return owner?.ready && thread && !thread.readOnly && !thread.recipient && owner.threadMenu?.operate !== false;
 }
 
-function setCloseHeld(tab, held, state) {
+// Detaching the provider can kill even an unawaited command. Only the explicit
+// menu action may do that, never a quick close or bulk Clear.
+function canStopOnSettle(thread) {
+  return thread.pendingBackgroundTasks?.length && !blocksSettlement(thread) && !thread.runningSubagentCount && !thread.workState;
+}
+
+function setCloseHeld(tab, held, state, thread, personal) {
   const button = tab.closeButton;
   if (!button || (!held && !button.hasAttribute("aria-disabled"))) return;
   if (held) {
+    // Fluent translates newly inserted tabs asynchronously and would overwrite this tooltip.
+    button.removeAttribute("data-l10n-id");
     button.setAttribute("aria-disabled", "true");
     const pl = /^pl\b/i.test(Services.locale.requestedLocale);
+    if (thread && canStopOnSettle(thread)) {
+      const name = (personal && thread.backgroundDescription) || (pl ? "Polecenie" : "A command");
+      button.setAttribute("tooltiptext", pl
+        ? `${name} nadal działa. Aby je zatrzymać, kliknij prawym przyciskiem i wybierz „Dokończ wątek i zatrzymaj polecenie”.`
+        : `${name} is still running. To stop it, right-click and choose “Settle thread and stop its command”.`);
+      return;
+    }
     button.setAttribute("tooltiptext", state === "background"
       ? (pl ? "W tle nadal trwa zadanie" : "A task is still running in the background")
       : (pl ? "Wątek nadal pracuje lub czeka na Ciebie" : "This thread is working or waiting for you"));
   } else {
     button.removeAttribute("aria-disabled");
     button.removeAttribute("tooltiptext");
+    button.setAttribute("data-l10n-id", "tabbrowser-close-tabs-button");
   }
 }
 
@@ -2880,8 +2897,8 @@ export function holdClose(tab, options, onSettled) {
   const thread = threadFor(view);
   if (view.sending) return true;
   if (!canSettle(owner, thread)) return false;
-  if (view.inspecting && !holdsClose(thread)) return false;
-  if (view.resuming || holdsClose(thread) || closing.has(view)) return true;
+  if (view.inspecting && !busy(thread)) return false;
+  if (view.resuming || busy(thread) || closing.has(view)) return true;
   // The command can be acknowledged before the shell reports the settlement.
   // Wait for that event so even an immediate Undo sees the correct state.
   closing.set(view, { tab, options, onSettled });
@@ -3470,7 +3487,16 @@ function installThreadMenu(win, locale) {
       if (edit) {
         if (settledAt) action(section, pl ? "Cofnij dokończenie wątku" : "Un-settle thread",
           () => send("thread.unsettle", { reason: "user" }));
-        else action(section, pl ? "Dokończ wątek" : "Settle thread", () => send("thread.settle"), !idle);
+        else {
+          const stop = canStopOnSettle(thread);
+          const label = stop ? (pl ? "Dokończ wątek i zatrzymaj polecenie" : "Settle thread and stop its command")
+            : (pl ? "Dokończ wątek" : "Settle thread");
+          action(section, label, () => {
+            const latest = owner.threads.get(threadId);
+            if ((busy(latest) || latest.runningSubagentCount) && !(stop && canStopOnSettle(latest))) throw new Error("Conversation changed");
+            return send("thread.settle");
+          }, !idle && !stop);
+        }
       }
       if (Date.parse(thread.snoozedUntil) > Date.now()) {
         action(section, pl ? "Wybudź wątek" : "Wake thread", () => organize("thread.unsnooze", { reason: "user" }));

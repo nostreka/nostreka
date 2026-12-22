@@ -877,8 +877,19 @@ nostreka-files {
   color: light-dark(#171c24, #edf1fa);
 }
 #nostreka-tet-browser {
+  display: grid;
+  overflow: clip;
   width: min(400px, 100% - 16px);
   height: min(560px, 100% - 16px);
+}
+#nostreka-tet-browser > browser, .browserStack > .nostreka-helper-view {
+  grid-area: 1 / 1;
+  min-width: 0;
+  min-height: 0;
+}
+.nostreka-helper-view {
+  z-index: 1;
+  background: light-dark(white, #12151b);
 }
 :root:is([inDOMFullscreen], [customizing]) :is(#nostreka-tet-browser, #nostreka-tet-prompt),
 #nostreka-tet-prompt[hidden], #nostreka-tet-browser[hidden] {

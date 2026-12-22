@@ -29,8 +29,10 @@ function sidebar(restored = new Promise(() => {})) {
     catalogTopic: "", hostsTopic: "", statusTopic: "", guidanceRevokedTopic: "", SessionStore: { promiseAllWindowsRestored: restored,
       setCustomTabValue(tab, key, value) { tab.saved = value; }, getCustomTabValue: tab => tab.saved } };
   context.allHosts = () => [...remotes.values()];
+  context.createTetBrowser = runInNewContext(chrome("Tet") + "\ncreateTetBrowser");
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, viewFor, mark, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
-    " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, showWork, refreshWork, tetView, persist, sessions })", context);
+    " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, showWork, refreshWork, tetView, persist, sessions," +
+    " handle, bound, page, release })", context);
   const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
     callbacks: { ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
     loaded: true, usingConnect: false, verified: null, selectedHome: null, broker() {} };
@@ -79,8 +81,108 @@ function sidebar(restored = new Promise(() => {})) {
   }
   const event = (event, denied) => receive({ event, denied, environmentId: "host", routeId: "route",
     projects: [...owner.projects.values()], threads: [...owner.threads.values()] });
-  return { api, owner, catalog, context, key, ref, parent, child, add, layout, parentOf, toggle, restart, event, connectRoutes };
+  return { api, owner, catalog, context, key, ref, parent, child, add, layout, parentOf, toggle, restart, event, connectRoutes, node };
 }
+
+// Full conversation must keep Tet mounted and a helper's draft separate, even when a legacy tab exists.
+test("Tet opens a helper in place and returns without adding or selecting a tab", async () => {
+  const { api, context, owner, parent, catalog, key, ref, add, node } = sidebar();
+  const win = parent.ownerDocument.defaultView;
+  const prefs = new Map();
+  context.Services.prefs = { getStringPref: (key, fallback) => prefs.get(key) ?? fallback,
+    setStringPref: (key, value) => prefs.set(key, value), clearUserPref: key => prefs.delete(key) };
+  let nextId = 0;
+  context.Services.uuid = { generateUUID: () => "{" + ++nextId + "}" };
+  context.Services.io = { newURI: url => url };
+  context.Services.scriptSecurityManager = { getSystemPrincipal() {} };
+  context.readLocal = JSON.parse;
+  context.protectLocal = JSON.stringify;
+  context.guidanceAccess = () => null;
+  context.ensureClient = () => {};
+  catalog.homeEnvironmentId = owner.environmentId;
+  catalog.history = [];
+  catalog.hiddenHelpers = { [key]: true };
+  const tab = add(api.tetView(owner));
+  parent.closing = true;
+  parent.linkedBrowser.focus = () => assert.fail("focused a legacy helper tab");
+  win.gBrowser.selectedTab = tab;
+  win.gBrowser.getTabForBrowser = browser => [tab, parent].find(t => t.linkedBrowser === browser);
+  win.gBrowser.addTrustedTab = () => assert.fail("opened a browser tab");
+  const stack = { children: [], append(child) { this.children.push(child); }, get child() { return this.children.at(-1); } };
+  win.document.createXULElement = () => ({ ...node(), isConnected: true, ownerDocument: win.document, focus() {},
+    parentNode: stack, remove() { assert.equal(stack.children.pop(), this); }, loadURI(url) { this.url = url; } });
+  function connect(browser, view) {
+    const principal = { originNoSuffix: "local", originAttributes: {}, equals: other => other === principal };
+    const document = { documentPrincipal: principal, documentURI: { specIgnoringRef: api.page(view) } };
+    const browsingContext = { currentWindowGlobal: document, embedderElement: browser };
+    browsingContext.top = browsingContext;
+    Object.assign(browser, { ownerDocument: win.document, browsingContext });
+    const entry = { ...api.bound(browser), context: { browsingContext, principal }, document };
+    api.sessions.set(view.id, entry);
+    return entry;
+  }
+  win.document.defaultView = win;
+  Object.assign(tab.linkedBrowser, { parentNode: stack, focus() {} });
+  const tet = connect(tab.linkedBrowser, Object.assign(api.viewFor(tab), { id: "tet" }));
+  context.broker = async (method, data) => {
+    if (method === "open") return data.mode === "tet" ? { mode: "tet", matters: [{ thread: ref }] } :
+      { mode: "thread", threadId: data.threadId, parentThreadId: data.parentThreadId, nativeTabs: true };
+    if (method === "close") return;
+    assert.equal(data.method, "reference");
+    return { ref: data.params.ref };
+  };
+  await api.handle(tet, "ready", {});
+  await api.handle(tet, "draft", { text: "for Tet" });
+  const open = async () => {
+    await api.handle(tet, "openRef", { ref: { ...ref, source: "seszat" } });
+    assert.equal(win.gBrowser.selectedTab, tab);
+    assert.ok(stack.child);
+    const helper = connect(stack.child, api.bound(stack.child).view);
+    const state = await api.handle(helper, "ready", {});
+    assert.equal(state.threadId, ref.threadId);
+    assert.equal(state.backToTet, true);
+    assert.equal(state.nativeTabs, false);
+    return { helper, state };
+  };
+  const { helper, state } = await open();
+  assert.equal(state.draft.text, "");
+  await api.handle(helper, "draft", { text: "for helper" });
+  await api.handle(helper, "openThreadTab", { tab: { kind: "agent", childId: "child" } });
+  const agent = connect(stack.child, api.bound(stack.child).view);
+  const nested = await api.handle(agent, "ready", {});
+  assert.equal(nested.parentThreadId, ref.threadId);
+  assert.equal(nested.backToTet, false);
+  await api.handle(agent, "openThreadTab", { tab: null });
+  assert.equal(stack.child, helper.browser);
+  await api.handle(helper, "openTet", {});
+  assert.equal(stack.child, undefined);
+  assert.equal(api.sessions.size, 1);
+  assert.equal(api.viewFor(tab), tet.view);
+  assert.equal(JSON.parse(tet.view.sealedDraft).text, "for Tet");
+  parent.closing = false;
+  delete catalog.hiddenHelpers[key];
+  assert.equal((await open()).state.draft.text, "for helper");
+  catalog.hiddenHelpers[key] = true;
+  const previous = structuredClone(catalog);
+  catalog.hiddenHelpers[key] = false;
+  catalog.assignments.push({ ref, spaceId: "personal", helper: { added: true } });
+  api.refreshWork(previous);
+  assert.equal(stack.child, undefined);
+  parent.linkedBrowser.focus = () => {};
+  await api.handle(tet, "openRef", { ref: { ...ref, source: "seszat" } });
+  assert.equal(win.gBrowser.selectedTab, parent);
+  const chat = connect(parent.linkedBrowser, Object.assign(api.viewFor(parent), { id: "chat" }));
+  const added = await api.handle(chat, "ready", {});
+  assert.equal(added.draft.text, "for helper");
+  assert.equal(added.backToTet, undefined);
+  assert.equal(JSON.parse(parent.saved).sealedDraft, chat.view.sealedDraft);
+  assert.deepEqual([...prefs.keys()], ["nostreka.tetDraft.user.host.personal"]);
+  api.release(chat.view);
+  api.release(tet.view);
+  assert.equal(stack.child, undefined);
+  assert.equal(api.sessions.size, 0);
+  assert.equal(parent.closing, false);
+});
 
 // A restored or duplicated Tet tab must not revive an old draft or lose the popover’s pending send.
 test("Tet tabs restore the one home draft without storing a copy in SessionStore", () => {

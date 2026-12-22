@@ -4,6 +4,15 @@ import { Tet } from "./NostrekaTetAvatar.sys.mjs";
 
 const fullPref = "nostreka.tetFullView";
 
+export function createTetBrowser(doc, label) {
+  const browser = doc.createXULElement("browser");
+  browser.setAttribute("aria-label", label);
+  browser.setAttribute("type", "content");
+  for (const name of ["remote", "maychangeremoteness", "nodefaultsrc", "disableglobalhistory", "disablefullscreen"])
+    browser.setAttribute(name, "true");
+  return browser;
+}
+
 export function installTet(win, button, { locale, created, removed, opened, currentTab, focusFull, closeBar }) {
   const doc = win.document;
   const area = doc.getElementById("zen-tabbox-wrapper");
@@ -25,6 +34,7 @@ export function installTet(win, button, { locale, created, removed, opened, curr
   area.append(prompt);
 
   let browser = null;
+  let popup;
   let previousFocus = null;
   let waiting = false;
   let avatar, small;
@@ -60,10 +70,10 @@ export function installTet(win, button, { locale, created, removed, opened, curr
   }
 
   function position() {
-    const popup = prompt.hidden ? browser : prompt;
-    if (!popup || popup.hidden) return;
+    const panel = prompt.hidden ? popup : prompt;
+    if (!panel || panel.hidden) return;
     const top = button.getBoundingClientRect().top - area.getBoundingClientRect().top;
-    popup.style.top = Math.max(8, Math.min(top, area.clientHeight - popup.offsetHeight - 8)) + "px";
+    panel.style.top = Math.max(8, Math.min(top, area.clientHeight - panel.offsetHeight - 8)) + "px";
   }
 
   function status(state) {
@@ -82,7 +92,7 @@ export function installTet(win, button, { locale, created, removed, opened, curr
       topic: state.running ? state.topic : state.job, job: !!state.job, failed: state.failed };
     express();
     if (button.hidden || !state.waiting) prompt.hidden = true;
-    else if (!waiting && (!browser || browser.hidden) && button.getAttribute("aria-current") !== "true") {
+    else if (!waiting && (!popup || popup.hidden) && button.getAttribute("aria-current") !== "true") {
       prompt.hidden = false;
       position();
     }
@@ -91,17 +101,12 @@ export function installTet(win, button, { locale, created, removed, opened, curr
 
   function prepare() {
     if (!browser) {
-      browser = doc.createXULElement("browser");
-      browser.hidden = true;
-      browser.id = "nostreka-tet-browser";
-      browser.setAttribute("aria-label", "Tet");
-      browser.setAttribute("type", "content");
-      browser.setAttribute("remote", "true");
-      browser.setAttribute("maychangeremoteness", "true");
-      browser.setAttribute("nodefaultsrc", "true");
-      browser.setAttribute("disableglobalhistory", "true");
-      browser.setAttribute("disablefullscreen", "true");
-      area.append(browser);
+      popup = doc.createXULElement("stack");
+      popup.hidden = true;
+      popup.id = "nostreka-tet-browser";
+      browser = createTetBrowser(doc, "Tet");
+      popup.append(browser);
+      area.append(popup);
       created(browser);
     }
     return browser;
@@ -109,7 +114,7 @@ export function installTet(win, button, { locale, created, removed, opened, curr
 
   function open() {
     if (signal.aborted) return;
-    if (!browser || browser.hidden) {
+    if (!popup || popup.hidden) {
       const active = doc.activeElement;
       previousFocus =
         active === doc.body || active === doc.documentElement || prompt.contains(active)
@@ -120,19 +125,19 @@ export function installTet(win, button, { locale, created, removed, opened, curr
     button.setAttribute("aria-controls", "nostreka-tet-browser");
     button.setAttribute("aria-expanded", "true");
     prepare();
-    browser.hidden = false;
+    popup.hidden = false;
     position();
-    browser.docShellIsActive = true;
-    browser.focus();
+    popup.lastElementChild.docShellIsActive = true;
+    popup.lastElementChild.focus();
     opened(browser);
     express();
   }
 
   function dismiss() {
-    if (!browser || browser.hidden) return;
-    const restore = doc.activeElement === browser;
-    browser.hidden = true;
-    browser.docShellIsActive = false;
+    if (!popup || popup.hidden) return;
+    const restore = popup.contains(doc.activeElement);
+    popup.hidden = true;
+    for (const child of popup.children) child.docShellIsActive = false;
     button.removeAttribute("aria-controls");
     button.setAttribute("aria-expanded", "false");
     express();
@@ -164,7 +169,7 @@ export function installTet(win, button, { locale, created, removed, opened, curr
     if (full(tab)) {
       dismiss();
       focusFull(tab);
-    } else if (browser && !browser.hidden) dismiss();
+    } else if (popup && !popup.hidden) dismiss();
     else open();
   }
 
@@ -180,8 +185,8 @@ export function installTet(win, button, { locale, created, removed, opened, curr
       if (!event.repeat) button.click();
     } else if (event.key === "Escape" && !event.ctrlKey && !event.metaKey) {
       // The remote client handles its own dialogs before requesting dismissal.
-      if (event.target === browser) return;
-      if (browser && !browser.hidden) {
+      if (popup?.contains(event.target)) return;
+      if (popup && !popup.hidden) {
         event.preventDefault();
         event.stopPropagation();
         dismiss();
@@ -200,7 +205,7 @@ export function installTet(win, button, { locale, created, removed, opened, curr
     prompt.remove();
     if (browser) {
       removed(browser);
-      browser.remove();
+      popup.remove();
       browser = null;
     }
     previousFocus = null;
@@ -229,7 +234,7 @@ export function installTet(win, button, { locale, created, removed, opened, curr
   win.addEventListener(
     "mousedown",
     (event) => {
-      if (event.target !== browser && !button.contains(event.target)) dismiss();
+      if (!popup?.contains(event.target) && !button.contains(event.target)) dismiss();
     },
     { capture: true, signal }
   );

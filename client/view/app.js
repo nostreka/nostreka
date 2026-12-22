@@ -24,10 +24,15 @@ let cleared = false;
 let pendingState, pendingDraft, pendingComment;
 
 document.addEventListener("keydown", event => {
-  if (!event.defaultPrevented && previous?.tetPopover && event.key === "Escape" && !event.isComposing && !document.querySelector("dialog[open]")) {
-    event.preventDefault();
-    request("dismiss").catch(report);
-  }
+  if (event.key !== "Escape" || event.isComposing || !(previous?.tetPopover || previous?.backToTet) ||
+      document.querySelector("dialog[open]")) return;
+  // ProseMirror prevents Escape in the draft. Suggestions and previews stop propagation themselves.
+  if (event.defaultPrevented && !(previous.backToTet && event.target.closest("#draft:not([aria-controls])"))) return;
+  event.preventDefault();
+  if (previous.backToTet) {
+    view.flushDraft();
+    request("openTet", { spaceId: previous.spaceId }).catch(report);
+  } else request("dismiss").catch(report);
 });
 
 let guidance, resumeGuidance, pendingSettings;
@@ -168,6 +173,7 @@ subscribe(event => {
     if (event.type === "draft") pendingDraft = event.draft;
     if (event.type === "threadTabComment") pendingComment = event;
   } else if (event.type === "state") receive(event.state);
+  else if (event.type === "helperUnavailable") report(new Error(t("Couldn’t open this conversation.", "Nie udało się otworzyć rozmowy.")));
   else if (event.type === "integrationSettings") integrationDialog(previous.spaces, event.id);
   else if (event.type === "guidanceSettings") {
     if (!guidance && previous?.loading) pendingSettings = true;

@@ -12,7 +12,6 @@ const Links = createContext(null);
 
 function MissingFile({ position, links, close }) {
   const { path } = position;
-  const current = !path.startsWith("attachment:") && links.canRead(links.source);
   const row = useRef(null);
   useEffect(() => {
     row.current.querySelector("button")?.focus({ preventScroll: true });
@@ -26,14 +25,10 @@ function MissingFile({ position, links, close }) {
       <small>{links.offline ? t("Reconnect to open files.", "Połącz się ponownie, żeby otworzyć pliki.") :
         t("No copy in this reply.", "Brak kopii w odpowiedzi.")}</small>
     </span>
-    {(current || links.askFile) && <div className="row file-actions">
-      {links.askFile && <button className="accent" type="button" onClick={() => {
+    {links.askFile && <div className="row file-actions">
+      <button className="accent" type="button" onClick={() => {
         if (links.askFile(path)) close(false);
-      }}>{t("Ask for file", "Poproś o plik")}</button>}
-      {current && <button className="secondary" type="button" title={path} onClick={() => {
-        close();
-        links.openCurrent(position);
-      }}><span className="truncate">{t("Open on ", "Otwórz · ") + links.host}</span></button>}
+      }}>{t("Ask for file", "Poproś o plik")}</button>
     </div>}
     <div className="row file-tools">
       <CopyText text={path} label={t("Copy path", "Kopiuj ścieżkę")} />
@@ -112,7 +107,8 @@ function target(href, links) {
     try { position.anchor = decodeURIComponent(hash); } catch { return; }
   }
   return { position, action: event => {
-    if (links.source?.currentPath && !decoded.startsWith("attachment:") && links.canRead(links.source)) {
+    const onHost = !decoded.startsWith("attachment:") && links.canRead(links.source);
+    if (onHost && links.source.currentPath) {
       const base = links.source.currentPath;
       const path = /^(?:\/|~\/)/.test(decoded) ? position.path : base.slice(0, base.lastIndexOf("/") + 1) + position.path;
       return links.openCurrent({ ...position, path, fromDisk: true });
@@ -122,6 +118,7 @@ function target(href, links) {
       const named = !decoded.startsWith("attachment:") && position.path !== file.id;
       return links.openFile(file, false, named ? position : undefined);
     }
+    if (onHost) return links.openCurrent(position);
     links.missing({ position, origin: event.currentTarget });
   } };
 }

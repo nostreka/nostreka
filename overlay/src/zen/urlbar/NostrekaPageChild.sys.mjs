@@ -2,17 +2,36 @@
 import { pageDiagnostic, pageErrors, stopDiagnostics, supportsDiagnostic } from "./NostrekaDiagnostics.sys.mjs";
 
 const inputs = ["pointerdown", "keydown", "pagehide"];
+const maxControls = 150;
 const controls =
-  "a[href],button,input,textarea,select,summary,[role=button],[role=link],[role=tab],[role=checkbox]";
+  "a[href],button,input,textarea,select,summary,[role=button],[role=link],[role=tab],[role=checkbox]," +
+  "[role=textbox],[contenteditable]:not([contenteditable=false i])";
 const visible = (el) =>
   el.isConnected &&
   !el.closest("[inert],[hidden]") &&
   el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
   el.getClientRects().length;
+const editingHost = (el) => el.isContentEditable && !el.parentElement?.isContentEditable;
 const editable = (el) =>
-  el?.localName === "textarea" ||
-  (el?.localName === "input" &&
+  editingHost(el) ||
+  el.localName === "textarea" ||
+  (el.localName === "input" &&
     ["text", "search", "email", "url", "tel", "number"].includes(el.type));
+
+function typeInEditor(el, { clear, text }) {
+  const doc = el.ownerDocument;
+  if (doc.activeElement !== el) return false;
+  const selection = doc.getSelection();
+  if (clear) selection.selectAllChildren(el);
+  else {
+    // Append inside the last paragraph, before an editor's trailing placeholder break.
+    let end = el;
+    while (end.lastChild?.isContentEditable && end.lastChild.localName !== "br") end = end.lastChild;
+    selection.collapse(end, end.childNodes.length - (end.lastChild?.localName === "br" ? 1 : 0));
+  }
+  // Gecko edits the selection as plain text and sends beforeinput/input to the editor.
+  return doc.execCommand("insertText", false, text);
+}
 
 function visibleText(root, limit) {
   if (!root || !visible(root)) return "";
@@ -43,11 +62,12 @@ function visibleText(root, limit) {
 // the agent saw, even when the page reorders them.
 export class NostrekaPageChild extends JSWindowActorChild {
   #grant;
+  #agentKeys = new WeakSet();
   #refs = new Map();
   #next = 0;
 
   handleEvent(event) {
-    if (!event.isTrusted || !this.#grant) return;
+    if (!event.isTrusted || this.#agentKeys.has(event) || !this.#grant) return;
     if (event.type !== "pagehide" && !this.#grant.control) return;
     const { id } = this.#grant;
     this.#stop();
@@ -64,24 +84,36 @@ export class NostrekaPageChild extends JSWindowActorChild {
 
   #snapshot() {
     this.#refs.clear();
-    const lines = [];
+    const inView = [], outside = [];
+    const { innerWidth, innerHeight } = this.contentWindow;
+    // Keep the current scroll position usable even after a long message history.
     for (const el of this.document.querySelectorAll(controls)) {
       if (!visible(el) || ["password", "file", "hidden"].includes(el.type)) continue;
+      const { top, right, bottom, left } = el.getBoundingClientRect();
+      if (bottom > 0 && right > 0 && top < innerHeight && left < innerWidth) inView.push(el);
+      else if (outside.length < maxControls) outside.push(el);
+      if (inView.length === maxControls) break;
+    }
+    const lines = [];
+    for (const el of inView.concat(outside.slice(0, maxControls - inView.length))) {
       const ref = `e${this.manager.innerWindowId}-${++this.#next}`;
       this.#refs.set(ref, el);
+      const editor = editingHost(el);
       const name =
         el.getAttribute("aria-label") ||
         visibleText(el.labels?.[0], 160) ||
+        el.getAttribute("aria-placeholder") ||
         visibleText(el, 160) ||
         el.placeholder ||
         el.title ||
         "";
-      const kind = el.getAttribute("role") || (el.localName === "input" ? el.type : el.localName);
+      const kind = el.getAttribute("role") ||
+        (editor ? "textbox" : el.localName === "input" ? el.type : el.localName);
+      const value = editor ? visibleText(el, 500) : editable(el) && el.value;
       lines.push(
         `${kind} ${JSON.stringify(name.trim().slice(0, 160))} [ref=${ref}]${el.disabled ? " disabled" : ""}` +
-          (editable(el) && el.value ? ` value=${JSON.stringify(el.value.slice(0, 500))}` : "")
+          (value ? ` value=${JSON.stringify(value.slice(0, 500))}` : "")
       );
-      if (lines.length === 150) break;
     }
     return {
       visibleText: visibleText(this.document.body, 20000),
@@ -146,9 +178,13 @@ export class NostrekaPageChild extends JSWindowActorChild {
       el.click();
       return {};
     }
+    if (el.matches("[aria-readonly=true],[aria-disabled=true]")) return null;
     if (name === "press" && input.key === "Enter" && editable(el)) {
       const init = { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true };
-      if (el.dispatchEvent(new win.KeyboardEvent("keydown", init)) && this.#grant === grant && el.localName === "input")
+      // Gecko also marks key events dispatched by this privileged actor as trusted.
+      const down = new win.KeyboardEvent("keydown", init);
+      this.#agentKeys.add(down);
+      if (el.dispatchEvent(down) && this.#grant === grant && el.localName === "input")
         el.form?.requestSubmit();
       el.dispatchEvent(new win.KeyboardEvent("keyup", init));
       return {};
@@ -156,6 +192,7 @@ export class NostrekaPageChild extends JSWindowActorChild {
     if (name === "type" && editable(el) && typeof input.text === "string") {
       el.focus({ preventScroll: true });
       if (this.#grant !== grant) return null;
+      if (editingHost(el)) return typeInEditor(el, input) ? {} : null;
       el.value = (input.clear ? "" : el.value) + input.text;
     } else if (name === "select" && el.localName === "select" && Array.isArray(input.values)) {
       const values = new Set(input.values);

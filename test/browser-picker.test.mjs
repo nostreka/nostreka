@@ -7,7 +7,7 @@ import { runInNewContext } from "node:vm";
 const chrome = name => readFileSync(new URL("../overlay/src/zen/urlbar/Nostreka" + name + ".sys.mjs", import.meta.url), "utf8")
   .replace(/^import [\s\S]*?;$/gm, "").replace(/^export \{.*$/gm, "").replace(/^export /gm, "");
 
-function picker() {
+function picker(history = []) {
   const nodes = [];
   function node(ns, tag) {
     const el = { tag, value: "", children: [], dataset: {}, style: { setProperty() {} },
@@ -37,13 +37,13 @@ function picker() {
     threads: new Map([["old", { id: "old", title: "Łódź", lastMessageAt: "2026-01-02" }]]) };
   const threadSpaces = { '["remote","idle"]': "work", '["remote","child"]': "work", '["other","old"]': "personal" };
   const open = [], picked = [], errors = [];
-  const code = chrome("").match(/^function (?:conversationRows|installBrowserAccess)\([\s\S]*?^}/gm).join("\n");
+  const code = chrome("").match(/^function (?:conversationRows|installBrowserAccess|threadView|sharedReference|browserThread)\([\s\S]*?^}/gm).join("\n");
   const api = runInNewContext(code + "\n({ conversationRows, installBrowserAccess })", {
-    windows: new Set([win]), catalogPending: false, catalog: { spaces, threadSpaces, history: [] }, allHosts: () => [owner, other], away: host => !host.ready,
+    windows: new Set([win]), catalogPending: false, catalog: { spaces, threadSpaces, history }, allHosts: () => [owner, other], away: host => !host.ready,
     tabs: () => [], SessionStore: { getClosedTabDataForWindow: () => [] }, homeHost: () => null, status: () => "", busy: () => false,
     hostFor: id => id === owner.environmentId && owner, spaceOf: () => "work", isContactThread: () => false,
-    openTabFor: () => open[0], threadView: (_, thread) => ({ threadId: thread.id }), sharedReference: tab => tab,
-    openView(window, view, background) { assert.equal(window, win); assert.equal(background, true); open.push(view); return view; },
+    openTabFor: () => open[0], viewFor: tab => tab, ownerOf: view => view.account === owner.account && owner,
+    openView(window, view, background) { assert.equal(window, win); assert.equal(background, true); view.account = owner.account; open.push(view); return view; },
     browserNotice(_, message) { errors.push(message); return { remove() {} }; },
   });
   const pending = { count: 0 };
@@ -76,13 +76,24 @@ test("sharing searches all Spaces and opens the idle target once in the backgrou
   const stale = p.results()[1];
   await p.key("Enter");
   await stale.click();
-  assert.deepEqual(p.picked, [{ threadId: "idle" }]);
+  assert.deepEqual(p.picked.map(view => view.threadId), ["idle"]);
   p.show();
   p.search("warsztat");
   assert.equal(p.results().length, 1);
   await p.results()[0].click();
   assert.equal(p.open.length, 1);
   assert.deepEqual(p.picked, [p.open[0], p.open[0]]);
+});
+
+// The tab of a continued import keeps its archive reference, which used to refuse every shared tab.
+test("a conversation continued from an imported chat takes a shared tab", async () => {
+  const ref = { source: "backup", environmentId: "Hermes", threadId: "old" };
+  const p = picker([{ ref, live: { environmentId: "remote", threadId: "idle" }, title: "Audyt", spaceId: "work" }]);
+  p.show();
+  p.search("audyt");
+  await p.key("Enter");
+  assert.deepEqual(p.errors, []);
+  assert.deepEqual(p.picked.map(view => [view.threadId, view.originRef]), [["idle", ref]]);
 });
 
 // Sharing a background tab must let the user keep typing in the current draft.

@@ -15,7 +15,7 @@ On Linux, install Git, Bash and Docker. Allow at least 40 GiB of free space for 
 
 `./build.sh --prepare` uses Bash and Git to prepare the [pinned Zen revision](zen.rev), apply the [patches](patches) and copy the [overlay](overlay). Both platforms exclude Zen’s Nucleo and SF SVGs and use the overlay’s icon manifest. The full build uses Zen’s Surfer to obtain the Firefox release and import Zen’s changes. Mozilla’s tools compile and package the browser. After import, run `python3 -B test/browser-icons.py` to check that the manifest preserves every upstream icon URL on Linux and macOS.
 
-Edit the inputs in this repository. Generated sources and caches live under `build/`. If a patch no longer applies to a generated checkout, first preserve any local edits there. Move that checkout aside and run preparation again.
+Edit the inputs in this repository. Generated sources and caches live under `build/`. Every run restores the generated sources first, then applies the current patches and overlay. If you edited a generated file, find it in Git under `refs/nostreka/previous` in the same checkout. ccache lets later builds reuse unchanged code.
 
 ## Seszat release inputs
 
@@ -71,7 +71,7 @@ To update a test installation, quit all browser windows and replace the old appl
 
 ## Distribution
 
-For a signed release, configure the [browser update channel](updates/README.md) before building either platform. Use `./package.sh --release` in a trusted packaging job to produce the installer and signed full MAR from one staged image. On Apple silicon this requires [Developer ID and notarization](BUILDING-macOS.md#release-signing). Keep signing credentials out of build and pull request jobs.
+For a signed release, configure the [browser update channel](updates/README.md) before building either platform. Use `./package.sh --release` in a trusted packaging job to produce the signed full MAR, then `./package.sh --installer` to pack the installer from the same staged image. On Apple silicon this requires [Developer ID and notarization](BUILDING-macOS.md#release-signing). Keep signing credentials out of build and pull request jobs.
 
 Build from a clean release commit. Run the matching command from that commit for each component you distribute. Publish its source archive and SHA-256 checksum from `build/archives/` alongside the binaries.
 

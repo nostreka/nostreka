@@ -3,8 +3,8 @@
 
 `nostreka-ai` and the desktop browser release independently on GitHub. Everyday
 CI uses no secrets; AI release signing runs only in the protected `release`
-environment on `main`. Heavy browser builds, Apple Developer ID notarization,
-and MAR signing run locally on Linux and Apple Silicon.
+environment on `main`. `./release.sh` builds, notarizes and signs the browser on
+its own Linux and Apple silicon machines.
 
 ## GitHub configuration
 
@@ -114,75 +114,68 @@ For managed images, stage the exact signed manifest with `node browser/runtime.m
 
 Before replacing an image, check `nostreka-ai maintenance status` and acquire `nostreka-ai maintenance drain`. If busy, defer replacement. Check `nostreka-ai status` for the expected versions and a healthy service while the hold is in place. Release the hold with `nostreka-ai maintenance release` after verification or cancellation. Confirm both `ready: true` and `draining: false` before sending new opens.
 
-## 3. Releasing the browser (local builds + GitHub publication)
+## 3. Releasing the browser
 
-The packaged browser bundles `ai-release.mjs` and the Ed25519 public key
-[`updates/nostreka-ai.pub.pem`](updates/nostreka-ai.pub.pem) inside
-`nostreka-client/` and fetches/updates Nostreka AI automatically from the signed
-`updates/ai/latest.json` feed on `browser-updates`. No companion AI archive needs
-to be placed in `build/archives/` for browser packaging.
-
-Build and package both platforms locally from the same green `main` commit
-following [`updates/README.md`](updates/README.md) and
-[`BUILDING-macOS.md`](BUILDING-macOS.md), plus `python3 sources.py` for the
-matching source archive. Collect both platform outputs into one `build/archives/`
-directory (`nostreka-<ver>-linux-x64.tar.gz`, `nostreka-<ver>-darwin-arm64.dmg`,
-`nostreka-<sha>-source.tar`, their `.sha256` sidecars, and both
-`updates/browser/{Linux_x86_64-gcc3,Darwin_aarch64-gcc3}/nostreka/{update.xml,*.mar,*.mar.sha256}`).
-
-Publish the GitHub prerelease and verify live downloads:
+From a clean checkout of the `main` commit to release, run:
 
 ```bash
-.github/scripts/publish-browser-release.sh release v0.1.0-alpha.8 build/archives
+./release.sh
 ```
 
-Verify the real GitHub redirect with Gecko on an isolated test channel. Run
-`promote` as a regular user with Docker for Linux amd64, GnuPG (`gpg` and
-`gpgv`), the [Arch signing key](arch/README.md#add-the-repository) available
-locally for signing, and Git commit signing configured. Set explicit Git
-identity variables to keep personal email addresses out of the commits.
+The version comes from `displayVersion` in `patches/identity.patch`. The script starts while CI is
+still running and does this:
 
-Promotion packages the verified Linux archive in a network-isolated Arch
-container, signs and verifies the pacman package and databases on `arch-x86_64`,
-updates `Casks/nostreka.rb` in [`nostreka/homebrew-tap`](homebrew/README.md) with
-the verified macOS DMG digest, and publishes both `update.xml` files together to
-`browser-updates`. Use a new browser version for every release. To resume an
-interrupted promotion, rerun it with the same inputs. Existing versioned
-packages must match byte for byte.
+1. Builds both platforms at once in a kept build tree on each build machine, and takes the
+   conversation client that CI built from the same commit.
+2. Signs both updates and has the previous release install them with Gecko's updater. The version,
+   tabs, settings and drafts must survive the restart. On macOS, Apple notarizes the app first.
+3. Waits for the `push` CI run, publishes the release with its source archive and both updates, and
+   switches both `update.xml` files on `browser-updates` in one commit. **Browsers can now update.**
+4. Adds the Linux archive and the notarized DMG, then updates the [Homebrew cask](homebrew/README.md)
+   and the [Arch repository](arch/README.md).
+5. Opens and merges a pull request that points the documentation at the release and raises the
+   version, so `main` is ready for the next one.
+
+If it stops, fix the cause and run it again. It keeps the build ID and skips finished work. Logs are
+in `build/release/<tag>/logs/`. Before step 3 nothing is public. A commit that needs a fix after that
+gets a new version.
+
+A build that changes only JavaScript, styles or assets reuses compiled code through ccache. A new Zen
+or Firefox version compiles everything once.
+
+Run the whole Zen browser suite daily with `./release.sh --test` instead of during a release. It uses
+the Linux build machine and publishes nothing. Check a rejected signature by hand after changing the updater, its certificate or
+`updates/sign-release.py`: a MAR signed with an unrelated key must fail with error 19.
+
+### Set up the build machines
+
+Each machine keeps `~/.cache/nostreka-release/` with a clone of this repository in `repo/` and an
+`env` file that the script sources. The directory takes about 30 GB. Everything in it can be created
+again, and the next release then compiles from scratch.
+
+- **Linux x64** needs Docker, Python 3.9+, OpenSSL, the NSS tools and an authenticated `gh`.
+- **Apple silicon** needs the tools in [BUILDING-macOS.md](BUILDING-macOS.md), OpenSSL 3, the NSS tools
+  and `ccache`.
+
+`env` puts those tools on `PATH` and sets the public update inputs from
+[updates/README.md](updates/README.md#build-the-browser) and the references to the signing keys
+listed in [`updates/sign-release.py`](updates/sign-release.py). `NOSTREKA_SECRET_COMMAND` prints the
+secret for one reference, for example `op read --no-newline`. The keys exist only in a temporary
+directory while packaging runs.
+
+The machine that runs `release.sh` needs Docker for Linux amd64, GnuPG, `gh`, `jq`, Git commit signing
+and SSH access to both build machines. It reads `~/.config/nostreka/browser-release.env`:
 
 ```bash
-GIT_AUTHOR_NAME="<name>" \
-GIT_AUTHOR_EMAIL="<github-noreply-email>" \
-GIT_COMMITTER_NAME="<name>" \
-GIT_COMMITTER_EMAIL="<github-noreply-email>" \
-.github/scripts/publish-browser-release.sh promote v0.1.0-alpha.8 build/archives
+NOSTREKA_LINUX_HOST=linux-builder
+NOSTREKA_MAC_HOST=mac-builder
+NOSTREKA_SECRET_COMMAND="op read --no-newline"
+NOSTREKA_ARCH_KEY="op://vault/arch-signing/private_key"
+GIT_AUTHOR_NAME="<name>"
+GIT_AUTHOR_EMAIL="<github-noreply-email>"
+GIT_COMMITTER_NAME="<name>"
+GIT_COMMITTER_EMAIL="<github-noreply-email>"
 ```
 
-In an isolated Arch installation, [add the repository](arch/README.md) and
-confirm that `pacman -Syu` upgrades the previous package. Restart the browser
-as a regular user and check the version and profile in `about:support`.
-
-### Clean up the build machines
-
-The release is finished once both build machines are clean. A full build
-directory takes about 20 GB, and a few leftovers are enough to stop other work
-on a shared machine.
-
-After promotion and the update checks pass, delete this release's build
-directory on each machine, including the checkout, Gecko build tree, QA app
-copies and test profiles. Delete its build containers and images too. The
-installers, MARs and source archive stay available on GitHub. Keep one copy of
-the compiler toolchains (`.mozbuild`) outside the release directory for the next
-build.
-
-If a release is abandoned or rebuilt from a newer commit, delete the superseded
-build as well. Check that no process still uses a directory before deleting it,
-and leave other releases that are still in progress alone.
-
-## 4. Update the download page
-
-Once the downloads are public, update the version labels and release links in
-`docs/index.html`. Check the published links on [nostreka.com](https://nostreka.com/),
-including the redirects to both installers. GitHub Pages serves `docs/` from
-`main`. Leave `docs/CNAME` in place. Changing the domain in Pages settings can
-create a commit with the account email.
+GitHub Pages serves `docs/` from `main`. Leave `docs/CNAME` in place. Changing the domain in Pages
+settings can create a commit with the account email.

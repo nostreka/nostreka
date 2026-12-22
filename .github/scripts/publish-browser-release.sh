@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
-# Publish a locally built & signed two-platform browser release to GitHub Releases
-# and, after Gecko redirect checks, promote the Arch package and both update feeds.
+# Publish a built and signed two-platform browser release. release.sh runs these in order:
+#   draft       create the unpublished GitHub release that receives the source archive
+#   update      publish both updates and switch the update feed, so browsers receive them
+#   installers  add the installers and update the Homebrew cask and the Arch repository
 set -euo pipefail
 shopt -s inherit_errexit 2>/dev/null || true
 unset CDPATH
@@ -9,11 +11,11 @@ unset CDPATH
 die() { echo "$*" >&2; exit 1; }
 
 cmd=${1-}
-tag=${2:-v0.1.0-alpha.23}
+tag=${2-}
 dir=${3:-build/archives}
 case "$cmd" in
-  release|promote) ;;
-  *) echo "Usage: $0 <release|promote> [tag=v0.1.0-alpha.23] [archives-dir=build/archives]" >&2; exit 2 ;;
+  draft|update|installers) ;;
+  *) echo "Usage: $0 <draft|update|installers> <tag> [archives-dir=build/archives]" >&2; exit 2 ;;
 esac
 [[ $tag != *$'\n'* && $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ && ${#tag} -le 128 ]] || {
   echo "Invalid browser tag: $tag" >&2
@@ -24,6 +26,34 @@ repo=${GITHUB_REPOSITORY:-nostreka/nostreka}
 sha=${NOSTREKA_REVISION:-$(git rev-parse --verify HEAD)}
 [[ $sha =~ ^[0-9a-f]{40}$ ]] || die "Expected 40-hex commit SHA: $sha"
 if [[ $(uname -s) == Darwin ]]; then sha256=(shasum -a 256); else sha256=(sha256sum); fi
+if [[ $cmd != draft ]]; then
+  for v in GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL; do
+    test -n "${!v-}" || die "Set $v so your local Git email is not published."
+  done
+fi
+remote=${NOSTREKA_GIT_REMOTE:-https://github.com/$repo.git}
+branch=${BROWSER_UPDATES_BRANCH:-browser-updates}
+
+if [[ $cmd == draft ]]; then
+  state=$(gh release view "$tag" --repo "$repo" --json isDraft,targetCommitish --jq '"\(.isDraft) \(.targetCommitish)"' 2>/dev/null || true)
+  case "$state" in
+    "true $sha") echo "Draft $tag already exists for $sha"; exit 0 ;;
+    "true "*) gh release delete "$tag" --repo "$repo" --yes ;; # An abandoned attempt nobody has seen.
+    "false $sha") echo "$tag is already public. Continuing with what is missing."; exit 0 ;;
+    "") ;;
+    *) die "$tag already released another commit. Raise displayVersion first." ;;
+  esac
+  # Browser and AI tags share this repository, so list changes since the previous browser tag.
+  prev=$(gh release list --repo "$repo" --exclude-drafts --limit 100 --json tagName \
+    --jq '[.[].tagName | select(test("^v[0-9]"))][0] // ""')
+  notes_from=()
+  [[ -z $prev ]] || notes_from=(--notes-start-tag "$prev")
+  gh release create "$tag" --repo "$repo" --target "$sha" --draft --prerelease \
+    --title "Nostreka $tag" --generate-notes ${notes_from[@]+"${notes_from[@]}"} \
+    --notes "Official Nostreka browser prerelease $tag from verified commit $sha. If you run Nostreka AI on this computer, read the [local host upgrade instructions](https://github.com/$repo/blob/$sha/HOST.md#keep-an-existing-installation) before enabling it."
+  exit 0
+fi
+
 dir=$(cd "$dir" && pwd -P)
 work=$(mktemp -d "${TMPDIR:-/tmp}/nostreka-browser-pub.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -99,39 +129,40 @@ check_green_main() {
     status=$(gh api "repos/$repo/compare/$sha...$main_sha" --jq '.status')
     [[ $status == ahead || $status == identical ]] || die "$sha is not on main."
   fi
-  run_json=$(gh api "repos/$repo/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$sha&per_page=20" \
-    | jq -c --arg sha "$sha" '
-      [(.workflow_runs // [])[] | select(.event == "push" and .head_branch == "main" and .head_sha == $sha)]
-      | sort_by(.run_number, (.run_attempt // 0), .id) | last // empty')
-  test -n "$run_json" || die "No push CI run on main for $sha."
+  while :; do
+    run_json=$(gh api "repos/$repo/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$sha&per_page=20" \
+      | jq -c --arg sha "$sha" '
+        [(.workflow_runs // [])[] | select(.event == "push" and .head_branch == "main" and .head_sha == $sha)]
+        | sort_by(.run_number, (.run_attempt // 0), .id) | last // empty')
+    test -n "$run_json" || die "No push CI run on main for $sha."
+    jq -e '.status != "completed"' <<<"$run_json" >/dev/null || break
+    sleep 10
+  done
   jq -e '.status == "completed" and .conclusion == "success"' <<<"$run_json" >/dev/null || \
     die "Latest push CI run on main for $sha is not green."
 }
 
-verify_downloads() {
-  local mode=$1 tmp="$work/readback" xml url mar size hash512 f
-  test -s "$dir/SHA256SUMS" || die "Missing $dir/SHA256SUMS"
-  rm -rf "$tmp" && mkdir -p "$tmp"
-  curl --fail --location --silent --show-error --retry 3 --output "$tmp/SHA256SUMS" "${base_url}SHA256SUMS"
-  cmp "$dir/SHA256SUMS" "$tmp/SHA256SUMS" || die "Published SHA256SUMS differs from $dir/SHA256SUMS"
+# GitHub reports the SHA-256 of what it stored. Only the release list includes drafts.
+check_uploads() {
+  local published name expected
+  published=$(gh api "repos/$repo/releases?per_page=30" \
+    --jq ".[] | select(.tag_name == \"$tag\") | .assets[] | \"\(.digest) \(.name)\"")
+  while read -r expected name; do
+    grep -Fxq "sha256:$expected $name" <<<"$published" || die "GitHub has no matching copy of $name"
+  done < "$dir/SHA256SUMS"
+}
+
+# Clients follow the public redirect, so check exactly what they will download.
+verify_updates() {
+  local xml url mar size
   for xml in "$l_xml" "$m_xml"; do
     url=$(xml_tag_attr "$xml" patch URL)
     mar="${url#"$base_url"}"
     size=$(xml_tag_attr "$xml" patch size)
-    hash512=$(xml_tag_attr "$xml" patch hashValue)
-    curl --fail --location --silent --show-error --retry 3 --output "$tmp/$mar" "$url"
-    test "$(size_of "$tmp/$mar")" = "$size" || die "Downloaded MAR size mismatch: $mar"
-    test "$(sha512_of "$tmp/$mar")" = "$hash512" || die "Downloaded MAR sha512 mismatch: $mar"
-    check_mar_header "$tmp/$mar" "$size"
-    (cd "$tmp" && awk -v f="$mar" '$2 == f { ok=1; print } END { exit !ok }' "$dir/SHA256SUMS" | "${sha256[@]}" -c - >/dev/null) || \
-      die "Downloaded MAR sha256 mismatch against SHA256SUMS: $mar"
+    curl --fail --location --silent --show-error --retry 5 --retry-all-errors --output "$work/$mar" "$url"
+    test "$(size_of "$work/$mar")" = "$size" || die "Downloaded MAR size mismatch: $mar"
+    test "$(sha512_of "$work/$mar")" = "$(xml_tag_attr "$xml" patch hashValue)" || die "Downloaded MAR sha512 mismatch: $mar"
   done
-  if [[ $mode == all ]]; then
-    for f in "$l_inst" "$m_inst" "$src_tar"; do
-      curl --fail --location --silent --show-error --retry 3 --output "$tmp/$f" "${base_url}${f}"
-    done
-    (cd "$tmp" && "${sha256[@]}" -c "$dir/SHA256SUMS" >/dev/null) || die "Published release asset checksum mismatch"
-  fi
 }
 
 check_prev_feed() {
@@ -146,76 +177,62 @@ check_prev_feed() {
   (( 10#$cur_build > 10#$prev_build )) || die "buildID regression for $platform: $cur_build <= $prev_build"
 }
 
-if [[ $cmd == release ]]; then
-  check_green_main
-  if gh api "repos/$repo/git/ref/tags/$tag" >/dev/null 2>&1 ||
-     gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
-    die "Tag or release $tag already exists."
-  fi
-  for f in "$l_inst" "$m_inst" "$src_tar"; do
-    test -s "$dir/$f" && test -s "$dir/$f.sha256" || die "Missing $dir/$f or $f.sha256"
-    test "$(wc -l < "$dir/$f.sha256" | tr -d ' ')" -eq 1 || die "Malformed $f.sha256"
-    test "$(awk '{print $2}' "$dir/$f.sha256")" = "$f" || die "Unexpected filename in $f.sha256"
-    (cd "$dir" && "${sha256[@]}" -c "$f.sha256" >/dev/null) || die "Checksum mismatch: $dir/$f"
-  done
-  cat "$dir/$m_inst.sha256" "$dir/$l_inst.sha256" "$dir/$src_tar.sha256" \
-    "$m_upd/$m_mar.sha256" "$l_upd/$l_mar.sha256" | sort -k2,2 > "$dir/SHA256SUMS"
+upload() { gh release upload "$tag" --repo "$repo" --clobber "$@"; }
 
-  # Browser and AI tags share this repository, so list changes since the previous browser tag.
-  prev=$(gh release list --repo "$repo" --limit 100 --json tagName \
-    --jq '[.[].tagName | select(test("^v[0-9]"))][0] // ""')
-  notes_from=()
-  [[ -z $prev ]] || notes_from=(--notes-start-tag "$prev")
-  gh release create "$tag" --repo "$repo" --target "$sha" --prerelease \
-    --title "Nostreka $tag" --generate-notes ${notes_from[@]+"${notes_from[@]}"} \
-    --notes "Official Nostreka browser prerelease $tag ($ver) from verified commit $sha. If you run Nostreka AI on this computer, read the [local host upgrade instructions](https://github.com/$repo/blob/$sha/HOST.md#keep-an-existing-installation) before enabling it." \
-    "$dir/$l_inst" "$dir/$l_inst.sha256" "$dir/$m_inst" "$dir/$m_inst.sha256" \
-    "$dir/$src_tar" "$dir/$src_tar.sha256" \
-    "$l_upd/$l_mar" "$l_upd/$l_mar.sha256" "$m_upd/$m_mar" "$m_upd/$m_mar.sha256" \
-    "$dir/SHA256SUMS"
-  test "$(gh api "repos/$repo/git/ref/tags/$tag" --jq '.object.sha')" = "$sha" || die "Published tag $tag does not point to $sha"
-  verify_downloads all
-  echo "Published $tag ($sha) and verified all release downloads. Test Gecko redirects, then run: $0 promote $tag $dir"
+# Collect the checksums of the source archive, both updates and, once built, both installers.
+write_checksums() {
+  cat "$@" | sort -k2,2 > "$dir/SHA256SUMS"
+  test "$(wc -l < "$dir/SHA256SUMS")" -eq "$#" || die "Malformed checksum file among: $*"
+}
+
+if [[ $cmd == update ]]; then
+  check_green_main
+  if [[ $(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft) == true ]]; then
+    write_checksums "$dir/$src_tar.sha256" "$l_upd/$l_mar.sha256" "$m_upd/$m_mar.sha256"
+    upload "$l_upd/$l_mar" "$l_upd/$l_mar.sha256" "$m_upd/$m_mar" "$m_upd/$m_mar.sha256" "$dir/SHA256SUMS"
+    check_uploads
+    gh release edit "$tag" --repo "$repo" --draft=false >/dev/null
+  fi
+  test "$(gh api "repos/$repo/git/ref/tags/$tag" --jq '.object.sha')" = "$sha" || die "Tag $tag does not point to $sha"
+  verify_updates
+
+  # Nostreka AI publishes to the same branch, so start again from its new head when a push loses the race.
+  for attempt in 1 2 3; do
+    feed="$work/feed-$attempt"
+    git clone -q --depth=1 --branch "$branch" "$remote" "$feed"
+    for pair in "Linux_x86_64-gcc3:$l_xml:linux-x64" "Darwin_aarch64-gcc3:$m_xml:darwin-arm64"; do
+      IFS=: read -r target xml platform <<<"$pair"
+      rel="updates/browser/$target/nostreka/update.xml"
+      check_prev_feed "$feed/$rel" "$xml" "$platform"
+      mkdir -p "$(dirname "$feed/$rel")"
+      cp "$xml" "$feed/$rel"
+      git -C "$feed" add "$rel"
+    done
+    git -C "$feed" diff --cached --quiet && break
+    git -C "$feed" commit -q -S -m "Publish browser update manifests for $tag (${sha:0:10})"
+    git -C "$feed" push -q "$remote" "HEAD:refs/heads/$branch" && break
+    test "$attempt" -lt 3 || die "Could not push the update feed"
+  done
+  for pair in "Linux_x86_64-gcc3:$l_xml" "Darwin_aarch64-gcc3:$m_xml"; do
+    rel="updates/browser/${pair%%:*}/nostreka/update.xml"
+    gh api "repos/$repo/contents/$rel?ref=$branch" -H "Accept: application/vnd.github.raw+json" > "$work/check.xml"
+    cmp "${pair#*:}" "$work/check.xml" || die "Readback mismatch for $rel on $branch"
+  done
+  echo "Browsers now receive $tag ($ver)."
   exit 0
 fi
 
-for v in GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL; do
-  test -n "${!v-}" || die "Set $v before promote so local git email is not committed."
+for f in "$l_inst" "$m_inst"; do
+  test -s "$dir/$f" || die "Missing $dir/$f"
+  test "$(awk '{print $2}' "$dir/$f.sha256")" = "$f" || die "Unexpected filename in $f.sha256"
+  (cd "$dir" && "${sha256[@]}" -c "$f.sha256" >/dev/null) || die "Checksum mismatch: $dir/$f"
 done
-check_green_main
-test "$(gh api "repos/$repo/git/ref/tags/$tag" --jq '.object.sha')" = "$sha" || die "Tag $tag does not point to $sha"
-verify_downloads mar
-
-remote=${NOSTREKA_GIT_REMOTE:-$(git remote get-url origin)}
-branch=${BROWSER_UPDATES_BRANCH:-browser-updates}
-git init -q -b __init__ "$work/repo"
-if git -C "$work/repo" ls-remote --exit-code --heads "$remote" "$branch" >/dev/null 2>&1; then
-  git -C "$work/repo" fetch --depth=1 "$remote" "refs/heads/$branch:refs/heads/$branch"
-  git -C "$work/repo" checkout -q "$branch"
-else
-  git -C "$work/repo" checkout -q --orphan "$branch"
-fi
-check_prev_feed "$work/repo/updates/browser/Linux_x86_64-gcc3/nostreka/update.xml" "$l_xml" linux-x64
-check_prev_feed "$work/repo/updates/browser/Darwin_aarch64-gcc3/nostreka/update.xml" "$m_xml" darwin-arm64
+write_checksums "$dir/$src_tar.sha256" "$l_upd/$l_mar.sha256" "$m_upd/$m_mar.sha256" "$dir/$l_inst.sha256" "$dir/$m_inst.sha256"
+upload "$dir/$l_inst" "$dir/$l_inst.sha256" "$dir/$m_inst" "$dir/$m_inst.sha256" "$dir/SHA256SUMS"
+check_uploads
 if [[ $repo == nostreka/nostreka ]]; then
-  checksum=$(awk -v file="$l_inst" '$2 == file { print $1 }' "$dir/SHA256SUMS")
-  "$(dirname "$0")/../../arch/publish.sh" "$dir/$l_inst" "$sha" "$checksum" "$work/arch"
-  mac_checksum=$(awk -v file="$m_inst" '$2 == file { print $1 }' "$dir/SHA256SUMS")
-  "$(dirname "$0")/../../homebrew/publish.sh" "$tag" "$ver" "$mac_checksum" "$work/homebrew"
+  here=$(cd "$(dirname "$0")/../.." && pwd -P)
+  "$here/homebrew/publish.sh" "$tag" "$ver" "$(awk '{print $1}' "$dir/$m_inst.sha256")" "$work/homebrew"
+  "$here/arch/publish.sh" "$dir/$l_inst" "$sha" "$(awk '{print $1}' "$dir/$l_inst.sha256")" "$work/arch"
 fi
-for pair in "Linux_x86_64-gcc3:$l_xml" "Darwin_aarch64-gcc3:$m_xml"; do
-  rel="updates/browser/${pair%%:*}/nostreka/update.xml"
-  mkdir -p "$work/repo/$(dirname "$rel")"
-  cp "${pair#*:}" "$work/repo/$rel"
-done
-git -C "$work/repo" add updates/browser/Linux_x86_64-gcc3/nostreka/update.xml updates/browser/Darwin_aarch64-gcc3/nostreka/update.xml
-if ! git -C "$work/repo" diff --cached --quiet; then
-  git -C "$work/repo" commit -q -S -m "Publish browser update manifests for $tag (${sha:0:10})"
-  git -C "$work/repo" push "$remote" "HEAD:refs/heads/$branch"
-fi
-for pair in "Linux_x86_64-gcc3:$l_xml" "Darwin_aarch64-gcc3:$m_xml"; do
-  rel="updates/browser/${pair%%:*}/nostreka/update.xml"
-  gh api "repos/$repo/contents/$rel?ref=$branch" -H "Accept: application/vnd.github.raw+json" > "$work/check.xml"
-  cmp "${pair#*:}" "$work/check.xml" || die "Readback mismatch for $rel on $branch"
-done
-echo "Promoted both update.xml manifests to $branch and verified readback."
+echo "Published the $tag installers, Homebrew cask and Arch package."

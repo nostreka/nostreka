@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Sign inside out and seal the same app for the disk image and the full update."""
+"""Sign inside out and seal the same app for the full update and, later, the disk image."""
 
 import json
 import os
@@ -63,41 +63,49 @@ def signing_targets(app):
     yield from sorted(bundles, key=lambda path: len(path.parts), reverse=True)
 
 
-def package(engine, app, dmg, release):
+def signing_setup(release):
+    """Return the codesign command and the notarytool credentials."""
     signing = ["codesign", "--force", "--sign"]
+    if not release:
+        return [*signing, "-", "--timestamp=none"], None
+    profile = os.getenv("NOSTREKA_NOTARY_PROFILE")
+    if not profile:
+        raise SystemExit("Set NOSTREKA_NOTARY_PROFILE to the notarytool keychain profile")
+    keychain = os.getenv("NOSTREKA_MAC_KEYCHAIN")
+    if keychain and not (Path(keychain).is_absolute() and Path(keychain).is_file()):
+        raise SystemExit("NOSTREKA_MAC_KEYCHAIN must point to an existing absolute path")
+    if keychain:
+        # Notarization can outlast an auto-lock timeout, and the next signature then fails
+        # with errSecInternalComponent. A locked keychain fails here too.
+        settings = subprocess.run(["security", "show-keychain-info", keychain],
+                                  capture_output=True, text=True)
+        if settings.returncode or "no-timeout" not in settings.stderr:
+            raise SystemExit("NOSTREKA_MAC_KEYCHAIN must be unlocked and must not lock automatically: "
+                             "run security set-keychain-settings on it first")
+    identity = developer_identity(os.getenv("NOSTREKA_MAC_IDENTITY", ""), [keychain] if keychain else [])
+    signing.extend([identity, "--timestamp"])
+    credentials = ["--keychain-profile", profile]
+    if keychain:
+        signing.extend(["--keychain", keychain])
+        credentials.extend(["--keychain", keychain])
+    return signing, credentials
+
+
+def seal_app(engine, app, work, release):
+    signing, credentials = signing_setup(release)
     options = []
     entitlements = {}
     if release:
         run("lipo", app / "Contents/MacOS/nostreka", "-verify_arch", "arm64")
         run("lipo", app / "Contents/Resources/nostreka-client/node", "-verify_arch", "arm64")
         run("lipo", app / "Contents/Resources/nostreka-client/nostreka-install", "-verify_arch", "arm64")
-        profile = os.getenv("NOSTREKA_NOTARY_PROFILE")
-        if not profile:
-            raise SystemExit("Set NOSTREKA_NOTARY_PROFILE to the notarytool keychain profile")
-        keychain = os.getenv("NOSTREKA_MAC_KEYCHAIN")
-        if keychain and not (Path(keychain).is_absolute() and Path(keychain).is_file()):
-            raise SystemExit("NOSTREKA_MAC_KEYCHAIN must point to an existing absolute path")
-        if keychain:
-            # Notarizing the app can outlast an auto-lock timeout, and signing the disk image
-            # afterwards then fails with errSecInternalComponent. A locked keychain fails here too.
-            settings = subprocess.run(["security", "show-keychain-info", keychain],
-                                      capture_output=True, text=True)
-            if settings.returncode or "no-timeout" not in settings.stderr:
-                raise SystemExit("NOSTREKA_MAC_KEYCHAIN must be unlocked and must not lock automatically: "
-                                 "run security set-keychain-settings on it first")
-        identity = developer_identity(os.getenv("NOSTREKA_MAC_IDENTITY", ""), [keychain] if keychain else [])
-        credentials = ["--keychain-profile", profile]
-        signing.extend([identity, "--timestamp"])
-        if keychain:
-            signing.extend(["--keychain", keychain])
-            credentials.extend(["--keychain", keychain])
         options = ["--options", "runtime"]
         production = engine / "security/mac/hardenedruntime/production"
         # Match Gecko’s production-without-restricted configuration.
         browser = plistlib.loads((production / "firefox.browser.xml").read_bytes())
         del browser["com.apple.application-identifier"]
         del browser["com.apple.developer.web-browser.public-key-credential"]
-        browser_file = dmg.parent / "browser.plist"
+        browser_file = work / "browser.plist"
         browser_file.write_bytes(plistlib.dumps(browser))
         entitlements = {
             app: browser_file,
@@ -105,8 +113,6 @@ def package(engine, app, dmg, release):
         }
         for helper in ("plugin-container", "media-plugin-helper", "security-module-helper"):
             entitlements[app / f"Contents/MacOS/{helper}.app"] = production / f"{helper}.xml"
-    else:
-        signing.extend(["-", "--timestamp=none"])
 
     for target in signing_targets(app):
         rights = ["--entitlements", entitlements[target]] if target in entitlements else []
@@ -119,13 +125,18 @@ def package(engine, app, dmg, release):
                 raise SystemExit(f"Missing Developer ID, secure timestamp or hardened runtime on {target.name}")
     run("codesign", "--verify", "--deep", "--strict", app)
     if release:
-        upload = dmg.parent / "app.zip"
+        upload = work / "app.zip"
         run("ditto", "-c", "-k", "--keepParent", app, upload)
         notarize(upload, app, credentials)
         run("spctl", "--assess", "--type", "execute", app)
 
-    (app.parent / "Applications").symlink_to("/Applications")
-    run("hdiutil", "create", "-quiet", "-volname", "Nostreka", "-srcfolder", app.parent, "-format", "UDZO", dmg)
+
+def disk_image(app, dmg, release):
+    signing, credentials = signing_setup(release)
+    applications = app.parent / "Applications"
+    if not applications.is_symlink():
+        applications.symlink_to("/Applications")
+    run("hdiutil", "create", "-quiet", "-ov", "-volname", "Nostreka", "-srcfolder", app.parent, "-format", "UDZO", dmg)
     if release:
         run(*signing, dmg)
         notarize(dmg, dmg, credentials)
@@ -135,4 +146,5 @@ def package(engine, app, dmg, release):
 
 
 if __name__ == "__main__":
-    package(*map(Path, sys.argv[1:4]), sys.argv[4] == "--release")
+    command, *paths, mode = sys.argv[1:]
+    {"app": seal_app, "dmg": disk_image}[command](*map(Path, paths), mode == "--release")

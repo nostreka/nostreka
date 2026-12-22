@@ -62,20 +62,29 @@ diff --git a/tools/update-packaging/make_full_update.sh b/tools/update-packaging
      make_add_if_not_instruction "$f" "$updatemanifestv3"
    else
      make_add_instruction "$f" "$updatemanifestv3"
-@@ -104,10 +114,10 @@
+@@ -104,10 +114,18 @@
  
    dir=$(dirname "$f")
    mkdir -p "$workdir/$dir"
 -  $XZ $XZ_OPT --compress $BCJ_OPTIONS --lzma2 --format=xz --check=crc64 --force --stdout "$targetdir/$f" > "$workdir/$f"
-+  $XZ $XZ_OPT --compress $BCJ_OPTIONS --lzma2 --format=xz --check=crc64 --force --stdout "$targetdir/$f" > "$workdir/$f" || exit 1
-   copy_perm "$targetdir/$f" "$workdir/$f"
+-  copy_perm "$targetdir/$f" "$workdir/$f"
++  targetfiles+=("$f")
++done
  
 -  targetfiles="$targetfiles \"$f\""
-+  targetfiles+=("$f")
++# Compressing thousands of small files one after another takes minutes.
++export XZ XZ_OPT BCJ_OPTIONS targetdir workdir
++xargs -0 -n 16 -P "$(getconf _NPROCESSORS_ONLN)" bash -c '
++  for f; do
++    $XZ $XZ_OPT --compress $BCJ_OPTIONS --lzma2 --format=xz --check=crc64 --force --stdout "$targetdir/$f" > "$workdir/$f" || exit 255
++  done
++' _ < "$workdir/list" || exit 1
++for f in "${files[@]}"; do
++  copy_perm "$targetdir/$f" "$workdir/$f"
  done
  
  # Append remove instructions for any dead files.
-@@ -117,11 +127,12 @@
+@@ -117,11 +135,12 @@
  
  reorder_instructions "$updatemanifestv3" "$appname"
  

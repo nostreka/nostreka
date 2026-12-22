@@ -6,7 +6,7 @@ Gecko checks a stable HTTPS manifest and verifies each complete Mozilla Archive 
 
 ## Build the browser
 
-Start with a clean checkout of the release commit for each platform and follow [Building Nostreka](../BUILDING.md). Use a fresh `build/` directory for a release. Keep the same manifest base URL and public certificate across releases. Rotating the key requires a transition build signed with the previous key or a manual install.
+Start with a clean checkout of the release commit for each platform and follow [Building Nostreka](../BUILDING.md). Keep the same manifest base URL and public certificate across releases. Rotating the key requires a transition build signed with the previous key or a manual install.
 
 Install Python 3.9+ with LZMA support. Set these public inputs for the build and packaging commands in Bash.
 
@@ -24,30 +24,16 @@ The absolute certificate path must point to a single RSA-4096 X.509 certificate 
 
 ## Package a release
 
-Install XZ and the NSS tools including `certutil`. Only the trusted packaging job needs signing access. Supply a private NSS SQL database usable by `signmar` without prompting. Keep it outside the checkout, build container, caches and release files.
+[`release.sh`](../RELEASING.md#3-releasing-the-browser) runs these steps for both platforms. `python3 updates/sign-release.py --release` imports the signing keys into temporary storage and calls `./package.sh --release`. That command checks the clean commit against `SourceStamp`, the client inputs, the staged update channel and the embedded certificate. It signs the MAR, verifies its signature and compares the installation instructions, file contents and executable bits with the staged application. On macOS the app is notarized first. `./package.sh --installer` later packs the same application into the Linux archive or the DMG.
 
-```bash
-export NOSTREKA_MAR_DATABASE=/path/to/nss-database
-export NOSTREKA_MAR_NICKNAME=browser-updates
-export NOSTREKA_MAR_BASE_URL=https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.24/
-./package.sh --release
-```
+Set `NOSTREKA_MAR_BASE_URL` to the permanent release asset directory for the tag. GitHub redirects the download to a temporary URL. Only store the permanent URL in the manifest.
 
-The [0.1a24 browser release](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.24) uses tag `v0.1.0-alpha.24` and BuildID `20261222141801` on both platforms. Both updates use the same [source archive](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.24/nostreka-ffa9cde88a2b9f22599c35a63e0360ebd524f399-source.tar). Set `NOSTREKA_MAR_BASE_URL` to the permanent release asset directory for that tag. GitHub redirects the download to a temporary URL. Only store the permanent URL in the manifest. For a local trial, omit this variable to serve the MAR next to the manifest.
+For a local update trial with a disposable NSS database, install XZ and the NSS tools, set `NOSTREKA_MAR_DATABASE` and `NOSTREKA_MAR_NICKNAME` and run `./package.sh --mar`. Leave `NOSTREKA_MAR_BASE_URL` unset to serve the MAR next to the manifest. This still signs and verifies the MAR. On Mac it signs the app ad hoc and skips Apple’s services. `./package.sh` alone creates only the development installer and checksum.
 
-On macOS, supply the [Developer ID and notary inputs](../BUILDING-macOS.md#release-signing) before `--release`. This submits the app and then the DMG to Apple for notarization. Neither platform publishes release assets or changes a live feed.
+Under `build/archives/`, each `updates/browser/<target>/nostreka/` directory holds `update.xml`, `nostreka-<version>-<buildID>-<platform>-<sha512-prefix>.mar` and its `.sha256`. The targets are `Linux_x86_64-gcc3` and `Darwin_aarch64-gcc3`.
 
-For a local update trial with a disposable NSS database, use `./package.sh --mar`. This still signs and verifies the MAR. On Mac it signs the app ad hoc and skips Apple’s services. `./package.sh` alone creates only the development installer and checksum.
+`python3 updates/test-update.py <previous installer> <update directory>` installs the previous release in a private directory, lets Gecko download and apply the update, and checks the new build and the kept profile.
 
-## Verify and publish
-
-Release packaging checks the clean commit against `SourceStamp`, the client and optional companion inputs, the staged update channel and the embedded certificate. It signs the MAR, verifies its signature and compares the installation instructions, file contents and executable bits to the image used for the installer.
-
-Under `build/archives/`, collect the installer `nostreka-<version>-linux-x64.tar.gz` or `nostreka-<version>-darwin-arm64.dmg`, its `.sha256` and the [matching sources](../BUILDING.md#distribution). Each `updates/browser/<target>/nostreka/` directory holds `update.xml`, `nostreka-<version>-<buildID>-<platform>-<sha512-prefix>.mar` and its `.sha256`.
-
-1. Test a clean install and a normal restart upgrade from the previous release in isolated writable directories. Confirm the new build ID in `about:support`. Check the existing profile, saved tabs and an open conversation. Confirm any running service kept its version and remained available to another client.
-2. On a separate test channel, serve a MAR signed by an unrelated key with a matching manifest digest and size. Expect Gecko to reject it with error 19 and keep the installed version intact.
-3. Publish the exact tested installers, matching source archive, MARs and checksums. Download through the public asset URLs and compare with the tested files. Check each MAR against the manifest size and SHA-512. Exercise the redirect with Gecko on an isolated channel before switching the public feed.
-4. Run [the browser promotion step](../RELEASING.md) to publish the Arch package and commit both `updates/browser/<target>/nostreka/update.xml` files together to the `browser-updates` branch of `nostreka/nostreka`. Use `Linux_x86_64-gcc3` and `Darwin_aarch64-gcc3` as the respective targets. Check both raw URLs against the tested manifests after GitHub’s caches refresh. Keep previous assets available while clients may still see the previous manifests.
+The feed is the `browser-updates` branch of `nostreka/nostreka`. GitHub caches it for up to five minutes. Browsers check it every hour and when someone opens **About Nostreka**. Keep previous assets available while clients may still see the previous manifests.
 
 Gecko 162 [overrides the response MIME type](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_162_0_RELEASE/toolkit/mozapps/update/UpdateService.sys.mjs#L5646-L5657) to parse XML even when GitHub Raw serves plain text. Its [incremental downloader](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_162_0_RELEASE/netwerk/base/nsIncrementalDownload.cpp#L836-L900) follows redirects and forwards byte ranges. CI should check the SHA-512 digest independently. Gecko’s [download check](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_162_0_RELEASE/toolkit/mozapps/update/UpdateService.sys.mjs#L6089-L6114) compares file sizes and the native updater authenticates the signed MAR.

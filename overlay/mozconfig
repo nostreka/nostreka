@@ -10,6 +10,12 @@ ac_add_options --disable-crashreporter
 ac_add_options --enable-linker=lld
 ac_add_options --enable-bootstrap=-sccache
 
+# The version and commit reach every compiler command. ccache compares the
+# preprocessed code instead, so a release compiles only what changed.
+if command -v ccache >/dev/null; then
+  ac_add_options --with-ccache=ccache
+fi
+
 if test -n "${NOSTREKA_DISABLE_LTO:-}${ZEN_DISABLE_LTO:-}"; then
   ac_add_options --disable-lto
 else

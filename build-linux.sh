@@ -40,9 +40,14 @@ if ! command -v rustup >/dev/null; then
 fi
 rustup show active-toolchain
 npm ci --no-fund --no-audit
-npm run download
-(cd .surfer/engine && sha512sum -c ../../nostreka/firefox.sha512)
+if [[ -d engine/.git ]] && git -C engine rev-parse --verify --quiet HEAD >/dev/null; then
+  (cd .surfer/engine && sha512sum -c ../../nostreka/firefox.sha512)
+  nostreka/restore.sh "$PWD/engine"
+else
+  npm run download
+  (cd .surfer/engine && sha512sum -c ../../nostreka/firefox.sha512)
+fi
 npm run import
 npm run build -- --jobs "$NOSTREKA_JOBS"
-cd engine
-./mach package
+# Assemble the application only. package.sh makes the archives.
+make -s -C engine/obj-nostreka/browser/installer stage-package

@@ -90,6 +90,16 @@ jobs:
             ./node --input-type=module -e 'import "@seszat/contracts"; import { createSeszatClient } from "@seszat/sdk"'
           )
           (cd "$smoke/nostreka-client" && ./node --input-type=module -e 'import "@seszat/contracts"; import { createSeszatClient } from "@seszat/sdk"')
+      - name: Upload the verified macOS browser client
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nostreka-client-darwin-arm64
+          path: |
+            build/archives/nostreka-client-darwin-arm64.tar.gz
+            build/archives/nostreka-client-darwin-arm64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 30
       - name: Upload verified macOS AI release artifacts
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -178,6 +188,16 @@ jobs:
           mapfile -t tests < <(find . -path ./build -prune -o -path ./.git -prune -o -path '*/node_modules' -prune -o \
             \( -name '*.test.mjs' -o -name '*.test.js' \) -type f -print | sort)
           if [ "${#tests[@]}" -gt 0 ]; then node --test "${tests[@]}"; fi
+      - name: Upload the verified Linux browser client
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nostreka-client-linux-x64
+          path: |
+            build/archives/nostreka-client-linux-x64.tar.gz
+            build/archives/nostreka-client-linux-x64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 30
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build AI container image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

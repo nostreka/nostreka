@@ -3,10 +3,11 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-[[ $# -le 1 ]] || { echo "Usage: ./package.sh [--mar|--release]" >&2; exit 2; }
+usage="Usage: ./package.sh [--mar|--release|--installer]"
+[[ $# -le 1 ]] || { echo "$usage" >&2; exit 2; }
 case "${1-}" in
-  ""|--mar|--release) ;;
-  *) echo "Usage: ./package.sh [--mar|--release]" >&2; exit 2 ;;
+  ""|--mar|--release|--installer) ;;
+  *) echo "$usage" >&2; exit 2 ;;
 esac
 zen=$(cat zen.rev)
 engine="$PWD/build/zen-$zen/engine"
@@ -17,6 +18,30 @@ case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) key=darwin-arm64; resources=Nostreka.app/Contents/Resources; sha=(shasum -a 256) ;;
   *) echo "Unsupported build platform" >&2; exit 1 ;;
 esac
+
+installer() {
+  local image=$1 version file
+  version=$(sed -n 's/^Version=//p' "$image/$resources/application.ini")
+  if [[ $key == darwin-* ]]; then
+    file="nostreka-$version-$key.dmg"
+    python3 updates/package-macos.py dmg "$image/Nostreka.app" "$out/$file" "${2-}"
+  else
+    file="nostreka-$version-$key.tar.gz"
+    tar -czf "$out/$file" -C "$image" nostreka
+  fi
+  (cd "$out" && "${sha[@]}" "$file" > "$file.sha256")
+  echo "Built $out/$file"
+}
+
+# --release leaves the signed application here, so --installer packages the same files later.
+release="$out/release"
+if [[ ${1-} == --installer ]]; then
+  [[ -d $release ]] || { echo "Run ./package.sh --release first." >&2; exit 1; }
+  installer "$release" --release
+  rm -rf -- "$release"
+  exit
+fi
+
 client=nostreka-client-$key.tar.gz
 if [[ ! -s "$out/$client" || ! -d "$dist" ]]; then
   echo "Build the browser and run ./build-seszat.sh --client first." >&2
@@ -101,16 +126,14 @@ EOF
 (cd "$app" && python3 "$engine/config/createprecomplete.py")
 
 if [[ $key == darwin-* ]]; then
-  file="nostreka-$version-$key.dmg"
-  python3 updates/package-macos.py "$engine" "$image" "$stage/$file" "${1-}"
-else
-  file="nostreka-$version-$key.tar.gz"
-  tar -czf "$stage/$file" -C "$stage/image" nostreka
+  python3 updates/package-macos.py app "$engine" "$image" "$stage" "${1-}"
 fi
 if [[ ${1-} == --mar || ${1-} == --release ]]; then
   ./updates/make-mar.sh "$engine" "$image" "$out"
 fi
-mv "$stage/$file" "$out/$file"
-cd "$out"
-"${sha[@]}" "$file" > "$file.sha256"
-echo "Built $out/$file"
+if [[ ${1-} == --release ]]; then
+  rm -rf -- "$release"
+  mv "$stage/image" "$release"
+else
+  installer "$stage/image"
+fi

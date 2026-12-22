@@ -163,7 +163,7 @@ listed in [`updates/sign-release.py`](updates/sign-release.py). `NOSTREKA_SECRET
 secret for one reference, for example `op read --no-newline`. The keys exist only in a temporary
 directory while packaging runs.
 
-The machine that runs `release.sh` needs Docker for Linux amd64, GnuPG, `gh`, `jq`, Git commit signing
+The machine that runs `release.sh` needs Docker for Linux amd64, GnuPG, `gh`, `jq`, rsync, Git commit signing
 and SSH access to both build machines. It reads `~/.config/nostreka/browser-release.env`:
 
 ```bash
@@ -175,6 +175,9 @@ GIT_AUTHOR_NAME="<name>"
 GIT_AUTHOR_EMAIL="<github-noreply-email>"
 GIT_COMMITTER_NAME="<name>"
 GIT_COMMITTER_EMAIL="<github-noreply-email>"
+# If you push to GitHub over SSH:
+NOSTREKA_GIT_REMOTE=git@github.com:nostreka/nostreka.git
+HOMEBREW_TAP_REMOTE=git@github.com:nostreka/homebrew-tap.git
 ```
 
 GitHub Pages serves `docs/` from `main`. Leave `docs/CNAME` in place. Changing the domain in Pages

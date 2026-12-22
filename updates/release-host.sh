@@ -30,10 +30,16 @@ case $step in
     fi
     ;;
   sources)
-    ./build-seszat.sh --upstream
-    python3 sources.py
-    gh release upload "$NOSTREKA_TAG" --repo nostreka/nostreka --clobber \
-      "build/archives/nostreka-$NOSTREKA_REVISION-source.tar"{,.sha256}
+    archive="nostreka-$NOSTREKA_REVISION-source.tar"
+    if ! (cd build/archives && "${sha[@]}" -c "$archive.sha256") 2>/dev/null; then
+      ./build-seszat.sh --upstream
+      python3 sources.py
+    fi
+    stored=$(gh api 'repos/nostreka/nostreka/releases?per_page=30' \
+      --jq ".[] | select(.tag_name == \"$NOSTREKA_TAG\") | .assets[] | select(.name == \"$archive\") | .digest")
+    if [[ $stored != "sha256:$(cut -d' ' -f1 "build/archives/$archive.sha256")" ]]; then
+      gh release upload "$NOSTREKA_TAG" --repo nostreka/nostreka --clobber "build/archives/$archive"{,.sha256}
+    fi
     ;;
   update)
     previous=${2:?expected the previous release tag}

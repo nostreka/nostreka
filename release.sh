@@ -59,14 +59,19 @@ exec 9>"$HOME/.cache/nostreka-release.lock"
 flock -n 9 || die "Another browser release is running."
 
 # Both platforms share one build ID. An interrupted release keeps its own.
-read -r built_sha build_id < "$work/build" 2>/dev/null || true
-if [[ ${built_sha-} != "$sha" ]]; then
+built_sha=
+[[ ! -f $work/build ]] || read -r built_sha build_id < "$work/build"
+if [[ $built_sha != "$sha" ]]; then
   rm -rf -- "$work"
   mkdir -p "$archives" "$logs"
   build_id=$(date -u +%Y%m%d%H%M%S)
   echo "$sha $build_id" > "$work/build"
 fi
 export NOSTREKA_REVISION=$sha
+# The archives take several hundred megabytes, which /tmp may not have.
+export TMPDIR="$work/tmp"
+rm -rf -- "$TMPDIR"
+mkdir -p "$TMPDIR"
 publish() { .github/scripts/publish-browser-release.sh "$1" "$tag" "$archives"; }
 
 # Updates are tested from the newest release that already has its installers.
@@ -87,12 +92,15 @@ client() { # platform, host
     [[ $run == null* || -z $(gh api "repos/$repo/actions/runs/${run% *}/artifacts?name=$name" --jq '.artifacts[].id') ]] || break
     sleep 10
   done
-  rm -rf -- "${work:?}/$name"
-  gh run download "${run% *}" --repo "$repo" --name "$name" --dir "$work/$name"
-  scp -q "$work/$name/$name.tar.gz"{,.sha256} "$2:.cache/nostreka-release/repo/build/archives/"
+  if ! (cd "$work/$name" && sha256sum --quiet -c "$name.tar.gz.sha256") 2>/dev/null; then
+    rm -rf -- "${work:?}/$name"
+    gh run download "${run% *}" --repo "$repo" --name "$name" --dir "$work/$name"
+  fi
+  rsync -t "$work/$name/$name.tar.gz"{,.sha256} "$2:.cache/nostreka-release/repo/build/archives/"
 }
 
-collect() { scp -q -r "$1:.cache/nostreka-release/repo/build/archives/$2" "$archives/$3"; }
+# rsync skips what an earlier run already copied.
+collect() { rsync -rt --partial "$1:.cache/nostreka-release/repo/build/archives/$2" "$archives/$3"; }
 
 platform() { # platform, host, update target
   local log="$logs/$1"
@@ -105,7 +113,6 @@ platform() { # platform, host, update target
   client "$1" "$2" > "$log-client.log" 2>&1
   on "$2" update "$previous" > "$log-update.log" 2>&1
   mkdir -p "$archives/updates/browser"
-  rm -rf -- "$archives/updates/browser/$3"
   collect "$2" "updates/browser/$3" updates/browser/
   say "$1: signed, updated from $previous and restarted with its data"
   if [[ -n ${sources-} ]]; then
@@ -129,6 +136,12 @@ stop() {
   tail -n 15 "$logs"/*.log >&2
   die "Release stopped. Full logs are in $logs. Run ./release.sh again to continue."
 }
+
+# Find missing access now, not after the builds. A dry run signs in but changes nothing.
+for remote in "${NOSTREKA_GIT_REMOTE:=https://github.com/$repo.git}" "${HOMEBREW_TAP_REMOTE:=https://github.com/nostreka/homebrew-tap.git}"; do
+  git push -q --dry-run "$remote" "HEAD:refs/heads/release-access-check" || die "Cannot push to $remote."
+done
+export NOSTREKA_GIT_REMOTE HOMEBREW_TAP_REMOTE
 
 say "$tag from ${sha:0:10}, build $build_id, updating from $previous"
 publish draft
@@ -160,7 +173,7 @@ say "installers, Homebrew and Arch published"
 # Point the documentation at this release and leave main ready for the next one.
 next="$work/next"
 rm -rf -- "$next"
-git clone -q --depth=1 "${NOSTREKA_GIT_REMOTE:-https://github.com/$repo.git}" "$next"
+git clone -q --depth=1 "$NOSTREKA_GIT_REMOTE" "$next"
 python3 updates/after-release.py "$next" "$tag" "$version" "$sha" "$build_id"
 if [[ -n $(git -C "$next" status --porcelain) ]]; then
   git -C "$next" checkout -q -b "after-$tag"

@@ -546,93 +546,110 @@ nostreka-files {
   font-weight: 100 900;
 }
 #nostreka-conversations, #nostreka-conversations + .zen-workspace-normal-tabs-section {
-  --floor: light-dark(#f5f8fc, #232c40);
+  --floor: light-dark(#f7fafe, #222c41);
 }
 #nostreka-conversations {
   container: conversations / inline-size;
-  font-family: NostrekaInter, system-ui;
+  font: 400 13.5px/18px NostrekaInter, system-ui;
+  letter-spacing: -.1px;
   flex: none; margin: 5px var(--zen-toolbox-padding) 0;
   color: light-dark(#142748, #f1f6ff);
-  --rim: light-dark(#889fce54, #b7ccff34);
+  --dim: light-dark(#566884, #aab8d3);
+  --rim: light-dark(#7f98cb52, #b7ccff30);
   --blue: light-dark(#245aea, #90b3ff);
-  --amber: light-dark(#945008, #ffc879);
+  --amber: light-dark(#8a4a06, #ffcf87);
   --plate-8: light-dark(#2b59b4, #e2f4ff);
   --plate-13: light-dark(#6592fb, #94c8ff);
   --plate-18: light-dark(#adc7ff, #4a8afa);
 
-  & .bridge {
-    /* Percentages in mask-position exclude the mask width. Use the same length as the button. */
-    --pivot: clamp(125px, 34cqi, 146px);
-    position: relative; isolation: isolate; height: 72px;
-  }
-  & .bridge::after {
-    content: ""; position: absolute; inset: auto 0 0; height: 1px;
-    background: light-dark(#829acf73, #8399ca42); pointer-events: none;
-  }
-  & .bridge::before {
-    content: ""; position: absolute; inset: 16px 0 0; z-index: -1;
-    border-radius: 15px 15px 0 0;
-    background: linear-gradient(105deg, light-dark(#dce5f4, #25334e), var(--floor) 65%);
-    box-shadow: inset 0 1px var(--rim);
-    mask: linear-gradient(black 0 0) exclude,
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 66'%3E%3Cpath d='M0 16 C14 16 18 18 18 32 A32 32 0 0 0 82 32 C82 18 86 16 100 16 V0H0Z'/%3E%3C/svg%3E")
-      calc(var(--pivot) - 50px) -16px / 100px 66px no-repeat;
-  }
   & button {
-    min-height: 34px; min-width: 34px; position: relative; white-space: nowrap;
-    font-weight: 610; line-height: 18px; letter-spacing: -.2px; border-radius: 10px;
+    flex: none; height: 32px; white-space: nowrap; border-radius: 10px;
+    corner-shape: round; letter-spacing: inherit;
   }
-  & button:not(.tet):hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+  & button[hidden] { display: none; }
+  & :is(.spaces, .threads, .find):hover { background: color-mix(in srgb, currentColor 7%, transparent); color: inherit; }
   & button:not(.tet):is(:active, [aria-pressed=true], [aria-expanded=true]) {
     background: color-mix(in srgb, var(--blue) 22%, transparent);
   }
-  & .tet::before {
-    content: ""; position: absolute; pointer-events: none; inset: -4px -22px auto; height: 66px;
-    background: var(--rim);
-    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 66'%3E%3Cpath fill='none' stroke='black' d='M0 16.5 C14 16.5 18 18 18 32 A32 32 0 0 0 82 32 C82 18 86 16.5 100 16.5'/%3E%3C/svg%3E");
+  & .sky {
+    position: relative; z-index: 1; display: flex; align-items: flex-end; height: 50px;
+    &:not(:has(button:not([hidden]))) { display: none; }
   }
-  & .spaces { position: absolute; left: 4px; bottom: 10px; gap: 5px; padding-inline: 7px; }
-  & .spaces svg { width: 21px; height: 21px; stroke: none; }
+  & .spaces { margin: 0 4px 10px auto; gap: 6px; padding: 0 8px; font-size: 13px; font-weight: 600; }
+  & .spaces svg { width: 20px; height: 20px; stroke: none; }
+  & .tet {
+    position: relative; align-items: flex-end; gap: 0; flex-shrink: 1;
+    margin-left: 9px; height: 46px; overflow: visible;
+  }
+  & .avatar {
+    position: relative; flex: none; margin-bottom: -2px; font-size: 46px; --nk-tet-surface: var(--floor);
+    & svg { width: 100%; height: 100%; stroke: none; stroke-width: 1; }
+  }
+  & .tet:hover .nk-tet { translate: 0 -1.5px; }
+  /* Keep the shadow and the open indicator on the edge when Tet moves. */
+  & .avatar::before, & .avatar::after {
+    content: ""; position: absolute; top: calc(100% - 2px); left: 50%; translate: -50% 0; pointer-events: none;
+  }
+  & .avatar::before {
+    width: 26px; height: 5px;
+    background: radial-gradient(50% 100% at 50% 0, light-dark(#0b2a6b66, #02061299), transparent);
+  }
+  & .avatar::after {
+    width: 22px; height: 3px; border-radius: 2px; background: var(--blue); opacity: 0; scale: .3 1;
+  }
+  & .tet:is([aria-expanded=true], [aria-current=true]) .avatar::after { opacity: 1; scale: 1; }
+  & .say {
+    position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; height: 28px;
+    margin: 0 6px 12px 9px; padding: 0 11px 0 9px; border-radius: 14px; corner-shape: round;
+    background: light-dark(white, #33415f); font: 500 12.5px/16px NostrekaInter, system-ui;
+    box-shadow: 0 0 0 1px light-dark(#8ea5d42e, #a9c4ff24), 0 2px 7px -2px #0a1c4026;
+    transform-origin: -6px 100%;
+    &::before {
+      content: ""; position: absolute; left: -4px; bottom: 0; width: 7px; height: 7px;
+      border-radius: 50%; background: inherit; box-shadow: 0 0 0 1px light-dark(#8ea5d42e, #a9c4ff24);
+    }
+    & span { overflow: hidden; text-overflow: ellipsis; }
+    & em { font: 400 13px/1 "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; flex: none; }
+    &:empty { scale: 0; opacity: 0; padding: 0; margin-inline: 0; width: 0; }
+  }
+  & .avatar:has([data-expression=asking]) + .say { background: light-dark(#ffe7ae, #ffd98a); color: #4a2f06; font-weight: 620; }
+  & .avatar:has([data-expression=offline]) + .say { color: var(--dim); }
   & .threadbar {
-    display: flex; align-items: center; position: absolute; bottom: 6px; height: 42px;
-    left: calc(var(--pivot) + 32px); right: 6px;
+    display: flex; position: relative; align-items: center; height: 42px; padding: 0 7px 0 6px; gap: 4px;
+    background: var(--floor); border-radius: 15px 15px 0 0; corner-shape: round;
+    &::before {
+      content: ""; position: absolute; inset: 0 0 auto; height: 150px; border-radius: inherit;
+      border: 1px solid var(--rim); border-bottom: 0; mask: linear-gradient(black 20px, transparent); pointer-events: none;
+    }
   }
   & .threads {
-    margin-right: auto; gap: 5px; padding: 0 7px;
-    font: 670 15px/20px Schibsted, system-ui; letter-spacing: -.55px;
+    margin-right: auto; gap: 5px; padding: 0 8px;
+    font: 670 15.5px/20px Schibsted, system-ui; letter-spacing: -.45px;
   }
   & .threads svg { display: none; }
   & .threads[data-offline] .offline { display: block; width: 15px; height: 15px; color: var(--amber); }
   & .waiting-filter {
-    color: var(--amber); font-size: 12px; font-weight: 600; gap: 4px; padding: 0 5px;
-    letter-spacing: 0; font-variant-numeric: tabular-nums;
+    height: 24px; padding: 0 8px 0 5px; gap: 4px; border-radius: 12px;
+    background: light-dark(#ffedc4, #ffcf8724); color: var(--amber);
+    font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums;
+    & svg { width: 15px; height: 15px; stroke-width: 2; }
+    &:hover { filter: brightness(1.04) saturate(1.2); }
   }
-  & .filter { gap: 2px; }
-  & .create { isolation: isolate; margin-left: 2px; }
-  & .create::before {
-    content: ""; position: absolute; inset: 3px; border-radius: 9px; z-index: -1;
-    background: light-dark(#e2ecff, #384969); box-shadow: inset 0 1px #ffffff17;
+  & .find { width: 32px; color: var(--dim); }
+  & .create {
+    width: 30px; height: 30px; background: light-dark(#dfe9fe, #364868); color: light-dark(#1f4bb0, #d6e5ff);
+    & svg { stroke-width: 2.1; }
+    &:hover { background: #245aea; color: white; }
   }
-  & .create svg { width: 18px; height: 18px; color: light-dark(#244ea7, #d1e4ff); stroke-width: 2; }
-  & .create:hover::before { background: #245aea; }
-  & .create:hover svg { color: white; }
-  & .tet {
-    position: absolute; left: var(--pivot); top: 4px; transform: translateX(-50%);
-    width: 56px; height: 56px; border-radius: 50%; corner-shape: round;
-    background: radial-gradient(ellipse at 50% 20%, light-dark(white, #3c537e), light-dark(#dbe6f7, #202e49));
-    box-shadow: inset 0 0 0 1px #bad6ff4a, 0 1px 4px #08163238;
+  @media (prefers-reduced-motion: no-preference) {
+    & button:not(.tet) { transition: background .15s, color .15s; }
+    & .nk-tet { transition: translate .25s cubic-bezier(.3, 1.6, .5, 1); }
+    & .avatar::after { transition: scale .25s cubic-bezier(.3, 1.5, .5, 1), opacity .25s; }
+    & .say { transition: scale .32s cubic-bezier(.3, 1.45, .5, 1), opacity .12s; }
   }
-  & .tet:hover { filter: brightness(1.13); }
-  & .tet:is([aria-expanded=true], [aria-current=true]) { box-shadow: inset 0 0 0 2px var(--blue), 0 0 16px #75bdff70; }
-  & .avatar {
-    font-size: 45px; --nk-tet-surface: var(--floor);
-    & svg { width: 100%; height: 100%; stroke: none; stroke-width: 1; }
-  }
-  & button[hidden] { display: none; }
-  & .bridge:has(.tet[hidden]) {
-    height: 56px;
-    &::before { inset: 0; mask: none; }
-    & .threadbar { left: 6px; bottom: 6px; height: 42px; display: flex; }
+  @media (forced-colors: active) {
+    & .avatar::after, & .threads[data-offline]::after { forced-color-adjust: none; background: Highlight; }
+    & .say:not(:empty), & .waiting-filter { outline: 1px solid ButtonText; }
   }
 }
 /* Keep the real tab available to Zen's switcher and split groups. */
@@ -641,85 +658,55 @@ nostreka-files {
   display: none !important;
 }
 #nostreka-conversations + .zen-workspace-normal-tabs-section {
-  background: linear-gradient(to bottom, color-mix(in srgb, var(--floor) 64%, transparent), transparent 145px);
+  background: linear-gradient(var(--floor) 2px, color-mix(in srgb, var(--floor) 35%, transparent) 188px)
+    center / calc(100% - 2 * var(--zen-toolbox-padding)) 100% no-repeat;
   padding-top: 2px;
 }
-@container conversations (max-width: 350px) {
+/* Query the header inside the sidebar's two gutters. */
+@container conversations (width <= 308px) {
+  #nostreka-conversations .spaces { width: 32px; padding: 0; }
+  #nostreka-conversations .spaces span { display: none; }
+}
+@container conversations (width > 212px) {
+  #nostreka-conversations .tet:has(.say:not(:empty)) :is(.nk-tet-bubble, .nk-tet-badge[data-tone=asking]) { display: none; }
+}
+@container conversations (width <= 212px) {
   #nostreka-conversations {
-    & .bridge { --pivot: 118px; }
-    & .spaces { padding-inline: 4px; gap: 4px; }
-    & .threadbar { right: 3px; }
-    & .threadbar button { min-width: 32px; }
-    & .create { margin-left: 0; }
-    & .threads { padding-inline: 2px; font-size: 14px; }
-    & .waiting-filter { padding-inline: 2px; }
+    & .find, & .say, & .waiting-filter svg { display: none; }
+    & .avatar { font-size: 42px; }
+    & .threadbar { padding: 0 6px 0 3px; }
+    & .threads { padding-inline: 6px; }
+    & .waiting-filter { padding: 0; width: 24px; }
   }
 }
-@container conversations (max-width: 320px) {
+@container conversations (width <= 234px) {
   #nostreka-conversations {
-    & .bridge { --pivot: 79px; }
-    & .spaces span { display: none; }
-    & .spaces { left: 5px; width: 39px; }
-    & .spaces svg { width: 24px; height: 24px; }
-    & .threads { padding-inline: 3px; }
-  }
-}
-@container conversations (max-width: 276px) {
-  #nostreka-conversations {
-    & .threads span, & .threads[data-offline] .offline { display: none; }
-    & .threads svg:not(.offline) { display: block; }
+    & .threads { position: relative; }
+    & .threads[data-offline] .offline { display: none; }
     & .threads[data-offline]::after {
-      content: ""; position: absolute; top: 7px; left: calc(50% + 5px);
+      content: ""; position: absolute; top: 4px; right: 0;
       width: 7px; height: 7px; border-radius: 50%; background: var(--amber);
     }
   }
 }
-/* Zen can start with a 176px-wide group. Keep the four actions inside the rail. */
-@container conversations (max-width: 250px) {
+@container conversations (width < 144px) {
   #nostreka-conversations {
-    & .bridge { --pivot: 70px; }
-    & .spaces { left: 4px; width: 34px; bottom: 28px; min-height: 28px; }
-    & .threadbar {
-      display: grid; grid-template-columns: repeat(2, 1fr); bottom: 0; height: 56px;
-      & button { min-width: 0; min-height: 28px; padding: 0; margin: 0; }
-      & .waiting-filter { gap: 1px; }
-      & .filter { grid-area: 2 / 1; }
-      & .create { grid-area: 2 / 2; }
-      & .create::before { inset-inline: max(0px, 50% - 14px); }
-    }
-  }
-}
-@container conversations (max-width: 173px) {
-  #nostreka-conversations .threadbar {
-    display: flex;
-    & .threads { flex: 1; }
-    & button:not(.threads) { display: none; }
+    & .threads { width: 32px; padding: 0; }
+    & .threads span { display: none; }
+    & .threads svg:not(.offline) { display: block; }
   }
 }
 :root:not([zen-sidebar-expanded=true]) #nostreka-conversations {
-  & .bridge {
-    display: flex; flex-direction: column; align-items: center; justify-content: space-between;
-    box-sizing: border-box; height: 122px; padding: 2px 0; border-radius: 12px 12px 0 0;
-    background: linear-gradient(180deg, light-dark(#d3e1f6, #293b5c), var(--floor) 86%);
-    border-top: 1px solid var(--rim);
-  }
-  & .bridge::before, & .tet::before, & .threadbar button:not(.threads) { display: none; }
-  & .spaces, & .threadbar, & .threads, & .bridge:has(.tet[hidden]) .threadbar {
-    position: relative; inset: auto; width: 40px; height: 36px; margin: 0; padding: 0;
-    display: grid; place-items: center; gap: 0; flex: none;
-  }
-  & .bridge:has(.tet[hidden]) { height: auto; }
-  & .spaces svg { width: 19px; height: 19px; }
-  & .threads svg { width: 18px; height: 18px; }
-  & .tet {
-    position: relative; inset: auto; transform: none; flex: none; width: 40px; height: 40px;
-    background: none; box-shadow: none;
-  }
-  & .tet:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
-  & .tet:is([aria-expanded=true], [aria-current=true]) { box-shadow: inset 0 0 0 1px var(--blue); }
-  & .avatar { font-size: 29px; }
-  & .nk-tet-bubble { left: 66%; }
-  & button[hidden] { display: none; }
+  & .sky { flex-direction: column-reverse; align-items: center; height: auto; }
+  & .spaces { margin: 0; width: 36px; height: 34px; }
+  & .tet { margin: 6px 0 0; height: 42px; }
+  & .avatar { font-size: 36px; }
+  & .avatar::after { width: 20px; }
+  & .nk-tet-bubble { left: 58%; top: -26%; }
+  & .threadbar { justify-content: center; padding: 0; height: 40px; }
+  & .threadbar > :not(.threads), & .threads span { display: none; }
+  & .threads { margin: 0; width: 36px; padding: 0; }
+  & .threads svg:not(.offline) { display: block; width: 18px; height: 18px; }
 }
 #nostreka-recent .sheet-top .waiting-filter {
   color: light-dark(#945008, #ffc879); gap: 3px; padding-inline: 5px; font-variant-numeric: tabular-nums;

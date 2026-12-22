@@ -211,21 +211,21 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
   }
   const waitingButton = button("waiting-filter", "waiting", waitingLabel, toggleWaiting);
   const filterLabel = pl ? "Filtruj wątki według Space" : "Filter threads by Space";
-  const filterButton = button("filter", "filter", filterLabel, () => {
-    if (shade.hidden || picking) {
-      hide(false);
-      show();
+  const find = button("find", "search", pl ? "Szukaj wątków" : "Search threads", () => {
+    if (picking) hide(false);
+    if (shade.hidden) show();
+    else {
+      showChoices(false);
+      input.focus({ preventScroll: true });
     }
-    showChoices(true);
   });
-  filterButton.hidden = spaces().length < 2;
   const spacesButton = button("spaces", "spaces", "Spaces", openSpaces, true);
   spacesButton.hidden = !hasHome();
-  const tetButton = element("button", "tet", element("span", "avatar"));
+  const tetButton = element("button", "tet", element("span", "avatar"), element("span", "say"));
   tetButton.addEventListener("click", () => hide());
   tetButton.hidden = true;
-  const door = element("div", "", element("div", "bridge", spacesButton, tetButton,
-    element("div", "threadbar", toggle, waitingButton, filterButton, button("create", "plus", compose, () => start()))));
+  const door = element("div", "", element("div", "sky", tetButton, spacesButton),
+    element("div", "threadbar", toggle, waitingButton, find, button("create", "plus", compose, () => start())));
   door.id = "nostreka-conversations";
   door.setAttribute("skipintoolbarset", "true");
   for (const type of ["mousedown", "click", "dblclick"]) door.addEventListener(type, e => e.stopPropagation());
@@ -462,12 +462,10 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
     for (const id of selected) if (!byId.has(id)) selected.delete(id);
     const filtered = !waiting && selected.size || "";
     const label = filtered ? filterLabel + " · " + filtered : filterLabel;
-    for (const b of [filterButton, filterToggle]) {
-      b.replaceChildren(icon("filter"), b === filterButton && filtered > 9 ? "9+" : filtered);
-      b.setAttribute("aria-label", label);
-      b.setAttribute("tooltiptext", label);
-      b.setAttribute("aria-pressed", !!filtered);
-    }
+    filterToggle.replaceChildren(icon("filter"), filtered);
+    filterToggle.setAttribute("aria-label", label);
+    filterToggle.setAttribute("tooltiptext", label);
+    filterToggle.setAttribute("aria-pressed", !!filtered);
     filterToggle.hidden = !!picking || all.length < 2;
     if (filterToggle.hidden) showChoices(false);
     if (select.length !== choices.length || choices.some((s, i) =>
@@ -727,7 +725,6 @@ export function installConversations(win, { locale, parentOf, expand, hasHome, o
   }, { once: true });
   win.addEventListener("NostrekaFilesChanged", () => {
     spacesButton.hidden = !hasHome();
-    filterButton.hidden = spaces().length < 2;
     win.clearTimeout(update);
     update = win.setTimeout(() => {
       update = null;

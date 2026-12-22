@@ -2,6 +2,15 @@
 
 import { Tet } from "./NostrekaTetAvatar.sys.mjs";
 
+const topics = new Map([
+  ["🔎", ["Searching", "Szukam"]], ["📅", ["Calendar", "Kalendarz"]], ["✉️", ["Mail", "Poczta"]],
+  ["🧠", ["Memory", "Pamięć"]], ["📄", ["Files", "Pliki"]], ["🏠", ["Home", "Dom"]],
+  ["⏰", ["Reminders", "Terminy"]], ["💻", ["Threads", "Wątki"]], ["🌤️", ["Weather", "Pogoda"]],
+  ["✅", ["Tasks", "Zadania"]], ["🧩", ["Helper", "Pomocnik"]], ["👀", ["Watching", "Obserwuję"]],
+  ["💬", ["Asking", "Pytam"]], ["🗂️", ["Spaces", "Spaces"]], ["📚", ["Skills", "Skille"]],
+  ["🔌", ["Integration", "Integracja"]],
+]);
+
 const fullPref = "nostreka.tetFullView";
 
 export function installTet(win, button, { locale, created, removed, opened, currentTab, focusFull, closeBar }) {
@@ -10,6 +19,7 @@ export function installTet(win, button, { locale, created, removed, opened, curr
   const mac = win.AppConstants.platform === "macosx";
   const pl = /^pl\b|-PL$/i.test(locale);
   const face = button.querySelector(".avatar");
+  const say = button.querySelector(".say");
   const toolbox = button.closest("#navigator-toolbox") ?? button;
   button.setAttribute("aria-expanded", "false");
 
@@ -48,18 +58,38 @@ export function installTet(win, button, { locale, created, removed, opened, curr
     avatar.follow({ ...truth, looking });
   }
 
+  // Follow the displayed bubble too: a new topic can arrive without a change of expression.
+  const speech = new win.MutationObserver(() => {
+    const expression = avatar.expression;
+    say.replaceChildren();
+    if (expression === "working" || expression === "trouble") {
+      const emoji = doc.createElement("em");
+      emoji.textContent = face.querySelector(".nk-tet-bubble").textContent;
+      const word = doc.createElement("span");
+      word.textContent = expression === "trouble" ? (pl ? "Nie wyszło" : "Failed") :
+        topics.get(emoji.textContent)?.[pl ? 1 : 0] ?? (pl ? "Pracuję" : "Working");
+      say.append(emoji, word);
+    } else if (expression === "asking") say.textContent = pl ? "Twój ruch" : "Your turn";
+    else if (expression === "offline") say.textContent = "Offline";
+  });
+
   // The collapsed sidebar has room only for the simplified drawing.
   function draw() {
-    const next = button.clientWidth > 0 && button.clientWidth < 48;
+    const next = !doc.documentElement.matches("[zen-sidebar-expanded=true]");
     if (avatar && next === small) return;
     small = next;
+    speech.disconnect();
     avatar?.destroy();
     face.replaceChildren();
+    speech.observe(face, { subtree: true, attributeFilter: ["data-expression"] });
     avatar = new Tet(face, { small });
+    speech.observe(face.querySelector(".nk-tet-bubble"), { childList: true });
     express();
   }
 
   function position() {
+    // A dismissed prompt stays dismissed when resizing back to a narrow sidebar.
+    if (!prompt.hidden) prompt.style.display = say.offsetWidth ? "none" : "";
     const popup = prompt.hidden ? browser : prompt;
     if (!popup || popup.hidden) return;
     const top = button.getBoundingClientRect().top - area.getBoundingClientRect().top;
@@ -195,6 +225,7 @@ export function installTet(win, button, { locale, created, removed, opened, curr
     if (signal.aborted) return;
     listeners.abort();
     resize.disconnect();
+    speech.disconnect();
     avatar.destroy();
     button.remove();
     prompt.remove();
@@ -224,6 +255,7 @@ export function installTet(win, button, { locale, created, removed, opened, curr
   });
   resize.observe(area);
   resize.observe(button);
+  resize.observe(say);
   win.addEventListener("scroll", position, { capture: true, signal });
   win.addEventListener("keydown", onKey, { capture: true, signal });
   win.addEventListener(

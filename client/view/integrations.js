@@ -221,7 +221,7 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
     let result = await authorize(async () => {
       if (client) await call({ op: "update", id: entry.id, revision: entry.revision, client });
       const start = await call({ op: "signIn", id: entry.id, redirectUri });
-      if (start.authorizationUrl && entry.source !== "catalog") {
+      if (start.authorizationUrl && entry.url && entry.source !== "catalog") {
         const host = new URL(entry.url).host;
         const issuerHost = new URL(start.authorizationUrl).host;
         if (issuerHost !== start.issuerHost) throw new Error(t("Invalid sign-in host", "Błędny host logowania"));
@@ -257,9 +257,10 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
     const update = params => call({ op: "update", id, revision, ...params }).then(() => load(id));
     const definition = data.builtins.find(o => o.kind === entry.kind);
     const remote = !entry.kind;
+    const signsIn = remote || !!definition?.signIn;
     if (!managed) {
       const actions = row();
-      if (remote && status.state !== "needs_client") {
+      if (signsIn && status.state !== "needs_client") {
         const connected = entry.secrets.grant === "set" || entry.secrets.token === "set";
         actions.append(button(connected ? t("Sign in again", "Zaloguj ponownie") : connect,
           () => signIn(entry), connected ? "secondary" : "primary"));
@@ -315,7 +316,7 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
         if (entry.secrets.token === "set") token.placeholder = t("Saved", "Zapisano");
         controls.append(el("label", "", t("New token (optional)", "Nowy token (opcjonalnie)"), token));
       }
-      body.append(form(entry.setup && !remote ? connect : save, () => {
+      body.append(form(entry.setup && !signsIn ? connect : save, () => {
         const ids = selected.filter(item => item.check.checked).map(item => item.id);
         if (!ids.length) throw new Error(t("Select at least one Space.", "Wybierz przynajmniej jeden Space."));
         const params = { spaces: ids,

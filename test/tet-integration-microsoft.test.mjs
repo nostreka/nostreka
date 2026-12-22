@@ -78,7 +78,7 @@ function microsoft({ token, overrides } = {}) {
 // Stub home: fake Microsoft, Map-backed state, a per-name lock and a fixed clock.
 function home({ env = {}, state = new Map(), token, overrides, config = {} } = {}) {
   const { calls, fetch } = microsoft({ token, overrides });
-  const locks = new Map();
+  const locks = new Map(), hidden = new Set();
   const entry = settings({ clientId, clientSecretEnv: "MS_SECRET", ...config });
   const ctx = {
     secret: field => ({ MS_SECRET: "client-secret", ...env })[entry[field]],
@@ -88,12 +88,13 @@ function home({ env = {}, state = new Map(), token, overrides, config = {} } = {
       locks.set(name, run.catch(() => {}));
       return run;
     },
+    hide: value => hidden.add(value),
     now: () => start,
     timeZone: "Europe/Warsaw",
     signal: new AbortController().signal,
     fetch,
   };
-  return { ctx, entry, calls, state };
+  return { ctx, entry, calls, state, hidden };
 }
 
 async function connect({ ctx, entry }) {
@@ -108,7 +109,7 @@ const signedIn = () => new Map([["grant", { refreshToken: "RT0" }], ["subject", 
 const selected = () => new Map([...signedIn(), ["folder", { driveId: "D1", folderId: "P", name: "Photos" }]]);
 const graphCalls = calls => calls.filter(call => call.url.origin === "https://graph.microsoft.com");
 
-// Catches a refresh that keeps using the old refresh token or never persists Microsoft's rotated one.
+// Catches a refresh that keeps using the old refresh token, never persists Microsoft's rotated one or doesn't hide it.
 test("refreshing an access token persists the rotated refresh token for the next operation", async () => {
   const stub = home({ state: signedIn() });
   const client = await connect(stub);
@@ -117,6 +118,7 @@ test("refreshing an access token persists the rotated refresh token for the next
   assert.deepEqual([refresh.form.grant_type, refresh.form.refresh_token, refresh.form.client_secret], ["refresh_token", "RT0", "client-secret"]);
   assert.deepEqual(stub.state.get("grant"), { refreshToken: "RT1", accessToken: "AT1", expiresAt: start + 3600_000 });
   assert.ok(graphCalls(stub.calls).every(call => call.authorization === "Bearer AT1"));
+  assert.ok(["RT0", "RT1", "AT1"].every(token => stub.hidden.has(token)));
 
   stub.state.set("grant", { ...stub.state.get("grant"), expiresAt: start });
   await (await connect(stub)).callTool({ name: "list_folders", arguments: {} });
@@ -148,7 +150,10 @@ test("folders list the personal drive without shortcuts, and tools declare their
   const client = await connect(home({ state: signedIn() }));
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(tool => [tool.name, tool.annotations?.readOnlyHint, tool._meta?.["nostreka/class"]]), [
-    ["list_folders", true, undefined], ["select_photo_folder", false, "act"], ["find_photos", true, undefined]]);
+    ["list_folders", true, undefined], ["select_photo_folder", false, "act"], ["find_photos", true, undefined],
+    ["search_files", true, undefined], ["list_files", true, undefined], ["file_details", true, undefined], ["read_file", true, undefined],
+    ["create_folder", false, "act"], ["copy_item", false, "act"], ["copy_status", true, undefined], ["move_item", false, "act"],
+    ["delete_item", false, undefined], ["download_file", true, undefined], ["upload_file", false, "act"]]);
   const listed = await client.callTool({ name: "list_folders", arguments: {} });
   assert.deepEqual(listed.structuredContent, { folders: [{ folderId: "P", name: "Photos" }, { folderId: "X", name: "Docs" }] });
   assert.deepEqual(JSON.parse(listed.content[0].text), listed.structuredContent);
@@ -253,7 +258,9 @@ test("the home serves the registered Microsoft built-in with its classes and pre
   const { status, tools } = await integrations.inspect("personal", "onedrive");
   assert.equal(status, "available");
   assert.deepEqual(Object.fromEntries(tools.map(tool => [tool.name, tool.class])),
-    { list_folders: "read", select_photo_folder: "act", find_photos: "read" });
+    { list_folders: "read", select_photo_folder: "act", find_photos: "read", search_files: "read", list_files: "read",
+      file_details: "read", read_file: "read", create_folder: "act", copy_item: "act", copy_status: "read", move_item: "act",
+      delete_item: "confirm", download_file: "read", upload_file: "act" });
 
   const args = { from: "2024-05-02", through: "2024-05-02" };
   const show = async images => images.map((image, index) => ({ name: `photo-${index + 1}.jpg`, mime: image.mime, messageId: "integration/x" }));

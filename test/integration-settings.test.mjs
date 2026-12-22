@@ -127,3 +127,25 @@ test("cross-host sign-in can be cancelled before opening the authorization URL",
   }
   assert.deepEqual(calls, ["list", "signIn", "list", "signIn", "open", "completeSignIn", "list"]);
 });
+
+// A built-in with its own sign-in must offer the button, without asking about a second host it doesn't have.
+test("a built-in that signs in connects with one button", async t => {
+  const { integrations, root, find } = await editor(t);
+  const entry = { id: "onedrive", source: "builtin", kind: "microsoft", name: "OneDrive", spaces: ["personal"], tools: {},
+    secrets: { grant: "missing" }, status: { state: "not_connected" } };
+  const calls = [];
+  integrations(root, { spaces: [{ id: "personal", name: "Personal" }], signal: new AbortController().signal,
+    async call({ op }) {
+      calls.push(op);
+      if (op === "list") return { entries: [entry], builtins: [{ kind: "microsoft", name: "OneDrive", fields: [], signIn: true }] };
+      return { entry, issuerHost: "login.example", authorizationUrl: "https://login.example/start" };
+    },
+    async authorize(begin) {
+      await begin();
+      return { state: "fixture" };
+    },
+  });
+  await setImmediate();
+  await find(find(root, "details"), "button").onclick();
+  assert.deepEqual(calls, ["list", "signIn", "completeSignIn", "list"]);
+});

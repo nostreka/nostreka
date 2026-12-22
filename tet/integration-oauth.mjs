@@ -8,6 +8,8 @@
 // endpoint sits on the issuer's origin, so a server can't pass another provider's sign-in off as its own even when
 // that provider sends no `iss`.
 //
+// A built-in's `provider` skips discovery: its issuer, endpoints, public client and scopes are Nostreka's own constants.
+//
 // A short orchestration over the SDK's auth helpers, not its auth()/OAuthClientProvider, which assumes one
 // interactive process, refreshes without a lock and checks neither the metadata's issuer, `iss` nor `state`.
 // The issuer equality and endpoint policy port the logic of Seszat's apps/server/src/mcp/McpClientOAuth.ts
@@ -41,6 +43,7 @@ const MARGIN_MS = 60_000; // A token with less left is refreshed first.
 // ("integration:<id>") or catalog entries that declare its issuer ("catalog").
 const ANY = "any";
 const OWN = "*";
+const BUILTIN = "builtin"; // Marks a grant of a built-in's public client, which has no row.
 // Metadata endpoints and the catalog fields that may pin them off the issuer's origin.
 const ENDPOINTS = { authorization_endpoint: "authorizationEndpoint", token_endpoint: "tokenEndpoint",
   registration_endpoint: "registrationEndpoint", revocation_endpoint: "revocationEndpoint" };
@@ -108,10 +111,11 @@ function upstream(error, message) {
 // (OpenID Connect Core §3.1.3.7).
 function accountOf(idToken) {
   try {
-    const claims = JSON.parse(Buffer.from(idToken.split(".")[1], "base64url").toString());
-    return [claims.email, claims.sub].find(value => typeof value === "string" && value) ?? null;
+    const { email, sub } = JSON.parse(Buffer.from(idToken.split(".")[1], "base64url").toString());
+    const [address, subject] = [email, sub].map(value => typeof value === "string" && value ? value : null);
+    return { account: address ?? subject, subject };
   } catch {
-    return null;
+    return { account: null, subject: null };
   }
 }
 
@@ -228,25 +232,49 @@ export function createOAuth({ fetch = undiciFetch, dispatcher = publicDispatcher
 
   // The client a sign-in or grant was issued to, with its secret. A replaced client cannot use the old grant.
   async function clientFor({ issuer, redirectUri, clientId, clientScope, authMethod }) {
-    if (clientId === CLIENT_ID) return { client_id: CLIENT_ID, token_endpoint_auth_method: "none" };
+    if (clientId === CLIENT_ID || clientScope === BUILTIN) return { client_id: clientId, token_endpoint_auth_method: "none" };
     const row = await clients.get(issuer, clientScope === ANY ? redirectUri : OWN, clientScope);
     if (row?.clientId !== clientId) fail(401, "The client this sign-in used was replaced. Sign in again.");
     return { client_id: clientId, ...(row.clientSecret && { client_secret: row.clientSecret }),
       token_endpoint_auth_method: authMethod };
   }
 
+  // Opens the authorization URL and keeps the one-use row that completes it.
+  async function start({ id, serverOrigin, metadata, client, authMethod, scope, resource, params }, redirectUri) {
+    const { issuer, token_endpoint: tokenEndpoint } = metadata;
+    const state = randomBytes(32).toString("base64url");
+    const { authorizationUrl, codeVerifier } = await startAuthorization(issuer, { metadata, scope, state,
+      clientInformation: { client_id: client.clientId }, redirectUrl: redirectUri, resource,
+    }).catch(error => upstream(error, "The sign-in server does not support a PKCE sign-in."));
+    params(authorizationUrl.searchParams);
+    await signins.put({ state, integration: id, serverOrigin, issuer, verifier: codeVerifier, redirectUri,
+      resource: resource ?? null, expiresAt: now() + SIGNIN_MS, clientId: client.clientId,
+      clientScope: client.scope, authMethod, tokenEndpoint, revocationEndpoint: metadata.revocation_endpoint ?? null,
+      scope: scope ?? null, issRequired: metadata.authorization_response_iss_parameter_supported === true });
+    return { authorizationUrl: authorizationUrl.href };
+  }
+
   const expiry = tokens => typeof tokens.expires_in === "number" ? now() + tokens.expires_in * 1000 : null;
 
   return {
-    async begin({ id, url, catalogAuth = {} }, redirectUri) {
+    async begin({ id, url, catalogAuth = {}, provider }, redirectUri) {
       if (URL.parse(redirectUri)?.protocol !== "https:") fail(400, "The sign-in needs an HTTPS redirect address.");
+      if (provider) {
+        return start({ id, serverOrigin: null, client: { clientId: provider.clientId, scope: BUILTIN }, authMethod: "none",
+          metadata: { issuer: provider.issuer, authorization_endpoint: provider.authorizationEndpoint,
+            token_endpoint: provider.tokenEndpoint, response_types_supported: ["code"] },
+          scope: provider.scopes.join(" "),
+          // Set after the SDK's own, which asks for consent again whenever offline_access is requested.
+          params: query => { for (const [key, value] of Object.entries(provider.params)) query.set(key, value); },
+        }, redirectUri);
+      }
       const serverOrigin = new URL(url).origin;
       const http = requests(serverOrigin);
       const { resourceMetadataUrl, scope: challenged } = await challenge(url, http);
       const resource = await protectedResource(url, resourceMetadataUrl, http, catalogAuth.resource);
       const metadata = await serverMetadata(catalogAuth.issuer ?? resource?.authorization_servers?.[0] ?? serverOrigin,
         http, serverOrigin, catalogAuth);
-      const { issuer, token_endpoint: tokenEndpoint } = metadata;
+      const { issuer } = metadata;
 
       // Nostreka's metadata document, then a registration for this redirect, then a client the person registered
       // for this integration or, for catalog entries that declare this issuer, for the catalog. Then a new
@@ -261,19 +289,12 @@ export function createOAuth({ fetch = undiciFetch, dispatcher = publicDispatcher
         client_secret: client.clientSecret }, metadata.token_endpoint_auth_methods_supported ?? []) : "none";
 
       const scope = challenged || resource?.scopes_supported?.join(" ") || catalogAuth.scopes?.join(" ") || undefined;
-      const state = randomBytes(32).toString("base64url");
-      const { authorizationUrl, codeVerifier } = await startAuthorization(issuer, { metadata, scope, state,
-        clientInformation: { client_id: client.clientId }, redirectUrl: redirectUri, resource: resource?.resource,
-      }).catch(error => upstream(error, "The sign-in server does not support a PKCE sign-in."));
-      // Provider extras the catalog pins, such as Google's access_type=offline and prompt=consent.
-      for (const [key, value] of Object.entries(catalogAuth.params ?? {})) {
-        if (!authorizationUrl.searchParams.has(key)) authorizationUrl.searchParams.set(key, value);
-      }
-      await signins.put({ state, integration: id, serverOrigin, issuer, verifier: codeVerifier, redirectUri,
-        resource: resource?.resource ?? null, expiresAt: now() + SIGNIN_MS, clientId: client.clientId,
-        clientScope: client.scope, authMethod, tokenEndpoint, revocationEndpoint: metadata.revocation_endpoint ?? null,
-        scope: scope ?? null, issRequired: metadata.authorization_response_iss_parameter_supported === true });
-      return { authorizationUrl: authorizationUrl.href };
+      return start({ id, serverOrigin, metadata, client, authMethod, scope, resource: resource?.resource,
+        // Provider extras the catalog pins, such as Google's access_type=offline and prompt=consent.
+        params: query => {
+          for (const [key, value] of Object.entries(catalogAuth.params ?? {})) if (!query.has(key)) query.set(key, value);
+        },
+      }, redirectUri);
     },
 
     async complete({ state, code, iss, error } = {}) {
@@ -294,10 +315,12 @@ export function createOAuth({ fetch = undiciFetch, dispatcher = publicDispatcher
       }).catch(error => upstream(error, "The sign-in server did not accept the sign-in."));
       const { serverOrigin, issuer, tokenEndpoint, revocationEndpoint, resource, clientId, clientScope, redirectUri,
         authMethod } = row;
+      const { account, subject } = accountOf(tokens.id_token);
       return { id: row.integration, grant: {
         accessToken: tokens.access_token, ...(tokens.refresh_token && { refreshToken: tokens.refresh_token }),
         expiresAt: expiry(tokens), scope: tokens.scope ?? row.scope,
-        account: tokens.id_token ? accountOf(tokens.id_token) : null, serverOrigin, issuer, tokenEndpoint,
+        // A built-in names its account itself. Its subject tells whether the same person signed in again.
+        ...(clientScope === BUILTIN ? { account: null, subject } : { account }), serverOrigin, issuer, tokenEndpoint,
         revocationEndpoint, resource, clientId, clientScope, redirectUri, authMethod,
       } };
     },

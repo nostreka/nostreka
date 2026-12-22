@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { device, leaveDevice } from "./device.js";
-import { browserSlot, forgetDevice, signInSlot } from "./profile.js";
+import { browserSlot, defaultHost, forgetDevice, saveDefaultHost, signInSlot } from "./profile.js";
 import { connectRoute, readHosts, storageRoute } from "./transport.mjs";
 import { attachControl } from "./control.mjs";
 import { binaryExchange, excludesPersonalGuidance, guidanceSpace, portalNavigation, searchResults, storageExchange } from "./exchange.js";
@@ -958,6 +958,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return data.value;
   }
   return { start, post, target, leave, lockLabel, unavailable, reconnect, navigation, hostLoad, guidance,
+    defaultHost: () => defaultHost(client.id, trusted),
+    saveDefaultHost: environmentId => saveDefaultHost(client.id, trusted, environmentId),
+    // Until its first reply, a granted computer can still turn out to be the chosen one.
+    connecting: () => grants("host").some(host => host.request && !host.nav),
     readSpaceFileStream: (id, params, signal) => spaceFiles(id, "spaceFilesReadStream", params, signal),
     uploadSpaceFileChunk: (id, params, signal) => spaceFiles(id, "spaceFilesUploadChunk", params, signal),
     guidanceAccess, changeGuidance, contactGuidance };

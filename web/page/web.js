@@ -67,7 +67,7 @@ async function fileDraftTab() {
     id = null;
   }
 }
-let view, nav, current, portal, opened = false;
+let view, nav, current, portal, choosingHost = false, opened = false;
 let generation = 0;
 let loginTimer;
 let lastThread;
@@ -634,9 +634,19 @@ function executorHelp() {
     "Aby otworzyć wątki agentów, wybierz Konto → " + portal.lockLabel() + ". Zaloguj się i odblokuj Fleet ponownie, żeby uzyskać dostęp do nowych komputerów.");
 }
 
+// The portal's own storage is private to this document. Its choice of computer has to survive a reload.
+function defaultHost() {
+  return portal ? portal.defaultHost() : localStorage.getItem(slot + ".defaultHost");
+}
+
+function saveDefaultHost(environmentId) {
+  if (portal) portal.saveDefaultHost(environmentId);
+  else localStorage.setItem(slot + ".defaultHost", environmentId);
+}
+
 function newConversation(spaceId) {
   if (!nav.environments.length) return dialog(t("Connect a computer", "Podłącz komputer"), el("p", "", executorHelp()));
-  const id = localStorage.getItem(slot + ".defaultHost") || (nav.defaultEnvironmentId === undefined ?
+  const id = defaultHost() || (nav.defaultEnvironmentId === undefined ?
     nav.environments.length === 1 && nav.environments[0].environmentId : nav.defaultEnvironmentId);
   if (!id) return chooseComputer(spaceId);
   const host = nav.environments.find(h => h.environmentId === id);
@@ -658,13 +668,13 @@ function chooseComputer(spaceId) {
   if (nav.environments.some(h => h.ready && h.environmentId === current?.environmentId)) select.value = current.environmentId;
   const remember = el("input");
   remember.type = "checkbox";
-  remember.checked = !localStorage.getItem(slot + ".defaultHost") && !nav.defaultEnvironmentId;
+  remember.checked = !defaultHost() && !nav.defaultEnvironmentId;
   const label = el("label", "row", remember, t("Use for new threads", "Używaj dla nowych wątków"));
   confirm(t("Choose a computer", "Wybierz komputer"), [select, label], compose, () => {
     if (!nav.environments.some(h => h.ready && h.environmentId === select.value)) throw new Error(t("Computer offline.", "Komputer jest offline."));
     const environmentId = select.value;
     return open({ environmentId, spaceId }).then(() => {
-      if (remember.checked && current.environmentId === environmentId) localStorage.setItem(slot + ".defaultHost", environmentId);
+      if (remember.checked && current.environmentId === environmentId) saveDefaultHost(environmentId);
     });
   });
 }
@@ -976,15 +986,26 @@ async function open(route, { reconnect = false, background = reconnect } = {}) {
   opening.hidden = true;
   if (portal && !route.mode && !route.environmentId && !route.threadId && !route.originRef) {
     const nav = portal.navigation();
-    const saved = localStorage.getItem(slot + ".defaultHost");
-    const environmentId = saved || nav.defaultEnvironmentId;
-    if (!nav.environments.some(h => h.ready && h.environmentId === environmentId)) {
+    const environmentId = choosingHost ? null : defaultHost() || nav.defaultEnvironmentId;
+    const host = nav.environments.find(h => h.environmentId === environmentId);
+    const ready = nav.environments.filter(h => h.ready);
+    if (environmentId && !host && portal.connecting()) {
+      return gate(t("Waiting for your computer", "Czekam na połączenie z komputerem"),
+        t("A new thread will open when it connects.", "Nowy wątek otworzy się po połączeniu."),
+        ...(ready.length ? [button(t("Choose another computer", "Wybierz inny komputer"), () => {
+          choosingHost = true;
+          return open({});
+        }, "secondary")] : []), button(portal.lockLabel(), leave));
+    }
+    if (!host?.ready) {
       return gate(t("Choose a computer", "Wybierz komputer"),
         environmentId ? t("Your default computer is offline or access has ended.", "Domyślny komputer jest offline lub dostęp wygasł.") :
           t("Where should new threads run?", "Na którym komputerze chcesz prowadzić nowe wątki?"),
-        ...nav.environments.filter(h => h.ready).map(h => button(h.name, async () => {
-          await open({ environmentId: h.environmentId });
-          if (current?.environmentId === h.environmentId) localStorage.setItem(slot + ".defaultHost", h.environmentId);
+        ...ready.map(h => button(h.name, () => {
+          // Save first. Another computer can connect and refresh this page while this one opens.
+          choosingHost = false;
+          saveDefaultHost(h.environmentId);
+          return open({ environmentId: h.environmentId });
         }, "secondary")), button(portal.lockLabel(), leave));
     }
     route.environmentId = environmentId;
@@ -1368,10 +1389,16 @@ bind(async (method, params) => {
       publish({ type: "flushDraft" });
       const content = draft();
       const filled = d => d.text || d.files?.length || d.quote || d.source || d.point || d.reply;
-      if (!filled(content)) return open(route);
+      const move = async () => {
+        const switched = await open(route);
+        // The last computer chosen for a new thread is the default next time.
+        if (switched) saveDefaultHost(environmentId);
+        return switched;
+      };
+      if (!filled(content)) return move();
       if (filled(draft(key)) || sessionStorage.getItem(sendKey({ draft: key, route })))
         throw new Error(t("There’s already a draft on this computer.", "Na tym komputerze jest już szkic."));
-      if (await open(route) && view.draft === key) {
+      if (await move() && view.draft === key) {
         edit(content);
         clearDraft(active.draft);
         publish({ type: "draft", draft: content });

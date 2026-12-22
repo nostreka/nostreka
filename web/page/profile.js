@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-// Only device IDs and (for a tab session) ciphertext go into Web Storage.
+// Only device IDs, the computer chosen for new threads and (for a tab session)
+// ciphertext go into Web Storage.
 // The non-exportable wrapping keys stay in IndexedDB. Same-origin code can
 // use them, so the origin and its scripts must be trusted.
 export const browserSlot = "nostreka.browser";
 export const signInSlot = "nostreka.sign-in";
+const hostSlot = "nostreka.default-host.";
 const utf8 = new TextEncoder();
 
 async function access(action) {
@@ -36,10 +38,20 @@ async function access(action) {
   }
 }
 
+// The choice lasts as long as access on this browser or tab.
+export function defaultHost(id, trusted) {
+  return (trusted ? localStorage : sessionStorage).getItem(hostSlot + id);
+}
+
+export function saveDefaultHost(id, trusted, environmentId) {
+  (trusted ? localStorage : sessionStorage).setItem(hostSlot + id, environmentId);
+}
+
 export function forgetDevice(id, trusted) {
   const slot = trusted ? browserSlot : signInSlot;
   const storage = trusted ? localStorage : sessionStorage;
   if (storage.getItem(slot) === id) storage.removeItem(slot);
+  storage.removeItem(hostSlot + id);
   if (!trusted) sessionStorage.removeItem(slot + id);
   return access(store => store.delete(slot + id)).catch(() => {});
 }

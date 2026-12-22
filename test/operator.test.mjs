@@ -80,6 +80,25 @@ test("an operator remembers withdrawals across restarts, including outbound tool
   assert.deepEqual(await restart([edit, a, b, c, { ...c, id: id() }, fresh]), [fresh]);
 });
 
+// Turning Browser off acts on the confirmed listing, so one that overtakes the control event must not reach it.
+test("an operator confirms a listing only at the live control version", async t => {
+  const { file, saved, self, devices, a, status, client, socket } = setup(t);
+  const seen = [], confirmed = [];
+  client.status = async () => ({ ...status, version: 2, devices, routes: [a] });
+  const update = () => {};
+  update.prune = () => {};
+  const directory = operator(saved, client, update, {
+    file, services: self.services, select: () => true, signal: new AbortController().signal,
+    reconcile: routes => { seen.push(routes); }, onStatus: (_status, id, routes) => { confirmed.push([id, routes]); },
+  });
+  t.after(() => directory.close());
+  await directory.tick();
+  assert.deepEqual([seen[0], confirmed], [[a], []]);
+  socket().onmessage({ data: JSON.stringify({ type: "changed", version: 2, sequence: 1 }) });
+  await directory.tick();
+  assert.deepEqual(confirmed, [[self.id, [a]]]);
+});
+
 // Background opens must not renew an idle session, and repeated use must be throttled independently per channel.
 test("a session reports foreground use once per hour on each live channel", async t => {
   let now = 0;

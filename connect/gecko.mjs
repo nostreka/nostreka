@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, readFile, unlink } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { dirname, join } from "node:path";
@@ -27,6 +27,42 @@ async function prepare(path) {
     if (error.code !== "ECONNREFUSED" || (await lstat(path)).ino !== old.ino) throw error;
     await unlink(path);
   } finally { probe.destroy(); }
+}
+
+// The Connect device whose grant set up Browser here. Before the device file, only saved tabs
+// named it. Null means the directory does not say.
+function browserDevice(dir) {
+  try { return readFileSync(join(dir, "device"), "utf8"); } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  try {
+    const peers = new Set(JSON.parse(readFileSync(join(dir, "tabs.json"), "utf8")).tabs.map(t => t.peer));
+    return peers.size > 1 ? "" : [...peers][0] ?? null;
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  }
+}
+
+// Seszat uses Browser instead of Chromium while this directory exists, so remove it only
+// when Connect confirms that this device has no Browser grant. `sole` means no other
+// person's pairing can own an unnamed directory.
+export function forgetBrowser(home, device, sole) {
+  const dir = join(home, "userdata/browser");
+  try {
+    if (!existsSync(dir) || (browserDevice(dir) ?? (sole ? device : null)) !== device) return;
+    for (const name of readdirSync(dir))
+      if (/^(agent\.sock|device|tabs\.json(\.[\da-f-]{36})?)$/.test(name)) unlinkSync(join(dir, name));
+    rmdirSync(dir);
+  } catch {}
+}
+
+// A repeated pairing gets a new device ID. Its own grants now decide.
+export function moveBrowser(home, from, to) {
+  const dir = join(home, "userdata/browser");
+  try {
+    if (existsSync(dir) && browserDevice(dir) === from) writeFileSync(join(dir, "device"), to, { mode: 0o600 });
+  } catch {}
 }
 
 async function authorized(socket, home) {
@@ -144,8 +180,9 @@ export function executorBridge(home, environment, verify = authorized) {
       if (line.length > 120 * 1024) return socket.destroy();
     }
   }
-  async function listen() {
+  async function listen(device) {
     await prepare(path);
+    writeFileSync(join(dirname(path), "device"), device, { mode: 0o600 });
     const endpoint = createServer(socket => void accept(socket).catch(() => socket.destroy()));
     endpoint.listen(path);
     await once(endpoint, "listening");
@@ -167,7 +204,12 @@ export function executorBridge(home, environment, verify = authorized) {
           route.web || route.browser.device !== route.device) throw new Error("Invalid Browser grant.");
       const client = browserClient(channel, current);
       const info = await client.hello(route);
-      starting ??= listen().catch(error => { starting = null; throw error; });
+      // Turning Browser off removed the directory together with the socket.
+      if (server && !existsSync(path)) {
+        server.close();
+        server = starting = null;
+      }
+      starting ??= listen(route.device).catch(error => { starting = null; throw error; });
       await starting;
       if (!current() || !channel.active) throw new Error("Browser disconnected.");
       const service = { ...info, client, host: route.host, device: route.device, server: ownerId };

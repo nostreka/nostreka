@@ -8,7 +8,7 @@ import { requireWorkHost } from "../shared/host-grant.mjs";
 import { operator } from "../connect/directory.mjs";
 import { routingDocument } from "../client/model-routing.mjs";
 import { workClient } from "../connect/work.mjs";
-import { executorBridge } from "../connect/gecko.mjs";
+import { executorBridge, forgetBrowser } from "../connect/gecko.mjs";
 import { routes } from "../shared/routes.mjs";
 import { storageClient } from "../shared/storage-protocol.mjs";
 import { readHosts } from "../shared/transport.mjs";
@@ -344,7 +344,12 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
         key = current;
         selfDeviceId = client.id;
         directory = operator(saved, client, update, {
-          file, people, services: local ? ["host", "tet"] : ["tet"], signal: stop.signal, reconcile, onStatus,
+          file, people, services: local ? ["host", "tet"] : ["tet"], signal: stop.signal, reconcile,
+          // Runs only once the listing matches the live control version, unlike `reconcile`.
+          onStatus(status, id, routes) {
+            if (browser && !routes.some(r => r.side === "device" && r.service === "browser")) forgetBrowser(local, id, true);
+            onStatus?.(status, id);
+          },
           async observe(service, signal, hint) {
             if (local) return observe(local, saved, null, service, signal, hint);
             let after;
@@ -366,6 +371,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       await directory?.tick();
       syncGuidanceState();
     } catch (error) {
+      if (error.code === "revoked" && browser && selfDeviceId) forgetBrowser(local, selfDeviceId, true);
       if (!stat || [401, 403].includes(error.status)) directory?.close();
       else directory?.reset();
       syncGuidanceState();

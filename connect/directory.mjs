@@ -279,7 +279,7 @@ export function operator(saved, client, update, { file, services, select, reconc
         const active = pairs.filter(p => local.allow({ id: "person/" + p.id, host: client.id, device: p.peer.id }));
         people(active, client, authorized);
       }
-      onStatus?.(status, client.id);
+      onStatus?.(status, client.id, wanted);
       watchAllowed();
       backoff = 500;
     }

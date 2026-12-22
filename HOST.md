@@ -249,6 +249,8 @@ The browser checks the environment and protocol and saves the session encrypted 
 
 [Connect](connect/README.md#use-a-host-or-tet-from-another-machine) is optional. Under **Fleet → Hosts**, choose **Link this host** or use [the operator commands](connect/OWNER.md#grant-access-to-an-existing-browser) on a headless computer. Unlock Fleet to connect to Tet and all paired conversation and storage hosts. The devices try WebRTC and use an end-to-end encrypted relay when needed. No inbound port, VPN or host certificate is required.
 
+If the Connect server offers STUN, it tells each device its public address, so computers behind a router can connect directly. The other computer sees that address. To stop using it on every device in the account, turn off **Find direct connections with STUN** below the computers in **Fleet**. Active connections reconnect when you change it. Such computers then usually use the relay.
+
 To use an existing Seszat installation, [pair the running host](connect/OWNER.md#add-a-shared-seszat-host). Select the original roster subject on a shared installation. Keep the owner’s pairing key private. [Check an assigned profile](connect/README.md#switch-an-assigned-profile) against its original hosts and Tet before switching.
 
 ### Assign a managed browser

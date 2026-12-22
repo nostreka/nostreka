@@ -5,6 +5,7 @@ const inputs = ["pointerdown", "keydown", "pagehide"];
 const maxOptions = 250;
 const controls =
   "a[href],button,input,textarea,select,summary,[role=button],[role=link],[role=tab],[role=checkbox]," +
+  "[role=menuitem],[role=option],[role=gridcell][aria-selected]," +
   "[role=textbox],[contenteditable]:not([contenteditable=false i])";
 const visible = (el) =>
   el.isConnected &&
@@ -181,6 +182,7 @@ export class NostrekaPageChild extends JSWindowActorChild {
         visibleText(el, 160) ||
         el.placeholder ||
         el.title ||
+        el.querySelector?.("img[alt]")?.alt ||
         "";
       const kind = el.getAttribute("role") ||
         (editor ? "textbox" : el.localName === "input" ? el.type : el.localName);
@@ -193,6 +195,7 @@ export class NostrekaPageChild extends JSWindowActorChild {
       lines.push(
         `${kind} ${JSON.stringify(name.trim().slice(0, 160))} [ref=${ref}]${el.disabled ? " disabled" : ""}` +
           (value ? ` value=${JSON.stringify(value.slice(0, 500))}` : "") +
+          (el.getAttribute("aria-selected") === "true" ? " [selected]" : "") +
           (options ? ` options=[${options}]` : "")
       );
     }

@@ -143,8 +143,8 @@ gets a new version.
 A build that changes only JavaScript, styles or assets reuses compiled code through ccache. A new Zen
 or Firefox version compiles everything once.
 
-Run the whole Zen browser suite (`./build.sh --test`) daily on a build machine instead of during a
-release. Check a rejected signature by hand after changing the updater, its certificate or
+Run the whole Zen browser suite daily with `./release.sh --test` instead of during a release. It uses
+the Linux build machine and publishes nothing. Check a rejected signature by hand after changing the updater, its certificate or
 `updates/sign-release.py`: a MAR signed with an unrelated key must fail with error 19.
 
 ### Set up the build machines

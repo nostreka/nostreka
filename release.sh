@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: MPL-2.0
 # Release the desktop browser from the checked-out commit on main. See RELEASING.md.
 # Run it again after an interruption. It continues with the same build.
+# With --test, only build this commit on Linux and run the whole browser test suite.
 set -euo pipefail
 unset CDPATH
 cd "$(dirname "$0")"
+[[ $# == 0 || $* == --test ]] || { echo "Usage: ./release.sh [--test]" >&2; exit 2; }
 
 die() { echo "$*" >&2; exit 1; }
 say() { printf '%s  %4ds  %s\n' "$(date +%T)" "$SECONDS" "$*"; }
@@ -17,12 +19,38 @@ set -a
 set +a
 : "${NOSTREKA_LINUX_HOST:?}" "${NOSTREKA_MAC_HOST:?}"
 
+on() { # host, step, arguments
+  ssh -o BatchMode=yes -o ServerAliveInterval=15 "$1" bash -s -- "$sha" "$build_id" "$tag" "${@:2}" <<'REMOTE'
+set -euo pipefail
+cd ~/.cache/nostreka-release
+. ./env
+export NOSTREKA_REVISION=$1 MOZ_BUILD_DATE=$2 NOSTREKA_TAG=$3
+shift 3
+cd repo
+# A lost connection leaves the remote step running, and tests share the tree with releases.
+# Wait for them. Only this shell keeps the lock, not the background processes of a build.
+if [[ $1 == sources ]]; then exec 8>../sources.lock; else exec 8>../tree.lock; fi
+python3 -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_EX)'
+if [[ $1 == build || $1 == test ]]; then
+  git fetch -q origin main
+  git checkout -q --detach "$NOSTREKA_REVISION"
+fi
+updates/release-host.sh "$@" </dev/null 8>&-
+REMOTE
+}
+
 repo=nostreka/nostreka
 sha=$(git rev-parse --verify HEAD)
 [[ -z $(git status --porcelain) ]] || die "Release from a clean checkout."
 version=$(sed -nE 's/^\+ *"displayVersion": "(0\.1a[0-9]+)",$/\1/p' patches/identity.patch)
 [[ $version =~ ^0\.1a([0-9]+)$ ]] || die "Expected one displayVersion in patches/identity.patch"
 tag=v0.1.0-alpha.${BASH_REMATCH[1]}
+if [[ ${1-} == --test ]]; then
+  build_id=$(date -u +%Y%m%d%H%M%S)
+  on "$NOSTREKA_LINUX_HOST" test
+  exit
+fi
+
 work="$PWD/build/release/$tag"
 archives="$work/archives"
 logs="$work/logs"
@@ -47,23 +75,6 @@ previous=$(gh api "repos/$repo/releases?per_page=60" --jq "[.[] | select((.draft
   and any(endswith(\"darwin-arm64.dmg\")))))][0].tag_name")
 [[ $previous == v* ]] || die "Could not find the previous browser release."
 
-on() { # host, step, arguments
-  ssh -o BatchMode=yes -o ServerAliveInterval=15 "$1" bash -s -- "$sha" "$build_id" "$tag" "${@:2}" <<'REMOTE'
-set -euo pipefail
-cd ~/.cache/nostreka-release
-. ./env
-export NOSTREKA_REVISION=$1 MOZ_BUILD_DATE=$2 NOSTREKA_TAG=$3
-shift 3
-cd repo
-if [[ $1 == build ]]; then
-  git fetch -q origin main
-  git checkout -q --detach "$NOSTREKA_REVISION"
-fi
-# A lost connection leaves the remote step running. Wait for it instead of starting a second one.
-if command -v flock >/dev/null; then lock=(flock "../$1.lock"); else lock=(lockf -k "../$1.lock"); fi
-exec "${lock[@]}" updates/release-host.sh "$@" </dev/null
-REMOTE
-}
 
 # CI already built and checked the conversation client from this commit.
 client() { # platform, host

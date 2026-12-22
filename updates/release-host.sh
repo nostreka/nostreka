@@ -6,7 +6,7 @@ set -euo pipefail
 unset CDPATH
 cd "$(dirname "$0")/.."
 
-step=${1:?expected build, sources, update or installer}
+step=${1:?expected build, sources, update, installer or test}
 : "${NOSTREKA_REVISION:?}" "${MOZ_BUILD_DATE:?}" "${NOSTREKA_TAG:?}"
 export NOSTREKA_MAR_BASE_URL="https://github.com/nostreka/nostreka/releases/download/$NOSTREKA_TAG/"
 [[ $(git rev-parse HEAD) == "$NOSTREKA_REVISION" ]]
@@ -62,6 +62,11 @@ case $step in
     else
       ./package.sh --installer
     fi
+    ;;
+  test)
+    rm -f build/release-build
+    ./build.sh
+    ./build.sh --test
     ;;
   *) echo "Unknown step: $step" >&2; exit 2 ;;
 esac

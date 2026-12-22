@@ -110,6 +110,19 @@ test("a matter check stays out of the visible conversation and Tet's reply stays
   assert.deepEqual(transcript(projection, "home").messages.map(m => m.id), ["reply"]);
 });
 
+// A command left running after the turn made the thread look idle, with no way to stop it.
+test("work left running after a turn stays visible until a new turn starts", () => {
+  const thread = { id: "local", modelSelection: { model: "test" } };
+  const runs = [{ id: "done", threadId: thread.id, status: "completed" }];
+  const view = () => transcript({ thread, runs, runtimeRequests: [], messages: [], turnItems: [], visibleTurnItems: [],
+    providerThreads: [{ appThreadId: thread.id, pendingBackgroundTasks: [{ taskId: "ci", kind: "command", description: "Wait for CI" }] },
+      { appThreadId: "helper", pendingBackgroundTasks: [{ taskId: "other", description: "Other" }] }] }, "host");
+  assert.equal(view().running, false);
+  assert.deepEqual(view().backgroundWork, { description: "Wait for CI" });
+  runs.push({ id: "next", threadId: thread.id, status: "running" });
+  assert.equal(view().backgroundWork, undefined);
+});
+
 // Opening the live tail must not expand earlier tools or the settled turn.
 test("commentary separates work groups and the live group keeps its own disclosure", () => {
   const thread = { id: "local", modelSelection: { model: "test" } };

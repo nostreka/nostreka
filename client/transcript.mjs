@@ -522,6 +522,9 @@ export function transcript(projection, environmentId, subject) {
 
   const run = runs.findLast(r => r.threadId === thread.id && activeRunStatuses.has(r.status) && r.status !== "queued") ??
     runs.find(r => r.threadId === thread.id && r.status === "queued");
+  // Work an ended turn left running. Stop reaches it, so the composer keeps offering it.
+  const background = run ? undefined : projection.providerThreads?.filter(provider => provider.appThreadId === thread.id)
+    .flatMap(provider => provider.pendingBackgroundTasks ?? []);
   const archived = thread.archivedAt != null;
   const start = run?.workStartedAt ?? run?.startedAt;
   const providerNative = !!thread.lineage && isProviderNativeSubagentThread(thread);
@@ -529,6 +532,7 @@ export function transcript(projection, environmentId, subject) {
     thread.handoff?.state === "departing" || thread.handoff?.state === "departed";
   return {
     messages, workLog, requests: pendingRequests(projection), running: Boolean(run),
+    backgroundWork: background?.length ? { description: background.find(task => task.description)?.description } : undefined,
     latestRun: latest && { id: latest.id, status: latest.status },
     activeTurn: run && { id: run.id, messageId: run.userMessageId, startedAt: start && iso(start) },
     steerRunId: run?.status === "running" || run?.status === "waiting" ? run.id : undefined,

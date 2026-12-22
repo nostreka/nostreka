@@ -9,3 +9,11 @@ People have the right to decide how much they trust their AI. If someone deliber
 Protect people from accidents, deception and unauthorized access. Respect the rights of others. Never use security as a blanket justification for overriding an informed decision.
 
 When designing or reviewing a feature, imagine using it for the hundredth time. Would you still be glad the safeguard was there?
+
+# Change every client together
+
+People use Nostreka in the desktop browser, the web app and the [mobile app](https://github.com/nostreka/mobile). Build a feature or fix for all of them in the same task, wherever it makes sense on that client. The desktop browser and the web app share `client/`. The mobile app is a separate React Native repository, so it needs its own pull request.
+
+- Decide about the phone before you start, not after the desktop version ships. It makes sense there unless it depends on something a phone doesn't have, such as browser tabs, browser chrome or a local host. A small screen calls for a different layout, not for leaving the feature out.
+- A task that belongs on the phone is done when the pull requests for every client are merged. Link them to each other. If the phone is left out, say why in the pull request.
+- Changes to Tet's API, `shared/` or Connect grants reach phones that already have the app installed. Check that the mobile client still handles them. It keeps adapted copies of `shared/channel.mjs`, `shared/control.mjs`, `shared/transport.mjs` and `NostrekaConnect.sys.mjs`, so port fixes to those too.

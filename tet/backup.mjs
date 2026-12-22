@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import { hash } from "node:crypto";
-import { once } from "node:events";
-import { createReadStream, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { on, once } from "node:events";
+import { createReadStream, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { liveRef } from "../shared/seszat.mjs";
@@ -19,12 +20,22 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
     try { state = JSON.parse(readFileSync(file, "utf8")); } catch { /* Rebuild a lost export cache. */ }
   }
   if (state?.destination !== destination) state = { destination, hosts: [], threads: {} };
+  // Files the backup root holds, by content hash, with their size once the storage host has confirmed it.
+  let sent = new Map([...state.files ?? [], ...Object.values(state.threads).flatMap(thread => thread.files)].map(sha => [sha, null]));
   const stop = new AbortController();
   const { signal } = stop;
   let timer, running, error;
-  function save() {
-    writeFileSync(file + ".tmp", JSON.stringify(state), { mode: 0o600 });
-    renameSync(file + ".tmp", file);
+  // Asynchronous, because a rename can wait for a disk busy with large files.
+  async function save() {
+    await writeFile(file + ".tmp", JSON.stringify(state), { mode: 0o600 });
+    await rename(file + ".tmp", file);
+  }
+
+  async function sendFile(store, sha256, bytes) {
+    if ([null, bytes.length].includes(sent.get(sha256))) return;
+    await store.writeBackup(rootId, "files/" + sha256, [bytes], { size: bytes.length, signal });
+    sent.set(sha256, bytes.length);
+    state.files = [...sent.keys()];
   }
 
   async function snapshot(store) {
@@ -34,23 +45,39 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
     const stamp = [join(dir, "tet.sqlite"), join(dir, "tasks/tasks.db")].flatMap(path =>
       [path, path + "-wal"].map(name => statSync(name, { bigint: true, throwIfNoEntry: false })?.mtimeNs?.toString()));
     if (JSON.stringify(stamp) === JSON.stringify(state.stamp)) return;
+    // Sync can delete files on the storage host. An older host has no list, so the record stands.
+    const held = await store.backupFiles(rootId, signal);
+    if (held) {
+      sent = new Map(held);
+      state.files = [...sent.keys()];
+      // Export a conversation with a lost file again on the next run.
+      for (const thread of Object.values(state.threads)) if (thread.files.some(sha => !sent.has(sha))) delete thread.stamp;
+    }
     const stage = mkdtempSync(join(dir, "snapshot-"));
+    let worker;
     try {
-      const worker = new Worker(new URL("./backup-snapshot.mjs", import.meta.url), { workerData: { dir, stage } });
-      const [code] = await once(worker, "exit");
-      if (code) throw new Error("Snapshot failed.");
+      worker = new Worker(new URL("./backup-snapshot.mjs", import.meta.url), { workerData: { dir, stage, sent: [...sent] } });
+      // The databases follow only after every file they refer to. Save each file, so an interrupted run continues.
+      for await (const [{ sha256, bytes }] of on(worker, "message", { signal, close: ["exit"] })) {
+        await sendFile(store, sha256, bytes);
+        await save();
+        worker.postMessage(null);
+      }
       for (const name of ["tasks.db", "tet.sqlite"]) {
         signal.throwIfAborted();
         const path = join(stage, name);
         const stream = createReadStream(path);
         try {
+          // Storage can refuse at once. Closing a stream that is still opening would fail outside this block.
+          await once(stream, "open");
           await store.writeBackup(rootId, "home/" + name, stream, { size: statSync(path).size, signal });
         } finally { stream.destroy(); }
       }
       state.snapshotAt = Date.now();
       state.stamp = stamp;
-      save();
+      await save();
     } finally {
+      await worker?.terminate();
       rmSync(stage, { recursive: true, force: true });
     }
   }
@@ -80,9 +107,7 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
         }
         const bytes = Buffer.from(source.base64, "base64");
         file.sha256 = digest(bytes);
-        if (!files.has(file.sha256) && !last?.files.includes(file.sha256)) {
-          await store.writeBackup(rootId, "files/" + file.sha256, [bytes], { size: bytes.length, signal });
-        }
+        await sendFile(store, file.sha256, bytes);
         files.add(file.sha256);
       }
     }
@@ -132,7 +157,7 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
         } catch { status.failed = true; }
       }
       if (!status.failed) status.at = Date.now();
-      save();
+      await save();
     }
   }
 

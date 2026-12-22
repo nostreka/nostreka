@@ -180,7 +180,12 @@ with firefox("/runtime/firefox/firefox", state=pathlib.Path("/state")) as browse
         const field = document.createElement('input')
         field.type = 'password'
         field.style.cssText = 'position:fixed;left:0;top:0;width:180px;height:40px'
-        field.onpaste = event => { if (event.isTrusted) field.dataset.pasted = 'yes' }
+        // Split OTP forms cancel the default insertion and read the payload
+        // from the event. Older Gecko builds can insert text but omit it here.
+        field.onpaste = event => {
+            if (event.isTrusted && event.clipboardData?.getData('text/plain') === 'sample')
+                field.dataset.pasted = 'yes'
+        }
         document.body.replaceChildren(field)
     """)
     at = dict(x=30, v=20, y=0)
@@ -192,7 +197,7 @@ with firefox("/runtime/firefox/firefox", state=pathlib.Path("/state")) as browse
         raise RuntimeError("Expected masked password input")
     request("insert", id=field, private=True, paste=True, length=0, start=0, end=0, text="sample")
     if not browser.content("const f = document.activeElement; return f.value === 'sample' && f.dataset.pasted === 'yes'"):
-        raise RuntimeError("Browser paste failed")
+        raise RuntimeError("Firefox must insert the supplied text and deliver it to the paste handler")
     level = browser.chrome("return Components.classes['@mozilla.org/sandbox/sandbox-settings;1'].getService(Components.interfaces.mozISandboxSettings).effectiveContentSandboxLevel")
     if not level or level < 1:
         raise RuntimeError("Firefox content sandbox disabled")

@@ -95,9 +95,14 @@ node browser/runtime-release.mjs verify SPEC.json inputs dist
 Both commands verify Mozilla's signed SHA-512 checksum, inspect the packaged
 worker after extraction and import the service with its relocated interpreter.
 An offline sandbox checks the bundled libraries, LZ4 round trip, JPEG XL
-encoding, Firefox version, PNG frames, pointer input, masked password input,
-native paste and the Firefox content sandbox. Verify again without access to
-the private key. To check reproducibility, repeat in fresh directories
+encoding, Firefox version, PNG frames, pointer input, masked password input
+and the Firefox content sandbox. A native paste must both insert text and
+provide it to the site's paste handler. Split one-time-code forms rely on
+that handler. [Firefox 153 ESR](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_153_9_0esr_RELEASE/editor/libeditor/EditorBase.cpp#L2211-L2217)
+omits this data for text inputs. [Firefox 162](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_162_0_2_RELEASE/editor/libeditor/EditorBase.cpp#L2384-L2405)
+provides it without using the system clipboard.
+
+Verify again without access to the private key. To check reproducibility, repeat in fresh directories
 with the same inputs and key. Compare the worker archive and `latest.json`
 with `cmp`.
 

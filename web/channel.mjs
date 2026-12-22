@@ -31,7 +31,7 @@ export function serveDevice(channel, device, service, current, onHostHello) {
       servePage(channel, device, service.host, service.tet, current, service.client);
     } else return channel.close();
     const close = channel.onclose, receive = channel.onmessage;
-    channel.onclose = () => { try { close(); } finally { finish?.(); } };
+    channel.onclose = code => { try { close(code); } finally { finish?.(code); } };
     channel.onmessage = next => current() ? receive(next) : channel.close();
     channel.onmessage(message);
     if (message.hello === true && Number.isSafeInteger(message.id) && current()) onHostHello?.();
@@ -77,7 +77,7 @@ function servePage(channel, device, host, tet, current, hostClient) {
     if (action === "resolve" && host) return app.resolve(data.ref);
     return app.request(client, action, data, signal, transfer);
   }
-  channel.onclose = () => { lifetime.abort(); app.dispose(); };
+  channel.onclose = code => { lifetime.abort(); app.dispose({ revoked: code === 4003 }); };
   const binary = channel.binary === true;
   const active = new Map();
   let uploads = 0;

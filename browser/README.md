@@ -42,8 +42,8 @@ reference toolchain and the specified Remote Tabs revision.
 {
   "remoteTabs": {
     "path": "remote-tabs.tar",
-    "revision": "ab9febc57cd7c271bafbb8a01929500546a3f7e8",
-    "sha256": "3a560ea2f300bae435de4b5dd9e0d69b0f7c17454d0006f835e5973eaf82156f"
+    "revision": "8d9d449bc5f8bc45acf5b27a0a9c8af943129f41",
+    "sha256": "389a4e0e7f42cc9bc43a59061bc589c8dfe2d10dd56a169dd3deed0bcbcbe529"
   },
   "python": {
     "path": "packaged/python.tar.gz",

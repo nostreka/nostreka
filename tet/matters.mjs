@@ -254,6 +254,7 @@ export function createMatters(db, {
 
   // Saving a dormant matter wakes it again, due now. A stopped matter stays stopped.
   function saveJob(row, data, risk = null, checkpoint = JSON.parse(row.checkpoint)) {
+    if (data.work) delete data.reservedRef;
     const saved = sql.run`UPDATE tet_matters SET data=${JSON.stringify(data)},checkpoint=${JSON.stringify(checkpoint)},
       risk=${risk},nextCheck=CASE status WHEN 'active' THEN nextCheck ELSE ${now()} END,status='active',revision=revision+1
       WHERE id=${row.id} AND revision=${row.revision} AND status IN ('active','delivered')`;
@@ -806,6 +807,15 @@ export function createMatters(db, {
     return { key, card: { ...result.request, id: hash([id, key]), job: data.title } };
   }
 
+  // The host can list a running thread before acknowledging the start. Hide it
+  // from chat lists immediately, but only confirmed work gets a card and controls.
+  function reserveHelper(row, data) {
+    if (!delegated(data)) return;
+    return ref => {
+      Object.assign(row, saveJob(row, { ...data, reservedRef: ref }, row.risk));
+    };
+  }
+
   // Save the return route and confirm a wake before dispatch. Recovery only
   // looks up this command. A timer must never start work on the owner's behalf.
   async function launch(s, origin, data, signal, start) {
@@ -825,7 +835,7 @@ export function createMatters(db, {
       signal.throwIfAborted();
       if (!current(row)) fail(409, "Work changed.");
       dispatched = true;
-      const work = existing ? data.work ?? await recoverJob(s, data) : await start();
+      const work = existing ? data.work ?? await recoverJob(s, data) : await start(reserveHelper(row, data));
       if (!data.work) {
         saveJob(row, { delegated: true, ...data, work, cardAt: now() });
         soon(id, jobInterval);
@@ -1623,7 +1633,7 @@ export function createMatters(db, {
         data.text = text;
         Object.assign(row, saveJob(row, data, row.risk));
       }
-      return await startTask(s, data, signal);
+      return await startTask(s, data, signal, reserveHelper(row, data));
     } catch (error) {
       signal.throwIfAborted();
       if (now() - Date.parse(data.due) > 30 * minute) await post("task-late/" + row.id, lateNotice(data));
@@ -1697,11 +1707,12 @@ export function createMatters(db, {
     for (const row of sql.all`SELECT id,spaceId,data FROM tet_matters WHERE kind='job' AND status IN ('active','delivered','cancelled')`) {
       const data = JSON.parse(row.data);
       const { work, changes = [], adopted } = data;
-      const item = work && byThread.get(key(work.ref));
-      if (!item || item.spaceId !== row.spaceId || !jobInSpace(row.spaceId, work.ref)) continue;
+      const ref = work?.ref ?? data.reservedRef;
+      const item = ref && byThread.get(key(ref));
+      if (!item || item.spaceId !== row.spaceId || !jobInSpace(row.spaceId, ref)) continue;
       delete item.helper;
       delete item.hiddenHelper;
-      if (!visible(row.spaceId)) {
+      if (!work || !visible(row.spaceId)) {
         if (!added(data)) item.hiddenHelper = true;
         continue;
       }

@@ -120,12 +120,14 @@ test("a recurring task runs once per occurrence, waits for its computer and pass
     async deliver(s, id, message) { notices.push(message); },
     taskHost: () => online ? "laptop" : assert.fail("offline"),
     async taskBrief(s, data, earlier) { briefs.push(structuredClone(earlier)); return data.brief + briefs.length; },
-    async startTask(s, { commandId, text }) {
+    async startTask(s, { commandId, text }, signal, onReserved) {
       if (!online) throw new Error("offline");
       assert.equal(started.get(commandId) ?? text, text, "another attempt repeats the same command");
       started.set(commandId, text);
+      const ref = { source: "seszat", environmentId: "laptop", threadId: commandId };
+      onReserved(ref);
       if (loseAck) { loseAck = false; throw new Error("Missing acknowledgement"); }
-      return { ref: { source: "seszat", environmentId: "laptop", threadId: commandId }, messageId: "m" };
+      return { ref, messageId: "m" };
     },
     jobResult: async (s, { ref }) => ({ runId: ref.threadId, userMessageId: "m", asked: true, status: "working", ...done.get(ref.threadId) }),
   });
@@ -138,8 +140,17 @@ test("a recurring task runs once per occurrence, waits for its computer and pass
   const finish = report => done.set([...started.keys()].at(-1), { status: "completed", report: { verified: [], notVerified: [], files: [], revision: 1, ...report } });
   await tick("2026-05-04T06:00:00Z", 1);
   matters = restart();
-  await tick("2026-05-04T06:00:30Z");
+  await tick("2026-05-04T06:00:30Z", 1);
+  matters = restart();
+  // A lost acknowledgement and a restart must not expose the running task as a personal chat.
+  const entry = { spaceId: "personal", ref: { environmentId: "laptop", threadId: [...started.keys()][0] } };
+  matters.labelHelpers([entry], () => true);
+  assert.equal(entry.hiddenHelper, true);
+  assert.equal(cards().length, 0);
+  await tick("2026-05-04T06:00:50Z", 2);
   assert.equal(started.size, 1);
+  matters.labelHelpers([entry], () => true);
+  assert.equal(entry.helper.added, false);
   finish({ summary: "Nabór A do 5 maja." });
   await tick("2026-05-04T06:05:00Z");
   assert.deepEqual(cards().map(card => card.replies.map(reply => reply.text)), [["Nabór A do 5 maja."]]);

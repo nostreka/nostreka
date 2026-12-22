@@ -289,6 +289,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const receipt = reserve(s, kind, commandId, origin);
     const { threadId, messageId } = receipt;
     const ref = liveRef(home.environmentId, threadId);
+    if (kind === "work") params.onReserved?.(ref);
     const check = () => {
       signal.throwIfAborted();
       if (asking) memory.requireGeneration();

@@ -9,6 +9,8 @@ import { threadTabs } from "../build/seszat/client/thread-tabs.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
 import { connectedServices } from "../build/seszat/client/routes.mjs";
 import { connectHome } from "../build/seszat/client/home.mjs";
+import { createHome } from "../build/seszat/tet/service.mjs";
+import { createMatters } from "../build/seszat/tet/matters.mjs";
 import { routes } from "../shared/routes.mjs";
 
 const chrome = name => readFileSync(new URL("../overlay/src/zen/urlbar/Nostreka" + name + ".sys.mjs", import.meta.url), "utf8")
@@ -328,6 +330,51 @@ test("sync adopts a pending thread reference without granting access or opening 
   api.showWork(owner, owner.threads.get(ref.threadId));
   assert.equal(api.viewFor(pending).account, owner.account);
   assert.equal(api.viewFor(parent).account, "another");
+});
+
+// The worker can broadcast a running thread before its start acknowledgement reaches Tet.
+test("a helper never creates a browser tab while the work host is confirming its launch", async t => {
+  const { api, context, owner, parent, add } = sidebar();
+  const home = createHome(":memory:", { owner: "owner", homeEnvironmentId: "home", tetOnly: true,
+    hosts: [{ name: "Home", environmentId: "home", url: "http://127.0.0.1:1",
+      auth: { type: "bearer", token: crypto.randomUUID() } }] });
+  t.after(() => home.close());
+  const matters = createMatters(home.db, { home: { ready: true }, changed() {}, allowed: () => true,
+    jobInSpace: () => true, updateWake: () => new Date(Date.now() + 60_000).toISOString() });
+  const opened = [];
+  parent.ownerDocument.defaultView.gBrowser.addTrustedTab = () => {
+    const tab = add({});
+    opened.push(tab);
+    return tab;
+  };
+  const { environmentId } = owner;
+  const app = workspace({ hosts: new Map([[environmentId, owner]]), emit(type, frame) {
+    if (type !== "catalog") return;
+    const previous = context.catalog;
+    context.catalog = frame.catalog;
+    api.refreshWork(previous);
+  } });
+  t.after(() => app.dispose());
+  app.setHome({ remote: true, async request({ method, spaceId, params }, signal) {
+    if (method === "changes") return new Promise(() => {});
+    return { status: 200, data: { value: await home.call(method, spaceId, params, signal) } };
+  } });
+  const commandId = crypto.randomUUID();
+  const ref = { source: "seszat", environmentId, threadId: "review" };
+  home.workHosts.call = async (_, action) => {
+    if (action === "start") {
+      owner.threads.set(ref.threadId, { id: ref.threadId, createdBy: "user", title: "Review", activeRunId: "run" });
+      await app.refresh();
+      assert.equal(matters.contactWork(() => true).matters.length, 0);
+    }
+    return { ref, messageId: "brief" };
+  };
+  await matters.launch("personal", {}, { commandId, environmentId, title: "Review" }, t.signal,
+    onReserved => home.call("startWork", "personal", { commandId, targetEnvironmentId: environmentId,
+      text: "Review", requireResult: true, onReserved }, t.signal));
+  await app.refresh();
+  assert.equal(matters.contactWork(() => true).matters[0].thread.threadId, ref.threadId);
+  assert.deepEqual(opened.map(tab => api.viewFor(tab).threadId), []);
 });
 
 // The worker can report an ordinary-looking running thread before Tet identifies it as a hidden helper.

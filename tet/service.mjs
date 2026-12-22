@@ -1132,6 +1132,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         const reserved = await work.call(p.targetEnvironmentId, "prepare", { space: s, commandId: p.commandId });
         signal.throwIfAborted();
         lib.assign(reserved.ref, s);
+        p.onReserved?.(reserved.ref);
         const result = await work.call(p.targetEnvironmentId, "start", {
           space: s, text: p.text, files: p.files, commandId: p.commandId, requireResult: p.requireResult === true,
           ...(p.consultation && { consultation: true }),

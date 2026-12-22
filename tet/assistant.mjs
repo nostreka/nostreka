@@ -787,8 +787,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         : work.call(ref.environmentId, "answer", { ...target, space: s, response }, signal);
     },
     recoverJob, taskHost, taskBrief, control,
-    startTask: (s, { environmentId, text, commandId }, signal) =>
-      call("startWork", s, { targetEnvironmentId: environmentId, text, files: [], commandId, requireResult: true }, signal),
+    startTask: (s, { environmentId, text, commandId }, signal, onReserved) =>
+      call("startWork", s, { targetEnvironmentId: environmentId, text, files: [], commandId, requireResult: true, onReserved }, signal),
     // A work host known to predate matters cannot take a write. One not seen yet may still be current.
     supports: id => id === home.environmentId || work.list().find(row => row.environmentId === id)?.result !== false,
     jobInSpace: (s, ref) => lib.spaceOf(ref) === s && spaceExists(s),
@@ -1217,7 +1217,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
           (language && !consultation ? " Write your reports for the person in " + (language === "pl" ? "Polish" : "English") + "." : "") + "\n" + brief;
         return matters.launch(s, ref, { commandId, environmentId, title, emoji, brief, language, tell, consultation, delegated: !threadOnly, ...(idea && { idea: idea.id }),
           tetRunId: turns.get(ref.messageId)?.runId },
-          signal, () => call("startWork", s, { targetEnvironmentId: environmentId, text, files, commandId, consultation, requireResult: !threadOnly }, signal));
+          signal, onReserved => call("startWork", s, { targetEnvironmentId: environmentId, text, files, commandId, consultation,
+            requireResult: !threadOnly, onReserved }, signal));
       }
       case "write_to_matter":
         return matters.write(matterSpace, { id: args.id, text: args.text, answers: args.answers, answer: args.answer,

@@ -8,7 +8,8 @@ import { guidanceSession } from "./channel.mjs";
 import { button, date, t } from "./ui.js";
 
 const failure = (status, message) => Object.assign(new Error(message), { status });
-const offline = () => failure(503, "This computer is offline. Try again when it reconnects.");
+const offline = () => failure(503, t("This computer is offline. Try again when it reconnects.",
+  "Ten komputer jest offline. Spróbuj ponownie, gdy się połączy."));
 const ended = () => failure(410, "Reopen this conversation.");
 const navigable = route => route.service === "tet" || route.service === "host";
 const storageEnded = () => failure(401, "Storage access ended.");

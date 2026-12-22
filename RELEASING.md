@@ -136,6 +136,15 @@ still running and does this:
 5. Opens and merges a pull request that points the documentation at the release and raises the
    version, so `main` is ready for the next one.
 
+An agent or remote session can end before the release does, and its background jobs end with it. Start
+the script there as a user service, and follow `build/release.log`:
+
+```bash
+systemd-run --user --collect --unit=nostreka-release --same-dir -E PATH \
+  $(compgen -e | grep '^GIT_' | sed 's/^/-E /') \
+  -p StandardOutput="append:$PWD/build/release.log" -p StandardError="append:$PWD/build/release.log" ./release.sh
+```
+
 If it stops, fix the cause and run it again. It keeps the build ID and skips finished work. Logs are
 in `build/release/<tag>/logs/`. Before step 3 nothing is public. A commit that needs a fix after that
 gets a new version.

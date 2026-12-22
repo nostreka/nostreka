@@ -237,7 +237,8 @@ function quietHours({ start, end, timeZone }) {
   on.checked = !off;
   const from = time(t("Quiet from", "Cisza od"), off ? "22:00" : start);
   const to = time(t("Quiet until", "Cisza do"), off ? "08:00" : end);
-  const times = el("div", "row", from, el("span", "", "–"), to, el("small", "", timeZone));
+  const elsewhere = timeZone !== Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const times = el("div", "row wrap", from, el("span", "", "–"), to, elsewhere && el("small", "", timeZone));
   const saved = el("small", "muted");
   saved.setAttribute("role", "status");
   times.hidden = off;

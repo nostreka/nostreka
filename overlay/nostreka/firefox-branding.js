@@ -5,7 +5,7 @@
 pref("startup.homepage_override_url", "");
 pref("startup.homepage_welcome_url", "");
 pref("startup.homepage_welcome_url.additional", "");
-pref("app.update.interval", 86400);
+pref("app.update.interval", 3600);
 pref("app.update.checkInstallTime.days", 2);
 pref("app.update.url.manual", "https://github.com/nostreka/nostreka");
 pref("app.update.url.details", "https://github.com/nostreka/nostreka/releases");

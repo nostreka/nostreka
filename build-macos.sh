@@ -33,8 +33,13 @@ export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EM
 cd "build/zen-$(cat zen.rev)"
 rustup show active-toolchain
 npm ci --no-fund --no-audit
-npm run download
-(cd .surfer/engine && shasum -a 512 -c ../../nostreka/firefox.sha512)
+if [[ -d engine/.git ]] && git -C engine rev-parse --verify --quiet HEAD >/dev/null; then
+  (cd .surfer/engine && shasum -a 512 -c ../../nostreka/firefox.sha512)
+  nostreka/restore.sh "$PWD/engine"
+else
+  npm run download
+  (cd .surfer/engine && shasum -a 512 -c ../../nostreka/firefox.sha512)
+fi
 npm run import
 npm run build -- --jobs "$NOSTREKA_JOBS"
 cd engine

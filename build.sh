@@ -71,6 +71,7 @@ fi
   echo "Unexpected Zen revision in $zen" >&2
   exit 1
 }
+"$PWD/overlay/nostreka/restore.sh" "$zen"
 # Keep the originals in Git only. Surfer links every non-patch file under src/.
 git -C "$zen" sparse-checkout set --no-cone '/*' "!/src/$icons/nucleo/*.svg" "!/src/$icons/sf/*.svg"
 for svg in "$zen"/{src,engine}/"$icons"/{nucleo,sf}/*.svg; do
@@ -81,23 +82,7 @@ for svg in "$zen"/{src,engine}/"$icons"/{nucleo,sf}/*.svg; do
     exit 1
   fi
 done
-for patch in "$PWD"/patches/*.patch; do
-  if ! git -C "$zen" apply --reverse --check "$patch" 2>/dev/null; then
-    git -C "$zen" apply "$patch"
-  fi
-done
-
-# Surfer reverses each patch before importing it. Keep the old contents
-# available until its version has been removed from the generated engine.
-if [[ -d $zen/engine/.git ]]; then
-  while IFS= read -r -d '' patch; do
-    previous="$zen/${patch#overlay/}"
-    if [[ -f $previous ]] && ! cmp -s "$patch" "$previous" &&
-        git -C "$zen/engine" apply -R --check "$previous" 2>/dev/null; then
-      git -C "$zen/engine" apply -R "$previous"
-    fi
-  done < <(find overlay/src -name '*.patch' -type f -print0)
-fi
+git -C "$zen" apply "$PWD"/patches/*.patch
 cp -R overlay/. "$zen/"
 # Package the inline web landscape as a standalone chrome image.
 horizon="$zen/src/zen/images/nostreka-horizon.svg"

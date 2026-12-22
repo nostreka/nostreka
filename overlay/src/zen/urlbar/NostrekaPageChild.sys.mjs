@@ -2,9 +2,7 @@
 import { pageDiagnostic, pageErrors, stopDiagnostics, supportsDiagnostic } from "./NostrekaDiagnostics.sys.mjs";
 
 const inputs = ["pointerdown", "keydown", "pagehide"];
-const maxControls = 150;
 const maxOptions = 250;
-const maxOptionText = 20000;
 const controls =
   "a[href],button,input,textarea,select,summary,[role=button],[role=link],[role=tab],[role=checkbox]," +
   "[role=textbox],[contenteditable]:not([contenteditable=false i])";
@@ -13,6 +11,8 @@ const visible = (el) =>
   !el.closest("[inert],[hidden]") &&
   el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
   el.getClientRects().length;
+const inViewport = ({ top, right, bottom, left }, { innerWidth, innerHeight }) =>
+  bottom > 0 && right > 0 && top < innerHeight && left < innerWidth;
 const editingHost = (el) => el.isContentEditable && !el.parentElement?.isContentEditable;
 const editable = (el) =>
   editingHost(el) ||
@@ -68,6 +68,17 @@ function chooseOptions(select, values) {
   return true;
 }
 
+// Scroll the nearest container around an element that can still move, like a wheel would.
+function scrollFrom(el, win, top) {
+  for (; el; el = el.parentElement) {
+    if (!/auto|scroll/.test(win.getComputedStyle(el).overflowY)) continue;
+    const before = el.scrollTop;
+    el.scrollBy({ top, behavior: "instant" });
+    if (el.scrollTop !== before) return;
+  }
+  win.scrollBy({ top, behavior: "instant" });
+}
+
 function typeInEditor(el, { clear, text }) {
   const doc = el.ownerDocument;
   if (doc.activeElement !== el) return false;
@@ -92,7 +103,7 @@ function visibleText(root, limit) {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       if (node.nodeType === node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
-      if (node.matches("script,style,noscript,template,[hidden],[inert],[aria-hidden=true]"))
+      if (node.matches("script,style,noscript,template,iframe,[hidden],[inert],[aria-hidden=true]"))
         return NodeFilter.FILTER_REJECT;
       if (!node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
           document.defaultView.getComputedStyle(node).display !== "contents") return NodeFilter.FILTER_REJECT;
@@ -132,21 +143,34 @@ export class NostrekaPageChild extends JSWindowActorChild {
     for (const type of inputs) this.contentWindow.removeEventListener(type, this, true);
   }
 
-  #snapshot() {
+  // Only frames the person can see. Chrome decides which of them may be read.
+  #frames() {
+    const frames = [];
+    for (const { id, embedderElement: el } of this.browsingContext.children) {
+      if (!el || !visible(el)) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 1 || rect.height <= 1) continue;
+      const name = (el.getAttribute("aria-label") || el.title || "").trim().slice(0, 160);
+      frames.push({ id, name, area: rect.width * rect.height, inView: inViewport(rect, this.contentWindow) });
+    }
+    // An app's main frame comes before the small ones when a limit applies.
+    return frames.sort((a, b) => b.inView - a.inView || b.area - a.area);
+  }
+
+  // Frames share one set of limits, so each reply says how much room is left.
+  #snapshot(room) {
     this.#refs.clear();
     const inView = [], outside = [];
-    const { innerWidth, innerHeight } = this.contentWindow;
     // Keep the current scroll position usable even after a long message history.
     for (const el of this.document.querySelectorAll(controls)) {
       if (!visible(el) || ["password", "file", "hidden"].includes(el.type)) continue;
-      const { top, right, bottom, left } = el.getBoundingClientRect();
-      if (bottom > 0 && right > 0 && top < innerHeight && left < innerWidth) inView.push(el);
-      else if (outside.length < maxControls) outside.push(el);
-      if (inView.length === maxControls) break;
+      if (inView.length >= room.controls) break;
+      if (inViewport(el.getBoundingClientRect(), this.contentWindow)) inView.push(el);
+      else if (outside.length < room.controls) outside.push(el);
     }
     const lines = [];
-    let optionRoom = maxOptionText;
-    for (const el of inView.concat(outside.slice(0, maxControls - inView.length))) {
+    let optionRoom = room.options;
+    for (const el of inView.concat(outside.slice(0, room.controls - inView.length))) {
       const ref = `e${this.manager.innerWindowId}-${++this.#next}`;
       this.#refs.set(ref, el);
       const editor = editingHost(el);
@@ -172,10 +196,15 @@ export class NostrekaPageChild extends JSWindowActorChild {
           (options ? ` options=[${options}]` : "")
       );
     }
+    const text = visibleText(this.document.body, room.text);
     return {
-      visibleText: visibleText(this.document.body, 20000),
-      accessibilityTree: lines.join("\n"),
-      consoleEntries: pageErrors(this, this.#grant),
+      page: {
+        visibleText: text,
+        accessibilityTree: lines.join("\n"),
+        consoleEntries: pageErrors(this, this.#grant),
+      },
+      frames: this.#frames(),
+      room: { controls: room.controls - lines.length, options: optionRoom, text: room.text - text.length },
     };
   }
 
@@ -203,21 +232,26 @@ export class NostrekaPageChild extends JSWindowActorChild {
     // Stop can also run while the permission check is in flight.
     if (!await this.sendQuery("Check", { id: grant.id }) ||
         this.#grant !== grant || !this.manager.isCurrentGlobal) return null;
-    if (name === "snapshot") return this.#snapshot();
+    if (name === "snapshot") return this.#snapshot(data.room);
     if (supportsDiagnostic(name)) {
       const result = await pageDiagnostic(this, grant, this.#refs, visible, name, data);
       return this.#grant === grant && this.manager.isCurrentGlobal ? result : null;
     }
     if (!this.#grant.control) return null;
     const { input } = data;
-    if (name === "scroll" && Number.isFinite(input.deltaY)) {
-      this.contentWindow.scrollBy({ top: input.deltaY, behavior: "instant" });
-      return {};
-    }
     const el =
       name === "press"
         ? this.document.activeElement
         : this.#refs.get(input.locator?.replace(/^aria-ref=/, ""));
+    if (name === "scroll" && Number.isFinite(input.deltaY)) {
+      if (input.locator !== undefined && !el?.isConnected) return null;
+      scrollFrom(el, this.contentWindow, input.deltaY);
+      return {};
+    }
+    if (name === "press" && el) {
+      const frame = this.browsingContext.children.find((child) => child.embedderElement === el);
+      if (frame) return { frame: frame.id };
+    }
     if (
       !el ||
       !visible(el) ||

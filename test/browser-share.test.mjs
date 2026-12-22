@@ -31,7 +31,7 @@ function windowWithTab(remote, broker = async () => true) {
   const actor = { manager: { isCurrentGlobal: true }, async sendQuery(name, data) {
     if (name === "Grant") this.grant = data;
     if (name === "Stop" && this.grant?.id === data.id) delete this.grant;
-    if (name === "snapshot") return { visibleText: "Unsaved changes" };
+    if (name === "snapshot") return { page: { visibleText: "Unsaved changes" }, frames: [] };
     return true;
   } };
   const document = { documentURI: uri, getActor: () => actor,
@@ -74,7 +74,7 @@ function windowWithTab(remote, broker = async () => true) {
   const source = name => readFileSync(new URL("../overlay/src/zen/urlbar/Nostreka" + name + ".sys.mjs", import.meta.url), "utf8")
     .replace(/^import .*$/gm, "").replace(/^export /gm, "");
   const api = runInNewContext(source("Diagnostics") + source("Browser") +
-    "\n({ initBrowser, browserRequest, browserStarted, browserStopped, browserAccess, browserActions, endBrowserAccess, updateBrowserAccess, browserConnected, browserParent })", sandbox);
+    "\n({ initBrowser, browserRequest, browserStarted, browserStopped, browserAccess, browserActions, endBrowserAccess, updateBrowserAccess, browserConnected, browserParent, NostrekaPageParent })", sandbox);
   const receive = runInNewContext(source("Host").match(/^function receive\([\s\S]*?^}/m)[0] + "\nreceive",
     { ...sandbox, callbacks: api, notify() {} });
   api.initBrowser(win);
@@ -248,7 +248,7 @@ for (const remote of [false, true]) {
     const read = request("snapshot");
     await setImmediate();
     await choose("Private");
-    pending.resolve({ visibleText: "late" });
+    pending.resolve({ page: { visibleText: "late" }, frames: [] });
     await assert.rejects(read);
     actor.sendQuery = send;
     api.browserStopped(frame);
@@ -323,10 +323,13 @@ test("a late control checkpoint cannot change a newly shared read-only tab", asy
 function pageActor() {
   const source = readFileSync(new URL("../overlay/src/zen/urlbar/NostrekaPageChild.sys.mjs", import.meta.url), "utf8")
     .replace(/^import .*$/gm, "").replace(/^export /gm, "");
-  return runInNewContext(source + "\nnew NostrekaPageChild()", {
+  const actor = runInNewContext(source + "\nnew NostrekaPageChild()", {
     JSWindowActorChild: class {}, pageErrors: () => [], supportsDiagnostic: () => false, stopDiagnostics() {},
   });
+  actor.browsingContext = { children: [] };
+  return actor;
 }
+const room = { controls: 150, options: 20000, text: 20000 };
 
 // Old message buttons used to crowd out the composer, and the actor's own Enter took control back.
 test("a shared tab can edit and submit the visible composer after a long history", async () => {
@@ -361,9 +364,9 @@ test("a shared tab can edit and submit the visible composer after a long history
       return true;
     },
   };
-  const send = (name, input) => actor.receiveMessage({ name, data: { id: "page", control: true, input } });
+  const send = (name, input) => actor.receiveMessage({ name, data: { id: "page", control: true, room, input } });
   await send("Grant");
-  const { accessibilityTree } = await send("snapshot");
+  const { accessibilityTree } = (await send("snapshot")).page;
   assert.equal(accessibilityTree.split("\n").length, 150);
   const ref = accessibilityTree.match(/textbox "Message" \[ref=([^\]]+)\]/)[1];
   await send("type", { locator: "aria-ref=" + ref, text: "Hello", clear: true });
@@ -415,9 +418,9 @@ test("a shared tab lists dropdown options and selects them by value or label", a
   const multiple = dropdown("Extras", true, [["a", "Apple", { selected: true }], ["b", "Banana"], ["c", "Cherry"]]);
   const long = dropdown("Long", false, Array.from({ length: 300 }, (_, i) => [String(i), `Item ${i}`, { selected: i === 299 }]));
   doc.querySelectorAll = () => [single, multiple, long];
-  const send = (name, input) => actor.receiveMessage({ name, data: { id: "page", control: true, input } });
+  const send = (name, input) => actor.receiveMessage({ name, data: { id: "page", control: true, room, input } });
   await send("Grant");
-  const lines = (await send("snapshot")).accessibilityTree.split("\n");
+  const lines = (await send("snapshot")).page.accessibilityTree.split("\n");
   assert.ok(lines[0].endsWith('value="Small" options=["Small" selected, "Medium", "Medium tall", ' +
     '"Medium sold out" disabled, "Tricky", "Grouped" disabled]'));
   assert.ok(lines[2].includes('value="Item 299"') && lines[2].endsWith('"Item 249", …]'));
@@ -443,4 +446,140 @@ test("a shared tab lists dropdown options and selects them by value or label", a
   assert.deepEqual(await pick(1), [[], [], sent]);
   await send("snapshot");
   assert.deepEqual(await pick(0, "s"), [null, [], []]);
+});
+
+// Build a document with a field, a button and a scrolling list, and connect its real actors.
+function pageDocument(api, id, origin, { spec = origin + "/app", isNullPrincipal = false } = {}) {
+  const log = [], listeners = new Map();
+  const uri = { scheme: spec.split(":")[0], prePath: origin, filePath: "/app", spec };
+  const context = { id, children: [] };
+  const win = context.currentWindowGlobal = {
+    innerWindowId: id * 10, isCurrentGlobal: true, isInProcess: false, browsingContext: context, documentURI: uri,
+    documentPrincipal: { isContentPrincipal: !isNullPrincipal, isNullPrincipal, originNoSuffix: origin,
+      originAttributes: { userContextId: 0 } },
+    getActor: () => parent,
+  };
+  const box = (localName, name, extra) => ({
+    localName, isConnected: true, closest: () => null, matches: () => false, checkVisibility: () => true,
+    getClientRects: () => [{}], scrollIntoView() {}, getAttribute: key => key === "aria-label" ? name : null,
+    getBoundingClientRect: () => ({ top: 10, bottom: 300, left: 10, right: 400, width: 390, height: 290 }),
+    focus() { doc.activeElement = this; }, click() { log.push("click"); }, dispatchEvent(event) {
+      if (event.type === "keydown") child.handleEvent(event);
+      log.push(event.type);
+      return true;
+    }, ...extra,
+  });
+  const list = box("div", "List", { scrollTop: 0, scrollBy({ top }) { this.scrollTop += top; } });
+  const field = box("input", "Search " + id, { type: "text", value: "" });
+  const button = box("button", "Open " + id, { textContent: "", childElementCount: 0, parentElement: list });
+  const doc = { activeElement: null, querySelectorAll: () => [field, button] };
+  doc.body = box("body", "", { ownerDocument: null, textContent: "Text " + id, childElementCount: 0 });
+  doc.body.ownerDocument = { body: null };
+  const child = pageActor(), parent = new api.NostrekaPageParent();
+  const deliver = (to, name, data) => {
+    if (!parent.manager) throw new Error("Actor destroyed");
+    return to.receiveMessage({ name, data: structuredClone(data) });
+  };
+  Object.assign(parent, { manager: win, sendQuery: async (name, data) => deliver(child, name, data) });
+  Object.assign(child, {
+    manager: win, document: doc, browsingContext: context,
+    sendQuery: async (name, data) => deliver(parent, name, data),
+    sendAsyncMessage: (name, data) => deliver(parent, name, data),
+    contentWindow: {
+      innerWidth: 800, innerHeight: 600, scrollBy() { log.push("window scroll"); },
+      getComputedStyle: el => ({ overflowY: el === list ? "auto" : "visible" }),
+      addEventListener: type => listeners.set(type, true), removeEventListener: type => listeners.delete(type),
+      Event: class { constructor(type) { this.type = type; } },
+      KeyboardEvent: class { constructor(type, init) { Object.assign(this, init, { type, isTrusted: true }); } },
+    },
+  });
+  const embed = (page, name, extra) => {
+    const element = box("iframe", name, extra);
+    context.children.push(Object.assign(page.context, { embedderElement: element }));
+    page.win.parentWindowContext = win;
+    return element;
+  };
+  // Replacing the document destroys its actors but keeps the browsing context.
+  const replace = page => {
+    win.isCurrentGlobal = false;
+    context.currentWindowGlobal = Object.assign(page.win, { browsingContext: context, parentWindowContext: win.parentWindowContext });
+    page.parent.manager.browsingContext = page.child.browsingContext = context;
+    parent.manager = null;
+  };
+  return { win, context, child, parent, doc, field, list, log, listeners, embed, replace };
+}
+
+// An app inside a frame used to look like an empty page, and one permission has to cover every process.
+test("a shared tab reads and controls visible frames under one revocable permission", async () => {
+  const { api, drop, choose, request, browser, owner } = windowWithTab(false);
+  const top = pageDocument(api, 1, "https://example.org");
+  const app = pageDocument(api, 2, "https://photos.example");
+  const nested = pageDocument(api, 3, "https://cdn.example");
+  const sandboxed = pageDocument(api, 4, "null", { spec: "about:srcdoc", isNullPrincipal: true });
+  const hidden = pageDocument(api, 5, "https://hidden.example");
+  const tiny = pageDocument(api, 6, "https://tiny.example");
+  const nostreka = pageDocument(api, 7, "https://ai.example");
+  owner.origin = "https://ai.example";
+  const pages = [top, app, nested, sandboxed];
+  top.embed(hidden, "Hidden", { checkVisibility: () => false });
+  top.embed(tiny, "Tiny", { getBoundingClientRect: () => ({ top: 0, bottom: 1, left: 0, right: 1, width: 1, height: 1 }) });
+  top.embed(nostreka, "Nostreka");
+  const appElement = top.embed(app, "Photos");
+  top.embed(sandboxed, "Note", { getBoundingClientRect: () => ({ top: 0, bottom: 9, left: 0, right: 9, width: 9, height: 9 }) });
+  const nestedElement = app.embed(nested, "Viewer");
+  browser.browsingContext = top.context;
+  drop();
+  await setImmediate();
+
+  const watched = await request("snapshot");
+  assert.equal(watched.visibleText, ["Text 1", '[frame "Photos" https://photos.example]\nText 2',
+    '[frame "Viewer" https://cdn.example]\nText 3', '[frame "Note" sandboxed]\nText 4'].join("\n\n"));
+  assert.equal("frames" in watched || "room" in watched, false);
+  for (const page of [hidden, tiny, nostreka]) assert.equal(page.listeners.size, 0);
+  const ref = (snapshot, name) => "aria-ref=" + snapshot.accessibilityTree.match(new RegExp(name + '" \\[ref=([^\\]]+)'))[1];
+  await assert.rejects(request("click", { locator: ref(watched, "Open 3") }));
+
+  await choose("Give control");
+  await assert.rejects(request("click", { locator: ref(watched, "Open 3") }));
+  let state = await request("snapshot");
+  await request("click", { locator: ref(state, "Open 3") });
+  assert.deepEqual(pages.map(page => page.log), [[], [], ["click"], []]);
+  await request("scroll", { locator: ref(state, "Open 2"), deltaY: 80 });
+  assert.equal(app.list.scrollTop, 80);
+  await request("scroll", { deltaY: 80 });
+  assert.deepEqual(top.log, ["window scroll"]);
+  await request("type", { locator: ref(state, "Search 3"), text: "Lake" });
+  assert.equal(nested.field.value, "Lake");
+  // Gecko makes the frame element the focused one in every document above.
+  top.doc.activeElement = appElement;
+  app.doc.activeElement = nestedElement;
+  await request("press", { key: "Enter" });
+  assert.deepEqual(nested.log, ["click", "input", "change", "keydown", "keyup"]);
+  assert.equal((await request("status")).tabs[0].browserAccess, "control");
+
+  // Only the replaced frame loses its references.
+  const next = pageDocument(api, 8, "https://photos.example");
+  app.replace(next);
+  for (const name of ["Open 2", "Open 3"])
+    await assert.rejects(request("click", { locator: ref(state, name) }), { tag: "PreviewAutomationInvalidSelectorError" });
+  await request("click", { locator: ref(state, "Open 4") });
+  state = await request("snapshot");
+  assert.ok(state.visibleText.includes("Text 8") && !state.visibleText.includes("Text 3"));
+  assert.equal(nested.listeners.size, 0);
+  await request("click", { locator: ref(state, "Open 8") });
+
+  // A frame that never answers is left out, and a person's input in any frame ends control in all of them.
+  const answer = sandboxed.child.receiveMessage;
+  sandboxed.child.receiveMessage = message => message.name === "snapshot" ? new Promise(() => {}) : answer.call(sandboxed.child, message);
+  state = await request("snapshot", {}, { timeoutMs: 400 });
+  assert.ok(state.visibleText.includes("Text 8") && !state.visibleText.includes("Text 4"));
+  assert.equal(sandboxed.listeners.size, 0);
+  next.child.handleEvent({ isTrusted: true, type: "pointerdown" });
+  await assert.rejects(request("click", { locator: ref(state, "Open 1") }));
+  await setImmediate();
+  assert.equal(next.listeners.size, 0);
+  assert.equal(await top.child.receiveMessage({ name: "click", data: { id: state.tabId, input: { locator: ref(state, "Open 1") } } }), null);
+  assert.equal((await request("snapshot")).browserAccess, "watch");
+  await choose("Private");
+  for (const page of [top, next, sandboxed]) assert.equal(page.listeners.size, 0);
 });

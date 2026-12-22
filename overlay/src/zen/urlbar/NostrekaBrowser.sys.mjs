@@ -13,7 +13,8 @@ import { diagnose, supportsDiagnostic } from "./NostrekaDiagnostics.sys.mjs";
 ChromeUtils.registerWindowActor("NostrekaPage", {
   parent: { esModuleURI: "resource:///modules/NostrekaBrowser.sys.mjs" },
   child: { esModuleURI: "resource:///modules/NostrekaPageChild.sys.mjs" },
-  matches: ["http://*/*", "https://*/*"],
+  matches: ["http://*/*", "https://*/*", "about:blank", "about:srcdoc"],
+  allFrames: true,
   safeForUntrustedWebProcess: true,
 });
 
@@ -102,6 +103,17 @@ function pendingNavigation(item) {
 }
 const live = item => attached(item) && !item.held &&
   (!item.personal || !!pendingNavigation(item) || onSharedSite(item));
+// One page handle covers the top document and the frames read by its last snapshot.
+const holds = (item, actor) =>
+  item.actor === actor || item.frames.get(actor.manager?.innerWindowId) === actor;
+// A frame can stay current inside a document that has been replaced, so check each one above it.
+function reachable(item, actor) {
+  const top = item.actor?.manager;
+  let win = actor.manager;
+  if (!top || !holds(item, actor)) return false;
+  while (win?.isCurrentGlobal && win !== top) win = win.parentWindowContext;
+  return !!win?.isCurrentGlobal;
+}
 const failure = (tag = "PreviewAutomationControlInterruptedError") => {
   throw Object.assign(new Error("Page unavailable"), { tag });
 };
@@ -109,12 +121,13 @@ const failure = (tag = "PreviewAutomationControlInterruptedError") => {
 export class NostrekaPageParent extends JSWindowActorParent {
   receiveMessage({ name, data }) {
     const item = pages.get(data?.id);
-    if (item?.actor !== this || !live(item)) return false;
-    if (name === "Check") return this.manager.isCurrentGlobal;
+    if (!item || !holds(item, this) || !live(item)) return false;
+    if (name === "Check") return reachable(item, this);
     if (name === "TakeBack") {
       // The child cleared this grant before notifying us. A click may already
       // be navigating away, so do not wait for a second ack from that page.
-      item.actor = null;
+      if (item.actor === this) item.actor = null;
+      else item.frames.delete(this.manager.innerWindowId);
       takeOver(item);
     }
   }
@@ -284,14 +297,22 @@ function stopActor(item) {
     delete item.previousScheme;
   }
   for (const finish of item.waiters ?? []) finish();
-  const { actor, id } = item;
+  const { actor, frames, id } = item;
   item.actor = null;
-  if (!actor) return Promise.resolve(true);
-  try {
-    return actor.sendQuery("Stop", { id }).catch(() => false);
-  } catch {
-    return Promise.resolve(false);
-  }
+  item.frames = new Map();
+  const stopped = Array.from(frames.values(), frame => stopFrame(frame, id));
+  if (actor) stopped.push(sendStop(actor, id));
+  return Promise.all(stopped).then(result => result.every(Boolean));
+}
+
+async function sendStop(actor, id) {
+  try { return await actor.sendQuery("Stop", { id }); }
+  catch { return false; }
+}
+
+// A frame that has gone away cannot be read, so it needs no acknowledgement.
+async function stopFrame(actor, id) {
+  return await sendStop(actor, id) || !actor.manager?.isCurrentGlobal;
 }
 
 // Rotate handles synchronously, before waiting for a channel or actor.
@@ -301,7 +322,7 @@ function renew(item, changes = {}) {
   pages.delete(item.id);
   const next = {
     ...item, id: uuid(), since: Date.now(), generation: item.generation + 1,
-    pending: false, waiters: null, bound: null, checkpoint: null, needsSnapshot: true, ...changes,
+    frames: new Map(), pending: false, waiters: null, bound: null, checkpoint: null, needsSnapshot: true, ...changes,
   };
   pages.set(next.id, next);
   byTab.set(next.tab, next);
@@ -420,7 +441,7 @@ function grant(parent, tab, control, group, session, personal = false) {
       parent.ownerDocument !== tab.ownerDocument) failure();
   const item = { id: uuid(), since: Date.now(), generation: 1, parent, tab,
     container: tab.userContextId, threadId, control, group, session, owner, personal,
-    needsSnapshot: personal, account: owner.account };
+    frames: new Map(), needsSnapshot: personal, account: owner.account };
   byTab.set(tab, item);
   pages.set(item.id, item);
   parent.removeAttribute("nostreka-folded");
@@ -713,10 +734,13 @@ function bind(item) {
   const actor = current.getActor("NostrekaPage");
   if (item.actor !== actor) {
     item.actor = actor;
-    item.bound = actor.sendQuery("Grant", { id: item.id, since: item.since, control: item.control, isolated: !item.personal });
+    item.bound = sendGrant(item, actor);
   }
   return item.bound;
 }
+
+const sendGrant = (item, actor) => actor.sendQuery("Grant",
+  { id: item.id, since: item.since, control: item.control, isolated: !item.personal });
 
 function bindCurrent(item) {
   try {
@@ -727,15 +751,109 @@ function bindCurrent(item) {
 }
 
 function checkActor(item, actor) {
-  if (!live(item) || item.actor !== actor || !actor.manager.isCurrentGlobal) failure();
+  if (!live(item) || !reachable(item, actor)) failure();
 }
 
-async function snapshot(item, actor, input) {
+// A frame may show another site, a sandboxed page or a document written by its parent.
+// The tab's container still applies, and Nostreka's own pages stay out of reach.
+function readableFrame(item, win) {
+  const principal = win?.documentPrincipal;
+  const uri = win?.documentURI;
+  if (!principal || !uri || win.isInProcess ||
+      principal.originAttributes.userContextId !== item.container ||
+      principal.originAttributes.privateBrowsingId) return false;
+  const allowed = u => isWeb(u) && !(item.personal && isDevServerURI(u));
+  const inherited = ["about:blank", "about:srcdoc"].includes(uri.spec);
+  if (!inherited && !allowed(uri)) return false;
+  if (principal.isNullPrincipal) return true;
+  return principal.isContentPrincipal && (inherited
+    ? allowed(Services.io.newURI(principal.originNoSuffix)) : principal.originNoSuffix === uri.prePath);
+}
+
+// Frame ids come from page processes. Accept only a direct child of the document that sent one.
+const childWindow = (actor, id) =>
+  actor.manager?.browsingContext.children.find(child => child.id === id)?.currentWindowGlobal;
+
+const maxFrames = 24;
+const fullRoom = { controls: 150, options: 20000, text: 20000 };
+
+async function readFrame(item, win, room) {
+  const id = win.innerWindowId;
+  let actor = item.frames.get(id);
+  if (!actor) {
+    actor = win.getActor("NostrekaPage");
+    item.frames.set(id, actor);
+    if (!await sendGrant(item, actor)) return null;
+  }
+  return actor.sendQuery("snapshot", { id: item.id, room });
+}
+
+// Add the frames below the page. One that is slow, replaced or closed is left out
+// without failing the whole snapshot.
+async function addFrames(item, top, { page, frames }, deadline) {
+  const text = [page.visibleText], tree = [page.accessibilityTree];
+  const queue = frames.map(frame => [top, frame]);
+  const read = new Set();
+  let room = fullRoom;
+  for (let count = 0; queue.length && count < maxFrames; count++) {
+    const [parent, { id, name }] = queue.shift();
+    const win = childWindow(parent, id);
+    if (!readableFrame(item, win)) continue;
+    let timer;
+    const timeout = new Promise(resolve => {
+      timer = setTimeout(resolve, Math.max(0, Math.min(2000, (deadline - Date.now()) / 2)));
+    });
+    const state = await Promise.race([readFrame(item, win, room).catch(() => null), timeout]);
+    clearTimeout(timer);
+    checkActor(item, top);
+    const actor = item.frames.get(win.innerWindowId);
+    if (!state || !actor || !reachable(item, actor)) continue;
+    read.add(win.innerWindowId);
+    room = state.room;
+    queue.unshift(...state.frames.map(frame => [actor, frame]));
+    const { documentPrincipal: principal } = win;
+    const label = `frame ${JSON.stringify(name)} ` +
+      (principal.isContentPrincipal ? principal.originNoSuffix : "sandboxed");
+    if (state.page.visibleText) text.push(`[${label}]\n${state.page.visibleText}`);
+    if (state.page.accessibilityTree) tree.push(`${label}:\n${state.page.accessibilityTree}`);
+  }
+  // A frame missing from this snapshot must not keep an older grant.
+  for (const [id, actor] of item.frames) {
+    if (read.has(id)) continue;
+    item.frames.delete(id);
+    stopFrame(actor, item.id);
+  }
+  return { ...page, visibleText: text.filter(Boolean).join("\n\n"),
+    accessibilityTree: tree.filter(Boolean).join("\n") };
+}
+
+// References start with the id of the document that issued them.
+function actorFor(item, locator) {
+  const id = /^(?:aria-ref=)?e(\d+)-\d+$/.exec(locator)?.[1];
+  const actor = item.frames.get(Number(id)) ?? item.actor;
+  if (!reachable(item, actor)) failure("PreviewAutomationInvalidSelectorError");
+  return actor;
+}
+
+async function act(item, operation, input) {
+  let actor = operation === "press" ? item.actor : actorFor(item, input.locator);
+  for (;;) {
+    const result = await actor.sendQuery(operation, { id: item.id, input });
+    if (!live(item)) failure();
+    if (operation !== "press" || !result?.frame) return result;
+    // The focused element is a frame, so the key belongs to the document inside it.
+    actor = item.frames.get(childWindow(actor, result.frame)?.innerWindowId);
+    if (!actor || !reachable(item, actor)) return null;
+  }
+}
+
+async function snapshot(item, actor, input, deadline) {
   if (input.pixelsRequired === true && item.personal) failure();
   const browser = item.tab.linkedBrowser;
-  const state = await actor.sendQuery("snapshot", { id: item.id });
+  const top = await actor.sendQuery("snapshot", { id: item.id, room: fullRoom });
   checkActor(item, actor);
-  if (!state) failure();
+  if (!top) failure();
+  const state = await addFrames(item, actor, top, deadline);
   const { width, height } = browser.getBoundingClientRect();
   let screenshot = { width: Math.round(width), height: Math.round(height) };
   if (!item.personal && input.pixelsRequired !== false) {
@@ -948,20 +1066,21 @@ export async function browserRequest(request, { environmentId, browserId }) {
     if (!await bound || Date.now() > deadline) failure();
     checkActor(item, actor);
     if (operation === "snapshot") {
-      const result = await snapshot(item, actor, input);
+      const result = await snapshot(item, actor, input, deadline);
       checkActor(item, actor);
       item.needsSnapshot = false;
       return result;
     }
     if (supportsDiagnostic(operation)) {
-      const result = await diagnose({ item, actor, request, deadline, live });
-      checkActor(item, actor);
+      const target = actorFor(item, input.locator);
+      const result = await diagnose({ item, actor: target, request, deadline,
+        current: () => live(item) && reachable(item, target) });
+      checkActor(item, target);
       return result;
     }
     if (!["type", "click", "press", "select", "scroll"].includes(operation))
       failure("PreviewAutomationUnsupportedClientError");
-    const result = await actor.sendQuery(operation, { id: item.id, input });
-    if (!live(item)) failure();
+    const result = await act(item, operation, input);
     if (!result) failure("PreviewAutomationInvalidSelectorError");
     return result;
   } finally {

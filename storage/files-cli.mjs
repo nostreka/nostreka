@@ -265,9 +265,9 @@ async function runStdioMcp(env = process.env) {
     return parsed.result;
   }
 
-  async function callIntegrations(path, body) {
+  async function callHome(path, body) {
     const endpoint = turnBridge(env);
-    if (!endpoint) return { error: "Integrations are available only in the owner's own conversations and their subagents." };
+    if (!endpoint) return { error: "This is available only in the owner's own conversations and their subagents." };
     try {
       return { value: await apiJson(endpoint, "POST", path, body, env) };
     } catch (error) {
@@ -322,7 +322,7 @@ async function runStdioMcp(env = process.env) {
       annotations: { readOnlyHint: true },
     },
     async args => {
-      const { value, error } = await callIntegrations("/integrations/find", args);
+      const { value, error } = await callHome("/integrations/find", args);
       return error ? failed(error) : { content: [{ type: "text", text: JSON.stringify(value) }] };
     },
   );
@@ -340,7 +340,7 @@ async function runStdioMcp(env = process.env) {
       annotations: { readOnlyHint: false },
     },
     async ({ integration, tool, args = {} }) => {
-      const { value, error } = await callIntegrations("/integrations/call", { integration, tool, args });
+      const { value, error } = await callHome("/integrations/call", { integration, tool, args });
       if (error) return failed(error);
       if (value?.status === "pending") {
         const { actionId, summary, expiresAt } = value;
@@ -349,6 +349,39 @@ async function runStdioMcp(env = process.env) {
       }
       return { content: [...(value?.content ?? []),
         ...(value?.links ?? []).map(link => ({ type: "resource_link", ...link }))] };
+    },
+  );
+  server.registerTool(
+    "list_spaces",
+    {
+      description: "List the person's Spaces with what each is about, its Tasks project, that project's repositories, " +
+        "open tasks and last task activity. Archived Spaces are left out unless includeArchived is true; their documents stay available by name.",
+      inputSchema: z.strictObject({ includeArchived: z.boolean().optional() }),
+      annotations: { readOnlyHint: true },
+    },
+    async args => {
+      const { value, error } = await callHome("/spaces/list", args);
+      return error ? failed(error) : { content: [{ type: "text", text: JSON.stringify(value) }] };
+    },
+  );
+  server.registerTool(
+    "edit_space",
+    {
+      description: "Create, rename, describe, archive or restore a Space when the person asks. Only the given fields change. " +
+        "Renaming a project Space renames its Tasks project. Archiving only files a Space away: its documents, tasks and " +
+        "repository bindings stay usable and its reminders keep coming. Prefer a description and archiving over renaming a legacy project, because references contain its name.",
+      inputSchema: z.strictObject({
+        space: z.string().min(1).nullable().describe("Space ID or name, or null to create one."),
+        name: z.string().trim().min(1).max(160).optional(),
+        description: z.string().trim().max(500).optional()
+          .describe("One or two sentences on what the Space is about. An empty string clears it."),
+        archived: z.boolean().optional().describe("True archives, false restores."),
+      }),
+      annotations: { readOnlyHint: false },
+    },
+    async args => {
+      const { value, error } = await callHome("/spaces/edit", args);
+      return error ? failed(error) : { content: [{ type: "text", text: JSON.stringify(value) }] };
     },
   );
   const transport = new StdioServerTransport();

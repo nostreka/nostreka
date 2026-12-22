@@ -726,7 +726,9 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
         .map(bank => ({ id: bank.id, name: bank.name, observer: bank.observer, revision: revisionOf(bank),
           // The configured classes. An allowlist entry reads only the tools it names.
           tools: Object.fromEntries([...(bank.readTools ?? []).map(tool => [tool, "read"]), ...bank.classes]),
-          needsSignIn: deps.settings.needsSignIn(bank), ...(bank.readTools && { allowlist: true }) }));
+          needsSignIn: deps.settings.needsSignIn(bank), ...(bank.readTools && { allowlist: true }),
+          // Only Nostreka's own weather service can mark a change as an official warning.
+          ...(bank.kind === "weather" && { alerts: true }) }));
     },
 
     async inspect(spaceId, id, signal) {

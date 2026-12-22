@@ -67,7 +67,7 @@ function fields(definition, entry) {
 }
 
 export function integrations(root, { call, redirectUri, authorize, signal, focus, spaces }) {
-  const availableSpaces = spaces.filter(space => !space.archived)
+  const orderedSpaces = spaces.slice()
     .sort((a, b) => Number(b.id === "personal") - Number(a.id === "personal"));
   root.classList.add("integrations");
   const status = el("div", "muted");
@@ -286,10 +286,11 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
       }
     }
     const choices = row();
-    const selected = availableSpaces.map(({ id, name }) => {
+    const availableSpaces = orderedSpaces.filter(space => !space.archived || entry.spaces.includes(space.id));
+    const selected = availableSpaces.map(({ id, name, archived }) => {
       const check = input("checkbox", entry.spaces.includes(id));
       check.disabled = managed;
-      choices.append(el("label", "integration-row", check, name));
+      choices.append(el("label", "integration-row", check, archived ? name + t(" · Archived", " · W archiwum") : name));
       return { id, check };
     });
     const observe = input("checkbox", observer);

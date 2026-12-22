@@ -311,11 +311,11 @@ test("Tet uses one conversation across Spaces while keeping each reminder's Spac
   assert.deepEqual(starts.map(({ method, space }) => [method, space]), [["startWork", workshop.id]]);
   assert.equal(db.prepare("SELECT kind FROM tet_runs WHERE runId='choice'").get().kind, "answer");
 
-  // Archiving the agreed Space must still block delivery of its reminders.
+  // Filing a Space away must not silence a reminder agreed there.
   lib.updateSpace(workshop.id, { archived: true });
   db.prepare("UPDATE tet_matters SET nextCheck = 0 WHERE id = ?").run(secondReminder.id);
   await assistant.background.check(signal);
-  assert.equal(notifications.length, 1);
+  assert.deepEqual(notifications.map(row => row.text), ["Check lathe", "Oil spindle"]);
 });
 
 // Upgrading a database with two per-Space contacts must keep Personal, leave the other thread in its Space and deliver pending reminders into the one conversation.

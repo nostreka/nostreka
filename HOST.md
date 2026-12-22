@@ -1,6 +1,6 @@
 # Conversation hosts
 
-Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.34](https://github.com/nostreka/seszat/releases/tag/v1.2.34) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
+Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.35](https://github.com/nostreka/seszat/releases/tag/v1.2.35) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
 
 Closing the browser disconnects the client. Jobs can continue on the host. Ordinary browsing needs neither a host nor an AI account.
 
@@ -151,7 +151,9 @@ A file link opens the copy attached to that reply. Without one, it opens the cur
 
 When a reply has a saved copy, choose **Current** with the computer's name to read the file on the host. **From reply** returns to the saved copy. To open a file by path, select the folder beside the title in **Chat** or open **Locations** in **Pro**. Relative paths start in the thread's working directory. Append a line number as in `src/main.js:42`. The reader shows the first 1 MiB of text, formats Markdown and shows HTML source without running it.
 
-On hosts with image previews, open PNG, JPEG, GIF and WebP files up to 1 MiB in the same reader. Browser screenshots embedded in an assistant reply can appear directly in the thread. When a reply has no saved copy, this preview depends on the screenshot still being available on the host. Ordinary file links and external images require a click.
+The reader also shows images, PDF files, the text of Word documents and the contents of ZIP archives up to 50 MiB. Select a file in an archive to open it. For other formats, choose **Save a copy**. Images embedded in an assistant reply appear directly in the thread, up to 16 MiB each. Without a saved copy, they depend on the file still being on the host. External images require a click. A host that hasn't been updated yet opens images up to 1 MiB and shows only browser screenshots in the thread.
+
+File contents travel over the same encrypted connection as the conversation: directly between the computers when WebRTC connects them, otherwise through the relay.
 
 Select **Changes this turn** under a reply to review its edits. In **Changes**, open **Git changes** to see work by scripts and other people too. **Working tree** shows changes since the last commit. Choose **Commits** to compare recorded revisions. For a large comparison, open a file to load its diff. Select a line to quote it in your draft.
 

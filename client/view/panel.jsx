@@ -546,7 +546,7 @@ export function Panel({ state, active, tab, open, files = [], remove, pin, links
       comment={comment} openFile={links.openCurrent} />}
     {tab?.kind === "file" && <div className="tab-content">
       {state.readRevision && !state.offline && !state.readOnly ?
-        <HostPreview key={JSON.stringify([state.readRevision, tab.position.path])} position={tab.position} revision={state.readRevision}
+        <HostPreview key={tab.position.path} position={tab.position} revision={state.readRevision}
           threadId={state.threadId} links={links} original={original} close={close} comment={comment}
           pinned={tab.pinned || files.some(f => f.position.path === tab.position.path && f.pinned)} pin={pin} /> :
         <p className="empty" role="status">{state.offline ? "Offline" : unavailable}</p>}

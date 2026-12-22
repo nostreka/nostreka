@@ -17,7 +17,8 @@ export function binaryExchange(channel) {
     signal?.throwIfAborted();
     const request = ++next;
     const method = action === "call" && data.method;
-    const download = ["previewFile", "openFile", "openSaved", "spaceFilesDownloadChunk"].includes(method);
+    const hostFile = method === "readThreadResource" && data.params.kind === "download";
+    const download = hostFile || ["previewFile", "openFile", "openSaved", "spaceFilesDownloadChunk"].includes(method);
     const preview = method === "threadMediaRead" && data.params.pipelined;
     const files = ["send", "respond", "spaceFilesUploadChunk"].includes(method) && data.params.files;
     const parts = [];
@@ -41,7 +42,8 @@ export function binaryExchange(channel) {
         failure(503, "This computer is offline. Try again when it reconnects."));
       if (reply.status !== 200) return reject(failure(reply.status, reply.error || "Couldn’t complete the request."));
       const { value } = reply;
-      if (!download && !(preview && value.message?.type === "frame")) return resolve(value);
+      if ((!download && !(preview && value.message?.type === "frame")) || (hostFile && value.kind !== "download"))
+        return resolve(value);
       if ((preview ? value.message.size : value?.size) !== size) return reject(failure(502, "Incomplete attachment."));
       const bytes = new Uint8Array(size);
       let offset = 0;

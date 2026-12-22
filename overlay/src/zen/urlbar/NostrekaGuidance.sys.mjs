@@ -13,7 +13,7 @@ function scope(view, allowOffline = false) {
   const environmentId = work ? catalog?.homeEnvironmentId : view.environmentId;
   const spaceId = view.spaceId ?? "personal";
   const fleet = sync.fleet;
-  if (!fleet || managed || (!work && view.mode !== "tet") || view.originRef || !catalog || (!allowOffline && !catalog.available) ||
+  if (!fleet || managed || (!work && view.mode !== "tet") || (view.originRef && !(work && view.threadId)) || !catalog || (!allowOffline && !catalog.available) ||
       catalog.homeEnvironmentId !== environmentId) return;
   const space = catalog.spaces.find(s => s.id === spaceId && !s.archived);
   if (!space) return;

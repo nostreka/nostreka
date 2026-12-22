@@ -365,6 +365,104 @@ test("a desktop reply takes the recent files of an imported chat along", async t
   assert.match(JSON.stringify(created[0].initialMessage.context), /Wpis 13/);
 });
 
+// Catches a continued chat treated as a read-only archive: on the desktop its files, work details, tabs, forks,
+// attachments and rules stay shut, and it goes offline with the home although its work host is there.
+test("a continued chat works like any other thread on its work host", { timeout: 10_000 }, async t => {
+  const { tet } = importedHome(t);
+  const { host } = workHost(t);
+  const forks = [];
+  Object.assign(host, { threadReadSignal: new AbortController().signal,
+    readThreadResource: async ({ kind, path }) => ({ kind, path, contents: "Plik" }) });
+  host.client.threads.fork = async (from, { targetThreadId }) => {
+    forks.push([from, targetThreadId]);
+    host.threads.set(targetThreadId, { id: targetThreadId });
+  };
+  let state;
+  const app = workspace({ hosts: new Map([["laptop", host]]), emit(type, { update }) { if (type === "view" && update.state) state = update.state; },
+    followThread(_, threadId, focus, update) {
+      const thread = { id: threadId, modelSelection: { instanceId: "codex", model: "example" } };
+      const ref = { source: "seszat", environmentId: "laptop", threadId, messageId: "reply" };
+      setTimeout(() => update({ requests: [], modelSelection: thread.modelSelection, messages: [{ id: "reply", role: "assistant", text: "Gotowe", ref,
+        files: [{ id: "scan", name: "skan.pdf", mime: "application/pdf" }] }] }));
+      return { threadId, stop() {}, older() {}, workDetail: async id => ({ id }), projection: () => ({ thread,
+        messages: [], runs: [{ id: "run", threadId, status: "completed" }], visibleTurnItems: [{ sourceThreadId: threadId, visibility: "local",
+          item: { type: "assistant_message", status: "completed", threadId, runId: "run", messageId: "reply" } }] }) };
+    } });
+  t.after(() => app.dispose());
+  app.setHome(homeGrant(tet));
+  await app.refresh();
+  const before = await app.open({ id: "desktop", environmentId: "laptop", originRef: archive });
+  // Nobody has continued it yet, so there is no thread to read from.
+  assert.deepEqual([before.readRevision, before.inspectable, before.canFork, before.guidanceHome], [undefined, false, false, undefined]);
+  await app.call("desktop", "send", { text: "Ile krzaków?" });
+  host.threads.set(state.threadId, { id: state.threadId, title: "Pomidory 2027", tabs: [] });
+  await app.open({ id: "desktop", environmentId: "laptop", originRef: archive });
+  for (let i = 0; i < 200 && !state.readRevision; i++) await delay(5);
+  const { threadId, readRevision } = state;
+  assert.ok(readRevision);
+  assert.deepEqual([state.inspectable, state.canFork, state.threadTabs, state.guidanceHome.remote, state.messages.length, state.title],
+    [true, true, [], true, 15, "Pomidory 2027"]);
+  assert.equal((await app.call("desktop", "readThreadResource", { kind: "file", threadId, revision: readRevision, path: "raport.md" })).contents, "Plik");
+  assert.deepEqual(await app.call("desktop", "workDetail", { id: "step" }), { id: "step" });
+  const scan = { source: "seszat", environmentId: "laptop", threadId, messageId: "reply", fileId: "scan" };
+  assert.deepEqual((await app.call("desktop", "reference", { ref: scan })).ref, scan);
+  const { ref } = await app.call("desktop", "forkThread", { messageId: "reply", runId: "run" });
+  assert.deepEqual(forks, [[threadId, ref.threadId]]);
+  assert.notEqual(ref.threadId, threadId);
+});
+
+// Catches ChatGPT conversations that stay read-only wherever the home runs no threads, and an older home that would refuse the reply.
+test("an imported ChatGPT conversation takes a reply on a work host", { timeout: 10_000 }, async t => {
+  const chat = { source: "chatgpt", environmentId: "ChatGPT", threadId: "ogrod" };
+  const { tet, lib } = importedHome(t);
+  for (const [threadId, recordKind] of [["ogrod", "conversation"], ["strona", "page"]]) {
+    lib.importConversation({ ...chat, threadId, recordKind, title: "Ogród",
+      messages: [{ id: "a", role: "user", author: "You", text: "Kiedy siać?", createdAt: "2025-01-01T10:00:00Z", files: [] }] });
+  }
+  const work = workHost(t);
+  let old = false;
+  work.app.setHome(homeGrant({ ...tet, async request(body, signal) {
+    const result = await tet.request(body, signal);
+    if (old && body.method === "history") delete result.data.value.context;
+    return result;
+  } }));
+  await work.app.refresh();
+  const open = threadId => work.app.open({ id: "desktop", environmentId: "laptop", originRef: { ...chat, threadId } });
+  assert.equal((await open("strona")).readOnly, true);
+  old = true;
+  assert.equal((await open("ogrod")).readOnly, true);
+  old = false;
+  assert.equal((await open("ogrod")).readOnly, false);
+  await work.app.call("desktop", "send", { text: "A pomidory?" });
+  assert.match(JSON.stringify(work.created[0].initialMessage.context), /Kiedy siać/);
+  assert.equal(lib.continuation(chat).threadId, work.created[0].threadId);
+});
+
+// Catches a tab menu without everyday actions for a continued chat, or with Delete and handoff: the home keeps pointing at this
+// thread, so without it nobody could reply to the imported chat again.
+test("the tab menu of a continued chat keeps the thread its home points at", () => {
+  const source = readFileSync(new URL("../overlay/src/zen/urlbar/Nostreka.sys.mjs", import.meta.url), "utf8");
+  const element = () => ({ children: [], classList: { add() {} }, append(...items) { this.children.push(...items); }, prepend(...items) { this.children = items; },
+    setAttribute(name, value) { this[name] = value; }, toggleAttribute() {}, querySelectorAll: () => [], addEventListener(type, run) { this[type] = run; } });
+  const thread = { id: "live", title: "Pomidory", canMarkUnread: true };
+  const owner = { ready: true, environmentId: "laptop", threads: new Map([["live", thread]]), projects: new Map(),
+    threadMenu: { operate: true, move: true, handoff: true, presets: [] } };
+  const menu = element();
+  const tab = { isConnected: true };
+  function labels(originRef) {
+    const view = { threadId: "live", environmentId: "laptop", originRef };
+    runInNewContext(source.match(/^function installThreadMenu\([\s\S]*?^}/m)[0] + "\ninstallThreadMenu", { Services: { prompt: {} }, Cc: { "@mozilla.org/widget/clipboardhelper;1": { getService() {} } }, Ci: {},
+      viewFor: () => view, ownerOf: () => owner, isContactThread: () => false, closing: new Set(), catalog: null, spaceOf: () => "personal",
+      busy: () => false, canStopOnSettle: () => false, snoozeChoices: () => [] })({ document: { getElementById: () => menu, createDocumentFragment: element, createXULElement: element },
+      TabContextMenu: { contextTab: tab } }, "en");
+    menu.popupshowing({ target: menu });
+    return menu.children[0].children.map(item => item.label).filter(Boolean);
+  }
+  const ordinary = labels();
+  assert.ok(ordinary.includes("Rename thread") && ordinary.includes("Settle thread"));
+  assert.deepEqual(ordinary.filter(label => !labels(archive).includes(label)), ["Continue on another machine…", "Delete"]);
+});
+
 // Catches an imported chat that stays empty on the desktop because the work host answered before the home sent its history.
 // The page keeps the last view that arrives while it opens.
 test("an imported chat opens with its messages when the work host answers first", async t => {

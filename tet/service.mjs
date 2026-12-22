@@ -26,6 +26,8 @@ import { createUpdateMonitor } from "./updates.mjs";
 import { isQuietTime } from "./watch-guidance.mjs";
 import { workHosts } from "./work-hosts.mjs";
 
+const imported = ref => ["chatgpt", "backup"].includes(ref?.source);
+
 // A home serves one person. The database, SDK credentials and schedules never
 // change owners when another browser signs in.
 function openHomeDatabase(path, { owner, homeEnvironmentId }) {
@@ -957,7 +959,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       }
       case "history": {
         const page = conversation.history(s, p);
-        if (!p.before && p.ref?.source === "backup") {
+        if (!p.before && imported(p.ref) && !page.isDocument) {
           page.contextFiles = [];
           page.context = conversation.prior(s, p.ref, page.contextFiles);
         }
@@ -1011,7 +1013,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         if (!ownerRequest || hosts.has(p.environmentId)) online(hosts, p.environmentId);
         const ref = liveRef(p.environmentId, randomUUID());
         if (p.archive) {
-          available(p.archive.source === "backup" && lib.spaceOf(p.archive) === s);
+          available(imported(p.archive) && lib.spaceOf(p.archive) === s);
           const live = lib.linkContinuation(p.archive, ref);
           if (live.environmentId !== p.environmentId) fail(409, "Open the continuation on its work host.");
           return modified(live);

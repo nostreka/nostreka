@@ -172,4 +172,24 @@ test("a recurring task runs once per occurrence, waits for its computer and pass
   await matters.manage("personal", id, "run");
   await tick("2026-05-07T06:30:00Z", 2);
   assert.equal(started.size, 4);
+
+  // A question reaches the person even from a run that calls itself quiet.
+  finish({ summary: "Są dwa nabory.", question: "Który wybrać?", quiet: true });
+  await tick("2026-05-07T06:35:00Z");
+  assert.equal(cards().at(-1).replies[0].question, "Który wybrać?");
+
+  // Work that waits for its computer follows an edit and goes with a deleted task.
+  online = false;
+  await tick("2026-05-08T07:00:00Z", 1);
+  await matters.manage("personal", id, "edit", { title: "Przegląd", task: "Sprawdź wystawy.", repeat: daily }, matters.reminders("personal")[0].revision);
+  online = true;
+  await tick("2026-05-08T07:05:00Z", 2);
+  assert.match([...started.values()].at(-1), /wystawy/);
+  online = false;
+  await tick("2026-05-09T06:00:00Z", 1);
+  await matters.manage("personal", id, "cancel");
+  online = true;
+  await tick("2026-05-09T07:00:00Z");
+  assert.equal(started.size, 5);
+  assert.equal(notices.length, 1);
 });

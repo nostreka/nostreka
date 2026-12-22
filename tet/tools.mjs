@@ -102,7 +102,7 @@ const actions = {
     { action: z.enum(["pause", "resume", "quiet_hours"]), start: key.optional(), end: key.optional() }, true),
   list_spaces: tool("List the person's Spaces with what each is about, its project's repositories, open tasks and last task activity. Archived ones are left out unless you ask for them.",
     { includeArchived: z.boolean().optional() }),
-  edit_space: tool("Create, rename, describe, archive or restore a Space at the person's request. Archiving files it away: its files and tasks stay usable, and reminders and watches keep running. Prefer a description and archiving over renaming a legacy project, because references contain its name.",
+  edit_space: tool("Create, rename, describe, archive or restore a Space at the person's request. Archiving files it away: its files and tasks stay usable, reminders and watches keep running, and recurring tasks wait until it is restored. Prefer a description and archiving over renaming a legacy project, because references contain its name.",
     { space: key.nullable().describe("Space ID or name, or null to create one."), name: z.string().trim().min(1).max(160).optional(),
       description: z.string().trim().max(500).optional().describe("One or two sentences on what the Space is about. An empty string clears it."),
       archived: z.boolean().optional().describe("True archives, false restores.") }, true),

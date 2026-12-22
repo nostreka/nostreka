@@ -53,6 +53,8 @@ function scheduleReminder(data, now, quietHours) {
 
 // The fields of a task an edit may leave out.
 const taskFields = ({ task, onlyNews, lookups, environmentId }) => task ? { task, onlyNews, lookups, environmentId } : {};
+// A run with nothing to tell, in a task whose person wants to hear only news. A failure or a question always shows.
+const silent = (data, run) => !!data.onlyNews && run?.status === "completed" && !!run.report?.quiet && !run.report.question;
 // One occurrence is one command, however often the home tries to start it.
 const occurrenceId = (id, at) => hash([id, "task", at]);
 const commandOf = id => [id.slice(0, 8), id.slice(8, 12), "8" + id.slice(13, 16), "8" + id.slice(17, 20), id.slice(20, 32)].join("-");
@@ -396,7 +398,7 @@ export function createMatters(db, {
   function read(s, id, tet = false) {
     const planned = get(id);
     if (planned?.kind === "reminder" && planned.spaceId === s && JSON.parse(planned.data).task) {
-      return { ...reminderView(planned), runs: earlierRuns(id) };
+      return { ...reminderView(planned), runs: earlierRuns(s, id) };
     }
     const row = matterRow(s, id);
     const data = JSON.parse(row.data);
@@ -853,28 +855,41 @@ export function createMatters(db, {
   }
 
   // What a task's last runs reported and what the person answered on their cards, newest first.
-  function earlierRuns(taskId, except = null) {
+  // A thread that was deleted or moved to another Space takes its results with it.
+  function earlierRuns(s, taskId, except = null) {
     let budget = 16_000;
-    return sql.all`SELECT data FROM tet_matters WHERE kind='job' AND json_extract(data,'$.taskId')=${taskId} AND id IS NOT ${except}
-      ORDER BY json_extract(data,'$.due') DESC LIMIT 7`.map(row => {
-      const { due, runs = [], changes = [] } = JSON.parse(row.data);
+    return occurrences(s, taskId).filter(row => row.id !== except && ["active", "delivered"].includes(row.status)).map(row => JSON.parse(row.data))
+      .filter(({ work, runs }) => work && runs?.some(run => run.report) && jobInSpace(s, work.ref)).slice(0, 7).map(({ due, runs = [], changes = [] }) => {
       const reports = runs.flatMap(run => run.report ? [run.report] : []).map(({ summary, verified, notVerified, quiet }) => ({ summary, verified, notVerified, quiet }));
       const replies = changes.filter(change => !change.origin && !change.stop && !change.returned).map(change => change.text);
       return { at: due, reports, ...(replies.length && { replies }) };
-    }).filter(run => run.reports.length && (budget -= bytes(run)) > 0);
+    }).filter(run => (budget -= bytes(run)) > 0);
+  }
+  const occurrences = (s, taskId) => sql.all`SELECT id,status,data FROM tet_matters WHERE kind='job' AND spaceId=${s}
+    AND json_extract(data,'$.taskId')=${taskId} ORDER BY json_extract(data,'$.due') DESC`;
+
+  // Without its saved text no command was ever sent for an occurrence, so it can go without a trace.
+  function dropUnstarted(taskId) {
+    sql.run`DELETE FROM tet_matters WHERE kind='job' AND json_extract(data,'$.taskId')=${taskId}
+      AND json_extract(data,'$.work') IS NULL AND json_extract(data,'$.text') IS NULL`;
   }
 
   // Leave the occurrence in the ledger as a matter of its own. Its check starts the helper, so an
   // offline work host delays it and a restart never starts it twice. A newer occurrence replaces
-  // one that has not started.
+  // one that has not started. Old runs that told nothing leave the ledger, so a daily task does not grow it.
   function plan(row, data, at) {
+    dropUnstarted(row.id);
+    for (const { id, status, data } of occurrences(row.spaceId, row.id).slice(10)) {
+      const { runs, changes, onlyNews } = JSON.parse(data);
+      if (status !== "delivered" || changes?.length || runs?.length !== 1 || !silent({ onlyNews }, runs[0]) || runs[0].files?.length) continue;
+      sql.run`DELETE FROM tet_matters WHERE id=${id} AND status='delivered'`;
+    }
     const id = occurrenceId(row.id, at);
-    sql.run`UPDATE tet_matters SET status='cancelled',nextCheck=NULL,risk=NULL,revision=revision+1 WHERE kind='job' AND status='active'
-      AND json_extract(data,'$.taskId')=${row.id} AND json_extract(data,'$.work') IS NULL AND id!=${id}`;
-    const { title, task, onlyNews, lookups, environmentId, duringQuietHours } = data;
     put(id, "job", row.spaceId, JSON.parse(row.origin), { delegated: true, taskId: row.id, due: iso(at), commandId: commandOf(id),
-      title, brief: task, onlyNews, lookups, environmentId, agreed: duringQuietHours, cardAt: now() }, now());
+      ...occurrenceFields(data), cardAt: now() }, now());
   }
+  const occurrenceFields = ({ title, task, onlyNews, lookups, environmentId, duringQuietHours }) =>
+    ({ title, brief: task, onlyNews, lookups, environmentId, agreed: duringQuietHours });
 
   async function postpone(s, { eventId, at, duringQuietHours }) {
     const [, id] = eventId.split("/");
@@ -898,7 +913,9 @@ export function createMatters(db, {
     if (action === "run") {
       const data = JSON.parse(row.data);
       if (!data.task || !["active", "paused"].includes(row.status)) fail(400, "Choose a recurring task to run.");
+      if (dormant(s)) fail(409, "Restore this Space to run its tasks.");
       if (!await allowed(s, JSON.parse(row.origin))) fail(403, "Source unavailable.");
+      if (!current(row)) fail(409, "The task changed.");
       const at = now();
       plan(row, data, at);
       soon(occurrenceId(row.id, at));
@@ -930,6 +947,7 @@ export function createMatters(db, {
       nextCheck=${replacement ? Date.parse(replacement.at) : row.nextCheck}
       WHERE id=${id} AND revision=${row.revision}`;
     if (!update.changes) fail(409, "The matter changed.");
+    if (["cancelled", "paused"].includes(status)) dropUnstarted(id);
     changed();
     try { await (status === "active" ? confirmWake() : updateWake()); }
     catch (error) {
@@ -1225,7 +1243,8 @@ export function createMatters(db, {
       if (next) data.at = iso(next);
       let saved;
       atomic(() => {
-        plan(row, data, at);
+        // Tasks of an archived Space wait until it is restored.
+        if (!dormant(s)) plan(row, data, at);
         saved = sql.run`UPDATE tet_matters SET data=${JSON.stringify(data)},nextCheck=${next},status=${next ? "active" : "delivered"},
           risk=NULL,revision=revision+1 WHERE id=${row.id} AND revision=${row.revision}`.changes > 0;
         if (!saved) throw Object.assign(new Error("The task changed."), { status: 409 });
@@ -1252,8 +1271,8 @@ export function createMatters(db, {
     }
     if (kind === "job") {
       if (!data.work) {
-        const work = data.taskId ? await begin(row, data, signal, post) : await recoverJob(s, data);
-        if (!active()) return;
+        const work = data.taskId ? await begin(row, data, signal, valid, post) : await recoverJob(s, data);
+        if (!work || !active()) return;
         data.work = work;
         delete data.text;
         Object.assign(row, saveJob(row, data));
@@ -1392,7 +1411,7 @@ export function createMatters(db, {
       atomic(() => {
         const at = now();
         if (subject.runId === data.runId) data.cardAt = at;
-        if (!stopping && run.reportRequired && !run.outside && subject.status === "completed" && !(data.onlyNews && run.report?.quiet) &&
+        if (!stopping && run.reportRequired && !run.outside && subject.status === "completed" && !silent(data, run) &&
             (run.report || run.answer || run.files?.length)) run.publishedAt = publicationTime(data);
         if (reasons.length) events.queue(s, "matter", row.id, "matter/" + hash([row.id, subject.runId]),
           { origin, tell: final && data.tell, outside: run.outside, runId: subject.runId, currentRun: data.runId, writes: data.changes?.length ?? 0,
@@ -1563,14 +1582,21 @@ export function createMatters(db, {
   }
 
   // Start a task's occurrence with the exact text saved for it, so another attempt repeats the same command.
-  async function begin(row, data, signal, post) {
+  // Until then it follows the task: an edit counts, and an archived Space or a deleted task ends it.
+  async function begin(row, data, signal, valid, post) {
+    const s = row.spaceId;
     try {
       if (!data.text) {
+        const task = get(data.taskId);
+        if (dormant(s) || !task || task.status === "cancelled") return void dropUnstarted(data.taskId);
+        Object.assign(data, occurrenceFields(JSON.parse(task.data)));
         data.environmentId = taskHost(data.environmentId);
-        data.text = await taskBrief(row.spaceId, data, earlierRuns(data.taskId, row.id), signal);
+        const text = await taskBrief(s, data, earlierRuns(s, data.taskId, row.id), signal);
+        if (!await valid()) fail(409, "Access changed.");
+        data.text = text;
         Object.assign(row, saveJob(row, data, row.risk));
       }
-      return await startTask(row.spaceId, data, signal);
+      return await startTask(s, data, signal);
     } catch (error) {
       signal.throwIfAborted();
       if (now() - Date.parse(data.due) > 30 * minute) await post("task-late/" + row.id, lateNotice(data));
@@ -1691,7 +1717,7 @@ export function createMatters(db, {
         const state = data.state ?? (row.status === "active" ? "working" : "done");
         const stopping = stopped(data);
         const run = data.runs?.find(entry => entry.runId === data.runId);
-        if (data.onlyNews && run?.delivered && run.report?.quiet) continue;
+        if (state === "done" && run?.delivered && silent(data, run)) continue;
         const request = ["approval", "question", "takeover"].includes(state) && !stopping
           ? JSON.parse(row.checkpoint)?.card : undefined;
         result.push({ id: row.id, spaceId: row.spaceId, title: data.title, state, stopping, cardAt: data.cardAt, request, run, agreed: data.agreed });

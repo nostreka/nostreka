@@ -6,6 +6,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS, sessionGrantsScope, threadDrivenBy, WS_METHODS,
 } from "@seszat/contracts";
 import { applyShellStreamItem, initialShellStreamState, isEnvironmentAuthorizationError } from "@seszat/sdk";
+import { linkedRequests, pullRequest } from "./pull-requests.mjs";
 import { browserTabs, serveTabs } from "./browser.mjs";
 import { threadTabs } from "./thread-tabs.mjs";
 import { deviceScreenshot, openMedia } from "../shared/media.mjs";
@@ -128,6 +129,8 @@ function summary(thread, host, workState) {
     (thread.status === "failed" && time(thread.latestRunCompletedAt) > time(personal?.snoozedAt));
   return { id, title, createdBy, updatedAt, createdAt, projectId, worktreePath, latestRunId, activeRunId,
     workspaceRoot: thread.workspaceRoot, branch: thread.branch,
+    pullRequests: !viewer(host) && !thread.ownerSubject && !thread.applicationAgent
+      ? linkedRequests(thread, host.threads.get(id)?.pullRequests) : undefined,
     recipient: !threadDrivenBy(thread, viewer(host)),
     readOnly: (projectId != null && thread.workspaceRoot == null) ||
       !!(thread.handoff && thread.handoff.state !== "failed"),
@@ -198,6 +201,28 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
 
   async function observe(host, signal, firstSnapshot, synced) {
     const { client, environmentId } = host;
+    host.refreshPullRequests = async (id, cancel) => {
+      const row = host.threads.get(id);
+      let failed = false;
+      const results = await Promise.all(row.pullRequests.map(async link => {
+        const { host, repository, number } = link;
+        try {
+          const value = await client.rpc(WS_METHODS.pullRequestsSummary, {
+            projectId: row.projectId ?? "seszat:host-pull-requests", host, repository, number,
+          }, cancel);
+          return pullRequest(link, { ...value, observedAt: value.observedAt ?? Date.now() });
+        } catch { failed = true; }
+      }));
+      const current = host.threads.get(id);
+      if (signal.aborted || cancel.aborted || !current?.pullRequests) return false;
+      current.pullRequests = current.pullRequests.map(link => {
+        const result = results.find(item => item?.url === link.url);
+        return result?.readAt >= link.readAt ? result : link;
+      });
+      emit("delta", { environmentId, threads: [current], removed: [], projects: host.projects });
+      changed(host, [current]);
+      return !failed;
+    };
     const key = shellCacheKey(host);
     let previous;
     let cached = readShellCache(key);

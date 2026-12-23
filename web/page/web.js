@@ -498,6 +498,7 @@ function appendThreads(list, rows) {
         title.classList.add("unread");
         if (!row.background) b.append(el("span", "dot"));
       }
+      if (row.prAttention) b.append(el("span", "pr-attention", "PR !"));
       if (row.waiting) b.append(el("span", "waiting", "?"));
       else if (row.running) b.append(el("span", "working-ring"));
       else if (row.background) b.append(el("span", "clock", icon("background"), row.unread && el("span", "dot")));

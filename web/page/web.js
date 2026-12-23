@@ -1565,6 +1565,9 @@ bind(async (method, params) => {
   };
   switch (method) {
     case "ready": return current;
+    case "openDictationSettings":
+      if (portal) return computerSettings("dictation");
+      return;
     case "openProviderSettings":
       if (portal) return computerSettings("providers");
       return;
@@ -1665,11 +1668,11 @@ bind(async (method, params) => {
     }
     case "attach": return attach();
     case "attachFiles": return addFiles(params.files, params.restore);
-    case "respond": case "send": {
+    case "respond": case "dictate": case "send": {
       const selected = generation;
       const files = [];
       for (const entry of params.files || []) {
-        const { name, mime, file } = method === "respond" ?
+        const { name, mime, file } = method !== "send" ?
           { file: entry, name: entry.name, mime: entry.type || "application/octet-stream" } : entry;
         if (active.binary) files.push({ name, mime, file });
         else {
@@ -1678,7 +1681,7 @@ bind(async (method, params) => {
         }
       }
       if (selected !== generation || view !== active || !opening.hidden) throw new DOMException("View changed", "AbortError");
-      if (method === "respond") return call(method, { ...params, files });
+      if (method !== "send") return call(method, { ...params, files });
       const { text, point, reply, quote, source, targetRunId, queue, freshContext } = params;
       const archive = continuing(active);
       // Right after a reload the computer may still be connecting. That is not the same as offline.

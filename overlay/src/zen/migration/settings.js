@@ -60,6 +60,7 @@ function icon(kind) {
     guidance: "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",
     mcp: "M3 8h18v12H3zM9 8V4h6v4M3 13h6m6 0h6M9 11h6v4H9z",
     scheduled: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2",
+    dictation: "M12 2a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V5a3 3 0 0 1 3-3M5 11a7 7 0 0 0 14 0M12 18v4M8 22h8",
     storage: "M3 5h18v6H3zM3 13h18v6H3zM7 8h.2M7 16h.2",
     computer: "M2 4h20v13H2zM12 17v4m-5 0h10",
     browser: "M4 5h16v12H4zM2 20h20",
@@ -89,6 +90,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     guidance: t("Rules & Skills", "Zasady i umiejętności"),
     mcp: t("MCP & Tools", "MCP i narzędzia"),
     scheduled: t("Scheduled tasks", "Zaplanowane zadania"),
+    dictation: t("Dictation", "Dyktowanie"),
     storage: t("Threads & storage", "Wątki i miejsce na dysku"),
     computer: t("This computer & Sync", "Ten komputer i Sync"),
   };
@@ -2120,6 +2122,8 @@ window.addEventListener("DOMContentLoaded", async () => {
     openIntegrations: () => show("integrations"),
     refreshLimits: () => reloadLimits?.(),
     openSignIn: url => Nostreka.openProviderSignIn(win(), url),
+    microphone: { get: () => Services.prefs.getStringPref("nostreka.microphone", ""),
+      set: label => label ? Services.prefs.setStringPref("nostreka.microphone", label) : Services.prefs.clearUserPref("nostreka.microphone") },
     copy: text => Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper).copyString(text),
     authorize(authorizationUrl, attempt) {
       const { authorize } = ChromeUtils.importESModule("resource:///modules/NostrekaSignIn.sys.mjs");

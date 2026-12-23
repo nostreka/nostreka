@@ -156,7 +156,7 @@ function menuItem({ type, url, name, kind, bytes }) {
 function GeckoFrame({ session, epoch, interactive, uploads, title, inert }) {
   const bound = useRef(false);
   useLayoutEffect(() => session.viewer.detach, [session]);
-  return <iframe className="media-gecko" title={title} src="./gecko.html" sandbox="allow-scripts"
+  return <iframe className="media-gecko" title={title} src={`./gecko.html#lang=${t("en", "pl")}`} sandbox="allow-scripts"
     referrerPolicy="no-referrer" inert={inert} onLoad={event => {
       if (bound.current) return session.viewer.detach();
       bound.current = true;

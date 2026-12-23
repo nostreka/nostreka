@@ -1401,6 +1401,7 @@ export class Connect {
 
   #roleState({ devices, routes, peer }) {
     const fleet = this.#fleet;
+    const roles = fleet.grantFailed ? { error: true } : {};
     const { hosts, unlistedHosts } = fleetHosts(fleet.hosts, devices);
     requireValid(hosts.every(h => validId(h.id)), 403);
     const active = new Set(routes.filter(r => !r.pending).map(r =>
@@ -1411,10 +1412,10 @@ export class Connect {
         homes.find(h => h.roles?.home) ?? homes.find(h => active.has(h.id)) ?? (homes.length === 1 ? homes[0] : null);
       const agents = hosts.filter(h => h.services.includes("tools") && (h.roles?.agents ??
         routes.some(r => !r.pending && r.service === "tools" && r.device === home?.id && r.host === h.id)));
-      return { roles: { proposal: { home: home?.id ?? null, agents: agents.map(h => h.id) } } };
+      roles.proposal = { home: home?.id ?? null, agents: agents.map(h => h.id) };
+      return { roles };
     }
     const live = liveHosts(hosts, devices, fleet.owner);
-    const roles = {};
     if (peer === 1) {
       roles.peer = true;
       const review = live.filter(h => h.services.includes("host") && h.roles.peer === undefined);
@@ -1429,15 +1430,29 @@ export class Connect {
   async reconcileFleetRoles() {
     const fleet = this.#fleet, manager = this.authorized ? this.#manager : null;
     requireValid(this.canManageProviders, 403);
-    const { previous } = fleet;
     const check = () => requireValid(this.#fleet === fleet, 403);
-    let status = await (manager ?? this).status();
+    if (!manager) {
+      const status = await this.status();
+      check();
+      return this.#roleState(status).roles;
+    }
+    try {
+      return await this.#applyFleetRoles(fleet, manager, check);
+    } catch (error) {
+      fleet.grantFailed = true;
+      throw error;
+    }
+  }
+
+  async #applyFleetRoles(fleet, manager, check) {
+    const { previous } = fleet;
+    let status = await manager.status();
     check();
-    if (manager && await this.#browserPolicy(fleet, fleet.hosts, fleet.devices, status)) status = await manager.status();
+    if (await this.#browserPolicy(fleet, fleet.hosts, fleet.devices, status)) status = await manager.status();
     check();
     const { devices, routes } = status;
     const { roles, hosts, live, homes, active } = this.#roleState(status);
-    if (!manager || roles.proposal) return roles;
+    if (roles.proposal) return roles;
 
     const home = homes.find(h => h.roles.home === true);
     const mutations = routes.filter(r => !r.pending && r.service === "tools" && homes.some(h => h.id === r.device) &&
@@ -1504,6 +1519,8 @@ export class Connect {
       }
     }
     check();
+    delete fleet.grantFailed;
+    delete roles.error;
     return roles;
   }
 

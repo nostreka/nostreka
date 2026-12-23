@@ -931,6 +931,25 @@ test("peer review excludes unavailable computers and refreshes after a stale cho
   assert.equal(routes.length, 0);
 });
 
+// Refreshing the list must not dismiss a failed grant before a manager retries it.
+test("a Fleet grant error survives refresh until the routes have been applied", async t => {
+  const { owner, phrase, pins, routes, info } = await fleet(t, ["host"], [["host"]]);
+  info.peer = 1;
+  await owner.unlockFleet(phrase);
+  await owner.saveFleetRoles({ home: null, agents: [] });
+  await owner.saveFleetRoles({ reviewPeers: pins.map(h => h.id), enabled: true });
+  const request = globalThis.fetch;
+  const offline = t.mock.method(globalThis, "fetch", (url, options) =>
+    url.endsWith("/grant") ? new Response(null, { status: 503 }) : request(url, options));
+  await assert.rejects(owner.reconcileFleetRoles(), { status: 503 });
+  offline.mock.restore();
+  assert.equal((await owner.refreshFleet()).roles.error, true);
+  assert.equal(routes.length, 0);
+  assert.deepEqual(await owner.reconcileFleetRoles(), { peer: true });
+  assert.equal(routes.length, 2);
+  assert.deepEqual((await owner.refreshFleet()).roles, { peer: true });
+});
+
 // A declined migration stays declined and either switch must withdraw both directions.
 test("host links need one decision for existing computers and follow both vault switches", async t => {
   const { owner, phrase, pins: [a, b], routes, info, host } = await fleet(t, ["host"], [["host"]]);

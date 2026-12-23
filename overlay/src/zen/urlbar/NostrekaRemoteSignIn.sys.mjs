@@ -113,7 +113,7 @@ class SignIn {
     this.win = win;
     this.tab = tab;
     this.dismissed = null;
-    this.answered = null;
+    this.answered = this.unsent = null;
     tab.addEventListener("TabClose", () => this.close(), { once: true });
   }
 
@@ -141,7 +141,10 @@ class SignIn {
 
   refuse(id) {
     this.answered = id;
-    void this.send({ op: "passkey", id, error: "NotAllowedError" });
+    this.unsent = null;
+    void this.send({ op: "passkey", id, error: "NotAllowedError" }).then(({ refused }) => {
+      if (refused === "connection") this.unsent = id;
+    });
   }
 
   // What the remote page shows and asks for now. Null means nothing.
@@ -150,6 +153,8 @@ class SignIn {
     this.viewer = viewer;
     this.reply = reply;
     clearTimeout(this.settling);
+    // The view was away when the person closed the page. Tell the site now.
+    if (passkey && passkey.id === this.unsent) this.refuse(passkey.id);
     // An answered request can still be in a report that was on its way.
     const modal = passkey && !passkey.conditional && passkey.id !== this.answered ? passkey : null;
     if (!login && !modal) {

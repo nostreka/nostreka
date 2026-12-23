@@ -21,9 +21,9 @@ export function PullRequests({ state: { threadId, pullRequests } }) {
   const rows = [...pullRequests].sort((a, b) => priority(a) - priority(b));
   const first = rows[0];
   const title = rows.length > 1 ? rows.length + " PR" : "#" + first.number;
-  const refresh = async () => {
+  const refresh = async (manual = false) => {
     setLoading(true);
-    try { setFailed(!await request("refreshPullRequests", { threadId })); }
+    try { setFailed(!await request("refreshPullRequests", { threadId, manual })); }
     catch { setFailed(true); }
     finally { setLoading(false); }
   };
@@ -40,7 +40,7 @@ export function PullRequests({ state: { threadId, pullRequests } }) {
       e.currentTarget.style.top = rect.bottom + 6 + "px";
     }}>
       <div className="row"><strong>Pull requests</strong>
-        <button disabled={loading} onClick={refresh}><RefreshCw />{t("Refresh", "Odśwież")}</button>
+        <button disabled={loading} onClick={() => refresh(true)}><RefreshCw />{t("Refresh", "Odśwież")}</button>
       </div>
       {failed && <p className="warning">{t("Some results couldn’t be refreshed.", "Nie udało się odświeżyć części wyników.")}</p>}
       {rows.map(pr => <button key={pr.url} data-attention={!!pr.attention}

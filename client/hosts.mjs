@@ -201,10 +201,11 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
 
   async function observe(host, signal, firstSnapshot, synced) {
     const { client, environmentId } = host;
-    host.refreshPullRequests = async (id, cancel) => {
+    host.refreshPullRequests = async (id, cancel, manual) => {
       const row = host.threads.get(id);
       let failed = false;
       const results = await Promise.all(row.pullRequests.map(async link => {
+        if (!manual && link.state === "merged") return;
         const { host, repository, number } = link;
         try {
           const value = await client.rpc(WS_METHODS.pullRequestsSummary, {

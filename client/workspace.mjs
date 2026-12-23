@@ -2014,7 +2014,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         const host = online(hosts, v.environmentId);
         if (v.mode !== "thread" || !ownsConversation(v, host) || params.threadId !== v.ref.threadId ||
             !host.threads.get(params.threadId)?.pullRequests) fail(403, "Conversation unavailable.");
-        return host.refreshPullRequests(params.threadId, signal);
+        return host.refreshPullRequests(params.threadId, signal, params.manual === true);
       }
       case "workDetail": {
         const stream = v.stream;

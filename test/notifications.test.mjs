@@ -146,6 +146,36 @@ test("thread events follow the awareness phases and skip delegated work", () => 
     pendingBackgroundTasks: [{ taskId: "pull-request-watch:1", kind: "monitor" }] }), ["finished", "run-1"]);
 });
 
+// Catches a subagent waiting for an approval nobody hears about, a notification the phone cannot open because the
+// request is not in the parent, or one for what the parent agent handles itself.
+test("a subagent's approval is announced once for the thread that started it", async t => {
+  const { notifier } = scratch(t);
+  const a = phone();
+  const sent = [];
+  const createdAt = new Date(Date.now() + 60_000).toISOString();
+  const child = (id, kind, parentThreadId = "parent", fields) => shell({ id, title: "Clean build", status: "running",
+    lineage: { relationshipToParent: "subagent", parentThreadId }, pendingRuntimeRequest: { id: "r-" + id, kind, createdAt }, ...fields });
+  const client = fakeClient({ child: { thread: { id: "child" },
+    runtimeRequests: [{ id: "r-child", kind: "command", status: "pending", responseCapability: { type: "live" } }],
+    turnItems: [{ threadId: "child", type: "approval_request", requestId: "r-child", requestKind: "command", prompt: "rm -rf build" }] } });
+  const current = notifier({ send: async message => { sent.push(message); return true; }, createClient: () => client });
+  current.register("phone-a", { publicKey: a.publicKey, kinds: ["question", "approval", "failed", "finished"] });
+  current.setHost(local);
+  const parent = shell({ id: "parent", title: "Ship release", status: "running" });
+  const threads = [child("child", "command"), child("asks", "user_input"), child("orphan", "command", "gone"),
+    child("nested", "command", "child"), child("tets", "command", "tet"),
+    child("ended", "command", "parent", { status: "completed", pendingRuntimeRequest: null, latestRunCompletedAt: createdAt }),
+    shell({ id: "tet", status: "running", applicationAgent: { agentId: "tet" } }), parent];
+  client.push(threads);
+  await until(() => sent.length === 1);
+  client.push(threads.map(thread => ({ ...thread, title: thread.title + "!" })));
+  await delay(150);
+  assert.equal(sent.length, 1);
+  const { sentAt, ...message } = openBox(a.privateKey, sent[0].eventId, sent[0].recipients[0].box);
+  assert.deepEqual(message, { kind: "approval", title: "Ship release", body: "Clean build\nrm -rf build",
+    environmentId: "environment-1", threadId: "parent" });
+});
+
 function fakeClient(projections) {
   const queue = [];
   let wake;

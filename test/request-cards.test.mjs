@@ -22,6 +22,7 @@ test("link cards separate Fleet, ordinary answers and a new manual link", async 
   await respond({ dismiss: true });
   await respond({ environmentId: "linked" });
   assert.equal(card.machines[1].fleet, true);
+  assert.equal(card.machines[1].peerStatus, "update");
   await assert.rejects(respond({ environmentId: other.environmentId }), { status: 409 });
   await respond({ url: "https://test.example.org", access: "auto", pairingCode: "example" });
   for (const answer of [{ type: "decline" }, { type: "use-existing", environmentId: "linked" }, { type: "unknown" }]) {

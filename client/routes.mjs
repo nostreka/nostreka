@@ -638,7 +638,8 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
   apply.hostLoad = async routeId => {
     if (local?.id === routeId && local.host?.ready && fleet.has(routeId)) {
       const host = local.host;
-      return readHostLoad(host.client, AbortSignal.any([host.controller.signal, AbortSignal.timeout(12000)])).catch(() => null);
+      const sample = await readHostLoad(host.client, AbortSignal.any([host.controller.signal, AbortSignal.timeout(12000)])).catch(() => null);
+      return local?.host === host && host.ready && fleet.has(routeId) ? { ...sample, peerStatus: host.peerStatus } : null;
     }
     const service = services.get(routeId);
     const allowed = () => control?.active && fleet.has(routeId) && services.get(routeId) === service;
@@ -653,8 +654,8 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       const host = pool.hosts.get(service.environmentId);
       if (!host?.ready || host.routeId !== routeId || !granted(host)) return null;
       const signal = AbortSignal.any([host.controller.signal, AbortSignal.timeout(12000)]);
-      const sample = await service.hostLoad(signal);
-      return allowed() && !signal.aborted && granted(host) ? sample : null;
+      const sample = await service.hostLoad(signal).catch(() => null);
+      return allowed() && !signal.aborted && granted(host) ? { ...sample, peerStatus: host.peerStatus } : null;
     }).catch(() => null);
   };
 

@@ -991,7 +991,18 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
   }
 
-  function accessRows(body, details, group, routes, names) {
+  function peerHint(status) {
+    if (status === "ready") return "";
+    if (status === "owner") return t("Only the Seszat owner can link this computer.",
+      "Tylko właściciel Seszata może połączyć ten komputer.");
+    if (status === "unmanaged") return t("Links are inactive. Start Seszat through Nostreka AI.",
+      "Połączenia są nieaktywne. Uruchom Seszata przez Nostreka AI.");
+    if (status === "update") return t("Links are inactive. Update and restart Nostreka AI.",
+      "Połączenia są nieaktywne. Zaktualizuj i uruchom ponownie Nostreka AI.");
+    return t("Link status unavailable.", "Stan połączeń niedostępny.");
+  }
+
+  function accessRows(body, details, group, routes, names, peerNotes) {
     const fleet = pairFleet;
     const hosts = group.map(d => fleetHost(d.id)).filter(Boolean);
     const has = id => group.some(d => d.id === id);
@@ -1031,8 +1042,11 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (fleet.roles?.peer) for (const host of hosts.filter(h => h.services.includes("host"))) {
       if (group.some(d => d.id === host.id && d.blocked)) continue;
       const label = t("Link to my other computers", "Połącz z pozostałymi komputerami");
-      const toggle = roleSwitch(body, host.roles.peer === true, hosts.length > 1 ? label + " · " + host.name : label);
+      const toggle = roleSwitch(body, host.roles?.peer === true, hosts.length > 1 ? label + " · " + host.name : label);
       toggle.dataset.focus = "peer:" + host.id;
+      const note = element("small", peerHint());
+      toggle.previousElementSibling.append(note);
+      peerNotes.set(host.id, note);
       toggle.addEventListener("change", () => {
         const enabled = toggle.checked;
         toggle.checked = !enabled;
@@ -1428,13 +1442,20 @@ window.addEventListener("DOMContentLoaded", async () => {
         get("roster").hidden || get("refreshLoad").disabled) return;
     get("refreshLoad").disabled = true;
     await Promise.all(rows.map(async row => {
+      let reading;
       for (const route of row.routes) {
-        const sample = await sync.hostLoad(route).catch(() => null);
+        const note = route.service === "host" && row.peerNotes.get(route.host);
+        if (reading && !note) continue;
+        const sample = await sync.hostLoad(route.id).catch(() => null);
         if (controller.signal.aborted || fleet !== sync.fleet || rows !== readings || document.hidden ||
             get("panel-fleet").hidden || get("roster").hidden) return;
-        if (sample) return showReading(row, sample);
+        if (note) {
+          note.textContent = peerHint(sample && (sample.peerStatus ?? "update"));
+          note.hidden = !note.textContent;
+        }
+        if (sample?.sampledAt) reading ??= sample;
       }
-      showReading(row, null);
+      showReading(row, reading);
     }));
     if (rows === readings) get("refreshLoad").disabled = false;
   }
@@ -1589,7 +1610,8 @@ window.addEventListener("DOMContentLoaded", async () => {
     const details = disclosure(id, icon(kind), title, deviceState(group), meters);
     const body = element("div");
     body.className = "detail";
-    accessRows(body, details, group, routes, names);
+    const peerNotes = new Map();
+    accessRows(body, details, group, routes, names, peerNotes);
     if ((meta || browser) && !group.every(d => d.blocked)) {
       const shared = roleSwitch(body, !!meta?.household, t("Mark as shared with household", "Oznacz jako wspólny dla domowników"));
       shared.dataset.focus = "household:" + id;
@@ -1611,7 +1633,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (load.length && !offline() && !sync.routeError) {
       const status = element("small", t("Waiting for a reading…", "Czekam na pomiar…"));
       tech.append(status);
-      readings.push({ routes: load.map(r => r.id), status, meters });
+      readings.push({ routes: load, status, meters, peerNotes });
     }
     if (sync.canApprove) {
       const remove = removeButton(t("Remove computer", "Usuń komputer"),

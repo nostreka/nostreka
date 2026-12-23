@@ -38,14 +38,16 @@ export function cardChoices(card, read, hosts, host) {
   for (const row of hosts.values()) {
     if (row === host || linked.has(row.environmentId)) continue;
     if (row.routeId || !direct(row)) {
-      machines.push({ environmentId: row.environmentId, label: row.name, fleet: true, offline: !row.ready });
+      machines.push({ environmentId: row.environmentId, label: row.name, fleet: true, offline: !row.ready,
+        peerStatus: row.peerStatus ?? "update" });
     } else if (row.ready && addresses(row).length) {
       machines.push({ environmentId: row.environmentId, label: row.name });
     }
   }
   // Two computers on separate networks can share a private address, so only a single match names one.
   const named = card.url ? [...hosts.values()].filter(row => addresses(row).some(url => originOf(url) === originOf(card.url))) : [];
-  return { ...card, machines, ...(card.url && { environmentId: named.length === 1 ? named[0].environmentId : undefined }) };
+  return { ...card, machines, peerStatus: host.peerStatus,
+    ...(card.url && { environmentId: named.length === 1 ? named[0].environmentId : undefined }) };
 }
 
 async function linkAnswer(card, { environmentId, url, access, pairingCode }, hosts) {

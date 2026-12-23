@@ -238,6 +238,7 @@ export function serveRemote(channel, { host, tet, client, current, notifications
     target = endpoint(host.url, host.local);
     token = auth.token;
     hello = { host: { environmentId, name, threadRead: !!host.readThreadResource, dictation: !!dictation, media: channel.binary === true,
+      peerStatus: host.peerStatus,
       person: person && { subject: person.subject, expiresAt: person.expiresAt },
       ...(notifications && { notifications: true }) } };
   } else {
@@ -825,6 +826,7 @@ export async function remote(channel) {
   // A fresh placeholder per channel makes pool.register replace the previous connection.
   // It never leaves this process: the relay sends only the headers listed above.
   return { host: { environmentId, name, url: origin, auth: { type: "bearer", token: randomUUID() },
+    peerStatus: host.peerStatus ?? "update",
     person, personal: !person, fetch, webSocketConstructor: address => connectSocket(address), hostLoad,
     openMedia, deviceScreenshot: screenshot,
     readThreadResource: host.threadRead === true ? readThreadResource : undefined,

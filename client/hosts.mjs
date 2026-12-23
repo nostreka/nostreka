@@ -432,6 +432,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
         return;
       }
       const { signal } = host.controller = new AbortController();
+      host.peerStatus = viewer(host) ? "owner" : spec.peerStatus;
       if (spec.threadReadSocket) bindThreadReads(host, (input, signal) => readResource(host.client, input, signal));
       else if (spec.readThreadResource) bindThreadReads(host, spec.readThreadResource, spec.readAllowed);
       const { capabilities } = host.config.environment;

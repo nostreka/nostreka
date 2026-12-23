@@ -93,6 +93,16 @@ const access = [
 ];
 const other = "other";
 
+function fleetHint(name, status) {
+  if (status === "offline") return t(`${name} is offline.`, `${name} jest offline.`);
+  if (status === "owner") return t(`Only the Seszat owner on ${name} can link this computer.`,
+    `Tylko właściciel Seszata na komputerze ${name} może go połączyć.`);
+  if (status === "unmanaged") return t(`Start Seszat through Nostreka AI on ${name} to use links.`,
+    `Aby korzystać z połączeń, uruchom Seszata przez Nostreka AI na komputerze ${name}.`);
+  if (status === "update") return t(`Update and restart Nostreka AI on ${name} to use links.`,
+    `Aby korzystać z połączeń, zaktualizuj i uruchom ponownie Nostreka AI na komputerze ${name}.`);
+}
+
 function LinkCard({ item, host, disabled, send, links }) {
   const { machines, hint } = item;
   const [picked, setPicked] = useState();
@@ -121,10 +131,9 @@ function LinkCard({ item, host, disabled, send, links }) {
         onChange={e => edit({ address: e.target.value, code: "" })} /></label>}
     {manual && address && <small className="warning">{t("This is not one of your known computers. The pairing code goes to ",
       "To nie jest żaden ze znanych komputerów. Kod parowania trafi na ")}<bdi>{URL.canParse(address) ? new URL(address).origin : address}</bdi></small>}
-    {machine?.fleet && <small className="warning">{machine.offline
-      ? t("This computer is offline.", "Ten komputer jest offline.")
-      : t("In Fleet, turn on links for both computers. If already on, update Nostreka AI on both computers.",
-        "We Flocie włącz połączenia na obu komputerach. Jeśli są już włączone, zaktualizuj Nostreka AI na obu komputerach.")}</small>}
+    {machine?.fleet && <small className="warning">{fleetHint(host, item.peerStatus) ??
+      fleetHint(machine.label, machine.offline ? "offline" : machine.peerStatus) ??
+      t("In Fleet, turn on links for both computers.", "We Flocie włącz połączenia na obu komputerach.")}</small>}
     {needsCode && <SecretInput label={t("Pairing code from that computer", "Kod parowania z tamtego komputera")} disabled={disabled}
       value={draft.code} onChange={e => edit({ code: e.target.value })} />}
     {choice && !machine?.fleet && !machine?.linked && <label className="secret-field"><span>{t("What agents may do there", "Co agenci mogą tam robić")}</span>

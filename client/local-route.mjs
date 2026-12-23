@@ -131,7 +131,9 @@ export async function localRoute(root, profile) {
     }
     try {
       if (signal.aborted || !authorized() || !online() || grant.url !== url || grant.environmentId !== environmentId) throw new Error();
-      return { ...grant, release, threadReadSocket: threadReadSocket(home, grant, device),
+      const peer = await import(pathToFileURL(join(root, "connect/peer.mjs"))).catch(() => null);
+      return { ...grant, release, peerStatus: peer?.peerStatus?.(installation.operator, saved) ?? "update",
+        threadReadSocket: threadReadSocket(home, grant, device),
         browserSocket: browserSocket(grant, signal) };
     } catch (error) {
       await release();

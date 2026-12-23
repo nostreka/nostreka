@@ -540,7 +540,8 @@ test("the Tet grant returns only the proposal decision", async () => {
   assert.deepEqual(reply, { status: 200, data: { value: { result } } });
 });
 
-// A valid Tet contact cannot turn a guessed work thread ID into a preview in another Space.
+// A valid Tet contact cannot turn a guessed work thread ID into a preview in another Space. Only a thread in an
+// open Space, which follows the Rules & Skills of Personal, is previewed there.
 test("work previews require a confirmed machine and thread in the requested Space", () => {
   using db = new DatabaseSync(":memory:");
   const lib = createLibrary(db);
@@ -551,7 +552,12 @@ test("work previews require a confirmed machine and thread in the requested Spac
   const check = (spaceId, preview) => checkedGuidanceContext(lib, spaceId, contact, preview);
   assert.deepEqual(check("personal"), contact);
   assert.deepEqual(check(space.id, work), work);
-  assert.throws(() => check("personal", work), { status: 403 });
+  assert.deepEqual(check("personal", work), work);
+  assert.throws(() => check(lib.createSpace({ name: "Other" }).id, work), { status: 403 });
+  for (const change of [{ visibleToOthers: false }, { visibleToOthers: true, seesOthers: false }, { seesOthers: true, archived: true }]) {
+    lib.updateSpace(space.id, change);
+    assert.throws(() => check("personal", work), { status: 403 });
+  }
   assert.throws(() => check("personal", { ...work, environmentId: "unknown" }), { status: 403 });
   assert.throws(() => check(space.id, { threadId: work.threadId }), { status: 403 });
 });

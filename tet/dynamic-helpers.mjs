@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { getQuickJS } from "quickjs-emscripten";
 import { z } from "zod";
 import { fail, granted } from "../shared/seszat.mjs";
-import { documentType } from "./library.mjs";
+import { documentType, sees } from "./library.mjs";
 
 const key = z.string().min(1).max(160);
 const json = z.record(z.string(), z.unknown());
@@ -113,7 +113,7 @@ export function createDynamicHelpers(db, { home, lib, projectDocumentOp, changed
     const spaces = lib.spaces();
     const current = spaces.find(row => row.id === s && !row.archived);
     if (!granted(home) || !current) fail(403, "Helper unavailable in this Space.");
-    return spaces.filter(row => !row.archived && (row.id === s || (current.seesOthers && row.visibleToOthers)));
+    return spaces.filter(row => !row.archived && sees(current, row));
   }
   function access(s, target = s) {
     const other = visible(s).find(row => row.id === target);

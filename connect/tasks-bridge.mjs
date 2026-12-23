@@ -346,6 +346,7 @@ export function createTasksBridge({ home, author = "seszat", environmentId = nul
 
   return {
     descriptorPath,
+    placeThread: (threadId, repositories, signal) => callHomeSync("placeThread", { threadId, repositories }, signal),
     setSyncRoute(routeId, grant) {
       return enqueue(async () => {
         if (closed) return;

@@ -29,8 +29,12 @@ export function describeAction(action, t) {
   const { summary, args, integration, tool, expiresAt, outcome } = action;
   const [name, ...parts] = summary.split(" · ");
   const title = parts.join(" · ").split(" {")[0] || tool;
+  // Mail the home sent without a card. A finished one is a quiet line; anything else needs the whole card.
+  const { receipt } = action;
+  const recipients = receipt?.recipients.join(", ");
+  const subject = receipt && (receipt.subject || t("No subject", "Bez tematu"));
   const draft = tool === "send_mail" && typeof args.body === "string" && Array.isArray(args.from) ? mailDraft(args, t) : null;
-  const details = draft ? [] : Object.entries(args).map(([key, value]) => key + ": " + JSON.stringify(value));
+  const details = draft ? [] : receipt ? [t("To", "Do") + ": " + recipients, t("Subject", "Temat") + ": " + subject] : Object.entries(args).map(([key, value]) => key + ": " + JSON.stringify(value));
   const deadline = new Date(expiresAt);
   const status = action.status === "pending" && !(deadline > Date.now()) ? "expired" : action.status;
   const label = {
@@ -48,9 +52,17 @@ export function describeAction(action, t) {
     text: label ?? (typeof value === "boolean" ? (value ? yes : no) : value),
     params: { id, approve: true, choice: value },
   })) : [{ text: yes, params: { id, approve: true } }];
+  // The home names the one recipient a rule can cover. With others on the draft, "this person" would be unclear.
+  if (action.always) {
+    const only = draft && [args.to, args.cc, args.bcc].flatMap(list => list ?? []).length === 1;
+    buttons.push({ text: only ? t("Send and always to this person", "Wyślij i zawsze do tej osoby") :
+      t("Send and always to ", "Wyślij i zawsze do ") + action.always, params: { id, approve: true, always: action.always } });
+  }
   buttons.push({ text: input ? t("Decline", "Odrzuć") : no, params: { id, approve: false } });
   const source = input && t("Question from the integration", "Pytanie od integracji");
-  return { name, title, status, label, result, source, buttons, draft, details: [integration, tool].join(" · ") +
+  const sent = receipt && ["running", "done"].includes(status) && {
+    to: (status === "done" ? t("Sent", "Wysłano") : t("Sending…", "Wysyłanie…")) + " → " + recipients, subject };
+  return { name, title, status, label, result, source, buttons, draft, sent, details: [integration, tool].join(" · ") +
     (details.length ? "\n" + details.join("\n") : ""),
     expiry: t("Expires ", "Wygasa ") + deadline.toLocaleString(t("en", "pl"), { dateStyle: "short", timeStyle: "short" }) };
 }
@@ -89,7 +101,7 @@ export function draftPreview(box) {
 export function waitingAction(action, link, el, t, decide, selected, report) {
   const box = el("div", "integration-row", link);
   const info = el("div", "integration-details");
-  const controls = el("div", action.input ? "integration-buttons choices" : "integration-buttons");
+  const controls = el("div", action.input || action.always ? "integration-buttons choices" : "integration-buttons");
   controls.setAttribute("role", "status");
   box.append(info, controls);
   function render(row) {
@@ -109,7 +121,7 @@ export function waitingAction(action, link, el, t, decide, selected, report) {
     }
     info.append(el("small", "", expiry));
     const options = buttons.map(({ text, params }) => {
-      const button = el("button", params.approve ? "primary" : "secondary", text);
+      const button = el("button", params.approve && !params.always ? "primary" : "secondary", text);
       button.disabled = selected.has(row.id);
       button.onclick = () => choose(params);
       return button;

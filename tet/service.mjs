@@ -635,8 +635,8 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           return assistant.integrations.transfer(callerSpaceId, p.integration, p.tool, p.args, signal);
         }
         const result = await assistant.integrations.call(callerSpaceId, p.integration, p.tool, p.args,
-          { environmentId: p.environmentId, threadId: p.threadId }, signal);
-        return result.status === "pending" ? modified(result) : result;
+          { environmentId: p.environmentId, threadId: p.threadId }, signal, undefined, { standing: true });
+        return result.actionId ? modified(result) : result;
       }
       if ([
         "importRepoSource", "removeRepoSource", "listGitSources",
@@ -1112,8 +1112,9 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       case "resolveIntegrationAction":
         if (!ownerRequest) fail(403, "Use your own Tet home.");
         if (typeof p.id !== "string" || typeof p.approve !== "boolean" ||
-            !["undefined", "string", "boolean"].includes(typeof p.choice)) fail(400, "Choose an action to approve or decline.");
-        return assistant.resolveIntegrationAction(s, p.id, p.approve, signal, p.choice);
+            !["undefined", "string", "boolean"].includes(typeof p.choice) ||
+            !["undefined", "string"].includes(typeof p.always)) fail(400, "Choose an action to approve or decline.");
+        return assistant.resolveIntegrationAction(s, p.id, p.approve, signal, p.choice, p.always);
       case "contactMemory": {
         const ref = conversation.contact();
         if (!ownerRequest || ref?.threadId !== p.targetThreadId) fail(403, "Use your own Tet conversation.");

@@ -1,0 +1,333 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { createAssistant } from "../build/seszat/tet/assistant.mjs";
+import { createConversations } from "../build/seszat/tet/conversations.mjs";
+import { createIntegrations } from "../build/seszat/tet/integrations.mjs";
+import { createLibrary } from "../build/seszat/tet/library.mjs";
+
+const ANIA = "ania.nowak@example.org", BARTEK = "bartek@example.org";
+const NOON = Date.parse("2026-12-23T12:00:00Z");
+const iso = at => new Date(at).toISOString();
+process.env.RULES_TEST_TOKEN = "fixture";
+const managed = extra => ({ id: "poczta", name: "Poczta",
+  builtin: { kind: "mail", protocol: "jmap", sessionUrl: "https://mx.example/session", tokenEnv: "RULES_TEST_TOKEN" }, ...extra });
+
+// A synthetic JMAP account. Its drafts carry the time they were saved, as a real server's do.
+function mailbox(t, clock) {
+  const saved = new Map(), sent = [], box = { saved, sent, lose: false };
+  box.draft = ({ to = [ANIA], cc, bcc, subject = "Obiad", body = "Będę o 17.", at = clock.at - 60_000 } = {}) => {
+    const id = "draft" + saved.size, list = all => all?.map(email => ({ email }));
+    saved.set(id, { id, from: list(["me@example.org"]), to: list(to), cc: list(cc), bcc: list(bcc), subject, receivedAt: iso(at),
+      textBody: [{ partId: "1" }], bodyValues: { 1: { value: body } }, keywords: { $draft: true }, mailboxIds: { drafts: true } });
+    return id;
+  };
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (!init.body) return Response.json({ apiUrl: "/jmap", primaryAccounts: { "urn:ietf:params:jmap:mail": "me" } });
+    const [[method, args, tag]] = JSON.parse(init.body).methodCalls;
+    const answer = data => Response.json({ methodResponses: [[method, { accountId: "me", ...data }, tag]] });
+    switch (method) {
+      case "Email/get": return answer({ state: "1", list: args.ids.map(id => saved.get(id)).filter(Boolean) });
+      case "Mailbox/get": return answer({ list: ["drafts", "sent", "trash"].map(role => ({ id: role, role })) });
+      case "Identity/get": return answer({ list: [{ id: "me", email: "me@example.org" }] });
+      case "Email/set": {
+        const { to, subject, bodyValues } = args.create.item;
+        const id = box.draft({ to: to.map(item => item.email), subject, body: bodyValues.text.value, at: clock.at });
+        return answer({ created: { item: { id } } });
+      }
+      case "EmailSubmission/set": {
+        sent.push(args.create.item.emailId);
+        await box.sending?.();
+        if (box.lose) return new Response("", { status: 502 });
+        delete saved.get(args.create.item.emailId).keywords.$draft;
+        return answer({ created: { item: { id: "submitted" } } });
+      }
+      default: assert.fail(method);
+    }
+  });
+  return box;
+}
+
+// Tet's conversation over that account. The model that checks a request always says yes and claims that the message
+// names everyone, so only the home's own checks can refuse.
+function conversation(t, entry = managed()) {
+  const db = new DatabaseSync(":memory:"), clock = { at: NOON };
+  const ref = { source: "seszat", environmentId: "home", threadId: "tet" };
+  createConversations(db, {});
+  const mail = mailbox(t, clock), signal = AbortSignal.timeout(10_000);
+  const messages = [], runs = [], checks = [];
+  const h = { db, clock, mail, messages, runs, checks, signal,
+    judge: ({ message, draft }) => ({ send: true, recipients: draft.recipients.map(address => ({ address, words: message })) }) };
+  let invoke;
+  const home = { environmentId: "home", ready: true, generation: 1, model: { async current() {} }, usage: { add() {} },
+    config: { environment: { capabilities: { ephemeralGeneration: true } } }, client: {
+      applicationAgents: { register(_, callback) { invoke = callback; return { bind() {}, close() {} }; } },
+      async rpc(method, { prompt }) {
+        const input = JSON.parse(prompt.slice(prompt.lastIndexOf("\n") + 1));
+        checks.push(input);
+        return { output: await h.judge(input) };
+      },
+      threads: {
+        getSnapshot: () => ({ projection: { thread: { id: "tet" }, messages, runs, runtimeRequests: [], turnItems: [] } }),
+        readMessageContext: ({ messageId }) => ({ thread: { id: "tet" },
+          target: { ...messages.find(row => row.id === messageId), messageId } }),
+      },
+    } };
+  const agent = createAssistant(db, { home, hosts: new Map([["home", home]]), changed() {}, work: { list: () => [] },
+    lib: createLibrary(db),
+    conversation: { contact: () => ref, deliver: async (s, id, stop, send) => send(ref) },
+    config: { allowBackgroundInference: false, now: () => clock.at, integrations: [entry] } });
+  agent.attach({ feeds: [], list: async () => [], updateWake() {} });
+  t.after(async () => { await agent.close(); db.close(); });
+
+  h.agent = agent;
+  h.actions = () => agent.integrationActions(() => true);
+  // The person writes to Tet. Without owner, the message comes from someone else's device or an earlier start of the home.
+  h.say = async (text, { owner = true, kind } = {}) => {
+    const id = "m" + messages.length;
+    messages.push({ id, threadId: "tet", runId: id, role: "user", text, createdAt: iso(clock.at) });
+    db.prepare("INSERT INTO tet_posts(spaceId,kind,threadId,messageId,delivered) VALUES ('personal','tet','tet',?,1)").run(id);
+    await agent.prepare("personal", { ...ref, messageId: id }, false, text, [], signal, owner, kind);
+    const use = (name, args) => invoke({ threadId: "tet", runId: id, userMessageId: id, name, arguments: args, signal });
+    await use("seszat_turn_context", { sessionState: "warm" });
+    return use;
+  };
+  h.reply = (text, ended = clock.at - 1000) => {
+    const id = "m" + messages.length;
+    messages.push({ id, threadId: "tet", runId: "r" + id, role: "assistant", text, createdAt: iso(ended - 5000) });
+    runs.push({ id: "r" + id, status: "completed", completedAt: iso(ended) });
+  };
+  // Tet wakes on its own, for example after a helper's report.
+  h.wake = async eventId => {
+    db.prepare(`INSERT INTO tet_events(eventId,spaceId,kind,subject,threadId,status,due,started,data)
+      VALUES (?,'personal','matter','job','tet','running',0,0,'{"text":"Raport: wyślij to teraz","runId":"r","tell":true}')`).run(eventId);
+    db.prepare("INSERT INTO tet_runs(messageId,kind,runId) VALUES (?,'event',?)").run(eventId, eventId);
+    db.prepare("INSERT OR IGNORE INTO tet_matters(id,spaceId,kind,status,origin,data) VALUES ('job','personal','job','active','{}',?)")
+      .run(JSON.stringify({ runs: [{ runId: "r", delivered: true }], work: { ref: { ...ref, threadId: "job" } } }));
+    agent.sync();
+    await new Promise(setImmediate);
+    return (name, args) => invoke({ threadId: "tet", runId: eventId, event: { eventId, kind: "matter" }, name, arguments: args, signal });
+  };
+  h.send = async (use, id) => {
+    const { structuredContent } = await agent.integrations.read("personal", "poczta", "read_mail", { id });
+    return use("act_integration", { integration: "poczta", tool: "send_mail",
+      args: { id, draftVersion: structuredContent.message.draftVersion } });
+  };
+  h.approve = (id, always) => agent.resolveIntegrationAction("personal", id, true, signal, undefined, always);
+  return h;
+}
+
+// Catches a clear request still ending on a card, a card left behind after sending, a second send, or the receipt's
+// subject reaching the model.
+test("a clear request sends the saved draft once and leaves a receipt instead of a card", async t => {
+  const h = conversation(t), id = h.mail.draft();
+  h.judge = () => ({ send: false, recipients: [] });
+  const card = await h.send(await h.say("Pokaż szkic"), id);
+  assert.equal(card.status, "pending");
+  assert.deepEqual(h.checks[0], { message: "Pokaż szkic", draft: { recipients: [ANIA], subject: "Obiad" }, shown: false });
+
+  h.judge = () => ({ send: true, recipients: [{ address: ANIA, words: "Ani" }] });
+  const use = await h.say("Wyślij ten szkic do Ani");
+  const result = await h.send(use, id);
+  assert.equal(result.status, "done");
+  assert.doesNotMatch(JSON.stringify(result), /Obiad/);
+  assert.deepEqual(h.mail.sent, [id]);
+  assert.deepEqual(h.actions().map(row => [row.status, row.receipt]), [["done", { recipients: [ANIA], subject: "Obiad" }]]);
+  await assert.rejects(h.send(await h.say("Wyślij ten szkic do Ani"), id));
+  assert.deepEqual(h.mail.sent, [id]);
+});
+
+// Catches authority coming from anything but the person's own message about this very draft, even when the checking
+// model is fooled: a name it made up, a hidden recipient, a draft saved later, a guest, Tet's own question, an event,
+// a helper or a message that takes the request back.
+test("only the owner's own words about an unchanged draft replace the card", async t => {
+  const h = conversation(t);
+  const words = "Wyślij ten szkic do Ani";
+  const waits = async (why, use, id) => {
+    assert.equal((await h.send(use, id)).status, "pending", why);
+    assert.deepEqual(h.mail.sent, [], why);
+  };
+  await waits("a guest", await h.say(words, { owner: false }), h.mail.draft());
+  await waits("a choice Tet worded", await h.say(words, { kind: "answer" }), h.mail.draft());
+  await waits("an event turn", await h.wake("matter/1"), h.mail.draft());
+  await waits("saved after the message", await h.say(words), h.mail.draft({ at: h.clock.at + 1 }));
+  assert.equal(h.checks.length, 0);
+
+  const use = await h.say(words);
+  h.clock.at -= 10_000; // The mail server's clock runs behind, so the time alone would not give a swapped draft away.
+  const { structuredContent: swapped } = await use("act_integration", { integration: "poczta", tool: "draft_mail",
+    args: { to: [ANIA], subject: "Obiad", body: "Inna treść" } });
+  h.clock.at += 10_000;
+  await waits("swapped during the turn", use, swapped.id);
+  assert.equal(h.checks.length, 0);
+
+  h.judge = () => ({ send: true, recipients: [{ address: ANIA, words: "Ani" }, { address: BARTEK, words: "Bartka" }] });
+  await waits("a name the message does not contain", await h.say(words), h.mail.draft({ bcc: [BARTEK] }));
+  h.judge = () => ({ send: true, recipients: [{ address: ANIA, words: "Ani" }] });
+  await waits("a hidden recipient", await h.say(words), h.mail.draft({ bcc: [BARTEK] }));
+  h.judge = () => { throw new Error("offline"); };
+  await waits("no answer from the model", await h.say(words), h.mail.draft());
+
+  // A helper has no words of the person. Mail, a web page or its brief cannot stand in for them.
+  const helped = h.mail.draft(), { integrations } = h.agent;
+  const { structuredContent } = await integrations.read("personal", "poczta", "read_mail", { id: helped });
+  const args = { id: helped, draftVersion: structuredContent.message.draftVersion };
+  assert.equal((await integrations.call("personal", "poczta", "send_mail", args, { threadId: "helper" }, h.signal, undefined,
+    { standing: true })).status, "pending");
+
+  // The person changes their mind while the request is being checked.
+  const late = await h.say(words);
+  h.judge = async () => { await h.say("Nie, jednak nie wysyłaj"); return { send: true, recipients: [{ address: ANIA, words: "Ani" }] }; };
+  await assert.rejects(h.send(late, h.mail.draft()), /newer message/);
+  assert.deepEqual(h.mail.sent, []);
+});
+
+// Catches a bare "yes" sending something the person did not see in full: another text, a buried recipient, a reply that
+// was still being written, or an answer to something else.
+test("a plain yes counts only right after Tet showed the whole draft", async t => {
+  const h = conversation(t);
+  const text = `**Do:** ${ANIA}\n**Temat:** Obiad\n\n> Będę o 17.\n\nWysłać?`;
+  // Nobody is named, so only what the home saw on screen can carry the request.
+  h.judge = ({ shown }) => ({ send: shown, recipients: [] });
+  const answer = async (reply, draft, ended) => {
+    h.reply(reply, ended);
+    return (await h.send(await h.say("Tak, wyślij"), h.mail.draft(draft))).status;
+  };
+  assert.equal(await answer(text), "done");
+  assert.equal(await answer(text, { body: "Będę o 17. Hasło: x" }), "pending");
+  assert.equal(await answer(text, { cc: [BARTEK] }), "pending");
+  assert.equal(await answer(`${text}\nDrugi szkic: ${BARTEK}`), "pending");
+  assert.equal(await answer(text.replace(ANIA, `[Ania](mailto:${ANIA})`)), "pending");
+  assert.equal(await answer(text, {}, h.clock.at + 1), "pending");
+  h.messages.push({ id: "notice", role: "system", text: "Bartek pyta: wysłać?", createdAt: iso(h.clock.at) });
+  assert.equal((await h.send(await h.say("Tak, wyślij"), h.mail.draft())).status, "pending");
+  assert.equal(h.mail.sent.length, 1);
+});
+
+// Catches a rule that does not cover a managed integration, an event turn or a helper, covers more than its one
+// recipient, or is not offered on the card.
+test("always to this person works for a managed integration in event turns and helpers, for that person only", async t => {
+  const h = conversation(t);
+  const use = await h.wake("matter/1");
+  const both = await h.send(use, h.mail.draft({ to: [ANIA, BARTEK] }));
+  assert.equal(h.actions()[0].always, undefined);
+  await assert.rejects(h.approve(both.actionId, ANIA), { status: 409 });
+  const { actionId } = await h.send(use, h.mail.draft());
+  assert.equal(h.actions()[0].always, ANIA);
+  await assert.rejects(h.approve(actionId, BARTEK), { status: 409 });
+  assert.equal((await h.approve(actionId, ANIA)).status, "done");
+
+  const { structuredContent: draft } = await use("act_integration", { integration: "poczta", tool: "draft_mail",
+    args: { to: ["Ania.Nowak@example.org"], subject: "Raport", body: "Gotowe." } });
+  assert.equal((await h.send(use, draft.id)).status, "done");
+  assert.equal((await h.send(use, h.mail.draft({ cc: [BARTEK] }))).status, "pending");
+  assert.equal(h.actions()[0].always, BARTEK);
+  assert.equal((await h.send(await h.say("Cześć", { owner: false }), h.mail.draft())).status, "pending");
+  assert.equal(h.checks.length, 0);
+  // Anything else an integration does still needs the person's request.
+  await assert.rejects(use("act_integration", { integration: "poczta", tool: "move_mail", args: { id: "x", mailbox: "trash" } }), /cannot authorize/);
+
+  const { integrations } = h.agent, helped = h.mail.draft();
+  const { structuredContent } = await integrations.read("personal", "poczta", "read_mail", { id: helped });
+  const result = await integrations.call("personal", "poczta", "send_mail",
+    { id: helped, draftVersion: structuredContent.message.draftVersion }, { threadId: "helper" }, h.signal, undefined, { standing: true });
+  // An older work host forwards only content, so the outcome has to be there too.
+  assert.equal(JSON.parse(result.content[0].text).status, "done");
+
+  const ask = await h.say("Do kogo wysyłasz sam? Usuń to.");
+  const { rules: [rule] } = await ask("standing_rules", { action: "list" });
+  assert.deepEqual([rule.integration, rule.tool, rule.recipient], ["poczta", "send_mail", ANIA]);
+  await assert.rejects(use("standing_rules", { action: "remove", integration: "poczta", recipient: ANIA }));
+  assert.deepEqual((await ask("standing_rules", { action: "remove", integration: "poczta", recipient: ANIA })).rules, []);
+  assert.equal((await h.send(await h.wake("matter/2"), h.mail.draft())).status, "pending");
+});
+
+// Catches a rule lost on restart, brought back by a saved form, or stronger than a removal, a refusal, a disconnected
+// account or a tool set to always ask.
+test("rules survive a restart and stale forms, and every no wins over them", async t => {
+  using db = new DatabaseSync(":memory:");
+  const clock = { at: NOON }, mail = mailbox(t, clock);
+  const start = (config = []) => createIntegrations(config, { db, now: () => clock.at });
+  let home = start();
+  const own = await home.rpc({ op: "add", source: "builtin", kind: "mail",
+    settings: { protocol: "jmap", sessionUrl: "https://mx.example/session" }, secrets: { tokenEnv: "fixture" } });
+  const send = async (id, draft, grant = { standing: true }) => {
+    const { structuredContent } = await home.read("personal", id, "read_mail", { id: draft });
+    return home.act("personal", id, "send_mail", { id: draft, draftVersion: structuredContent.message.draftVersion }, {}, undefined, undefined, grant);
+  };
+  const entry = async id => (await home.rpc({ op: "list" })).entries.find(row => row.id === id);
+  await home.resolve((await send(own.id, mail.draft())).actionId, true, undefined, undefined, undefined, ANIA);
+
+  const form = await entry(own.id);
+  home = start();
+  assert.equal((await send(own.id, mail.draft())).status, "done");
+
+  // A refused draft stays refused. A new one is a new decision.
+  const refused = mail.draft({ cc: [BARTEK] });
+  await home.resolve((await send(own.id, refused)).actionId, false);
+  await home.resolve((await send(own.id, mail.draft({ to: [BARTEK] }))).actionId, true, undefined, undefined, undefined, BARTEK);
+  assert.equal((await send(own.id, refused)).status, "pending");
+
+  // The person removes the rule after the home decided to send and before the call starts.
+  const count = mail.sent.length;
+  const removal = () => home.rpc({ op: "removeRule", id: own.id, tool: "send_mail", recipient: ANIA });
+  const racing = mail.draft();
+  let looked = 0;
+  assert.equal((await send(own.id, racing, { standing: true, check() { if (!looked++) void removal(); } })).status, "pending");
+  assert.equal(mail.sent.length, count);
+  // The form opened before the removal cannot bring the rule back.
+  await home.rpc({ op: "update", id: own.id, revision: form.revision, observer: true, rules: form.rules,
+    base: { spaces: form.spaces, tools: form.tools, observer: form.observer } });
+  assert.deepEqual((await entry(own.id)).rules.map(rule => rule.recipient), [BARTEK]);
+
+  // Always ask, chosen in Integrations, holds against the remaining rule. The default comes back the same way.
+  const toBartek = () => mail.draft({ to: [BARTEK] });
+  const choose = async (from, to) => home.rpc({ op: "update", id: own.id, revision: (await entry(own.id)).revision,
+    tools: { send_mail: to }, base: { tools: { send_mail: from } } });
+  assert.equal((await choose("default", "confirm")).asks.send_mail, "always");
+  assert.equal((await send(own.id, toBartek(), { standing: true, asked: () => assert.fail("asked anyway") })).status, "pending");
+  assert.equal(home.actions()[0].always, undefined);
+  assert.equal((await choose("confirm", "default")).asks.send_mail, "first");
+  assert.equal((await send(own.id, toBartek())).status, "done");
+
+  await home.rpc({ op: "disconnect", id: own.id });
+  await assert.rejects(send(own.id, toBartek()), { status: 404 });
+  await home.rpc({ op: "remove", id: own.id });
+  assert.equal(db.prepare("SELECT count(*) n FROM tet_integration_rules").get().n, 0);
+
+  // The operator's entry stays read-only, but its rules are the person's. Set to ask by the operator, it asks.
+  home = start([managed()]);
+  await home.resolve((await send("poczta", mail.draft())).actionId, true, undefined, undefined, undefined, ANIA);
+  home = start([managed({ tools: { send_mail: "confirm" } })]);
+  assert.equal((await send("poczta", mail.draft())).status, "pending");
+  home = start([managed({ tools: { send_mail: "off" } })]);
+  await assert.rejects(send("poczta", mail.draft()), { status: 403 });
+  home = start([managed()]);
+  assert.deepEqual((await home.rpc({ op: "removeRule", id: "poczta", tool: "send_mail", recipient: ANIA })).rules, []);
+});
+
+// Catches a mail sent twice because the server's answer was lost or two callers sent the same draft at once.
+test("a lost answer is shown as unknown and never sent again", async t => {
+  using db = new DatabaseSync(":memory:");
+  const clock = { at: NOON }, mail = mailbox(t, clock);
+  const home = createIntegrations([managed()], { db, now: () => clock.at });
+  const args = async id => ({ id, draftVersion: (await home.read("personal", "poczta", "read_mail", { id })).structuredContent.message.draftVersion });
+  const send = async id => home.act("personal", "poczta", "send_mail", await args(id), {}, undefined, undefined, { standing: true });
+  await home.resolve((await send(mail.draft())).actionId, true, undefined, undefined, undefined, ANIA);
+
+  const twice = mail.draft();
+  mail.sending = () => new Promise(resolve => setTimeout(resolve, 20));
+  const results = await Promise.allSettled([send(twice), send(twice)]);
+  assert.deepEqual(results.map(row => row.value?.status ?? row.reason.status).sort(), [409, "done"]);
+  assert.equal(mail.sent.filter(id => id === twice).length, 1);
+
+  mail.lose = true;
+  const lost = mail.draft();
+  assert.equal((await send(lost)).status, "unknown");
+  mail.lose = false;
+  const card = await send(lost);
+  assert.equal(card.status, "pending");
+  assert.equal((await home.resolve(card.actionId, true)).status, "failed");
+  assert.equal(mail.sent.filter(id => id === lost).length, 1);
+});

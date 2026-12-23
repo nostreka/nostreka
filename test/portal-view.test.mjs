@@ -438,7 +438,9 @@ test("integration confirmations follow their origin and use the home grant", asy
   const call = params => request("call", { id, method: "resolveIntegrationAction", params });
   await assert.rejects(call({ id: "hidden", approve: true }));
   assert.equal((await call({ id: "job", approve: false, args: {} })).status, "declined");
-  assert.deepEqual(calls, [{ id: "job", approve: false }]);
+  // The rule the person chose on a mail card has to reach the home, or "always" would send once and ask again.
+  await call({ id: "job", approve: true, always: "ania@example.org", args: {} });
+  assert.deepEqual(calls, [{ id: "job", approve: false }, { id: "job", approve: true, always: "ania@example.org" }]);
   const expired = describeAction(action, en => en);
   assert.equal(expired.status, "expired");
   assert.match(expired.details, /cover\.gate/);

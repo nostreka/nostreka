@@ -8,7 +8,7 @@ export function IntegrationCard({ action, state }) {
   const [sending, setSending] = useState(false);
   const [expired, setExpired] = useState(false);
   const row = receipt && ["pending", "running"].includes(action.status) ? receipt : action;
-  const { name, title, details, draft, status, label, expiry, result, source, buttons } =
+  const { name, title, details, draft, sent, status, label, expiry, result, source, buttons } =
     describeAction(expired && row.status === "pending" ? { ...row, status: "expired" } : row, t);
   const disabled = sending || state.offline || state.readOnly || state.loading;
   useEffect(() => {
@@ -23,6 +23,10 @@ export function IntegrationCard({ action, state }) {
       setReceipt(await request("resolveIntegrationAction", params));
     } finally { setSending(false); }
   }
+  if (sent) return <section className="person-receipt" role="status">
+    <small><bdi>{sent.to}</bdi></small>
+    <div dir="auto">{sent.subject}</div>
+  </section>;
   return <article className="matter stack integration" data-state={status === "pending" ? "waiting" : status}>
     <div className="matter-heading row">
       <strong className="grow"><bdi>{name}</bdi></strong>
@@ -47,7 +51,7 @@ export function IntegrationCard({ action, state }) {
     {status === "pending" && <div className="row wrap">
       <small className="question-expiry">{expiry}</small>
       {buttons.map(({ text, params }, index) =>
-        <button key={index} className={params.approve ? "primary" : "secondary"} disabled={disabled}
+        <button key={index} className={params.approve && !params.always ? "primary" : "secondary"} disabled={disabled}
           onClick={e => run(e.currentTarget, () => choose(params))}>{text}</button>)}
     </div>}
   </article>;

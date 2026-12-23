@@ -318,6 +318,15 @@ fn extract_verified(
     if !metadata(&source)?.is_some_and(|m| m.build == expected_build && m.key == expected_key) {
         return Err(AppError::msg("Mismatched update"));
     }
+    // The signature and checksum already vouch for these files. With the mark a
+    // browser puts on downloads, macOS would hold the host until someone answers
+    // a prompt.
+    #[cfg(target_os = "macos")]
+    Command::new("/usr/bin/xattr")
+        .args(["-dr", "com.apple.quarantine"])
+        .arg(&source)
+        .stderr(Stdio::null())
+        .status()?;
     Ok(source)
 }
 

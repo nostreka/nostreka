@@ -84,6 +84,16 @@ for (const name of ["tet.sqlite", "tasks.db"]) {
     if (exists.get("tet_watches")) copy.exec(`
       UPDATE tet_watches SET ref=json_set(ref,'$.source','backup') WHERE ref->>'source'='seszat';
       UPDATE tet_watches SET delivery=json_remove(delivery,'$.destination') WHERE status IN ('active','paused')`);
+    // Paired computers refuse Rules & Skills older than the last ones they saw from this home. A restored home
+    // continues far above any number the original reached after this copy.
+    if (exists.get("tet_guide_meta")) copy.exec(`
+      INSERT INTO tet_guide_meta SELECT 'rev:' || spaceId, max(revision) + 1000000 FROM (
+        SELECT spaceId, revision FROM tet_guides
+        UNION ALL SELECT spaceId, revision FROM tet_guide_disabled_sources
+        UNION ALL SELECT spaceId, revision FROM tet_guide_repo_entries
+        UNION ALL SELECT substr(key, 5), CAST(value AS INTEGER) FROM tet_guide_meta WHERE key LIKE 'rev:%')
+      GROUP BY spaceId ON CONFLICT(key) DO UPDATE SET value=excluded.value;
+      UPDATE tet_guide_undo SET revision=revision + 1000000`);
     // An integration's continuation state binds an approval to the live server. It never belongs in an export.
     if (exists.get("tet_integration_actions")) copy.exec(`
       UPDATE tet_integration_actions SET input=json_remove(input,'$.requestState') WHERE input IS NOT NULL`);

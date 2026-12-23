@@ -202,6 +202,7 @@ export function createOwnerLibraryController({
   let registration = null;
   let syncedBeforeTurn = false;
   let syncingPromise = null;
+  let refused = false; // Whether the last rules from the home were older than the ones here.
 
   async function pullFromHome(signal) {
     const sync = activeSync;
@@ -217,7 +218,7 @@ export function createOwnerLibraryController({
     const afterRevision = guidance.cache
       ? (state.routeId === routeId && state.valid ? state.highestRevision : -1)
       : (memorySnapshot?.routeId === routeId ? memorySnapshot.revision : -1);
-    const response = await request(
+    const ask = afterRevision => request(
       {
         method: "syncSnapshot",
         spaceId: guidance.spaceId ?? DEFAULT_SPACE,
@@ -225,10 +226,12 @@ export function createOwnerLibraryController({
           environmentId,
           hostName,
           afterRevision,
+          refused,
         },
       },
       signal,
     );
+    const response = await ask(afterRevision);
     if (activeSync !== sync) return false;
     if (response.status === 403) {
       // Keep activeSync parked rather than dropping it so a transient 403 (e.g. home
@@ -242,6 +245,22 @@ export function createOwnerLibraryController({
     if (response.status !== 200) return false;
     const value = response.data?.value;
     if (!value || !Number.isSafeInteger(value.revision)) return false;
+    const before = refused;
+    try {
+      accept(sync, state, value);
+      refused = false;
+    } catch (error) {
+      if (error.status !== 409) throw error;
+      refused = true;
+    }
+    // Tell the home, so its owner sees whether this computer keeps its previous rules.
+    if (refused !== before) await ask(value.revision);
+    if (refused) return false;
+    onChanged();
+    return true;
+  }
+
+  function accept({ guidance, routeId }, state, value) {
     if (value.unchanged === true) {
       if (guidance.cache && state.highestRevision > value.revision) {
         fail(409, "Rejected stale Rules & Skills snapshot.");
@@ -273,8 +292,6 @@ export function createOwnerLibraryController({
         : { routeId, revision: value.revision, entries };
       syncedBeforeTurn = true;
     }
-    onChanged();
-    return true;
   }
 
   function ensureSynced(signal, { timeoutMs } = {}) {

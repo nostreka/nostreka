@@ -269,13 +269,27 @@ window.addEventListener("DOMContentLoaded", () => {
   // The new computer advertises sync only after pairing and connecting its tools to Tet.
   // Never infer support from the advertised services at the start of pairing.
   let guidanceKey;
+  const syncNotes = new Map();
+  function renderSyncNotes(synced) {
+    for (const [environmentId, note] of syncNotes) {
+      const { at, refused } = synced.find(row => row.environmentId === environmentId) ?? {};
+      const last = at && t("Last synced: ", "Ostatnia synchronizacja: ") +
+        new Date(at).toLocaleString(t("en", "pl"), { dateStyle: "short", timeStyle: "short" });
+      const kept = refused && t("This computer has newer rules than Tet and keeps them. To take Tet’s rules, stop syncing and start it again.",
+        "Ten komputer ma nowsze zasady niż Tet i przy nich zostaje. Żeby przyjął zasady Teta, zatrzymaj synchronizację i włącz ją ponownie.");
+      note.className = refused ? "warning" : "";
+      note.textContent = [last, kept].filter(Boolean).join(" · ");
+    }
+  }
   function renderGuidance(fleet) {
     const panel = get("guidanceSync");
-    const { guidanceSync: options, homeEnvironmentId } = Hosts.catalog ?? {};
+    const { guidanceSync: { synced = [], ...options } = {}, homeEnvironmentId } = Hosts.catalog ?? {};
+    renderSyncNotes(synced);
     const source = fleet?.hosts.find(h => h.id === options?.host && h.services.includes("tet"));
     const key = JSON.stringify([fleet?.hosts, options, homeEnvironmentId, fleet?.recipient, get("syncPanel").hidden]);
     if (guidanceKey === key) return;
     guidanceKey = key;
+    syncNotes.clear();
     panel.replaceChildren();
     panel.hidden = true;
     message("guidanceHint", !fleet ? t("Connect and unlock Fleet to sync with other hosts.",
@@ -298,7 +312,11 @@ window.addEventListener("DOMContentLoaded", () => {
           return sync.revokeGuidance(fleet, { id: grant.id, device: grant.device, host: source.id });
         });
       });
-      row.append(element("strong", source.name + " → " + computer.name), stop);
+      const name = element("div");
+      const note = element("p");
+      name.append(element("strong", source.name + " → " + computer.name), note);
+      syncNotes.set(grant.environmentId, note);
+      row.append(name, stop);
       panel.hidden = false;
       panel.append(row);
     }
@@ -341,6 +359,7 @@ window.addEventListener("DOMContentLoaded", () => {
       panel.hidden = false;
       panel.append(row);
     }
+    renderSyncNotes(synced);
     if (!panel.hidden) message("guidanceHint", t("Without an offline copy, rules and skills are available while Tet is online.",
       "Bez kopii offline zasady i umiejętności są dostępne, gdy Tet jest online."));
   }

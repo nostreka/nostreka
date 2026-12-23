@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createGuidance } from "./guidance-session.js";
-import { integrationDialog } from "./integration-dialog.js";
+import { integrationDialog, signInsDialog } from "./integration-dialog.js";
 import { scheduledTasksDialog } from "./scheduled-tasks-dialog.js";
 import { refreshMemory, showMemory } from "./memory.js";
 import { guidanceAction } from "./guidance.js";
@@ -213,7 +213,8 @@ subscribe(event => {
     }).catch(report);
   }
   else if (event.type === "tetMemory") showMemory();
-  else if (event.type === "integrationSettings") integrationDialog(previous.spaces, event.id);
+  else if (event.type === "integrationSettings") integrationDialog(previous.spaces, event.id, event.signIns);
+  else if (event.type === "keptSignIns") signInsDialog(event.signIns);
   else if (event.type === "scheduledTasks") scheduledTasksDialog(event);
   else if (event.type === "guidanceSettings") {
     if (!guidance && previous?.loading) pendingSettings = true;

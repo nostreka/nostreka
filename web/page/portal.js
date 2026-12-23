@@ -746,6 +746,19 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }, signal);
   }
 
+  async function browserRoute(id, signal) {
+    const route = browsers.get(id);
+    if (!route) throw Object.assign(failure(403, "No Browser access."), { code: "browser-access" });
+    if (!control) await reattached(signal);
+    if (route.mode === "offline") throw failure(503, "Browser unavailable.");
+    browserModule ??= import("./browser.js").then(m => m.browserTabs((route, options) => connectRoute(route, { control, ...options })));
+    browser = await browserModule.catch(() => {
+      browserModule = null;
+      throw failure(426, "This tab opens in Nostreka on a computer.");
+    });
+    return route;
+  }
+
   // Only the host of this conversation can name its tabs, and Browser checks them again.
   async function browserTab(id, view, { method, params }, signal) {
     const shown = browser?.shows(params.id);
@@ -762,15 +775,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }
     if (browserSessions !== 1) throw failure(426, "This tab opens in Nostreka on a computer.");
     if (method === "threadMediaOpen" && tab.remoteBrowserState === "expired") throw failure(410, "This remote tab has expired.");
-    const route = browsers.get(remote.browser);
-    if (!route) throw Object.assign(failure(403, "No Browser access."), { code: "browser-access" });
-    if (!control) await reattached(signal);
-    if (route.mode === "offline") throw failure(503, "Browser unavailable.");
-    browserModule ??= import("./browser.js").then(m => m.browserTabs((route, options) => connectRoute(route, { control, ...options })));
-    browser = await browserModule.catch(() => {
-      browserModule = null;
-      throw failure(426, "This tab opens in Nostreka on a computer.");
-    });
+    const route = await browserRoute(remote.browser, signal);
     if (method === "threadMediaOpen") {
       const value = await browser.open(route, remote, { view, environmentId, signal });
       if (views.get(id) === view && browsers.has(remote.browser)) return { value };
@@ -1599,7 +1604,15 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (status !== 200) throw failure(status, data.error);
     return data.value;
   }
-  return { start, post, wake, target, browserAccess, leave, lockLabel, unavailable, navigation, hostLoad, guidance, computers,
+  // An older Connect gives no web page access, so there is nothing to offer.
+  const signIns = () => browserSessions === 1 ? {
+    browsers: [...browsers.keys()].map(id => ({ id, name: "Browser " + id.slice(0, 8) })),
+    async call(id, action, target) {
+      const route = await browserRoute(id);
+      return browser.signIns(route, action, target);
+    },
+  } : undefined;
+  return { start, post, wake, target, browserAccess, signIns, leave, lockLabel, unavailable, navigation, hostLoad, guidance, computers,
     replyHost, homeGrant: () => grants("tet")[0]?.route.grant, spaceOf: archive => historyRow(archive)?.spaceId,
     defaultHost: () => defaultHost(client.id, trusted),
     saveDefaultHost: environmentId => saveDefaultHost(client.id, trusted, environmentId),

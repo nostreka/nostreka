@@ -57,6 +57,35 @@ export async function reopenRemoteTab(service, { tab }) {
   return meta.record.tab;
 }
 
+export async function browserRequest({ client, signal }, body) {
+  signal.throwIfAborted();
+  const { meta } = await client.call(body);
+  signal.throwIfAborted();
+  if (meta.refused) fail(503, "Browser unavailable.");
+  return meta;
+}
+
+// The sites a Browser stays signed in to, for sign-ins.js. `keep` lets new tabs share them.
+export async function keptSignIns(service, action, { site, keep } = {}) {
+  const request = body => browserRequest(service, body);
+  const { keptSignIns: offered } = service.info;
+  if (action === "keepSignIns" && (offered || !keep)) {
+    const { settings } = await request({ op: "catalog" });
+    await request({ op: "settings", scope: keep ? "shared" : "thread", revision: settings.revision });
+  }
+  if (!offered) {
+    // An older Browser cannot list sites or sign out. Somebody who shares
+    // logins there must still be able to stop.
+    const { settings } = await request({ op: "catalog" });
+    const kept = settings.scope === "shared";
+    return { available: kept, kept };
+  }
+  const { sites } = await request(action === "signOut" ? { op: "signout", site } :
+    { op: action === "signOutAll" ? "signoutall" : "signins" });
+  const { settings } = await request({ op: "catalog" });
+  return { available: true, sites, kept: settings.scope === "shared" };
+}
+
 // Two of these can wait on the host for the page to change.
 const maxOutstanding = 6;
 const maxUploads = 8;

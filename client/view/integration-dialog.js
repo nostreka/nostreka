@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-import { dialog, el, request, t } from "./ui.js";
+import { dialog, el, noBrowserAccess, request, t } from "./ui.js";
 import { integrations } from "./integrations.js";
+import { signIns } from "./sign-ins.js";
 
 async function authorize(begin, signal) {
   // Open during the click, before the home discovers the authorization server.
@@ -33,12 +34,29 @@ async function authorize(begin, signal) {
   }
 }
 
-export function integrationDialog(spaces, focus) {
-  const root = el("div");
-  const box = dialog(t("Integrations", "Integracje"), root);
+function open(...children) {
+  const box = dialog(t("Integrations", "Integracje"), el("div", "integrations", ...children));
   box.className = "integration-dialog";
   const controller = new AbortController();
   box.addEventListener("close", () => controller.abort(), { once: true });
+  return controller.signal;
+}
+
+function showSignIns(root, kept, signal) {
+  if (!kept) return;
+  if (kept.browsers.length) return signIns(root, { ...kept, signal });
+  root.append(el("h2", "", t("Kept sign-ins", "Zapamiętane logowania")), el("p", "muted", noBrowserAccess));
+}
+
+export function integrationDialog(spaces, focus, kept) {
+  const root = el("div"), sites = el("section");
+  const signal = open(root, sites);
   integrations(root, { spaces, call: params => request("integrations", params), focus, authorize,
-    signal: controller.signal, redirectUri: new URL("./", location.href).href });
+    signal, redirectUri: new URL("./", location.href).href });
+  showSignIns(sites, kept, signal);
+}
+
+export function signInsDialog(kept) {
+  const sites = el("section");
+  showSignIns(sites, kept, open(sites));
 }

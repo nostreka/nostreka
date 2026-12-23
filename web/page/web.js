@@ -1787,7 +1787,10 @@ bind(async (method, params) => {
         if (!await open({ mode: "tet", spaceId: "personal" })) return;
       }
       return publish({ type: method === "openTetUsage" ? "tetUsage" : "tetMemory" });
-    case "openIntegrationSettings": return openIntegrations(params.id);
+    case "openIntegrationSettings":
+      if (params.id) return openIntegrations(params.id);
+      // From a remote tab. Leaving it for Tet's thread would close the page.
+      return publish({ type: "keptSignIns", signIns: portal.signIns() });
     case "spaceFileDraft": {
       const path = current.document.name;
       const scope = portal ? active.draft : JSON.stringify([login, active.draft]);
@@ -2015,11 +2018,13 @@ get("filter").onblur = () => { if (!search) wake(false); };
 get("thread-head").append(waitingFilter, spaceFilter, tool(compose, "add", () => newConversation()));
 const account = t("Account", "Konto");
 async function openIntegrations(id) {
+  const signIns = portal?.signIns();
+  if (!nav.home) return publish({ type: "keptSignIns", signIns });
   if (current?.mode !== "tet" || current.readOnly || current.spaceId !== "personal") {
     if (!await open({ mode: "tet", spaceId: "personal" })) return;
   }
   browse(false);
-  publish({ type: "integrationSettings", id });
+  publish({ type: "integrationSettings", id, signIns });
 }
 
 function openScheduledTasks() {
@@ -2050,7 +2055,7 @@ function computerSettings(section) {
 
 const profile = button("", () => dialog(account,
   portal && button(t("Computer settings", "Ustawienia komputerów"), () => computerSettings("providers"), "secondary", "terminal"),
-  nav.home && button(t("Integrations", "Integracje"), () => openIntegrations(), "secondary", "spaces"),
+  (nav.home || portal?.signIns()?.browsers.length) && button(t("Integrations", "Integracje"), () => openIntegrations(), "secondary", "spaces"),
   nav.environments.length > 0 && button(t("Limits & usage", "Limity i zużycie"), () => {
     if (portal) return computerSettings("usage");
     browse(false);

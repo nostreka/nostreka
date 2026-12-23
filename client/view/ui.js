@@ -126,6 +126,8 @@ export const sendLater = t("You can send when the connection returns. Your draft
 export const noConfirmation = tet => tet ?
   t("No confirmation received. Check the conversation before sending again.", "Brak potwierdzenia. Sprawdź rozmowę przed ponownym wysłaniem.") :
   t("No confirmation received. Check the thread before sending again.", "Brak potwierdzenia. Sprawdź wątek przed ponownym wysłaniem.");
+export const noBrowserAccess = t("This device has no access to remote tabs. Turn it on in Fleet in Nostreka on a computer, or sign in here again.",
+  "To urządzenie nie ma dostępu do zdalnych kart. Włącz go we Flocie w Nostrece na komputerze albo zaloguj się tu ponownie.");
 export const notSent = t("The message wasn’t sent. Send it again.", "Wiadomość nie została wysłana. Wyślij ją ponownie.");
 
 // Hosts and the browser report a lost connection in English. Hosts of other versions still send the older wording.

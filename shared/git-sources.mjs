@@ -282,7 +282,7 @@ export function createGitSourceManager({
 
   async function refreshLocked(sourceId, { force = true, signal } = {}) {
     const source = store.getRepoSource(sourceId);
-    if (!source || !ownedByThisHost(source)) fail(404, "Git repository source not found on this host.");
+    if (!source || !ownedByThisHost(source)) fail(404, "Git repository source not found on this computer.");
     const fetchedAt = Date.now();
     let attemptedSha = null;
     try {
@@ -348,7 +348,7 @@ export function createGitSourceManager({
     const cleanScope = scope === "sync" ? "sync" : "local";
     const ownedCount = store.listRepoSources(DEFAULT_SPACE).filter(ownedByThisHost).length;
     if (ownedCount >= MAX_GIT_SOURCES) {
-      fail(409, `Maximum of ${MAX_GIT_SOURCES} Git sources reached on this host.`);
+      fail(409, `Maximum of ${MAX_GIT_SOURCES} Git sources reached on this computer.`);
     }
     const sourceId = providedId || randomBytes(16).toString("hex");
     if (store.getRepoSource(sourceId)) fail(409, "A Git source with this ID already exists.");
@@ -410,7 +410,7 @@ export function createGitSourceManager({
     if (!["local", "sync"].includes(nextScope)) fail(400, "Invalid Git source scope.");
     return withSourceLock(sourceId, async () => {
       const source = store.getRepoSource(sourceId);
-      if (!source || !ownedByThisHost(source)) fail(404, "Git repository source not found on this host.");
+      if (!source || !ownedByThisHost(source)) fail(404, "Git repository source not found on this computer.");
       if (source.scope === nextScope) return { source };
       if (nextScope === "local") {
         // Downgrade from "sync" -> "local": remove from Tet home (if paired host),

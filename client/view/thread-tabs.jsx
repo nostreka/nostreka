@@ -103,7 +103,7 @@ export function PanelTabs({ tabs, active, open }) {
       return <button key={tabKey(tab)} ref={current ? selected : null} aria-pressed={current}
         title={tab.position?.path || title} onClick={() => { if (!current) open(tab); }}>
         <Icon /><span className="truncate">{title}</span>
-        {tab.attention && <span className="tab-attention" aria-label={t("Needs attention", "Wymaga uwagi")} />}
+        {tab.attention && <span className="tab-attention" aria-label={t("Waiting for you", "Czeka na Ciebie")} />}
       </button>;
     })}
   </div>;
@@ -120,7 +120,7 @@ function TabRow({ tab, native, open, remove, status }) {
       {tab.pinned && <Pin aria-label={t("Pinned", "Przypięta")} />}
       {tab.kind === "changes" && <Counts item={{ additions: tab.plus, deletions: tab.minus }} />}
       {Status && <Status className={style} aria-label={label} />}
-      {tab.attention && <span className="tab-attention" aria-label={t("Needs attention", "Wymaga uwagi")} />}
+      {tab.attention && <span className="tab-attention" aria-label={t("Waiting for you", "Czeka na Ciebie")} />}
     </button>
     {native && !tab.job && (tab.kind !== "agent" || tab.childId) &&
       <Tool icon={Columns2} label={t("Open beside thread", "Otwórz obok wątku")} action={() => open(tab, { beside: true })} />}

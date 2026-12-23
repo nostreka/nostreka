@@ -72,10 +72,12 @@ function indexFile(owner, file) {
   }
 }
 
+const thisComputer = /^pl\b/i.test(Services.locale.requestedLocale) ? "Ten komputer" : "This computer";
 export const host = {
   enabled: false,
   ready: false,
-  name: "This computer",
+  name: thisComputer,
+  ownName: thisComputer,
   threads: new Map(),
   projects: new Map(),
   origin: "",
@@ -578,7 +580,17 @@ function receive(frame) {
           ...documents(), ready: false, projects: new Map(), threads: new Map() };
         remotes.set(environmentId, owner);
       }
-      if (owner) owner.loopback = !!frame.loopback;
+      if (owner) {
+        owner.loopback = !!frame.loopback;
+        owner.name = frame.name;
+        owner.ownName = frame.ownName;
+      }
+      notify();
+      break;
+    case "renamed":
+      if (!owner) return;
+      owner.name = frame.name;
+      callbacks.refreshAvailability();
       notify();
       break;
     case "localBrowser":
@@ -967,13 +979,13 @@ export async function connect(owner) {
     if (!access || !environmentId || !/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw new Error("Invalid local session");
     if (stopped || !host.enabled) return;
     if (pinned(environmentId) || remotes.has(environmentId)) {
-      host.setup = "This host is already connected remotely.";
+      host.setup = "This computer is already connected remotely.";
       return;
     }
     host.origin = origin;
     host.environmentId = environmentId;
     await broker("register", {
-      host: { environmentId, url: origin, name: host.name, auth: { type: "bearer", token: access }, browserProof, personal: true }, tet, standaloneLibrary, home, root,
+      host: { environmentId, url: origin, name: host.ownName, auth: { type: "bearer", token: access }, browserProof, personal: true }, tet, standaloneLibrary, home, root,
     });
     connectedAt = Date.now();
     await monitor.stdout.readString();

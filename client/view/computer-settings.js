@@ -169,8 +169,8 @@ export function computerSettings({
 
   function managementUnavailable() {
     closeManagement();
-    message("managementStatus", t("Can’t reach this computer’s settings. Check the connection, update Nostreka AI on this host and try again. Shared hosts require the environment owner.",
-      "Brak dostępu do ustawień komputera. Sprawdź połączenie, zaktualizuj Nostreka AI na tym hoście i spróbuj ponownie. Na wspólnym hoście wymagany jest dostęp właściciela środowiska."), true);
+    message("managementStatus", t("Can’t reach this computer’s settings. Check the connection, update Nostreka AI on it and try again. Shared computers require the environment owner.",
+      "Brak dostępu do ustawień komputera. Sprawdź połączenie, zaktualizuj na nim Nostreka AI i spróbuj ponownie. Na wspólnym komputerze wymagany jest dostęp właściciela środowiska."), true);
   }
 
   const providerTools = get("providerTools");
@@ -370,7 +370,7 @@ export function computerSettings({
       if (!active() || submit.disabled) return;
       form.inert = true;
       notice.className = "";
-      notice.textContent = t("Working…", "Proszę czekać…");
+      notice.textContent = t("Working…", "W toku…");
       try {
         await action(current, active);
       } catch {
@@ -676,8 +676,8 @@ export function computerSettings({
     if (missingSdk) {
       const hint = element("div");
       hint.className = "limits";
-      hint.append(element("p", t("Claude Code needs its SDK. Run this command on the selected computer, then restart the host.",
-        "Claude Code potrzebuje swojego SDK. Uruchom to polecenie na wybranym komputerze, a potem zrestartuj hosta.")),
+      hint.append(element("p", t("Claude Code needs its SDK. Run this command on the selected computer, then restart Nostreka AI on it.",
+        "Claude Code potrzebuje swojego SDK. Uruchom to polecenie na wybranym komputerze, a potem uruchom na nim ponownie Nostreka AI.")),
         element("code", "~/.local/share/nostreka/ai/nostreka-ai claude-sdk"));
       item.append(hint);
     } else if (!row.applicationOnly && !busy) item.append(toggle);
@@ -748,8 +748,8 @@ export function computerSettings({
       if (current === panel) {
         if (method === "provider.auth.subscribe") endAuth();
         if (error.name === "AbortError") return false;
-        message("managementStatus", t("Couldn’t complete the action. Check the host and try again.",
-          "Nie udało się wykonać tej czynności. Sprawdź host i spróbuj ponownie."), true);
+        message("managementStatus", t("Couldn’t complete the action. Check the computer and try again.",
+          "Nie udało się wykonać tej czynności. Sprawdź komputer i spróbuj ponownie."), true);
       }
       return false;
     } finally { if (current === panel) configureActions(); }

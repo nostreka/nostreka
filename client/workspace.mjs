@@ -195,7 +195,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (parent && !parent.nested) return parentId;
   }
   async function resolve(ref, spaceId = "personal") {
-    if (ref?.source !== "seszat" || ref.fileId !== undefined || !readable(ref)) fail(403, "Host access is unavailable.");
+    if (ref?.source !== "seszat" || ref.fileId !== undefined || !readable(ref)) fail(403, "Access to this computer is unavailable.");
     const { environmentId, threadId, messageId } = ref;
     const host = online(hosts, environmentId);
     const generation = host.generation;
@@ -203,7 +203,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const result = { ref: { source: "seszat", environmentId, threadId, messageId }, spaceId: "personal" };
     if (host.threads.get(threadId).nested) {
       const parentThreadId = agentParent(host, threadId);
-      if (!parentThreadId) fail(404, "Conversation unavailable.");
+      if (!parentThreadId) fail(404, "Thread unavailable.");
       result.parentThreadId = parentThreadId;
       result.spaceId = spaceId;
       // Tet grants access to the parent. The child stream verifies lineage before locating the message.
@@ -211,7 +211,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         const parent = liveRef(environmentId, parentThreadId);
         const source = await library("reference", spaceId, { ref: parent }, access.signal);
         if (source.ref?.source !== "seszat" || !same(source.ref, parent) || agentParent(host, threadId) !== parentThreadId)
-          fail(404, "Conversation unavailable.");
+          fail(404, "Thread unavailable.");
         result.spaceId = source.spaceId;
       }
     } else if (homeConfig && !homeConfig.remote && !catalog?.tetOnly) {
@@ -238,14 +238,14 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (!home) fail(503, "Connect to Tet to use your library.");
     const permitted = () => (readable(params.ref) || (method === "reference" && contactRef(params.ref))) &&
       readable(params.statement);
-    if (!permitted()) fail(403, "Host access is unavailable.");
+    if (!permitted()) fail(403, "Access to this computer is unavailable.");
     // Tet has its own sessions. A device can search only the threads it can still open.
     if (method === "search" || method === "askMemory" || method === "sendTet" || params.askMemory) {
       params = { ...params, visibleThreads: homeConfig.remote ? [] : visibleThreads() };
     }
     const result = await home.call(method, space, params, signal);
     signal?.throwIfAborted();
-    if (!permitted()) fail(403, "Host access is unavailable.");
+    if (!permitted()) fail(403, "Access to this computer is unavailable.");
     if (method === "search") return { ...result, hits: result.hits.filter(visible) };
     if (method === "askMemory" && !result.citations.every(visible)) fail(403, "Memory access changed.");
     return result;
@@ -316,7 +316,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       stop.throwIfAborted();
       const { environmentId, generation, catalogSynced: synced } = host;
       if (!synced || await Promise.race([synced, aborted(stop, host)]) !== true || stop.aborted ||
-          host.catalogSynced !== synced || !host.ready || !granted(host)) fail(503, "Host unavailable.");
+          host.catalogSynced !== synced || !host.ready || !granted(host)) fail(503, "Computer unavailable.");
       const threadIds = [...host.threads.values()].filter(row => {
         const ref = liveRef(environmentId, row.id);
         return !row.nested && !contactRef(ref) &&
@@ -591,6 +591,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       }, 3000);
     });
   }
+  // A home or another computer knows a computer by its own name.
+  const named = row => ({ ...row, name: hosts.get(row.environmentId)?.name ?? row.name });
+  // Rules can name a computer. They match its own name, not the one from Fleet.
+  const ownContext = context => context && { ...context, host: hosts.get(context.environmentId)?.ownName ?? context.host };
   function contactWork(v) {
     if (v.work && v.mode === "tet" && v.work.targetThreadId === v.ref?.threadId && v.work.spaceId === currentSpace(v) &&
         contactRef(v.ref)) return v.work;
@@ -710,6 +714,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const withFiles = item => item.result ? { ...item, files: matterFiles(v, item) } : item;
     const matters = contactWork(v)?.matters?.map(matter => ({
       ...withFiles(matter), replies: matter.replies?.map(withFiles),
+      ...(matter.adopted && { adopted: { ...matter.adopted, host: hosts.get(matter.thread?.environmentId)?.name ?? matter.adopted.host } }),
     }));
     const jobThreads = !homeOffline && !v.contactOffline && !readOnly(v) && contactWork(v)?.jobThreads;
     const pages = native && jobThreads && jobThreads.flatMap(job => {
@@ -735,9 +740,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const commandRow = v.mode === "thread" && !v.threadTab && v.ref && granted(host) &&
       host.threads.get(v.ref.threadId);
     v.lastCommands = commandRow?.backgroundCommands;
+    const handoff = direct(v) ? handoffStatus(v.stream?.projection()?.thread.handoff) : undefined;
     return {
       backgroundCommands: v.lastCommands, commandAccess: !!owner,
-      handoff: direct(v) ? handoffStatus(v.stream?.projection()?.thread.handoff) : undefined,
+      handoff: handoff && { ...handoff, label: hosts.get(handoff.environmentId)?.name ?? handoff.label },
       moveAction: move,
       ...live, ...v.panel, inspectable: inspectable || connectedTab, workLog: inspectable ? live.workLog : undefined, canFork: owner,
       pullRequests: v.mode === "thread" && !v.threadTab ? current?.pullRequests : undefined,
@@ -759,7 +765,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       recordKind: hasThread(v) || v.prefix?.recordKind === "conversation" ? undefined : v.prefix?.recordKind, archived: live.archived ?? v.prefix?.archived,
       ...chosen.view, ...statusView(v, host, owner, chosen), permissions: permissionsFor(v, host, chosen),
       loading: v.contactOnly ? v.contactOffline === undefined : !!v.ref && (direct(v) || !!v.stream) && !modelSelection && !live.error,
-      title: v.mode === "tet" ? "Tet" : host?.threads.get(v.ref?.threadId)?.title || v.prefix?.title || live.title || "New conversation",
+      title: v.mode === "tet" ? "Tet" : host?.threads.get(v.ref?.threadId)?.title || v.prefix?.title || live.title || "New thread",
       host: host?.name || "Seszat", spaceId, spaces: catalog?.spaces ?? [personal],
       environmentId: v.environmentId, threadId: v.ref?.threadId ?? v.originRef?.threadId,
       projectId, project: host?.projects.find(p => p.id === projectId)?.title || (v.originRef?.source === "backup" ? "Nostreka" : archive ? "ChatGPT" : "No project"),
@@ -1178,11 +1184,14 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     }
   }
   async function mergeClientStorageStatus(snapshot, signal) {
-    const base = { ...snapshot, transport: home?.transport?.() ?? snapshot.transport };
+    const base = { ...snapshot, transport: home?.transport?.() ?? snapshot.transport,
+      hostName: hosts.get(snapshot.hostId)?.name ?? homeConfig?.computer?.() ?? snapshot.hostName };
     // The portal resolves its own device routes after receiving the home snapshot.
     if (!native && !storageHosts.size && !storageMeta.size) return base;
-    const byId = new Map((base.remoteHosts ?? []).map(row => [row.hostId,
-      { ...row, online: false, transport: { mode: "offline" } }]));
+    const byId = new Map((base.remoteHosts ?? []).map(row => {
+      const name = hosts.get(row.hostId)?.name ?? row.name;
+      return [row.hostId, { ...row, name, error: row.error?.replace(row.name, name), online: false, transport: { mode: "offline" } }];
+    }));
     await Promise.all([...storageHosts].map(async ([hostId, handle]) => {
       try {
         const row = await storageRoute(base, hostId, handle.name ?? byId.get(hostId)?.name, handle, signal);
@@ -1242,7 +1251,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         account !== hash([catalog.owner, homeEnvironmentId])) fail(403, "Routing access changed.");
     const result = await source.call(method, "personal", params);
     if (home !== source || homeOffline) fail(409, "Routing access changed.");
-    return result;
+    return Array.isArray(result?.hosts) ? { ...result, hosts: result.hosts.map(named) } : result;
   }
 
   function loadLimits(host) {
@@ -1348,7 +1357,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       views.set(id, v);
       return target;
     }
-    if (spec.mode !== "tet" && spec.mode !== "space" && host && !granted(host)) fail(403, "Host access is unavailable.");
+    if (spec.mode !== "tet" && spec.mode !== "space" && host && !granted(host)) fail(403, "Access to this computer is unavailable.");
     if (spec.mode === "space" && (threadId || parentThreadId || originRef || projectId || pending || spec.threadTab))
       fail(400, "Invalid Space view.");
     // The desktop popover and tabs retry the same command and cannot send it concurrently.
@@ -1364,7 +1373,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       if (!direct(v) || v.threadTab || agentParent(host, threadId) !== parentThreadId) fail(404, "Subagent unavailable.");
       // Mount the right composer with its saved draft while the first projection loads.
       v.live.readOnly = host.threads.get(threadId).providerNative;
-    } else if (host?.threads.get(threadId)?.nested) fail(404, "Conversation unavailable.");
+    } else if (host?.threads.get(threadId)?.nested) fail(404, "Thread unavailable.");
     const sameView = previous?.mode === v.mode && previous.environmentId === environmentId &&
       previous.ref?.threadId === v.ref?.threadId && previous.spaceId === v.spaceId;
     const choice = spec.choice !== undefined ? spec.choice : sameView ? previous.choice : pending?.choice;
@@ -1428,7 +1437,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     }
     const host = online(hosts, ref.environmentId);
     if (catalog && !homeConfig.remote) await library("reference", spaceId, { ref });
-    if (!host.threads.has(ref.threadId)) fail(404, "Conversation unavailable.");
+    if (!host.threads.has(ref.threadId)) fail(404, "Thread unavailable.");
     const result = await readAttachment(host, ref, { ...transfer, signal });
     online(hosts, ref.environmentId);
     if (catalog && !homeConfig.remote) await library("reference", spaceId, { ref });
@@ -1494,7 +1503,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     v.prepared = { operationId, ...pending };
     if (!archive) return v.prepared;
     // The home's own record of an imported chat, relayed by a split portal. An older host never confirms it.
-    if (!reservedThreadId || typeof archive !== "object" || !Array.isArray(archive.entries)) fail(400, "Invalid conversation context.");
+    if (!reservedThreadId || typeof archive !== "object" || !Array.isArray(archive.entries)) fail(400, "Invalid thread context.");
     v.prepared.archive = true;
     v.preparedArchive = archive;
     return v.prepared;
@@ -1509,7 +1518,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       { ...await reserveThread(v, spaceId, signal, { reservedThreadId, repeat }), messageId: repeat?.messageId ?? randomUUID() } :
       await library("preparePost", spaceId, { kind, commandId, origin: v.originRef, targetEnvironmentId }, signal);
     ensure(v);
-    if (spaceId !== currentSpace(v)) fail(409, "The conversation changed.");
+    if (spaceId !== currentSpace(v)) fail(409, "The thread changed.");
     const destination = targetEnvironmentId ?? v.environmentId;
     if (ref?.source !== "seszat" || ref.environmentId !== destination || !ref.threadId || !messageId) {
       fail(502, "Unexpected send destination.");
@@ -1628,7 +1637,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       signal.throwIfAborted();
       checkTarget();
       if (spaceId !== currentSpace(v) || (v.contactOnly ? home !== currentHome : host !== online(hosts, v.environmentId))) {
-        fail(409, "The conversation changed. Review your message.");
+        fail(409, "The thread changed. Review your message.");
       }
     };
     v.outbox.sending = true;
@@ -1918,7 +1927,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       }
       return;
     }
-    if (!threadId || params.threadId !== threadId) fail(409, "Conversation changed.");
+    if (!threadId || params.threadId !== threadId) fail(409, "Thread changed.");
     const signals = reopening ? [v.cancel.signal] : [v.cancel.signal, host.controller.signal];
     if (host.mediaAllowed && host.threadReadSignal) signals.push(host.threadReadSignal);
     if (method === "threadDeviceOpen") {
@@ -1935,7 +1944,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         (!reopening && remote.thread !== threadId && host.threads.get(remote.thread)?.parentId !== threadId);
       // Only the desktop holds a Browser grant. Refuse here too, but say where the tab opens.
       if (!native && !foreign && method === "threadMediaOpen") fail(426, "This tab opens in Nostreka on a computer.");
-      if (!native || foreign) fail(403, "Browser tab does not belong to this conversation.");
+      if (!native || foreign) fail(403, "Browser tab does not belong to this thread.");
     }
     if (method === "threadSessionReopen") {
       if (!remote) fail(400, "Invalid remote tab.");
@@ -2047,12 +2056,12 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       return library(method, v.spaceId, method === "projectTasks" ? { issue } : { name, revisionId }, v.cancel.signal);
     }
     if (v.parentThreadId && method !== "sendOutcome" && (!v.live.modelSelection || !v.stream?.projection()))
-      fail(409, "Wait for the conversation to load.");
+      fail(409, "Wait for the thread to load.");
     if (v.threadTab && method === "reference" && params.ref?.fileId)
       return { ref: visibleFile(v, params.ref).ref, spaceId: currentSpace(v) };
     if (v.threadTab && !["inspectThread", "readThreadResource", "previewFile", "workDetail", "resolveTask", "threadMediaOpen",
       "threadMediaSend", "threadMediaRead", "threadMediaClose", "threadSessionClose", "threadSessionReopen", "separateThreadTab", "remoteSignIn"].includes(method))
-      fail(403, "Use the conversation to perform this action.");
+      fail(403, "Use the thread to perform this action.");
     const { signal } = v.cancel;
     const space = currentSpace(v);
     const action = (name, data) => library(name, space, data, signal);
@@ -2062,12 +2071,12 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       if (!prepared || prepared.operationId !== transfer.operationId || prepared.method !== method ||
           prepared.spaceId !== space || prepared.projectId !== v.projectId || prepared.targetEnvironmentId !== params.targetEnvironmentId ||
           (prepared.kind === "thread" && ((!direct(v) && !pairedArchive(v)) || (v.ref && !same(v.ref, prepared.ref))))) {
-        fail(409, "The conversation changed. Review your message.");
+        fail(409, "The thread changed. Review your message.");
       }
       v.prepared = null;
     }
     const thread = () => {
-      if (!v.ref || !hosts.get(v.environmentId)?.threads.has(v.ref.threadId)) fail(404, "Conversation unavailable.");
+      if (!v.ref || !hosts.get(v.environmentId)?.threads.has(v.ref.threadId)) fail(404, "Thread unavailable.");
       return online(hosts, v.environmentId).client.threads;
     };
     let result;
@@ -2146,7 +2155,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
           const projection = stream?.projection();
           if (!hasThread(v) || !projection || v.stream !== stream || threadId !== v.ref?.threadId ||
               projection.thread.id !== threadId || host.generation !== generation ||
-              host.client.threads !== thread()) fail(409, "Conversation changed.");
+              host.client.threads !== thread()) fail(409, "Thread changed.");
           return projection;
         }
         const projection = current();
@@ -2164,7 +2173,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       case "refreshPullRequests": {
         const host = online(hosts, v.environmentId);
         if (v.mode !== "thread" || !ownsConversation(v, host) || params.threadId !== v.ref.threadId ||
-            !host.threads.get(params.threadId)?.pullRequests) fail(403, "Conversation unavailable.");
+            !host.threads.get(params.threadId)?.pullRequests) fail(403, "Thread unavailable.");
         return host.refreshPullRequests(params.threadId, signal, params.manual === true);
       }
       case "workDetail": {
@@ -2173,7 +2182,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         thread();
         const detail = await stream.workDetail(params.id);
         ensure(v);
-        if (stream !== v.stream || stream.threadId !== v.ref?.threadId) fail(409, "Conversation changed.");
+        if (stream !== v.stream || stream.threadId !== v.ref?.threadId) fail(409, "Thread changed.");
         thread();
         return detail;
       }
@@ -2224,7 +2233,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         if (memoryRevision(v) === undefined || readOnly(v) || params.targetThreadId !== targetThreadId ||
             (!targetThreadId && params.undoRevision !== undefined)) fail(403, "Use your own Tet conversation.");
         return action(method, { targetThreadId, undoRevision: params.undoRevision,
-          messageIds: params.messageIds, workPreview: params.workPreview });
+          messageIds: params.messageIds, workPreview: ownContext(params.workPreview) });
       }
       case "undoGuidance": {
         if (homeConfig?.remote) return remoteGuidance(v, method, params);
@@ -2315,10 +2324,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         const provider = v.mode === "thread"
           ? host.config?.providers?.find(p => p.instanceId === (v.live.activeModel ?? v.live.modelSelection)?.instanceId)
           : undefined;
-        const viewContext = v.mode === "guidance" ? params.context : {
+        const viewContext = v.mode === "guidance" ? ownContext(params.context) : {
           mode: v.mode, threadId, messageIds: params.context?.messageIds,
           driver: provider?.driver ?? choiceFor(v, host).view.currentModel?.driver,
-          host: host.name,
+          host: host.ownName ?? host.name,
           environmentId: host.environmentId,
         };
         const data = edit
@@ -2353,7 +2362,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         return rawSnapshot;
       }
       case "checkProviders": {
-        if (v.mode !== "thread" || readOnly(v)) fail(403, "Host access is unavailable.");
+        if (v.mode !== "thread" || readOnly(v)) fail(403, "Access to this computer is unavailable.");
         const host = online(hosts, v.environmentId);
         const generation = host.generation;
         const { providers } = await host.client.rpc(WS_METHODS.serverRefreshProviders, {}, signal);
@@ -2507,7 +2516,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       case "backgroundCommand": {
         const host = online(hosts, v.environmentId);
         if (v.mode !== "thread" || !ownsConversation(v, host) || params.threadId !== v.ref.threadId)
-          fail(403, "Conversation unavailable.");
+          fail(403, "Thread unavailable.");
         return controlCommand(host, host.threads.get(v.ref.threadId), params, signal);
       }
       case "threadCommand": {
@@ -2619,7 +2628,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         return;
       }
       case "stop":
-        if (readOnly(v)) fail(409, "This conversation is read-only.");
+        if (readOnly(v)) fail(409, "This thread is read-only.");
         if (v.pendingRun) return v.pendingRun.abort();
         if (v.contactOnly) {
           if (!v.live.steerRunId || params.targetRunId !== v.live.steerRunId) fail(409, "This run ended.");
@@ -2678,13 +2687,13 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         }
         if (homeConfig?.remote && ref?.source === "seszat" && !contactRef(ref)) {
           if (!ref.fileId) return resolve(ref);
-          if (!hasThread(v)) fail(403, "Host access is unavailable.");
+          if (!hasThread(v)) fail(403, "Access to this computer is unavailable.");
           return { ref: visibleFile(v, ref).ref, spaceId: space };
         }
         const move = direct(v) && v.stream?.projection()?.thread.handoff;
         if (move?.state === "departed" && same(ref, move) && !ref.fileId && !ref.messageId) return resolve(ref, space);
         if (catalog) return action("reference", { ref });
-        if (!readable(ref)) fail(403, "Host access is unavailable.");
+        if (!readable(ref)) fail(403, "Access to this computer is unavailable.");
         const sender = !ref?.fileId && !ref?.messageId && v.live.messages.some(m => m.agentRef && same(ref, m.agentRef));
         if (ref?.source !== "seszat" || (!same(ref, v.ref) && !sender)) fail(404, "Connect to Tet to open this source.");
         return { ref, spaceId: space };
@@ -2705,10 +2714,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
           const owner = account(v);
           const pending = v.outbox.pending?.fingerprint === fingerprint && v.outbox.pending.account === owner ? v.outbox.pending :
             { ...await reserveSend(v, method, targetEnvironmentId), fingerprint, account: owner };
-          if (owner !== account(v)) fail(409, "The conversation changed.");
+          if (owner !== account(v)) fail(409, "The thread changed.");
           await native("checkpoint", { id, pending });
           ensure(v);
-          if (owner !== account(v) || space !== currentSpace(v)) fail(409, "The conversation changed.");
+          if (owner !== account(v) || space !== currentSpace(v)) fail(409, "The thread changed.");
           v.outbox.pending = pending;
           result = await action(method, { text, commandId: pending.commandId, targetEnvironmentId });
           ensure(v);
@@ -2732,7 +2741,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       case "previewMove": case "move": case "moveSaved": {
         const saved = method === "moveSaved" || (method === "previewMove" && params.id !== undefined);
         const ref = v.originRef ?? v.ref;
-        if (!saved && (!ref || v.parentThreadId || v.outbox.sending)) fail(409, "This conversation is not ready to move.");
+        if (!saved && (!ref || v.parentThreadId || v.outbox.sending)) fail(409, "This thread is not ready to move.");
         const to = params.spaceId;
         const target = saved ? { id: params.id } : { ref };
         result = await action(method, { ...target, to, preview: v.movePreview });

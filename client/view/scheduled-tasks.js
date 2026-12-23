@@ -36,8 +36,8 @@ function when({ schedule }, timeZone) {
 }
 
 function lastRun({ status, lastRunAt }) {
-  if (status === "running") return t("Running now", "Działa teraz");
-  if (status === "queued") return t("Waiting for its thread", "Czeka na swój wątek");
+  if (status === "running") return t("Working", "W toku");
+  if (status === "queued") return t("Queued", "W kolejce");
   if (status === "never" || !lastRunAt) return t("Hasn’t run yet", "Jeszcze nie działało");
   return (status === "failed" ? t("Last run failed · ", "Ostatnie uruchomienie nieudane · ") :
     t("Last run succeeded · ", "Ostatnie uruchomienie udane · ")) + date(lastRunAt);

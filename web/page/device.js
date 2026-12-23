@@ -34,7 +34,7 @@ function signIn(gate, signal) {
         : t("Couldn’t reach Connect. Please try again.", "Nie udało się połączyć z Connect. Spróbuj ponownie.");
     }
   }, "primary");
-  gate(t("Open your conversations", "Otwórz swoje rozmowy"), service
+  gate(t("Open your threads", "Otwórz swoje wątki"), service
     ? t("Kacper Bąk runs this free alpha. Connect receives this browser’s public key. Clerk uses cookies and device data for sign-in and abuse prevention.",
       "Bezpłatną wersję alfa prowadzi Kacper Bąk. Connect otrzyma klucz publiczny przeglądarki. Clerk używa ciasteczek i danych urządzenia do logowania i wykrywania nadużyć.")
     : t("Sign in and unlock Fleet in this tab.", "Zaloguj się i odblokuj Fleet w tej karcie."),
@@ -69,8 +69,8 @@ function chooseAccess(gate, client, signal) {
       }
       const remember = button(t("Remember this browser", "Zapamiętaj tę przeglądarkę"), () => allow(true), "primary");
       gate(t("Remember access?", "Zapamiętać dostęp?"),
-        t("Anyone using this profile can open Tet and conversations, edit Space files, change computer settings, install providers and run MCP servers. On a shared computer, choose Don’t remember and close the tab when done.",
-          "Każdy, kto używa tego profilu, może otwierać Teta i rozmowy, edytować pliki Spaces, zmieniać ustawienia komputerów, instalować dostawców i uruchamiać serwery MCP. Na wspólnym komputerze wybierz „Nie zapamiętuj” i zamknij kartę po pracy."),
+        t("Anyone using this profile can open Tet and threads, edit Space files, change computer settings, install providers and run MCP servers. On a shared computer, choose Don’t remember and close the tab when done.",
+          "Każdy, kto używa tego profilu, może otwierać Teta i wątki, edytować pliki Spaces, zmieniać ustawienia komputerów, instalować dostawców i uruchamiać serwery MCP. Na wspólnym komputerze wybierz „Nie zapamiętuj” i zamknij kartę po pracy."),
         remember, button(t("Don’t remember", "Nie zapamiętuj"), () => allow(false), "secondary"), cancel);
       remember.focus();
     } catch (e) {

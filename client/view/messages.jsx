@@ -45,7 +45,7 @@ function TurnChanges({ changes, time, links }) {
 // The engine explains a failed turn in its own words, so they stay behind a disclosure.
 function Failure({ message, flags }) {
   const { id, text, createdAt, error: { cause, resetAt, retryMessageId } } = message;
-  const label = cause === "usage_limit" ? t("Usage limit reached", "Limit wykorzystany") : t("Something went wrong", "Coś poszło nie tak");
+  const label = cause === "usage_limit" ? t("Limit reached", "Limit osiągnięty") : t("Something went wrong", "Coś poszło nie tak");
   return <article className="system-card failure stack" tabIndex={-1} data-message={id} aria-label={label}>
     <div className="row wrap">
       <TriangleAlert size={16} aria-hidden="true" /><strong>{label}</strong><TimelineRowTimestamp createdAt={createdAt} />
@@ -75,9 +75,9 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
   const { reminder, update } = message;
   if (reminder || update) {
     const Icon = update ? TriangleAlert : Bell;
-    const label = update ? t("Host update", "Aktualizacja hosta") : t("Reminder", "Przypomnienie");
+    const label = update ? t("Nostreka update", "Aktualizacja Nostreki") : t("Reminder", "Przypomnienie");
     const state = update && {
-      failed: t("Failed", "Błąd"),
+      failed: t("Failed", "Nieudane"),
       stalled: t("Unconfirmed after 30 min online", "Brak potwierdzenia po 30 min online"),
       offline: t("Offline for 24 h", "Offline od 24 godz."),
     }[update.state];

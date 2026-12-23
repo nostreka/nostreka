@@ -136,6 +136,23 @@ test("a single active snapshot survives metadata enrichment while the archive lo
   assert.equal(pool.hosts.get("env").projects.length, 2);
 });
 
+// Catches a Fleet name left on screen after locking Fleet, or sent back to a host as its own.
+test("a computer has its Fleet name only while Fleet is open", t => {
+  const events = [];
+  const pool = connections({ native() {}, changed() {}, openHost: spec => ({ ...spec, close() {} }),
+    emit(type, data) { if (["registered", "renamed"].includes(type)) events.push([type, data.name, data.ownName]); } });
+  t.after(() => pool.detach("env"));
+  pool.setNames({ route: "Hephaistos" });
+  pool.register({ environmentId: "env", routeId: "route", name: "Hephaistos-Seszat", auth: {} });
+  const computer = pool.hosts.get("env");
+  pool.setNames({ route: "Workshop" });
+  assert.equal(computer.name, "Workshop");
+  pool.setNames();
+  assert.equal(computer.name, "Hephaistos-Seszat");
+  assert.deepEqual(events, [["registered", "Hephaistos", "Hephaistos-Seszat"], ["renamed", "Workshop", undefined],
+    ["renamed", "Hephaistos-Seszat", undefined]]);
+});
+
 // Resuming across pools reuses the cached cursor, applies missed edits/removals/archive changes,
 // and skips listArchived when no removal occurred.
 test("shell resume uses the cached cursor and applies missed edits, removals and archiving", { timeout: 3000 }, async t => {

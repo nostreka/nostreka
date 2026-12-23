@@ -700,7 +700,7 @@ export async function expandTranscript(client, projection, select = () => true, 
       if (!detail || detail.threadId !== sourceThreadId || detail.id !== sourceItemId ||
           detail.type !== item.type || detail.messageId !== item.messageId ||
           detail.toolName !== item.toolName || detail.textOmitted)
-        throw new Error("This part of the conversation is unavailable.");
+        throw new Error("This part of the thread is unavailable.");
       const expanded = tool && result ? { ...detail, output: item.output } : detail;
       rows[index] = { ...row, item: expanded };
       if (sourceThreadId === projection.thread.id) replacements.set(item.id, expanded);
@@ -840,7 +840,7 @@ export async function outgoing(files = [], host, signal) {
   });
   const error = getProviderAttachmentLimitError(uploads);
   if (error) throw new Error(error);
-  if (!host) throw new Error("Connect to a host before uploading attachments.");
+  if (!host) throw new Error("Connect to a computer before uploading attachments.");
   const base = origin(host);
   const attachments = [];
   try {

@@ -90,7 +90,7 @@ function BrowserPrompt({ dialog, send, locked, privateAvailable }) {
       <input name="username" required aria-label={t("Username", "Nazwa użytkownika")} placeholder={t("Username", "Nazwa użytkownika")} />
       <input name="password" type="password" aria-label={t("Password", "Hasło")} placeholder={t("Password", "Hasło")} /></> :
       <small>{privateAvailable ? t("Choose Private sign-in above to enter your credentials.", "Aby podać dane, wybierz wyżej Prywatne logowanie.") :
-        t("Sign-in requires a newer host.", "Logowanie wymaga nowszej wersji hosta.")}</small>)}
+        t("Sign-in requires an update on the computer.", "Logowanie wymaga aktualizacji na komputerze.")}</small>)}
     {dialog.type === "prompt" && <input name="promptText" defaultValue={dialog.defaultValue} aria-label={dialog.message} />}
     <div className="row end">
       <button type="button" onClick={() => answer(false)}>{cancel}</button>
@@ -411,7 +411,7 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
         request("separateThreadTab", { id: session.current.id, separate: !separate }))}>{place}</button>}
       {!device && !locked && !readOnly && <button className="secondary" disabled={!enabled || !privateAvailable}
         title={privateAvailable ? t("Hide this tab from agents and other viewers", "Ukryj kartę przed agentami i innymi osobami") :
-          t("Private sign-in requires a newer host", "Prywatne logowanie wymaga nowszej wersji hosta")}
+          t("Private sign-in requires an update on the computer", "Prywatne logowanie wymaga aktualizacji na komputerze")}
         onClick={() => take(true)}><LockKeyhole />{privateLogin}</button>}
       {device && control && !control.canOperate ? <button className="accent" onClick={retry}>{retryLabel}</button> :
         !readOnly && <button className={mine ? "secondary" : "accent"} disabled={!enabled}

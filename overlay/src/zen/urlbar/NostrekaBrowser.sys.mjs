@@ -648,7 +648,7 @@ function ask(parent, request, uri, owner) {
     const title = thread.title;
     const bar = notice(
       parent,
-      owner.name + " · " + (pl ? `Otworzyć ${uri.prePath} w Twoim profilu dla rozmowy „${title}” do odpięcia karty?`
+      owner.name + " · " + (pl ? `Otworzyć ${uri.prePath} w Twoim profilu dla wątku „${title}” do odpięcia karty?`
         : `Open ${uri.prePath} in your profile for ${title} until detached?`),
       [
         [pl ? "Pracuj bez logowania" : "Work without sign-in", () => finish(null)],

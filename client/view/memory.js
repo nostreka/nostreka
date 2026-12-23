@@ -106,7 +106,7 @@ export function showMemory() {
         correct.focus();
       });
       const editor = el("div", "stack", input,
-        el("small", "", t("Tet will receive the correction in chat.", "Tet dostanie poprawkę w rozmowie.")),
+        el("small", "", t("Tet will receive the correction in your conversation.", "Tet dostanie poprawkę w rozmowie.")),
         el("div", "row wrap end", cancel, send));
       function update() {
         cancel.disabled = !!draft.sending;

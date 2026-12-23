@@ -14,16 +14,15 @@ shared, or safer to land together.
 Size tickets for the available context and ownership, not a mandatory session
 count. Each ticket names its outcome, governing plan, verification, and
 blocking edges. Sequence blockers first and keep each intermediate state
-workable. Publish mechanics and quality rules through `nostreka-work`.
+workable.
 
-A broad rename or retyped shared symbol is one atomic change when you own both
-ends. Coordinate changes to dependent owned repositories through their delivery
-paths. Use an expand-contract migration only when the owning repository
-explicitly preserves a stable contract, such as persisted user data or a
-published compatibility guarantee. Repository count alone does not justify a
-compatibility layer.
+Keep a mechanical rename together if all callers can switch at once. For
+changes to stored formats or contracts across versions, use `migrating`.
+Distinguish work that can start after a merge from work that needs a live
+capability or the end of support for older clients. Make that condition
+explicit in the blocking task or as an external dependency so the next
+step cannot start early.
 
-Before publishing, show the proposed tickets and dependencies when the user is
-in the loop; otherwise publish the useful breakdown and report it. A ticket is
-complete when its named outcome and evidence exist, not because its shape fits
-a template.
+For a proposed breakdown, return the tickets and dependencies in the reply.
+When publication is authorized, use the project's tracker (`nostreka-work`
+for Tasks). Link existing issues instead of creating duplicates.

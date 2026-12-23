@@ -12,11 +12,16 @@ session boundary does not define completion.
 
 ## Establish the work
 
-For a ticket, claim it through `nostreka-work` and read its brief and relevant
-governing decisions. For a small direct request, establish the outcome and
-constraints from the conversation without creating unnecessary records.
-Read the code and documentation needed for this change. Use `planning` for
-unresolved consequential choices, rather than replaying decisions already made.
+Establish the requested outcome, acceptance criteria and delivery boundary.
+For a ticket, read its brief and decisions and follow its own tracker's
+claim rules. Use `nostreka-work` for Tasks. A direct request can stay in
+the conversation.
+
+Read the relevant code and documentation. Use `researching` to trace an
+unfamiliar flow when the affected callers are unclear. Before a risky change,
+use `verifying` to identify what must keep working. Use `migrating` for
+changes to stored formats or contracts shared by coexisting versions.
+Reserve `planning` for unresolved consequential choices.
 
 Use a mutable worktree for edits and checks. The runtime instructions own
 location attachment, worktree preparation and git authority; follow that path
@@ -69,9 +74,13 @@ access or a human-only step, report exactly what is proved, what remains and
 the next action. A session handoff must transfer the remaining obligation
 explicitly.
 
-Close the ticket with the result and meaningful evidence once its requested
-outcome is delivered and you have checked it. A remaining check that only the
-owner can make does not keep it open; `nostreka-work` says how to hand it over.
+Make the relevant checks you can perform yourself. Close a ticket with
+evidence once the requested work is delivered and checked. If only the
+owner can make a further check, give concrete steps in the closing message
+and report so they can reopen the ticket if needed. Keep it open when
+that check is an explicit acceptance condition or a prerequisite for
+dependent work. A step needed to make the result work, such as registering
+an account, is still outstanding work.
 
 ## Good scout
 
@@ -80,16 +89,14 @@ bootstrap or test command, a stale path, a mechanical repository mistake, a
 missing basic tool), fix its cause in the owning source so the next agent gets
 the correction. Apply an obvious, trivial, in-scope fix on the spot and mention
 it in the report. When the correction needs design, broader changes, or
-authority you lack, create or update an actionable ticket in the owning
-project's Work record before closing the task: symptom, trigger, any workaround
-used and the expected durable fix. Reuse an existing ticket for the same problem.
-A normal documented setup step is not a defect; missing or broken setup
-automation is.
+authority you lack, describe the symptom, trigger, workaround and expected
+fix. Update or create a ticket in the owning tracker when authorized.
+Otherwise include the follow-up in the reply. A normal documented setup
+step needs no follow-up.
 
-A workaround that unblocks the task leaves that obligation open; shell history,
-session notes and a passing retry do not discharge it. Make tool and setup
-corrections through their owning source, never by ad-hoc installation or by
-editing generated configuration.
+A passing retry can hide a recurring problem. Make tool and setup corrections
+through their owning source, never by ad-hoc installation or by editing
+generated configuration.
 
 ## Integration and report
 

@@ -226,8 +226,9 @@ jobs:
           readback=$(mktemp -d "$RUNNER_TEMP/ai-readback.XXXXXX")
           trap 'rm -rf "$readback"' EXIT
           base="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          # GitHub can answer 404 for a minute after publishing, and a re-run stops at the existing tag.
           for f in "${files[@]}" SHA256SUMS; do
-            curl --fail --location --silent --show-error --retry 5 --retry-all-errors --output "$readback/$f" "$base/$f"
+            curl --fail --location --silent --show-error --retry 9 --retry-all-errors --output "$readback/$f" "$base/$f"
           done
           cmp "$local_sums" "$readback/SHA256SUMS"
           (cd "$readback" && sha256sum -c "$local_sums")

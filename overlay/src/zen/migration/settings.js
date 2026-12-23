@@ -2042,29 +2042,35 @@ export function start() {
   let selectedComputer = "", requestedComputer;
   function selection(section) {
     const hosts = pairFleet?.hosts.filter(h => h.services.some(s => s === "host" || s === "tet")) ?? [];
+    const locked = signedIn() && !pairFleet;
+    const fleetOnly = Hosts.localAvailable && !Hosts.host.enabled && (locked || hosts.length > 0);
+    const here = fleetOnly && hosts.find(h => pairFleet.devices[h.id]?.computer === pairFleet.recipient);
     const requested = Hosts.allHosts().find(h => h.environmentId === requestedComputer);
     if (requested?.routeId && pairFleet) selectedComputer = hostRoute(requested)?.host ?? "";
     if ((!signedIn() || pairFleet) && !hosts.some(h => h.id === selectedComputer)) selectedComputer = "";
+    if (fleetOnly && !selectedComputer && !requestedComputer) selectedComputer = here?.id ?? hosts[0]?.id ?? "";
     const route = sync.services.find(r => r.service === "manage" && r.device === pairFleet?.recipient &&
       r.host === selectedComputer && !r.pending);
     const online = sync.devices.find(d => d.id === selectedComputer)?.online;
     const available = !Hosts.managed && Hosts.host.enabled && Hosts.host.ready;
-    const locked = signedIn() && !pairFleet;
-    const key = JSON.stringify([section, Hosts.managed, selectedComputer, route?.id, locked, selectedComputer ? online : available,
+    const key = JSON.stringify([section, Hosts.managed, selectedComputer, route?.id, locked, fleetOnly, selectedComputer ? online : available,
       selectedComputer && (offline() || sync.routeError), requestedComputer,
       section === "usage" && [available, sync.services.filter(r => r.service === "manage").map(r => [r.id, r.pending])]]);
-    const local = { id: "", name: t("This computer", "Ten komputer") };
-    return { hosts: [local, ...hosts], selectedComputer, key, route, allow };
+    const choices = hosts.map(h => ({ id: h.id, name: h === here ? h.name + " · " + thisComputer : h.name }));
+    if (!fleetOnly) choices.unshift({ id: "", name: thisComputer });
+    return { hosts: choices, selectedComputer, key, route, allow };
 
     function allow(access, page, managementUnavailable) {
       get("managementRevoke").replaceChildren();
-      get("managementSetup").hidden = !!selectedComputer || available || Hosts.managed;
+      get("managementSetup").hidden = fleetOnly || !!selectedComputer || available || Hosts.managed;
       get("managementFooter").hidden = true;
       if (locked) {
         access.append(button(t("Unlock Fleet", "Odblokuj Flotę"), () => {
           show("fleet");
           get("passphrase").focus();
         }));
+        if (fleetOnly) return message("managementHint", t("Unlock Fleet to manage this computer.",
+          "Odblokuj Flotę, żeby zarządzać tym komputerem."));
         access.append(element("small", t("Unlock Fleet to manage other computers.",
           "Odblokuj Flotę, żeby zarządzać innymi komputerami.")));
       }

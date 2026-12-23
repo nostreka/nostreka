@@ -500,6 +500,7 @@ test("web contact can review memory and manage reminders in the open conversatio
     if (method === "contactWork") return ok({ requests: [], files: [] });
     if (method === "contactMemory") return ok(params.undoRevision);
     if (method === "reminders") return ok([{ id: "monday" }]);
+    if (method === "watches") return ok({ monitors: [{ id: "forecast" }], releases: [] });
     if (method === "changeReminder") return ok(params.revision);
     if (method === "history") return ok({ messages: [], live: ref });
     if (method === "contact" && !params.after) return ok({ ref, version: 1, messages: [], requests: [] });
@@ -517,6 +518,7 @@ test("web contact can review memory and manage reminders in the open conversatio
   await assert.rejects(call("editGuidance", {}));
   const [reminder] = await call("reminders", {});
   assert.equal(await call("changeReminder", { id: reminder.id, action: "edit", revision: 3 }), 3);
+  assert.equal((await call("watches", {})).monitors[0].id, "forecast");
 });
 
 // A mixed list must keep host-qualified assignments and never send a private title to the sidebar.

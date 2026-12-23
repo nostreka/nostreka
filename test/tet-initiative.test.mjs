@@ -350,3 +350,85 @@ test("a link does not add sentences to what Tet says about a matter", () => {
   assert.equal(sentences("Zobacz https://work.example/kata?issue=01A. Potem daj znać."), 2);
   assert.equal(sentences("Zobacz https://work.example/kata?issue=01A. Dwa. Trzy."), 3);
 });
+
+// A watch without an end must keep running, and nothing but the person may bring a cancelled one back.
+test("a forecast watch runs until it is cancelled, reports a change once and never comes back", async t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const signal = new AbortController().signal;
+  const hour = 3600000;
+  const origin = { source: "seszat", environmentId: "home", threadId: "tet", messageId: "request" };
+  let now = Date.parse("2026-07-01T08:00:00Z");
+  let forecast = "sun in Gdynia", revision = "a", connected = true, reading, told = 0;
+  const hooks = {
+    now: () => now, backgroundWork: { enabled: true }, changed() {}, settings: () => ({}),
+    updateWake: async () => new Date(now + 60000).toISOString(),
+    integrations: {
+      list: () => connected ? [{ id: "weather", name: "Forecast", revision }] : [],
+      async read() { await reading; return forecast; },
+    },
+    allowed: () => true, recent: () => ({ messages: [], version: "1", lastAt: 0 }),
+    home: { ready: true, model: { async current() {} }, usage: { add() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } },
+      client: { async rpc(method, { prompt }) {
+        return { output: prompt.includes('"findings":[') ? { updates: [{ finding: 1, message: "Sopot is better now." }] }
+          : { findings: [{ evidence: [1], finding: "Sopot is better now.", uncertainty: "" }] } };
+      } } },
+    async startEvent(s, event, signal, claim) {
+      if (claim("tet", hooks.recent(s))) await matters.events.respond(event, "tet", "say", { text: "Sopot is better now." }, () => { told++; });
+    },
+  };
+  let matters = createMatters(db, hooks);
+  const watch = (title, until) => matters.add("personal", origin, "monitor",
+    { integration: "weather", tool: "read", args: {}, title, everyMinutes: 60, until }, signal);
+  const later = async (time = hour) => { now += time; await matters.check(signal); };
+
+  const { id } = await watch("The best place changes");
+  const row = matters.monitors("personal")[0];
+  assert.deepEqual([row.source, row.everyMinutes, row.until, row.status, row.problem], ["Forecast", 60, undefined, "active", null]);
+  // Unchanged data, a missing forecast and a restart a year later stay silent and keep the watch.
+  await later();
+  forecast = null;
+  await later();
+  assert.equal(matters.monitors("personal")[0].problem, "check");
+  forecast = "sun in Gdynia";
+  matters = createMatters(db, hooks);
+  await later(365 * 24 * hour);
+  assert.equal(matters.monitors("personal")[0].problem, null);
+  assert.equal(told, 0);
+  forecast = "sun in Sopot";
+  await later();
+  await later();
+  assert.equal(told, 1);
+
+  // A paused watch goes on when resumed. A lost source pauses it, but its entry stays.
+  await matters.manage("personal", id, "pause");
+  await matters.manage("personal", id, "resume");
+  connected = false;
+  await later();
+  const lost = matters.monitors("personal")[0];
+  assert.deepEqual([lost.source, lost.status, lost.problem], ["Forecast", "paused", "source"]);
+  await assert.rejects(matters.manage("personal", id, "resume"), { status: 409 });
+  connected = true;
+  await matters.manage("personal", id, "resume");
+
+  // The person cancels while a changed forecast is still being read.
+  forecast = "rain";
+  const { promise, resolve } = Promise.withResolvers();
+  reading = promise;
+  const late = later();
+  await matters.manage("personal", id, "cancel");
+  resolve();
+  await late;
+  matters = createMatters(db, hooks);
+  await matters.manage("personal", id, "resume");
+  await later();
+  assert.deepEqual([matters.monitors("personal"), told], [[], 1]);
+
+  // An agreed end still counts, as in every watch saved before the end became optional.
+  await watch("Until noon", new Date(now + 90 * 60000).toISOString());
+  await later();
+  assert.equal(matters.monitors("personal").length, 1);
+  forecast = "sun";
+  await later();
+  assert.deepEqual([matters.monitors("personal"), told], [[], 1]);
+});

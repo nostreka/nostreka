@@ -28,8 +28,17 @@ const errors = new Map([
   ["Paste a pairing code from that computer.", "Wklej kod parowania z tamtego komputera."],
   ["Couldn’t send the answer. Try again.", "Nie udało się wysłać odpowiedzi. Spróbuj jeszcze raz."],
 ]);
-export const cardError = message => message === "Adding a project requires a full-access link."
-  ? reasons.full_access_required : t(message, errors.get(message) ?? message);
+export function cardError(message) {
+  if (message === "Adding a project requires a full-access link.") return reasons.full_access_required;
+  if (message === "Choose the destination project for this thread.") return reasons.choose_project;
+  const missing = /^No project there has this repository \((.+)\)\. Add it there first\.$/.exec(message);
+  if (missing) return t(`No folder there contains this repository (${missing[1]}). Add it there first.`,
+    `Na tym komputerze w żadnym folderze nie ma tego repozytorium (${missing[1]}). Najpierw je dodaj.`);
+  const several = /^Several projects there have this repository; pick one: (.+)\.$/.exec(message);
+  if (several) return t(`Choose one of the folders that contain this repository: ${several[1]}.`,
+    `Wybierz jeden z folderów z tym repozytorium: ${several[1]}.`);
+  return t(message, errors.get(message) ?? message);
+}
 
 function Actions({ label, ready, decline, disabled, submit, send }) {
   return <div className="approval-actions row wrap">
@@ -182,7 +191,7 @@ function HandoffCard({ item, disabled, send }) {
     {machines.length ? <Choices label={t("Computer", "Komputer")} value={machine?.environmentId} disabled={disabled}
       rows={machines.map(row => ({ id: row.environmentId, label: row.label,
         reason: row.reason && (reasons[row.reasonCode] ?? cardError(row.reason)),
-        detail: row.addProject ? reasons.project_missing : row.detail && (reasons[row.reasonCode] ?? row.detail) }))}
+        detail: row.addProject ? reasons.project_missing : row.detail && (reasons[row.reasonCode] ?? cardError(row.detail)) }))}
       onChange={id => { setPicked(id); setProject(""); }} /> : <p>{t("No linked computers.", "Brak połączonych komputerów.")}</p>}
     {!!machine?.projects?.length && <label className="secret-field"><span>{t("Folder", "Folder")}</span>
       <select value={projectId ?? ""} disabled={disabled} onChange={e => setProject(e.target.value)}>

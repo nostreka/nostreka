@@ -2,7 +2,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { readHostLoad } from "../client/inspection.mjs";
 import { connect } from "./host.mjs";
-import { serveGuidance } from "../connect/guidance.mjs";
+import { guidanceEditor, serveGuidance } from "../connect/guidance.mjs";
 import { channelTransport, homeGrant, receiveFiles, sendBytes, sendFile, serveRemote } from "../shared/remote.mjs";
 import { fail, granted, requirePersonal } from "../shared/seszat.mjs";
 
@@ -14,9 +14,10 @@ export async function serveContact(channel, route, home, tet, active, notificati
   if (!current()) return channel.close();
   if (route.service === "guidance") return serveGuidance(channel, route, tet, current);
   if (route.service !== "tet") return channel.close();
-  serveDevice(channel, route.device, { tet, client: home.client, current, web: route.web,
-    ...(notifications && !route.web && route.expires === undefined &&
-      { notifications: key => notifications(route.device, key) }) }, current);
+  const permanent = !route.web && route.expires === undefined;
+  const guidance = permanent ? await guidanceEditor(tet, route.device, current) : undefined;
+  serveDevice(channel, route.device, { tet, client: home.client, current, web: route.web, guidance,
+    ...(notifications && permanent && { notifications: key => notifications(route.device, key) }) }, current);
 }
 
 // Both clients prove possession of the same kind of device grant. Only an

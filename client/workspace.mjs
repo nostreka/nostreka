@@ -460,7 +460,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     }
     return picker(host, v, creating, choice);
   }
-  // The operator verifies and unlocks this route independently of the Tet contact.
+  // An older home needs a separate route for each edited Space. The operator verifies
+  // and unlocks it independently of the Tet contact.
   function setGuidance(routeId, grant, disconnected = false) {
     const old = editors.get(routeId);
     old?.stop.abort(disconnected || grant ? Object.assign(new Error("Tet is offline."), { status: 503 }) :
@@ -481,6 +482,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (!home || homeOffline || !homeConfig?.remote || !catalog?.available ||
         !guidanceHome(v)?.remote || v.contactOffline || readOnly(v) ||
         !catalog.spaces.some(s => s.id === currentSpace(v) && !s.archived)) return;
+    if (homeConfig.guidance) return home;
     return [...editors.values()].find(({ guidance }) =>
       guidance.homeEnvironmentId === catalog.homeEnvironmentId && guidance.spaceId === currentSpace(v));
   }
@@ -499,17 +501,20 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     check();
     if (edit && (v.guidance?.editor !== editor || v.guidance.home !== home ||
         !Number.isSafeInteger(fields.baseRevision) || fields.baseRevision > v.guidance.revision)) fail(409, "Reload this entry before applying your draft.");
-    const signal = AbortSignal.any([v.cancel.signal, editor.stop.signal]);
     const passthrough = edit || method === "undoGuidance" || method === "resolveGuidanceProposal" ||
       ["listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource"].includes(method);
-    const { status, data } = await editor.request({ method, spaceId, params: passthrough ? fields :
-      fields.sharing === true ? { sharing: true } : { context: fields.context } }, signal);
-    check();
-    if (status !== 200) fail(status, data.error);
-    if (data.value?.revision !== undefined) {
-      v.guidance = { home, editor, revision: data.value.revision };
+    const sent = passthrough ? fields : fields.sharing === true ? { sharing: true } : { context: fields.context };
+    let value;
+    if (editor === home) value = await home.call(method, spaceId, sent, v.cancel.signal).finally(check);
+    else {
+      const signal = AbortSignal.any([v.cancel.signal, editor.stop.signal]);
+      const { status, data } = await editor.request({ method, spaceId, params: sent }, signal);
+      check();
+      if (status !== 200) fail(status, data.error);
+      value = data.value;
     }
-    return data.value;
+    if (value?.revision !== undefined) v.guidance = { home, editor, revision: value.revision };
+    return value;
   }
   function hasStandaloneLibrary(host) {
     return !!(standalonePost && standaloneLibrary?.environmentId && host?.environmentId === standaloneLibrary.environmentId);
@@ -943,7 +948,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       for (const c of space.id) hue = (hue * 31 + c.charCodeAt(0)) % 360;
       return { ...space, hue: space.id === "personal" ? 215 : hue };
     });
-    emit("catalog", { catalog: { ...metadata, unread: unreadEvents.length, remote: homeConfig.remote, spaces,
+    emit("catalog", { catalog: { ...metadata, unread: unreadEvents.length, remote: homeConfig.remote, guidance: !!homeConfig.guidance, spaces,
       threadSpaces: listed, hiddenHelpers, account: hash([owner, next.homeEnvironmentId]) } });
     for (const v of views.values()) {
       resolveContact(v);

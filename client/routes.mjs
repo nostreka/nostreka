@@ -138,6 +138,8 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     let revision = 1, wake;
     service.changed = () => { revision++; wake?.(); };
     return { owner, homeEnvironmentId, remote: true,
+      // Each new channel says again whether its home accepts edits. Locking Fleet ends them at once.
+      get guidance() { return service.tet.guidance && fleet.has(service.id); },
       transport: () => routeTransport(service),
       async request(call, signal) {
         signal.throwIfAborted();

@@ -19,13 +19,17 @@ function scope(view, allowOffline = false) {
   if (!space) return;
   if (catalog.remote) {
     const editor = sync.tetEditor(environmentId, spaceId);
-    if (editor) return { fleet, space, ...editor };
+    if (!editor) return;
+    const { home, route, grant } = editor;
+    // Tet access is enough for a current home. An older one needs a separate grant for each Space.
+    const direct = !!catalog.guidance;
+    return { fleet, space, home, direct, grant: direct ? route : grant };
   } else if (host.ready && host.environmentId === environmentId) return { fleet, space };
 }
 
 export function guidanceAccess(view) {
   const current = scope(view, true);
-  if (current) return { host: current.home?.name ?? host.name, grant: current.grant,
+  if (current) return { host: current.home?.name ?? host.name, grant: current.grant, direct: current.direct,
     sharing: view.mode === "tet" && (!!current.grant || !current.home) };
 }
 
@@ -34,7 +38,7 @@ export function guidanceAccess(view) {
 export async function manageGuidance({ view, win }, method, params, call, valid) {
   const current = scope(view);
   if (!current || current.space.id !== params.spaceId) denied();
-  const { space, home, fleet, grant } = current;
+  const { space, home, fleet, grant, direct } = current;
   const homeEnvironmentId = catalog.homeEnvironmentId;
   const spaceId = space.id;
   function check() {
@@ -51,7 +55,7 @@ export async function manageGuidance({ view, win }, method, params, call, valid)
   }
   check();
   if (method === "allowGuidance" || method === "revokeGuidance") {
-    if (!home || grant !== params.grant || !!grant !== (method === "revokeGuidance")) denied();
+    if (!home || direct || grant !== params.grant || !!grant !== (method === "revokeGuidance")) denied();
     const question = grant ? t("End editing on this browser? You can still talk to Tet.",
       "Cofnąć edycję w tej przeglądarce? Nadal możesz rozmawiać z Tetem.") :
       t("Allow this browser to read and change Rules & Skills until you revoke access?",

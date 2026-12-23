@@ -11,13 +11,13 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createHome } from "../build/seszat/tet/service.mjs";
-import { homeGrant } from "../build/seszat/shared/remote.mjs";
+import { homeGrant, remote } from "../build/seszat/shared/remote.mjs";
 import { createPages } from "../build/seszat/tet/pages.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { createIdeas } from "../build/seszat/tet/ideas.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
 import { threadNavigation } from "../build/seszat/web/host.mjs";
-import { serveDevice } from "../build/seszat/web/channel.mjs";
+import { serveContact, serveDevice } from "../build/seszat/web/channel.mjs";
 import { applyViewDelta, forgetGuidance } from "../build/seszat/web/page/bridge.js";
 import { describeAction, waitingAction } from "../client/view/integration.js";
 import { transcript } from "../build/seszat/client/transcript.mjs";
@@ -766,4 +766,103 @@ test("pre-conversation Settings is read-only and bound to the selected Space", a
   await assert.rejects(call("contactMemory", { undoRevision: snapshot.revision }), { status: 403 });
   await assert.rejects(call("contactMemory", { targetThreadId: "guessed" }), { status: 403 });
   await assert.rejects(call("contactMemory", { workPreview: { environmentId: "laptop", threadId: "guessed" } }), { status: 403 });
+});
+
+// A paired computer's Tet connection to a home with two Spaces, and the browser's workspace on top of it.
+async function guidanceDesktop(t) {
+  const { home, tet: contact } = guidanceHome(t);
+  const other = await home.call("createSpace", "personal", { name: "Other" }, t.signal);
+  const gate = { async wait() {} };
+  const tet = { ...contact,
+    async request(call, signal) {
+      const reply = await contact.request(call, signal);
+      // No engine runs in this test.
+      if (call.method === "catalog") reply.data.value.available = true;
+      return reply;
+    },
+    async guidance(call, signal) {
+      if (call.method === "editGuidance") await gate.wait();
+      return contact.request(call, signal);
+    } };
+  const engine = { ready: true, generation: 1, client: { threads: { list: async () => [] },
+    rpc: async () => ({ people: [], environmentOwnerSubject: null }) } };
+  async function connect(route) {
+    const server = { active: true, async send(message) { device.onmessage?.(wire(message)); },
+      close() { this.active = false; this.onclose?.(); device.onclose?.(); } };
+    const device = { async send(message) { server.onmessage(wire(message)); } };
+    await serveContact(server, { service: "tet", side: "host", device: "laptop", ...route }, engine, tet, () => server.active);
+    t.after(() => server.close());
+    return { server, device };
+  }
+  const app = workspace({ hosts: new Map(), emit() {}, native: async () => {} });
+  t.after(() => app.dispose());
+  async function attach() {
+    const channel = await connect();
+    app.setHome((await remote(channel.device)).tet);
+    await app.refresh();
+    return channel.server;
+  }
+  const rule = { action: "save", kind: "instruction", name: "language", instructions: "Use Polish.", baseRevision: 0 };
+  const call = (spaceId, method, params) =>
+    app.call(spaceId, method, { environmentId: "home", spaceId, ...params });
+  const open = spaceId => app.open({ id: spaceId, mode: "guidance", environmentId: "home", spaceId });
+  const saved = async spaceId => (await home.call("getGuidance", spaceId, {}, t.signal, true)).entries
+    .filter(row => row.sourceKind === "native").map(row => row.name);
+  return { app, attach, connect, gate, rule, call, open, saved, spaces: ["personal", other.id] };
+}
+
+// Catches editing on a paired computer needing a grant per Space again, or reaching web and temporary access.
+test("a paired computer edits every Space over its Tet connection while a web tab cannot", { timeout: 5000 }, async t => {
+  const { attach, connect, rule, call, open, saved, spaces } = await guidanceDesktop(t);
+  await attach();
+  for (const space of spaces) {
+    await open(space);
+    const { revision } = await call(space, "getGuidance");
+    await call(space, "editGuidance", { ...rule, baseRevision: revision });
+    assert.deepEqual(await saved(space), ["language"]);
+  }
+  const edit = spaceId => ({ method: "editGuidance", spaceId, params: { ...rule, name: "other" } });
+  const temporary = (await remote((await connect({ expires: Date.now() + 60_000 })).device)).tet;
+  assert.equal(temporary.guidance, false);
+  const web = binaryExchange((await connect({ web: true })).device);
+  const { id } = await web("open", { mode: "tet", spaceId: "personal" });
+  await assert.rejects(web("call", { id, method: "editGuidance", params: { ...rule, name: "other" } }), { status: 403 });
+  for (const space of spaces) {
+    assert.equal((await temporary.request(edit(space), t.signal)).status, 403);
+    assert.deepEqual(await saved(space), ["language"]);
+  }
+  // The home still refuses a Space it does not have, a missing revision and Git sources outside Personal.
+  const { tet } = await remote((await connect()).device);
+  const status = async request => (await tet.request(request, t.signal)).status;
+  assert.notEqual(await status(edit("missing")), 200);
+  assert.equal(await status({ method: "editGuidance", spaceId: "personal", params: { ...rule, baseRevision: undefined } }), 409);
+  assert.equal(await status({ method: "listGitSources", spaceId: spaces[1], params: {} }), 403);
+  assert.equal(await status({ method: "agentEditGuidance", spaceId: "personal", params: rule }), 403);
+});
+
+// Catches an in-flight or stale editor saving after its connection was lost or Fleet was locked.
+test("a lost or locked Tet connection cannot save an edit", { timeout: 5000 }, async t => {
+  const { app, attach, gate, rule, call, open, saved } = await guidanceDesktop(t);
+  const server = await attach();
+  await open("personal");
+  const { revision } = await call("personal", "getGuidance");
+  const reached = Promise.withResolvers(), release = Promise.withResolvers();
+  gate.wait = () => { reached.resolve(); return release.promise; };
+  const pending = assert.rejects(call("personal", "editGuidance", { ...rule, baseRevision: revision }), { status: 503 });
+  await reached.promise;
+  app.suspendHome();
+  server.close();
+  release.resolve();
+  await pending;
+  gate.wait = async () => {};
+  await assert.rejects(call("personal", "editGuidance", { ...rule, baseRevision: revision }), { status: 503 });
+  // A new connection does not revive the old editor. It must read the current entries first.
+  await attach();
+  await assert.rejects(call("personal", "editGuidance", { ...rule, baseRevision: revision }), { status: 409 });
+  await call("personal", "getGuidance");
+  // Locking removes the home at once, without a reply from it.
+  app.setHome(null);
+  await assert.rejects(call("personal", "editGuidance", { ...rule, baseRevision: revision }));
+  await assert.rejects(open("personal"), { status: 403 });
+  assert.deepEqual(await saved("personal"), []);
 });

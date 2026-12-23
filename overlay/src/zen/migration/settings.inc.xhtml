@@ -3,8 +3,22 @@
 <p xmlns="http://www.w3.org/1999/xhtml" id="status" role="status" data-hidden-from-search="true"></p>
 <article xmlns="http://www.w3.org/1999/xhtml" class="nostreka" id="panel-integrations" data-category="paneIntegrations" hidden="hidden">
   <h1></h1>
-  <section id="integrationList"></section>
-  <section id="signInList"></section>
+  <!-- A part is a place links and old addresses lead to. The old names of both sections still find it. -->
+  <section class="part" data-subcategory="tet">
+    <h2 searchkeywords="Integrations Integracje" data-pl="Dla Teta">For Tet</h2>
+    <p data-pl="Tet korzysta z tych integracji dla Ciebie, na wszystkich Twoich komputerach.">Tet uses these integrations for you, on all your computers.</p>
+    <div id="integrationList"></div>
+    <section id="signInList" data-subcategory="signins"></section>
+  </section>
+  <section class="part" data-subcategory="agents">
+    <h2 searchkeywords="MCP &amp; Tools MCP i narzędzia" data-pl="Dla agentów">For agents</h2>
+    <p data-pl="Agenci programujący korzystają z tych serwerów MCP na wybranym komputerze.">Coding agents use these MCP servers on the computer you choose.</p>
+    <div id="mcpDetails" hidden="hidden"></div>
+  </section>
+</article>
+<article xmlns="http://www.w3.org/1999/xhtml" class="nostreka" id="panel-tet" data-category="paneTet" hidden="hidden">
+  <h1 searchkeywords="Tet’s model, token usage, memory, ideas, background work, quiet hours. Model Teta, zużycie tokenów, pamięć, pomysły, praca w tle, godziny ciszy."></h1>
+  <div id="tetSettings"></div>
 </article>
 <article xmlns="http://www.w3.org/1999/xhtml" class="nostreka" id="panel-fleet" data-category="paneFleet" hidden="hidden">
   <header class="row">
@@ -175,7 +189,6 @@
 </article>
 <article xmlns="http://www.w3.org/1999/xhtml" class="nostreka" id="panel-models" data-category="paneModels" hidden="hidden">
   <h1></h1>
-  <div id="tetModel"></div>
   <p id="modelHost"></p>
   <div class="actions">
     <button id="review" hidden="hidden" data-pl="Poproś Teta o przegląd modeli">Ask Tet to review models</button>
@@ -220,10 +233,6 @@
     <div id="guidanceSync"></div>
     <div id="editorSync"></div>
   </section>
-</article>
-<article xmlns="http://www.w3.org/1999/xhtml" class="nostreka" id="panel-mcp" data-category="paneMcp" hidden="hidden">
-  <h1></h1>
-  <div id="mcpDetails" hidden="hidden"></div>
 </article>
 <article xmlns="http://www.w3.org/1999/xhtml" class="nostreka" id="panel-scheduled" data-category="paneScheduled" hidden="hidden">
   <h1></h1>

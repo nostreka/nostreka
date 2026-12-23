@@ -1585,11 +1585,11 @@ bind(async (method, params) => {
     case "openProviderSettings":
       if (portal) return computerSettings("providers");
       return;
-    case "openTetUsage":
+    case "openTetUsage": case "openTetMemory":
       if (current.mode !== "tet" || current.spaceId !== "personal") {
         if (!await open({ mode: "tet", spaceId: "personal" })) return;
       }
-      return publish({ type: "tetUsage" });
+      return publish({ type: method === "openTetUsage" ? "tetUsage" : "tetMemory" });
     case "openIntegrationSettings": return openIntegrations(params.id);
     case "spaceFileDraft": {
       const path = current.document.name;

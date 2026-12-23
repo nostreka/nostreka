@@ -9,6 +9,7 @@ import { sections, start, viewOf } from "./settings.js";
 const { PrivateBrowsingUtils } = ChromeUtils.importESModule("resource://gre/modules/PrivateBrowsingUtils.sys.mjs");
 const groupsModule = "chrome://browser/content/nostreka/preferences-groups.mjs";
 const icons = "chrome://browser/skin/zen-icons/";
+const tetIcon = "chrome://browser/content/zen-images/tet-small.svg";
 
 // Our strings exist in both languages although the browser ships only English.
 const language = /^pl\b|-PL$/i.test(navigator.language) ? "pl" : "en";
@@ -83,8 +84,8 @@ const moved = { sync: "general", home: "general", downloads: "general", language
 
 const navigation = [
   [null, { general: "nostreka-general", appearance: "nostreka-appearance", shortcuts: "nostreka-shortcuts" }],
-  ["AI", { providers: "sparkles", usage: "selectable/stats-chart", models: "selectable/layers", guidance: "selectable/book",
-    integrations: "link", mcp: "developer", dictation: "microphone", scheduled: "history" }],
+  ["AI", { tet: tetIcon, providers: "sparkles", usage: "selectable/stats-chart", models: "selectable/layers", guidance: "selectable/book",
+    integrations: "link", dictation: "microphone", scheduled: "history" }],
   ["nostreka-computers", { fleet: "network", computer: "screen", storage: "persistent-storage" }],
   ["nostreka-browsing", { tabsBrowsing: "nostreka-tabs", search: "nostreka-search", privacy: "nostreka-privacy",
     passwordsAutofill: "nostreka-passwords", permissionsData: "nostreka-sites", advanced: "nostreka-advanced",
@@ -115,7 +116,7 @@ function buildNavigation() {
       button.setAttribute("view", view);
       if (sections[id]) {
         button.textContent = button.title = sections[id];
-        button.setAttribute("iconsrc", icons + label + ".svg");
+        button.setAttribute("iconsrc", label === tetIcon ? label : icons + label + ".svg");
       } else {
         document.l10n.setAttributes(button, label);
         const icon = browserPanes[id]?.iconSrc ?? (id === "shortcuts" && icons + "text-title-case.svg");
@@ -158,6 +159,8 @@ window.nostrekaPanes = panes => {
     if (moved[target.category]) LEGACY_PANE_MAPPINGS.set(key, { ...target, category: moved[target.category] });
   }
   for (const [id, category] of Object.entries(moved)) LEGACY_PANE_MAPPINGS.set(id, { category });
+  // MCP & Tools was a section of its own.
+  LEGACY_PANE_MAPPINGS.set("mcp", { category: "integrations", subcategory: "agents" });
 
   if (!buildNavigation()) {
     let started = false;

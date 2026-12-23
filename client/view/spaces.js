@@ -2,7 +2,8 @@
 import { button, confirm, date, dialog, el, field, icon, openSpaceButton, report, request, reset, t, tool } from "./ui.js";
 import { storageTitle, storageView } from "./storage.js";
 import { note, result } from "./content.js";
-import { tetModel } from "./tet-model.js";
+import { showMemory } from "./memory.js";
+import { tetSettings, tetSettingsTitle } from "./tet-settings.js";
 
 function names(spaces) {
   return spaces.map(s => s.name).join(", ");
@@ -246,90 +247,10 @@ function reminderRows(rows) {
   });
 }
 
-// Tet's quiet hours for every Space. Saved as soon as a time changes.
-function quietHours({ start, end, timeZone }) {
-  const time = (label, value) => {
-    const input = field(label, false, value);
-    input.type = "time";
-    input.required = true;
-    return input;
-  };
-  const off = start === end;
-  const on = el("input");
-  on.type = "checkbox";
-  on.checked = !off;
-  const from = time(t("Quiet from", "Cisza od"), off ? "22:00" : start);
-  const to = time(t("Quiet until", "Cisza do"), off ? "08:00" : end);
-  const elsewhere = timeZone !== Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const times = el("div", "row wrap", from, el("span", "", "–"), to, elsewhere && el("small", "", timeZone));
-  const saved = el("small", "muted");
-  saved.setAttribute("role", "status");
-  times.hidden = off;
-  async function save() {
-    times.hidden = !on.checked;
-    if (on.checked && (!from.value || !to.value || from.value === to.value)) return;
-    saved.textContent = "";
-    try {
-      await request("quietHours", on.checked ? { start: from.value, end: to.value } : { start: "00:00", end: "00:00" });
-      saved.textContent = t("Saved", "Zapisano");
-    } catch (error) { report(error); }
-  }
-  for (const input of [on, from, to]) input.addEventListener("change", save);
-  return el("section", "item", el("label", "row", on, el("strong", "", t("Quiet hours", "Godziny ciszy"))), times,
-    el("p", "muted", t("Tet's suggestions and phone notifications wait until quiet hours end. Reminders you set for that time still arrive.",
-      "Propozycje Teta i powiadomienia na telefon czekają do końca ciszy. Przypomnienia ustawione na ten czas przychodzą normalnie.")), saved);
-}
-
-// What Tet does with a model while nobody is waiting. Each switch saves at once.
-function backgroundSettings(settings) {
-  const saved = el("small", "muted");
-  saved.setAttribute("role", "status");
-  const inputs = new Map();
-  function update() {
-    for (const [name, input] of inputs) {
-      input.checked = settings[name];
-      input.disabled = name !== "work" && !settings.work;
-    }
-  }
-  function toggle(name, title, detail) {
-    const input = el("input");
-    input.type = "checkbox";
-    input.addEventListener("change", async () => {
-      saved.textContent = "";
-      for (const other of inputs.values()) other.disabled = true;
-      try {
-        settings = await request("backgroundSettings", { [name]: input.checked });
-        saved.textContent = t("Saved", "Zapisano");
-      } catch (error) { report(error); }
-      update();
-      input.focus();
-    });
-    inputs.set(name, input);
-    return el("div", "", el("label", "row", input, el("strong", "", title)), el("p", "muted", detail));
-  }
-  const section = el("section", "item",
-    toggle("work", t("Background work", "Praca w tle"),
-      t("Memory, ideas and the checks you ask for run on Tet’s model, also when you’re away. This uses some of your model limit. Reminders and recurring tasks always work.",
-        "Pamięć, pomysły i sprawdzanie tego, o co prosisz, działają na modelu Teta także wtedy, gdy nie rozmawiacie. Zużywa to trochę limitu modeli. Przypomnienia i zadania cykliczne działają zawsze.")),
-    toggle("memory", t("Memory", "Pamięć"),
-      t("Tet keeps short notes about you and uses them in conversation. What you write while this is off stays out of them.",
-        "Tet prowadzi krótkie notatki o Tobie i korzysta z nich w rozmowie. To, co napiszesz przy wyłączonej pamięci, do nich nie trafi.")),
-    typeof settings.ideas === "boolean" && toggle("ideas", t("Ideas", "Pomysły"),
-      t("Tet suggests things on its own, based on your threads and connected sources.",
-        "Tet sam podsuwa propozycje na podstawie wątków i podłączonych źródeł.")),
-    saved);
-  update();
-  return section;
-}
-
-// A home that predates a setting simply shows no section for it.
-async function settingsSections() {
-  // The desktop app keeps the model on its Settings page.
-  const web = !document.documentElement.hasAttribute("data-desktop");
-  const [hours, background, model] = await Promise.all(["quietHours", "backgroundSettings", web && "tetModel"]
-    .map(name => name && request(name).catch(() => null)));
-  return [...(model?.providers ? [tetModel(model, params => request("tetModel", params))] : []), ...(hours?.start ? [quietHours(hours)] : []), ...(typeof background?.work === "boolean" ? [backgroundSettings(background)] : [])];
-}
+// The desktop app keeps Tet's settings on its Settings page.
+const tetSection = openMemory => document.documentElement.hasAttribute("data-desktop") ?
+  button(tetSettingsTitle, () => request("openTetSettings"), "accent", "open") :
+  el("section", "", el("h2", "", tetSettingsTitle), tetSettings({ call: request, openMemory }));
 
 const watchStatus = {
   active: t("Active", "Aktywne"),
@@ -405,15 +326,15 @@ function releaseRow(watch, name) {
 }
 
 export async function showReminders() {
-  const [reminders, watches, settings] = await Promise.all([request("reminders"),
+  const [reminders, watches] = await Promise.all([request("reminders"),
     // A home that predates this request has only reminders to show.
     request("watches").catch(error => {
       if (error.status !== 400 && error.status !== 403) throw error;
       return { monitors: [], releases: [] };
-    }), settingsSections()]);
+    })]);
   const rows = [...reminderRows(reminders), ...watches.monitors.map(monitorRow),
     ...watches.releases.map(row => releaseRow(row, row.source))];
-  dialog(t("Watches", "Obserwowane"), ...(rows.length ? rows : [noWatches()]), ...settings);
+  dialog(t("Watches", "Obserwowane"), ...(rows.length ? rows : [noWatches()]), tetSection(() => showMemory()));
 }
 
 function helperRow(state, helper) {
@@ -463,9 +384,8 @@ function watches(state) {
         ? t("Using saved comparison ", "Zapisane porównanie ") + version.slice(0, 8) + "." : t("Using the built-in comparison.", "Wbudowane porównanie.")),
       button(enabled ? t("Disable saved comparison", "Wyłącz zapisane porównanie") : t("Enable saved comparison", "Włącz zapisane porównanie"), () => request("helper", { enabled: !enabled }), "secondary"));
   }
-  const settings = el("div");
-  void settingsSections().then(sections => settings.replaceWith(...sections));
-  list.append(settings);
+  // Memory belongs to the conversation with Tet, so the web app opens it there.
+  list.append(tetSection(() => request("openTetMemory")));
   return list;
 }
 

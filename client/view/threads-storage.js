@@ -27,7 +27,6 @@ const reasons = [
   [/^Open terminal$/, "Otwarty terminal"],
   [/^Provider session is still open$/, "Sesja agenta jest jeszcze otwarta"],
   [/^Repository or branch changed$/, "Zmieniło się repozytorium albo gałąź"],
-  [/^Contains a project checkout$/, "Zawiera główny katalog projektu"],
   [/^Pull request was merged$/, "Pull request został scalony"],
   [/^Thread was deleted$/, "Wątek został usunięty"],
   [/^Not checked in time; a cleanup takes the time it needs$/, "Zabrakło czasu na sprawdzenie"],
@@ -35,8 +34,8 @@ const reasons = [
     "Główna gałąź ma commity, których nie ma jeszcze na tym komputerze"],
   [/^Its commit is on no branch this computer knows; a cleanup fetches first$/, "Jego commita nie ma na żadnej znanej gałęzi"],
   [/^This computer lacks commits or files needed to compare the branches$/, "Na tym komputerze brakuje danych do porównania gałęzi"],
-  [/^Has commits beyond the (?:default|project) branch$/, "Ma commity spoza głównej gałęzi"],
-  [/^No commits beyond the (?:default|project) branch$/, "Nie ma własnych commitów"],
+  [/^Has commits beyond the default branch$/, "Ma commity spoza głównej gałęzi"],
+  [/^No commits beyond the default branch$/, "Nie ma własnych commitów"],
   [/^Not settled$/, "Wątek nie jest zakończony"],
   [/^Worktree could not be fully inspected$/, "Nie udało się go w pełni sprawdzić"],
   [/^Not every (?:worktree was listed|file was checked) in time$/, "Zabrakło czasu, żeby sprawdzić wszystko"],
@@ -49,6 +48,10 @@ const reasons = [
   [/^Removed (\d+) .+$/, "Usunięte pliki: $1"],
 ];
 function why(reason) {
+  if (reason === "Contains a project checkout") return t("Contains the repository's main folder", "Zawiera główny folder repozytorium");
+  if (reason === "Project branch is unavailable") return t("The branch in the main folder is unavailable", "Gałąź w głównym folderze jest niedostępna");
+  if (reason === "Has commits beyond the project branch") return t("Has commits beyond the branch in the main folder", "Ma commity spoza gałęzi w głównym folderze");
+  if (reason === "No commits beyond the project branch") return t("No commits beyond the branch in the main folder", "Nie ma commitów spoza gałęzi w głównym folderze");
   const known = pl && reasons.find(([pattern]) => pattern.test(reason));
   return known ? reason.replace(...known) : reason;
 }

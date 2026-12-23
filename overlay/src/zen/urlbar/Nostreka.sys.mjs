@@ -39,7 +39,7 @@ import { installScreenshots } from "./NostrekaScreenshots.sys.mjs";
 import { locale, polish as pl, t } from "./NostrekaLanguage.sys.mjs";
 import { installShortcuts } from "./NostrekaShortcuts.sys.mjs";
 import { installMenu, menuAction } from "./NostrekaMenu.sys.mjs";
-import { sees } from "./NostrekaIntegration.sys.mjs";
+import { sees, spaceActivity } from "./NostrekaIntegration.sys.mjs";
 import { updateNotifications } from "./NostrekaNotifications.sys.mjs";
 import { guidanceRevokedTopic, statusTopic, sync } from "./NostrekaSync.sys.mjs";
 import { guidanceAccess } from "./NostrekaGuidance.sys.mjs";
@@ -509,6 +509,10 @@ function describeThread(tab, state, thread, open, unread, offline) {
 let lastGroupCatalog = null;
 const lastTabSpace = new WeakMap();
 const tempMoveViews = new Map();
+// Views opened only to answer a request, waiting for their first full state.
+const requestViews = new Map();
+// Drafts whose message goes out as soon as the composer is ready. Never saved, so a restored tab sends nothing.
+const startingViews = new WeakSet();
 
 function groupCatalog() {
   if (catalog && !catalogPending) {
@@ -844,6 +848,10 @@ const localDocument = /\.(?:pdf|docx?|xlsx?|pptx?|od[pts]|png|jpe?g|gif|webp|avi
 function decorateState(entry, state) {
   const { view } = entry;
   if (view.threadTab?.kind === "tasks") return;
+  if (view.mode === "space") {
+    entry.activity = state.document ? undefined : activity(entry);
+    state.activity = entry.activity;
+  }
   if (view.tetParent) {
     state.backToTet = !view.parentThreadId;
     state.nativeTabs = false;
@@ -1126,6 +1134,7 @@ async function native(frame) {
 }
 
 function event(frame) {
+  if (frame.event === "view" && frame.update.state && !frame.update.state.loading) requestViews.get(frame.id)?.(frame.update.state);
   const entry = sessions.get(frame.id);
   if (!entry) return;
   if (frame.event === "view") {
@@ -1230,7 +1239,7 @@ function ready(entry) {
     if (!valid(entry) || (threadTab && !threadTabDescriptor(view))) throw new Error("This view changed");
     delete view.focusId;
     decorateState(entry, state);
-    return { ...state, draft: publicDraft(view) };
+    return { ...state, draft: { ...publicDraft(view), ...(startingViews.delete(view) && { send: true }) } };
   });
 }
 
@@ -1350,11 +1359,35 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       // Only the native picker supplies a filesystem destination to the broker.
       return broker(method, { id, file, destination: picker.file.path, replace: result === Ci.nsIFilePicker.returnReplace });
     }
-    if (method.startsWith("spaceFiles") || ["projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method))
+    if (method.startsWith("spaceFiles") || ["spaceTasks", "spaceDocuments", "projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method))
       return call(method, params);
     // The page of a Space links to its projects.
     if (method === "openSpace") return openSpace(win, view.threadTab ? spaceId : params.spaceId, params.document);
     if (method === "newThread" && view.mode === "space") { await openDraft(win, "", {}, spaceId); return; }
+    if (method === "startThread" && view.mode === "space") {
+      const draftTab = await openDraft(win, params.text, {}, spaceId);
+      // Without a computer the text stays on the page.
+      if (!draftTab?.linkedBrowser) return false;
+      startingViews.add(viewFor(draftTab));
+      return true;
+    }
+    if (method === "peekThreads" && view.mode === "space") {
+      const { environmentId, threadIds } = params;
+      const shown = new Set(activity(entry).threads.filter(row => row.environmentId === environmentId && !row.hidden).map(row => row.threadId));
+      return broker("peekThreads", { environmentId, threadIds: threadIds.filter(id => shown.has(id)) });
+    }
+    if (method === "openWaiting" && view.mode === "space") {
+      const row = otherWaiting(win).find(row => row.key === params.key && row.spaceId === spaceId);
+      if (!row?.open) throw new Error("Thread unavailable");
+      return void await row.open();
+    }
+    if (["openListedThread", "answerThread", "closeThread"].includes(method) && view.mode === "space") {
+      const { environmentId, threadId } = params;
+      const listed = listedThreads().find(row => row.environmentId === environmentId && row.threadId === threadId);
+      const target = hostFor(environmentId);
+      if (!listed || holder(listed.spaceId) !== spaceId || !target) throw new Error("Thread unavailable");
+      return listedThread(win, target, threadId, listed.spaceId, method, params);
+    }
     if (method !== "openLink" && method !== "openTask") throw new Error("Unavailable in project view");
   }
   if (view.attachmentId) throw new Error("Inactive file view");
@@ -1815,6 +1848,77 @@ function catalogChanged() {
     win.dispatchEvent(new win.CustomEvent("NostrekaFilesChanged"));
   }
   updateNotifications(notices(), { onScreen, open: row => openNotice(row).catch(unavailable) });
+  for (const entry of sessions.values()) {
+    if (!entry.ready || !entry.activity) continue;
+    const next = activity(entry);
+    if (JSON.stringify(next) === JSON.stringify(entry.activity)) continue;
+    entry.activity = next;
+    push(entry, { type: "activity", activity: next });
+  }
+}
+
+// Threads as the web list describes them, for the page of a Space.
+function listedThreads() {
+  if (!catalog?.threadSpaces || catalogPending) return [];
+  return allHosts().flatMap(owner => owner.denied ? [] : [...owner.threads.values()].flatMap(thread => {
+    const key = JSON.stringify([owner.environmentId, thread.id]);
+    const hiddenHelper = catalog.hiddenHelpers?.[key];
+    if (thread.nested || isContactThread(owner, thread.id) || (thread.createdBy === "system" && hiddenHelper === undefined)) return [];
+    const spaceId = catalog.threadSpaces[key], state = status(thread);
+    return [{ environmentId: owner.environmentId, threadId: thread.id, spaceId, hiddenHelper, title: thread.title, date: thread.lastMessageAt,
+      waiting: state === "waiting", running: state === "running", background: state === "background",
+      outcome: !state || state === "background" ? thread.outcome : undefined, unread: thread.unread, notices: thread.notices,
+      backgroundDescription: listedSpace(spaceId)?.open ? thread.backgroundDescription : undefined,
+      // The same rule as the close button of a tab.
+      stoppable: !!hasWork(thread) || !canSettle(owner, thread), settled: !!thread.settledAt, archived: !!thread.archivedAt }];
+  }));
+}
+
+// What waits for the person besides threads and tasks: an integration's request, a sign-in, a job Tet passes on.
+function otherWaiting(win) {
+  return conversationRows(win, undefined, "personal", true).filter(row => !row.issue && !row.tet && !row.refs.length).map(row =>
+    ({ ...row, key: row.action ? "action/" + row.action.id : row.integration ? "integration/" + row.integration : "tet/" + row.title }));
+}
+
+function activity({ win, view }) {
+  return spaceActivity(view.spaceId, catalog?.spaces ?? [], listedThreads(), {
+    decisions: catalog?.decisions, waiting: catalog ? otherWaiting(win) : [], loading: threadSources().loading });
+}
+
+const closedTabs = new Map();
+async function listedThread(win, owner, threadId, spaceId, method, params) {
+  const thread = owner.threads.get(threadId);
+  if (method === "openListedThread") return void await openThread(win, owner, threadId);
+  if (method === "closeThread") {
+    const key = owner.environmentId + "/" + threadId;
+    if (params.settled === false) {
+      await dispatch(owner, { type: "thread.unsettle", threadId, reason: "user" });
+      const undo = closedTabs.get(key);
+      closedTabs.delete(key);
+      if (undo && !win.closed && !openTabFor(win, owner, threadId)) undo();
+      return;
+    }
+    if (!canSettle(owner, thread) || hasWork(thread)) throw new Error("Thread is working");
+    const tab = openTabFor(win, owner, threadId);
+    if (tab) closedTabs.set(key, tabUndo(win, tab));
+    await dispatch(owner, { type: "thread.settle", threadId, onlyIfIdle: true });
+    return;
+  }
+  // The thread may have no tab. Its request is answered through a view of its own, which has to know it first.
+  const id = uuid();
+  const loaded = Promise.withResolvers();
+  const timer = win.setTimeout(() => loaded.reject(new Error("Thread unavailable")), 20000);
+  requestViews.set(id, loaded.resolve);
+  try {
+    const opened = await broker("open", { id, environmentId: owner.environmentId, threadId, spaceId });
+    if (opened.loading) await loaded.promise;
+    const { requestId, answers } = params;
+    await broker("call", { id, method: "respond", params: { threadId, requestId, answers, files: [], questionIds: [] } });
+  } finally {
+    win.clearTimeout(timer);
+    requestViews.delete(id);
+    broker("close", { id }).catch(() => {});
+  }
 }
 
 // What waits for the person now, in the words of the phone. A thread Tet started speaks through Tet's card.
@@ -2359,8 +2463,8 @@ function threadTabKey(tab) {
 }
 
 function taskThreads(spaceId, ids) {
-  const project = listedSpace(spaceId);
-  if (!project?.kataProject || project.archived || catalogPending) return [];
+  const reader = listedSpace(spaceId);
+  if (!reader || reader.archived || catalogPending) return [];
   return allHosts().flatMap(owner => {
     if (!owner.ready || owner.denied) return [];
     const { environmentId, threads } = owner;
@@ -2371,7 +2475,7 @@ function taskThreads(spaceId, ids) {
       if (!threads.has(root) || threads.get(root).nested || isContactThread(owner, root)) return [];
       const id = catalog.threadSpaces[JSON.stringify([environmentId, root])];
       const space = catalog.spaces.find(s => s.id === id);
-      if (!space || !sees(project, space)) return [];
+      if (!space || !sees(reader, space)) return [];
       return [{ environmentId, threadId, parentThreadId: row.parentId, title: row.title }];
     });
   });

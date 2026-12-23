@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { waitingAction, waitingCount } from "./NostrekaIntegration.sys.mjs";
+import { groupOpenThreads, spaceFoldSummary, waitingAction, waitingCount } from "./NostrekaIntegration.sys.mjs";
 import { matchesShortcut, shortcutTooltip } from "./NostrekaShortcuts.sys.mjs";
 
 const icons = {
@@ -50,11 +50,14 @@ const rowOf = tab => tab.closest("tab-group[split-view-group]") || tab;
 // Only sort disposable navigation lists. SessionStore, Sync and tab positions
 // keep the original order, including hidden tabs and whole groups.
 export function sortSidebarRows(rows) {
-  // Hide agent children from numeric shortcuts, scrolling and drag targets too.
-  for (let i = rows.length - 1; i >= 0; i--) {
-    if (rows[i].matches(":is([nostreka-collapsed],[nostreka-fold-hidden]):not([selected])")) rows.splice(i, 1);
-  }
   const expanded = rows[0]?.ownerDocument.documentElement.getAttribute("zen-sidebar-expanded") === "true";
+  // Hide agent children and folded Space groups from numeric shortcuts, scrolling and drag targets too.
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (rows[i].matches(":is([nostreka-collapsed],[nostreka-fold-hidden]):not([selected])") ||
+        (expanded && rows[i].matches("[nostreka-space-hidden]:not([selected])") && !rowOf(rows[i]).querySelector("[selected]"))) {
+      rows.splice(i, 1);
+    }
+  }
   const rank = item => {
     if (item.closest("[zen-essential]")) return -Infinity;
     if (item.pinned || item.closest(".zen-workspace-pinned-tabs-section")) return expanded ? -1 : -Infinity;
@@ -73,10 +76,8 @@ export function sidebarInsertionPoint(item) {
   return row.parentElement.firstElementChild;
 }
 
-function threadRows(strip, parentOf, disclosure) {
+function threadRows(strip, parentOf, disclosure, { spaces = [], spaceOfTab } = {}) {
   const families = new Map();
-  const pinnedRows = new Set();
-  const waiting = new Set();
   const children = [];
   const unbound = [];
   for (const tab of strip.querySelectorAll(".tabbrowser-tab:not([hidden],[closing])")) {
@@ -87,9 +88,14 @@ function threadRows(strip, parentOf, disclosure) {
       continue;
     }
     if (tab.hasAttribute("nostreka-thread")) {
-      families.set(row, { parent: tab, rows: [], ended: [] });
-      if (tab.hasAttribute("nostreka-pinned")) pinnedRows.add(row);
-      if (tab.getAttribute("nostreka-status") === "waiting") waiting.add(row);
+      const existing = families.get(row);
+      if (!existing) {
+        families.set(row, { row, parent: tab, rows: [], ended: [],
+          pinned: tab.hasAttribute("nostreka-pinned"), waiting: tab.getAttribute("nostreka-status") === "waiting" });
+      } else {
+        existing.pinned ||= tab.hasAttribute("nostreka-pinned");
+        existing.waiting ||= tab.getAttribute("nostreka-status") === "waiting";
+      }
     } else children.push(tab);
   }
   for (const tab of children) {
@@ -108,20 +114,19 @@ function threadRows(strip, parentOf, disclosure) {
     tab.toggleAttribute("nostreka-fold-hidden", !!hidden);
     if (family) (ended ? family.ended : family.rows).push(rowOf(tab));
   }
-  const pinned = [], first = [], rest = [];
-  for (const [row, { parent, rows, ended }] of families) {
-    const children = [...rows, ...ended];
-    const visible = children.filter(child => !child.hasAttribute("nostreka-fold-hidden") || child.selected);
+  for (const { row, parent, rows, ended } of families.values()) {
+    const childRows = [...rows, ...ended];
+    const visible = childRows.filter(child => !child.hasAttribute("nostreka-fold-hidden") || child.selected);
     row.toggleAttribute("nostreka-family", visible.length > 0);
-    for (const child of children) {
+    for (const child of childRows) {
       child.toggleAttribute("nostreka-nested", true);
       child.toggleAttribute("nostreka-family-end", child === visible.at(-1));
     }
-    const local = children.filter(child => child.hasAttribute("nostreka-child")).length;
-    disclosure(parent, Math.max(children.length, Number(parent.getAttribute("nostreka-has-tabs") || 0) + local), ended.length);
-    (pinnedRows.has(row) ? pinned : waiting.has(row) ? first : rest).push(row, ...rows, ...ended);
+    const local = childRows.filter(child => child.hasAttribute("nostreka-child")).length;
+    disclosure(parent, Math.max(childRows.length, Number(parent.getAttribute("nostreka-has-tabs") || 0) + local), ended.length);
   }
-  return new Set([...pinned, ...first, ...rest, ...unbound]);
+  const grouped = groupOpenThreads([...families.values()], spaces, { spaceOf: f => spaceOfTab?.(f.parent) });
+  return { ...grouped, unbound };
 }
 
 function updateOffline(toggle, strip, title) {
@@ -198,7 +203,7 @@ export function showUndo(win, undo) {
 }
 
 
-export function installConversations(win, { locale, parentOf, expand, canClearThread, clearThread, hasHome, openSpaces, space, shortcutSpace, spaces, entries, sources, selected: selectedView, waitingRows, decide, wake, search, similar, create, stop, onError }) {
+export function installConversations(win, { locale, parentOf, expand, canClearThread, clearThread, hasHome, openSpaces, openSpace, space, shortcutSpace, spaces, groupSpaces, spaceOfTab, moveTabToSpace, selectedSpaceMode, syncTooltip, entries, sources, selected: selectedView, waitingRows, decide, wake, search, similar, create, stop, onError }) {
   const doc = win.document;
   const workspaces = win.gZenWorkspaces;
   const area = doc.getElementById("zen-tabbox-wrapper");
@@ -365,20 +370,149 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     control("nostreka-finished", "finished", (pl ? "Zakończone" : "Finished") + " · " + ended,
       shown, "nostreka-show-ended", ended && !folded);
   }
+  const t = (en, polish) => pl ? polish : en;
+  const foldedSpaces = new Set();
+  const headNodes = new Map();
+  const groupsBox = element("div", "nostreka-space-groups");
+  groupsBox.id = "nostreka-space-groups";
+  for (const type of ["mousedown", "click", "dblclick"]) groupsBox.addEventListener(type, e => e.stopPropagation());
+  const gapNode = element("div", "nostreka-space-gap");
+  gapNode.setAttribute("role", "separator");
+
+  function notify(text, anchor = toggle, duration = 5000) {
+    const top = anchor?.isConnected ? anchor.getBoundingClientRect().top : toggle.getBoundingClientRect().top;
+    jumpNote.style.top = Math.max(8, top - area.getBoundingClientRect().top) + "px";
+    jumpNote.textContent = text;
+    win.clearTimeout(noteTimer);
+    noteTimer = win.setTimeout(() => { jumpNote.textContent = ""; }, duration);
+  }
+
+  function setSpaceHidden(row, hidden, hiddenNodes) {
+    let changed = false;
+    for (const node of row.matches?.("tab-group[split-view-group]") ? [row, ...row.querySelectorAll(".tabbrowser-tab")] : [row]) {
+      if (hidden) hiddenNodes?.add(node);
+      if (node.hasAttribute("nostreka-space-hidden") !== hidden) {
+        node.toggleAttribute("nostreka-space-hidden", hidden);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  function ensureHead(spaceItem) {
+    let entry = headNodes.get(spaceItem.id);
+    if (!entry) {
+      const fold = button("fold", "disclosure", "", () => {
+        if (foldedSpaces.has(spaceItem.id)) foldedSpaces.delete(spaceItem.id);
+        else foldedSpaces.add(spaceItem.id);
+        layout();
+      });
+      const name = element("button", "name");
+      name.type = "button";
+      name.addEventListener("click", () => { try { openSpace?.(spaceItem.id); } catch { onError(); } });
+      const sum = element("span", "sum");
+      const plus = button("plus", "plus", "", () => start(spaceItem.id));
+      const node = element("div", "nostreka-space-head", fold, name, sum, plus);
+      node.dataset.spaceId = node.dataset.spaceDrop = spaceItem.id;
+      entry = { node, fold, name, sum, plus };
+      headNodes.set(spaceItem.id, entry);
+    }
+    return entry;
+  }
+
   let strip;
   let ordered = new Set();
+  let activeSpace = null;
+  function updateActiveHead(next = selectedSpaceMode?.() ?? null) {
+    if (next === activeSpace) return;
+    activeSpace = next;
+    for (const [id, entry] of headNodes) entry.node.classList.toggle("active", id === activeSpace);
+  }
   function layout() {
     updateOffline(toggle, strip, title);
-    const rows = strip ? threadRows(strip, parentOf, disclosure) : new Set();
-    let order = -2 - rows.size; // Leave room for Tabs and the optional top New Tab button.
+    const availableSpaces = groupSpaces?.() ?? [];
+    const { pinned, groups, singles, unbound, spaceOfRow, showPinnedSpace, showSingleSpace } = strip
+      ? threadRows(strip, parentOf, disclosure, { spaces: availableSpaces, spaceOfTab })
+      : { pinned: [], groups: [], singles: [], unbound: [], spaceOfRow: new Map(), showPinnedSpace: () => false, showSingleSpace: false };
+    const groupIds = new Set(groups.map(g => g.space.id));
+    for (const id of [...foldedSpaces]) if (!groupIds.has(id)) foldedSpaces.delete(id);
+    activeSpace = selectedSpaceMode?.() ?? null;
+    const slots = [], rows = new Set(), rowMeta = new Map(), hiddenNodes = new Set();
+    const pushFamily = (family, showSpace, hidden) => {
+      for (const r of [family.row, ...family.rows, ...family.ended]) {
+        if (rows.has(r)) continue;
+        rows.add(r);
+        slots.push({ kind: "row", row: r });
+        rowMeta.set(r, { hidden });
+      }
+      Object.assign(rowMeta.get(family.row), { parent: family.parent, showSpace });
+    };
+    for (const family of pinned) pushFamily(family, showPinnedSpace(family), false);
+    groups.forEach(({ space: spaceItem, rows: families }, idx) => {
+      const shut = foldedSpaces.has(spaceItem.id);
+      slots.push({ kind: "head", space: spaceItem, families, shut, first: pinned.length === 0 && idx === 0 });
+      for (const family of families) pushFamily(family, false, shut);
+    });
+    if (groups.length && singles.length) slots.push({ kind: "gap" });
+    for (const family of singles) pushFamily(family, showSingleSpace && !!spaceOfRow.get(family), false);
+    for (const r of unbound) {
+      if (rows.has(r)) continue;
+      rows.add(r);
+      slots.push({ kind: "row", row: r });
+      rowMeta.set(r, { hidden: false });
+    }
+    let order = -2 - slots.length; // Leave room for Tabs and the optional top New Tab button.
     let changed = false;
-    for (const row of rows) {
+    const desiredBoxChildren = [];
+    for (const slot of slots) {
       const value = String(order++);
+      if (slot.kind === "head") {
+        const { space: spaceItem, families, shut, first } = slot;
+        const entry = ensureHead(spaceItem);
+        const foldLabel = t(shut ? "Expand " : "Collapse ", shut ? "Rozwiń " : "Zwiń ") + spaceItem.name;
+        const newLabel = t("New thread · ", "Nowy wątek · ") + spaceItem.name;
+        entry.node.style.order = value;
+        entry.node.toggleAttribute("data-first", first);
+        entry.node.classList.toggle("active", activeSpace === spaceItem.id);
+        entry.fold.setAttribute("aria-expanded", String(!shut));
+        entry.fold.setAttribute("aria-label", foldLabel);
+        entry.fold.setAttribute("tooltiptext", foldLabel);
+        if (entry.name.textContent !== spaceItem.name) entry.name.textContent = spaceItem.name;
+        entry.name.setAttribute("tooltiptext", spaceItem.name);
+        entry.sum.hidden = !shut;
+        if (shut) {
+          const { waiting: w, text } = spaceFoldSummary(families, f => f.waiting, t);
+          if (entry.sum.textContent !== text) entry.sum.textContent = text;
+          entry.sum.classList.toggle("ask", w > 0);
+        }
+        entry.plus.hidden = !!spaceItem.archived;
+        entry.plus.setAttribute("aria-label", newLabel);
+        entry.plus.setAttribute("tooltiptext", newLabel);
+        desiredBoxChildren.push(entry.node);
+        continue;
+      }
+      if (slot.kind === "gap") {
+        gapNode.style.order = value;
+        desiredBoxChildren.push(gapNode);
+        continue;
+      }
+      const { row } = slot;
+      const meta = rowMeta.get(row);
       if (row.style.getPropertyValue("--nostreka-thread-order") !== value) {
         row.style.setProperty("--nostreka-thread-order", value);
         row.setAttribute("nostreka-thread-row", "");
         changed = true;
       }
+      if (setSpaceHidden(row, meta.hidden, hiddenNodes)) changed = true;
+      if (meta.parent && meta.parent.hasAttribute("nostreka-show-space") !== meta.showSpace) {
+        meta.parent.toggleAttribute("nostreka-show-space", meta.showSpace);
+        syncTooltip?.(meta.parent);
+      }
+    }
+    for (const [id, entry] of headNodes) if (!groupIds.has(id)) { entry.node.remove(); headNodes.delete(id); }
+    const currentChildren = [...groupsBox.children];
+    if (currentChildren.length !== desiredBoxChildren.length || desiredBoxChildren.some((n, i) => currentChildren[i] !== n)) {
+      groupsBox.replaceChildren(...desiredBoxChildren);
     }
     for (const row of ordered) {
       if (rows.has(row)) continue;
@@ -387,7 +521,20 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
       row.removeAttribute("nostreka-family");
       row.removeAttribute("nostreka-family-end");
       row.removeAttribute("nostreka-nested");
+      if (!hiddenNodes.has(row) && setSpaceHidden(row, false)) changed = true;
+      if (row.hasAttribute("nostreka-show-space")) {
+        row.removeAttribute("nostreka-show-space");
+        syncTooltip?.(row);
+      }
       changed = true;
+    }
+    // Clear stale hidden marks left on ordinary tabs after dissolving a folded split view or reparenting.
+    for (const container of [strip, workspaces.pinnedTabsContainer]) {
+      for (const node of container?.querySelectorAll("[nostreka-space-hidden]") || []) {
+        if (hiddenNodes.has(node)) continue;
+        node.removeAttribute("nostreka-space-hidden");
+        changed = true;
+      }
     }
     ordered = rows;
     if (changed) win.gBrowser.tabContainer._invalidateCachedVisibleTabs();
@@ -400,10 +547,114 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     clearThreads.hidden = !candidates().length;
     clearPages.hidden = !workspaces.closableTabs.length;
   }
-  win.addEventListener("TabSelect", updateClear);
+  const selectionChangesLayout = tab => !!(tab && (
+    tab.hasAttribute("nostreka-fold-hidden") ||
+    tab.hasAttribute("nostreka-space-hidden") ||
+    rowOf(tab).hasAttribute("nostreka-space-hidden")
+  ));
+  win.addEventListener("TabSelect", event => {
+    if (selectionChangesLayout(event.target) || selectionChangesLayout(event.detail?.previousTab)) {
+      layout();
+      win.gBrowser.tabContainer._invalidateCachedVisibleTabs();
+    } else {
+      updateClear();
+      updateActiveHead();
+    }
+  });
   door.addEventListener("mouseenter", updateClear);
   tabbar.addEventListener("mouseenter", updateClear);
-  win.addEventListener("NostrekaFilesChanged", updateClear);
+  win.addEventListener("NostrekaFilesChanged", () => {
+    if (strip) layout();
+    else updateClear();
+  });
+
+  // Dragging a thread onto a Space heading or onto a target chip in the drag tray moves it.
+  let draggedTab = null;
+  let tray = null;
+  let dropTarget = null;
+  let trayTimer = null;
+  function clearDrop() {
+    dropTarget?.classList.remove("drop");
+    dropTarget = null;
+  }
+  function endDrag() {
+    win.clearTimeout(trayTimer);
+    trayTimer = null;
+    clearDrop();
+    tray?.remove();
+    tray = null;
+    draggedTab = null;
+  }
+  function showTray(tab) {
+    if (draggedTab !== tab || doc.documentElement.getAttribute("zen-sidebar-expanded") !== "true") return;
+    const availableSpaces = (groupSpaces ? groupSpaces() : []).filter(s => !s.archived);
+    const currentSpace = spaceOfTab?.(tab);
+    const rest = availableSpaces.filter(s => !headNodes.has(s.id) && s.id !== currentSpace);
+    if (!rest.length) return;
+    const hostBox = doc.getElementById("TabsToolbar") || doc.getElementById("navigator-toolbox");
+    if (!hostBox) return;
+    tray?.remove();
+    const chips = rest.map(s => {
+      const chip = element("span", "", s.name);
+      chip.dataset.spaceDrop = s.id;
+      return chip;
+    });
+    tray = element("div", "nostreka-space-tray",
+      element("small", "", pl ? "Upuść na Space" : "Drop on a Space"),
+      element("div", "", ...chips));
+    hostBox.append(tray);
+  }
+  function onDragStart(event) {
+    const tab = event.target?.closest?.(".tabbrowser-tab[nostreka-thread]");
+    if (!tab || tab.hasAttribute("nostreka-tet") || tab.multiselected) return;
+    const availableSpaces = (groupSpaces ? groupSpaces() : []).filter(s => !s.archived);
+    if (availableSpaces.length < 2) return;
+    draggedTab = tab;
+    win.clearTimeout(trayTimer);
+    trayTimer = win.setTimeout(() => showTray(tab), 0);
+  }
+  function onSpaceDrag(event) {
+    if (!draggedTab) return;
+    const dt = event.dataTransfer;
+    if (dt?.mozItemCount && dt.mozTypesAt(0)[0] !== "application/x-moz-tabbrowser-tab") return;
+    const target = event.target?.closest?.("[data-space-drop]");
+    if (!target) {
+      clearDrop();
+      return;
+    }
+    const targetId = target.dataset.spaceDrop;
+    const currentSpace = spaceOfTab?.(draggedTab);
+    const availableSpaces = (groupSpaces ? groupSpaces() : []).filter(s => !s.archived);
+    if (!availableSpaces.some(s => s.id === targetId) || targetId === currentSpace) {
+      clearDrop();
+      return;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (dt) dt.dropEffect = "move";
+    win.gBrowser.tabContainer.tabDragAndDrop.clearDragOverVisuals();
+    if (event.type === "dragover") {
+      if (dropTarget !== target) {
+        clearDrop();
+        dropTarget = target;
+        target.classList.add("drop");
+      }
+      return;
+    }
+    const tab = draggedTab;
+    const anchor = target.isConnected && !tray?.contains(target) ? target : toggle;
+    endDrag();
+    Promise.resolve(moveTabToSpace?.(tab, targetId, msg => notify(msg, anchor))).then(moved => {
+      if (moved) {
+        foldedSpaces.delete(targetId);
+        layout();
+      }
+    }, () => onError());
+  }
+  win.gBrowser.tabContainer.addEventListener("dragstart", onDragStart, true);
+  win.addEventListener("dragover", onSpaceDrag, true);
+  win.addEventListener("drop", onSpaceDrag, true);
+  win.addEventListener("dragend", endDrag, true);
   const observer = new win.MutationObserver(records => {
     if (records.some(({ target }) => target === strip || target.matches(
       ".tabbrowser-tab, tab-group, .tab-group-container"
@@ -436,13 +687,14 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
   const folders = new win.MutationObserver(countFolders);
   function place() {
     const next = workspaces.activeWorkspaceElement?.tabsContainer;
-    if (strip === next && door.nextElementSibling === next) return;
+    if (strip === next && door.nextElementSibling === next && groupsBox.previousElementSibling === next) return;
     observer.disconnect();
     folders.disconnect();
     strip?.removeAttribute("nostreka-tabs-label");
     strip = next;
     if (strip) {
       strip.before(door);
+      strip.after(groupsBox);
       observer.observe(doc.documentElement, { attributeFilter: ["zen-sidebar-expanded"] });
       folders.observe(workspaces.pinnedTabsContainer, { subtree: true, childList: true });
       countFolders();
@@ -451,9 +703,13 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
         subtree: true, childList: true,
         attributeFilter: ["nostreka-thread", "nostreka-helper", "nostreka-child", "nostreka-thread-tab", "nostreka-separate", "nostreka-collapsed",
           "nostreka-folded", "nostreka-fold-hidden", "nostreka-show-ended", "nostreka-ended", "nostreka-finished-count", "nostreka-has-tabs",
-          "nostreka-status", "nostreka-pinned", "nostreka-unread", "pictureinpicture", "soundplaying", "sharing", "multiselected", "nostreka-offline-host", "hidden", "closing", "split-view", "split-view-group"],
+          "nostreka-status", "nostreka-pinned", "nostreka-unread", "nostreka-space-id", "nostreka-space-name",
+          "pictureinpicture", "soundplaying", "sharing", "multiselected", "nostreka-offline-host", "hidden", "closing", "split-view", "split-view-group"],
       });
-    } else door.remove();
+    } else {
+      door.remove();
+      groupsBox.remove();
+    }
     layout();
     for (const tab of strip?.querySelectorAll(".tabbrowser-tab[nostreka-thread]") || []) expand(tab);
   }
@@ -600,10 +856,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     const rows = waitingRows(new Set()).rows.sort(newestFirst)
       .filter(({ action }) => !action || Date.parse(action.expiresAt) > Date.now());
     if (!rows.length) {
-      jumpNote.style.top = Math.max(8, toggle.getBoundingClientRect().top - area.getBoundingClientRect().top) + "px";
-      jumpNote.textContent = emptyNote("", true);
-      win.clearTimeout(noteTimer);
-      noteTimer = win.setTimeout(() => { jumpNote.textContent = ""; }, 4000);
+      notify(emptyNote("", true), toggle, 4000);
       return;
     }
     const keyFor = row => JSON.stringify([row.action?.id, row.refs[0], row.issue, row.spaceId, row.title]);
@@ -950,6 +1203,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
   }, true);
   win.addEventListener("TabSelect", () => hide(false));
   win.addEventListener("unload", () => {
+    endDrag();
     observer.disconnect();
     folders.disconnect();
     workspaces.removeChangeListeners(place);

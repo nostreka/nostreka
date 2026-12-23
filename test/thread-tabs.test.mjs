@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { sees } from "../client/view/integration.js";
+import { groupOpenThreads, sees, tetOfflineMoveNote } from "../client/view/integration.js";
 import { setImmediate } from "node:timers/promises";
 import { backgroundCommands, controlCommand } from "../client/background-commands.mjs";
 import { threadStates } from "../build/seszat/client/hosts.mjs";
@@ -29,14 +29,15 @@ function sidebar(restored = new Promise(() => {})) {
   const catalog = { account: "home", threadSpaces: { [key]: "personal" }, assignments: [],
     spaces: [{ id: "personal", name: "Personal", visibleToOthers: true }] };
   // This computer's own local AI, which is not set up here.
-  const context = { host: { environmentId: "" }, catalog, catalogPending: false, sees, hostFor: id => remotes.get(id), hostRoutes: new Set(["route"]),
-    viewOrigin: "local", sync: { computerNames: {} }, updateNotifications() {}, browserStopped() {}, browserParent() {}, Services: { locale: { requestedLocale: "en" },
+  const context = { host: { environmentId: "" }, catalog, catalogPending: false, homeOffline: false, sees, tetOfflineMoveNote, hostFor: id => remotes.get(id), hostRoutes: new Set(["route"]),
+    viewOrigin: "local", sync: { computerNames: {} }, updateNotifications() {}, browserStopped() {}, browserParent() {}, detachBrowserTabs() {}, Services: { locale: { requestedLocale: "en" },
       obs: { addObserver() {}, notifyObservers() {} }, prefs: { deleteBranch() {} } }, PathUtils: { join() {} },
     catalogTopic: "", hostsTopic: "", statusTopic: "", guidanceRevokedTopic: "", SessionStore: { promiseAllWindowsRestored: restored,
-      setCustomTabValue(tab, key, value) { tab.saved = value; }, getCustomTabValue: tab => tab.saved } };
+      setCustomTabValue(tab, key, value) { tab.saved = value; }, getCustomTabValue: tab => tab.saved,
+      deleteCustomTabValue(tab) { delete tab.saved; } } };
   context.allHosts = () => [...remotes.values()];
   context.createTetBrowser = runInNewContext(chrome("Tet") + "\ncreateTetBrowser");
-  const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, viewFor, mark, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
+  const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, forget, viewFor, mark, tabSpaceId, topLevelSpaces, moveTabToSpace, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
     " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, canStopOnSettle, canClearThread, clearThread, closeSettled, showWork, refreshWork, tetView, persist, sessions," +
     " handle, bound, page, release, threadTabDescriptor, decorateState," +
     " sharedReference, sharedDestination, bindReference, canAutoOpenThread })", context);
@@ -45,7 +46,7 @@ function sidebar(restored = new Promise(() => {})) {
     loaded: true, usingConnect: false, verified: null, selectedHome: null, broker() {} };
   const { receive, connectRoutes } = runInNewContext(chrome("Host").match(/^async function connectRoutes\([\s\S]*?^function receive\([\s\S]*?^}/m)[0] +
     "\n({ receive, connectRoutes })", host);
-  const { threadRows, updateOffline } = runInNewContext(chrome("Conversations") + "\n({ threadRows, updateOffline })");
+  const { threadRows, updateOffline } = runInNewContext(chrome("Conversations") + "\n({ threadRows, updateOffline })", { groupOpenThreads });
   const tabs = [];
   const win = { gZenWorkspaces: { allStoredTabs: tabs }, gBrowser: { _setTabLabel(tab, label) { tab.label = label; },
     selectedBrowser: { ownerDocument: {} }, removeTab(tab) { tab.closing = true; } }, CustomEvent: class {}, dispatchEvent() {},
@@ -64,8 +65,9 @@ function sidebar(restored = new Promise(() => {})) {
     const tab = { ...node(), isConnected: true, ownerDocument: { defaultView: win }, parentElement: strip,
       linkedBrowser: node(), closest: () => null, querySelector: () => null };
     tab.ownerDocument.createElementNS = () => ({ style: { setProperty() {} }, remove() { delete tab.marker; } });
-    tab.querySelector = () => ({ querySelector: selector => selector === ".nostreka-space" ? tab.marker :
-      { after(marker) { tab.marker = marker; } } });
+    tab.querySelector = sel => sel === ".nostreka-space" ? tab.marker :
+      sel === ".tab-content" ? { querySelector: selector => selector === ".nostreka-space" ? tab.marker :
+        { after(marker) { tab.marker = marker; } } } : null;
     tabs.push(tab);
     if (restored) api.restore(Object.assign(tab, { saved: restored.saved, label: restored.label }));
     else if (view) api.remember(tab, { environmentId: ref.environmentId, ...view });
@@ -77,7 +79,8 @@ function sidebar(restored = new Promise(() => {})) {
   function layout() {
     tabs.filter(tab => !tab.closing).forEach(api.mark);
     updateOffline(toggle, strip, "Threads");
-    return [...threadRows(strip, parentOf, () => {})];
+    const { pinned, groups, singles, unbound } = threadRows(strip, parentOf, () => {});
+    return [...[...pinned, ...groups.flatMap(group => group.rows), ...singles].flatMap(({ row, rows, ended }) => [row, ...rows, ...ended]), ...unbound];
   }
   function restart() {
     tabs.length = 0;
@@ -643,7 +646,7 @@ test("offline SessionStore restore waits for the matching host grant and home", 
   const wrongAccount = s.add(null, { saved: JSON.stringify(other), label: "Private" });
   s.layout();
   assert.equal(wrongAccount.label, "Unavailable");
-  assert.deepEqual([parent.label, child.label, parent.marker], ["Work", "Review", undefined]);
+  assert.deepEqual([parent.label, child.label, parent.marker?.textContent], ["Work", "Review", "Personal"]);
   assert.ok(child.hasAttribute("nostreka-ended") && child.hasAttribute("nostreka-fold-hidden"));
   parent.removeAttribute("nostreka-folded");
   s.layout();
@@ -740,7 +743,7 @@ test("a missing lookup masks briefly without invalidating the last verified offl
   s.owner.ready = false;
   s.layout();
   assert.equal(task.label, "Tasks · 1");
-  assert.deepEqual([parent.label, child.label, parent.marker], ["Work", "Review", undefined]);
+  assert.deepEqual([parent.label, child.label, parent.marker?.textContent], ["Work", "Review", "Personal"]);
   s.catalog.threadSpaces[s.key] = null;
   s.layout();
   assert.equal(JSON.parse(parent.saved).lastPlacement, undefined);
@@ -919,7 +922,7 @@ test("disconnect and revocation have distinct sidebar lifetimes", t => {
     event("disconnected", false);
     delete catalog.threadSpaces[key];
     layout();
-    assert.deepEqual([parent.label, child.label, parent.marker], ["Work", "Review", undefined]);
+    assert.deepEqual([parent.label, child.label, parent.marker?.textContent], ["Work", "Review", "Personal"]);
     assert.equal(child.getAttribute("aria-description"), undefined);
     assert.equal(parent.hasAttribute("nostreka-offline-host"), false);
     if (revoke === "removed") {
@@ -1410,4 +1413,51 @@ test("Threads Clear only takes idle, read threads without a pending draft", () =
   delete thread.pendingBackgroundTasks;
   owner.ready = false;
   assert.equal(api.canClearThread(parent), false);
+});
+
+// Navigating a thread tab to a normal URL must leave no Space or tooltip attributes behind,
+// and looking up Space placements must not re-filter the catalog on every tab.
+test("forget removes Space and tooltip leftovers and Space lookup caches the catalog filter", () => {
+  const { api, catalog, owner, add, parent } = sidebar();
+  const spaces = [
+    { id: "personal", name: "Personal", visibleToOthers: true },
+    { id: "nostreka", name: "Nostreka", visibleToOthers: true },
+    { id: "proj", name: "App", parentId: "nostreka", visibleToOthers: true },
+  ];
+  let filters = 0;
+  const origFilter = spaces.filter.bind(spaces);
+  spaces.filter = fn => { filters++; return origFilter(fn); };
+  catalog.spaces = spaces;
+  const key2 = JSON.stringify([owner.environmentId, "bg-thread"]);
+  catalog.threadSpaces[key2] = "proj";
+  owner.threads.set("bg-thread", { id: "bg-thread", title: "Monitor", background: true, backgroundDescription: "Watching CI" });
+  const bgTab = add({ threadId: "bg-thread" });
+  api.mark(parent);
+  api.mark(bgTab);
+  bgTab.setAttribute("nostreka-show-space", "");
+  bgTab.setAttribute("nostreka-space-hidden", "");
+  bgTab.setAttribute("tooltiptext", "Monitor · Nostreka · Watching CI");
+  assert.equal(api.tabSpaceId(bgTab), "nostreka");
+  assert.equal(api.topLevelSpaces().length, 2);
+  assert.equal(filters, 1, "catalog.spaces should only be filtered once per catalog");
+
+  api.forget(bgTab);
+  for (const attr of ["nostreka-space-id", "nostreka-space-name", "nostreka-show-space", "nostreka-space-hidden", "nostreka-bg-tooltip", "tooltiptext"]) {
+    assert.equal(bgTab.hasAttribute(attr), false, attr + " should be removed by forget()");
+  }
+  assert.equal(bgTab.marker, undefined, ".nostreka-space should be removed by forget()");
+});
+
+// Dropping a thread while Tet is offline must explain that Tet must be online without crashing on the boolean flag.
+test("moveTabToSpace reports Tet offline when homeOffline is set", async () => {
+  const { api, catalog, context, parent } = sidebar();
+  catalog.spaces = [
+    { id: "personal", name: "Personal", visibleToOthers: true },
+    { id: "nostreka", name: "Nostreka", visibleToOthers: true },
+  ];
+  const notices = [];
+  context.homeOffline = true;
+  const moved = await api.moveTabToSpace(parent.ownerDocument.defaultView, parent, "nostreka", msg => notices.push(msg));
+  assert.equal(moved, false);
+  assert.deepEqual(notices, ["Tet must be online to move a thread."]);
 });

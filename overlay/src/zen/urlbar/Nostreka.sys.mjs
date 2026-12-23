@@ -353,7 +353,7 @@ function notice(tab, owner, offline) {
   const reconnect = owner && !owner.denied && !owner.ready;
   let heading = view.threadTab ? t("View unavailable", "Widok niedostępny") : file
     ? t("File unavailable", "Plik niedostępny") : t("Thread unavailable", "Wątek niedostępny");
-  if (missingDraftProject(view, owner)) heading = t("Project unavailable", "Projekt niedostępny");
+  if (missingDraftProject(view, owner)) heading = t("Folder unavailable", "Folder niedostępny");
   else if (owner?.setup) heading = t("Set up local threads", "Skonfiguruj lokalne wątki");
   else if (reconnect) heading = t(owner.name + " is offline", owner.name + " jest offline");
   else if (owner?.denied) heading = owner.account ? t("Access denied", "Brak dostępu")
@@ -371,8 +371,8 @@ function notice(tab, owner, offline) {
       (view.sealedDraft ? t("\nYour draft stays here.", "\nSzkic pozostanie tutaj.") : "");
   } else if (hasDraft) {
     text.textContent = owner?.ready
-      ? t("This project is no longer available. Copy the text into a new thread.",
-        "Ten projekt jest już niedostępny. Skopiuj tekst do nowego wątku.")
+      ? t("This folder is no longer available. Copy the text into a new thread.",
+        "Ten folder nie jest już dostępny. Skopiuj tekst do nowego wątku.")
       : t("Your draft is saved on this computer. You can edit it when the computer reconnects.",
         "Szkic jest zapisany na tym komputerze. Możesz go edytować po ponownym połączeniu z komputerem.");
   } else if (view.threadTab && owner?.ready) {
@@ -705,7 +705,7 @@ function mark(tab) {
   const description = describeThread(tab, state, thread, open, unread,
     state === "offline" && (owner?.setup ||
       (missingDraftProject(view, owner)
-        ? t("Project unavailable", "Projekt niedostępny")
+        ? t("Folder unavailable", "Folder niedostępny")
         : owner
           ? owner.name + (owner.denied ? t(" · Access denied", " · Brak dostępu") : t(" · Offline. Reconnecting…", " · Offline. Łączę ponownie…"))
           : offline ? hostName + t(" · Offline. Open Fleet to reconnect.", " · Offline. Otwórz Flotę, żeby połączyć ponownie.") : t("Computer unavailable. Open Fleet to pair.", "Komputer niedostępny. Otwórz Flotę, żeby go sparować."))));
@@ -3043,7 +3043,7 @@ async function chooseProject(owner, entry) {
     local: owner === host,
     projectId,
     worktree: thread?.worktreePath,
-    projects: [{ id: null, title: t("No project", "Bez projektu"), workspaceRoot: "" },
+    projects: [{ id: null, title: t("No folder", "Bez folderu"), workspaceRoot: "" },
       ...Array.from(owner.projects.values()).filter((p) => !p.archivedAt)],
     async choose({ id, workspaceRoot }) {
       if (!current()) throw new Error("Conversation changed");
@@ -4650,7 +4650,7 @@ function localMatches(query, win) {
         const { thread, file, owner, extraPayload } = match;
         if (thread) {
           match.createdAt = thread.createdAt;
-          const project = owner.projects.get(thread.projectId)?.title || t("No project", "Bez projektu");
+          const project = owner.projects.get(thread.projectId)?.title || t("No folder", "Bez folderu");
           extraPayload.prettyName += " · " + project;
         } else if (file) {
           const title = owner.threads.get(file.threadId)?.title || file.threadId.slice(0, 8);
@@ -4724,7 +4724,7 @@ function newThreadLabel() {
   if (owner.setup) return t("Set up local threads", "Skonfiguruj lokalne wątki");
   if (away(owner)) return owner.name + " · Offline";
   const project = projectFor(owner);
-  return owner.name + " · " + (project?.title || t("No project", "Bez projektu"));
+  return owner.name + " · " + (project?.title || t("No folder", "Bez folderu"));
 }
 
 export function conversationActions(context, win) {

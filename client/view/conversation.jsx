@@ -59,6 +59,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
   const name = tet ? "Tet" : !state.threadId && !recordKind ? t("New thread", "Nowy wątek") :
     title || t("Untitled", "Bez tytułu");
   const source = { "group-chat": "ChatGPT group chat", page: "ChatGPT page", library: "ChatGPT library" }[recordKind];
+  const folder = state.projectId ? state.project : t("No folder", "Bez folderu");
   const subtitle = lost ? connectionText(state) : tet ? state.loading && !state.quiet ? t("Connecting…", "Łączenie…") :
     state.requests.length ? t("Waiting for you", "Czeka na Ciebie") :
     state.running ? t("Working…", "Pracuję…") : t("Available", "Dostępny") : [source || host,
@@ -111,9 +112,9 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
           <Layers /><span className="truncate">{space.name}</span>
         </button>}
         {!lost && !tet && details && !recordKind && (!web || state.threadId || state.projectId) && (!state.readOnly || state.projectId) &&
-          <button className="thread-project" title={state.project + t(" · Choose project", " · Wybierz projekt")} disabled={offline || busy || !!state.parentThreadId || state.readOnly}
+          <button className="thread-project" title={folder + t(" · Choose folder", " · Wybierz folder")} disabled={offline || busy || !!state.parentThreadId || state.readOnly}
             onClick={e => run(e.currentTarget, () => request("chooseProject"))}>
-            <Folder /><span className="truncate">{state.projectId ? state.project : t("No project", "Bez projektu")}</span>
+            <Folder /><span className="truncate">{folder}</span>
           </button>}
         {state.permissions && <DraftPermissions permissions={state.permissions} disabled={offline || busy} />}
         {tet && <GuidanceButton state={state} />}

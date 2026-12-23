@@ -182,6 +182,7 @@ const hostErrors = {
   "Space not found.": "Nie znaleziono tego Space.",
   "Read-only Space.": "Ten Space jest tylko do odczytu.",
   "Project unavailable.": "Projekt jest niedostępny.",
+  "Cannot change the folder in this thread.": "W tym wątku nie można teraz zmienić folderu.",
   "Dictation is unavailable.": "Dyktowanie jest niedostępne.",
   "Browser access ended.": "Dostęp do przeglądarki wygasł.",
   "This remote tab has expired.": "Ta zdalna karta wygasła.",

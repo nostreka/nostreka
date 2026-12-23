@@ -2364,7 +2364,6 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
           push(v);
           fail(409, "This model or option is unavailable.");
         }
-        if (params.preview) return { choice, currentModel: view.currentModel };
         v.choice = choice;
         push(v);
         return choice;

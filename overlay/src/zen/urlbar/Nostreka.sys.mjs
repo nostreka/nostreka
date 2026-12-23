@@ -1309,7 +1309,6 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return [...ids];
     }
     case "chooseModel": {
-      if (params.preview) return call(method, params);
       const choice = await call(method, params);
       if (!valid(entry)) throw new Error("View changed");
       if (params.autoTier) {

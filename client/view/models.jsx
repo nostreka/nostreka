@@ -371,7 +371,6 @@ function Picker({ state, start, show, choose, dismiss }) {
     if (threadId) setTab(id);
     else choose({ autoTier: id }, true);
   }
-  const [preview, setPreview] = useState(null);
   const [loading, setLoading] = useState(false);
   const box = useRef(null);
   const [settings, setSettings] = useState(false);
@@ -379,17 +378,10 @@ function Picker({ state, start, show, choose, dismiss }) {
     if (loading) return false;
     setLoading(true);
     try {
-      const options = preview?.choice?.id === id ? preview.choice.options :
-        option && offered.currentModel?.auto ? tier?.winner?.options : undefined;
-      const next = await request("chooseModel", { id, options, option, preview: true });
-      setPreview(next);
-      return true;
-    } catch (error) {
-      report(error);
-      return false;
+      const options = option && state.currentModel?.auto ? tier?.winner?.options : undefined;
+      return await choose({ id, options, option }, true);
     } finally { setLoading(false); }
   }
-  const offered = preview ? { ...state, currentModel: preview.currentModel } : state;
   const mode = modes[state.workspace?.runtimeMode];
   useLayoutEffect(() => {
     const popup = box.current;
@@ -451,23 +443,18 @@ function Picker({ state, start, show, choose, dismiss }) {
     {!details && tier ? <AutoModels state={state} tier={tier} selectTier={selectTier} choose={choose}
       more={() => show("model")} dismiss={dismiss} /> :
       !details ? <ChatModes state={state} choose={choose} more={() => show("model")} /> : settings ? <ModeSettings state={state} choose={choose} /> :
-      <ModelPickerContent loading={loading} state={offered} choose={pick} box={box} />}
+      <ModelPickerContent loading={loading} state={state} choose={pick} box={box} />}
     {details && <div className="model-bar row">
       {!autoRouting && state.chatModes?.length > 0 && <button disabled={loading} onClick={() => setSettings(!settings)}>
         {settings ? <><ChevronLeft />{t("Models", "Modele")}</> : <><Settings2 />{t("Customize modes", "Dostosuj tryby")}</>}</button>}
       {!settings && <>
-        <Speed loading={loading} current={offered.currentModel} choose={pick} />
+        {(tier || state.chatModes?.length > 0) && <button disabled={loading} onClick={() => show("modes")}>
+          <ChevronLeft />{tier ? "Auto · " + tierLabels[tier.id] : t("Modes", "Tryby") + (state.chatMode ? " · " + labels[state.chatMode] : "")}</button>}
+        <Speed loading={loading} current={state.currentModel} choose={pick} />
         {state.modelId && <button className="reset-model" disabled={loading} onClick={() => pick("")}>
           {state.threadId ? t("Use thread model", "Użyj modelu wątku") : autoRouting ? t("Use Auto", "Użyj Auto") : t("Reset selection", "Cofnij wybór")}</button>}
         {mode && <span className="runtime row"><Lock />{mode}</span>}
       </>}
-    </div>}
-    {details && !settings && <div className="model-commit row">
-      {(tier || state.chatModes?.length > 0) && <button disabled={loading} onClick={() => { show("modes"); setPreview(null); }}>
-        <ChevronLeft />{tier ? "Auto · " + tierLabels[tier.id] : t("Modes", "Tryby") + (state.chatMode ? " · " + labels[state.chatMode] : "")}</button>}
-      <button onClick={() => dismiss(true)}>{t("Cancel", "Anuluj")}</button>
-      <button className="primary" disabled={loading || !preview || !offered.currentModel?.available}
-        onClick={() => choose(preview.choice || { id: "" })}>{loading ? t("Loading…", "Wczytywanie…") : t("Apply", "Zastosuj")}</button>
     </div>}
   </section>;
 }

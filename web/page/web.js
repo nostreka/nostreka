@@ -1542,7 +1542,6 @@ bind(async (method, params) => {
       return [...ids];
     }
     case "chooseModel": {
-      if (params.preview) return call(method, params);
       if (params.autoTier) {
         const result = await call(method, params);
         localStorage.setItem(autoTiersKey(current.environmentId), JSON.stringify(result.autoTiers || {}));

@@ -563,7 +563,7 @@ export function transcript(projection, environmentId, subject) {
     thread.handoff?.state === "departing" || thread.handoff?.state === "departed";
   return {
     messages, workLog, requests: [...pendingRequests(projection), ...pendingCards(projection)], running: Boolean(run),
-    backgroundWork: background?.length ? { description: background.find(task => task.description)?.description } : undefined,
+    backgroundWork: background?.length ? { description: background.find(task => task.kind !== "command" && task.description)?.description } : undefined,
     latestRun: latest && { id: latest.id, status: latest.status },
     activeTurn: run && { id: run.id, messageId: run.userMessageId, startedAt: start && iso(start) },
     steerRunId: run?.status === "running" || run?.status === "waiting" ? run.id : undefined,

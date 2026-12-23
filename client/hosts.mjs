@@ -11,6 +11,7 @@ import { browserTabs, serveTabs } from "./browser.mjs";
 import { threadTabs } from "./thread-tabs.mjs";
 import { deviceScreenshot, openMedia } from "../shared/media.mjs";
 import { bindThreadReads, readResource } from "./thread-read.mjs";
+import { backgroundCommands } from "./background-commands.mjs";
 import { answerText } from "./transcript.mjs";
 import { connectHost, fail, online } from "../shared/seszat.mjs";
 
@@ -146,10 +147,12 @@ function summary(thread, host, workState) {
     runningSubagentCount, unread: reply > time(personal?.lastVisitedAt),
     pendingRuntimeRequest: !!pendingRuntimeRequest,
     workState,
-    ...(tasks.length && { holdsCompletion: tasks.some(holdsCompletion) }),
+    ...(tasks.length && { holdsCompletion: tasks.some(holdsCompletion), hasPendingAgents: tasks.some(t => t.kind === "subagent") }),
+    backgroundCommands: threadDrivenBy(thread, viewer(host)) && !thread.applicationAgent
+      ? backgroundCommands(thread) : undefined,
     pendingBackgroundTasks: tasks.length ? [true] : [],
     ...(workState === "background" && { lastRunEnded: time(thread.latestRunCompletedAt) }),
-    ...(personalWork && { backgroundDescription: tasks.find(t => t.description &&
+    ...(personalWork && { backgroundDescription: tasks.find(t => t.kind !== "command" && t.description &&
       (!workState || holdsCompletion(t)))?.description }),
     nested: !!(thread.delegatedFrom || thread.lineage?.relationshipToParent === "subagent" ||
       thread.lineage?.sideChat || thread.lineage?.workflowStep),

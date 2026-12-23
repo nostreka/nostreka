@@ -118,7 +118,7 @@ test("work left running after a turn stays visible until a new turn starts", () 
     providerThreads: [{ appThreadId: thread.id, pendingBackgroundTasks: [{ taskId: "ci", kind: "command", description: "Wait for CI" }] },
       { appThreadId: "helper", pendingBackgroundTasks: [{ taskId: "other", description: "Other" }] }] }, "host");
   assert.equal(view().running, false);
-  assert.deepEqual(view().backgroundWork, { description: "Wait for CI" });
+  assert.deepEqual(view().backgroundWork, { description: undefined }, "command arguments stay private");
   runs.push({ id: "next", threadId: thread.id, status: "running" });
   assert.equal(view().backgroundWork, undefined);
 });

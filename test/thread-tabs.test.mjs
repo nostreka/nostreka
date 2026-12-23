@@ -4,6 +4,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { setImmediate } from "node:timers/promises";
+import { backgroundCommands, controlCommand } from "../client/background-commands.mjs";
 import { threadStates } from "../build/seszat/client/hosts.mjs";
 import { threadTabs } from "../build/seszat/client/thread-tabs.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
@@ -34,7 +35,7 @@ function sidebar(restored = new Promise(() => {})) {
   context.allHosts = () => [...remotes.values()];
   context.createTetBrowser = runInNewContext(chrome("Tet") + "\ncreateTetBrowser");
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, viewFor, mark, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
-    " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, canStopOnSettle, canClearThread, showWork, refreshWork, tetView, persist, sessions," +
+    " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, canStopOnSettle, canClearThread, clearThread, closeSettled, showWork, refreshWork, tetView, persist, sessions," +
     " handle, bound, page, release, threadTabDescriptor, decorateState," +
     " sharedReference, sharedDestination, bindReference, canAutoOpenThread })", context);
   const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
@@ -477,6 +478,91 @@ test("background work waits for placement and only opens a helper after Add to C
   api.refreshWork(catalog);
   assert.deepEqual(opened.map(tab => api.viewFor(tab).threadId), ["ordinary", "review"]);
   assert.ok(layout().includes(opened[1]));
+});
+
+// Closing, including bulk Clear, must never interrupt a sibling command or lose Undo after both exit.
+test("a completed thread keeps its own commands through close, disconnect and individual stop", async () => {
+  const { api, context, owner, parent, node } = sidebar();
+  const thread = owner.threads.get("parent");
+  const win = parent.ownerDocument.defaultView;
+  const task = taskId => ({ kind: "command", runId: "done", taskId, description: "node --private argument" });
+  const other = { id: "other", backgroundCommands: [task("c")] };
+  owner.threads.set(other.id, other);
+  const calls = [];
+  owner.config = { environment: { capabilities: { backgroundCommand: true } } };
+  owner.client = { rpc(method, params) {
+    calls.push({ method, ...params });
+    return { status: "stopped" };
+  } };
+  const query = parent.querySelector;
+  let badge;
+  parent.querySelector = selector => selector === ".nostreka-commands" ? badge :
+    selector === ".tab-label-container" ? { after(button) { badge = button; } } : query(selector);
+  parent.ownerDocument.createElementNS = () => ({ remove() { badge = undefined; } });
+  const update = tasks => {
+    thread.pendingBackgroundTasks = tasks;
+    thread.holdsCompletion = false;
+    thread.workState = "";
+    thread.backgroundCommands = backgroundCommands(thread);
+    api.mark(parent);
+  };
+  update([task("a"), task("b"), { kind: "monitor", taskId: "pull-request-watch:ci" },
+    { ...task("c"), sourceThreadId: "other" }]);
+  assert.equal(badge.textContent, "2 in background");
+  assert.doesNotMatch(JSON.stringify(thread.backgroundCommands), /private|argument/);
+  badge.onclick({ stopPropagation() {} });
+  assert.equal(api.viewFor(parent).showCommands, true);
+  assert.equal(api.canClearThread(parent), false);
+  assert.equal(api.holdClose(parent, {}), true);
+  thread.pendingRuntimeRequest = true;
+  assert.equal(api.holdClose(parent, {}), true);
+  thread.pendingRuntimeRequest = false;
+  assert.ok(api.canStopOnSettle(thread), "the menu can still settle unsupported commands");
+  parent.closeButton = node();
+  for (const [object, key, value] of [[owner, "ready", false], [thread, "readOnly", true], [thread, "recipient", true]]) {
+    const previous = object[key];
+    api.mark(parent);
+    object[key] = value;
+    api.mark(parent);
+    assert.equal(api.holdClose(parent, {}), false, key);
+    assert.equal(parent.closeButton.hasAttribute("aria-disabled"), false);
+    assert.equal(badge.textContent, "2 in background");
+    object[key] = previous;
+  }
+  const stop = taskId => controlCommand(owner, thread, { action: "stop", runId: "done", taskId, pid: 3 });
+  assert.equal((await stop("c")).status, "finished");
+  assert.equal((await stop("a")).status, "stopped");
+  update([task("b")]);
+  assert.equal(badge.textContent, "1 in background");
+  assert.equal((await stop("a")).status, "finished");
+  assert.deepEqual(calls, [{ method: "orchestration.backgroundCommand", action: "stop",
+    threadId: "parent", runId: "done", taskId: "a" }]);
+  update([]);
+  assert.equal(badge, undefined);
+  assert.equal(other.backgroundCommands.length, 1);
+  thread.runningSubagentCount = 1;
+  api.mark(parent);
+  assert.equal(api.holdClose(parent, {}), true);
+  assert.equal(parent.closeButton.getAttribute("tooltiptext"), "Agents are still working");
+  thread.runningSubagentCount = 0;
+  api.mark(parent);
+  win.gBrowser.selectedTab = {};
+  parent.id = "parent-tab";
+  let undo, restored;
+  const actions = [];
+  context.endBrowserAccess = () => {};
+  context.dispatch = async (_, command) => { actions.push(command.type); };
+  context.showUndo = (_, action) => { undo = action; };
+  Object.assign(context.SessionStore, { getTabState: () => "{}",
+    getClosedTabDataForWindow: () => [{ state: { zenSyncId: parent.id }, closedId: 1 }],
+    undoCloseById(id) { restored = id; return true; } });
+  api.clearThread(win, parent);
+  assert.deepEqual(actions, ["thread.settle"]);
+  thread.settledAt = "now";
+  api.closeSettled(owner, thread);
+  await undo();
+  assert.equal(restored, 1);
+  assert.deepEqual(actions, ["thread.settle", "thread.unsettle"]);
 });
 
 // Opening a helper explicitly or restoring it must preserve the draft without adding the thread or settling it on close.

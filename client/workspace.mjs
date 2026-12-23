@@ -14,6 +14,7 @@ import { chunkSize } from "./space-download.mjs";
 import { connectHome, followContact, spaceFileMethods, spaceFileReads, tetRequest } from "./home.mjs";
 import { allowedModes, inspect, modelLabel } from "./inspection.mjs";
 import { follow } from "./thread.mjs";
+import { controlCommand } from "./background-commands.mjs";
 import { goalControls, threadCommands } from "./thread-status.mjs";
 import { matchMediaTab, openDevice } from "./thread-tabs.mjs";
 import { closeRemoteTab, remoteViewer } from "./browser-service.mjs";
@@ -680,7 +681,11 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     }
     const projectId = v.ref && live.projectId !== undefined ? live.projectId : v.projectId;
     const chosen = choiceFor(v, host);
+    const commandRow = v.mode === "thread" && !v.threadTab && v.ref && granted(host) &&
+      host.threads.get(v.ref.threadId);
+    v.lastCommands = commandRow?.backgroundCommands;
     return {
+      backgroundCommands: v.lastCommands, commandAccess: !!owner,
       ...live, ...v.panel, inspectable: inspectable || connectedTab, workLog: inspectable ? live.workLog : undefined, canFork: owner,
       pullRequests: v.mode === "thread" && !v.threadTab ? current?.pullRequests : undefined,
       threadTabs, threadTab: v.threadTab, parentThreadId: v.parentThreadId, nativeTabs: !!native, jobThreads: jobThreads || undefined,
@@ -1239,7 +1244,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       if (!updates || !host.ready || removed.length || updates.some(row => row.parentId === v.ref?.threadId))
         void readChildApprovals(v, host);
       if (!updates || !host.ready || removed.length || (v.mode !== "spaces" && !updates.length) ||
-          updates.some(row => row.id === v.ref?.threadId && (row.tabs !== v.lastTabs || row.pullRequests !== v.lastPullRequests)) ||
+          updates.some(row => row.id === v.ref?.threadId && (row.tabs !== v.lastTabs || row.pullRequests !== v.lastPullRequests || row.backgroundCommands !== v.lastCommands)) ||
           v.lastSuggestion !== v.stream?.promptSuggestion()) push(v);
     }
     if (!updates || removed.length || updates.some(row => row.settledAt || row.archivedAt ||
@@ -2327,6 +2332,12 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
           .filter(skill => skill.userInvocable === false).map(skill => skill.name));
         return skills.filter(skill => skill.enabled && skill.providers.includes(instanceId) && !agentOnly.has(skill.name))
           .map(({ name, description }) => ({ name, description: description?.slice(0, 300) }));
+      }
+      case "backgroundCommand": {
+        const host = online(hosts, v.environmentId);
+        if (v.mode !== "thread" || !ownsConversation(v, host) || params.threadId !== v.ref.threadId)
+          fail(403, "Conversation unavailable.");
+        return controlCommand(host, host.threads.get(v.ref.threadId), params, signal);
       }
       case "threadCommand": {
         const { goal, commands } = state(v);

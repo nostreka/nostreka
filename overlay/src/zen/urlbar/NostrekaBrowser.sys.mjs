@@ -10,6 +10,9 @@ import { polish as pl } from "./NostrekaLanguage.sys.mjs";
 import { host, allHosts, hostFor, broker } from "./NostrekaHost.sys.mjs";
 import { devServerURI, isDevServerURI, releaseDevServer } from "./NostrekaDevServer.sys.mjs";
 import { diagnose, supportsDiagnostic } from "./NostrekaDiagnostics.sys.mjs";
+import { cancelPicker, forgetFiles, holdPickers, pagePicker, uploadStep } from "./NostrekaFiles.sys.mjs";
+import { downloadStep, finishedDownloads, watchDownloads } from "./NostrekaFiles.sys.mjs";
+import { answerPrompt, holdPrompts, pageQuestion, showPrompt, untilQuestion } from "./NostrekaPrompts.sys.mjs";
 
 ChromeUtils.registerWindowActor("NostrekaPage", {
   parent: { esModuleURI: "resource:///modules/NostrekaBrowser.sys.mjs" },
@@ -114,9 +117,11 @@ function reachable(item, actor) {
   while (win?.isCurrentGlobal && win !== top) win = win.parentWindowContext;
   return !!win?.isCurrentGlobal;
 }
-const failure = (tag = "PreviewAutomationControlInterruptedError") => {
-  throw Object.assign(new Error("Page unavailable"), { tag });
+// The reason tells an agent what to do next. It is one of Seszat's PreviewAutomationControlReason values.
+const failure = (detail = "interrupted", tag = "PreviewAutomationControlInterruptedError", message = "Page unavailable.") => {
+  throw Object.assign(new Error(message), { tag, detail });
 };
+const notSupported = message => failure(null, "PreviewAutomationUnsupportedClientError", message);
 
 export class NostrekaPageParent extends JSWindowActorParent {
   receiveMessage({ name, data }) {
@@ -288,15 +293,7 @@ function showControls(item) {
 }
 
 function stopActor(item) {
-  const context = item.tab.linkedBrowser?.browsingContext;
-  if (item.previousScheme !== undefined) {
-    if (context && !context.isDiscarded) {
-      try { context.prefersColorSchemeOverride = item.previousScheme; }
-      catch { /* The browsing context may have been replaced during navigation. */ }
-    }
-    delete item.previousScheme;
-  }
-  for (const finish of item.waiters ?? []) finish();
+  for (const waiter of item.waiters ?? []) waiter.finish();
   const { actor, frames, id } = item;
   item.actor = null;
   item.frames = new Map();
@@ -322,12 +319,34 @@ function renew(item, changes = {}) {
   pages.delete(item.id);
   const next = {
     ...item, id: uuid(), since: Date.now(), generation: item.generation + 1,
-    frames: new Map(), pending: false, waiters: null, bound: null, checkpoint: null, needsSnapshot: true, ...changes,
+    frames: new Map(), pending: false, waiters: null, bound: null, checkpoint: null, page: null, ...changes,
   };
   pages.set(next.id, next);
   byTab.set(next.tab, next);
+  if (next.held || !next.control) handBack(next.tab.linkedBrowser);
+  else if (!attached(next)) {
+    // Between turns no agent answers a question, so the person who looks at the page can. In the
+    // background it waits, because a dialog there would take the keyboard from the person.
+    resetPage(next.tab.linkedBrowser);
+    if (onScreen(next.tab)) showPrompt(next.tab.linkedBrowser);
+  }
+  updatePickers();
   return { next, stopped };
 }
+
+// The person gets the page as they left it: its question, its size and no request for the agent's files.
+function handBack(browser, closing) {
+  showPrompt(browser, closing);
+  resetPage(browser);
+}
+function resetPage(browser) {
+  cancelPicker(browser);
+  setSize(browser);
+  if (recolored.delete(browser)) setScheme(browser, "none");
+}
+const updatePickers = () => holdPickers(operated, pages.values().some(item => item.control && !item.held && attached(item)));
+const onScreen = tab => tab.selected || (!!tab.splitView && !!tab.group &&
+  tab.group === tab.ownerDocument.defaultView.gBrowser.selectedTab.group);
 
 function setControl(item, control) {
   if (!retained(item) || item.held || item.control === control) return;
@@ -391,12 +410,14 @@ function resumePrivate(item) {
   syncGroup(item.group);
 }
 
-function release(item) {
+function release(item, closing = false) {
   if (!pages.delete(item.id)) return;
   releaseDevServer(item);
   const { tab } = item;
   byTab.delete(tab);
   stopActor(item);
+  handBack(tab.linkedBrowser, tab.closing || closing);
+  updatePickers();
   item.bar?.remove();
   blockInput(item, false);
   if (following.get(item.parent) === tab) following.delete(item.parent);
@@ -414,9 +435,9 @@ function endGroup(group, settled = false) {
   if (!groups.delete(group)) return;
   cancelConnection(group);
   for (const item of members(group)) {
-    release(item);
-    if (settled && !item.personal && !item.held && item.control)
-      item.tab.ownerDocument.defaultView.gBrowser.removeTab(item.tab, { animate: false });
+    const closing = settled && !item.personal && !item.held && item.control;
+    release(item, closing);
+    if (closing) item.tab.ownerDocument.defaultView.gBrowser.removeTab(item.tab, { animate: false, skipPermitUnload: true });
   }
 }
 
@@ -441,9 +462,10 @@ function grant(parent, tab, control, group, session, personal = false) {
       parent.ownerDocument !== tab.ownerDocument) failure();
   const item = { id: uuid(), since: Date.now(), generation: 1, parent, tab,
     container: tab.userContextId, threadId, control, group, session, owner, personal,
-    frames: new Map(), needsSnapshot: personal, account: owner.account };
+    frames: new Map(), account: owner.account };
   byTab.set(tab, item);
   pages.set(item.id, item);
+  updatePickers();
   parent.removeAttribute("nostreka-folded");
   tab.setAttribute("nostreka-child", "true");
   refreshSyncedChildren(tab);
@@ -474,6 +496,7 @@ function suspend(group) {
 function activate(group, browserId) {
   group.browserId = browserId;
   group.connecting = undefined;
+  updatePickers();
   for (const item of members(group)) {
     if (live(item)) bindCurrent(item);
   }
@@ -496,6 +519,7 @@ async function checkpoint(item) {
     return;
   }
   item.checkpoint = false;
+  updatePickers();
   if (live(item)) bindCurrent(item);
   showControls(item);
 }
@@ -606,12 +630,11 @@ function openDevServer(item, target, deadline) {
 
 function navigate(item, uri, deadline, devServer = false) {
   if (!uri || !attached(item) || item.held || (item.personal && isDevServerURI(uri))) failure();
-  if (item.personal && item.origin && !item.control) failure();
   stopActor(item);
-  item.needsSnapshot = true;
+  item.page = null;
   if (!devServer && item.devServerTarget) releaseDevServer(item);
+  item.navigation = { uri, deadline, origin: item.origin };
   item.origin = uri.prePath;
-  item.navigation = { uri, deadline };
   try {
     item.tab.linkedBrowser.loadURI(uri, {
       triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({
@@ -620,6 +643,7 @@ function navigate(item, uri, deadline, devServer = false) {
       loadFlags: Ci.nsIWebNavigation.LOAD_FLAGS_DISALLOW_INHERIT_PRINCIPAL,
     });
   } catch (error) {
+    item.origin = item.navigation.origin;
     item.navigation = null;
     throw error;
   }
@@ -687,13 +711,13 @@ function describe(item, session) {
     url: visibleURL(item, uri),
     owner: control ? "agent" : "human",
     ownedByCaller,
-    visible:
-      tab.selected ||
-      (!!tab.splitView &&
-        !!tab.group &&
-        tab.group === tab.ownerDocument.defaultView.gBrowser.selectedTab.group),
+    ...(item.opener && byTab.has(item.opener) && { openerTabId: byTab.get(item.opener).id }),
+    visible: onScreen(tab),
   };
 }
+
+// The browser does not know the card fields of a page, so a title never shows a number that long.
+const maskDigits = title => title.replace(/\d(?:[\s-]*\d){11,}/g, number => number.replace(/\d/g, "•"));
 
 function status(item, list, session, group) {
   if ((item && !live(item)) || (group && (!current(group)))) failure();
@@ -706,8 +730,10 @@ function status(item, list, session, group) {
     visible: active?.visible ?? false,
     tabId: active?.tabId ?? null,
     url: active?.url ?? null,
-    title: active?.url ? browser.contentTitle : null,
+    title: active?.url ? maskDigits(browser.contentTitle || "") : null,
     loading: !!(pendingNavigation(item) || browser?.webProgress?.isLoadingDocument),
+    ...(item?.control && { scene: { dialog: pageQuestion(browser), picker: pagePicker(browser) },
+      transfers: finishedDownloads(group) }),
     ...(active && {
       control: { owner: active.owner, ownedByCaller: active.ownedByCaller, generation: item.generation },
     }),
@@ -739,8 +765,12 @@ function bind(item) {
   return item.bound;
 }
 
-const sendGrant = (item, actor) => actor.sendQuery("Grant",
-  { id: item.id, since: item.since, control: item.control, isolated: !item.personal });
+const bases = new WeakMap();
+function sendGrant(item, actor) {
+  bases.set(actor, ++documents);
+  return actor.sendQuery("Grant", { id: item.id, since: item.since, control: item.control, isolated: !item.personal,
+    base: documents * frameIds });
+}
 
 function bindCurrent(item) {
   try {
@@ -750,8 +780,15 @@ function bindCurrent(item) {
   }
 }
 
+// Every handover gives the tab a new handle. The current one tells why the old one ended.
+function handedOver({ tab }) {
+  const item = byTab.get(tab);
+  failure(item && (item.held || !item.control) ? "humanControl" : item ? "interrupted" : "closed");
+}
+
 function checkActor(item, actor) {
-  if (!live(item) || !reachable(item, actor)) failure();
+  if (!live(item)) handedOver(item);
+  if (!reachable(item, actor)) failure("targetChanged");
 }
 
 // A frame may show another site, a sandboxed page or a document written by its parent.
@@ -774,10 +811,25 @@ function readableFrame(item, win) {
 const childWindow = (actor, id) =>
   actor.manager?.browsingContext.children.find(child => child.id === id)?.currentWindowGlobal;
 
-const maxFrames = 24;
-const fullRoom = { controls: 150, options: 20000, text: 20000 };
+// The controls of every granted document are numbered in a range of its own.
+const frameIds = 2 ** 32;
+let documents = 0;
+const maxControls = 130;
+const refused = reason => ({ refused: reason });
+const run = (item, actor, request) => actor.sendQuery("Run", { id: item.id, request });
+// Whether points of a frame are really visible there, or the frame itself with enter.
+const inFrame = (item, actor, frame, points, enter = false) =>
+  actor.sendQuery("Frame", { id: item.id, frame, points, enter });
+const inReadingOrder = (a, b) => a.v - b.v || a.x - b.x;
 
-async function readFrame(item, win, room) {
+function firstControls(controls) {
+  const named = controls.filter(c => !c.unnamed).sort(inReadingOrder).slice(0, maxControls);
+  const unnamed = controls.filter(c => c.unnamed).sort(inReadingOrder).slice(0, maxControls - named.length);
+  return named.concat(unnamed).sort(inReadingOrder);
+}
+
+async function readFrame(item, page, parent, frame, route) {
+  const win = childWindow(parent, frame.id);
   const id = win.innerWindowId;
   let actor = item.frames.get(id);
   if (!actor) {
@@ -785,140 +837,303 @@ async function readFrame(item, win, room) {
     item.frames.set(id, actor);
     if (!await sendGrant(item, actor)) return null;
   }
-  return actor.sendQuery("snapshot", { id: item.id, room });
+  const state = await run(item, actor, { op: "map", thread: true, clip: frame.clip, options: page.options,
+    context: frame.id, rev: id, wanted: page.wanted });
+  if (!state || !reachable(item, actor)) return null;
+  const path = [...route, { frame, parent, actor, rev: state.rev, y: state.y }];
+  page.routes.set(bases.get(actor), path);
+  page.read.add(id);
+  page.options = state.optionsLeft;
+  await addFrames(item, page, actor, state, path);
+  return state;
 }
 
-// Add the frames below the page. One that is slow, replaced or closed is left out
+// Add the frames below a document. One that is slow, replaced or closed is left out
 // without failing the whole snapshot.
-async function addFrames(item, top, { page, frames }, deadline) {
-  const text = [page.visibleText], tree = [page.accessibilityTree];
-  const queue = frames.map(frame => [top, frame]);
-  const read = new Set();
-  let room = fullRoom;
-  for (let count = 0; queue.length && count < maxFrames; count++) {
-    const [parent, { id, name }] = queue.shift();
-    const win = childWindow(parent, id);
-    if (!readableFrame(item, win)) continue;
+async function addFrames(item, page, parent, state, route = []) {
+  // Nobody knows what a frame shows that was not read, so a screenshot leaves it out as well.
+  const cover = ({ x, v, sx, sy, width, height }) => state.covered.push([x, v, width * sx, height * sy]);
+  for (const frame of state.frames) {
+    if (route.length === 4 || !page.frames || !readableFrame(item, childWindow(parent, frame.id))) {
+      cover(frame);
+      continue;
+    }
+    page.frames--;
     let timer;
     const timeout = new Promise(resolve => {
-      timer = setTimeout(resolve, Math.max(0, Math.min(2000, (deadline - Date.now()) / 2)));
+      timer = setTimeout(resolve, Math.max(0, Math.min(2000, (page.deadline - Date.now()) / 2)));
     });
-    const state = await Promise.race([readFrame(item, win, room).catch(() => null), timeout]);
+    const child = await Promise.race([readFrame(item, page, parent, frame, route).catch(() => null), timeout]);
     clearTimeout(timer);
-    checkActor(item, top);
-    const actor = item.frames.get(win.innerWindowId);
-    if (!state || !actor || !reachable(item, actor)) continue;
-    read.add(win.innerWindowId);
-    room = state.room;
-    queue.unshift(...state.frames.map(frame => [actor, frame]));
-    const { documentPrincipal: principal } = win;
-    const label = `frame ${JSON.stringify(name)} ` +
-      (principal.isContentPrincipal ? principal.originNoSuffix : "sandboxed");
-    if (state.page.visibleText) text.push(`[${label}]\n${state.page.visibleText}`);
-    if (state.page.accessibilityTree) tree.push(`${label}:\n${state.page.accessibilityTree}`);
+    if (!child) {
+      cover(frame);
+      continue;
+    }
+    const entries = [...child.controls, ...child.text];
+    const points = entries.map(({ x, v }) => [Math.round(frame.x + x * frame.sx), Math.round(frame.v + v * frame.sy)]);
+    const shown = await inFrame(item, parent, frame, points).catch(() => null);
+    if (!shown) {
+      cover(frame);
+      continue;
+    }
+    state.found ||= child.found;
+    for (const [x, v, w, h] of child.covered)
+      state.covered.push([frame.x + x * frame.sx, frame.v + v * frame.sy, w * frame.sx, h * frame.sy]);
+    entries.forEach((entry, i) => {
+      if (!shown[i]) return;
+      const [x, v] = points[i];
+      if (!("text" in entry)) state.controls.push({ ...entry, x, v });
+      else if (route.length) state.text.push({ ...entry, x, v });
+      else state.text = (state.text + " " + entry.text).trimStart().slice(0, 12000);
+    });
   }
+  state.controls = firstControls(state.controls);
+}
+
+async function readPage(item, wanted, deadline) {
+  const top = item.actor;
+  const state = await run(item, top, { op: "map", previous: top.manager.innerWindowId, thread: true, wanted });
+  checkActor(item, top);
+  if (!state) failure("targetChanged");
+  const page = { rev: state.rev, routes: new Map([[bases.get(top), []]]), points: new Map(), read: new Set(),
+    frames: 12, options: state.optionsLeft, wanted, deadline };
+  await addFrames(item, page, top, state);
+  checkActor(item, top);
   // A frame missing from this snapshot must not keep an older grant.
   for (const [id, actor] of item.frames) {
-    if (read.has(id)) continue;
+    if (page.read.has(id)) continue;
     item.frames.delete(id);
     stopFrame(actor, item.id);
   }
-  return { ...page, visibleText: text.filter(Boolean).join("\n\n"),
-    accessibilityTree: tree.filter(Boolean).join("\n") };
+  for (const control of state.controls) {
+    page.points.set(control.id, [control.x, control.v]);
+    if (control.unnamed) control.name += ` (${control.x}, ${control.v})`;
+  }
+  item.page = page;
+  return state;
 }
 
-// References start with the id of the document that issued them.
-function actorFor(item, locator) {
-  const id = /^(?:aria-ref=)?e(\d+)-\d+$/.exec(locator)?.[1];
-  const actor = item.frames.get(Number(id)) ?? item.actor;
-  if (!reachable(item, actor)) failure("PreviewAutomationInvalidSelectorError");
-  return actor;
+// A page may replace its document while it answers. The input has arrived by then.
+async function send(item, actor, q) {
+  const result = await run(item, actor, q).catch(error => {
+    if (actor.manager?.isCurrentGlobal) throw error;
+    return {};
+  });
+  if (item.tab.closing || !item.tab.isConnected) failure(null, "PreviewAutomationExecutionError",
+    "This tab closed during the action, as a finished sign-in window does. The action may have worked. Read preview_status before repeating it.");
+  // The next page may be loading already. That does not end the agent's control.
+  if (!attached(item) || item.held) handedOver(item);
+  return result ?? refused("changed");
 }
 
-async function act(item, operation, input) {
-  let actor = operation === "press" ? item.actor : actorFor(item, input.locator);
-  for (;;) {
-    const result = await actor.sendQuery(operation, { id: item.id, input });
-    if (!live(item)) failure();
-    if (operation !== "press" || !result?.frame) return result;
-    // The focused element is a frame, so the key belongs to the document inside it.
-    actor = item.frames.get(childWindow(actor, result.frame)?.innerWindowId);
-    if (!actor || !reachable(item, actor)) return null;
+// Counts the sizes of a page. A position belongs to the size it was read in.
+function shapeOf(item, size) {
+  const [width, height, density] = size ?? item.shape?.size ?? [];
+  const last = item.shape;
+  if (!last || last.size[0] !== width || last.size[1] !== height || last.size[2] !== density)
+    item.shape = { count: (last?.count ?? 0) + 1, size: [width, height, density] };
+  return item.shape.count;
+}
+
+// Linux keeps the words somebody selected last for the middle mouse button. An agent that selects
+// text must not replace the person's.
+const { clipboard } = Services;
+function selectedWords() {
+  if (!clipboard.isClipboardTypeSupported(clipboard.kSelectionClipboard)) return null;
+  const data = Cc["@mozilla.org/widget/transferable;1"].createInstance(Ci.nsITransferable);
+  data.init(null);
+  data.addDataFlavor("text/plain");
+  try {
+    clipboard.getData(data, clipboard.kSelectionClipboard);
+    const words = {};
+    data.getTransferData("text/plain", words);
+    return words.value.QueryInterface(Ci.nsISupportsString).data;
+  } catch {
+    return null;
+  }
+}
+async function keepSelectedWords(q, work) {
+  if (q.op !== "mouseDrag" && !(q.clickCount > 1) && !q.shift && q.key?.toLowerCase() !== "a") return work();
+  const words = selectedWords();
+  try {
+    return await work();
+  } finally {
+    if (words && selectedWords() !== words) Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper)
+      .copyStringToClipboard(words, clipboard.kSelectionClipboard);
   }
 }
 
-async function snapshot(item, actor, input, deadline) {
-  if (input.pixelsRequired === true && item.personal) failure();
+async function operate(item, q) {
+  const { page, actor: top } = item;
+  if (page?.rev !== q.rev) return refused("changed");
+  if (["hover", "point", "mouseDrag", "wheel"].includes(q.op)) {
+    const state = await send(item, top, { op: "state" });
+    if (state.rev !== q.rev) return refused("changed");
+    // A snapshot is as old as its scroll position and its size.
+    if (Math.abs(q.y - state.y) > 0.25 || (q.shape !== undefined && q.shape !== shapeOf(item, state.size)))
+      return refused("moved");
+  }
+  const route = q.id ? page.routes.get(Math.floor(q.id / frameIds)) : null;
+  const point = page.points.get(q.id);
+  if (q.id && (!route || (route.length && !point))) return refused("moved");
+  if (route?.length && q.x === undefined) q = { ...q, x: point[0], v: point[1] };
+  const within = ({ clip: [left, top, right, bottom] }, x, v) => x >= left && x < right && v >= top && v < bottom;
+  // Every document on the way must still show the next one at this point. A bare
+  // point leads through the frames that are there.
+  const dispatch = async (actor, command, depth = 0) => {
+    const steps = route ? route.slice(depth, depth + 1) : command.x === undefined ? []
+      : Array.from(page.routes.values(), path => path.at(-1)).filter(step => step?.parent === actor);
+    for (const { frame, parent, actor: inner, rev, y } of steps) {
+      const local = (x, v) => [(x - frame.x) / frame.sx, (v - frame.v) / frame.sy];
+      const [x, v] = local(command.x, command.v);
+      const points = [[command.x, command.v]];
+      const [endX, endY] = "endX" in command ? local(command.endX, command.endY) : [];
+      if ("endX" in command) points.push([command.endX, command.endY]);
+      // A frame somewhere else on the page may change without getting in the way.
+      if (!within(frame, x, v) || (points[1] && !within(frame, endX, endY))) continue;
+      if (command.rev !== frame.rev || (command.y ?? frame.y) !== frame.y || !reachable(item, inner))
+        return refused("changed");
+      if (!await inFrame(item, parent, frame, points, true)) continue;
+      return dispatch(inner, { ...command, rev, y, x, v, ...(points[1] && { endX, endY }), embedded: true }, depth + 1);
+    }
+    return steps.length && route ? refused("moved") : send(item, actor, command);
+  };
+  // Moving the pointer in a frame can open something above it. Check the way again before the only press.
+  if (route?.length && ["point", "mouseDrag"].includes(q.op)) {
+    const { hit, refused: reason } = await dispatch(top, { ...q, op: "hover" });
+    if (hit?.id !== q.id) return refused(reason ?? "moved");
+  }
+  const { size, ...result } = await dispatch(top, q);
+  if (result.hit?.id) page.points.set(result.hit.id, [q.x, q.v]);
+  if (route?.length && result.focus && result.focus.id !== q.id &&
+      !((q.op === "insert" || q.key === "Tab") && page.points.has(result.focus.id))) result.focus = null;
+  if (result.refused || ["hover", "mouseDrag", "edit"].includes(q.op) || (result.focus && q.key !== "Tab")) return result;
+  return { ...await send(item, top, { op: "state" }), ...result };
+}
+
+async function capture(item, actor, covered) {
   const browser = item.tab.linkedBrowser;
-  const top = await actor.sendQuery("snapshot", { id: item.id, room: fullRoom });
-  checkActor(item, actor);
-  if (!top) failure();
-  const state = await addFrames(item, actor, top, deadline);
-  const { width, height } = browser.getBoundingClientRect();
-  let screenshot = { width: Math.round(width), height: Math.round(height) };
-  if (!item.personal && input.pixelsRequired !== false) {
-    const bitmap = await actor.manager.drawSnapshot(
-      null,
-      Math.min(1, 1280 / Math.max(1, width)),
-      "white"
-    );
-    try {
-      checkActor(item, actor);
-      const { OffscreenCanvas } = browser.ownerGlobal;
-      const canvas = OffscreenCanvas ? new OffscreenCanvas(bitmap.width, bitmap.height)
-        : browser.ownerDocument.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
-      if (!OffscreenCanvas) {
-        canvas.width = bitmap.width;
-        canvas.height = bitmap.height;
-      }
-      canvas.getContext("2d").drawImage(bitmap, 0, 0);
-      const blob = OffscreenCanvas ? await canvas.convertToBlob({ type: "image/png" })
-        : await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
-      checkActor(item, actor);
-      if (!blob) failure();
-      screenshot = {
-        width: canvas.width,
-        height: canvas.height,
-        mimeType: "image/png",
-        data: new Uint8Array(await blob.arrayBuffer()).toBase64(),
-      };
-    } finally {
-      bitmap.close();
+  const { width } = browser.getBoundingClientRect();
+  const bitmap = await actor.manager.drawSnapshot(null, Math.min(1, 1280 / Math.max(1, width)), "white");
+  try {
+    checkActor(item, actor);
+    const canvas = new browser.ownerDocument.defaultView.OffscreenCanvas(bitmap.width, bitmap.height);
+    const context = canvas.getContext("2d");
+    context.drawImage(bitmap, 0, 0);
+    // Card numbers, codes and shown passwords stay out of the picture, as they stay out of the text.
+    const scale = Math.min(1, 1280 / Math.max(1, width));
+    context.fillStyle = "#888";
+    for (const [x, y, w, h] of covered) context.fillRect((x - 3) * scale, (y - 3) * scale, (w + 6) * scale, (h + 6) * scale);
+    const blob = await canvas.convertToBlob({ type: "image/png" });
+    checkActor(item, actor);
+    return new Uint8Array(await blob.arrayBuffer()).toBase64();
+  } finally {
+    bitmap.close();
+  }
+}
+
+// Only a page that an agent has recolored gets its own colors back. The person may have changed others in DevTools.
+const recolored = new WeakSet();
+function setScheme({ browsingContext: context }, scheme) {
+  if (context && !context.isDiscarded && context.prefersColorSchemeOverride !== scheme)
+    context.prefersColorSchemeOverride = scheme;
+}
+
+function setSize({ style }, size) {
+  for (const [name, value] of [["width", size?.width], ["height", size?.height]]) {
+    for (const property of [name, "min-" + name, "max-" + name]) {
+      if (value) style.setProperty(property, value + "px", "important");
+      else style.removeProperty(property);
     }
   }
-  checkActor(item, actor);
-  return {
-    tabId: item.id,
-    browserAccess: item.control ? "control" : "watch",
-    url: visibleURL(item, browser.currentURI),
-    title: browser.contentTitle || "",
-    loading: browser.webProgress.isLoadingDocument,
-    ...state,
-    screenshot,
-    networkEntries: [],
-    actionTimeline: [],
-  };
 }
 
-function checkLoaded(item) {
-  if (pendingNavigation(item) || !item.waiters?.size || item.tab.linkedBrowser.webProgress.isLoadingDocument) return;
-  for (const finish of item.waiters) finish();
+async function resize(item, actor, { width, height }, deadline) {
+  const { linkedBrowser: browser } = item.tab;
+  const zoom = browser.fullZoom;
+  setSize(browser, width && { width: width * zoom, height: height * zoom });
+  // Tabs in the background would learn their new size only when the person looks at them.
+  browser.ownerDocument.synchronouslyUpdateRemoteBrowserDimensions(true);
+  const end = Math.min(deadline, Date.now() + 3000);
+  for (;;) {
+    const state = await send(item, actor, { op: "state" });
+    const [w, h] = state.size ?? [];
+    if (Math.abs(w - browser.clientWidth / zoom) < 1 && Math.abs(h - browser.clientHeight / zoom) < 1) return state;
+    if (Date.now() > end) {
+      setSize(browser);
+      return refused("size");
+    }
+    await wait(item, () => false, Date.now() + 30);
+  }
 }
+
+// The commands of a remote Firefox tab, for a tab on this computer.
+async function pageCommand(item, q, deadline) {
+  const { actor, tab: { linkedBrowser: browser } } = item;
+  let meta, pixels;
+  if (q.op === "dialog") {
+    if (!answerPrompt(browser, q)) meta = refused("changed");
+    else if (!q.accept && item.navigation) {
+      // Staying on the page ends the navigation that asked.
+      item.origin = item.navigation.origin;
+      item.navigation = null;
+      bindCurrent(item);
+    }
+    meta ??= {};
+  } else if (pageQuestion(browser) && !["inspect", "snapshot", "download"].includes(q.op)) {
+    meta = refused("dialog");
+  } else if (["inspect", "snapshot"].includes(q.op)) {
+    meta = await readPage(item, q.wanted, deadline);
+    if (q.op === "snapshot") pixels = await capture(item, actor, meta.covered);
+    meta.errors = await actor.sendQuery("Errors", { id: item.id });
+    checkActor(item, actor);
+  } else if (q.op === "sync") {
+    meta = q.rev === item.page?.rev
+      ? await untilQuestion(browser, send(item, actor, { op: "scroll", rev: q.rev, y: q.y })) : refused("changed");
+  } else if (["point", "mouseDrag", "hover", "wheel", "select", "key", "insert", "edit"].includes(q.op)) {
+    meta = await keepSelectedWords(q, () => untilQuestion(browser, operate(item, q)));
+    // Part of a longer gesture has reached the page when its question stops the rest.
+    if (meta.refused === "dialog" && (q.op === "mouseDrag" || q.clickCount > 1)) meta.outcome = "unknown";
+  } else if (q.op === "resize") {
+    item.page = null;
+    meta = await resize(item, actor, q, deadline);
+  } else if (q.op === "scheme") {
+    if (!["dark", "light", "none"].includes(q.scheme)) notSupported("Choose dark, light or system.");
+    recolored.add(browser);
+    setScheme(browser, q.scheme);
+    meta = {};
+  } else if (q.op === "upload") {
+    meta = await uploadStep(browser, q);
+  } else if (q.op === "download") {
+    meta = await downloadStep(item.group, q);
+  } else notSupported("Update Nostreka to do that in a desktop tab.");
+  const { frames, optionsLeft, base, photos, loads, paint, covered, ...rest } = meta;
+  return { meta: { ...rest, ...(rest.size && { shape: shapeOf(item, rest.size) }), tabId: item.id, browserAccess: item.control ? "control" : "watch",
+    url: visibleURL(item, browser.currentURI), title: rest.title ?? "",
+    loading: browser.webProgress.isLoadingDocument,
+    dialog: pageQuestion(browser), picker: pagePicker(browser) }, pixels };
+}
+
+// Every location or loading change of the tab checks its waiters. A handover ends them.
+const checkWaiters = item => { for (const waiter of item.waiters ?? []) waiter.check(); };
+const wait = (item, done, deadline) => new Promise(resolve => {
+  const waiter = {
+    check: () => done() && waiter.finish(),
+    finish() {
+      item.waiters.delete(waiter);
+      clearTimeout(timer);
+      resolve();
+    },
+  };
+  const timer = setTimeout(waiter.finish, Math.max(0, deadline - Date.now()));
+  (item.waiters ??= new Set()).add(waiter);
+  waiter.check();
+});
 
 async function loaded(item, deadline) {
   // Wait for the requested location change and for loading to stop.
-  if (attached(item) && !item.held && Date.now() < deadline) {
-    await new Promise(resolve => {
-      const finish = () => {
-        item.waiters.delete(finish);
-        clearTimeout(timer);
-        resolve();
-      };
-      const timer = setTimeout(finish, Math.max(0, deadline - Date.now()));
-      (item.waiters ??= new Set()).add(finish);
-      checkLoaded(item);
-    });
-  }
+  if (attached(item) && !item.held && Date.now() < deadline) await wait(item,
+    () => !pendingNavigation(item) && !item.tab.linkedBrowser.webProgress.isLoadingDocument, deadline);
   if (!attached(item) || item.held) failure();
 }
 
@@ -963,36 +1178,49 @@ function stopChannel({ owner, threadId, browserId }) {
 export async function browserRequest(request, { environmentId, browserId }) {
   const { threadId, agentSessionId, tabId, tabIdExplicit, operation, input } = request;
   const owner = hostFor(environmentId);
+  // A click can open the next page. The tab has no site of its own until that page arrives.
+  const arriving = Date.now() + Math.min(5000, request.timeoutMs / 2);
+  for (const item of members(owner && groupFor(owner, threadId))) {
+    const arrived = () => live(item) || !item.tab.linkedBrowser.webProgress.isLoadingDocument;
+    if (attached(item) && !item.held && !arrived()) await wait(item, arrived, arriving);
+  }
   const thread = owner?.threads.get(threadId);
   if (!owner?.ready || !thread?.activeRunId || thread.settledAt || thread.archivedAt ||
       typeof agentSessionId !== "string" || !agentSessionId)
     failure();
   const runId = thread.activeRunId;
+  // Only looking at a page needs no control.
+  const reading = operation === "command" && ["inspect", "snapshot"].includes(input.op);
   let group = groupFor(owner, threadId);
   if (request.runId !== undefined && request.runId !== runId) failure();
   if (group && (!current(group) || (group.session && group.session !== agentSessionId))) failure();
   if (browserId) {
     if (group?.browserId !== browserId ||
-        (group.access !== "control" && !["status", "snapshot", "waitFor"].includes(operation))) failure();
+        (group.access !== "control" && operation !== "status" && !reading)) failure("humanControl");
   } else if (owner !== host || owner.browserRouteId || group?.browserId) failure();
   const parent = group?.parent ?? findParent(threadId, owner);
   if (!parent) failure();
   const list = group ? members(group).filter(live) : [];
   // An old explicit or implicit target must never fall through to a sibling.
   let item = tabId ? list.find(p => p.id === tabId) : list.length === 1 ? list[0] : null;
-  if ((tabId && !item) || (tabIdExplicit && !tabId)) failure("PreviewAutomationTabNotFoundError");
+  if (!item && !tabId && operation === "command" && members(group).some(row => row.held)) failure("humanControl");
+  if ((tabId && !item) || (tabIdExplicit && !tabId)) failure(null, "PreviewAutomationTabNotFoundError");
   if (group) group.session ??= agentSessionId;
-  if (item?.personal && !["status", "snapshot", "waitFor", "open", "navigate",
-    "click", "type", "press", "select", "scroll"].includes(operation)) failure("PreviewAutomationUnsupportedClientError");
+  if (item?.personal && !["status", "open", "navigate", "command"].includes(operation)) notSupported(
+    operation === "evaluate" ? "Scripts never run in a person's own tab. Read it with preview_snapshot."
+      : "Only the person can do that in their own tab.");
   if (operation === "status") return status(item, list, agentSessionId, group);
 
   const shared = input.profileId === "shared";
   const devServer = input.target?.kind === "environment-port";
   if (devServer && (shared || input.url || !["open", "navigate"].includes(operation))) failure();
   const fresh = operation === "open" && (shared || item?.personal || input.reuseExistingTab === false);
-  if (!fresh && (item?.held || item?.pending || (!tabId && list.length > 1))) failure();
-  if (!fresh && item?.needsSnapshot && operation !== "snapshot" && operation !== "waitFor") failure();
+  if (!fresh && !tabId && list.length > 1) failure("tabRequired");
+  if (!fresh && item?.held) failure("humanControl");
   const deadline = Date.now() + request.timeoutMs - 250;
+  // Two calls of one agent take turns on a page.
+  while (!fresh && item?.pending && Date.now() < deadline) await wait(item, () => !item.pending, deadline);
+  if (!fresh && item?.pending) failure();
   if (operation === "open") {
     if (input.profileId && !["agent", "shared"].includes(input.profileId)) failure();
     const uri = devServer ? null : newURL(input);
@@ -1003,6 +1231,7 @@ export async function browserRequest(request, { environmentId, browserId }) {
       if (matches.length === 1) return status(matches[0], list, agentSessionId, group);
     }
     const newTab = !item?.group || fresh;
+    if (!newTab && !item.control && (uri || devServer)) failure("humanControl");
     if (newTab) {
       if (list.length >= 12 || pages.size >= 36) failure();
       if (shared) {
@@ -1040,51 +1269,52 @@ export async function browserRequest(request, { environmentId, browserId }) {
       }
     }
     activePage(item);
-    if (uri || devServer) await loaded(item, loadDeadline);
+    if (uri || devServer) await untilQuestion(item.tab.linkedBrowser, loaded(item, loadDeadline));
     return status(item, list, agentSessionId, group);
   }
-  if (!item) failure("PreviewAutomationTabNotFoundError");
+  if (!item) failure(null, "PreviewAutomationTabNotFoundError");
   item.session ??= agentSessionId;
   if (operation !== "close") activePage(item);
   if (!live(item)) failure();
   if (operation === "close" || operation === "navigate") {
     if (!item.control || (item.personal && operation === "close")) failure();
     if (operation === "close") {
-      item.tab.ownerDocument.defaultView.gBrowser.removeTab(item.tab);
+      item.tab.ownerDocument.defaultView.gBrowser.removeTab(item.tab, { skipPermitUnload: true });
       return {};
     }
     if (devServer) openDevServer(item, input.target, deadline);
     else navigate(item, newURL(input), deadline);
-    if (input.readiness !== "none") await loaded(item, deadline);
+    if (input.readiness !== "none") await untilQuestion(item.tab.linkedBrowser, loaded(item, deadline));
     return status(item, list, agentSessionId, group);
   }
-  if ((!item.control && !["snapshot", "waitFor"].includes(operation)) || pendingNavigation(item)) failure();
+  if (!item.control && !reading) failure("humanControl");
+  // Copying a finished file needs nothing from the page.
+  if (operation === "command" && input.op === "download") return pageCommand(item, input, deadline);
+  // Give a page that is about to load the time it needs, unless it first asks whether to leave.
+  if (pendingNavigation(item) && !pageQuestion(item.tab.linkedBrowser))
+    await untilQuestion(item.tab.linkedBrowser, wait(item, () => !pendingNavigation(item), deadline));
+  if (operation === "command" && input.op === "dialog") return pageCommand(item, input, deadline);
   item.pending = true;
+  const again = Date.now() + 5000;
   try {
-    const bound = bind(item);
-    const actor = item.actor;
-    if (!await bound || Date.now() > deadline) failure();
-    checkActor(item, actor);
-    if (operation === "snapshot") {
-      const result = await snapshot(item, actor, input, deadline);
-      checkActor(item, actor);
-      item.needsSnapshot = false;
-      return result;
+    for (;;) {
+      try {
+        const bound = bind(item);
+        const actor = item.actor;
+        if (!await bound) failure();
+        checkActor(item, actor);
+        if (operation === "command") return await pageCommand(item, input, deadline);
+        if (!supportsDiagnostic(operation)) notSupported("Update Nostreka to do that in a desktop tab.");
+        return await diagnose({ item, actor, request, deadline, current: () => live(item) && reachable(item, actor) });
+      } catch (error) {
+        // A page may replace its document while it is read. Reading again is safe, unlike any action.
+        if (!reading || !attached(item) || item.held || Date.now() > Math.min(again, deadline - 100)) throw error;
+        await wait(item, () => false, Date.now() + 100);
+      }
     }
-    if (supportsDiagnostic(operation)) {
-      const target = actorFor(item, input.locator);
-      const result = await diagnose({ item, actor: target, request, deadline,
-        current: () => live(item) && reachable(item, target) });
-      checkActor(item, target);
-      return result;
-    }
-    if (!["type", "click", "press", "select", "scroll"].includes(operation))
-      failure("PreviewAutomationUnsupportedClientError");
-    const result = await act(item, operation, input);
-    if (!result) failure("PreviewAutomationInvalidSelectorError");
-    return result;
   } finally {
     item.pending = false;
+    checkWaiters(item);
   }
 }
 
@@ -1171,7 +1401,7 @@ function shareTab(tab, target) {
     const message = pl ? "Odepnij jedną z kart, żeby udostępnić kolejną."
       : "Detach a tab before sharing another one.";
     const error = notice(tab, message, [["OK", () => error.remove()]]);
-    tab.ownerGlobal.setTimeout(() => error.remove(), 6000);
+    setTimeout(() => error.remove(), 6000);
     return;
   }
   if (!group) {
@@ -1389,6 +1619,13 @@ function shareByDragging(win) {
 
 if (containers.size) SessionStore.promiseAllWindowsRestored.then(() => removeEmptyContainers());
 
+function operated(browser) {
+  const item = byTab.get(browser.ownerDocument?.defaultView?.gBrowser?.getTabForBrowser(browser));
+  return item?.control && attached(item) && !item.held ? item : null;
+}
+holdPrompts(operated);
+watchDownloads(operated).catch(() => {});
+
 export function initBrowser(win, pickThread) {
   sharingMenu(win, pickThread);
   shareByDragging(win);
@@ -1403,6 +1640,19 @@ export function initBrowser(win, pickThread) {
   };
   win.addEventListener("pointerdown", onInput, true);
   win.addEventListener("keydown", onInput, true);
+  // A page that an agent operates opens links and windows behind the tab the person looks at.
+  const { addTab } = win.gBrowser;
+  win.gBrowser.addTab = function (uri, options = {}) {
+    const opener = options.openerBrowser ?? options.openWindowInfo?.parent?.top.embedderElement;
+    const item = opener && operated(opener);
+    const tab = addTab.call(this, uri, item ? { ...options, inBackground: true } : options);
+    // An isolated tab shares its session with the thread already.
+    if (item && tab?.linkedPanel && !item.personal && !byTab.has(tab) && tab.ownerDocument === item.parent.ownerDocument &&
+        members(item.group).length < 12 && pages.size < 36) {
+      grant(item.parent, tab, true, item.group, item.session).opener = item.tab;
+    }
+    return tab;
+  };
   const progress = {
     onStateChange(browser, webProgress, request, flags) {
       const { STATE_STOP, STATE_IS_NETWORK, STATE_IS_DOCUMENT } = Ci.nsIWebProgressListener;
@@ -1410,7 +1660,7 @@ export function initBrowser(win, pickThread) {
           !(flags & (STATE_IS_NETWORK | STATE_IS_DOCUMENT))) return;
       const item = byTab.get(win.gBrowser.getTabForBrowser(browser));
       if (!item) return;
-      checkLoaded(item);
+      checkWaiters(item);
       if (item.personal && item.held) showControls(item);
       if (live(item)) bindCurrent(item);
     },
@@ -1428,20 +1678,25 @@ export function initBrowser(win, pickThread) {
       if ((flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT) && !target?.equals(uri)) return;
       if (item.actor && !item.actor.manager.isCurrentGlobal) stopActor(item);
       item.origin = uri.prePath;
-      item.needsSnapshot = true;
+      item.page = null;
       item.navigation = null;
-      checkLoaded(item);
+      checkWaiters(item);
       showControls(item);
       if (live(item)) bindCurrent(item);
     },
   };
   win.gBrowser.addTabsProgressListener(progress);
-  win.addEventListener("TabSelect", (event) => event.target.removeAttribute("nostreka-collapsed"));
+  win.addEventListener("TabSelect", ({ target: tab }) => {
+    tab.removeAttribute("nostreka-collapsed");
+    for (const item of pages.values())
+      if (item.tab.ownerDocument.defaultView === win && !attached(item) && onScreen(item.tab)) showPrompt(item.tab.linkedBrowser);
+  });
   win.addEventListener("TabClose", (event) => {
     const tab = event.target;
     requestByTab.get(tab)?.();
     const entry = byTab.get(tab);
     if (entry) endAccess(entry);
+    forgetFiles(tab.linkedBrowser);
     detachBrowserTabs(tab);
     if (containers.has(tab.userContextId) && !event.detail?.adoptedBy) removeEmptyContainers(tab);
   });

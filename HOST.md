@@ -1,6 +1,6 @@
 # Conversation hosts
 
-Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.60](https://github.com/nostreka/seszat/releases/tag/v1.2.60) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
+Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.61](https://github.com/nostreka/seszat/releases/tag/v1.2.61) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
 
 Closing the browser disconnects the client. Jobs can continue on the host. Ordinary browsing needs neither a host nor an AI account.
 
@@ -289,8 +289,9 @@ In the desktop browser, choose **Keep as separate tab** during private control t
 
 Drag a web tab onto a conversation in the sidebar, even while the agent is idle. You can also right-click the web tab, choose **Share with thread…** and search for the conversation across hosts and Spaces. The same live tab appears under the conversation. Your history, signed-in session and unfinished forms stay in place.
 
-- The agent can read the page and its controls immediately or on the next turn. It can see information you display, including on sites you visit later in that tab.
-- Choose **Give control** to let the agent click, type, select options, scroll and navigate using your session. This choice stays in effect across turns and site changes. Choose **Take over**, click on the page or type to return to viewing. Scrolling alone leaves control unchanged.
+- The agent can read the page and take screenshots of it immediately or on the next turn. It can see information you display, including on sites you visit later in that tab.
+- Choose **Give control** to let the agent use the page as you would, with the mouse and the keyboard, in your session. This choice stays in effect across turns and site changes. Choose **Take over**, click on the page or type to return to viewing. That also stops an action halfway. Scrolling alone leaves control unchanged.
+- The agent works without taking your keyboard, even while you look at the same tab. When the page asks a question, the agent answers it. After you take over, you see the question yourself. Links that open a new tab open it in the background.
 - Choose **Private** to pause access. Wait for the private indicator before entering anything you want to keep to yourself. **Resume** restores the previous access level.
 - Choose **Detach** to put the tab back in its original place. Other tabs stay attached. **Agent tabs → End access** on the conversation ends sharing for the whole group.
 
@@ -304,7 +305,7 @@ On a paired Fleet host, choose **Agent tabs → Allow agent tabs…** during an 
 
 Choose **Follow agent** to keep the current page beside the conversation in Split View. **Stop following** separates the tabs. Right-click the conversation and choose **Hide agent tabs** to fold the pages away.
 
-The browser tools work on the top-level page. Only isolated agent tabs under agent control allow screenshots, reading page errors and running JavaScript.
+An agent uses tabs on this computer the same way as [remote pages](#work-on-a-remote-page), including pages inside other pages. Only isolated agent tabs under agent control allow reading page errors and running JavaScript. Files that the agent uploads come from its own computer and are removed here when you close the tab. A file it downloads stays in your downloads folder, and the agent gets a copy.
 
 For a development site, start its HTTP server on the computer running the agent and ask it to open that port. The tab uses a private address for that site. It supports streaming and WebSockets and stays connected between turns. Leaving the site, disconnecting from the host, going private or ending access closes the connection. **Open in my profile** is unavailable for that address. An app with a hardcoded API or hot-reload address may need to use the page’s origin instead.
 

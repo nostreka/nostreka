@@ -5,6 +5,7 @@ import { createSeszatClient } from "@seszat/sdk";
 import { WS_METHODS } from "@seszat/contracts";
 import { fail } from "../shared/seszat.mjs";
 import { closeDevServer, openDevServer } from "./dev-server.mjs";
+import { desktopOperations, pageAutomation } from "./page-automation.mjs";
 
 // Only privileged browser chrome can request this. The host approves the digest
 // separately for its authenticated session. A route or a saved host is no proof.
@@ -112,6 +113,10 @@ export function browserTabs(host, native, emit, { browserSocket, browserAllowed,
   return { prepare, start, stop, refresh, resume };
 }
 
+const controlChanged = { ok: false, error: {
+  _tag: "PreviewAutomationControlInterruptedError", message: "Browser control changed.", detail: "interrupted",
+} };
+
 export async function serveTabs(host, credentials, native, emit, signal, grant) {
   const { environmentId } = host;
   const client = grant?.client ?? host.client;
@@ -119,6 +124,9 @@ export async function serveTabs(host, credentials, native, emit, signal, grant) 
   const firstAllowed = new Map();
   const stale = ({ threadId, sequence }) => firstAllowed.has(threadId) &&
     (!Number.isSafeInteger(sequence) || sequence < firstAllowed.get(threadId));
+  // One action can take several commands. Check before each that the agent still has the tab.
+  const automate = pageAutomation(async request => stale(request) || signal.aborted ? controlChanged
+    : native("browserRequest", { browserRequest: request, environmentId, ...(scope && { browserId: grant.browserId }) }));
   function checkpoint(connectionId, generation) {
     return async ({ threadId, runId }) => {
       const current = () => {
@@ -157,8 +165,7 @@ export async function serveTabs(host, credentials, native, emit, signal, grant) 
           request = { ...request, input: { ...request.input, target: { ...request.input.target, server } } };
         }
         if (!stale(request) && !signal.aborted && !generation.aborted)
-          response = await native("browserRequest", { browserRequest: request, environmentId,
-            ...(scope && { browserId: grant.browserId }) });
+          response = await automate(request);
       }
     } catch (error) {
       if (!dev) throw error;
@@ -176,9 +183,7 @@ export async function serveTabs(host, credentials, native, emit, signal, grant) 
       if (server) closeDevServer(server.id);
       return;
     }
-    if (stale(request)) response = { ok: false, error: {
-      _tag: "PreviewAutomationControlInterruptedError", message: "Browser control changed.",
-    } };
+    if (stale(request)) response = controlChanged;
     try {
       await client.rpc(WS_METHODS.respondBrowserTab,
         { ...response, ...credentials, connectionId, requestId: request.requestId }, signal);
@@ -194,7 +199,8 @@ export async function serveTabs(host, credentials, native, emit, signal, grant) 
     let resume;
     try {
       let active;
-      for await (const event of client.stream(WS_METHODS.subscribeBrowserTabs, credentials, signal)) {
+      for await (const event of client.stream(WS_METHODS.subscribeBrowserTabs,
+        { ...credentials, operations: desktopOperations }, signal)) {
         if (signal.aborted) break;
         if (event.type === "connected") {
           if (active || (scope && (!grant.current() || Date.now() >= grant.expires))) break;

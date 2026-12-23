@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
 # --upstream downloads the pinned Seszat, Tasks and Remote Tabs sources and packages.
+# --remote-tabs downloads only Remote Tabs, which the desktop browser needs.
 # --bump [version] pins the latest (or specified) Seszat release and verifies standalone.patch.
 # SESZAT_TARGET=darwin-arm64 cross-stages a Mac runtime on Linux.
 set -euo pipefail
 unset CDPATH
 cd "$(dirname "$0")"
 root=$PWD
-release=1.2.60
+release=1.2.61
 tasks_release=0.2.1
 lab=$root/build/packlab
 mode=${1-}
 case "$mode" in
-  ''|--upstream|--bump|--prepare|--smoke|--package|--restage|--client) ;;
-  *) echo 'Usage: ./build-seszat.sh [--upstream|--bump [version]|--prepare|--smoke|--package|--restage|--client]' >&2; exit 2 ;;
+  ''|--upstream|--remote-tabs|--bump|--prepare|--smoke|--package|--restage|--client) ;;
+  *) echo 'Usage: ./build-seszat.sh [--upstream|--remote-tabs|--bump [version]|--prepare|--smoke|--package|--restage|--client]' >&2; exit 2 ;;
 esac
 # A patch regenerated from a tree where `patch` left backups would add them to the engine source.
 if grep -Eq '^(diff --git|---|\+\+\+) .*\.(orig|rej)$' seszat/standalone.patch; then
@@ -117,7 +118,7 @@ read -r _ viewer_archive < client/remote-tabs.sha256
 viewer_revision=${viewer_archive#remote-tabs-}
 viewer_revision=${viewer_revision%.tar.gz}
 [[ $viewer_revision =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid Remote Tabs revision' >&2; exit 1; }
-if [[ $mode == --upstream ]]; then
+if [[ $mode == --upstream || $mode == --remote-tabs ]]; then
   temp=''
   tasks_temp=''
   viewer_temp=''
@@ -125,7 +126,7 @@ if [[ $mode == --upstream ]]; then
   # Everything here downloads again, so workspace cleanup may drop it: https://bford.info/cachedir/
   mkdir -p "$input_dir"
   echo 'Signature: 8a477f597d28d172789f06886806bc55' > "$input_dir/CACHEDIR.TAG"
-  if ! ([[ -f "$input_dir/SHA256SUMS" ]] && cmp -s seszat/SHA256SUMS "$input_dir/SHA256SUMS" &&
+  if [[ $mode == --upstream ]] && ! ([[ -f "$input_dir/SHA256SUMS" ]] && cmp -s seszat/SHA256SUMS "$input_dir/SHA256SUMS" &&
      (cd "$input_dir" && "${sha[@]}" -c "$root/seszat/SHA256SUMS" >/dev/null 2>&1)); then
     url=https://github.com/nostreka/seszat/releases/download/v$release
     temp=$(mktemp -d "$lab/.upstream.XXXXXXXX")
@@ -140,7 +141,7 @@ if [[ $mode == --upstream ]]; then
     rm -f "$input_dir"/seszat-*.tgz "$input_dir"/seszat-*-source.tar.gz "$input_dir"/SHA256SUMS
     cp "$temp"/* seszat/SHA256SUMS "$input_dir/"
   fi
-  if ! ([[ -f "$input_dir/tasks/SHA256SUMS" ]] && cmp -s tasks/SHA256SUMS "$input_dir/tasks/SHA256SUMS" &&
+  if [[ $mode == --upstream ]] && ! ([[ -f "$input_dir/tasks/SHA256SUMS" ]] && cmp -s tasks/SHA256SUMS "$input_dir/tasks/SHA256SUMS" &&
      (cd "$input_dir/tasks" && "${sha[@]}" -c "$root/tasks/SHA256SUMS" >/dev/null 2>&1)); then
     tasks_url=https://github.com/nostreka/tasks/releases/download/v$tasks_release
     tasks_temp=$(mktemp -d "$lab/.tasks-upstream.XXXXXXXX")

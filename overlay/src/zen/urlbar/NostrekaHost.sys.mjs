@@ -449,7 +449,9 @@ async function native(frame) {
     } catch (error) {
       return { ok: false, error: {
         _tag: error.tag || "PreviewAutomationExecutionError",
-        message: "This action is unavailable in Nostreka.",
+        // Another error can quote the page, so it stays here.
+        message: error.tag ? error.message : "This action is unavailable in Nostreka.",
+        ...(error.detail && { detail: error.detail }),
       } };
     }
   }

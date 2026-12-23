@@ -26,6 +26,8 @@ if [[ -n ${NOSTREKA_UPDATE_BASE_URL-} || -n ${NOSTREKA_UPDATE_CERT-} ]]; then
     -v "$NOSTREKA_UPDATE_CERT:/update.der:ro")
 fi
 
+python3 test/patch-counts.py
+
 revision=$(cat zen.rev)
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
 zen="$PWD/build/zen-$revision"

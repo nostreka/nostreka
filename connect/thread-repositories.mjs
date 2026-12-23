@@ -19,7 +19,7 @@ const root = ({ lineage, delegatedFrom, applicationAgent, archivedAt, deletedAt,
 // request with 401 or 403, which ends this watch until the next connection.
 export async function watchRepositories(host, place, { signal, every = 15_000 }) {
   const { client } = host;
-  const placed = new Set(), waiting = new Set(), reported = new Map();
+  const placed = new Set(), waiting = new Set(), reported = new Map(); // thread → { key, until }
   let seen = new Map();
   const over = new AbortController();
   const active = AbortSignal.any([signal, over.signal]);
@@ -30,6 +30,7 @@ export async function watchRepositories(host, place, { signal, every = 15_000 })
           const threads = state.snapshot?.threads ?? [], previous = seen;
           // The SDK replaces only the shells that changed.
           seen = new Map(threads.map(thread => [thread.id, thread]));
+          for (const known of [placed, waiting, reported]) for (const id of known.keys()) if (!seen.has(id)) known.delete(id);
           for (const thread of threads) {
             if (previous.get(thread.id) !== thread && !placed.has(thread.id) && root(thread) && ownsThread(host, thread)) waiting.add(thread.id);
           }
@@ -47,9 +48,14 @@ export async function watchRepositories(host, place, { signal, every = 15_000 })
         try {
           const { attachments } = await client.locations.read(id);
           const repositories = workedIn(attachments), key = JSON.stringify(repositories);
-          if (!repositories.length || reported.get(id) === key) continue;
-          if (await place(id, repositories) === true) placed.add(id);
-          reported.set(id, key);
+          const last = reported.get(id);
+          if (!repositories.length || (last?.key === key && Date.now() < last.until)) continue;
+          // No project knows these repositories yet. Ask again when the thread changes later on.
+          if (await place(id, repositories) !== true) reported.set(id, { key, until: Date.now() + 10 * 60_000 });
+          else {
+            placed.add(id);
+            reported.delete(id);
+          }
         } catch (error) {
           if (error?.status === 401 || error?.status === 403) return over.abort();
           waiting.add(id); // The home or the engine is away. Try again.

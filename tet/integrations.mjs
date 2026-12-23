@@ -584,7 +584,7 @@ function matches(query, ...texts) {
 }
 
 export function createIntegrations(config = [], { db, builtins = registry, now = Date.now, store, createOAuth = defaultOAuth,
-  changed = () => {}, fetch: request = (...args) => fetch(...args),
+  changed = () => {}, seesPersonal = () => false, fetch: request = (...args) => fetch(...args),
   timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone } = {}) {
   if (!Array.isArray(config)) fail(400, "Integrations must be a list.");
   let banks = config.map((entry, index) => declare(entry, index, builtins));
@@ -683,9 +683,12 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     }),
   });
 
+  // An integration connected in Personal also serves every Space that sees Personal. What it does there belongs to that Space.
+  const serves = (bank, spaceId) => bank.spaces.includes(spaceId) || (bank.spaces.includes("personal") && seesPersonal(spaceId));
+
   function find(spaceId, id) {
     const bank = banks.find(bank => bank.id === id);
-    if (!bank || !bank.spaces.includes(spaceId)) fail(404, "This integration is unavailable here.");
+    if (!bank || !serves(bank, spaceId)) fail(404, "This integration is unavailable here.");
     return bank;
   }
 
@@ -813,7 +816,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       const found = offered(await tools(), tool);
       if (!found) fail(403, "The integration does not offer this tool.");
       const latest = stillCurrent(bank, deps);
-      if (!latest.spaces.includes(spaceId)) fail(403, "This integration is unavailable here.");
+      if (!serves(latest, spaceId)) fail(403, "This integration is unavailable here.");
       const kind = classOf(latest, found);
       permit(kind, use);
       if (transfers(latest, tool)) return { content: [{ type: "text", text: found.description }] };
@@ -854,7 +857,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     if (sent) return sent;
     unspent();
     signal?.throwIfAborted();
-    if (!stillCurrent(latest, deps).spaces.includes(spaceId)) fail(403, "This integration is unavailable here.");
+    if (!serves(stillCurrent(latest, deps), spaceId)) fail(403, "This integration is unavailable here.");
     return propose(latest, spaceId, found, json, origin, hide, { to: draft.recipients, card: draft.card });
   }
 
@@ -869,14 +872,14 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
   async function execute({ integration, spaceId, tool, args, digest }, signal, use, start, retry, asking = 0) {
     const stale = "This integration changed since the action was proposed. Ask Tet again.";
     const bank = banks.find(bank => bank.id === integration);
-    if (!bank?.spaces.includes(spaceId) || actionDigest(bank, tool, args) !== digest) fail(409, stale);
+    if (!bank || !serves(bank, spaceId) || actionDigest(bank, tool, args) !== digest) fail(409, stale);
     preset(bank, tool, use);
     return session(bank, signal, deps, async ({ tools, call, hide }) => {
       const found = offered(await tools(), tool);
       if (!found) fail(403, "The integration no longer offers this tool.");
       signal?.throwIfAborted();
       const latest = banks.find(entry => entry.id === bank.id);
-      if (!latest?.spaces.includes(spaceId) || actionDigest(latest, tool, args) !== digest) fail(409, stale);
+      if (!latest || !serves(latest, spaceId) || actionDigest(latest, tool, args) !== digest) fail(409, stale);
       permit(classOf(latest, found), use);
       const id = start(latest, found, hide);
       if (!id) return;
@@ -919,8 +922,9 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     rpc: deps.settings.rpc,
     setup: deps.settings.setup,
     list(spaceId) {
-      return banks.filter(bank => bank.spaces.includes(spaceId))
-        .map(bank => ({ id: bank.id, name: bank.name, observer: bank.observer, revision: revisionOf(bank),
+      return banks.filter(bank => serves(bank, spaceId))
+        // Only its own Spaces watch it for changes, so one change is never noticed twice.
+        .map(bank => ({ id: bank.id, name: bank.name, observer: bank.observer && bank.spaces.includes(spaceId), revision: revisionOf(bank),
           // The configured classes. An allowlist entry reads only the tools it names.
           tools: Object.fromEntries([...(bank.readTools ?? []).map(tool => [tool, "read"]), ...bank.classes]),
           needsSignIn: deps.settings.needsSignIn(bank), ...(bank.readTools && { allowlist: true }),
@@ -990,18 +994,18 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     },
 
     // The person's rules for the integrations of a Space, for Tet to list and remove at their request.
-    rules: spaceId => banks.filter(bank => bank.spaces.includes(spaceId))
+    rules: spaceId => banks.filter(bank => serves(bank, spaceId))
       .flatMap(({ id, name }) => store.rules.list(id).map(rule => ({ integration: id, name, ...rule }))),
     removeRule: (spaceId, id, tool, recipient) => store.rules.remove(find(spaceId, id).id, tool, recipient),
 
     // The two steps of sending mail, which Tet may also take when it wakes on its own.
     mailStep: (spaceId, id, tool) => [SEND, "draft_mail"].includes(tool) &&
-      banks.some(bank => bank.id === id && bank.kind === "mail" && bank.spaces.includes(spaceId)),
+      banks.some(bank => bank.id === id && bank.kind === "mail" && serves(bank, spaceId)),
 
     // The address a host needs to move a file's contents itself, with what it belongs to. The answer goes to the
     // host's own command and never to a model, a card or a log. Without an ID, the Space's only such integration.
     async transfer(spaceId, id, tool, args, signal) {
-      const able = banks.filter(bank => bank.spaces.includes(spaceId) && transfers(bank, tool) &&
+      const able = banks.filter(bank => serves(bank, spaceId) && transfers(bank, tool) &&
         (id === undefined || bank.id === id));
       if (!able.length) fail(404, "No integration that can do this is connected in this Space.");
       if (able.length > 1) fail(409, `Several accounts are connected here. Choose one with --integration: ${able.map(bank => `${bank.id} (${bank.name})`).join(", ")}`);
@@ -1011,7 +1015,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
         const found = offered(await tools(), tool);
         if (!found) fail(403, "The integration does not offer this tool.");
         const latest = stillCurrent(bank, deps);
-        if (!latest.spaces.includes(spaceId)) fail(403, "This integration is unavailable here.");
+        if (!serves(latest, spaceId)) fail(403, "This integration is unavailable here.");
         const kind = classOf(latest, found);
         permit(kind, "any");
         if (kind === "confirm") {

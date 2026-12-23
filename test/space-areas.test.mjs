@@ -23,7 +23,33 @@ test("an upgrade moves only untouched projects into Personal", () => {
   assert.equal(lib.spaceOf(thread("old")), "kata-used");
   assert.equal(lib.canRead("personal", thread("old")), true);
   assert.equal(lib.space("kata-hidden").visibleToOthers, false);
-  assert.throws(() => lib.updateSpace("kata-used", { parentId: "personal" }), { status: 409 });
+  // A project that was its own Space brings its threads along, unless that would open them to more Spaces.
+  lib.updateSpace("kata-used", { parentId: "personal" });
+  assert.equal(lib.spaceOf(thread("old")), "personal");
+  db.prepare("INSERT INTO lib_threads(key,spaceId) VALUES (?,'kata-hidden')").run(JSON.stringify(thread("secret")));
+  assert.throws(() => lib.updateSpace("kata-hidden", { parentId: "personal" }), { status: 409 });
+  // An export from before the upgrade still names the project.
+  const old = { source: "backup", environmentId: "work", threadId: "exported", title: "Old", messages: [] };
+  assert.equal(lib.importConversation(old, { spaceId: "kata-plain" }).spaceId, "personal");
+});
+
+// Catches a hidden project shown by the previous release, and what that release changed being lost or widened.
+test("switches survive a visit to the previous release", () => {
+  using db = new DatabaseSync(":memory:");
+  let lib = createLibrary(db);
+  lib.linkProjects(["shop", "site", "blog"].map(project));
+  const client = lib.createSpace({ name: "Client" });
+  for (const id of ["kata-shop", "kata-site"]) lib.updateSpace(id, { parentId: client.id });
+  lib.updateSpace(client.id, { visibleToOthers: false });
+  const row = id => db.prepare("SELECT seesOthers, visibleToOthers FROM lib_spaces WHERE id=?").get(id);
+  assert.deepEqual({ ...row("kata-shop") }, { seesOthers: 1, visibleToOthers: 0 });
+  // It writes each row on its own and puts a thread straight into a project.
+  db.exec(`UPDATE lib_spaces SET seesOthers=0 WHERE id='${client.id}'; UPDATE lib_spaces SET visibleToOthers=0 WHERE id='kata-blog'`);
+  db.prepare("INSERT INTO lib_threads(key,spaceId) VALUES (?,'kata-site')").run(JSON.stringify(thread("direct")));
+  lib = createLibrary(db);
+  assert.deepEqual({ ...row("kata-shop") }, { seesOthers: 0, visibleToOthers: 0 });
+  assert.deepEqual([lib.space("kata-blog").parentId, lib.space("kata-blog").visibleToOthers], [undefined, false]);
+  assert.equal(lib.spaceOf(thread("direct")), client.id);
 });
 
 // Catches a project that escapes its Space's switches, or work in a hidden Space that cannot reach its own project.
@@ -77,10 +103,34 @@ test("a thread follows the project it works on until the person moves it", () =>
   lib.assign(thread("chosen"), "kata-shop");
   assert.equal(lib.spaceOf(thread("chosen")), home.id);
   assert.equal(lib.place(thread("chosen"), "kata-site"), null);
-  // Leaving a hidden Personal would let other Spaces find the thread.
+  // One handed to Tet stays where they agreed on it, also when its project moves.
+  lib.place(thread("matter"), "kata-site");
+  lib.keep(thread("matter"));
+  lib.updateSpace("kata-site", { parentId: work.id });
+  assert.equal(lib.spaceOf(thread("matter")), home.id);
+  // One on its way to another computer waits, so both copies keep one Space.
+  lib.assign(thread("moving"), "personal");
+  const { handoffId, ...copy } = lib.reserveHandoff("personal", thread("moving"), "laptop");
+  assert.equal(lib.place(thread("moving"), "kata-site"), null);
+  lib.finishHandoff({ handoffId, handoffFrom: thread("moving"), environmentId: copy.environmentId, threadId: copy.threadId, arrived: true });
+  assert.equal(lib.place(copy, "kata-site").id, work.id);
+});
+
+// Catches a thread that other Spaces can suddenly find because its project, and not the person, moved it.
+test("placement never makes a thread easier to find", () => {
+  using db = new DatabaseSync(":memory:");
+  const lib = createLibrary(db);
+  lib.linkProjects([project("shop"), project("site")]);
+  const open = lib.createSpace({ name: "Open" }), hidden = lib.createSpace({ name: "Hidden", visibleToOthers: false });
+  assert.equal(lib.place(thread("early"), "kata-shop"), null);
+  lib.updateSpace("kata-site", { parentId: hidden.id });
+  assert.equal(lib.place(thread("closed"), "kata-site").id, hidden.id);
   lib.updateSpace("personal", { visibleToOthers: false });
-  assert.equal(lib.place(thread("private"), "kata-site"), null);
+  // Its project may still wait in Personal. That must not decide anything for later.
+  assert.equal(lib.place(thread("private"), "kata-shop"), null);
   assert.equal(lib.unplaced(thread("private")), true);
+  for (const id of ["kata-shop", "kata-site"]) lib.updateSpace(id, { parentId: open.id });
+  assert.deepEqual(["early", "private", "closed"].map(id => lib.spaceOf(thread(id))), ["personal", "personal", hidden.id]);
 });
 
 // Catches a report for a subagent, a read-only location or a settled thread, one lost while the home is away, and

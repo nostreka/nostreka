@@ -598,6 +598,9 @@ test("web contact can review memory and manage reminders in the open conversatio
   const [reminder] = await call("reminders", {});
   assert.equal(await call("changeReminder", { id: reminder.id, action: "edit", revision: 3 }), 3);
   assert.equal((await call("watches", {})).monitors[0].id, "forecast");
+  // The page needs both to follow a remote tab. Here they only fail because no such tab exists.
+  for (const method of ["threadTabOpened", "threadSessionReopen"])
+    await assert.rejects(call(method, { tab: { kind: "preview", tabId: "gone" }, tabId: "next" }), error => error.status !== 400);
 });
 
 // A mixed list must keep host-qualified assignments and never send a private title to the sidebar.

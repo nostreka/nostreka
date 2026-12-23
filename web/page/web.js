@@ -1726,7 +1726,7 @@ bind(async (method, params) => {
     for (const until = Date.now() + 30_000; (view?.reopening || view?.disconnected) && Date.now() < until;) await pause(200);
   }
   const active = view;
-  if (active?.pages && /^thread(Media|Session)/.test(method))
+  if (active?.pages && /^thread(Media|Session|TabOpened)/.test(method))
     return active.pages.call(method, params);
   const call = async (method, params, operationId) => {
     // The home holds the old messages of a continued import with their files.

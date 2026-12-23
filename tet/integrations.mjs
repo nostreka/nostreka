@@ -246,7 +246,10 @@ async function builtin(bank, scope, secrets, deps) {
   for (const value of secretValues(bank)) secrets.add(value);
   const owner = bank.person ? "person:" + bank.id : `${bank.kind}:${bank.id}`;
   const state = deps.state(owner);
+  // Private to this operation. A built-in can supply card details without putting them in MCP results.
+  const card = {};
   const ctx = {
+    card,
     secret(field) {
       if (typeof field !== "string" || !field.endsWith("Env")) return undefined;
       let value = secret(bank, field);
@@ -285,7 +288,7 @@ async function builtin(bank, scope, secrets, deps) {
   const server = bank.module.createServer(bank.settings, ctx);
   const [transport, end] = InMemoryTransport.createLinkedPair();
   await server.connect(end);
-  return { transport, close: () => server.close() };
+  return { transport, card, close: () => server.close() };
 }
 
 async function session(bank, signal, deps, work) {
@@ -307,7 +310,7 @@ async function session(bank, signal, deps, work) {
     opened = bank.module ? await builtin(bank, scope, secrets, deps) : remote(bank, scope, stop, secrets, deps);
     await client.connect(opened.transport, options);
     return await work({
-      hide,
+      hide, card: opened.card,
       async tools() {
         const tools = [];
         let cursor;
@@ -554,7 +557,8 @@ const actionDigest = (bank, tool, json) => hex([bank.id, revisionOf(bank), tool,
 function view(row) {
   const input = row.input && JSON.parse(row.input);
   const open = input && question(input.requests);
-  return { id: row.id, spaceId: row.spaceId, integration: row.integration, tool: row.tool, args: JSON.parse(row.args),
+  const args = { ...JSON.parse(row.args), ...input?.card };
+  return { id: row.id, spaceId: row.spaceId, integration: row.integration, tool: row.tool, args,
     summary: row.summary, status: row.status, createdAt: iso(row.createdAt), expiresAt: iso(row.expiresAt),
     ...(open && { input: { message: open.message, choices: open.choices, round: input.round } }),
     ...(row.resolvedAt != null && { resolvedAt: iso(row.resolvedAt) }), ...(row.outcome && { outcome: JSON.parse(row.outcome) }),
@@ -680,13 +684,12 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     else if (bank.readTools && !bank.readTools.includes(tool)) permit("off", use);
   }
 
-  // The server's requestState is needed only to answer a pending question, so it goes when an action leaves pending.
+  // Drop private card details and server continuation state when the action leaves pending.
   const expire = () => sql.run`UPDATE tet_integration_actions SET status='expired', resolvedAt=expiresAt,
-    input=json_remove(input,'$.requestState') WHERE status='pending' AND expiresAt<=${now()}`;
+    input=json_remove(input,'$.requestState','$.card') WHERE status='pending' AND expiresAt<=${now()}`;
   const row = id => typeof id === "string" ? sql.get`SELECT * FROM tet_integration_actions WHERE id=${id}` : undefined;
 
-  // A new card for one call. input is the server's question that the person answers on it
-  // ({ requests, requestState, round }).
+  // input holds either a question ({ requests, requestState, round }) or private card details.
   function insert(bank, spaceId, tool, json, origin, hide, input) {
     const at = now();
     // A title comes from the server, so it is redacted like a result.
@@ -705,7 +708,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
   const proposed = action => ({ status: "pending", actionId: action.id, summary: action.summary, expiresAt: iso(action.expiresAt) });
 
   function propose(bank, spaceId, tool, json, origin, hide, input) {
-    // A stored action never holds a secret, so the call that runs is exactly the one stored.
+    // The stored arguments cannot contain integration credentials. They are replayed exactly as stored.
     if (JSON.stringify(hide(JSON.parse(json))) !== json) fail(400, "These arguments contain a secret of this integration.");
     const digest = actionDigest(bank, tool.name, json);
     expire();
@@ -715,6 +718,10 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     const open = sql.get`SELECT * FROM tet_integration_actions WHERE digest=${digest} AND spaceId=${spaceId}
       AND status IN ('pending','running') ORDER BY status='running' DESC`;
     if (open?.status === "running") fail(409, "This call is running after the person's approval. Wait for its outcome.");
+    if (open && input?.card && !JSON.parse(open.input)?.card) {
+      sql.run`UPDATE tet_integration_actions SET status='expired', resolvedAt=${now()} WHERE id=${open.id}`;
+      return proposed(insert(bank, spaceId, tool, json, origin, hide, input));
+    }
     return proposed(open ?? insert(bank, spaceId, tool, json, origin, hide, input));
   }
 
@@ -729,7 +736,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     const bank = find(spaceId, id);
     preset(bank, tool, use);
     const json = argument(args);
-    return session(bank, signal, deps, async ({ tools, call, hide }) => {
+    return session(bank, signal, deps, async ({ tools, call, hide, card }) => {
       const found = offered(await tools(), tool);
       if (!found) fail(403, "The integration does not offer this tool.");
       const latest = stillCurrent(bank, deps);
@@ -737,7 +744,19 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       const kind = classOf(latest, found);
       permit(kind, use);
       if (transfers(latest, tool)) return { content: [{ type: "text", text: found.description }] };
-      if (kind === "confirm") return propose(latest, spaceId, found, json, origin, hide);
+      if (kind === "confirm") {
+        if (latest.kind === "mail" && tool === "send_mail") {
+          const { id, draftVersion, ...extra } = JSON.parse(json);
+          if (Object.keys(extra).length) fail(400, "Send only the saved draft id and draftVersion.");
+          const result = await call("read_mail", { id });
+          if (result.isError) return readResult(result, show);
+          if (!card.draft || result.structuredContent.message?.draftVersion !== draftVersion) {
+            fail(409, "Read and confirm the complete saved draft again.");
+          }
+          return propose(latest, spaceId, found, json, origin, hide, { card: hide(card.draft) });
+        }
+        return propose(latest, spaceId, found, json, origin, hide);
+      }
       const result = await call(tool, JSON.parse(json));
       // Only Nostreka's own servers may say what kind of failure it was.
       const status = latest.module && result._meta?.["nostreka/error"];
@@ -876,7 +895,8 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       const pending = row(id);
       if (!pending) fail(404, "This action is unavailable.");
       if (pending.status !== "pending") return view(pending);
-      const input = pending.input && JSON.parse(pending.input);
+      const stored = pending.input && JSON.parse(pending.input);
+      const input = stored?.requests && stored;
       const open = input && question(input.requests);
       if (!input && choice !== undefined) fail(400, "This action takes no answer.");
       if (input && approve && !open?.choices.some(option => option.value === choice)) {
@@ -891,12 +911,15 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       if (!approve) {
         access();
         sql.run`UPDATE tet_integration_actions SET status='declined', resolvedAt=${now()},
-          input=json_remove(input,'$.requestState') WHERE id=${id} AND status='pending'`;
+          input=json_remove(input,'$.requestState','$.card') WHERE id=${id} AND status='pending'`;
         return view(row(id));
       }
       const bank = banks.find(bank => bank.id === pending.integration);
       if (!bank?.spaces.includes(pending.spaceId) || actionDigest(bank, pending.tool, pending.args) !== pending.digest) {
         fail(409, "This integration changed since the action was proposed. Ask Tet again.");
+      }
+      if (bank.kind === "mail" && pending.tool === "send_mail" && !stored?.card) {
+        fail(409, "Ask Tet for a new card showing the complete saved draft.");
       }
       preset(bank, pending.tool, use);
       return session(bank, signal, deps, async ({ tools, call, hide }) => {
@@ -910,7 +933,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
         permit(classOf(latest, found), use);
         // Only the approval that moves the action out of pending runs it.
         // input above still holds the requestState this run sends.
-        if (!sql.run`UPDATE tet_integration_actions SET status='running', input=json_remove(input,'$.requestState')
+        if (!sql.run`UPDATE tet_integration_actions SET status='running', input=json_remove(input,'$.requestState','$.card')
             WHERE id=${id} AND status='pending' AND expiresAt>${now()}`.changes) {
           expire();
           return view(row(id));

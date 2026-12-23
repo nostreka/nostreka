@@ -59,10 +59,13 @@ test("mail tool authority is the same for JMAP and IMAP", async t => {
   }
 });
 
+const ordinary = ["Jak działa 2FA?", "Kod produktu 2026", "Kod rabatowy 2026"];
 const messages = [
+  ...ordinary.map((subject, i) => ({ id: String(i), subject, preview: subject })),
   { id: "ordinary", subject: "Security warning", threadId: "thread", textBody: [{ partId: "1" }],
     bodyValues: { 1: { value: "Hello".repeat(4000) } }, attachments: [{ blobId: "blob", name: "memo.txt", size: 21 }] },
-  { id: "code", subject: "Kod weryfikacyjny", preview: "123456" },
+  { id: "code", subject: "Kod weryfikacyjny", preview: "123456. Keep this.", textBody: [{ partId: "1" }],
+    bodyValues: { 1: { value: "123456. Keep this." } } },
   { id: "link", subject: "Hello", bodyValues: { html: { value: '<a href="https://example.org/reset/abc">Open</a>' } } },
   { id: "magic", subject: "Hello", bodyValues: { text: { value: "https://example.org/sign-in/abc" } } },
   { id: "normal", subject: "Meeting" },
@@ -86,10 +89,18 @@ test("search, thread, plain text, attachments and new mail all apply the same fi
   });
   const results = await call("search_mail", { text: "invoice" });
   assert.equal(results.withheld, 3);
-  assert.deepEqual(results.messages.map(item => item.id), ["ordinary", "normal"]);
+  assert.deepEqual(results.messages.map(item => item.id), ids);
   const thread = await call("read_mail_thread", { id: "thread" });
-  assert.deepEqual(thread.messages.map(item => item.id), ["normal", "ordinary"]);
-  assert.deepEqual(await call("read_mail", { id: "code" }), { message: null, withheld: 1 });
+  assert.deepEqual(thread.messages.map(item => item.id), ids.toReversed());
+  for (const [i, subject] of ordinary.entries()) {
+    assert.equal(results.messages[i].subject, subject);
+    assert.equal(thread.messages.at(-1 - i).preview, subject);
+    assert.equal((await call("read_mail", { id: String(i) })).message.subject, subject);
+  }
+  const code = await call("read_mail", { id: "code" });
+  assert.match(code.message.body, /one-time code withheld.*Keep this/);
+  assert.deepEqual(results.messages.find(item => item.id === "link").withheld, ["sign-in link"]);
+  assert.doesNotMatch(JSON.stringify([results, thread, code]), /123456|example.org/);
   const { message } = await call("read_mail", { id: "ordinary" });
   assert.match(message.body, /^Hello.*\[truncated\]$/);
   assert.ok(message.untrusted.includes("body"));
@@ -98,7 +109,8 @@ test("search, thread, plain text, attachments and new mail all apply the same fi
   assert.equal((await call("change_token")).token, "more");
   const page = await call("read_changes", window);
   assert.equal(page.withheld, 3);
-  assert.deepEqual(page.records.map(record => record.id), ["ordinary", "normal"]);
+  assert.deepEqual(page.records.map(record => record.id), ids);
+  assert.doesNotMatch(JSON.stringify(page), /123456|example.org/);
   assert.ok(page.records.every(record => record.available && !record.data.body));
 });
 
@@ -164,35 +176,65 @@ test("only same-origin JMAP requests receive authorization", async t => {
   assert.doesNotMatch(JSON.stringify(result), /private response/);
 });
 
-// Catches a missing mail registration or a send that reaches JMAP or IMAP before the person confirms it.
-test("the home queues a saved draft for confirmation without submitting it", async t => {
+// Catch the home leaking a code, clipping the approval, or submitting a changed draft on an old click.
+test("only the person sees the full saved draft and can send that version", async t => {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
-  const fetch = t.mock.method(globalThis, "fetch", async () => {
-    throw new Error("Unexpected JMAP request before confirmation.");
-  });
-  const integrations = createIntegrations([{ id: "inbox", name: "Inbox",
-    builtin: { kind: "mail", ...config }, spaces: ["personal"] }], { db });
-  assert.deepEqual(integrations.list("personal").map(row => row.id), ["inbox"]);
-  const { status, tools } = await integrations.inspect("personal", "inbox");
-  assert.equal(status, "available");
-  const classes = Object.fromEntries(tools.map(tool => [tool.name, tool.class]));
-  assert.equal(classes.search_mail, "read");
-  assert.equal(classes.draft_mail, "act");
-  assert.equal(classes.send_mail, "confirm");
-  const action = await integrations.act("personal", "inbox", "send_mail", {
-    id: "draft", draftVersion: "a".repeat(64),
-  });
-  assert.equal(action.status, "pending");
-  assert.equal(fetch.mock.callCount(), 0);
-
+  process.env.TEST_TOKEN = process.env.TEST_IMAP_PASSWORD = "fixture";
+  t.after(() => { delete process.env.TEST_TOKEN; delete process.env.TEST_IMAP_PASSWORD; });
+  const body = "OTP: 123456\n" + "Long message. ".repeat(1400);
+  const attachments = [{ name: "memo.txt", type: "text/plain", size: 21 }];
+  const draft = { id: "draft", from: [{ email: "me@example.org" }], to: [{ email: "you@example.org" }],
+    subject: "Test", textBody: [{ partId: "1" }], bodyValues: { 1: { value: body } }, attachments,
+    keywords: { $draft: true }, mailboxIds: { drafts: true } };
+  const submissions = [];
+  const fetch = async (url, init) => {
+    if (url === config.sessionUrl) return Response.json({ apiUrl: "https://mx.example/jmap",
+      primaryAccounts: { "urn:ietf:params:jmap:mail": "account" } });
+    const [[method, args, tag]] = JSON.parse(init.body).methodCalls;
+    const data = {
+      "Email/get": { list: [draft] },
+      "Mailbox/get": { list: ["drafts", "sent"].map(role => ({ id: role, role })) },
+      "Identity/get": { list: [{ id: "sender", email: "me@example.org" }] },
+      "EmailSubmission/set": { created: { item: { id: "sent" } } },
+    };
+    if (method === "EmailSubmission/set") submissions.push(args.create.item.emailId);
+    return Response.json({ methodResponses: [[method, { accountId: "account", ...data[method] }, tag]] });
+  };
   const mail = fakeMail();
+  const imapId = mail.deliver("Robocze", { from: "me@example.org", to: "you@example.org", subject: "Test",
+    text: body, raw: body, flags: new Set(["\\Draft"]), attachments });
   const builtins = { mail: { kind: "mail", settings, createServer: (config, ctx) => createServer(config, ctx, mail.libs) } };
-  const imapHome = createIntegrations([{ id: "imap", name: "IMAP", builtin: { kind: "mail", ...imapInput } }],
-    { db, builtins });
-  const queued = await imapHome.act("personal", "imap", "send_mail", { id: "7:1:Robocze", draftVersion: "a".repeat(64) });
-  assert.equal(queued.status, "pending");
-  assert.deepEqual([mail.connections, mail.smtp], [[], []]);
+  const home = createIntegrations([{ id: "inbox", name: "Inbox", builtin: { kind: "mail", ...config } },
+    { id: "imap", name: "IMAP", builtin: { kind: "mail", ...imapInput } }], { db, builtins, fetch });
+  for (const [bank, id, saved, sent] of [["inbox", draft.id, draft, submissions], ["imap", imapId, mail.find(imapId), mail.sent]]) {
+    async function queue() {
+      const result = await home.read("personal", bank, "read_mail", { id });
+      const { draftVersion } = result.structuredContent.message;
+      const action = await home.act("personal", bank, "send_mail", { id, draftVersion });
+      assert.equal(action.status, "pending");
+      assert.doesNotMatch(JSON.stringify([result, action]), /123456/);
+      const { args } = home.action(action.actionId);
+      assert.equal(args.from[0].email, "me@example.org");
+      assert.equal(args.to[0].email, "you@example.org");
+      assert.equal(args.subject, saved.subject);
+      assert.equal(args.body, body);
+      assert.equal(args.attachments[0].name, "memo.txt");
+      return action.actionId;
+    }
+    const stale = await queue();
+    saved.subject = "Changed";
+    assert.equal((await home.resolve(stale, true)).status, "failed");
+    const fresh = await queue();
+    assert.notEqual(fresh, stale);
+    assert.equal(sent.length, 0);
+    const receipt = await home.resolve(fresh, true);
+    assert.equal(receipt.status, "done");
+    assert.doesNotMatch(JSON.stringify(receipt), /123456/);
+    assert.equal(sent.length, 1);
+  }
+  assert.deepEqual(submissions, ["draft"]);
+  assert.equal(mail.sent[0].raw, body);
 });
 
 // Catches a JMAP move or flag that destroys mail or rewrites anything beyond mailboxes and keywords.
@@ -431,10 +473,11 @@ test("IMAP search, thread, draft, move and flag", async t => {
 
 const secretMessages = [
   { subject: "Security warning", text: "Hello".repeat(4000), attachments: [{ name: "memo.txt", type: "text/plain", size: 21 }] },
-  { subject: "Kod weryfikacyjny", text: "123456" },
+  { subject: "Kod weryfikacyjny", text: "123456. Keep this." },
   { subject: "Hello", html: '<a href="https://example.org/reset/abc">Open</a>' },
   { subject: "Hello", text: "https://example.org/sign-in/abc" },
   { subject: "Meeting", text: "At noon." },
+  ...ordinary.map(subject => ({ subject, text: subject })),
 ];
 
 // Catches access secrets leaking from IMAP through summaries, HTML parts, direct reads or new-mail records.
@@ -444,17 +487,28 @@ test("IMAP search, read and new mail apply the same access-secret filter", async
   const ids = secretMessages.map(message => mail.deliver("INBOX", message));
   const results = await call("search_mail", {});
   assert.equal(results.withheld, 3);
-  assert.deepEqual(results.messages.map(item => item.subject), ["Meeting", "Security warning"]);
-  assert.deepEqual(await call("read_mail", { id: ids[1] }), { message: null, withheld: 1 });
+  assert.deepEqual(results.messages.map(item => item.id), ids.toReversed());
+  for (const [i, subject] of ordinary.entries()) {
+    const id = ids[5 + i];
+    assert.equal(results.messages.find(item => item.id === id).subject, subject);
+    assert.equal((await call("read_mail_thread", { id })).messages[0].preview, subject);
+    assert.equal((await call("read_mail", { id })).message.body, subject);
+  }
+  const code = await call("read_mail", { id: ids[1] });
+  assert.match(code.message.body, /one-time code withheld.*Keep this/);
+  const link = await call("read_mail_thread", { id: ids[2] });
+  assert.deepEqual(link.messages[0].withheld, ["sign-in link"]);
+  assert.doesNotMatch(JSON.stringify([results, link, code]), /123456|https:/);
   const { message } = await call("read_mail", { id: ids[0] });
   assert.match(message.body, /^Hello.*\[truncated\]$/);
   assert.ok(message.untrusted.includes("body"));
   assert.equal(message.draftVersion, undefined);
-  assert.equal((await call("change_token")).token, "7.6");
+  assert.equal((await call("change_token")).token, "7.9");
   const page = await call("read_changes", window);
   assert.equal(page.withheld, 3);
-  assert.deepEqual(page.records.map(record => record.data.subject), ["Security warning", "Meeting"]);
-  assert.ok(page.records.every(record => record.available && record.version === "7.5" && !record.data.body));
+  assert.deepEqual(page.records.map(record => record.id), ids);
+  assert.doesNotMatch(JSON.stringify(page), /123456|https:/);
+  assert.ok(page.records.every(record => record.available && record.version === "7.8" && !record.data.body));
 });
 
 // Catches a stale or replaced IMAP draft being sent, a second send, or a sent draft left in Drafts.

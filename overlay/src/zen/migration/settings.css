@@ -260,6 +260,7 @@ li + li, .rows > * + *:not(:empty) { border-top: 1px solid var(--line); }
 .tet-rows > .tet-times { justify-content: start; }
 .tet-times input { width: auto; flex: none; }
 :scope.memory-pages li > p { margin: 0; color: inherit; }
+:scope.memory-pages li > .stack { margin-top: 8px; }
 :scope.memory-pages li > .row { justify-content: start; margin-top: 4px; }
 :scope.memory-pages li > .row > .grow { flex: 1 1 0; }
 :scope.memory-pages li > .row > button.accent { padding-inline: 6px; margin-inline-start: -6px; }

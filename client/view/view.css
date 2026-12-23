@@ -31,6 +31,7 @@
   --blue-ink: light-dark(#111f37, #e4edff);
   --warning: light-dark(#915100, #ffd599);
   --danger: light-dark(#ad253d, #ff94a0);
+  --waiting: light-dark(#a05213, #ffbf96);
   --pad: clamp(14px, 4vw, 36px);
   --heading: "Schibsted Grotesk Variable", "Schibsted Grotesk", sans-serif;
   --shadow: 0 3px 14px #0615300d, 0 1px 3px #06153008;

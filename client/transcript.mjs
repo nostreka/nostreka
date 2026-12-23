@@ -285,7 +285,8 @@ function viewMessage(message, environmentId, item, currentThreadId) {
     (agent && (message.linkedSender?.title || "Agent")) || message.senderSubject ||
     (role === "system" || message.createdBy === "system" ? "Seszat" :
       role === "assistant" || message.createdBy === "agent" ? "Assistant" : "You");
-  return { id, ref, role, author, ...(agent && { agent, agentRef }), ...visibleContent(message),
+  return { id, ref, role, author, ...(agent && { agent, agentRef }),
+    ...(role === "user" && message.scheduledTaskId && { scheduled: true }), ...visibleContent(message),
     ...(role === "assistant" && message.applicationEvent?.agentId === "tet" && { eventId: message.applicationEvent.eventId }),
     createdAt: iso(createdAt), files, streaming, itemId: item?.id, reaction: item?.reaction,
     canReact: item?.type === "assistant_message" && item.threadId === currentThreadId &&

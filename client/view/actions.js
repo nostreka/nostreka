@@ -130,7 +130,7 @@ async function searchSettings() {
   update();
 }
 
-export const addToChatsLabel = t("Add to chats", "Dodaj do czatów");
+export const addToChatsLabel = t("Add to Threads", "Dodaj do Wątków");
 
 export function menu(state, focus, more = []) {
   const actions = el("div", "choices");

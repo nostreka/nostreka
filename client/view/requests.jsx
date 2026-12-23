@@ -149,7 +149,7 @@ export function Pending({ item, state, answers, expanded, show, hide, links, vis
   const caption = last ? sendLabel || t("Send answer", "Wyślij odpowiedź") : t("Next", "Dalej");
   const count = questions.length > 1 && <span className="question-count">{index + 1}/{questions.length}</span>;
   return <>
-    <button className={Icon ? "request-link approval" : "request-link"} hidden={expanded}
+    <button className="request-link" hidden={expanded}
       disabled={sending} onClick={show} aria-expanded={false} onDragEnter={drag} onDragOver={drag} onDrop={drop}
       data-pending-user-input-toggle={Icon ? undefined : "collapsed"}>
       {Icon && <Icon aria-hidden />}

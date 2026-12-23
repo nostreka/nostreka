@@ -43,7 +43,7 @@ async function cardAction(action) {
 }
 
 const labels = {
-  idle: t("Idle", "Bezczynny"), working: t("Working", "Pracuje"), done: t("Done", "Gotowe"),
+  idle: t("Idle", "Bezczynny"), working: t("In progress", "W toku"), done: t("Done", "Gotowe"),
   failed: t("Failed", "Nie udało się"), cancelled: t("Interrupted", "Przerwane"),
 };
 const waiting = t("Waiting for you", "Czeka na Ciebie");
@@ -53,7 +53,13 @@ function progress(matter) {
   if (needsReply(matter)) return waiting;
   if (matter.replyPending) return preparing;
   if (matter.missingReport) return t("No answer", "Brak odpowiedzi");
-  return matter.state === "working" ? t("In progress", "W toku") : labels[matter.state];
+  return labels[matter.state];
+}
+// Every client colours these the same: waiting orange, working blue, done green, failed red.
+function tone(matter) {
+  if (needsReply(matter)) return "waiting";
+  if (matter.replyPending) return "working";
+  return matter.missingReport ? "failed" : matter.state;
 }
 const replyEditor = reply => ({ id: "reply", reply, questions: [{ id: "text", question: reply, options: [] }] });
 const helperEditor = replyEditor(t("Reply to the helper…", "Odpowiedz pomocnikowi…"));
@@ -186,7 +192,7 @@ export function HelperReply({ row, links, state }) {
       <button className="thread-link" title={title} disabled={links.offline} onClick={open}>
         <bdi>{title}</bdi><ArrowUpRight aria-hidden />
       </button>
-      {status ? <button className="helper-progress" data-state={helper.state} onClick={() => links.showHelper(helper.id)}>
+      {status ? <button className="helper-progress" data-state={tone(helper)} onClick={() => links.showHelper(helper.id)}>
         <span role="status">{status}</span><ChevronDown aria-hidden /></button> :
         <TimelineRowTimestamp createdAt={reply.at} />}
       {!added && fold.close}
@@ -272,7 +278,7 @@ export function Helpers({ helpers, waiting, working, state, links, openTab, visi
         <h2 className="grow">{t("Helpers", "Pomocnicy")}</h2>
         {working > 0 && <button className="accent" aria-pressed={filter === "working"}
           onClick={() => setFilter(filter === "working" ? null : "working")}>{t("In progress", "W toku")} · {working}</button>}
-        {waiting > 0 && <button className="accent" aria-pressed={filter === "waiting"}
+        {waiting > 0 && <button className="waiting" aria-pressed={filter === "waiting"}
           onClick={() => setFilter(filter === "waiting" ? null : "waiting")}>{t("Waiting for you", "Czekają na Ciebie")} · {waiting}</button>}
       </div>
       <PartialJobs partial={state.libraryAvailable && state.jobsPartial} />
@@ -301,7 +307,7 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
   const [drafts] = useState(() => new Map());
   const [sending, setSending] = useState(false);
   const disabled = sending || state.offline || state.readOnly || state.loading;
-  const label = matter.replyPending ? preparing : labels[status] ?? waiting;
+  const label = progress(matter);
   const finished = ["done", "cancelled", "failed"].includes(status);
   async function send(params) {
     if (disabled) throw new DOMException("Unavailable", "AbortError");
@@ -325,7 +331,7 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
   const unconfirmed = log.some(line => line.status === "unconfirmed");
   const question = status === "question" && pending?.kind === "question" ? pending : editor;
   const liveQuestion = pending?.kind === "question" && !pending.dismissible;
-  return <article hidden={hidden} className="matter stack" data-state={status}>
+  return <article hidden={hidden} className="matter stack" data-state={tone(matter)}>
     <button className="matter-heading row" aria-expanded={expanded} onClick={toggle}>
       <span className="grow"><strong dir="auto">{title}</strong>
         {adopted && <small><bdi>{adopted.agent}</bdi> {t("on", "na")} <bdi>{adopted.host}</bdi></small>}

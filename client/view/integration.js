@@ -226,6 +226,7 @@ export function spaceFoldSummary(rows, waitingOf, t) {
 }
 
 export const workingMoveNote = t => t("Wait for the thread to finish before moving it.", "Poczekaj, aż wątek skończy pracę, zanim go przeniesiesz.");
+export const tetOfflineMoveNote = t => t("Tet must be online to move a thread.", "Tet musi być online, żeby przenieść wątek.");
 export const isWorkingMoveError = error => error?.status === 409 && /finish before moving|not ready to move/i.test(error.message || "");
 
 // What a move changes about access. Dropping a thread on a Space is the choice, so without changes there is nothing to ask.

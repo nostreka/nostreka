@@ -387,9 +387,10 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     noteTimer = win.setTimeout(() => { jumpNote.textContent = ""; }, duration);
   }
 
-  function setSpaceHidden(row, hidden) {
+  function setSpaceHidden(row, hidden, hiddenNodes) {
     let changed = false;
     for (const node of row.matches?.("tab-group[split-view-group]") ? [row, ...row.querySelectorAll(".tabbrowser-tab")] : [row]) {
+      if (hidden) hiddenNodes?.add(node);
       if (node.hasAttribute("nostreka-space-hidden") !== hidden) {
         node.toggleAttribute("nostreka-space-hidden", hidden);
         changed = true;
@@ -421,15 +422,22 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
 
   let strip;
   let ordered = new Set();
+  let activeSpace = null;
+  function updateActiveHead(next = selectedSpaceMode?.() ?? null) {
+    if (next === activeSpace) return;
+    activeSpace = next;
+    for (const [id, entry] of headNodes) entry.node.classList.toggle("active", id === activeSpace);
+  }
   function layout() {
     updateOffline(toggle, strip, title);
+    const availableSpaces = groupSpaces?.() ?? [];
     const { pinned, groups, singles, unbound, spaceOfRow, showPinnedSpace, showSingleSpace } = strip
-      ? threadRows(strip, parentOf, disclosure, { spaces: groupSpaces?.() ?? [], spaceOfTab })
+      ? threadRows(strip, parentOf, disclosure, { spaces: availableSpaces, spaceOfTab })
       : { pinned: [], groups: [], singles: [], unbound: [], spaceOfRow: new Map(), showPinnedSpace: () => false, showSingleSpace: false };
     const groupIds = new Set(groups.map(g => g.space.id));
     for (const id of [...foldedSpaces]) if (!groupIds.has(id)) foldedSpaces.delete(id);
-    const activeSpace = selectedSpaceMode?.() ?? null;
-    const slots = [], rows = new Set(), rowMeta = new Map();
+    activeSpace = selectedSpaceMode?.() ?? null;
+    const slots = [], rows = new Set(), rowMeta = new Map(), hiddenNodes = new Set();
     const pushFamily = (family, showSpace, hidden) => {
       for (const r of [family.row, ...family.rows, ...family.ended]) {
         if (rows.has(r)) continue;
@@ -495,7 +503,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
         row.setAttribute("nostreka-thread-row", "");
         changed = true;
       }
-      if (setSpaceHidden(row, meta.hidden)) changed = true;
+      if (setSpaceHidden(row, meta.hidden, hiddenNodes)) changed = true;
       if (meta.parent && meta.parent.hasAttribute("nostreka-show-space") !== meta.showSpace) {
         meta.parent.toggleAttribute("nostreka-show-space", meta.showSpace);
         syncTooltip?.(meta.parent);
@@ -520,6 +528,14 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
       }
       changed = true;
     }
+    // Clear stale hidden marks left on ordinary tabs after dissolving a folded split view or reparenting.
+    for (const container of [strip, workspaces.pinnedTabsContainer]) {
+      for (const node of container?.querySelectorAll("[nostreka-space-hidden]") || []) {
+        if (hiddenNodes.has(node)) continue;
+        node.removeAttribute("nostreka-space-hidden");
+        changed = true;
+      }
+    }
     ordered = rows;
     if (changed) win.gBrowser.tabContainer._invalidateCachedVisibleTabs();
     if (!strip) return;
@@ -531,15 +547,25 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     clearThreads.hidden = !candidates().length;
     clearPages.hidden = !workspaces.closableTabs.length;
   }
-  win.addEventListener("TabSelect", () => {
-    updateClear();
-    layout();
+  const selectionChangesLayout = tab => !!(tab && (
+    tab.hasAttribute("nostreka-fold-hidden") ||
+    tab.hasAttribute("nostreka-space-hidden") ||
+    rowOf(tab).hasAttribute("nostreka-space-hidden")
+  ));
+  win.addEventListener("TabSelect", event => {
+    if (selectionChangesLayout(event.target) || selectionChangesLayout(event.detail?.previousTab)) {
+      layout();
+      win.gBrowser.tabContainer._invalidateCachedVisibleTabs();
+    } else {
+      updateClear();
+      updateActiveHead();
+    }
   });
   door.addEventListener("mouseenter", updateClear);
   tabbar.addEventListener("mouseenter", updateClear);
   win.addEventListener("NostrekaFilesChanged", () => {
-    updateClear();
-    layout();
+    if (strip) layout();
+    else updateClear();
   });
 
   // Dragging a thread onto a Space heading or onto a target chip in the drag tray moves it.
@@ -561,7 +587,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
   }
   function showTray(tab) {
     if (draggedTab !== tab || doc.documentElement.getAttribute("zen-sidebar-expanded") !== "true") return;
-    const availableSpaces = (groupSpaces ? groupSpaces() : []).filter(s => !s.parentId && !s.archived);
+    const availableSpaces = (groupSpaces ? groupSpaces() : []).filter(s => !s.archived);
     const currentSpace = spaceOfTab?.(tab);
     const rest = availableSpaces.filter(s => !headNodes.has(s.id) && s.id !== currentSpace);
     if (!rest.length) return;
@@ -581,7 +607,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
   function onDragStart(event) {
     const tab = event.target?.closest?.(".tabbrowser-tab[nostreka-thread]");
     if (!tab || tab.hasAttribute("nostreka-tet") || tab.multiselected) return;
-    const availableSpaces = (groupSpaces ? groupSpaces() : []).filter(s => !s.parentId && !s.archived);
+    const availableSpaces = (groupSpaces ? groupSpaces() : []).filter(s => !s.archived);
     if (availableSpaces.length < 2) return;
     draggedTab = tab;
     win.clearTimeout(trayTimer);
@@ -598,7 +624,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     }
     const targetId = target.dataset.spaceDrop;
     const currentSpace = spaceOfTab?.(draggedTab);
-    const availableSpaces = (groupSpaces ? groupSpaces() : []).filter(s => !s.parentId && !s.archived);
+    const availableSpaces = (groupSpaces ? groupSpaces() : []).filter(s => !s.archived);
     if (!availableSpaces.some(s => s.id === targetId) || targetId === currentSpace) {
       clearDrop();
       return;

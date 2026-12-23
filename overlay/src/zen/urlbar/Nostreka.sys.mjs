@@ -32,7 +32,7 @@ import {
 
 import { createTetBrowser, installTet } from "./NostrekaTet.sys.mjs";
 import { installConversations, keepSectionOrder, showUndo } from "./NostrekaConversations.sys.mjs";
-import { isWorkingMoveError, moveReviewLines, workingMoveNote } from "./NostrekaIntegration.sys.mjs";
+import { isWorkingMoveError, moveReviewLines, tetOfflineMoveNote, workingMoveNote } from "./NostrekaIntegration.sys.mjs";
 export { sortSidebarRows, sidebarInsertionPoint } from "./NostrekaConversations.sys.mjs";
 import { remoteSignIn } from "./NostrekaRemoteSignIn.sys.mjs";
 import { installScreenshots } from "./NostrekaScreenshots.sys.mjs";
@@ -253,6 +253,13 @@ function forget(tab) {
   tab.removeAttribute("nostreka-pr-attention");
   tab.removeAttribute("nostreka-unread");
   tab.removeAttribute("nostreka-pinned");
+  lastTabSpace.delete(tab);
+  tab.querySelector(".nostreka-space")?.remove();
+  tab.removeAttribute("nostreka-space-id");
+  tab.removeAttribute("nostreka-space-name");
+  tab.removeAttribute("nostreka-show-space");
+  tab.removeAttribute("nostreka-space-hidden");
+  tab.removeAttribute("nostreka-bg-tooltip");
   tab.removeAttribute("aria-description");
   tab.removeAttribute("tooltiptext");
 }
@@ -474,6 +481,7 @@ function backgroundLabel(thread, open, pl) {
 }
 
 function syncTabTooltip(tab) {
+  if (!views.has(tab)) return;
   const bg = tab.getAttribute("nostreka-bg-tooltip") || "";
   const spaceName = tab.hasAttribute("nostreka-show-space") ? tab.getAttribute("nostreka-space-name") : "";
   const tip = spaceName ? [tab.label, spaceName, bg].filter(Boolean).join(" · ") : bg;
@@ -505,27 +513,34 @@ let lastGroupCatalog = null;
 const lastTabSpace = new WeakMap();
 const tempMoveViews = new Map();
 
-function topLevelSpaces() {
+function groupCatalog() {
   if (catalog && !catalogPending) {
-    const list = catalog.spaces.filter(s => !s.parentId);
-    lastGroupCatalog = { account: catalog.account, spaces: list };
-    return list;
+    if (lastGroupCatalog?.source !== catalog || lastGroupCatalog?.spacesRef !== catalog.spaces) {
+      const spaces = catalog.spaces.filter(s => !s.parentId);
+      const allById = new Map(catalog.spaces.map(s => [s.id, s]));
+      const topById = new Map(spaces.map(s => [s.id, s]));
+      const fallback = topById.get("personal") || spaces[0] || null;
+      lastGroupCatalog = { source: catalog, spacesRef: catalog.spaces, account: catalog.account, spaces, allById, topById, fallback };
+    }
+    return lastGroupCatalog;
   }
   if (!catalogPending && !homeHost()) lastGroupCatalog = null;
-  return lastGroupCatalog?.spaces ?? [];
+  return lastGroupCatalog;
 }
 
-function resolveGroupSpace(rawId, spacesList) {
-  if (!spacesList.length || rawId === null) return null;
-  const raw = catalog?.spaces.find(s => s.id === rawId);
-  return spacesList.find(s => s.id === (raw?.parentId || rawId)) || spacesList.find(s => s.id === "personal") || spacesList[0];
+function topLevelSpaces() {
+  return groupCatalog()?.spaces ?? [];
 }
 
-function tabSpaceId(tab) {
+function resolveGroupSpace(rawId, group = groupCatalog()) {
+  if (!group?.spaces.length || rawId === null) return null;
+  const raw = group.allById.get(rawId);
+  return group.topById.get(raw?.parentId || rawId) || group.fallback;
+}
+
+function tabSpaceId(tab, group = groupCatalog()) {
   const view = viewFor(tab);
-  if (!view || view.mode || view.attachmentId || view.threadTab) return;
-  const spacesList = topLevelSpaces();
-  if (!spacesList.length) return;
+  if (!view || view.mode || view.attachmentId || view.threadTab || !group?.spaces.length) return;
   if (catalog && !catalogPending) {
     const owner = ownerOf(view);
     const placement = sidebarPlacement(view, owner);
@@ -534,13 +549,13 @@ function tabSpaceId(tab) {
       const remembered = lastTabSpace.get(tab);
       return remembered?.account === catalog.account ? remembered.spaceId : undefined;
     }
-    const resolved = resolveGroupSpace(placement || view.spaceId || "personal", spacesList);
+    const resolved = resolveGroupSpace(placement || view.spaceId || "personal", group);
     if (resolved?.visibleToOthers === false) return null;
     if (resolved) lastTabSpace.set(tab, { account: catalog.account, spaceId: resolved.id });
     return resolved?.id;
   }
   const remembered = lastTabSpace.get(tab);
-  return remembered?.account === lastGroupCatalog?.account ? remembered.spaceId : undefined;
+  return remembered?.account === group.account ? remembered.spaceId : undefined;
 }
 
 // The catalog lookup can omit an offline host. Only reuse a placement from
@@ -698,9 +713,9 @@ function mark(tab) {
           ? owner.name + (owner.denied ? " · Access denied" : " · Offline. Reconnecting…")
           : offline ? hostName + " · Offline. Open Fleet to reconnect." : t("Computer unavailable. Open Fleet to pair.", "Komputer niedostępny. Otwórz Flotę, żeby go sparować."))));
   const content = tab.querySelector(".tab-content");
-  const spacesList = topLevelSpaces();
-  const groupSpace = !hidden && !view.mode && spacesList.length
-    ? resolveGroupSpace(space?.id || tabSpaceId(tab) || "personal", spacesList)
+  const group = groupCatalog();
+  const groupSpace = !hidden && !view.mode && group?.spaces.length
+    ? resolveGroupSpace(space?.id || tabSpaceId(tab, group) || "personal", group)
     : null;
   let marker = content?.querySelector(".nostreka-space");
   if (hidden || view.mode || !content || !groupSpace || groupSpace.visibleToOthers === false) {
@@ -2210,7 +2225,11 @@ const holder = id => listedSpace(id)?.parentId ?? id;
 async function moveTabToSpace(win, tab, targetSpaceId, notify) {
   const view = viewFor(tab);
   if (!view || view.mode || view.attachmentId || view.threadTab) return false;
-  const target = catalog?.spaces.find(s => s.id === targetSpaceId && !s.parentId && !s.archived);
+  if (!catalog || catalogPending || homeOffline || catalog.available === false) {
+    notify?.(tetOfflineMoveNote(t));
+    return false;
+  }
+  const target = catalog.spaces.find(s => s.id === targetSpaceId && !s.parentId && !s.archived);
   const currentSpaceId = tabSpaceId(tab) || spaceOf(view);
   if (!target || currentSpaceId === targetSpaceId) return false;
   const workingNote = workingMoveNote(t);
@@ -2257,6 +2276,7 @@ async function moveTabToSpace(win, tab, targetSpaceId, notify) {
     return true;
   } catch (error) {
     if (isWorkingMoveError(error)) notify?.(workingNote);
+    else if (error?.status === 503 && /tet/i.test(error.message || "")) notify?.(tetOfflineMoveNote(t));
     else if (error?.userSafe && error.message) notify?.(error.message);
     else unavailable();
     return false;

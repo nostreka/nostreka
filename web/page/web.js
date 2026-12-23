@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
-import { freshNotices, groupOpenThreads, isWorkingMoveError, moveReviewLines, noticeDefault, noticeKinds, sees, spaceFoldSummary, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
+import { freshNotices, groupOpenThreads, isWorkingMoveError, moveReviewLines, noticeDefault, noticeKinds, sees, spaceFoldSummary, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
 import { jobPages, normalize, searchTerms, waitingRows } from "./exchange.js";
 import { button, confirm, dialog, el, icon, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
@@ -23,6 +23,7 @@ const compose = t("New thread", "Nowy wątek");
 const settledLabel = t("Settled", "Zakończone");
 const archived = t("Archived", "Archiwum");
 const groupVisibility = new Map();
+const listLimits = new Map();
 const foldedSpaces = new Set();
 let lastTopSpaces = [];
 let shownGroupHeadIds = new Set();
@@ -126,6 +127,7 @@ function resetView() {
   document.title = "Nostreka AI";
   get("recent").replaceChildren();
   groupVisibility.clear();
+  listLimits.clear();
   foldedSpaces.clear();
   lastTopSpaces = [];
   shownGroupHeadIds = new Set();
@@ -454,8 +456,10 @@ function startRowDrag(event, row) {
 }
 
 async function moveRowToSpace(row, targetSpaceId) {
+  if (isPortal) return;
   const target = currentTopSpaces.find(s => s.id === targetSpaceId && !s.archived);
   if (!target || row.spaceId === targetSpaceId) return;
+  if (!nav?.home) return report(new Error(tetOfflineMoveNote(t)));
   const workingNote = workingMoveNote(t);
   if (row.running || row.waiting || row.stoppable) return report(new Error(workingNote));
   const isCurrent = current?.mode === "thread" &&
@@ -466,7 +470,6 @@ async function moveRowToSpace(row, targetSpaceId) {
   try {
     if (!moveViewId) {
       const route = rowRoute(row);
-      if (portal) portal.target(route);
       tempId = moveViewId = (await post("open", route)).value.id;
     }
     const { value: preview } = await post("call", { id: moveViewId, method: "previewMove", params: { spaceId: targetSpaceId } });
@@ -476,13 +479,21 @@ async function moveRowToSpace(row, targetSpaceId) {
         foldedSpaces.delete(targetSpaceId);
         listSignature = undefined;
         recent();
-      } catch (error) { throw isWorkingMoveError(error) ? new Error(workingNote) : error; }
+      } catch (error) {
+        if (isWorkingMoveError(error)) throw new Error(workingNote);
+        if (error?.status === 503 && /tet/i.test(error.message || "")) throw new Error(tetOfflineMoveNote(t));
+        throw error;
+      }
     };
     const changes = moveReviewLines(preview, t);
     if (!changes.length) return await move();
     const box = confirm(t("Move to ", "Przenieść do ") + target.name + "?", changes.map(text => el("p", "warning", text)), t("Move", "Przenieś"), move);
     if (tempId) { keepTemp = true; box.addEventListener("close", closeTemp, { once: true }); }
-  } catch (error) { report(isWorkingMoveError(error) ? new Error(workingNote) : error); }
+  } catch (error) {
+    if (isWorkingMoveError(error)) report(new Error(workingNote));
+    else if (error?.status === 503 && /tet/i.test(error.message || "")) report(new Error(tetOfflineMoveNote(t)));
+    else report(error);
+  }
   finally { if (!keepTemp) closeTemp(); }
 }
 
@@ -522,7 +533,7 @@ function recent() {
   if (waiting) {
     shownGroupHeadIds = new Set();
     currentTopSpaces = [];
-    appendThreads(list, nav.waiting.filter(row => !row.action || row.action.status === "pending" || selectedActions.has(row.action.id)));
+    appendThreads(list, nav.waiting.filter(row => !row.action || row.action.status === "pending" || selectedActions.has(row.action.id)), { key: "waiting" });
   } else {
     const openRows = [], settledRows = [], archivedRows = [];
     for (const row of nav.threads.filter(included)) {
@@ -558,15 +569,15 @@ function recent() {
       head.dataset.spaceDrop = space.id;
       if (!pinned.length && !idx) head.dataset.first = "";
       const groupEl = el("div", "space-group", head);
-      if (!shut) appendThreads(groupEl, rows, { grouped: true, spaceOfRow });
+      if (!shut) appendThreads(groupEl, rows, { grouped: true, spaceOfRow, key: "space:" + space.id });
       list.append(groupEl);
     });
     if (groups.length && singles.length) list.append(Object.assign(el("div", "space-gap"), { role: "separator" }));
-    if (singles.length) appendThreads(list, singles, { grouped: !showSingleSpace, inlineSpace: showSingleSpace, spaceOfRow });
+    if (singles.length) appendThreads(list, singles, { grouped: !showSingleSpace, inlineSpace: showSingleSpace, spaceOfRow, key: "singles" });
     for (const [label, rows] of [[settledLabel, settledRows], [archived, archivedRows]]) {
       if (!rows.length) continue;
       const group = el("details", "", el("summary", "", icon("down"), label));
-      appendThreads(group, rows, { inlineSpace: topSpaces.length > 1, grouped: topSpaces.length <= 1 });
+      appendThreads(group, rows, { inlineSpace: topSpaces.length > 1, grouped: topSpaces.length <= 1, key: "details:" + label });
       group.open = groupVisibility.get(label) ?? !!group.querySelector("[aria-current=page]");
       group.ontoggle = () => { if (group.isConnected) groupVisibility.set(label, group.open); };
       list.append(group);
@@ -586,10 +597,12 @@ function rowRoute({ environmentId, threadId, originRef, spaceId }) {
   return threadId ? { environmentId, threadId, archive: originRef, spaceId } : { environmentId, originRef, spaceId };
 }
 
-function appendThreads(list, rows, { grouped = false, inlineSpace = false, spaceOfRow } = {}) {
+function appendThreads(list, rows, { grouped = false, inlineSpace = false, spaceOfRow, key } = {}) {
   let offset = 0;
-  function more() {
-    for (const row of rows.slice(offset, offset + 40)) {
+  const initial = key ? listLimits.get(key) || 40 : 40;
+  function more(count = 40) {
+    const end = offset + count;
+    for (const row of rows.slice(offset, end)) {
       const { environmentId, threadId, originRef, spaceId } = row;
       const space = spaceOfRow ? spaceOfRow.get(row) ?? row.space : row.space;
       if (row.action) {
@@ -610,7 +623,7 @@ function appendThreads(list, rows, { grouped = false, inlineSpace = false, space
         row.issue ? { mode: "space", spaceId, section: { issue: row.issue } } : rowRoute(row)));
       if ((threadId && threadId === (current.parentThreadId || current.threadId) && environmentId === current.environmentId) ||
           (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
-      if (nav.home && currentTopSpaces.length > 1 && !waiting && !row.tet && !row.issue && !row.integration && (threadId || originRef)) {
+      if (!isPortal && currentTopSpaces.length > 1 && !waiting && !row.tet && !row.issue && !row.integration && (threadId || originRef)) {
         b.draggable = true;
         b.addEventListener("dragstart", event => startRowDrag(event, row));
       }
@@ -681,13 +694,17 @@ function appendThreads(list, rows, { grouped = false, inlineSpace = false, space
         }
       }
     }
-    offset += 40;
+    offset = end;
     if (offset < rows.length) {
-      const next = button(t("Show more", "Pokaż więcej"), () => { next.remove(); more(); }, "accent");
+      const next = button(t("Show more", "Pokaż więcej"), () => {
+        next.remove();
+        if (key) listLimits.set(key, offset + 40);
+        more(40);
+      }, "accent");
       list.append(next);
     }
   }
-  more();
+  more(initial);
 }
 
 let release;

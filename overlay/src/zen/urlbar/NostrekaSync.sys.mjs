@@ -1446,7 +1446,8 @@ class SidebarSync {
     } finally {
       this.#collecting = false;
     }
-    const fresh = this.#local.revision === 0 && !!state.items.layout && isEmpty(current);
+    // Only a computer that joins has no base. The one that starts sharing already has its own items here.
+    const fresh = this.#local.revision === 0 && !Object.keys(this.#local.items).length && !!state.items.layout && isEmpty(current);
     const items = merge(this.#local.items, fresh ? {} : current, state.items);
     const next = { ...state, version: 1, items };
     const places = { ...this.#local.places };

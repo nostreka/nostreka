@@ -258,7 +258,12 @@ export function createMatters(db, {
   }
   function list(s) {
     return sql.all`SELECT * FROM tet_matters WHERE spaceId=${s} AND status IN ('active','paused')
-      ORDER BY nextCheck`.filter(checkable).map(view);
+      ORDER BY nextCheck`.filter(row => checkable(row) && reachable(row)).map(view);
+  }
+  // A thread the person moved out of sight takes its title and reports along.
+  function reachable({ kind, spaceId, data }) {
+    const work = kind === "job" && JSON.parse(data).work;
+    return !work || jobInSpace(spaceId, work.ref);
   }
   // Reminders and tasks as Watches shows and edits them.
   const reminderView = row => ({ ...view(row), ...taskFields(JSON.parse(row.data)) });
@@ -1837,12 +1842,6 @@ export function createMatters(db, {
     (data->>'$.work.ref.environmentId'=${environmentId} AND data->>'$.work.ref.threadId'=${threadId}) OR
     (data->>'$.reservedRef.environmentId'=${environmentId} AND data->>'$.reservedRef.threadId'=${threadId}))`;
 
-  // Once a project joins a Space, its threads live there, and so do the work and the reminders agreed in it.
-  function joinSpaces() {
-    db.exec(`UPDATE tet_matters SET spaceId=p.parentId FROM lib_spaces p
-      WHERE p.id=tet_matters.spaceId AND p.parentId IS NOT NULL AND kind IN ('job','reminder')`);
-  }
-
   function agentMatter(id) {
     const row = get(id);
     if (row?.kind !== "job") return;
@@ -1850,7 +1849,7 @@ export function createMatters(db, {
     if (added(data) && data.work) return { space: row.spaceId, ref: data.work.ref };
   }
 
-  return { list, reminders, monitors, add, launch, adopt, agentMatter, threadMatters, adopts, holds, joinSpaces, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, setIdeas, ideasOn, ideas,
+  return { list, reminders, monitors, add, launch, adopt, agentMatter, threadMatters, adopts, holds, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, setIdeas, ideasOn, ideas,
     onCard, contactWork, labelHelpers,
     cardStates(since = 0) {
       const result = [];

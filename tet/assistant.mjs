@@ -365,7 +365,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   async function storeFiles(s, eventId, { work: job, runId, files }, signal) {
     const { environmentId, threadId } = job.ref;
     for (const { fileId, name, mime, size } of files) {
-      if (lib.spaceOf(job.ref) !== s) fail(403, "Job moved.");
+      if (!lib.canRead(s, job.ref)) fail(403, "Job moved.");
       const target = { threadId, messageId: job.messageId, runId, fileId };
       const file = environmentId === home.environmentId
         ? await workFile(home, target, signal)
@@ -742,13 +742,13 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
 
   // The matter's current run with every run after the one named by after, or the run named by runId.
   async function jobResult(s, { ref, messageId }, signal, { runId, after, inputsOnly } = {}) {
-    if (lib.spaceOf(ref) !== s) fail(403, "Job moved.");
+    if (!lib.canRead(s, ref)) fail(403, "Job moved.");
     if (home.tetOnly && ref.environmentId === home.environmentId) fail(403, "This home serves Tet only.");
     const target = { threadId: ref.threadId, messageId, inputsOnly, ...(runId && { runId }), ...(after && { after }) };
     const result = ref.environmentId === home.environmentId
       ? await workResult(home, target, signal)
       : await work.call(ref.environmentId, "result", { space: s, ...target }, signal);
-    if (lib.spaceOf(ref) !== s) fail(403, "Job moved.");
+    if (!lib.canRead(s, ref)) fail(403, "Job moved.");
     return result;
   }
 
@@ -821,7 +821,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       call("startWork", s, { targetEnvironmentId: environmentId, text, files: [], commandId, requireResult: true, onReserved }, signal),
     // A work host known to predate matters cannot take a write. One not seen yet may still be current.
     supports: id => id === home.environmentId || work.list().find(row => row.environmentId === id)?.result !== false,
-    jobInSpace: (s, ref) => lib.spaceOf(ref) === s && spaceExists(s), keep: lib.keep,
+    // A matter stays where it was agreed. Its thread may move on to any Space that one can see.
+    jobInSpace: (s, ref) => spaceExists(s) && lib.canRead(s, ref), keep: lib.keep,
     dormant: s => !!lib.spaces().find(space => space.id === s)?.archived,
     backgroundWork,
     settings: s => ({ ...skills.snapshot(s).context, memory: pages.view(s).pages }), updateWake: () => watches.updateWake(),
@@ -1162,7 +1163,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   function visible(s, ref, item, open = matters.list(s)) {
     if (item.source !== "seszat") return true;
     return same(item, ref) || turns.get(ref.messageId)?.visible.some(other => same(item, other)) ||
-      open.some(matter => matter.work && same(matter.work.ref, item) && lib.spaceOf(item) === s);
+      open.some(matter => matter.work && same(matter.work.ref, item) && lib.canRead(s, item));
   }
 
   async function perform(s, ref, words, name, args, id, signal, attachments = [], event, matterSpace = s, sending) {
@@ -1417,7 +1418,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       fail(403, "Use your own Tet home.");
     }
     if (adopted) {
-      if (!lib.canRead(s, adopted.ref)) fail(403, "Agent thread unavailable in this Space.");
+      if (!lib.canRead(s, adopted.ref) || !spaceOpen(s, adopted.space)) fail(403, "Agent thread unavailable in this Space.");
       if (change && event) fail(403, "Only write or stop at their request.");
     }
     if (name === "say" || name === "defer") {

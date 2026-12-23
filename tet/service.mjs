@@ -256,14 +256,13 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       throw error;
     }
   }
-  const catalog = createCatalog(lib, hosts);
+  const catalog = createCatalog(lib, hosts, readers);
   embeddings = createEmbeddings(db, { lib, hosts: readers, home, config, directory: dirname(path),
     contact: () => conversation.contact() });
   const memory = createMemory({ lib, hosts: readers, home, embeddings });
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed });
   const helpers = createDynamicHelpers(db, { home, lib, projectDocumentOp, changed });
   assistant = createAssistant(db, { home, hosts, readers, lib, helpers, catalog, conversation, memory, work, config, quietHours, setQuietHours, changed, call, control, tasks, homeDir: config.homeDir ?? dirname(path) });
-  assistant.background.joinSpaces();
   updates = createUpdateMonitor(db, {
     home,
     work,
@@ -442,7 +441,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       requireWorker();
       return conversation.control(s, action, p, signal);
     }
-    if (p.ref?.source !== "seszat" || lib.spaceOf(p.ref) !== s) fail(403, "Work unavailable in this Space.");
+    if (p.ref?.source !== "seszat" || !lib.canRead(s, p.ref)) fail(403, "Work unavailable in this Space.");
     const { text, files, runId, commandId, lookup, report } = p;
     return modified(await work.call(p.ref.environmentId, action,
       { space: s, threadId: p.ref.threadId, text, files, runId, commandId, lookup, report }, signal));
@@ -546,13 +545,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       projectRenames++;
       void discoverProjects();
     }
-    return describeSpace(updateSpace(row.id, { description, archived, parentId, ...(renamed && { name }) }));
-  }
-
-  function updateSpace(id, changes) {
-    const space = lib.updateSpace(id, changes);
-    if (space.parentId) assistant.background.joinSpaces();
-    return space;
+    return describeSpace(lib.updateSpace(row.id, { description, archived, parentId, ...(renamed && { name }) }));
   }
 
   async function createSpace(p) {
@@ -650,7 +643,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
   }
 
   // A thread's own requests. From a project's page they belong to the Space that holds it.
-  const THREAD_METHODS = new Set(["reserve", "preparePost", "postOutcome", "sendTet", "continueArchive", "startWork", "steerWork", "stopWork"]);
+  const THREAD_METHODS = new Set(["reserve", "preparePost", "postOutcome", "sendTet", "continueArchive", "startWork"]);
 
   async function call(method, s, p, signal, ownerRequest = false) {
     signal.throwIfAborted();
@@ -1080,7 +1073,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         const [panel, local, releaseHelpers, remote] = await Promise.all([
           watches.panel(s), home.tetOnly ? { jobs: [] } : conversation.jobs(s, signal), watches.helpers.status(s), work.jobs(s, signal),
         ]);
-        return { ...panel, reminders: reminders(), monitors: monitors(), jobs: local.jobs.concat(remote.jobs), jobsPartial: local.partial || remote.partial,
+        return { ...panel, reminders: reminders(), monitors: monitors(), jobs: local.jobs.concat(remote.jobs).filter(job => lib.canRead(s, job.ref)), jobsPartial: local.partial || remote.partial,
           helpers: ownerRequest && !space.archived ? releaseHelpers.concat(helpers.list(s)) : releaseHelpers, workHosts: work.list() };
       }
       case "history": {
@@ -1117,7 +1110,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       case "openFile": return catalog.file(s, p.ref);
       case "openSaved": return catalog.document(s, p.id, p.versionId);
       case "createSpace": return modified(await createSpace(p));
-      case "editSpace": return modified(updateSpace(p.id, p));
+      case "editSpace": return modified(lib.updateSpace(p.id, p));
       case "deleteSpace": return modified(lib.deleteSpace(p.id));
       case "readNotification": return watches.readNotification(p.id, s);
       case "pause": case "resume": case "cancel": return watches[method](p.id, s);

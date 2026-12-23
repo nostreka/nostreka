@@ -233,9 +233,11 @@ function reminderRows(rows) {
       task && el("details", "", el("summary", "", t("What Tet does", "Co robi Tet")), el("div", "passage", task)),
       el("div", "row wrap",
         task && button(t("Do it now", "Zrób teraz"), async () => {
-          await request("changeReminder", { id, action: "run", revision: row.revision });
+          const updated = await request("changeReminder", { id, action: "run", revision: row.revision });
           item.append(started);
-          started.textContent = t("Started. The result will arrive in your conversation with Tet.", "Rozpoczęte. Wynik przyjdzie w rozmowie z Tetem.");
+          started.textContent = updated?.waiting
+            ? t("An earlier run is waiting for you in your conversation with Tet.", "Poprzednie wykonanie czeka na Ciebie w rozmowie z Tetem.")
+            : t("Started. The result will arrive in your conversation with Tet.", "Rozpoczęte. Wynik przyjdzie w rozmowie z Tetem.");
         }),
         button(pause ? t("Pause", "Wstrzymaj") : t("Resume", "Wznów"), () => change(pause ? "pause" : "resume")),
         button(t("Edit", "Edytuj"), () => editReminder(row, change)),

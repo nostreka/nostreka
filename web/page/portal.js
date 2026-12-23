@@ -863,6 +863,13 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       readNavigation(host);
       return {};
     }
+    if (action === "call" && body.method === "peekThreads") {
+      const { environmentId, threadIds } = body.params;
+      const { threads, spaces } = navigation();
+      const shown = new Set(spaces.filter(s => s.visibleToOthers !== false).map(s => s.id));
+      if (!view || !threadIds.every(id => threads.some(t => t.environmentId === environmentId && t.threadId === id && shown.has(t.spaceId)))) throw ended();
+      return { value: await executor(environmentId).request("peekThreads", { threadIds }, signal) };
+    }
     if (action === "search" || action === "resolve") {
       if (!view) throw ended();
       let value;

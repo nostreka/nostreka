@@ -83,3 +83,5 @@ If Connect is down, the browser can reopen local conversations with the saved un
 Use **Revoke** for a service or **Remove device** on an unlocked manager. If a device is missing, sign in at `/login` and request a block by its full ID. The directory can deny access immediately. Treat the block as pending on each host until it has received and enforced it. A disconnected operator checks grants again before resuming remote service. Direct local access checks the last grant and withdrawals recorded on this computer, so a change made elsewhere takes effect once it arrives here.
 
 Remove blocked sidebar readers with an authorized manager to rotate keys before sharing new data. Keep a working manager and a reader. A block cannot erase downloads, old keys or independent pairings. Check the [one-time upgrade steps](OWNER.md#upgrade-from-01a5) for older direct invitations.
+
+A client refuses Fleet settings older than the newest version it has opened or saved, so Connect cannot bring back access you withdrew. A client that has not seen your latest change cannot tell. Changes made by a client older than this check are not numbered. Update every client that unlocks Fleet.

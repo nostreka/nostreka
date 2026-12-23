@@ -804,6 +804,28 @@ test("host roles wait for unlisted pins to return", async t => {
   assert.ok(tools.pending);
 });
 
+// Catches Connect restoring a withdrawn choice by replaying an older vault after this browser restarts.
+test("an older Fleet vault cannot undo a newer choice", async t => {
+  const setup = await fleet(t, ["tet"], [["host", "tools"]]);
+  const { phrase, pins: [home, worker] } = setup;
+  let remembered;
+  let owner = setup.owner;
+  await owner.unlockFleet(phrase, undefined, { remember: value => { remembered = value; } });
+  await owner.saveFleetRoles({ home: home.id, agents: [worker.id] });
+  const older = setup.box;
+  await owner.saveFleetRoles({ host: worker.id, enabled: false });
+  const latest = setup.box;
+  owner = await Connect.restore(owner.credentials());
+  await owner.status();
+  setup.setBox(older);
+  await assert.rejects(owner.unlockFleet(phrase), { status: 409, code: "stale-fleet" });
+  await assert.rejects(owner.unlockFleet(undefined, undefined, { remembered }), { code: "stale-fleet" });
+  assert.ok(!owner.unlocked);
+  setup.setBox(latest);
+  const { hosts } = await owner.unlockFleet(phrase);
+  assert.equal(hosts.find(h => h.id === worker.id).roles.agents, false);
+});
+
 // A directory suggestion must never grant access before confirmation, redirect Tet or revive a revoked worker.
 test("host role migration keeps working routes and persists withdrawals across unlocks", async t => {
   const { owner, phrase, pins, routes, devices } = await fleet(t, ["tet"],

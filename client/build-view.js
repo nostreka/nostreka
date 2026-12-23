@@ -45,7 +45,8 @@ const { metafile } = await build({
   target: ["firefox140", "chrome130", "safari18"],
   minify: true,
   metafile: true,
-  loader: { ".woff2": "file", ".svg": "dataurl" },
+  // Every browser the page supports reads woff2.
+  loader: { ".woff2": "file", ".woff": "empty", ".ttf": "empty", ".svg": "dataurl" },
   external: ["./ui.js", "./bridge.js"],
 });
 

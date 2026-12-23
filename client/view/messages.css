@@ -345,3 +345,11 @@
   .matter .answer-editor .answer-actions { grid-column: 2/4; }
   .matter-actions button { min-height: 38px; }
 }
+.formula.tex { font-family: var(--mono); font-size: .9em; white-space: pre-wrap; }
+.formula.display { display: block; margin-block: .65rem; padding-block: 2px; overflow: auto hidden; }
+.formula.display.tex { overflow: auto; }
+.formula .katex { font-size: 1.12em; }
+.formula.display .katex-display { margin: 0; width: max-content; min-width: 100%; }
+.diagram { padding: 12px; overflow: auto; max-height: 70dvh; text-align: center; }
+.diagram img { display: inline-block; max-width: 100%; height: auto; }
+.measure-text { position: fixed; inset-inline-start: -9999px; width: 60em; white-space: normal; }

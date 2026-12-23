@@ -120,7 +120,7 @@ export function Queue({ messages, state, composer }) {
         <small className="truncate">{[t("Queued", "W kolejce"), m.queuedModel].filter(Boolean).join(" · ")}</small>
         <button className="grow truncate" title={title} onClick={start} disabled={disabled}>{title}</button>
         <button className="accent" data-edit-queued="" onClick={start} disabled={disabled}>{t("Edit", "Edytuj")}</button>
-        <Tool icon={X} label={t("Withdraw", "Wycofaj")} disabled={disabled} action={() => composer.current?.restore(m, true)} />
+        <Tool icon={X} label={t("Withdraw", "Wycofaj")} disabled={disabled} action={() => composer.current?.restore(m, { withdrawOnly: true })} />
       </div>;
     })}
   </section>;
@@ -223,7 +223,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       if (reason.name !== "AbortError") setError(reason.message);
     } finally { setAdding(n => n - 1); }
   }
-  async function restore(message, withdrawOnly = false, prepared) {
+  async function restore(message, { withdrawOnly, prepared, rewind } = {}) {
     const { id, queuedRunId, text, files: attachments = [], reply, quote, quoteSource, point } = message;
     if (blocked || adding || submitting.current) return;
     if (queuedRunId) flash();
@@ -265,6 +265,16 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       }
       if (!restored) return setError(queuedRunId ?
         t("Withdrawn. Your current draft was kept.", "Wycofano. Bieżący szkic pozostał bez zmian.") : occupied);
+      // Save the complete draft before irreversibly discarding any history.
+      if (rewind !== undefined) {
+        const { runId, latestRunId, checkpointId } = message.rewind;
+        const result = await request("rewindMessage", { messageId: id, runId, latestRunId, checkpointId, restoreFiles: rewind });
+        if (result.failed) return setError(t("Couldn’t rewind the thread. The message is in your draft.",
+          "Nie udało się cofnąć wątku. Wiadomość jest w szkicu."));
+        if (result.unconfirmed) return setError(t("Rewind not confirmed. Check the thread before sending.",
+          "Brak potwierdzenia cofnięcia. Sprawdź wątek przed wysłaniem."));
+        if (result.skipped?.length) setError(t("Files left unchanged in ", "Pliki pozostały bez zmian w ") + result.skipped.join(", "));
+      }
       if (prepared) setWithdrawn(null);
       if (queuedRunId) flash(t("Message withdrawn and ready to edit.",
         "Wiadomość wycofana. Możesz ją edytować."));
@@ -387,7 +397,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
         {withdrawn && <div className="row" role="status">
           <span className="grow">{t("Message withdrawn.", "Wiadomość wycofana.")}</span>
           <button type="button" className="accent" disabled={blocked || adding > 0}
-            onClick={e => run(e.currentTarget, () => restore(withdrawn.message, false, withdrawn.incoming))}>
+            onClick={e => run(e.currentTarget, () => restore(withdrawn.message, { prepared: withdrawn.incoming }))}>
             {t("Undo", "Cofnij")}</button>
           <Tool icon={X} label={t("Dismiss", "Zamknij")} action={() => { setWithdrawn(null); focus(); }} />
         </div>}

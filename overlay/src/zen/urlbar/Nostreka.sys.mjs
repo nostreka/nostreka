@@ -1546,7 +1546,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
     case "resolveIntegrationAction":
     case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "watches": case "changeReminder": case "quietHours": case "backgroundSettings": case "tetModel":
-    case "backgroundCommand": case "threadCommand": case "limitRecovery": case "skills":
+    case "backgroundCommand": case "threadCommand": case "retryMessage": case "rewindMessage": case "limitRecovery": case "skills":
     case "stop": case "cancelQueued": case "focusMessage": case "react": case "older": case "watch": case "pause":
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
     case "steerWork": case "stopWork": case "editSpace": case "deleteSpace": case "createSpace":

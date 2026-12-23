@@ -347,7 +347,11 @@ function activity(item, checkpoints) {
 }
 
 export function ownQueuedMessage(run, message, subject) {
-  return run && !run.startedAt && !run.workStartedAt && !run.delegatedTaskId &&
+  return run && !run.startedAt && !run.workStartedAt && ownPrompt(run, message, subject);
+}
+
+function ownPrompt(run, message, subject) {
+  return !run.delegatedTaskId &&
     message && message.id === run.userMessageId && message.threadId === run.threadId &&
     (message.runId == null || message.runId === run.id) &&
     message.role === "user" && message.createdBy === "user" && message.senderSubject === subject &&
@@ -395,6 +399,42 @@ export function forkableRuns({ thread, runs, providerThreads, providerSessions, 
   return result;
 }
 
+// A rewind keeps the last surviving turn before the prompt. Ordinals can have
+// gaps after a cancellation or an earlier rewind. Repository snapshots alone
+// are never conversation boundaries.
+export function rewindTargets(projection, subject) {
+  const { thread, runs, messages, providerThreads, providerSessions, checkpoints, checkpointScopes } = projection;
+  const targets = new Map();
+  const provider = providerThreads?.find(p => p.id === thread.activeProviderThreadId);
+  if (!provider?.providerSessionId || thread.activeRunId || thread.archivedAt || thread.deletedAt ||
+      runs.some(r => r.threadId === thread.id && activeRunStatuses.has(r.status))) return targets;
+  const caps = providerSessions?.find(s => s.id === provider.providerSessionId)?.capabilities;
+  if (!caps?.threads.canRollbackThread || !caps.checkpointing.providerRollbackReturnsSnapshot ||
+      !(caps.checkpointing.providerCanRollbackConversation || caps.context.canConsumeHandoffSummaries)) return targets;
+  const roots = new Set(checkpointScopes?.filter(s => s.threadId === thread.id && s.kind === "root_run").map(s => s.id));
+  const boundaries = new Map();
+  for (const cp of checkpoints ?? []) {
+    if (roots.has(cp.scopeId) && cp.status !== "stale" && (cp.appRunOrdinal || cp.ordinalWithinScope === 0))
+      boundaries.set(cp.appRunOrdinal ?? 0, cp);
+  }
+  const own = new Map(messages.filter(m => m.threadId === thread.id).map(m => [m.id, m]));
+  const attempts = new Set(projection.providerTurns?.filter(t => t.providerThreadId === provider.id && t.runAttemptId)
+    .map(t => t.runAttemptId));
+  const kept = runs.filter(r => r.threadId === thread.id && r.status !== "rolled_back" &&
+    (r.status !== "cancelled" || r.startedAt));
+  let previous;
+  for (const run of kept) {
+    const cp = boundaries.get(previous?.ordinal ?? 0);
+    if (cp && run.providerThreadId === provider.id && (!previous || attempts.has(previous.activeAttemptId)) &&
+        ownPrompt(run, own.get(run.userMessageId), subject)) {
+      targets.set(run.userMessageId, { runId: run.id, latestRunId: kept.at(-1).id, checkpointId: cp.id,
+        scopeId: cp.scopeId, files: !!thread.worktreePath && cp.status === "ready" && !cp.conversationOnly });
+    }
+    previous = run;
+  }
+  return targets;
+}
+
 function runActivity({ thread, turnItems }, run) {
   if (thread.applicationAgent?.agentId === "tet" && run?.status === "running") {
     const item = turnItems.findLast(item => item.threadId === thread.id && item.runId === run.id &&
@@ -413,7 +453,7 @@ export function transcript(projection, environmentId, subject) {
   const byId = new Map(projection.messages.filter(message => message.threadId === thread.id)
     .map(message => [message.id, message]));
   const timeline = [];
-  const latest = runs.findLast(r => r.threadId === thread.id && r.status !== "queued" &&
+  const latest = runs.findLast(r => r.threadId === thread.id && r.status !== "rolled_back" && r.status !== "queued" &&
     (r.status !== "cancelled" || r.startedAt));
   const folds = turnFolds(projection, byId, latest);
   const attempts = supersededWork(projection);
@@ -553,6 +593,18 @@ export function transcript(projection, environmentId, subject) {
 
   const run = runs.findLast(r => r.threadId === thread.id && activeRunStatuses.has(r.status) && r.status !== "queued") ??
     runs.find(r => r.threadId === thread.id && r.status === "queued");
+  if (!run && latest && ["completed", "interrupted", "failed", "cancelled"].includes(latest.status) &&
+      ownPrompt(latest, byId.get(latest.userMessageId), subject)) {
+    const prompt = messages.findLast(m => m.role === "user" && m.ref.threadId === thread.id);
+    if (prompt?.id === latest.userMessageId) prompt.retryRunId = latest.id;
+  }
+  if (!run && projection.checkpoints?.length) {
+    const targets = rewindTargets(projection, subject);
+    for (const message of messages) {
+      const target = message.ref.threadId === thread.id && targets.get(message.id);
+      if (target) message.rewind = target;
+    }
+  }
   // Work an ended turn left running. Stop reaches it, so the composer keeps offering it.
   const background = run ? undefined : projection.providerThreads?.filter(provider => provider.appThreadId === thread.id)
     .flatMap(provider => provider.pendingBackgroundTasks ?? []);

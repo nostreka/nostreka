@@ -367,7 +367,7 @@ function Conversation({ ref, state }) {
   const updates = libraryAvailable && !!(remaining.length || (!tet && jobs));
   const empty = !rows.length && !requests.length && !state.running && !updates && !offline && !state.error;
   const flags = { offline, readOnly, libraryAvailable, spaceId, feeds, isDocument,
-    tet, threadId: state.threadId, canFork: state.canFork };
+    tet, threadId: state.threadId, canFork: state.canFork, canRetry: state.canFork && !state.running && !state.limit };
   const signature = JSON.stringify(flags);
   const artifacts = useMemo(() => messages.flatMap(m => m.historical ? [] : m.files || [])
     .concat(state.matters?.flatMap(m => [
@@ -454,7 +454,7 @@ function Conversation({ ref, state }) {
       setAddress(null);
       composer.current?.reply(reply);
     }),
-    restore: (message, withdrawOnly) => composer.current?.restore(message, withdrawOnly),
+    restore: (message, options) => composer.current?.restore(message, options),
     jump: messageId => request("focusMessage", { messageId }),
     askFile: !readOnly && !offline && ((path, fromDisk) => composer.current?.askFile(path, fromDisk)),
     openFile(file, marking = false, position) {

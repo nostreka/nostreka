@@ -124,6 +124,9 @@ dialog a.devices { display:block; text-align:center; color:var(--ink); text-unde
 #recent .unread { font-weight:680; color:var(--ink) }
 #recent .pr-attention { color:var(--warning); font-size:11px; font-weight:700; white-space:nowrap }
 #recent .waiting { color:var(--warning); border:1.5px solid currentColor; border-radius:50%; width:15px; line-height:12px; font-size:11px; font-weight:700; text-align:center; flex:none }
+#recent .outcome { flex:none; width:16px; height:16px; color:var(--warning) }
+#recent .outcome.failed { color:var(--danger) }
+#recent .outcome svg { width:16px; height:16px; stroke-width:2.1 }
 #recent .clock { position:relative; flex:none; width:16px; height:16px; color:var(--muted) }
 #recent .clock svg { width:16px; height:16px; stroke-width:2.1 }
 #recent .clock .dot { position:absolute; top:-2px; right:-2px; box-shadow:0 0 0 2px var(--raised) }

@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-import { fail, granted, liveRef } from "../shared/seszat.mjs";
+import { fail, granted, liveRef, ownsThread } from "../shared/seszat.mjs";
 
-// Seszat stores the environment owner's threads without a subject. Sharing
-// and operator access never transfer ownership to the person using Tet.
-export function ownsThread(host, thread) {
-  return (thread.ownerSubject ?? host.environmentOwnerSubject ?? null) === (host.person?.subject ?? null);
-}
+export { ownsThread };
 
 // A delegation follows the thread that started the work, including after a
 // move. Only SDK shells supply parent links. A fork has its own Space.

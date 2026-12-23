@@ -296,6 +296,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     isEventRun: runId => !!eventRun.get(runId),
     quiet: () => isQuietTime(quietHours, (config.now ?? Date.now)()),
     send: message => work.notify(message),
+    changed: () => onChanged(),
     ...(config.now && { now: config.now }),
   });
   backup = config.backup && createBackup(dirname(path), config.backup, { hosts, work, lib, conversation, changed });
@@ -979,6 +980,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           waitingJobs, taskLinks: links?.flatMap(projectTask), decisions: waiting.flatMap(projectTask),
           decisionsPartial: decisions?.partial, integrationActions: assistant.integrationActions(visibleMatter),
           contact, contactLastMessageAt, contactWaiting,
+          notices: p.notices === true ? notifier.notices() : undefined,
           contactPresence: { ...presence.value, job: assistant.background.workingTopic(visibleMatter) },
           pageRevision: ownerRequest ? assistant.pages.update : undefined,
           unreadEvents: watches.unreadEvents(), memoryRevisions, feeds: watches.feeds, available: home.ready };

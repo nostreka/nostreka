@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
-import { waitingAction, waitingCount } from "./integration.js";
+import { freshNotices, noticeDefault, noticeKinds, waitingAction, waitingCount } from "./integration.js";
 import { jobPages, normalize, searchTerms, waitingRows } from "./exchange.js";
 import { button, confirm, dialog, el, icon, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
@@ -313,6 +313,7 @@ function replyDraft(scope, value) {
 
 function browse(show) {
   const drawer = show && (narrow.matches || get("desk").classList.contains("browse") || !get("side").offsetWidth);
+  if (!show && get("desk").classList.contains("browse")) waiting = false;
   get("desk").classList.toggle("browse", drawer);
   if (!show && search) {
     clearSearch();
@@ -329,7 +330,10 @@ function browse(show) {
 
 function compact(enabled) {
   get("desk").classList.toggle("compact", enabled);
-  if (enabled) clearSearch();
+  if (enabled) {
+    waiting = false;
+    clearSearch();
+  }
   const control = get("collapse");
   control.title = control.ariaLabel = enabled ? t("Expand sidebar", "Rozwiń panel") : t("Collapse sidebar", "Zwiń panel");
   if (!enabled && nav && current) recent();
@@ -413,7 +417,9 @@ function recent() {
   if (query) return showSearch(query);
   if (search) clearSearch();
   const list = get("recent");
-  const signature = JSON.stringify([waiting, [...selectedSpaces], current.threadId, current.parentThreadId, current.environmentId, view.route.originRef?.threadId]);
+  const { loading, offline } = portal?.threadSources() ??
+    { offline: nav.environments.filter(host => !host.ready).map(host => host.name) };
+  const signature = JSON.stringify([loading, offline, waiting, [...selectedSpaces], current.threadId, current.parentThreadId, current.environmentId, view.route.originRef?.threadId]);
   if (listSignature === signature && list.childElementCount) return;
   listSignature = signature;
   get("thread-head").querySelector("h2").textContent = threads;
@@ -421,9 +427,9 @@ function recent() {
   if (waiting) {
     appendThreads(list, nav.waiting.filter(row => !row.action || row.action.status === "pending" || selectedActions.has(row.action.id)));
   } else {
-    const pending = t("Waiting for you", "Czekają na Ciebie");
-    const running = t("In progress", "W toku");
-    const background = t("Waiting in the background", "Czeka w tle");
+    const pending = t("Waiting for you", "Czeka na Ciebie");
+    const running = t("Working", "W toku");
+    const background = t("In the background", "W tle");
     const latest = t("Recent", "Ostatnie");
     const groups = new Map([pending, running, background, latest, archived].map(label => [label, []]));
     for (const row of nav.threads.filter(included)) {
@@ -442,9 +448,12 @@ function recent() {
     }
   }
   if (waiting && nav.decisionsPartial) list.append(el("p", "muted", t("Some Kata tasks may be missing.", "Może brakować części zadań z Kata.")));
-  if (!list.childElementCount && waiting) list.append(el("p", "muted", t("Nothing waiting.", "Nic nie czeka.")));
-  else if (!list.childElementCount && !nav.environments.length) list.append(el("p", "muted", executorHelp()));
-  else if (!list.childElementCount) list.append(el("p", "muted", t("No threads yet.", "Brak wątków.")));
+  if (!list.childElementCount) {
+    const note = loading ? t("Loading threads…", "Wczytuję wątki…") :
+      waiting ? t("Nothing is waiting for you.", "Nic na Ciebie nie czeka.") :
+      !nav.environments.length && !offline.length ? executorHelp() : t("No threads yet.", "Brak wątków.");
+    list.append(el("p", "muted", note + (!loading && offline.length ? " Offline: " + offline.join(", ") + "." : "")));
+  }
 }
 
 function rowRoute({ environmentId, threadId, originRef, spaceId }) {
@@ -475,8 +484,10 @@ function appendThreads(list, rows) {
           (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
       const host = nav.environments.find(h => h.environmentId === environmentId);
       const status = row.waiting ? t("Waiting for you", "Czeka na Ciebie") :
-        row.background ? t("Waiting in the background", "Czeka w tle") :
-        row.running ? t("Working", "W toku") : t("Finished", "Zakończono");
+        row.running ? t("Working", "W toku") :
+        row.outcome === "failed" ? t("Failed", "Nieudane") :
+        row.outcome === "limit" ? t("Limit reached", "Limit osiągnięty") :
+        row.background ? t("In the background", "W tle") : t("Finished", "Zakończone");
       if (space?.visibleToOthers === false) {
         b.append(el("span", "truncate", status));
         b.title = t("Open private thread", "Otwórz prywatny wątek");
@@ -496,14 +507,15 @@ function appendThreads(list, rows) {
       b.append(title);
       if (row.unread) {
         title.classList.add("unread");
-        if (!row.background) b.append(el("span", "dot"));
+        if (!row.background && !row.outcome) b.append(el("span", "dot"));
       }
       if (row.prAttention) b.append(el("span", "pr-attention", "PR !"));
       if (row.waiting) b.append(el("span", "waiting", "?"));
       else if (row.running) b.append(el("span", "working-ring"));
+      else if (row.outcome) b.append(el("span", "outcome " + row.outcome, icon(row.outcome)));
       else if (row.background) b.append(el("span", "clock", icon("background"), row.unread && el("span", "dot")));
       else if (row.date) b.append(el("time", "", age(row.timestamp)));
-      const info = [(row.waiting || row.running || row.background) && status,
+      const info = [(row.waiting || row.running || row.background || row.outcome) && status,
         row.background && spaceId === "personal" && row.backgroundDescription,
         row.background && !!row.lastRunEnded && t("Last run ended ", "Ostatni przebieg zakończony ") +
           new Intl.RelativeTimeFormat(document.documentElement.lang || "en", { numeric: "auto" })
@@ -679,7 +691,9 @@ function showSearch(query) {
           ? t(`Couldn’t search ${names}.`, `Nie udało się przeszukać: ${names}.`)
           : t("Some messages couldn’t be searched.", "Nie udało się przeszukać wszystkich wiadomości.");
       } else if (value.truncated) status.textContent = t("Showing the first 50 results.", "Pokazuję pierwsze 50 wyników.");
-      else if (!seen.size) status.textContent = t("No matching messages.", "Brak pasujących wiadomości.");
+      else if (!seen.size) status.textContent = waiting
+        ? t("No matching messages in Waiting for you.", "Brak pasujących wiadomości wśród czekających na Ciebie.")
+        : t("No matching messages.", "Brak pasujących wiadomości.");
       else status.remove();
     } catch {
       if (!signal.aborted) status.textContent = t("Message search unavailable.", "Wyszukiwanie wiadomości jest niedostępne.");
@@ -810,8 +824,79 @@ function syncJobPages() {
   }
 }
 
+// The choice stays in this browser. Nothing shows until the person turns it on and the browser agrees.
+const noticeSlot = "nostreka.notifications";
+const seenNotices = new Set(), onScreen = new Set();
+const pageOpened = Date.now();
+// Another tab can be the one the person is looking at.
+const noticeTabs = new BroadcastChannel("nostreka-notices");
+noticeTabs.onmessage = ({ data }) => onScreen.add(data);
+
+function noticeChoices() {
+  try { return JSON.parse(window.localStorage.getItem(noticeSlot)) ?? {}; } catch { return {}; }
+}
+const notifying = () => noticeChoices().on === true && window.Notification?.permission === "granted";
+
+function announce(data) {
+  const rows = (data.notices ?? []).map(notice => ({ ...notice, route: { mode: "tet" } }));
+  for (const { environmentId, threadId, liveThreadId, spaceId, title, notices, hiddenHelper } of data.threads) {
+    // A thread Tet started speaks through Tet's card.
+    if (!notices || hiddenHelper !== undefined) continue;
+    const route = { environmentId, threadId: threadId || liveThreadId, spaceId };
+    for (const notice of notices) rows.push({ ...notice, title: title || "Nostreka", route });
+  }
+  const choices = noticeChoices();
+  for (const { id, kind, title, body, route } of freshNotices(rows, seenNotices, pageOpened)) {
+    if (document.hasFocus() && (route.mode ? current.mode === "tet" :
+        current.threadId === route.threadId && current.environmentId === route.environmentId)) {
+      noticeTabs.postMessage(id);
+      continue;
+    }
+    if (!notifying() || !(choices[kind] ?? noticeDefault(kind))) continue;
+    setTimeout(() => {
+      if (onScreen.has(id)) return;
+      // Tabs share the tag, so the browser keeps one notification.
+      const notification = new Notification(title, { body, tag: id });
+      notification.onclick = () => {
+        window.focus();
+        notification.close();
+        open(route).catch(report);
+      };
+    }, 500);
+  }
+}
+
+function openNotifications() {
+  const save = next => window.localStorage.setItem(noticeSlot, JSON.stringify({ ...noticeChoices(), ...next }));
+  const choice = (name, checked, change) => {
+    const input = Object.assign(el("input"), { type: "checkbox", checked });
+    input.onchange = () => change(input);
+    return el("label", "row choice", input, name);
+  };
+  const hint = el("p", "muted"), kinds = el("div", "choices");
+  function render() {
+    hint.textContent = Notification.permission === "denied"
+      ? t("This browser blocks notifications from this page. Allow them in its site settings.",
+        "Ta przeglądarka blokuje powiadomienia z tej strony. Zezwól na nie w ustawieniach witryny.")
+      : t("Shown while this page is open.", "Pojawiają się, gdy ta strona jest otwarta.");
+    const saved = noticeChoices();
+    kinds.replaceChildren(...notifying() ? noticeKinds(t).map(([kind, name]) =>
+      choice(name, saved[kind] ?? noticeDefault(kind), input => save({ [kind]: input.checked }))) : []);
+  }
+  render();
+  dialog(t("Notifications", "Powiadomienia"),
+    choice(t("Notify me in this browser", "Powiadamiaj w tej przeglądarce"), notifying(), async input => {
+      const { checked } = input;
+      if (checked) await Notification.requestPermission();
+      save({ on: checked && Notification.permission === "granted" });
+      input.checked = notifying();
+      render();
+    }), hint, kinds);
+}
+
 function renderNav(data) {
   syncJobPages();
+  announce(data);
   // A partial set of live channels is not a list of revoked grants.
   if (!portal) pruneDrafts(data);
   const hosts = data.environments.map(host => [host.environmentId, host.name]);
@@ -1736,6 +1821,9 @@ const profile = button("", () => dialog(account,
     publish({ type: "guidanceSettings" });
   }, "secondary", "file"),
   nav.environments.length > 0 && button(t("Scheduled tasks", "Zaplanowane zadania"), openScheduledTasks, "secondary", "background"),
+  // Chrome on Android refuses notifications from a page. The app covers phones.
+  window.Notification && !/Android/.test(navigator.userAgent) &&
+    button(t("Notifications", "Powiadomienia"), openNotifications, "secondary", "watch"),
   nav.home && button(t("Storage", "Dysk"), () => open({ mode: "spaces", section: "storage" }), "secondary", "folder"),
   ...nav.environments.map(host => el("p", "", host.name + (host.ready ? " · Online" : " · Offline"))),
   portal && Object.assign(el("a", "devices", t("Manage devices", "Zarządzaj urządzeniami")),
@@ -1800,7 +1888,7 @@ if (callback) {
   get("heading").textContent = t("Return to Nostreka", "Wróć do Nostreki");
 } else if (isPortal) {
   const { connectPortal } = await import("./portal.js");
-  portal = connectPortal({ gate, resetView, renderNav, open, active: () => view, guidanceChanged, modes,
+  portal = connectPortal({ gate, resetView, renderNav, open, active: () => view, guidanceChanged, modes, notifying,
     pause() { sessionStorage.removeItem(slot + ".route"); },
     forget(grant) {
       publish({ type: "forgetFileDrafts", grant });

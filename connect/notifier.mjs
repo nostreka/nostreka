@@ -8,72 +8,12 @@ import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { createSeszatClient } from "@seszat/sdk";
-import { pendingRequests } from "../client/transcript.mjs";
+import { describeThread, subagent, threadEvent } from "../client/notices.mjs";
 import {
   notificationConversation, notificationEventId, notificationPlaintext, notificationStore, notificationWindow, notifyMessage,
 } from "../shared/notify.mjs";
 import { requirePerson, requirePersonal } from "../shared/seszat.mjs";
 import { ownsThread } from "../tet/lineage.mjs";
-
-const time = value => Date.parse(value?.toJSON?.() ?? value) || 0;
-const holdsCompletion = tasks => tasks.some(task => task.awaited === true || task.kind === "subagent" || task.kind === "background_task");
-
-const subagent = thread => thread.lineage?.relationshipToParent === "subagent";
-// Tet's own threads and work another environment delegated reach the phone through their source.
-const hidden = ({ id, deletedAt, lineage, delegatedFrom, applicationAgent }) => !!deletedAt || lineage?.sideChat === true ||
-  lineage?.workflowStep === true || id.startsWith("maintenance-work:") || delegatedFrom != null || applicationAgent != null;
-
-// The event a thread's shell announces, with the phase rules of projectThreadAwarenessV2
-// in Seszat's shared/agentAwareness.ts. `key` tells one wait or run from the next.
-// `parent` is the shell of the thread that started a subagent.
-export function threadEvent(thread, parent) {
-  const { pendingRuntimeRequest: request } = thread;
-  if (hidden(thread)) return null;
-  const approval = request && !["user_input", "auth_refresh"].includes(request.kind) ?
-    { kind: "approval", key: request.id, requestId: request.id, at: time(request.createdAt) } : null;
-  // The parent agent answers a subagent's questions and reads its result. Only an approval needs the person.
-  if (subagent(thread)) return parent && !parent.archivedAt && !hidden(parent) && !subagent(parent) ? approval : null;
-  if (request?.kind === "user_input") return { kind: "question", key: request.id, requestId: request.id, at: time(request.createdAt) };
-  if (approval) return approval;
-  const tasks = thread.pendingBackgroundTasks ?? [];
-  // The newest mark wins, as subagentUserWait keys it, so a re-mark is a new wait.
-  let mark = null;
-  for (const task of tasks) {
-    if (task.needsUserAction !== true) continue;
-    const at = task.needsUserActionAt ?? "";
-    if (!mark || at > mark.at || (at === mark.at && task.taskId > mark.taskId)) mark = { taskId: task.taskId, at };
-  }
-  if (mark) return { kind: "question", key: `background:${mark.taskId}@${mark.at}`, at: time(mark.at) || time(thread.updatedAt) };
-  const status = thread.activityRunStatus ?? thread.status;
-  const settled = thread.settledOverride === "settled" && !holdsCompletion(tasks);
-  const at = time(thread.latestRunCompletedAt) || time(thread.updatedAt);
-  if (status === "failed" && !settled) return { kind: "failed", key: thread.latestRunId, at };
-  // A stopped run, or a scheduled check that said nothing, has no result to announce.
-  if (status !== "completed" || settled || thread.latestRunStopRequested === true || thread.latestRunQuiet === true ||
-      holdsCompletion(tasks)) return null;
-  // A monitor's progress wake leaves the agent waiting on the monitor.
-  if (thread.latestRunBackgroundWake === true &&
-      tasks.some(task => task.kind === "monitor" && !task.taskId.startsWith("pull-request-watch:"))) return null;
-  return { kind: "finished", key: thread.latestRunId, at };
-}
-
-// The text under the thread title. Null when the request is no longer pending.
-async function describe(client, thread, event) {
-  if (event.kind === "failed") return thread.lastError || "The agent run failed.";
-  if (event.kind === "finished") {
-    const message = thread.latestVisibleMessage;
-    return message?.role === "assistant" ? message.text : "The agent finished.";
-  }
-  const fallback = event.kind === "question" ? "Waiting for your answer." : "Approval needed.";
-  if (!event.requestId) return fallback;
-  const { projection } = await client.threads.getSnapshot(thread.id, { bounded: true });
-  const request = projection.runtimeRequests?.find(row => row.id === event.requestId);
-  if (request && request.status !== "pending") return null;
-  const card = pendingRequests(projection).find(row => row.id === event.requestId);
-  if (card?.kind === "question") return card.questions.map(row => row.question).join("\n") || card.prompt;
-  if (card?.kind === "approval") return [card.prompt, card.detail].filter(Boolean).join("\n");
-  return fallback;
-}
 
 const sdkClient = (host, environmentId) => createSeszatClient({ url: host.url, auth: host.auth,
   expectedEnvironmentId: environmentId, reconnect: { enabled: false } });
@@ -119,7 +59,7 @@ export function hostNotifier({ file, work, environmentId, person, send, log = co
     if (!reserved) return;
     let body;
     try {
-      body = store.keys().some(row => row.kinds.includes(event.kind)) ? await describe(client, thread, event) : "";
+      body = store.keys().some(row => row.kinds.includes(event.kind)) ? await describeThread(client, thread, event) : "";
     } catch {
       report("Could not read a thread for a phone notification. It will be tried again.");
     }

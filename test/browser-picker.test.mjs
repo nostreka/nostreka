@@ -40,7 +40,7 @@ function picker(history = []) {
   const code = chrome("").match(/^function (?:conversationRows|installBrowserAccess|threadView|sharedReference|browserThread)\([\s\S]*?^}/gm).join("\n");
   const api = runInNewContext(code + "\n({ conversationRows, installBrowserAccess })", {
     windows: new Set([win]), catalogPending: false, catalog: { spaces, threadSpaces, history }, allHosts: () => [owner, other], away: host => !host.ready,
-    tabs: () => [], SessionStore: { getClosedTabDataForWindow: () => [] }, homeHost: () => null, status: () => "", busy: () => false,
+    tabs: () => [], SessionStore: { getClosedTabDataForWindow: () => [] }, homeHost: () => null, shownStatus: () => "", busy: () => false,
     hostFor: id => id === owner.environmentId && owner, spaceOf: () => "work", isContactThread: () => false,
     openTabFor: () => open[0], viewFor: tab => tab, ownerOf: view => view.account === owner.account && owner,
     openView(window, view, background) { assert.equal(window, win); assert.equal(background, true); view.account = owner.account; open.push(view); return view; },
@@ -49,6 +49,7 @@ function picker(history = []) {
   const pending = { count: 0 };
   const install = runInNewContext(chrome("Conversations") + "\ninstallConversations", { waitingCount: () => pending });
   const { pickThread } = install(win, { locale: "pl", space: () => "work", spaces: () => spaces, hasHome: () => true, wake: async () => {}, waitingRows: () => ({ rows: [] }),
+    sources: () => ({ loading: false, offline: ["Hlidskjalf"] }),
     entries: scope => api.conversationRows(win, scope), onError: assert.fail });
   const access = api.installBrowserAccess(win, "pl", pickThread);
   const input = nodes.find(n => n.type === "search");
@@ -122,6 +123,11 @@ test("the last waiting item can disappear without trapping the user in the filte
   p.waiting.click();
   assert.equal(p.waiting.hidden, false);
   p.waiting.click();
+  assert.equal(p.waiting.hidden, true);
+  // Closing the list turns the filter off, so the next search covers every thread.
+  p.waiting.click();
+  p.threads.click();
+  p.threads.click();
   assert.equal(p.waiting.hidden, true);
 });
 

@@ -2,11 +2,12 @@
 // Tells the person's paired phones when Tet sends a message, a matter card
 // waits for an answer or approval or delivers a result, or a reminder comes
 // due. Sends through Tet's Connect control socket; Connect relays only the
-// encrypted box.
+// encrypted box. The browser and the web app read the same events from the catalog.
 import { setTimeout as delay } from "node:timers/promises";
 import { eventPrefix } from "../client/transcript.mjs";
 import {
-  notificationConversation, notificationEventId, notificationPlaintext, notificationStore, notificationWindow, notifyMessage,
+  notificationConversation, notificationEventId, notificationPlaintext, notificationStore, notificationText, notificationWindow,
+  notifyMessage,
 } from "../shared/notify.mjs";
 import { granted } from "../shared/seszat.mjs";
 
@@ -193,8 +194,8 @@ const sameEvent = (a, b) => !!a && !!b && a.kind === b.kind && a.key === b.key &
 
 // `file` keeps the registered phone keys and reserved events. `send(message)`
 // resolves true once the Connect control socket took the message. `log`
-// receives fixed, content-free lines.
-export function tetNotifier({ file, home, contact, cards, visible, isEventRun, send, quiet = () => false,
+// receives fixed, content-free lines. `changed` runs when `notices()` has something new outside `sync`.
+export function tetNotifier({ file, home, contact, cards, visible, isEventRun, send, quiet = () => false, changed = () => {},
   log = console.error, retryEvery = 30_000, now = Date.now }) {
   const store = notificationStore(file);
   let started = false;
@@ -208,6 +209,7 @@ export function tetNotifier({ file, home, contact, cards, visible, isEventRun, s
   // What came up in quiet hours, by subject. Its latest state goes out when quiet hours end.
   const held = new Map();
   let lastInput = 0;
+  let night = false;
   let logged = new Set();
 
   const report = line => {
@@ -216,14 +218,17 @@ export function tetNotifier({ file, home, contact, cards, visible, isEventRun, s
     log(line);
   };
 
+  // At night only what the person arranged or is waiting for right now comes through: a reminder,
+  // an answer to their message, a task they agreed to at night, and anything within an hour of their last message to Tet.
+  const waitsForMorning = event => event.kind !== "tet-reminder" && !event.agreed && !event.subject.startsWith("reply:") &&
+    now() - lastInput > awake && quiet();
+
   // Retries go only through a released reservation, so they stay within its tries.
   // `retry` is that event's ID: a subject that has moved on to another event is left alone.
   async function consider(threadId, event, retry) {
     const since = store.since;
     if (!event || since === null || event.at < since || event.at < now() - notificationWindow) return;
-    // At night only what the person arranged or is waiting for right now reaches the phone: a reminder,
-    // an answer to their message, a task they agreed to at night, and anything within an hour of their last message to Tet.
-    if (event.kind !== "tet-reminder" && !event.agreed && !event.subject.startsWith("reply:") && now() - lastInput > awake && quiet()) {
+    if (waitsForMorning(event)) {
       held.set(event.subject, event);
       return;
     }
@@ -276,8 +281,7 @@ export function tetNotifier({ file, home, contact, cards, visible, isEventRun, s
     const ref = contact?.();
     if (!ref?.threadId) return;
     try {
-      if (!store.keys().length) return;
-      const cutoff = Math.max(store.since ?? 0, now() - notificationWindow);
+      const cutoff = now() - notificationWindow;
       const next = new Map();
       for (const card of cards?.(cutoff) ?? []) {
         const event = matterCardEvent(card, visible ? visible(card.spaceId) : true);
@@ -295,7 +299,11 @@ export function tetNotifier({ file, home, contact, cards, visible, isEventRun, s
   function retryReleased() {
     if (!started || closed) return;
     const ref = contact?.();
-    if (!ref?.threadId || !store.keys().length) return;
+    if (!ref?.threadId) return;
+    const morning = night && !quiet();
+    night = quiet();
+    if (morning) changed();
+    if (!store.keys().length) return held.clear();
     if (held.size && !quiet()) {
       // A question or a card that is gone was settled meanwhile. A message only left the recent window.
       const waiting = [...held].map(([subject, event]) => seenContact.get(subject) ?? seenCards.get(subject) ??
@@ -320,16 +328,21 @@ export function tetNotifier({ file, home, contact, cards, visible, isEventRun, s
       try {
         for await (const { state } of home.client.threads.subscribe(threadId, { signal, acceptBoundedSnapshot: true })) {
           if (signal.aborted || !home.ready || !granted(home) || home.generation !== generation) return;
-          if (!state?.projection || !store.keys().length) continue;
+          if (!state?.projection) continue;
           const current = new Map();
           for (const message of state.projection.messages ?? []) {
             if (message.role === "user" && message.createdBy === "user" && !message.applicationEvent) lastInput = Math.max(lastInput, time(message.createdAt));
           }
+          let news = false;
           for (const event of contactEvents(state.projection, { isEventRun })) {
             current.set(event.subject, event);
-            if (!sameEvent(seenContact.get(event.subject), event)) void check(threadId, event);
+            if (sameEvent(seenContact.get(event.subject), event)) continue;
+            news = true;
+            void check(threadId, event);
           }
+          news ||= current.size !== seenContact.size;
           seenContact = current;
+          if (news) changed();
         }
       } catch {
         if (signal.aborted) return;
@@ -346,17 +359,6 @@ export function tetNotifier({ file, home, contact, cards, visible, isEventRun, s
 
   function sync() {
     if (!started || closed) return;
-    let hasKeys = false;
-    try { hasKeys = store.keys().length > 0; }
-    catch { return report("Could not read the phone notification record."); }
-    if (!hasKeys) {
-      stopSession();
-      clearInterval(retryTimer);
-      retryTimer = null;
-      seenCards = new Map();
-      stuck.clear();
-      return;
-    }
     if (!retryTimer) {
       retryTimer = setInterval(retryReleased, retryEvery);
       retryTimer.unref?.();
@@ -395,6 +397,12 @@ export function tetNotifier({ file, home, contact, cards, visible, isEventRun, s
       sync();
     },
     sync,
+    // What the phone gets, for clients that show it themselves. `later` waits for the end of quiet hours.
+    notices() {
+      return [...seenContact.values(), ...seenCards.values()].filter(event => event.at >= now() - notificationWindow)
+        .map(event => ({ id: event.kind + ":" + event.key, kind: event.kind, at: event.at, title: event.title,
+          body: notificationText(event.body, 300), requestId: event.requestId, later: waitsForMorning(event) || undefined }));
+    },
     close() {
       if (closed) return;
       closed = true;

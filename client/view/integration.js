@@ -81,6 +81,22 @@ export function waitingCount(rows, win, refresh) {
   return { count, timer: Number.isFinite(next) ? win.setTimeout(refresh, next - now) : undefined };
 }
 
+// The switches in Settings and in the web app. A finished run stays quiet until the person asks for it.
+export const noticeKinds = t => [["question", t("Questions", "Pytania")], ["approval", t("Approvals", "Zgody")],
+  ["failed", t("Failed runs", "Nieudane przebiegi")], ["finished", t("Finished runs", "Zakończone przebiegi")],
+  ["tet-message", t("Messages from Tet", "Wiadomości od Teta")], ["tet-card", t("Tet’s cards", "Karty Teta")],
+  ["tet-reminder", t("Reminders", "Przypomnienia")]];
+export const noticeDefault = kind => kind !== "finished";
+
+// `rows` always lists everything current, so each notice counts once and only if it came up after `since`.
+// Tet's messages that arrive together after a break end with the newest one.
+export function freshNotices(rows, seen, since) {
+  const fresh = rows.filter(row => !row.later && !seen.has(row.id));
+  for (const { id } of fresh) seen.add(id);
+  const last = Math.max(...fresh.filter(row => row.kind === "tet-message").map(row => row.at));
+  return fresh.filter(row => row.at >= since && (row.kind !== "tet-message" || row.at === last));
+}
+
 // The conversation scrolls. Only offer expansion when wrapping actually hides text.
 export function draftPreview(box) {
   const [body, button] = box.children;

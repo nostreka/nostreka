@@ -55,7 +55,7 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
         AND (subject=${subject} OR (kind='idea' AND json_extract(data,'$.source')=${data.source ?? null}))`;
       const next = due != null && !superseded ? kind + "/" + randomUUID() : undefined;
       if (kind === "idea" && !ideas.requeue(spaceId, subject, eventId, next, data.seen && status === "seen")) return;
-      if (next) queue(spaceId, kind, subject, next, { ...data, seen: data.seen || status === "seen", reason, ...changes }, due);
+      if (next) queue(spaceId, kind, subject, next, { ...data, first: data.first ?? eventId, seen: data.seen || status === "seen", reason, ...changes }, due);
     });
     if (data.consultation) changed();
   }

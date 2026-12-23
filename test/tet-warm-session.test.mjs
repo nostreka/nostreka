@@ -22,6 +22,7 @@ function makeHarness(db, {
   peerHost = null,
   memory = {},
   config = {},
+  helpers,
 } = {}) {
   let invoke, registeredOptions;
   const sends = [];
@@ -66,7 +67,7 @@ function makeHarness(db, {
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed() {} });
   const makeAgent = () => {
     const agent = createAssistant(db, {
-      home, hosts, lib, catalog, conversation, memory, work,
+      home, hosts, lib, catalog, conversation, memory, work, helpers,
       config: { timeZone: "Europe/Warsaw", now: clock, ...config },
       changed() {}, call, control: () => {},
     });
@@ -862,8 +863,12 @@ test("queued messages, events and choice answers rotate Spaces and only an unint
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000);
   let now = Date.parse("2026-12-18T21:40:00Z");
-  const runs = [], threadMessages = [], turnItems = [];
+  const runs = [], threadMessages = [], turnItems = [], appended = [];
   const h = makeHarness(db, { clock: () => now, runs, threadMessages, turnItems,
+    helpers: {
+      approved(_, name) { if (name !== "journal") throw Object.assign(Error("Helper is not approved for this call."), { status: 403 }); return {}; },
+      call: async (_, name, args) => { appended.push(args.note); return true; },
+    },
     config: { allowBackgroundInference: true, initiativeSpaces: [{ spaceId: "personal" }],
       quietHours: { start: "22:00", end: "06:00", timeZone: "UTC" } },
     registration: {
@@ -936,7 +941,11 @@ test("queued messages, events and choice answers rotate Spaces and only an unint
   await use("seszat_turn_context", { sessionState: "fresh" });
   await assert.rejects(use("say", { text }, { ...runs[0], id: "another" }), /Unknown Tet run/);
   for (const [name, args] of [["remind", { title: "Gaz" }], ["start_matter", { title: "Test", brief: "Test", environmentId: "home" }],
+    ["edit_helper", { action: "propose_delete", name: "journal" }],
     ["edit_guidance", { action: "save" }], ["edit_space", { space: null, name: "Ogród" }]]) await assert.rejects(use(name, args), /cannot authorize/);
+  // The owner approved this helper, so Tet may use it on its own. A repeated check must not append the same note twice.
+  const note = { name: "journal", args: { note: "Tarcie" } };
+  await assert.rejects(use("call_helper", { ...note, name: "draft" }), /not approved/);
   const nextCheck = "2026-12-18T22:30:00Z";
   await use("defer", { reason: "Później", nextCheck });
   await assert.rejects(use("say", { text }), /no longer active/);
@@ -963,6 +972,7 @@ test("queued messages, events and choice answers rotate Spaces and only an unint
   await check();
   assert.equal(runs.length, 3);
   await use("seszat_turn_context", { sessionState: "fresh" });
+  await use("call_helper", note);
   runs[2].status = "completed";
   runs[2].completedAt = new Date(now).toISOString();
   // A message after the event ended cannot interrupt it retroactively.
@@ -975,6 +985,8 @@ test("queued messages, events and choice answers rotate Spaces and only an unint
   assert.equal(runs.length, 4);
   assert.equal(new Set(runs.map(run => run.applicationEvent.eventId)).size, 4);
   await use("seszat_turn_context", { sessionState: "fresh" });
+  await use("call_helper", note);
+  assert.deepEqual(appended, ["Tarcie"]);
   await assert.rejects(use("say", { text: "Zrób karmnik." }));
   runs[3].status = "completed";
   await check();

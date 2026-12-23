@@ -196,7 +196,7 @@ function tab({ portal, sealed, state }) {
     ({ show, send, type: text => edit({ text }), text: () => draft().text, start: () => startThread("laptop", draft().text.trim()),
       field: () => ({ sending: typeof sending === "function" && sending(), unconfirmed: !!view.pending?.unconfirmed }), settle: () => recoverSend(view) })`, { portal, state, crypto, AbortController, DOMException,
     view: null, current: null, lastThread: null, generation: 0, opened: true, choosingHost: false, drafts: new Map(), slot: "slot", login: "browser",
-    opening: { hidden: true }, noConfirmation: () => "No confirmation received.", notSent: "The message wasn’t sent.", report() {}, publish() {}, browse() {}, observe() {}, observeArchive() {}, get: () => element,
+    opening: state.opening ??= { hidden: true }, noConfirmation: () => "No confirmation received.", notSent: "The message wasn’t sent.", report() {}, publish() {}, browse() {}, observe() {}, observeArchive() {}, get: () => element,
     pause: ms => new Promise(resolve => setTimeout(resolve, ms)), location: { hash: "", pathname: "", search: "" }, history: { replaceState() {} },
     sessionStorage: storage, localStorage: storage, nav: { spaces: [] }, starting: new Set(), spaceThreads: () => ({}), t: en => en, AbortSignal, setTimeout,
     async replyDraft(scope, value) {
@@ -641,6 +641,88 @@ test("a sent text never looks unsent", { timeout: 20_000 }, async t => {
   await shown.start();
   assert.equal(shown.text(), "");
   assert.deepEqual(texts(work), ["Plan", "Another"]);
+});
+
+// Catches a field that stays locked, or an earlier unconfirmed text that is forgotten, when the computer refuses after
+// the person has left: whether they return before the refusal, after it or with a reload.
+test("a text refused after the person left is free again", { timeout: 20_000 }, async t => {
+  for (const refused of ["prepareSend", "send"]) for (const back of ["before", "after", "reload"]) for (const earlier of [false, true]) {
+    const name = [refused, back, earlier].join();
+    const { work, portal, page } = await spacePage(t);
+    let shown = await page();
+    if (earlier) {
+      shown.type("Earlier");
+      portal.state.lose = "all";
+      await assert.rejects(shown.start(), /No confirmation/, name);
+    }
+    shown.type("Plan");
+    const gate = Promise.withResolvers(), { call } = work.app;
+    work.app.call = async (id, method, ...rest) => {
+      if (method !== refused) return call(id, method, ...rest);
+      await gate.promise;
+      throw Object.assign(new Error("No model is ready."), { status: 409 });
+    };
+    const started = assert.rejects(shown.start(), { message: "No model is ready." }, name);
+    await delay(20);
+    await shown.show({ environmentId: "laptop" });
+    const home = { mode: "space", spaceId: "personal" };
+    if (back === "before") {
+      await shown.show(home);
+      assert.equal(shown.field().sending, true, name);
+    }
+    gate.resolve();
+    await started;
+    if (back === "after") await shown.show(home);
+    if (back === "reload") shown = await page();
+    await delay(20);
+    assert.deepEqual([shown.text(), { ...shown.field() }], ["Plan", { sending: false, unconfirmed: earlier }], name);
+    portal.state.lose = false;
+    work.app.call = call;
+    await shown.settle();
+    assert.equal(shown.field().unconfirmed, false, name);
+    await shown.start();
+    assert.deepEqual(texts(work), [...earlier ? ["Earlier"] : [], "Plan"], name);
+  }
+});
+
+// Catches a locked field after a reload in the middle of a start that never left.
+test("a reload while a text is being prepared frees it", { timeout: 20_000 }, async t => {
+  const { work, page } = await spacePage(t);
+  const shown = await page(), { call } = work.app;
+  shown.type("Plan");
+  const gate = Promise.withResolvers();
+  work.app.call = async (id, method, ...rest) => { if (method === "prepareSend") await gate.promise; return call(id, method, ...rest); };
+  const started = shown.start();
+  await delay(20);
+  const reloaded = await page();
+  assert.deepEqual([reloaded.text(), { ...reloaded.field() }], ["Plan", { sending: false, unconfirmed: false }]);
+  gate.resolve();
+  await started;
+});
+
+// Catches a view that nobody sees and that stays open when the person navigates while a text is being prepared.
+test("a start that stops leaves no hidden view open", { timeout: 20_000 }, async t => {
+  const { work, portal, page } = await spacePage(t);
+  const shown = await page(), views = new Set(), { open, close, call } = work.app;
+  work.app.open = async data => { const view = await open(data); views.add(data.id); return view; };
+  work.app.close = id => { views.delete(id); return close(id); };
+  shown.type("Plan");
+  const gate = Promise.withResolvers();
+  work.app.call = async (id, method, ...rest) => { if (method === "prepareSend") await gate.promise; return call(id, method, ...rest); };
+  const started = assert.rejects(shown.start(), { name: "AbortError" });
+  await delay(20);
+  assert.equal(views.size, 1);
+  // Another view is about to replace the page.
+  portal.state.opening.hidden = false;
+  gate.resolve();
+  await started;
+  portal.state.opening.hidden = true;
+  await delay(5);
+  assert.deepEqual([...views], []);
+  assert.deepEqual([shown.text(), shown.field().sending, texts(work)], ["Plan", false, []]);
+  await shown.start();
+  await delay(5);
+  assert.deepEqual(texts(work), ["Plan"]);
 });
 
 // Catches a refused text that stays marked as being sent, or is lost.

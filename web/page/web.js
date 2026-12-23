@@ -934,12 +934,7 @@ const starting = new Set();
 async function sendFromSpace(active, { method, params, operationId }) {
   const signal = AbortSignal.timeout(120_000);
   const call = async id => (await post("call", { id, method, params, operationId }, signal)).value;
-  const leave = id => { post("close", { id }).catch(() => {}); };
-  if (method === "send") {
-    const id = active.starter;
-    try { return await call(id); }
-    finally { leave(id); }
-  }
+  if (method === "send") return call(active.starter);
   const environmentId = (method === "sendOutcome" ? params : params.repeat)?.ref.environmentId ?? active.startOn;
   const route = { environmentId, spaceId: holder(active.route.spaceId) };
   portal?.target(route);
@@ -953,13 +948,13 @@ async function sendFromSpace(active, { method, params, operationId }) {
       kept = true;
     }
     return reply;
-  } finally { if (!kept) leave(value.id); }
+  } finally { if (!kept) post("close", { id: value.id }).catch(() => {}); }
 }
 
 // Whether the open page shows its text as being sent.
 function sending() {
   const { pending } = view;
-  return view.route.mode === "space" && (starting.has(view.draft) || (!!pending && !pending.unconfirmed && !pending.edited));
+  return view.route.mode === "space" && (starting.has(view.draft) || (!!pending?.checkpoint && !pending.unconfirmed && !pending.edited));
 }
 
 function recover(active) {
@@ -973,11 +968,18 @@ async function startThread(environmentId, text) {
   starting.add(active.draft);
   active.startOn = environmentId;
   showField();
+  const earlier = active.pending?.checkpoint ? active.pending : null;
   let sent;
   try {
     sent = await submit(active, "send", { text, files: [] }, (method, params, operationId) => sendFromSpace(active, { method, params, operationId }));
+  } catch (error) {
+    // `submit` settles only the open page. Nothing left without a checkpoint, and a refusal says so itself.
+    if (view !== active && (!active.pending?.checkpoint || (error.status >= 400 && error.status < 500 && error.status !== 410))) saveSend(active, earlier);
+    throw error;
   } finally {
     starting.delete(active.draft);
+    if (active.starter) post("close", { id: active.starter }).catch(() => {});
+    active.starter = undefined;
     if (sent) forgetSent(active, text);
     // The person may have left and come back meanwhile. That page goes on with what this one learned.
     if (view !== active && view.draft === active.draft) {

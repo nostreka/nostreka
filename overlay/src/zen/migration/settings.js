@@ -252,14 +252,10 @@ export function start() {
     Nostreka.openSettingsLink(win(), kind);
   }
 
-  const origin = Services.prefs.getStringPref("nostreka.connect.origin", "").trim();
+  const origin = Services.prefs.getStringPref("nostreka.connect.origin", "").trim() || "https://ai.nos.re";
   get("name").value = Services.appinfo.OS === "Darwin" ? "Mac" : "Linux";
   message("defaultOrigin", origin);
-  if (!origin) {
-    get("custom").querySelector("summary").hidden = true;
-    get("custom").open = true;
-    get("defaultOrigin").hidden = true;
-  } else get("custom").addEventListener("toggle", () => {
+  get("custom").addEventListener("toggle", () => {
     get("defaultOrigin").hidden = get("custom").open;
     if (get("custom").open) get("server").focus();
   });
@@ -2139,18 +2135,45 @@ export function start() {
     },
   });
 
+  // Why local AI on this computer is not running, and what helps.
+  function localProblem({ kind, detail }) {
+    return {
+      missing: t("Some files of Nostreka AI are missing on this computer. Install it again. Your threads stay.",
+        "Na tym komputerze brakuje części plików Nostreka AI. Zainstaluj je ponownie. Wątki zostaną."),
+      port: t(`Another program uses port ${detail}, which local AI needs. Close that program or restart the computer.`,
+        `Inny program zajmuje port ${detail}, którego potrzebuje lokalne AI. Zamknij ten program albo uruchom komputer ponownie.`),
+      shared: t(`Other accounts on this computer can change the folder ${detail}. Make it private, because local AI keeps your threads there.`,
+        `Inne konta na tym komputerze mogą zmieniać folder ${detail}. Ogranicz dostęp do niego, bo lokalne AI trzyma tam Twoje wątki.`),
+      folder: t(`Local AI can’t write to the folder ${detail}. Check its permissions.`,
+        `Lokalne AI nie może zapisywać w folderze ${detail}. Sprawdź uprawnienia tego folderu.`),
+      disk: t("The disk is full. Free some space.", "Dysk jest pełny. Zwolnij trochę miejsca."),
+      service: t("The Nostreka AI service on this computer isn’t running. Start it or restart the computer.",
+        "Usługa Nostreka AI na tym komputerze nie działa. Uruchom ją albo uruchom komputer ponownie."),
+      stopped: t("Local AI stopped right after it started. If trying again doesn’t help, install it again. Your threads stay.",
+        "Lokalne AI zatrzymało się zaraz po uruchomieniu. Jeśli ponowna próba nie pomoże, zainstaluj je ponownie. Wątki zostaną."),
+      slow: t("Local AI didn’t start within 45 seconds. This computer may be busy.",
+        "Lokalne AI nie uruchomiło się w ciągu 45 sekund. Komputer może być mocno obciążony."),
+      client: t("The part of the browser that connects to local AI didn’t start. Restart the browser.",
+        "Nie uruchomiła się część przeglądarki, która łączy się z lokalnym AI. Uruchom przeglądarkę ponownie."),
+    }[kind] ?? t("Local AI didn’t start.", "Lokalne AI się nie uruchomiło.") + (detail ? " " + detail : "");
+  }
+
   function renderLocalHost() {
     get("local").hidden = Hosts.managed;
     get("setupLocal").hidden = Hosts.managed || Hosts.host.enabled;
     void renderLimits();
     renderManagement();
     if (Hosts.managed) return;
-    const { enabled, ready } = Hosts.host;
+    const { enabled, ready, setup } = Hosts.host;
+    const problem = enabled && !ready && Hosts.host.problem;
+    const reinstall = Hosts.canInstallLocalHost && ["missing", "stopped"].includes(problem?.kind);
     const loopback = Hosts.allHosts().some(owner => owner.loopback && owner.ready);
     const pair = sync.canSetupFleet && sync.localPair;
-    get("install").hidden = Hosts.localAvailable;
+    get("install").hidden = Hosts.localAvailable && !reinstall;
+    get("retryLocal").hidden = !problem || problem.kind === "missing";
     message("install", Hosts.localUpgradeRequired || !Hosts.canInstallLocalHost
       ? t("Open installation instructions", "Otwórz instrukcję instalacji")
+      : reinstall ? t("Install again", "Zainstaluj ponownie")
       : t("Install and enable Nostreka AI", "Zainstaluj i włącz Nostreka AI"));
     message("localUpdate", Hosts.localAvailable && Hosts.localUpdateState
       ? t("Nostreka AI update verified. It will take effect on the next restart.",
@@ -2167,13 +2190,15 @@ export function start() {
     else if (!get("localName").value && sync.name && get("localName") !== document.activeElement) {
       get("localName").value = sync.name;
     }
-    message("localHint", Hosts.localUpgradeRequired
+    message("localHint", problem ? localProblem(problem) : Hosts.localUpgradeRequired
       ? t("Update Nostreka AI on this computer once from the terminal. Open the instructions to continue.", "Zaktualizuj Nostreka AI na tym komputerze z terminala. Otwórz instrukcję, żeby przejść przez tę jednorazową zmianę.")
-      : !Hosts.localAvailable ? ""
+      : !Hosts.localAvailable ? Hosts.canInstallLocalHost ? t("Runs threads and agents on this computer. You don’t need an account. The download is about 170 MB.",
+        "Prowadzi wątki i uruchamia agentów na tym komputerze. Nie potrzebujesz konta. Pobieranie zajmie około 170 MB.") : ""
       : loopback ? t("Connected directly on this computer.", "Połączono bezpośrednio na tym komputerze.")
       : !enabled ? t("Enable Nostreka AI to run threads and agents here.", "Włącz Nostreka AI, żeby prowadzić tu wątki i uruchamiać agentów.")
-      : !ready ? t("Waiting for Nostreka AI on this computer. Check its status below.", "Czekam na połączenie. Sprawdź stan poniżej.")
-      : t("Running on this computer.", "Działa na tym komputerze."));
+      : setup ? t("This computer is already connected remotely.", "Ten komputer jest już połączony zdalnie.")
+      : !ready ? t("Starting local AI… The first start can take a minute.", "Uruchamiam lokalne AI… Pierwsze uruchomienie może potrwać minutę.")
+      : t("Running on this computer.", "Działa na tym komputerze."), !!problem);
   }
   async function refreshLocal() {
     await Hosts.refreshLocalHost();
@@ -2181,12 +2206,13 @@ export function start() {
   }
   get("install").addEventListener("click", () => {
     if (Hosts.localUpgradeRequired || !Hosts.canInstallLocalHost) return openTab("install");
-    run(() => Hosts.installLocalHost(), t("Installing Nostreka AI…", "Instaluję Nostreka AI…"), e => e.needsLibatomic
+    run(() => Hosts.installLocalHost(!!Hosts.host.problem), t("Installing Nostreka AI…", "Instaluję Nostreka AI…"), e => e.needsLibatomic
       ? t("Nostreka AI needs the system library libatomic.so.1. Install libatomic1 (Debian, Ubuntu) or libatomic (Fedora) and try again.",
         "Nostreka AI potrzebuje biblioteki systemowej libatomic.so.1. Zainstaluj pakiet libatomic1 (Debian, Ubuntu) albo libatomic (Fedora) i spróbuj ponownie.")
       : t("Couldn’t download or install Nostreka AI. Check your connection and try again.",
         "Nie udało się pobrać lub zainstalować Nostreka AI. Sprawdź połączenie i spróbuj ponownie."));
   });
+  get("retryLocal").addEventListener("click", () => Hosts.retryLocalHost());
   get("enableLocal").addEventListener("click", () => Hosts.enableLocalHost());
   get("disableLocal").addEventListener("click", () => run(() => Hosts.disableLocalHost()));
   get("link").addEventListener("click", () => {
@@ -2273,7 +2299,7 @@ export function start() {
       }
       row.append(block);
       if (owner.setup || (!owner.ready && !owner.routeId && !owner.denied && !Hosts.managed)) {
-        row.append(button(t("Check again", "Sprawdź ponownie"), () => run(() => Hosts.connect(owner))));
+        row.append(button(t("Check again", "Sprawdź ponownie"), () => run(() => owner === Hosts.host && !owner.setup ? Hosts.retryLocalHost() : Hosts.connect(owner))));
       }
       if (!Hosts.managed && owner !== Hosts.host && !owner.routeId) {
         row.append(button(t("Forget", "Zapomnij"), () => {

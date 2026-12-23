@@ -59,7 +59,7 @@ Add `-s -- setup` to register a background service (`systemd --user` on Linux or
 
 ## Quick start
 
-1. **Launch Nostreka.** It uses [Zen 1.27.1b](https://github.com/zen-browser/desktop/releases/tag/1.27.1b) and Firefox 162.0.1 with its own profile. To bring in an existing Zen sidebar, bookmarks or history, open **☰ → Import browser data…**.
+1. **Launch Nostreka.** It uses [Zen 1.27.1b](https://github.com/zen-browser/desktop/releases/tag/1.27.1b) and Firefox 162.0.1 with its own profile. To bring in bookmarks and history from Chrome, Firefox or Zen, or an existing Zen sidebar, open **☰ → Import browser data…**.
 2. **Turn on a local host.** Open **Fleet** at the bottom of the sidebar (or **☰ → Fleet**) → **This computer & Sync** and choose **Install and enable Nostreka AI**. Nostreka downloads and verifies the signed [Nostreka AI](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.76) runtime automatically.
 3. **Sign in to your agent CLI.** On the host computer, make sure [Codex CLI](https://developers.openai.com/codex/cli/) (`codex login`) is on your `PATH`, or set up your [local Claude Code installation](HOST.md#use-a-local-claude-code-installation).
 4. **Start a conversation.** Press <kbd>Ctrl</kbd>+<kbd>T</kbd> or <kbd>⌘</kbd>+<kbd>T</kbd> and press Enter for a new draft, or select text on any page and choose **Ask about selection**. Pick a project folder below the title whenever a task needs one—even partway through a thread.

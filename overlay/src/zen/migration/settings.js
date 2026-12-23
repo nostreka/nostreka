@@ -19,7 +19,7 @@ const serviceNames = {
   tools: t("Tools for Tet", "Narzędzia dla Teta"),
   browser: t("Remote browser", "Zdalna przeglądarka"),
   storage: t("Space files", "Pliki Spaces"),
-  manage: t("Provider management", "Zarządzanie dostawcami"),
+  manage: t("Host management", "Zarządzanie komputerem"),
   guidance: t("Sync Rules, Skills and Tasks with Tet home",
       "Synchronizuj Zasady, Umiejętności i Zadania z domem Teta"),
 };
@@ -1028,8 +1028,8 @@ window.addEventListener("DOMContentLoaded", () => {
         if (has(route.host)) readers.add(peer);
         if (has(route.device)) stores.add(host);
       } else if (route.service === "manage") {
-        const label = t(`${peer} can manage providers on ${host}.`, `${peer} może zarządzać dostawcami na komputerze ${host}.`);
-        body.append(line(element("bdi", label)));
+        const label = t(`${peer} can manage ${host}.`, `${peer} może zarządzać komputerem ${host}.`);
+        body.append(line(info(label, managementRevocationHint()), revokeButton(route, label, group[0].computer)));
       }
     }
     const list = new Intl.ListFormat(document.documentElement.lang);
@@ -1938,14 +1938,18 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  const providers = get("providerDetails");
+  const providerDetails = get("providerDetails");
+  function managementRevocationHint() {
+    return t("The next Fleet unlock with the passphrase restores access. Remove the device from Fleet to end access permanently.",
+      "Kolejne odblokowanie Floty frazą przywróci dostęp. Aby odebrać go na stałe, usuń urządzenie z Floty.");
+  }
   const providerList = get("providerList");
-  const refreshProviders = get("refreshProviders");
-  let providerId = "", requestedProvider, providerKey, chipsKey, panel, auth;
+  const refreshManagement = get("refreshManagement");
+  let selectedComputer = "", requestedComputer, managementKey, chipsKey, page, panel, auth;
   let latestReadId = 0, reading = false;
   message("providerModel", t("You can change the model and provider in Pro.",
     "Model i dostawcę możesz zmienić w widoku Pro."));
-  message("refreshProviders", t("Check again", "Sprawdź ponownie"));
+  message("refreshManagement", t("Check again", "Sprawdź ponownie"));
   const states = {
     ready: t("Ready", "Gotowy"),
     login: t("Sign in required", "Wymaga logowania"),
@@ -1957,77 +1961,108 @@ window.addEventListener("DOMContentLoaded", () => {
     error: t("Error", "Błąd"),
   };
 
-  function closeProviders() {
-    panel?.close();
-    panel = auth = null;
-    reading = false;
-    providerList.replaceChildren();
-    refreshProviders.disabled = false;
+  // One switcher and one live channel for all per-computer sections. A page
+  // declares its required methods and drops any per-host state on disconnect.
+  const managedPages = {
+    providers: {
+      details: providerDetails,
+      hint: t("Sign-in sessions stay on the selected computer.", "Sesje logowania pozostają na wybranym komputerze."),
+      read: readProviders,
+      notify(state) { if (auth?.instanceId === state.instanceId) renderAuth(state); },
+      clear() {
+        auth = null;
+        reading = false;
+        providerList.replaceChildren();
+      },
+    },
+  };
+
+  function closeManagement() {
+    const previous = panel;
+    panel = null;
+    previous?.close();
+    if (page) {
+      page.details.hidden = true;
+      page.clear();
+    }
+    refreshManagement.disabled = false;
   }
 
-  function renderProviders() {
-    const hidden = get("panel-providers").hidden;
+  function renderManagement() {
+    const section = Object.keys(managedPages).find(id => !get("panel-" + id).hidden);
+    if (!section) {
+      if (page) closeManagement();
+      page = managementKey = null;
+      return;
+    }
+    const next = managedPages[section];
+    if (page !== next) {
+      next.details.before(get("managementHeader"));
+      next.details.after(get("managementFooter"));
+    }
     const hosts = pairFleet?.hosts.filter(h => h.services.some(s => s === "host" || s === "tet")) ?? [];
-    const requested = Hosts.allHosts().find(h => h.environmentId === requestedProvider);
-    if (requested?.routeId && pairFleet) providerId = hostRoute(requested)?.host ?? "";
-    if (!hosts.some(h => h.id === providerId)) providerId = "";
+    const requested = Hosts.allHosts().find(h => h.environmentId === requestedComputer);
+    if (requested?.routeId && pairFleet) selectedComputer = hostRoute(requested)?.host ?? "";
+    if ((!signedIn() || pairFleet) && !hosts.some(h => h.id === selectedComputer)) selectedComputer = "";
     const route = sync.services.find(r => r.service === "manage" && r.device === pairFleet?.recipient &&
-      r.host === providerId && !r.pending);
-    const online = sync.devices.find(d => d.id === providerId)?.online;
+      r.host === selectedComputer && !r.pending);
+    const online = sync.devices.find(d => d.id === selectedComputer)?.online;
     const available = !Hosts.managed && Hosts.host.enabled && Hosts.host.ready;
     const locked = signedIn() && !pairFleet;
-    const chips = JSON.stringify([providerId, hosts]);
-    if (!hidden && chipsKey !== chips) {
+    const chips = JSON.stringify([selectedComputer, hosts]);
+    if (chipsKey !== chips) {
       chipsKey = chips;
       const local = { id: "", name: t("This computer", "Ten komputer") };
-      get("providerHosts").replaceChildren(...[local, ...hosts].map(({ id, name }) => {
-        const chip = button(name, () => { requestedProvider = null; providerId = id; renderProviders(); });
+      get("managementHosts").replaceChildren(...[local, ...hosts].map(({ id, name }) => {
+        const chip = button(name, () => { requestedComputer = null; selectedComputer = id; renderManagement(); });
         chip.className = "chip";
-        chip.setAttribute("aria-pressed", String(providerId === id));
+        chip.setAttribute("aria-pressed", String(selectedComputer === id));
         return chip;
       }));
     }
-    const key = JSON.stringify([hidden, providerId, route?.id, locked, providerId ? online : available,
-      providerId && (offline() || sync.routeError), requestedProvider]);
-    if (providerKey === key) return;
-    providerKey = key;
-    closeProviders();
-    if (hidden) return;
-    const access = get("providerAccess");
+    const key = JSON.stringify([section, Hosts.managed, selectedComputer, route?.id, locked, selectedComputer ? online : available,
+      selectedComputer && (offline() || sync.routeError), requestedComputer]);
+    if (managementKey === key) return;
+    managementKey = key;
+    closeManagement();
+    page = next;
+    message("managementStatus", "");
+    const access = get("managementAccess");
     access.replaceChildren();
-    get("providerRevoke").replaceChildren();
-    get("providerSetup").hidden = !!providerId || available || Hosts.managed;
-    providers.hidden = true;
+    get("managementRevoke").replaceChildren();
+    get("managementSetup").hidden = !!selectedComputer || available || Hosts.managed;
+    get("managementFooter").hidden = true;
     if (locked) {
       access.append(button(t("Unlock Fleet", "Odblokuj Flotę"), () => {
         show("fleet");
         get("passphrase").focus();
       }));
-      access.append(element("small", t("Unlock Fleet to manage providers on other computers.",
-        "Odblokuj Flotę, żeby zarządzać dostawcami na innych komputerach.")));
+      access.append(element("small", t("Unlock Fleet to manage other computers.",
+        "Odblokuj Flotę, żeby zarządzać innymi komputerami.")));
     }
-    if (!providerId && requestedProvider && requestedProvider !== Hosts.host.environmentId) {
-      message("providerHint", t("Select a Fleet host to manage this provider.",
-        "Wybierz host we Flocie, żeby zarządzać tym dostawcą."));
+    if (locked && selectedComputer) return message("managementHint", "");
+    if (!selectedComputer && requestedComputer && requestedComputer !== Hosts.host.environmentId) {
+      message("managementHint", t("Select a computer in Fleet.",
+        "Wybierz komputer we Flocie."));
       return;
     }
-    if (!providerId && !available) {
-      message("providerHint", Hosts.managed ? t("Providers are managed externally.", "Dostawcami zarządza administrator.") :
-        t("Start local AI to check providers.", "Uruchom lokalne AI, żeby sprawdzić dostawców."));
+    if (!selectedComputer && !available) {
+      message("managementHint", Hosts.managed ? t("Settings are managed externally.", "Ustawieniami zarządza administrator.") :
+        t("Start local AI to manage this computer.", "Uruchom lokalne AI, żeby zarządzać tym komputerem."));
       return;
     }
-    if (providerId && Hosts.managed) {
-      message("providerHint", t("Switch to Connect hosts before managing providers.",
-        "Przełącz się na hosty Connect, żeby zarządzać dostawcami."));
+    if (selectedComputer && Hosts.managed) {
+      message("managementHint", t("Switch to Connect hosts to manage this computer.",
+        "Przełącz się na hosty Connect, żeby zarządzać tym komputerem."));
       access.append(button(t("This computer & Sync", "Ten komputer i Sync"), () => show("computer")));
       return;
     }
-    if (providerId && !route) {
-      message("providerHint", t("Conversation access doesn’t include provider settings or sign-in. Grant this browser access on the selected host.",
-        "Dostęp do rozmów nie obejmuje ustawień dostawców ani logowania. Nadaj tej przeglądarce dostęp na wybranym hoście."));
-      const host = providerId, fleet = pairFleet;
-      const grant = button(t("Grant provider management", "Nadaj zarządzanie dostawcami"), () => run(() => {
-        if (sync.fleet !== fleet || providerId !== host) return;
+    if (selectedComputer && !route) {
+      message("managementHint", t("Management lets this browser read usage, change settings, install providers and run MCP servers on this computer.",
+        "Ta przeglądarka będzie mogła odczytywać zużycie, zmieniać ustawienia, instalować dostawców i uruchamiać serwery MCP na tym komputerze."));
+      const host = selectedComputer, fleet = pairFleet;
+      const grant = button(t("Allow management", "Zezwól na zarządzanie"), () => run(() => {
+        if (sync.fleet !== fleet || selectedComputer !== host) return;
         return sync.allowFleet({ recipient: fleet.recipient, manage: host });
       }));
       grant.className = "primary";
@@ -2035,47 +2070,64 @@ window.addEventListener("DOMContentLoaded", () => {
       access.append(grant);
       return;
     }
-    message("providerHint", t("Sign-in sessions stay on the selected computer.",
-      "Sesje logowania pozostają na wybranym komputerze."));
-    providers.hidden = false;
+    message("managementHint", page.hint ?? "");
+    get("managementFooter").hidden = false;
     if (route) {
-      const revoke = button(t("Revoke management access", "Odbierz zarządzanie"), () => run(() => sync.revoke(route.id)));
+      const revoke = button(t("Revoke management access", "Cofnij dostęp do zarządzania"), () => run(() => sync.revoke(route.id)));
       revoke.className = "plain";
-      get("providerRevoke").append(revoke);
+      get("managementRevoke").append(revoke, element("small", managementRevocationHint()));
     }
     if (route && (online === false || offline())) {
-      message("providerStatus", t("Host offline. Start Nostreka AI on this host and check again.",
+      message("managementStatus", t("Host offline. Start Nostreka AI on this host and check again.",
         "Host jest offline. Uruchom na nim Nostreka AI i sprawdź ponownie."));
       return;
     }
-    if (route && sync.routeError) return providerUnavailable();
+    if (route && sync.routeError) return managementUnavailable();
     const current = panel = Hosts.providerPanel(route?.id, state => {
-      if (panel === current && auth?.instanceId === state.instanceId) renderAuth(state);
+      if (panel === current) page.notify?.(state);
     }, () => {
-      if (panel === current) providerUnavailable();
+      if (panel === current) managementUnavailable();
     });
-    readProviders(false);
+    refreshManagement.disabled = true;
+    message("managementStatus", t("Checking…", "Sprawdzam…"));
+    // Old workers reject unknown methods but keep the channel usable for Providers.
+    current.request("capabilities").catch(() => null).then(capabilities => {
+      if (panel !== current) return;
+      refreshManagement.disabled = false;
+      const methods = capabilities?.methods ?? [];
+      if (!(page.requires ?? ["getHostSettings"]).every(method => methods.includes(method))) {
+        message("managementHint", t("Update Nostreka AI on this computer to use the new settings.",
+          "Zaktualizuj Nostreka AI na tym komputerze, żeby korzystać z nowych ustawień."));
+        if (page !== managedPages.providers) {
+          closeManagement();
+          message("managementStatus", "");
+          return;
+        }
+      }
+      page.details.hidden = false;
+      page.read(false, current, capabilities);
+    });
   }
 
-  function providerUnavailable() {
-    closeProviders();
-    message("providerStatus", t("Can’t reach provider settings. Check the connection, update Nostreka AI on this host and try again. Shared hosts require the environment owner.",
-      "Brak dostępu do ustawień dostawców. Sprawdź połączenie, zaktualizuj Nostreka AI na tym hoście i spróbuj ponownie. Na wspólnym hoście wymagany jest dostęp właściciela środowiska."), true);
+  function managementUnavailable() {
+    closeManagement();
+    message("managementStatus", t("Can’t reach this computer’s settings. Check the connection, update Nostreka AI on this host and try again. Shared hosts require the environment owner.",
+      "Brak dostępu do ustawień komputera. Sprawdź połączenie, zaktualizuj Nostreka AI na tym hoście i spróbuj ponownie. Na wspólnym hoście wymagany jest dostęp właściciela środowiska."), true);
   }
 
   async function readProviders(refresh) {
     const current = panel, readId = ++latestReadId;
     reading = true;
     configureActions(true);
-    message("providerStatus", t("Checking…", "Sprawdzam…"));
+    message("managementStatus", t("Checking…", "Sprawdzam…"));
     try {
       const rows = await current.request("listProviders", { refresh });
       if (panel !== current || auth || readId !== latestReadId) return;
       providerList.replaceChildren(...rows.map(providerItem));
-      message("providerStatus", !rows.length ? t("No providers configured.", "Brak skonfigurowanych dostawców.")
+      message("managementStatus", !rows.length ? t("No providers configured.", "Brak skonfigurowanych dostawców.")
         : refresh ? t("Status updated.", "Status odświeżony.") : "");
     } catch {
-      if (panel === current && !auth && readId === latestReadId) providerUnavailable();
+      if (panel === current && !auth && readId === latestReadId) managementUnavailable();
     } finally {
       if (panel === current && readId === latestReadId) {
         reading = false;
@@ -2083,10 +2135,10 @@ window.addEventListener("DOMContentLoaded", () => {
       }
     }
   }
-  refreshProviders.addEventListener("click", () => {
-    if (panel) return readProviders(true);
-    providerKey = null;
-    renderProviders();
+  refreshManagement.addEventListener("click", () => {
+    if (panel) return page.read(true, panel);
+    managementKey = null;
+    renderManagement();
   });
 
   function providerItem(row) {
@@ -2165,7 +2217,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
   function configureActions(saving = false) {
     saving ||= reading;
-    refreshProviders.disabled = saving || !!auth;
+    refreshManagement.disabled = saving || !!auth;
     for (const control of providerList.querySelectorAll("button, input, select")) {
       control.disabled = saving || (!!auth && !auth.box.contains(control));
     }
@@ -2174,7 +2226,7 @@ window.addEventListener("DOMContentLoaded", () => {
   async function providerAction(method, input, refresh = true) {
     const current = panel;
     configureActions(true);
-    message("providerStatus", "");
+    message("managementStatus", "");
     try {
       await current.request(method, input);
       if (current !== panel) return false;
@@ -2183,7 +2235,7 @@ window.addEventListener("DOMContentLoaded", () => {
     } catch {
       if (current === panel) {
         if (method === "provider.auth.subscribe") endAuth();
-        message("providerStatus", t("Couldn’t complete the action. Check the host and try again.",
+        message("managementStatus", t("Couldn’t complete the action. Check the host and try again.",
           "Nie udało się wykonać tej czynności. Sprawdź host i spróbuj ponownie."), true);
       }
       return false;
@@ -2246,7 +2298,7 @@ window.addEventListener("DOMContentLoaded", () => {
     const finished = ["succeeded", "failed", "cancelled"].includes(phase);
     if ((auth.started && finished) || (phase === "failed" && !flowId && !methods.length)) {
       endAuth();
-      if (phase === "failed") message("providerStatus", t("Sign-in failed. Try again.", "Logowanie nie powiodło się. Spróbuj ponownie."), true);
+      if (phase === "failed") message("managementStatus", t("Sign-in failed. Try again.", "Logowanie nie powiodło się. Spróbuj ponownie."), true);
       else readProviders(true);
       return;
     }
@@ -2371,7 +2423,7 @@ window.addEventListener("DOMContentLoaded", () => {
   function renderLocalHost() {
     get("local").hidden = Hosts.managed;
     get("setupLocal").hidden = Hosts.managed || Hosts.host.enabled;
-    renderProviders();
+    renderManagement();
     if (Hosts.managed) return;
     const { enabled, ready } = Hosts.host;
     const loopback = Hosts.allHosts().some(owner => owner.loopback && owner.ready);
@@ -3161,16 +3213,17 @@ window.addEventListener("DOMContentLoaded", () => {
     clearSecrets();
     if (panel === "integrations") integrationKey = undefined;
     if (panel === "guidance") libraryTab(false);
-    if (panel === "providers") {
-      requestedProvider = contextForTab()?.providerEnvironmentId;
-      providerId = "";
-    }
-    if (panel === "computer" || panel === "providers") refreshLocal();
+    if (panel === "computer" || Object.hasOwn(managedPages, panel)) refreshLocal();
     window.scrollTo(0, 0);
     update();
     if (panel === "fleet") refreshLoad();
   }
-  window.addEventListener("nostreka-settings-context", () => show(location.hash.slice(1)));
+  function showContext() {
+    requestedComputer = contextForTab()?.providerEnvironmentId;
+    if (requestedComputer) selectedComputer = "";
+    show(location.hash.slice(1));
+  }
+  window.addEventListener("nostreka-settings-context", showContext);
   function resumePolling() {
     if (controller.signal.aborted) return;
     clearTimeout(timer);
@@ -3219,11 +3272,11 @@ window.addEventListener("DOMContentLoaded", () => {
     clearTimeout(timer);
     checkController?.abort();
     controller.abort();
-    closeProviders();
+    closeManagement();
     closeLibrary();
     get("panels").replaceChildren();
     for (const [listener, topic] of observers) Services.obs.removeObserver(listener, topic);
   }, { once: true });
-  show(location.hash.slice(1));
+  showContext();
   poll();
 }, { once: true });

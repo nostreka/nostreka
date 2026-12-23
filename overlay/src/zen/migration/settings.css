@@ -92,7 +92,7 @@ input + button, label + button, details + button, #custom, #direct, #localPair, 
 .row, #servers li, #providerList li { justify-content: space-between; }
 .row > :first-child, .actions > *, #servers li > *, #providerList li > * { max-width: 100%; }
 .actions > *, #servers label, #homeChoice label { margin: 0; }
-.actions + p, p + .actions, #computerPair .row, #providerHosts, #providerList + p { margin-top: 12px; }
+.actions + p, p + .actions, #computerPair .row, #managementHosts, #providerList + p { margin-top: 12px; }
 .grow, #servers li > div { flex: 1 1 180px; }
 .box, .note { border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
 .note { background: var(--tint); border-color: color-mix(in srgb, var(--blue) 25%, transparent); }
@@ -216,7 +216,7 @@ details[open] > summary::before { transform: rotate(45deg); }
 .device-editor button { margin: 0; }
 .destination { display: block; width: 100%; text-align: left; padding: 14px; margin-bottom: 10px; }
 .destination span { display: block; color: var(--sub); font-weight: 400; }
-#providerList + .actions { margin-top: 16px; }
+#managementFooter { margin-top: 16px; }
 #providerList .provider-name { flex: 1 1 145px; }
 #providerList .badge.online { display: inline-flex; margin-left: 0; gap: 5px; }
 #providerList .badge.online::before { flex: none; }

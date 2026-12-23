@@ -18,7 +18,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 export async function attach(home, hostOnly, environmentId, ended, { ownerLibrary = false, ownerSession = false, manage = false } = {}) {
   const child = spawn(root + "nostreka-ai", ["session", "--attach",
     ...(hostOnly ? ["--host-only"] : []),
-    ...(manage ? ["--manage"] : ownerLibrary ? ["--owner-library"] : ownerSession ? ["--owner-session"] : []),
+    ...(manage ? [manage === "settings" ? "--manage-settings" : "--manage"] : ownerLibrary ? ["--owner-library"] : ownerSession ? ["--owner-session"] : []),
     home, root + "seszat", root], { stdio: ["pipe", "pipe", "ignore"] });
   const result = Promise.withResolvers();
   let payload = Buffer.alloc(0);
@@ -37,7 +37,7 @@ export async function attach(home, hostOnly, environmentId, ended, { ownerLibrar
       const frame = JSON.parse(payload.subarray(4));
       if (frame.environmentId !== environmentId || !frame.access || frame.browserProof) throw new Error();
       attached = true;
-      result.resolve({ frame, close: () => child.stdin.end() });
+      result.resolve({ frame, manageSettings: manage === "settings", close: () => child.stdin.end() });
     } catch { result.reject(); }
   });
   try {

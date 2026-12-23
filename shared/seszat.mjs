@@ -36,16 +36,18 @@ export async function requirePersonal(client) {
   }
 }
 
-export const MANAGE_SCOPES = ["orchestration:read", "providers:manage"];
+const PROVIDER_SCOPES = ["orchestration:read", "providers:manage"];
+export const MANAGE_SCOPES = [...PROVIDER_SCOPES, "settings:write", "diagnostics:read"];
 
-export async function requireManagement({ client, url, auth, person }, signal) {
+export async function requireManagement({ client, url, auth, person }, signal, legacy = false) {
+  const expected = legacy ? PROVIDER_SCOPES : MANAGE_SCOPES;
   const response = await fetch(url + "/api/auth/session", {
     headers: { Authorization: "Bearer " + auth.token }, credentials: "omit", redirect: "error",
     signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
   });
   const session = response.ok && await response.json();
-  const exact = scopes => Array.isArray(scopes) && scopes.length === MANAGE_SCOPES.length &&
-    MANAGE_SCOPES.every(s => scopes.includes(s));
+  const exact = scopes => Array.isArray(scopes) && scopes.length === expected.length &&
+    expected.every(s => scopes.includes(s));
   if (session?.authenticated !== true || session.sessionMethod !== "bearer-access-token" ||
       !(Date.parse(session.expiresAt) > Date.now()) || !exact(session.scopes) || !exact(session.permissions)) {
     fail(403, "Invalid management session.");

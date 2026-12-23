@@ -847,6 +847,7 @@ function decorateState(entry, state) {
   const { view } = entry;
   if (view.threadTab?.kind === "tasks") return;
   if (view.mode === "space") {
+    Object.assign(state, fieldState(view));
     entry.activity = state.document ? undefined : activity(entry);
     state.activity = entry.activity;
   }
@@ -958,6 +959,49 @@ function loadTetDraft(view) {
 
 function draft(view) {
   return view.sealedDraft ? readLocal(view.sealedDraft) : { text: "" };
+}
+
+// The text of a Space's page and its pending message belong to the Space, not to a tab. All its windows share them.
+const spaceField = ({ account, environmentId, spaceId }) => ({ mode: "space", account, environmentId, spaceId });
+// Texts on their way to a computer, and what the last check of an unconfirmed one could see.
+const sendingFields = new Map();
+const checkedFields = new Map();
+
+function fieldPending(field) {
+  loadTetDraft(field);
+  return field.sealedPending && readLocal(field.sealedPending);
+}
+
+function fieldState(view) {
+  const pending = view.sealedPending && readLocal(view.sealedPending);
+  const text = sendingFields.get(key(view));
+  return { sending: text === undefined ? !!pending && !pending.unconfirmed && !pending.edited : draft(view).text.trim() === text,
+    unconfirmed: !!pending?.unconfirmed };
+}
+
+function showField(field) {
+  for (const entry of sessions.values()) {
+    if (entry.ready && entry.view.mode === "space" && key(entry.view) === key(field)) push(entry, { type: "field", ...fieldState(entry.view) });
+  }
+}
+
+function saveField(field, { pending, clear }) {
+  loadTetDraft(field);
+  if (pending !== undefined) field.sealedPending = pending ? protectLocal(pending) : undefined;
+  if (clear) field.sealedDraft = undefined;
+  persist({ view: field });
+  showField(field);
+}
+
+// What the client reports about a text on its way, as `native` keeps it for a composer.
+function keepStart({ field, text, ...starter }, { action, pending, recovered, clearDraft }) {
+  const stored = fieldPending(field);
+  if (action === "checkpoint") {
+    // Another window may already hold the next text.
+    saveField(field, { pending: draft(field).text.trim() === text ? pending : { ...pending, edited: true } });
+  } else if (action === "ack" && stored && stored.commandId === (recovered ?? starter.commandId)) {
+    saveField(field, { pending: null, clear: clearDraft && !stored.edited });
+  }
 }
 
 function publicDraft(view) {
@@ -1088,8 +1132,11 @@ function saveDraft(entry, next, replace = false, before = draft(entry.view)) {
 
 async function native(frame) {
   const entry = sessions.get(frame.id);
-  if (!entry && offScreenViews.has(frame.id)) {
-    if (frame.ref) offScreenViews.get(frame.id).ref = frame.ref;
+  const starter = !entry && offScreenViews.get(frame.id);
+  if (starter) {
+    if (frame.ref) starter.ref = frame.ref;
+    if (frame.action === "checkpoint") starter.commandId = frame.pending.commandId;
+    if (starter.field) keepStart(starter, frame);
     return true;
   }
   if (!entry && frame.action === "placement" && tempMoveViews.has(frame.id)) {
@@ -1240,10 +1287,11 @@ function ready(entry) {
     parentThreadId: view.parentThreadId, mode, spaceId, projectId,
     chatModes: JSON.parse(Services.prefs.getStringPref(modelPref(view, "chatModes"), "{}")),
     autoTiers: JSON.parse(Services.prefs.getStringPref(modelPref(view, "autoTiers"), "{}")),
-    pending, choice: draft(view).choice ?? null, runtimeMode: draft(view).runtimeMode, originRef, focusId, section: position || section, query }).then(state => {
+    pending: mode === "space" ? undefined : pending, choice: draft(view).choice ?? null, runtimeMode: draft(view).runtimeMode, originRef, focusId, section: position || section, query }).then(state => {
     if (!valid(entry) || (threadTab && !threadTabDescriptor(view))) throw new Error("This view changed");
     delete view.focusId;
     decorateState(entry, state);
+    if (mode === "space" && pending) void recoverField(entry.win, view);
     return { ...state, draft: publicDraft(view) };
   });
 }
@@ -1368,8 +1416,11 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return call(method, params);
     // The page of a Space links to its projects.
     if (method === "openSpace") return openSpace(win, view.threadTab ? spaceId : params.spaceId, params.document);
-    if (method === "draft" && view.mode === "space") return saveDraft(entry, { text: String(params.text || "") });
-    if (method === "startThread" && view.mode === "space") return startThread(win, tab, holder(spaceId), params.text);
+    if (method === "draft" && view.mode === "space") {
+      saveDraft(entry, { text: String(params.text || "") });
+      return showField(view);
+    }
+    if (method === "startThread" && view.mode === "space") return startThread(win, tab, view, params.text);
     if (method === "peekThreads" && view.mode === "space") {
       const { environmentId, threadIds } = params;
       const shown = new Set(activity(entry).threads.filter(row => row.environmentId === environmentId && !row.hidden).map(row => row.threadId));
@@ -1848,6 +1899,7 @@ function catalogChanged() {
   }
   updateNotifications(notices(), { onScreen, open: row => openNotice(row).catch(unavailable) });
   for (const entry of sessions.values()) {
+    if (entry.ready && entry.view.mode === "space" && entry.view.sealedPending) void recoverField(entry.win, entry.view);
     if (!entry.ready || !entry.activity) continue;
     const next = activity(entry);
     if (JSON.stringify(next) === JSON.stringify(entry.activity)) continue;
@@ -1884,19 +1936,18 @@ function activity({ win, view }) {
     decisions: catalog?.decisions, waiting: catalog ? otherWaiting(win) : [], loading: threadSources().loading });
 }
 
-async function offScreen(win, spec, run) {
+async function offScreen(win, spec, run, starter = {}) {
   const id = uuid();
   const { promise, resolve, reject } = Promise.withResolvers();
   promise.catch(() => {});
   const timer = win.setTimeout(() => reject(new Error("Thread unavailable")), 20000);
-  const view = { loaded: resolve };
-  offScreenViews.set(id, view);
+  starter.loaded = resolve;
+  offScreenViews.set(id, starter);
   try {
     const state = await broker("open", { ...spec, id });
     if (state.loading) await promise;
     win.clearTimeout(timer);
-    await run(id);
-    return view.ref;
+    return await run(id);
   } finally {
     win.clearTimeout(timer);
     offScreenViews.delete(id);
@@ -1930,19 +1981,68 @@ async function listedThread(win, owner, threadId, spaceId, method, params) {
     broker("call", { id, method: "respond", params: { threadId, requestId, answers, files: [], questionIds: [] } }));
 }
 
-// Starts a thread with exactly this text. The page keeps it until the computer has it, and no draft changes.
-async function startThread(win, tab, spaceId, text) {
-  const owner = newThreadHost(win);
-  if (!owner) return false;
-  if (!canDraft(owner)) throw Object.assign(new Error(owner.name + " is offline."), { userSafe: true, status: 503 });
+// Starts a thread with exactly this text. The Space keeps the text and its pending message until the computer has it,
+// and no other draft changes.
+async function startThread(win, tab, view, text) {
+  const field = spaceField(view), id = key(field);
+  if (sendingFields.has(id)) throw Object.assign(new Error("This view cannot send now."), { userSafe: true, status: 409 });
+  const earlier = fieldPending(field);
+  // An unconfirmed text goes out again under its own IDs to the same computer, which accepts it once.
+  const again = earlier && !earlier.edited ? earlier : undefined;
+  const owner = again ? hostFor(again.ref.environmentId) : newThreadHost(win);
+  if (!owner && !again) return;
+  if (!canDraft(owner)) throw Object.assign(new Error((owner?.name || "The computer") + " is offline."), { userSafe: true, status: 503 });
   const { environmentId, account } = owner;
   const choices = name => JSON.parse(Services.prefs.getStringPref(modelPref({ environmentId, account }, name), "{}"));
-  const ref = await offScreen(win, { environmentId, projectId: projectFor(owner)?.id ?? null, spaceId, choice: null,
-    chatModes: choices("chatModes"), autoTiers: choices("autoTiers") }, id => broker("call", { id, method: "send", params: { text, files: [] } }));
+  const starter = { field, text };
+  let ref;
+  sendingFields.set(id, text);
+  showField(field);
+  try {
+    ref = await offScreen(win, { environmentId, projectId: again ? again.projectId : projectFor(owner)?.id ?? null, spaceId: holder(view.spaceId),
+      choice: again?.choice ?? null, chatModes: choices("chatModes"), autoTiers: choices("autoTiers"), pending: again }, async id => {
+      // It may have arrived although the reply was lost.
+      const arrived = again && await broker("call", { id, method: "sendOutcome", params: again });
+      if (arrived) keepStart(starter, { action: "ack", recovered: again.commandId, clearDraft: true });
+      else if (!starter.ref) await broker("call", { id, method: "send", params: { text, files: [] } });
+      return arrived || starter.ref;
+    }, starter);
+  } catch (error) {
+    const stored = fieldPending(field);
+    if (stored && stored.commandId === starter.commandId) {
+      // Only an answer from the computer says that the text did not arrive.
+      const refused = error.status && ![410, 502].includes(error.status);
+      saveField(field, { pending: refused ? earlier ?? null : { ...stored, unconfirmed: true } });
+    }
+    throw error;
+  } finally {
+    sendingFields.delete(id);
+    showField(field);
+  }
   // The computer announces the thread shortly after it accepts the message. Stay out of the way if the person moved on.
-  for (let i = 0; ref && i < 100 && !owner.threads.has(ref.threadId); i++) await new Promise(resolve => win.setTimeout(resolve, 100));
-  if (ref && !win.closed && win.gBrowser.selectedTab === tab) await openThread(win, owner, ref.threadId);
-  return true;
+  for (let i = 0; ref && !win.closed && i < 100 && !owner.threads.has(ref.threadId); i++) await new Promise(resolve => win.setTimeout(resolve, 100));
+  if (ref && !win.closed && win.gBrowser.selectedTab === tab) await openThread(win, owner, ref.threadId).catch(unavailable);
+}
+
+// Asks the computer whether an unconfirmed text arrived, once for each change in what it could answer.
+async function recoverField(win, view) {
+  const field = spaceField(view), id = key(field), pending = fieldPending(field);
+  if (!pending?.ref || sendingFields.has(id)) return;
+  const owner = hostFor(pending.ref.environmentId);
+  const seen = [pending.commandId, !!canDraft(owner), !!owner?.threads.has(pending.ref.threadId)].join();
+  if (checkedFields.get(id) === seen) return;
+  checkedFields.set(id, seen);
+  sendingFields.set(id, pending.edited ? null : draft(field).text.trim());
+  let ref;
+  try {
+    const { projectId, spaceId, ref: { environmentId } } = pending;
+    ref = canDraft(owner) && await offScreen(win, { environmentId, projectId, spaceId, choice: null }, id =>
+      broker("call", { id, method: "sendOutcome", params: pending }));
+  } catch { /* It stays unconfirmed. */ }
+  finally { sendingFields.delete(id); }
+  const stored = fieldPending(field);
+  if (stored?.commandId !== pending.commandId) return;
+  saveField(field, ref ? { pending: null, clear: !stored.edited } : { pending: { ...stored, unconfirmed: true } });
 }
 
 // What waits for the person now, in the words of the phone. A thread Tet started speaks through Tet's card.

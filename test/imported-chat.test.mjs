@@ -36,7 +36,7 @@ function importedHome(t, { isolated = false } = {}) {
   return { home, tet, lib, space, live: () => JSON.parse(home.db.prepare("SELECT continuation FROM lib_threads WHERE info IS NOT NULL").get().continuation) };
 }
 
-function workHost(t) {
+function workHost(t, native) {
   const environmentId = "laptop", created = [], sent = [];
   // The engine accepts each command once and knows a new thread before the host lists it.
   const engine = new Map(), accepted = new Set();
@@ -72,8 +72,8 @@ function workHost(t) {
   const latest = new Map();
   const work = { host, created, sent, list, latest, slow: false };
   const message = ({ messageId, text }, threadId) => ({ id: messageId, role: "user", text, files: [], ref: { source: "seszat", environmentId, threadId, messageId } });
-  work.app = workspace({ hosts: new Map([[environmentId, host]]), pickedFile: file => file,
-    emit(type, { id, update }) { if (type === "view" && update.state) latest.set(id, update.state); },
+  work.app = workspace({ hosts: new Map([[environmentId, host]]), native, pickedFile: file => file,
+    emit(type, { id, update } = {}) { if (type === "view" && update.state) latest.set(id, update.state); },
     followThread(_, threadId, focus, update) {
       const messages = () => [...created.map(c => c.initialMessage), ...sent.map(([, m]) => m)].map(m => message(m, threadId));
       setTimeout(() => update({ messages: messages(), requests: work.requests ?? [], modelSelection: { instanceId: "codex", model: "example" } }), work.slow ? 15 : 0);
@@ -676,4 +676,126 @@ test("a repeated start keeps its reserved thread on a local home", async t => {
   assert.deepEqual([again.ref, again.commandId, again.messageId, again.create], [first.ref, first.commandId, first.messageId, true]);
   assert.notEqual(other.ref.threadId, first.ref.threadId);
   await assert.rejects(prepare({ ...first, ref: { ...first.ref, environmentId: "studio" } }), { status: 409 });
+});
+
+// The desktop's own code for the text of a Space, over the real client. Every window is one tab on that Space.
+async function desktopSpace(t) {
+  const { tet, space } = importedHome(t, { isolated: true });
+  const work = workHost(t, (action, data) => chrome.native({ ...data, action }));
+  const chromeSource = readFileSync(new URL("../overlay/src/zen/urlbar/Nostreka.sys.mjs", import.meta.url), "utf8");
+  const names = "key|persist|loadTetDraft|draft|publicDraft|saveDraft|native|keepStart|fieldPending|fieldState|showField|saveField|offScreen|startThread|recoverField";
+  const code = [...chromeSource.matchAll(new RegExp(`^(?:async )?function (?:${names})\\([\\s\\S]*?^}|^const (?:sharedDraft|spaceField) = [\\s\\S]*?;$`, "gm"))].join("\n");
+  const prefs = new Map(), sessions = new Map(), lose = { reply: false, outcome: false }, shown = [];
+  const owner = { environmentId: "laptop", name: "Laptop", ready: true, threads: work.host.threads };
+  const chrome = runInNewContext(code + "; ({ native, startThread, saveDraft, recoverField, fieldState, loadTetDraft, publicDraft })", {
+    sessions, offScreenViews: new Map(), tempMoveViews: new Map(), sendingFields: new Map(), checkedFields: new Map(), protectLocal: JSON.stringify, readLocal: JSON.parse,
+    Services: { prefs: { getStringPref: (name, value) => prefs.get(name) ?? value, setStringPref: (name, value) => prefs.set(name, value), clearUserPref: name => prefs.delete(name) } },
+    valid: entry => sessions.has(entry?.view.id), push: (entry, event) => entry.events.push(event), remember() {}, discardFiles() {}, uuid: randomUUID, holder: id => id, unavailable() {},
+    newThreadHost: () => owner, hostFor: () => owner, canDraft: host => host?.ready, projectFor() {}, modelPref: () => "", t: en => en,
+    openThread: async (_, __, id) => { shown.push(id); if (lose.open) throw new Error("Cannot open"); },
+    async broker(action, data) {
+      if (action !== "call") return work.app[action](action === "close" ? data.id : data);
+      if (data.method === "sendOutcome" && lose.outcome) throw Object.assign(new Error("Offline"), { status: 503 });
+      return work.app.call(data.id, data.method, data.params);
+    },
+  });
+  const { threads } = work.host.client, { create, readMessageContext } = threads;
+  threads.create = async input => {
+    await lose.gate;
+    await create(input);
+    if (lose.reply) throw new Error("Connection lost");
+    if (!lose.unlisted) work.list();
+  };
+  threads.readMessageContext = async (...args) => { if (lose.outcome) throw new Error("Connection lost"); return readMessageContext(...args); };
+  work.app.setHome(tet);
+  await work.app.refresh();
+  const window = () => {
+    const view = { id: randomUUID(), mode: "space", account: "me", environmentId: "home", spaceId: space };
+    chrome.loadTetDraft(view);
+    const entry = { view, ready: true, events: [] }, tab = {};
+    const win = { setTimeout, clearTimeout, closed: false, gBrowser: { selectedTab: tab } };
+    sessions.set(view.id, entry);
+    return { text: () => chrome.publicDraft(view).text, state: () => ({ ...chrome.fieldState(view) }), events: entry.events,
+      type: text => chrome.saveDraft(entry, { text }), start: text => chrome.startThread(win, tab, view, text ?? chrome.publicDraft(view).text),
+      recover: () => chrome.recoverField(win, view), close: () => sessions.delete(view.id) };
+  };
+  return { work, lose, window, prefs, shown };
+}
+
+// Catches a text that another window typed being cleared by the confirmation of the first one, and a sent text that
+// stays because its tab was closed.
+test("windows on one Space keep each other's text", { timeout: 20_000 }, async t => {
+  const { work, lose, window, prefs } = await desktopSpace(t);
+  const first = window(), second = window();
+  first.type("A");
+  assert.equal(second.text(), "A");
+  let gate = Promise.withResolvers();
+  lose.gate = gate.promise;
+  let started = first.start();
+  await delay(20);
+  assert.deepEqual(first.state(), { sending: true, unconfirmed: false });
+  await assert.rejects(second.start(), { status: 409 });
+  second.type("B");
+  assert.deepEqual(second.state(), { sending: false, unconfirmed: false });
+  gate.resolve();
+  await started;
+  assert.deepEqual([first.text(), second.text(), second.state().sending], ["B", "B", false]);
+  assert.deepEqual(texts(work), ["A"]);
+
+  gate = Promise.withResolvers();
+  lose.gate = gate.promise;
+  started = first.start();
+  await delay(20);
+  first.close();
+  gate.resolve();
+  await started;
+  assert.deepEqual([second.text(), window().text(), prefs.size], ["", "", 0]);
+  assert.equal(second.events.at(-1).type, "field");
+  assert.deepEqual(texts(work), ["A", "B"]);
+});
+
+// Catches a second thread for one text after a lost reply, by another press and after the browser starts again.
+test("the desktop starts one thread for one text", { timeout: 20_000 }, async t => {
+  const { work, lose, window, prefs } = await desktopSpace(t);
+  let page = window();
+  page.type("Plan");
+  Object.assign(lose, { reply: true, outcome: true });
+  await assert.rejects(page.start(), /No confirmation/);
+  assert.deepEqual([page.text(), page.state()], ["Plan", { sending: false, unconfirmed: true }]);
+  await assert.rejects(page.start());
+  assert.deepEqual(texts(work), ["Plan"]);
+  page.close();
+  page = window();
+  assert.deepEqual([page.text(), page.state()], ["Plan", { sending: false, unconfirmed: true }]);
+  Object.assign(lose, { reply: false, outcome: false });
+  work.list();
+  await page.start();
+  assert.deepEqual(texts(work), ["Plan"]);
+  assert.deepEqual([page.text(), prefs.size], ["", 0]);
+
+  // Without another press the browser asks once the computer lists the thread.
+  page.type("Next");
+  Object.assign(lose, { reply: true, outcome: true });
+  await assert.rejects(page.start(), /No confirmation/);
+  Object.assign(lose, { reply: false, outcome: false });
+  work.list();
+  await page.recover();
+  assert.deepEqual([page.text(), page.state()], ["", { sending: false, unconfirmed: false }]);
+  assert.deepEqual(texts(work), ["Plan", "Next"]);
+});
+
+// Catches a refused text left as if it were on its way, and an opened thread that decides whether the text was sent.
+test("the desktop gives back only a text that did not leave", { timeout: 20_000 }, async t => {
+  const { work, lose, window } = await desktopSpace(t);
+  const page = window();
+  page.type("Plan");
+  const { host: { config } } = work, { providers } = config;
+  config.providers = [];
+  await assert.rejects(page.start());
+  assert.deepEqual([page.text(), page.state()], ["Plan", { sending: false, unconfirmed: false }]);
+  config.providers = providers;
+  lose.open = true;
+  await page.start();
+  assert.deepEqual([page.text(), page.state()], ["", { sending: false, unconfirmed: false }]);
+  assert.deepEqual(texts(work), ["Plan"]);
 });

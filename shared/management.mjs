@@ -5,7 +5,7 @@ import {
   AcpRegistryAcceptUrlAuthInput, AcpRegistryPrepareInput, AcpRegistrySearchInput,
   ProviderConsumeResetCreditInput, ProviderInstallCancelInput, ProviderMcpSignInCompleteInput,
   ProviderMcpSignInStartInput, ProviderSetupInput, ProviderUsageAccess, ServerProviderUpdateInput,
-  CloudSpeechApiKey, CloudSpeechProvider, ServerSettingsPatch, SpeechLanguage, UsageSummaryInput, globalIdleCompaction,
+  CloudSpeechApiKey, CloudSpeechProvider, PeerLinkRequestAnswerInput, ServerSettingsPatch, SpeechLanguage, UsageSummaryInput, globalIdleCompaction,
 } from "@seszat/contracts";
 import { localModel } from "./dictation.mjs";
 
@@ -102,7 +102,7 @@ async function snapshot(client, signal, method, input, event) {
   throw new Error("Missing host snapshot.");
 }
 
-export function hostManagement(client, rpc, signal, providerRow, voice) {
+export function hostManagement(client, rpc, signal, providerRow, { voice, answerLink }) {
   const config = () => rpc("server.getConfig", {});
   const mutate = async providerInstanceMutation => {
     signal.throwIfAborted();
@@ -171,6 +171,10 @@ export function hostManagement(client, rpc, signal, providerRow, voice) {
   // Each wire method has a closed input schema. Only entries without an adapter
   // have the same input and safe reply as their corresponding engine method.
   const methods = {
+    ...(answerLink && { "peerLinks.answerRequest": [PeerLinkRequestAnswerInput, input => {
+      check(input.answer.type === "link");
+      return answerLink(input, signal);
+    }] }),
     getHostSettings: [empty, async () => settingsView(await rpc("server.getSettings", {}))],
     setHostSettings: [settingsSchema, async patch => {
       await rpc("server.updateSettings", { patch });

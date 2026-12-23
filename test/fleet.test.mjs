@@ -324,6 +324,7 @@ test("personal Fleet tabs work in either startup order and stop on local revocat
     await new Promise(resolve => setImmediate(resolve));
     await refresh();
     assert.equal(events.at(-1).browserRouteId, profile.id);
+    assert.equal(shell.peerStatus, "update");
     assert.equal(pool.hosts.get(environmentId), shell);
     const input = { threadId: "work", runId: "run", access: "control", routeId: profile.id };
     assert.throws(() => shell.tabs.prepare({ ...input, runId: "old" }));
@@ -335,6 +336,7 @@ test("personal Fleet tabs work in either startup order and stop on local revocat
     assert.equal(direct, before);
     assert.equal(events.at(-1).stale, true);
     assert.equal(shell.tabs, undefined);
+    assert.equal(shell.peerStatus, undefined);
     await refresh();
     const tabs = shell.tabs;
     assert.equal(tabs.prepare(input).routeId, profile.id);
@@ -880,6 +882,29 @@ test("host roles wait for unlisted pins to return", async t => {
   await owner.unlockFleet(phrase);
   await owner.reconcileFleetRoles();
   assert.ok(tools.pending);
+});
+
+// A declined migration stays declined and either switch must withdraw both directions.
+test("host links need one decision for existing computers and follow both vault switches", async t => {
+  const { owner, phrase, pins: [a, b], routes, info, host } = await fleet(t, ["host"], [["host"]]);
+  await owner.unlockFleet(phrase);
+  await owner.saveFleetRoles({ home: null, agents: [], reviewed: [a.id, b.id] });
+  assert.equal((await owner.reconcileFleetRoles()).peer, undefined);
+  info.peer = 1;
+  const { reviewPeers } = await owner.reconcileFleetRoles();
+  assert.deepEqual(reviewPeers, [a.id, b.id]);
+  await owner.saveFleetRoles({ reviewPeers, enabled: false });
+  await owner.unlockFleet(phrase);
+  assert.deepEqual(await owner.reconcileFleetRoles(), { peer: true });
+  assert.equal(routes.length, 0);
+  for (const row of [a, b]) await owner.saveFleetRoles({ peer: row.id, enabled: true });
+  await owner.reconcileFleetRoles();
+  assert.deepEqual(routes.map(r => [r.service, r.host, r.device]), [["peer", a.id, b.id], ["peer", b.id, a.id]]);
+  const decoded = await host.routes(await host.status(), owner.id);
+  assert.deepEqual(decoded.map(r => r.side), ["host", "device"]);
+  await owner.saveFleetRoles({ peer: a.id, enabled: false });
+  await owner.reconcileFleetRoles();
+  assert.ok(routes.every(r => r.pending));
 });
 
 // Catches Connect restoring a withdrawn choice by replaying an older vault after this browser restarts.

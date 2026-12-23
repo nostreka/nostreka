@@ -52,6 +52,7 @@ fn stage(files: &[(&str, &str)]) -> PathBuf {
     let node = String::from_utf8(std::process::Command::new("sh").args(["-c", "command -v node"]).output().unwrap().stdout).unwrap();
     std::os::unix::fs::symlink(node.trim(), root.join("node")).unwrap();
     std::fs::copy(manifest.join("../connect/worker.mjs"), root.join("connect/worker.mjs")).unwrap();
+    std::fs::write(root.join("connect/peer.mjs"), "export function openPeer() { throw new Error('Unexpected peer channel'); }\n").unwrap();
     for (path, content) in files {
         std::fs::write(root.join(path), content).unwrap();
     }

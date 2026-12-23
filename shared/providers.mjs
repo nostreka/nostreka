@@ -38,7 +38,8 @@ const providerMethods = ["listProviders", "provider.auth.subscribe", "provider.a
   "provider.auth.logout", "provider.auth.cancel", "provider.auth.respond", "provider.auth.complete"];
 
 // A manager owns one sign-in at a time. The raw settings and engine session stay on the host.
-export function providerManager(client, notify, local = false, legacy = false, verify, voice) {
+export function providerManager(client, notify, options = {}) {
+  const { local, legacy, verify } = options;
   const lifetime = new AbortController();
   const { signal } = lifetime;
   const challenge = verify && crypto.randomUUID();
@@ -47,7 +48,7 @@ export function providerManager(client, notify, local = false, legacy = false, v
   const authSignal = AbortSignal.any([signal, auth.signal]);
   let until, timer;
   const rpc = (method, input) => client.rpc(method, input, critical(method) ? authSignal : signal);
-  const management = hostManagement(client, rpc, signal, providerRow, voice);
+  const management = hostManagement(client, rpc, signal, providerRow, options);
   let subscription, flow, starting;
   const active = state => state.flowId && ["starting", "waiting", "verifying"].includes(state.phase);
   function observe(state) {
@@ -165,7 +166,7 @@ export function providerManager(client, notify, local = false, legacy = false, v
   };
 }
 
-export async function openProviders(host, notify, signal, local = false, legacy = false, verify) {
+export async function openProviders(host, notify, signal, options = {}) {
   const client = createSeszatClient({
     url: host.url, auth: host.auth, expectedEnvironmentId: host.environmentId,
     webSocketConstructor: usageSocket(),
@@ -173,9 +174,9 @@ export async function openProviders(host, notify, signal, local = false, legacy 
   });
   try {
     await client.connect();
-    await requireManagement({ ...host, client }, signal, legacy);
+    await requireManagement({ ...host, client }, signal, options.legacy);
     signal.throwIfAborted();
-    return providerManager(client, notify, local, legacy, verify, voice(host));
+    return providerManager(client, notify, { ...options, voice: voice(host) });
   } catch {
     await client.close();
     throw new Error("Provider management unavailable.");
@@ -187,7 +188,7 @@ export async function openProviders(host, notify, signal, local = false, legacy 
 // `listProviders`, `setProviderEnabled` and `provider.auth.*` above. A registered host
 // also serves `hostUpdate.status`, `hostUpdate.now` and `hostUpdate.rollback` through
 // `hostUpdate` (connect/updates.mjs), each with an empty input; see HOST.md.
-export async function serveProviders(channel, host, current, release, hostUpdate, verify) {
+export async function serveProviders(channel, host, current, release, { hostUpdate, verify, answerLink }) {
   const stop = new AbortController();
   let manager;
   channel.onclose = () => {
@@ -198,7 +199,7 @@ export async function serveProviders(channel, host, current, release, hostUpdate
     if (!current()) return channel.close();
     await channel.send(value).catch(() => channel.close());
   }
-  manager = await openProviders(host, state => send({ state }), stop.signal, false, false, verify);
+  manager = await openProviders(host, state => send({ state }), stop.signal, { verify, answerLink });
   if (!current()) return channel.close();
   channel.onmessage = async message => {
     if (!current() || !Number.isSafeInteger(message?.id)) return channel.close();

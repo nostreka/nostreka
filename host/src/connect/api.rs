@@ -519,11 +519,11 @@ impl ConnectClient {
             )?;
             // Skip owner-issued routes for newer services this binary does not implement yet,
             // so adding a Connect service does not knock older hosts offline or retire sync grants.
-            if !["tet", "tools", "host", "guidance", "storage", "manage", "browser"].contains(&service) {
+            if !["tet", "tools", "host", "guidance", "storage", "manage", "browser", "peer"].contains(&service) {
                 continue;
             }
             require(
-                side == "host" || service == "tools" || service == "guidance" || service == "storage" || service == "browser",
+                side == "host" || service == "tools" || service == "guidance" || service == "storage" || service == "browser" || service == "peer",
                 403,
             )?;
             let (id, host, device) = (id.unwrap_or_default(), host.unwrap_or_default(), device.unwrap_or_default());
@@ -545,6 +545,15 @@ impl ConnectClient {
                 require(web.is_some_and(Value::is_boolean), 403)?;
             } else {
                 require(web.is_none() || (web == Some(&Value::Bool(true)) && service != "tools"), 403)?;
+            }
+            if service == "peer" {
+                require(
+                    web.is_none() && expires.is_none() && field("tetRouteId").is_none() && field("guidance").is_none()
+                        && !truthy(route.get("web")) && route.get("expires").is_none() && route.get("tetRouteId").is_none()
+                        && !truthy(own.get("session")) && !truthy(own.get("temporary")) && !truthy(own.get("web"))
+                        && own["services"].as_array().is_some_and(|s| s.iter().any(|v| v == "host")),
+                    403,
+                )?;
             }
             if service == "manage" {
                 require(

@@ -111,6 +111,26 @@ export async function inspectSeszat(home) {
   } finally { await auth(home, "session", "revoke", probe.sessionId); }
 }
 
+// Only a validated management channel can call this adapter. Its regular
+// session never gains access:write and the short-lived grant stays local.
+export async function answerLinkRequest(home, target, input, signal) {
+  if (input.answer.type !== "link") throw new Error("Expected a new link.");
+  const { local, environmentId } = await host(home, "0".repeat(32));
+  if (target.url !== local || target.environmentId !== environmentId) throw new Error("Host changed.");
+  signal.throwIfAborted();
+  // The SDK also needs read access to establish its connection.
+  const session = await auth(home, "session", "issue", "--scope", "orchestration:read", "--scope", "access:write", "--ttl", "30s",
+    "--label", "Nostreka link request");
+  try {
+    await using client = createSeszatClient({ url: local, expectedEnvironmentId: environmentId,
+      auth: { type: "bearer", token: session.token }, reconnect: { enabled: false } });
+    await client.connect();
+    signal.throwIfAborted();
+    await client.rpc("peerLinks.answerRequest", input, signal);
+    return true;
+  } finally { await auth(home, "session", "revoke", session.sessionId); }
+}
+
 export async function attachSeszat({ home, environmentId, person, accountId, credentials }, tag, browser) {
   const { local, environmentId: actual } = await host(home, tag);
   if (actual !== environmentId) throw new Error("Seszat installation changed.");

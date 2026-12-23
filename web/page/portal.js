@@ -706,6 +706,19 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const fields = value.state ?? value.delta?.set;
       const current = action === "open" ? views.get(value.id) : view;
       if (fields?.moveAction) current.moveAction = fields.moveAction;
+      // Each web host sees only its own conversation. Fill in the other
+      // Fleet computers from this tab's authenticated navigation.
+      for (const card of fields?.requests ?? []) if (card.kind === "link" && card.machines) {
+        card.peerStatus ??= host.nav?.environments[0]?.peerStatus ?? "update";
+        for (const other of grants("host")) {
+          if (other === host) continue;
+          for (const row of other.nav?.environments ?? []) {
+            if (card.machines.some(m => m.environmentId === row.environmentId)) continue;
+            card.machines.push({ environmentId: row.environmentId, label: names.get(other.route.host) ?? row.name,
+              fleet: true, offline: !other.request || !row.ready, peerStatus: row.peerStatus ?? "update" });
+          }
+        }
+      }
       if (fields?.spaceId) current.spaceId = fields.spaceId;
       if (fields?.readOnly !== undefined) current.readOnly = fields.readOnly;
       if (fields?.threadId) current.threadId = fields.threadId;

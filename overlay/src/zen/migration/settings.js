@@ -22,6 +22,7 @@ const serviceNames = {
   tools: t("Tools for Tet", "Narzędzia dla Teta"),
   browser: t("Remote browser", "Zdalna przeglądarka"),
   storage: t("Space files", "Pliki Spaces"),
+  peer: t("Links between computers", "Połączenia między komputerami"),
   manage: t("Host management", "Zarządzanie komputerem"),
   guidance: t("Sync Rules, Skills and Tasks with Tet home",
       "Synchronizuj Zasady, Umiejętności i Zadania z domem Teta"),
@@ -761,6 +762,9 @@ export function start() {
     const browser = services.includes("host") && fleet.hosts.some(h => h.services.includes("browser"))
       ? roleSwitch(pairPanel, true, browserHere) : null;
     const agents = services.includes("tools") ? roleSwitch(pairPanel, true, agentsHere) : null;
+    if (services.includes("host")) pairPanel.append(element("p", t(
+      "This computer and your other linked computers can start agents and read threads on each other.",
+      "Ten komputer i pozostałe połączone komputery będą mogły wzajemnie uruchamiać agentów i czytać wątki.")));
     const add = pairActions(t("Add computer", "Dodaj komputer"), () => {
       const privateName = name.value.trim();
       run(async () => {
@@ -879,14 +883,27 @@ export function start() {
 
   let reviewedFleet, reviewedHosts;
   function renderRoleReview() {
-    const ids = pairFleet?.hosts.map(h => h.id).join();
+    const ids = pairFleet?.hosts.map(h => h.id).join() + "/" + pairFleet?.roles?.reviewPeers?.join();
     if (reviewedFleet === pairFleet && reviewedHosts === ids) return;
     const fleet = reviewedFleet = pairFleet;
     reviewedHosts = ids;
     const panel = get("hostRoles");
     panel.replaceChildren();
     const proposal = fleet?.roles?.proposal;
-    panel.hidden = !fleet?.roles?.error && !proposal;
+    const review = fleet?.roles?.reviewPeers;
+    panel.hidden = !fleet?.roles?.error && !proposal && !review;
+    if (review) {
+      panel.append(element("h2", t("Link your computers?", "Połączyć komputery?")),
+        element("p", t("Agents on each computer can start work and read threads on the others. You can turn this off for each computer in Fleet.",
+          "Agenci na każdym z tych komputerów będą mogli uruchamiać zadania i czytać wątki na pozostałych. Możesz to wyłączyć dla każdego komputera we Flocie.")));
+      const list = element("ul");
+      for (const host of fleet.hosts.filter(h => review.includes(h.id) || h.roles?.peer))
+        list.append(element("li", fleet.devices[host.id]?.name ?? host.name));
+      const decide = enabled => saveRoles(fleet, { reviewPeers: review, enabled });
+      const accept = button(t("Link computers", "Połącz komputery"), () => decide(true));
+      accept.className = "primary";
+      panel.append(list, line(accept, button(t("Keep separate", "Nie łącz"), () => decide(false))));
+    }
     if (fleet?.roles?.error) {
       panel.append(element("p", t("Couldn’t apply host access. Lock Fleet and unlock it again.",
         "Nie udało się zastosować uprawnień hostów. Zablokuj Flotę i odblokuj ją ponownie.")));
@@ -976,7 +993,18 @@ export function start() {
     }
   }
 
-  function accessRows(body, details, group, routes, names) {
+  function peerHint(status) {
+    if (status === "ready") return "";
+    if (status === "owner") return t("Only the Seszat owner can link this computer.",
+      "Tylko właściciel Seszata może połączyć ten komputer.");
+    if (status === "unmanaged") return t("Links are inactive. Start Seszat through Nostreka AI.",
+      "Połączenia są nieaktywne. Uruchom Seszata przez Nostreka AI.");
+    if (status === "update") return t("Links are inactive. Update and restart Nostreka AI.",
+      "Połączenia są nieaktywne. Zaktualizuj i uruchom ponownie Nostreka AI.");
+    return t("Link status unavailable.", "Stan połączeń niedostępny.");
+  }
+
+  function accessRows(body, details, group, routes, names, peerNotes) {
     const fleet = pairFleet;
     const hosts = group.map(d => fleetHost(d.id)).filter(Boolean);
     const has = id => group.some(d => d.id === id);
@@ -1011,6 +1039,20 @@ export function start() {
         const enabled = toggle.checked;
         toggle.checked = worker.roles.agents;
         setAgents(fleet, worker, enabled);
+      });
+    }
+    if (fleet.roles?.peer) for (const host of hosts.filter(h => h.services.includes("host"))) {
+      if (group.some(d => d.id === host.id && d.blocked)) continue;
+      const label = t("Link to my other computers", "Połącz z pozostałymi komputerami");
+      const toggle = roleSwitch(body, host.roles?.peer === true, hosts.length > 1 ? label + " · " + host.name : label);
+      toggle.dataset.focus = "peer:" + host.id;
+      const note = element("small", peerHint());
+      toggle.previousElementSibling.append(note);
+      peerNotes.set(host.id, note);
+      toggle.addEventListener("change", () => {
+        const enabled = toggle.checked;
+        toggle.checked = !enabled;
+        saveRoles(fleet, { peer: host.id, enabled });
       });
     }
     const operators = group.filter(d => d.operator);
@@ -1402,13 +1444,20 @@ export function start() {
         get("roster").hidden || get("refreshLoad").disabled) return;
     get("refreshLoad").disabled = true;
     await Promise.all(rows.map(async row => {
+      let reading;
       for (const route of row.routes) {
-        const sample = await sync.hostLoad(route).catch(() => null);
+        const note = route.service === "host" && row.peerNotes.get(route.host);
+        if (reading && !note) continue;
+        const sample = await sync.hostLoad(route.id).catch(() => null);
         if (controller.signal.aborted || fleet !== sync.fleet || rows !== readings || document.hidden ||
             shown !== "fleet" || get("roster").hidden) return;
-        if (sample) return showReading(row, sample);
+        if (note) {
+          note.textContent = peerHint(sample && (sample.peerStatus ?? "update"));
+          note.hidden = !note.textContent;
+        }
+        if (sample?.sampledAt) reading ??= sample;
       }
-      showReading(row, null);
+      showReading(row, reading);
     }));
     if (rows === readings) get("refreshLoad").disabled = false;
   }
@@ -1519,7 +1568,7 @@ export function start() {
       const label = `${serviceNames[route.service]} ${route.device === id ? "←" : "→"} ${peer}`;
       if (route.pending) {
         box.append(line(element("bdi", label), element("small", t("Revocation pending", "Trwa cofanie dostępu"))));
-      } else if (route.service !== "manage" && route.service !== "tools" &&
+      } else if (route.service !== "manage" && route.service !== "tools" && route.service !== "peer" &&
           route.service !== "browser" && !(route.service === "storage" && fleetHost(route.device))) {
         box.append(line(element("bdi", label), sync.canApprove ? revokeButton(route, label, id)
           : element("small", t("Granted", "Dostęp nadany"))));
@@ -1563,7 +1612,8 @@ export function start() {
     const details = disclosure(id, icon(kind), title, deviceState(group), meters);
     const body = element("div");
     body.className = "detail";
-    accessRows(body, details, group, routes, names);
+    const peerNotes = new Map();
+    accessRows(body, details, group, routes, names, peerNotes);
     if ((meta || browser) && !group.every(d => d.blocked)) {
       const shared = roleSwitch(body, !!meta?.household, t("Mark as shared with household", "Oznacz jako wspólny dla domowników"));
       shared.dataset.focus = "household:" + id;
@@ -1585,7 +1635,7 @@ export function start() {
     if (load.length && !offline() && !sync.routeError) {
       const status = element("small", t("Waiting for a reading…", "Czekam na pomiar…"));
       tech.append(status);
-      readings.push({ routes: load.map(r => r.id), status, meters });
+      readings.push({ routes: load, status, meters, peerNotes });
     }
     if (sync.canApprove) {
       const remove = removeButton(t("Remove computer", "Usuń komputer"),

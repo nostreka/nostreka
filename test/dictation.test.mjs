@@ -60,6 +60,23 @@ test("a recording goes only to the engine the computer's owner chose, and only f
   assert.deepEqual(calls, [["POST", "/api/voice/cloud/openai/transcribe", true], ["POST", "/api/voice/cloud/xai/transcribe", true]]);
 });
 
+// Catches the first dictation after a download failing as "unreachable" while the engine still looks for graphics cards.
+test("the local model's state doesn't wait for the engine to check the graphics cards", async t => {
+  let model = { id: "local", size: 10, active: false, downloaded: 4 };
+  const engine = createServer((request, response) => {
+    if (request.url === "/api/voice/status") return;
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify(request.url === "/api/voice/models" ? { models: [{ id: "other", size: 5, active: false }, model] } : {}));
+  }).listen(0, "127.0.0.1");
+  await once(engine, "listening");
+  t.after(() => { engine.closeAllConnections(); engine.close(); });
+  const dictation = hostDictation({ url: "http://127.0.0.1:" + engine.address().port, auth: { token: "token" } }, { rpc: async () =>
+    ({ settings: { dictationEngine: "local" }, environment: { capabilities: { dictationChoice: true } } }) });
+  assert.deepEqual(await dictation.state(AbortSignal.timeout(5000)), { engine: "local", ready: false, downloaded: 4, size: 10 });
+  model = { id: "local", size: 10, active: true };
+  assert.deepEqual(await dictation.state(AbortSignal.timeout(5000)), { engine: "local", ready: true });
+});
+
 // Catches a person being offered a download that cannot recognize their language.
 test("the local model knows the person's language", () => {
   const [nano, parakeet, whisper] = [["cohere-transcribe-2.0-nano", "en", "pl"], ["parakeet-ultra", "en", "pl", "cs"],

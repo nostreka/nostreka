@@ -31,10 +31,10 @@ function browser() {
   const settings = { scope: "thread", revision: 0 };
   const tabs = ["one", "two"].map(tab => ({ tab, environment: "work", thread: "thread", peer: "agent", version: 1,
     generation: 1, partition: "thread", controller: "executor", owner: null, private: false }));
-  const jobs = [], saved = new Set();
+  const jobs = [], saved = new Set(), closed = [];
   const connect = browserBroker({ id: "boot", hello: { settings, uploads: true, signIn: true }, async call(q) {
     if (q.op === "reopen") return { meta: saved.has(q.tab) ? { record: { ...tabs[0], tab: "again" } } : { refused: "expired" } };
-    if (q.op === "catalog") return { meta: { catalog: { revision: 1, tabs: structuredClone(tabs) } } };
+    if (q.op === "catalog") return { meta: { catalog: { revision: 1, tabs: structuredClone(tabs), closed: structuredClone(closed) } } };
     const record = tabs.find(row => row.tab === q.tab);
     if (q.op === "control") {
       const owner = q.controller === "owner";
@@ -48,7 +48,7 @@ function browser() {
     jobs.push(job);
     return job.promise;
   } });
-  return { connect, jobs, tabs, saved };
+  return { connect, jobs, tabs, saved, closed };
 }
 
 // Real AES-GCM endpoints over in-memory links. Every connection is one device.
@@ -325,6 +325,31 @@ test("a sign-in passes beside the viewer and ends with its control", { timeout: 
   assert.deepEqual(await sent, { refused: undefined });
   await assert.rejects(viewer.signIn(epoch - 1, { op: "passkey", id: 1, error: "NotAllowedError" }), /changed/);
   assert.equal(jobs.length, 1);
+});
+
+// A sign-in window must appear by itself, and closing itself must lead back instead of reporting a lost tab.
+test("a view follows a window its page opens and returns when it closes", { timeout: 10000 }, async t => {
+  const { connect, jobs, tabs, closed } = browser();
+  const service = await attach(t, connect);
+  await service.client.call({ op: "control", tab: "one", worker: "boot", generation: 1, controller: "owner" });
+  const { viewer, command } = await watch(t, service, "one");
+  const popup = { ...tabs[0], tab: "popup", opener: "one", front: true };
+  await command(1);
+  await until(() => jobs.length === 1);
+  tabs.push(popup);
+  jobs[0].resolve({ meta: { opened: true } });
+  let message;
+  do message = await viewer.read(undefined, true); while (message?.type !== "opened");
+  assert.deepEqual(message, { type: "opened", tabId: "popup", front: true });
+
+  const child = await watch(t, service, "popup");
+  tabs.splice(tabs.indexOf(popup), 1);
+  closed.push(popup);
+  await child.command(1);
+  await until(() => jobs.length === 2);
+  jobs[1].resolve({ meta: { refused: "expired", opened: true } });
+  do message = await child.viewer.read(undefined, true); while (message?.type !== "closed");
+  assert.deepEqual(message, { type: "closed", code: 4405, opener: "one" });
 });
 
 test("only a worker that stops replying is disconnected", { timeout: 10000 }, async t => {

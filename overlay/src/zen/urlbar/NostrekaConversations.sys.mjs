@@ -774,7 +774,8 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
         const status = labels[row.status] || (pl ? "Zakończone" : "Finished");
         const b = element("button", "sheet-row", element("span", "glyph", icon("lock")), status);
         b.setAttribute("aria-label", status);
-        b.setAttribute("tooltiptext", pl ? "Otwórz prywatny wątek" : "Open private thread");
+        b.setAttribute("tooltiptext", row.integration ? (pl ? "Otwórz integracje" : "Open integrations") :
+          pl ? "Otwórz prywatny wątek" : "Open private thread");
         b.onclick = () => { hide(false); Promise.resolve(row.open()).catch(onError); };
         const line = element("div", "private-thread", b);
         if (!row.space.archived && row.stoppable && !row.tet && row.refs.length) {

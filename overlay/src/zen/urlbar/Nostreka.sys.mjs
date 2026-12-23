@@ -2622,6 +2622,11 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
       rows.push({ spaceId: job.spaceId, title: job.title, source: "Tet", refs: [], status: "waiting", time: 0,
         open: () => openTet(win, job.spaceId) });
     }
+    for (const { id, spaceId, name } of catalog.integrationSignIns ?? []) {
+      rows.push({ spaceId, title: name, integration: id, refs: [], status: "waiting", time: 0,
+        source: /^pl\b/i.test(Services.locale.requestedLocale) ? "Wymagane logowanie" : "Sign in required",
+        open: () => openSettings(win, "integrations", { integrationId: id }) });
+    }
     for (const { spaceId, title, issue } of catalog.decisions ?? []) {
       rows.push({ spaceId, title, issue, source: "Kata", refs: [], status: "waiting", time: 0,
         open: () => openSpace(win, spaceId, { issue }) });

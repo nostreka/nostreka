@@ -1573,6 +1573,15 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       return integrations.actions(visible).map(row => visible(row.spaceId) ? row
         : { id: row.id, spaceId: row.spaceId, status: row.status, createdAt: row.createdAt, expiresAt: row.expiresAt });
     },
+    // Integrations waiting for a new sign-in. One used only in Spaces not visible here keeps its name to itself.
+    integrationSignIns(visible) {
+      const active = new Set(lib.spaces().filter(space => !space.archived).map(space => space.id));
+      return integrations.signIns().flatMap(({ id, name, spaces }) => {
+        const used = spaces.filter(space => active.has(space));
+        const spaceId = used.find(visible);
+        return used.length ? [{ id, spaceId: spaceId ?? used[0], ...(spaceId && { name }) }] : [];
+      });
+    },
     // The person's approval or decline from a card, asked from Space s. The home grant must hold, both Spaces must
     // exist and the action's Space be visible from s, checked again just before anything changes. The integration
     // rechecks its own grant, the tool's class and the digest. An aborted request changes nothing. choice answers the

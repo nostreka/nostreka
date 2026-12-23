@@ -784,6 +784,9 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
           ...(bank.kind === "weather" && { alerts: true }) }));
     },
 
+    // Every connection that lost its sign-in, once, whichever Spaces use it.
+    signIns: () => banks.filter(deps.settings.needsSignIn).map(({ id, name, spaces }) => ({ id, name, spaces })),
+
     async inspect(spaceId, id, signal) {
       const bank = find(spaceId, id);
       try {

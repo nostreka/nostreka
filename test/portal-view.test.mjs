@@ -417,7 +417,8 @@ test("integration confirmations follow their origin and use the home grant", asy
   const ok = value => ({ status: 200, data: { value } });
   const request = webContact(t, { homeEnvironmentId: "home", async request({ method, params }) {
     if (method === "catalog") return ok({ assignments: [], homeEnvironmentId: "home", available: true,
-      spaces: [{ id: "personal" }], contact: ref, integrationActions: [action, other, hidden] });
+      spaces: [{ id: "personal" }], contact: ref, integrationActions: [action, other, hidden],
+      integrationSignIns: [{ id: "i-mail", spaceId: "personal", name: "Mail" }] });
     if (method === "history") return ok({ messages: [], live: ref });
     if (method === "panel") return ok({ notifications: [] });
     if (method === "contactWork") return ok({ files: [] });
@@ -434,7 +435,8 @@ test("integration confirmations follow their origin and use the home grant", asy
   const host = { route: {}, nav: { environments: [], threads: [
     { environmentId: "work", threadId: "parent", agents: [{ threadId: "child" }] }] } };
   const rows = waitingRows(portalNavigation([host], [{ nav, route: {} }], new Map()));
-  assert.deepEqual(rows.map(row => [row.action.id, row.threadId, row.parentThreadId]), [["job", "child", "parent"]]);
+  assert.deepEqual(rows.slice(0, -1).map(row => [row.action.id, row.threadId, row.parentThreadId]), [["job", "child", "parent"]]);
+  assert.deepEqual(rows.at(-1), { integration: "i-mail", spaceId: "personal", title: "Mail", waiting: true });
   const call = params => request("call", { id, method: "resolveIntegrationAction", params });
   await assert.rejects(call({ id: "hidden", approve: true }));
   assert.equal((await call({ id: "job", approve: false, args: {} })).status, "declined");

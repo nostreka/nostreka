@@ -980,6 +980,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           routingHostVersion: ownerRequest ? work.routingHostVersion : undefined,
           waitingJobs, taskLinks: links?.flatMap(projectTask), decisions: waiting.flatMap(projectTask),
           decisionsPartial: decisions?.partial, integrationActions: assistant.integrationActions(visibleMatter),
+          integrationSignIns: ownerRequest ? assistant.integrationSignIns(visibleMatter) : undefined,
           contact, contactLastMessageAt, contactWaiting,
           notices: p.notices === true ? notifier.notices() : undefined,
           contactPresence: { ...presence.value, job: assistant.background.workingTopic(visibleMatter) },

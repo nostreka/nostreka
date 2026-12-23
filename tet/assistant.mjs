@@ -11,7 +11,7 @@ import { createIntegrations } from "./integrations.mjs";
 import { createKata } from "./kata.mjs";
 import { searchTerms } from "../client/search.mjs";
 import { readAttachment } from "../client/transcript.mjs";
-import { answerWork, browserBrief, workFile, workResult } from "./jobs.mjs";
+import { answerWork, workFile, workResult } from "./jobs.mjs";
 import { ownsThread } from "./lineage.mjs";
 import { createBackgroundWork } from "./background-work.mjs";
 import { createPages } from "./pages.mjs";
@@ -1235,7 +1235,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         const idea = args.idea && matters.ideas.read(s, args.idea);
         if (args.idea && !idea) fail(404, "Suggestion unavailable here.");
         // The home records the brief, the asking message, its Space and Tet's run before dispatch.
-        const text = threadOnly ? brief + "\n\n" + browserBrief : "Tet delegated this matter. This brief is revision 1 and the full scope." +
+        const text = threadOnly ? brief : "Tet delegated this matter. This brief is revision 1 and the full scope." +
           (language && !consultation ? " Write your reports for the person in " + (language === "pl" ? "Polish" : "English") + "." : "") + "\n" + brief;
         return matters.launch(s, ref, { commandId, environmentId, title, emoji, brief, language, tell, consultation, delegated: !threadOnly, ...(idea && { idea: idea.id }),
           tetRunId: turns.get(ref.messageId)?.runId },

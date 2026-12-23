@@ -2029,13 +2029,14 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (remote) {
       const foreign = remote.tab !== tab.tabId || native && remote.peer !== host.browserOperator ||
         (!reopening && remote.thread !== threadId && host.threads.get(remote.thread)?.parentId !== threadId);
-      // Only the desktop holds a Browser grant. Refuse here too, but say where the tab opens.
+      // This host has no Browser grant of the owner. A web page with one never asks here to show a tab.
       if (!native && !foreign && method === "threadMediaOpen") fail(426, "This tab opens in Nostreka on a computer.");
-      if (!native || foreign) fail(403, "Browser tab does not belong to this thread.");
+      const reopened = !native && method === "threadSessionReopen" && typeof params.reopened === "string";
+      if (!native && !reopened || foreign) fail(403, "Browser tab does not belong to this thread.");
     }
     if (method === "threadSessionReopen") {
       if (!remote) fail(400, "Invalid remote tab.");
-      const tabId = await reopenRemoteTab(await browserHost(remote.browser, v.cancel.signal), remote);
+      const tabId = native ? await reopenRemoteTab(await browserHost(remote.browser, v.cancel.signal), remote) : params.reopened;
       // The new tab is confirmed. Closing the expired one makes its host look
       // for the thread's current tabs. An older host finds them later.
       const signal = AbortSignal.any(signals);

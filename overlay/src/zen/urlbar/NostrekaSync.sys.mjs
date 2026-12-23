@@ -451,6 +451,7 @@ class SidebarSync {
       await this.#refreshFleet().catch(() => {});
     }
     this.#setRoster(result.devices);
+    this.browserSessions = result.browserSessions === 1;
     // Direct invitations from the previous release are no longer authority.
     const issued = Object.values(this.#local.issued);
     const retiring = issued.some(entry => !entry.pending);

@@ -607,7 +607,7 @@ export function ThreadMedia({ tab, state, close, comment }) {
   const [visible, show] = useState(false);
   const [attempt, retry] = useState(0);
   const [expired, setExpired] = useState(false);
-  const [desktop, setDesktop] = useState(false);
+  const [desktop, setDesktop] = useState();
   useLayoutEffect(() => {
     let onScreen = false;
     const visibility = () => {
@@ -627,20 +627,22 @@ export function ThreadMedia({ tab, state, close, comment }) {
   }, []);
   const current = state.threadTabs?.find(row => row.kind === tab.kind &&
     (tab.kind === "preview" ? row.tabId === tab.tabId : row.deviceId === tab.deviceId && row.hostId === tab.hostId));
-  // The web cannot open these tabs again either, so there the host says where they open.
+  // The web learns this when it opens the tab, after it checked its access to Browser.
   const gone = expired || state.nativeTabs && current?.remoteBrowserState === "expired";
   return <section ref={container} className="thread-media" aria-label={tab.title}>
     {visible && (gone && current && !state.offline && !state.readOnly && !state.archived ?
       <Expired threadId={state.threadId} tab={current} close={close} /> :
       gone || desktop || !current || state.offline ? <div className="preview-message" role="status">
       <p>{state.offline ? "Offline" : gone ? t("This remote tab has expired.", "Ta zdalna karta wygasła.") :
+        desktop === "access" ? t("This device has no access to remote tabs. Turn it on in Fleet in Nostreka on a computer, or sign in here again.",
+          "To urządzenie nie ma dostępu do zdalnych kart. Włącz go we Flocie w Nostrece na komputerze albo zaloguj się tu ponownie.") :
         desktop ? t("This tab opens in Nostreka on a computer.", "Tę kartę otworzysz w Nostrece na komputerze.") :
         t("Session unavailable.", "Sesja niedostępna.")}</p>
       <button className="secondary" onClick={close}>{closeLabel}</button>
     </div> : <Surface key={JSON.stringify([state.threadId, current.tabId, current.hostId, current.deviceId,
       current.openedAt, current.sessionThreadId, attempt])}
       threadId={state.threadId} tab={current} host={state.host} readOnly={state.readOnly || state.archived} native={!!state.threadTab}
-      expired={() => setExpired(true)} desktop={() => setDesktop(true)}
+      expired={() => setExpired(true)} desktop={setDesktop}
       close={close} openRow={openRow} separate={state.separateThreadTab === true} comment={comment} retry={() => retry(value => value + 1)} />)}
   </section>;
 }

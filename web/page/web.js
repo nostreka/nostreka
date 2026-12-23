@@ -1726,7 +1726,7 @@ bind(async (method, params) => {
     for (const until = Date.now() + 30_000; (view?.reopening || view?.disconnected) && Date.now() < until;) await pause(200);
   }
   const active = view;
-  if (active?.pages && (method.startsWith("threadMedia") || method === "threadSessionClose"))
+  if (active?.pages && /^thread(Media|Session)/.test(method))
     return active.pages.call(method, params);
   const call = async (method, params, operationId) => {
     // The home holds the old messages of a continued import with their files.
@@ -1795,6 +1795,8 @@ bind(async (method, params) => {
     }
     case "threads": return browse(true);
     case "openThreadTab": {
+      // A page opened again is already on the list of this thread.
+      if (params.tab?.kind === "preview") return;
       const { environmentId, threadId, parentThreadId, spaceId } = current;
       if (params.tab) return open({ environmentId, threadId: params.tab.childId, parentThreadId: threadId, spaceId });
       return open({ environmentId, threadId: parentThreadId, spaceId });

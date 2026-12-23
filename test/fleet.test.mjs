@@ -815,6 +815,89 @@ test("Browser access is pinned to installed peers and moves new tabs without rot
   assert.equal(routes.some(r => r.device === web.id && r.service === "browser"), false);
 });
 
+// A session must reach Browser only as what it is, under its owner's switch, and never as a desktop.
+test("web and phone sessions get their own sealed Browser route and one switch each", async t => {
+  const { owner, origin, phrase, routes, info } = await fleet(t);
+  await owner.unlockFleet(phrase, undefined, { installed: true });
+  await owner.allowFleet({ recipient: owner.id });
+  const browser = await Connect.begin(origin, "Browser", undefined, { operator: true, services: ["browser"] });
+  await owner.addFleetHost({ id: browser.id, services: ["browser"], name: "Browser" });
+  const pair = async kind => {
+    const session = await Connect.begin(origin, kind);
+    await session.unlockFleet(phrase);
+    await session.allowFleet({ recipient: session.id, [kind]: true });
+    return session;
+  };
+  const tabs = async client => (await client.routes(await client.status(), client === browser ? owner.id : undefined))
+    .filter(r => r.service === "browser" && r.browser.scope === "owner");
+  // Connect does not support these routes yet. The owner's next reconciliation adds the missing one.
+  const early = await pair("web");
+  const saved = early.webProfile();
+  assert.deepEqual(await tabs(early), []);
+  info.browserSessions = 1;
+  await owner.unlockFleet(phrase, undefined, { installed: true });
+  await owner.reconcileFleetRoles();
+  const remembered = await Connect.restore(saved.credentials);
+  await remembered.resumeWeb(saved.hosts);
+  assert.deepEqual((await tabs(remembered)).map(r => [r.web, r.browser.session, r.browser.native]), [[true, "web", undefined]]);
+  // A new session does not wait for a computer.
+  const web = await pair("web"), phone = await pair("mobile");
+  const [tab] = await tabs(web), [app] = await tabs(phone);
+  assert.deepEqual([tab.browser.scope, tab.browser.placement, tab.session], ["owner", "existing-only", true]);
+  assert.deepEqual([app.web, app.browser.session], [undefined, "mobile"]);
+  const served = await tabs(browser);
+  assert.deepEqual(served.map(r => [r.device, r.web, r.browser.session]), [
+    [owner.id, undefined, undefined], [early.id, true, "web"], [web.id, true, "web"], [phone.id, undefined, "mobile"]]);
+
+  const directory = await browser.status();
+  const read = (client, status, row, changes, issuer) => client.routes({ ...status, routes: [{ ...row, ...changes }] }, issuer);
+  const row = directory.routes.find(r => r.id === tab.id);
+  await assert.rejects(read(browser, directory, row, { device: owner.id }, owner.id));
+  await assert.rejects(read(browser, directory, row, { box: directory.routes.find(r => r.id === app.id).box }, owner.id));
+  // Even a correctly sealed box has to agree with itself and with its reader.
+  const curve = { name: "ECDH", namedCurve: "P-256" }, bytes = value => Buffer.from(value, "base64url");
+  const sealed = async (reader, device, changes, web) => {
+    const { privateKey, salt = origin } = owner.credentials(), side = reader === browser ? "host" : "device";
+    const shared = await crypto.subtle.deriveBits({ name: "ECDH", public: await crypto.subtle.importKey("raw",
+      bytes(reader.credentials().publicKey), curve, false, []) },
+    await crypto.subtle.importKey("pkcs8", bytes(privateKey), curve, false, ["deriveBits"]), 256);
+    const key = await crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: Buffer.from(salt),
+      info: Buffer.from("nostreka/connect/1/" + owner.id + "/" + reader.id) },
+    await crypto.subtle.importKey("raw", shared, "HKDF", false, ["deriveKey"]), { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
+    const iv = randomBytes(12), additionalData = Buffer.from(`fleet/1/route/${tab.id}/${browser.id}/${device}/browser/${side}`);
+    const value = { secret: tab.secret, token: tab.token, web, browser: { ...tab.browser, device, ...changes } };
+    return Buffer.concat([iv, Buffer.from(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData }, key,
+      Buffer.from(JSON.stringify(value))))]).toString("base64url");
+  };
+  const offer = async (changes, mark) => read(browser, directory, row, { box: await sealed(browser, web.id, changes, mark) }, owner.id);
+  assert.equal((await offer({}, true))[0].browser.session, "web");
+  for (const [changes, mark] of [[{}, undefined], [{ session: "mobile" }, true], [{ session: undefined, native: web.id }, true],
+    [{ native: web.id }, true], [{ scope: "executor" }, true], [{ session: "desktop" }, undefined]]) {
+    await assert.rejects(offer(changes, mark), { status: 403 });
+  }
+  await assert.rejects(read(owner, await owner.status(), { ...row, device: owner.id },
+    { box: await sealed(owner, owner.id, { session: "mobile" }) }), { status: 403 });
+  // The same device can only use the kind it paired as.
+  assert.deepEqual(await read(phone, await phone.status(), { ...row, device: phone.id },
+    { box: await sealed(phone, phone.id, { session: undefined, native: phone.id }) }), []);
+
+  // A computer that opened the vault before these sessions paired leaves them alone.
+  const { generation } = info.browser;
+  await owner.reconcileFleetRoles();
+  assert.equal(info.browser.generation, generation);
+  await owner.unlockFleet(phrase, undefined, { installed: true });
+  await owner.saveBrowserAccess({ peer: web.id, enabled: false });
+  assert.deepEqual((await tabs(browser)).map(r => r.device), [owner.id, early.id, phone.id]);
+  assert.ok(!routes.some(r => r.device === web.id && r.service === "browser" && !r.pending));
+  await owner.reconcileFleetRoles();
+  // Entering the passphrase in the session again must not undo the owner's choice.
+  await web.confirmWeb(phrase, new AbortController().signal);
+  assert.deepEqual(await tabs(web), []);
+  await owner.saveBrowserAccess({ peer: web.id, enabled: true });
+  assert.notEqual((await tabs(web))[0].id, tab.id);
+  await assert.rejects(web.saveBrowserAccess({ peer: web.id, enabled: true }), { status: 403 });
+});
+
 // Catches regressions where a storage host must find its backup writer in a directory that never lists its peers.
 test("a storage grant seals backup writing for a Tet home peer only", async t => {
   const { origin, owner, host: homeOp, phrase, devices } = await fleet(t, ["host", "tet"]);

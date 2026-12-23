@@ -179,6 +179,8 @@ function* units(state) {
   }
 }
 
+// What a web tab or a phone is to Browser. The vault records it at pairing.
+const sessionKinds = { browser: "web", mobile: "mobile" };
 const validId = id => typeof id === "string" && /^[\w-]{43}$/.test(id);
 const deviceKinds = ["browser", "mobile", "host", "storage", "browser-host"];
 
@@ -446,7 +448,7 @@ export class Connect {
   }
 
   async status(signal, { version, wait, sessionManage } = {}) {
-    const result = await this.#request("status", { sync: 2, version, wait, sessionManage, overview: this.#overview || undefined }, signal);
+    const result = await this.#request("status", { sync: 2, version, wait, sessionManage, browserSessions: 1, overview: this.#overview || undefined }, signal);
     if (!result) return null;
     requireValid(result.fleet === 1 && result.wire === 2 && result.instance && !result.webSessions, 426);
     const { instance, salt, sync } = result;
@@ -1062,6 +1064,9 @@ export class Connect {
       }
     }
     check();
+    // Without this route the session still works. The next reconciliation adds it.
+    if (scoped) await this.#browserPolicy(fleet, hosts, fleet.devices, null, target.id).catch(() => {});
+    check();
     // Automatic unlock needs the owner's proof for this computer.
     if (!scoped && fleet.installed && (fleet.devices[this.id]?.native !== true || !fleet.proven)) {
       const devices = { ...fleet.devices, [this.id]: { name, kind: "browser", ...fleet.devices[this.id], native: true } };
@@ -1307,7 +1312,7 @@ export class Connect {
       hosts = hosts.map(h => h.services.includes("browser")
         ? { ...h, placement: h.id === primary ? "open" : "existing-only" } : h);
     } else {
-      requireValid(typeof enabled === "boolean" && (devices[peer]?.native === true ||
+      requireValid(typeof enabled === "boolean" && (devices[peer]?.native === true || sessionKinds[devices[peer]?.kind] ||
         hosts.some(h => h.id === peer && h.services.includes("host"))), 403);
       devices = { ...devices, [peer]: { ...devices[peer], browserAccess: enabled } };
     }
@@ -1315,46 +1320,54 @@ export class Connect {
     return { hosts: structuredClone(hosts), devices: structuredClone(devices) };
   }
 
-  async #browserPolicy(fleet, hosts, devices, status = null) {
+  // A session pairs with the vault open in it. That manager then adds only the
+  // missing route of this session. Anything else waits for an installed one.
+  async #browserPolicy(fleet, hosts, devices, status = null, session = null) {
     const manager = this.#manager;
     const { previous, key, salt } = fleet;
-    const check = () => requireValid(this.#fleet === fleet && this.canManageProviders, 409);
+    const check = () => requireValid(this.#fleet === fleet && (session || this.canManageProviders), 409);
     const changed = hosts !== fleet.hosts || devices !== fleet.devices;
     const browsers = hosts.filter(h => h.services.includes("browser"));
     if (!browsers.length && !fleet.hosts.some(h => h.services.includes("browser"))) return false;
-    requireValid(fleet.installed, 403);
+    requireValid(fleet.installed || session, 403);
     status ??= await manager.status();
     check();
     const generation = status.browser?.generation;
     requireValid(status.manager && status.browser?.version === 1 && Number.isSafeInteger(generation), 426);
     requireValid(browsers.filter(h => h.placement === "open").length <= 1, 409);
-    const active = status.routes.filter(r => !r.pending && r.service === "browser");
+    const active = status.routes.filter(r => !r.pending && r.service === "browser" && (!session || r.device === session));
     const withdraw = [], grants = [];
-    const peers = status.devices.filter(d => !d.pending && !d.blocked && !d.temporary &&
-      !d.session && !d.web && (d.id === manager.id || d.approvedBy === manager.id));
+    const peers = status.devices.filter(d => !d.pending && !d.blocked && !d.temporary && !d.web &&
+      (!d.session || status.browserSessions === 1 && !d.operator && !d.manager && !d.sidebar) &&
+      (d.id === manager.id || d.approvedBy === manager.id));
     const executors = new Set(hosts.filter(h => h.services.includes("host")).map(h => h.id));
     for (const browser of browsers) {
       const host = peers.find(d => d.id === browser.id && d.operator && d.services.length === 1 &&
         d.services[0] === "browser");
       if (!host) continue;
       for (const target of peers) {
+        if (session && target.id !== session) continue;
         const meta = devices[target.id];
+        const previousRoute = active.find(r => r.host === host.id && r.device === target.id);
+        // This session paired after the vault was opened here. Its own manager already decided.
+        if (target.session && !meta && previousRoute) active.splice(active.indexOf(previousRoute), 1);
         if (!meta || meta.browserAccess === false || (meta.household && !(target.operator && meta.browserAccess))) continue;
         if (target.operator ? !executors.has(target.id) || !target.services.includes("host")
-          : !meta.native) continue;
-        const previousRoute = active.find(r => r.host === host.id && r.device === target.id);
+          : target.session ? !sessionKinds[meta.kind] : !meta.native) continue;
+        if (session && previousRoute) continue;
         const assignment = {
           scope: target.operator ? "executor" : "owner",
           // Changing the default must leave every owner viewer connected.
           placement: target.operator && browser.placement === "open" ? "open" : "existing-only",
           generation: generation + 1,
+          ...(target.session && { session: sessionKinds[meta.kind] }),
         };
         const grant = await manager.#browserGrant(host, target, assignment, previousRoute);
         if (grant) grants.push(grant);
         if (previousRoute) active.splice(active.indexOf(previousRoute), 1);
       }
     }
-    for (const { host, device } of active) withdraw.push({ host, device });
+    if (!session) for (const { host, device } of active) withdraw.push({ host, device });
     if (!changed && !grants.length && !withdraw.length) return false;
     const box = changed ? await manager.#sealVault(key, salt, hosts, devices) : undefined;
     check();
@@ -1381,7 +1394,7 @@ export class Connect {
       const a = await read(operator, "host"), b = await read(target, "device");
       requireValid(validId(id) && current.issuer === this.id && validId(a.secret) && a.secret === b.secret &&
         validId(a.token) && validId(b.token) && a.browser?.generation === current.generation &&
-        a.browser.scope === assignment.scope && JSON.stringify(a.browser) === JSON.stringify(b.browser), 403);
+        a.browser.scope === assignment.scope && !a.browser.session === !assignment.session && JSON.stringify(a.browser) === JSON.stringify(b.browser), 403);
       if (a.browser.placement === assignment.placement) return null;
       secret = a.secret;
       hostToken = a.token;
@@ -1392,11 +1405,13 @@ export class Connect {
       deviceToken = random();
     }
     const browser = { ...assignment, host, device, route: id,
-      ...(assignment.scope === "owner" && { native: device }) };
+      ...(assignment.scope === "owner" && !assignment.session && { native: device }) };
+    // The same mark that a web route to a computer carries.
+    const web = assignment.session === "web" || undefined;
     return { id, host, device, service,
       hostAuth: await fingerprint(hostToken), deviceAuth: await fingerprint(deviceToken),
-      hostBox: await this.#wrap(operator, purpose + "host", { browser, secret, token: hostToken }),
-      deviceBox: await this.#wrap(target, purpose + "device", { browser, secret, token: deviceToken }) };
+      hostBox: await this.#wrap(operator, purpose + "host", { browser, web, secret, token: hostToken }),
+      deviceBox: await this.#wrap(target, purpose + "device", { browser, web, secret, token: deviceToken }) };
   }
 
   #roleState({ devices, routes, peer }) {
@@ -1700,10 +1715,13 @@ export class Connect {
         requireValid(fleet.web && self.session && !self.temporary && !self.manager && !self.sidebar, 403);
         if (!fleet.hosts.some(h => h.id === host && h.manage === id)) continue;
       }
+      // The saved scope of a session names only computers. Its owner can add Browser later.
+      const browserSession = !operatorPin && service === "browser" && self.session === true &&
+        (fleet.web || this.#credentials.mobile === true);
       const pinned = !operatorPin && fleet.hosts.some(h => h.id === host && (sessionManage ? h.manage === id : serves(h.services, service)));
       requireValid(operatorPin ? side === "host" || service === "tools" || service === "guidance" || service === "storage" || service === "browser" || service === "peer" :
         side === "device" && service !== "tools" && (!this.#credentials.mobile || service !== "guidance") &&
-        (pinned || fleet.web && status.sessionManage === 1 && ["host", "tet", "storage"].includes(service)), 403);
+        (pinned || browserSession || fleet.web && status.sessionManage === 1 && ["host", "tet", "storage"].includes(service)), 403);
       if (service === "manage") {
         requireValid(route.web === undefined && route.expires === undefined && route.tetRouteId === undefined, 403);
         requireValid(operatorPin ? side === "host" && serves(self.services, service)
@@ -1717,27 +1735,34 @@ export class Connect {
       const { secret, token, expires, guidance, tetRouteId, web, backupWriter, browser } = tabEdit
         ? await open(fleet.edits.get(id), purpose, route.box) : await this.#unwrap(route, purpose);
       requireValid(validId(secret) && validId(token) && (expires === undefined || Number.isSafeInteger(expires)), 403);
+      // Someone can have changed the type of this session in Fleet. A route sealed for the other kind opens nothing here.
+      if (browserSession && browser?.session !== (fleet.web ? "web" : "mobile")) continue;
       requireValid((sessionManage ? typeof web === "boolean" : web === undefined || web === true && service !== "tools") &&
         (operatorPin || !!web === !!fleet.web && (!web || tabEdit || expires === undefined)), 403);
       // Another tab can have refreshed the same browser's scope. Authenticate
       // new envelopes, but leave this tab on the pins it actually unlocked.
-      if (!operatorPin && !pinned) continue;
+      if (!operatorPin && !pinned && !browserSession) continue;
       if (service === "manage") requireValid((sessionManage || !web) && expires === undefined && tetRouteId === undefined, 403);
       if (service === "peer") requireValid(operatorPin && self.services.includes("host") &&
         !self.session && !self.temporary && !self.web && !web && !route.web && !guidance && !tetRouteId &&
         expires === undefined && route.expires === undefined && route.tetRouteId === undefined, 403);
       if (service === "browser") {
-        if (!operatorPin && !fleet.installed) continue;
-        requireValid(!web && !route.web && expires === undefined && route.expires === undefined && !tetRouteId && !guidance &&
-          !self.session && !self.temporary && !self.web && !this.#credentials.mobile && !this.#credentials.web &&
+        if (!operatorPin && !fleet.installed && !browserSession) continue;
+        // The relay can hide or offer a route. Only the sealed kind says which client it is for.
+        const kind = browser?.session;
+        requireValid(!!web === (kind === "web") && !route.web && expires === undefined && route.expires === undefined &&
+          !tetRouteId && !guidance && !self.temporary && !self.web &&
+          (browserSession || !self.session && !this.#credentials.mobile && !this.#credentials.web) &&
           status.browser?.version === 1 && Number.isSafeInteger(route.generation) && route.generation > 0 &&
           route.generation <= status.browser.generation && browser?.generation === route.generation &&
           browser.route === id && browser.host === host && browser.device === device &&
           ["open", "existing-only"].includes(browser.placement) &&
-          (browser.scope === "executor" && !browser.native || browser.scope === "owner" && browser.native === device) &&
+          (kind === undefined ? browser.scope === "executor" && !browser.native || browser.scope === "owner" && browser.native === device
+            : browser.scope === "owner" && !browser.native && ["web", "mobile"].includes(kind)) &&
           (side === "host" ? self.operator && self.services.length === 1 && self.services[0] === "browser" :
             operatorPin ? browser.scope === "executor" && self.services.includes("host") :
-              browser.scope === "owner" && fleet.installed && fleet.devices[device]?.native), 403);
+              browserSession ? !self.manager && !self.sidebar :
+                !kind && browser.scope === "owner" && fleet.installed && fleet.devices[device]?.native), 403);
       }
       if (expires <= Date.now()) continue;
       let scope;

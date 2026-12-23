@@ -22,6 +22,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   const panels = new Map();
   const settings = new Set();
   let sessionManage;
+  // Browser routes by Browser, and the module that shows their tabs once somebody opens one.
+  let browsers = new Map(), browserSessions, browser, browserModule;
   const views = new Map();
   const revokedStorage = new Map();
   const controller = new AbortController();
@@ -46,6 +48,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     hosts.clear();
     revokedStorage.clear();
     views.clear();
+    browsers = new Map();
+    browser?.close();
     resetView();
     for (const host of previous) {
       host.request = null;
@@ -586,9 +590,47 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }, signal);
   }
 
+  // Only the host of this conversation can name its tabs, and Browser checks them again.
+  async function browserTab(id, view, { method, params }, signal) {
+    if (browser?.holds(params.id)) return { value: await browser.call(method, params, signal) };
+    const tab = view?.threadTabs?.find(t => t.kind === "preview" && t.tabId === params.tab?.tabId);
+    const remote = tab?.remoteBrowser;
+    if (!remote) return;
+    const { host, environmentId } = view;
+    if (view.readOnly || host.route.service !== "host" || remote.tab !== tab.tabId || remote.peer !== host.route.host) {
+      throw failure(403, "Browser tab does not belong to this conversation.");
+    }
+    if (browserSessions !== 1) throw failure(426, "This tab opens in Nostreka on a computer.");
+    if (method === "threadMediaOpen" && tab.remoteBrowserState === "expired") throw failure(410, "This remote tab has expired.");
+    const route = browsers.get(remote.browser);
+    if (!route) throw Object.assign(failure(403, "No Browser access."), { code: "browser-access" });
+    if (!control) await reattached(signal);
+    if (route.mode === "offline") throw failure(503, "Browser unavailable.");
+    browserModule ??= import("./browser.js").then(m => m.browserTabs((route, options) => connectRoute(route, { control, ...options })));
+    browser = await browserModule.catch(() => {
+      browserModule = null;
+      throw failure(426, "This tab opens in Nostreka on a computer.");
+    });
+    if (method === "threadMediaOpen") {
+      const value = await browser.open(route, remote, { view, environmentId, signal });
+      if (views.get(id) === view && browsers.has(remote.browser)) return { value };
+      browser.leave(viewed => viewed === view);
+      throw ended();
+    }
+    if (method === "threadSessionClose") return { value: await browser.end(route, remote, environmentId) };
+    if (method !== "threadSessionReopen") throw failure(400, "Unavailable for a Browser tab.");
+    const reopened = await browser.reopen(route, remote);
+    // The host looks for the new tab. An older one finds it later.
+    return { value: await host.request("call", { id: view.id, method, params: { ...params, reopened } }, signal).catch(() => ({})) };
+  }
+
   async function post(action, data, signal) {
     const { operator, contact, grant, background, archive, ...body } = data;
     const view = views.get(data.id);
+    if (action === "call" && /^thread(Media|Session)/.test(body.method)) {
+      const result = await browserTab(data.id, view, body, signal);
+      if (result) return result;
+    }
     if (action === "call" && view?.archive && view.host.route.service === "tet" && ["prepareSend", "send", "sendOutcome"].includes(body.method)) {
       return replyToArchive(view, body, signal);
     }
@@ -680,6 +722,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (view) body.id = view.id;
     if (action === "close") {
       views.delete(data.id);
+      browser?.leave(viewed => viewed === view);
       if (view.reply) closeReply(view);
     }
     const messages = ["prepareSend", "send", "askMemory", "retryMessage"];
@@ -775,6 +818,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
           }
         }
       }
+      if (fields?.threadTabs) current.threadTabs = fields.threadTabs;
       if (fields?.spaceId) current.spaceId = fields.spaceId;
       if (fields?.readOnly !== undefined) current.readOnly = fields.readOnly;
       if (fields?.threadId) current.threadId = fields.threadId;
@@ -868,6 +912,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (host.route.service === "storage") {
       revokedStorage.set(host.route.id, host.storageMeta);
     }
+    browser?.leave(viewed => viewed.host === host);
     forget(host.route.grant);
     if (saved?.grant === host.route.grant) forgetSaved();
     host.request = null;
@@ -1120,6 +1165,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
 
   function sync(routes, refreshAll) {
     syncManagement(routes);
+    browsers = new Map(routes.filter(r => r.service === "browser").map(r => [r.host, r]));
+    browser?.sync(routes);
     const granted = routes.filter(r => navigable(r) || (r.service === "storage" && !revokedStorage.has(r.id)) ||
       (r.service === "guidance" && r.guidance?.access === "edit"))
       .map(route => ({ ...route, grant: route.id }));
@@ -1194,7 +1241,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         attached.resolve();
       }
       if (control && control.version !== status.version) dirty = true;
-      sessionManage = status.sessionManage;
+      ({ sessionManage, browserSessions } = status);
       sync(routes, initial);
       delay = Math.min(20_000, ...routes.filter(r => r.expires).map(r => r.expires - Date.now()));
     } catch (error) {

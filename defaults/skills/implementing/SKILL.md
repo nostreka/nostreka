@@ -68,7 +68,8 @@ exactly what is proved, what remains and the next action. A session handoff
 must transfer the remaining obligation explicitly.
 
 Close the ticket with the result and meaningful evidence once its requested
-outcome is complete.
+outcome is delivered and you have checked it. A remaining check that only the
+owner can make does not keep it open; `nostreka-work` says how to hand it over.
 
 ## Good scout
 

@@ -224,7 +224,7 @@ function NativeThreadTab({ state }) {
   const close = () => request("closeThreadTab").catch(report);
   const links = { ...tabLinks(state, openThreadTab, current), openFile: file => request("openFile", { ref: file.ref }) };
   const comment = !state.readOnly && !state.offline && !state.archived ?
-    (path, line) => request("threadTabComment", { path, line }).catch(report) : null;
+    (path, line, pick) => request("threadTabComment", { path, line, pick }).catch(report) : null;
   return <div className="conversation native-tab">
     {state.inspectable ? <Panel key={state.accessRevision} state={state} active={visible} tab={tab} links={links}
       close={close} comment={comment} pin={() => openThreadTab(tab, { pinned: true })} /> :
@@ -420,10 +420,10 @@ function Conversation({ ref, state }) {
     }
   }, [preview]);
   const hidePreview = () => setSelection({ key: selection.key });
-  const comment = readOnly || offline || state.archived ? null : (path, line) => {
+  const comment = readOnly || offline || state.archived ? null : (path, line, pick) => {
     if (preview) { previewOrigin.current = null; hidePreview(); }
     if (overlay) closePanel(false);
-    composer.current?.comment(path, line);
+    composer.current?.comment(path, line, pick);
   };
   useLayoutEffect(() => {
     if (selection.shown && !preview) setSelection({});
@@ -735,7 +735,7 @@ export function conversation(main) {
       frame ??= requestAnimationFrame(render);
     },
     draft(next) { flush(); flushSync(() => ref.current?.draft(next)); },
-    comment({ path, line }) { flush(); flushSync(() => ref.current?.comment?.(path, line)); },
+    comment({ path, line, pick }) { flush(); flushSync(() => ref.current?.comment?.(path, line, pick)); },
     flushDraft() { ref.current?.flushDraft(); },
     draftStatus() { flush(); return ref.current?.draftStatus(); },
     focus() { flush(); ref.current?.focus(); },

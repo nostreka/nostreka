@@ -492,6 +492,9 @@
 .draft-file:has(.preview-draft) { position: relative; order: -1; flex: none; padding: 0; }
 .draft-file .thumbnail { width: 64px; height: 64px; border-radius: 8px; }
 .draft-file .thumbnail img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+.composer .context:has(blockquote):has(.draft-files) { max-height: min(32dvh, 14rem); }
+.context:has(blockquote) .draft-file .thumbnail { width: 144px; }
+.context:has(blockquote) .draft-file .thumbnail img { object-fit: contain; }
 .draft-file .preview-draft + .tool { position: absolute; top: 3px; right: 3px; background: var(--raised); }
 
 @container composer (max-width: 425px) {

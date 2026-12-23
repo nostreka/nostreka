@@ -302,6 +302,37 @@ test("the sandbox receives only its own complete Gecko replies", { timeout: 3000
   assert.equal(envelope.byteLength, 8);
 });
 
+// A late, unsolicited or repeated pick must never change a draft after cancellation or takeover.
+test("only the current Gecko picking gesture can add a quote", { timeout: 3000 }, async t => {
+  const viewer = geckoViewer(() => assert.fail("picks stay local"));
+  t.after(() => viewer.detach());
+  let port;
+  const attach = epoch => viewer.attach({
+    postMessage(_, origin, ports) { [port] = ports; },
+  }, epoch, true);
+  const items = [], picked = Promise.withResolvers();
+  function pick() {
+    const ready = Promise.withResolvers();
+    port.onmessage = ({ data }) => { if (data.token) ready.resolve(data.token); };
+    viewer.pick(item => { items.push(item); picked.resolve(); });
+    return ready.promise;
+  }
+  attach(1);
+  const old = await pick();
+  viewer.pick(null);
+  port.postMessage({ type: "picked", token: old, item: "cancelled" });
+  const current = await pick();
+  port.postMessage({ type: "picked", token: old, item: "late" });
+  port.postMessage({ type: "picked", token: current, item: "picked" });
+  port.postMessage({ type: "picked", token: current, item: "twice" });
+  await picked.promise;
+  const revoked = await pick();
+  attach(2);
+  port.postMessage({ type: "picked", token: revoked, item: "revoked" });
+  await pick();
+  assert.deepEqual(items, ["picked"]);
+});
+
 // Expiry must overtake delayed reads, credit unread bytes and leave the next watch request usable.
 test("an expired Gecko transfer does not stall the next sync", { timeout: 3000 }, async t => {
   const socket = channel();

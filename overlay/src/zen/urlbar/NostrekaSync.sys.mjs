@@ -122,7 +122,7 @@ class SidebarSync {
       granted: !!grant,
       enabled: !!grant && grant === local?.grant && !local.paused && id === this.#client?.id,
       canGrant: this.sharing && !!this.#latest && this.canApprove &&
-        (!field ? id === this.#client.id : !!field.keys?.[this.#client.id]),
+        (!field ? id === this.#client.id : !!field.keys?.[this.#client.credentials().owner]),
     };
   }
 
@@ -133,17 +133,19 @@ class SidebarSync {
   get revision() { return this.#local?.revision ?? 0; }
   get sidebar() { return !!this.#local?.sidebar && this.status !== "denied"; }
   get identity() { return this.connected ? { id: this.#client.id, phrase: this.#client.signIn.phrase } : null; }
-  get canApprove() {
-    return this.canSetupFleet || (!!this.#local?.manager && this.status !== "denied" && this.fleet?.owner === this.#client.id);
-  }
+  // Every computer with an open Fleet can manage it. The client asks for the
+  // passphrase when it was typed too long ago.
+  get canApprove() { return this.canSetupFleet || (this.status !== "denied" && !!this.fleet); }
   get pending() { return this.canSetupFleet ? this.#roster.filter(d => d.pending && d.operator && !d.blocked) : []; }
   get pendingRevocations() {
     return Object.values(this.#local?.issued ?? {}).filter(entry => entry.pending).length;
   }
   get devices() {
     const unlocked = !!this.fleet;
-    const active = this.#roster.filter(d => !d.pending);
-    const canRotate = this.sidebar && !this.protectedSidebar && active.filter(d => d.sidebar).length > 1;
+    // The owner's key in the vault is not a computer.
+    const { owner } = this.#client?.credentials() ?? {};
+    const active = this.#roster.filter(d => !d.pending && !(d.vaulted && d.id === owner && d.id !== this.#client.id));
+    const canRotate = !this.protectedSidebar && this.#roster.filter(d => !d.pending && d.sidebar).length > 1;
     return active.map(({ id, name, kind, sidebar, manager, operator, blocked, services, approvedBy, online, session, lastUsed }) => ({
       id,
       name: unlocked ? name : id.slice(0, 12),
@@ -153,7 +155,7 @@ class SidebarSync {
       ...(session === true && { session, lastUsed }),
       here: id === this.#client.id, shared: !!this.#local.issued[id],
       canRemove: (this.canApprove || id === this.#client.id) && (!sidebar || canRotate) &&
-        (!manager || active.some(d => d.manager && d.id !== id)),
+        (!manager || this.#roster.some(d => !d.pending && d.manager && d.id !== id)),
     }));
   }
   get canDisconnect() {
@@ -294,6 +296,24 @@ class SidebarSync {
     return result;
   }
 
+  // Two computers can change Fleet at once. Read the newer one, so trying again works.
+  #change(action) {
+    return this.#run(async () => {
+      try {
+        return await action();
+      } catch (error) {
+        if (error.status === 409) await this.#refreshFleet().catch(() => {});
+        throw error;
+      }
+    });
+  }
+
+  async #refreshFleet() {
+    const fleet = this.fleet;
+    const pins = await this.#client.refreshFleet();
+    if (fleet === this.fleet) Object.assign(fleet, pins);
+  }
+
   begin(server, name, signal) {
     return this.#run(async () => {
       if (this.#client || this.status !== "off") throw new Error("Already connected");
@@ -349,10 +369,11 @@ class SidebarSync {
       }
       if (this.connected && (!sidebar || !this.canApprove || this.sidebar)) throw new Error("Already connected");
       const items = sidebar ? await collect() : null;
-      const result = await this.#client.start(items);
+      const result = await (items ? this.#client.startSidebar(items) : this.#client.start());
       if (items) {
         this.#local.items = items;
         this.#local.joinPending = false;
+        this.#local.sidebar = true;
       }
       await this.#activate(result);
     });
@@ -393,7 +414,7 @@ class SidebarSync {
   #setRoster(devices) {
     this.#roster = devices;
     const fleet = this.fleet;
-    if (fleet && fleet.owner === this.#client.id) {
+    if (fleet) {
       const pins = [...fleet.hosts, ...fleet.unlistedHosts];
       Object.assign(fleet, fleetHosts(pins, devices));
     }
@@ -412,6 +433,11 @@ class SidebarSync {
     }
     if (this.#remembered && !this.fleet) result = await this.#resumeFleet() ?? result;
     if (this.#stopping) return;
+    // A host added on another computer comes with a route before this one knows its name.
+    const known = this.fleet && new Set([...this.fleet.hosts, ...this.fleet.unlistedHosts].map(h => h.id));
+    if (known && result.routes?.some(r => r.device === this.#client.id && !r.pending && !known.has(r.host))) {
+      await this.#refreshFleet().catch(() => {});
+    }
     this.#setRoster(result.devices);
     // Direct invitations from the previous release are no longer authority.
     const issued = Object.values(this.#local.issued);
@@ -419,7 +445,8 @@ class SidebarSync {
     for (const entry of issued) entry.pending = true;
     const routes = (result.routes ?? []).map(({ id, host, device, service, pending }) =>
       ({ id, host, device, service, pending })).sort((a, b) => a.id.localeCompare(b.id));
-    if (!same(routes, this.#routes)) this.#verified = null;
+    const changed = !same(routes, this.#routes);
+    if (changed) this.#verified = null;
     // A detached broker can lose all its editors without losing any directory grants.
     if (Array.isArray(result.routes)) {
       for (const route of this.#routes) {
@@ -448,7 +475,8 @@ class SidebarSync {
     }
     // A grant can arrive after pairing or while the browser is closed.
     // Only the profile that created the sidebar has already accepted its data.
-    if (!local.sidebar && result.sidebar && this.#client.credentials().owner !== this.#client.id) {
+    if (!local.sidebar && result.sidebar && !local.handingOver &&
+        this.#client.credentials().owner !== this.#client.id) {
       local.joinPending = true;
     }
     local.sidebar = result.sidebar;
@@ -460,7 +488,8 @@ class SidebarSync {
       modified = true;
     }
     if (modified) await this.#save();
-    if (this.#remembered && this.fleet) await this.#saveUnlock();
+    // Until this computer has fully moved to its own key, ask for the passphrase after a restart.
+    if (this.#remembered && this.fleet && !this.moving) await this.#saveUnlock();
     await this.#revoke();
     this.#statusKey = statusKey(result);
     if (!managed) {
@@ -504,6 +533,8 @@ class SidebarSync {
         this.#schedule(3000);
       }
     }
+    // A role switched back on waits until its host confirms the earlier withdrawal.
+    if (changed && this.#client.authorized) await this.#reconcileFleetRoles();
   }
 
   async #endpoint(status, attached) {
@@ -639,17 +670,18 @@ class SidebarSync {
   }
 
   addFleetHost(host) {
-    return this.#run(async () => {
+    return this.#change(async () => {
       const fleet = this.fleet;
       if (!fleet) throw Object.assign(new Error("Unlock Fleet."), { status: 403 });
-      const hosts = await this.#client.addFleetHost(host);
-      if (this.localPair?.id === host.id) delete this.#local.pair;
+      const local = this.localPair?.id === host.id;
+      const hosts = await this.#client.addFleetHost({ ...host, local });
+      if (local) delete this.#local.pair;
+      // Another computer that misses this can still ask with the passphrase.
+      await this.#client.grantComputers(host.id).catch(() => {});
       const devices = this.#client.fleetDevices ?? fleet.devices;
       this.#fleet = { ...fleet, hosts: hosts.filter(h => !fleet.unlistedHosts.some(u => u.id === h.id)), devices };
-      if (fleet.roles?.proposal || hosts.some(h => h.services.includes("browser"))) {
-        await this.#reconcileFleetRoles();
-        await this.#members(await this.#client.status());
-      }
+      await this.#reconcileFleetRoles();
+      await this.#members(await this.#client.status());
       const row = this.#roster.find(d => d.id === host.id);
       if (row && devices?.[host.id]) {
         row.name = devices[host.id].name;
@@ -662,7 +694,7 @@ class SidebarSync {
   }
 
   setFleetDevice(id, meta) {
-    return this.#run(async () => {
+    return this.#change(async () => {
       const fleet = this.fleet;
       if (!fleet) throw Object.assign(new Error("Unlock Fleet."), { status: 403 });
       const { hosts, devices } = await this.#client.setFleetDevice(id, meta);
@@ -700,16 +732,22 @@ class SidebarSync {
     } else {
       const readers = this.#roster.filter(d => !d.pending && d.sidebar);
       const issuer = readers.find(d => d.publicKey === entry?.sender);
-      // Only a manager can revoke one collection. An ordinary reader may
-      // rekey after a device left the sidebar, never on a claimed removal alone.
-      const removed = previous?.readers?.filter(id => !Object.hasOwn(field.keys, id));
-      const left = removed?.length && removed.every(id => !readers.some(d => d.id === id));
-      if (!issuer || (issuer.id !== this.#client.id && !issuer.manager &&
-          !(left && previous.readers.includes(issuer.id) && Object.hasOwn(field.keys, issuer.id)))) {
+      // The owner issues every new collection key. The directory's word that
+      // another device manages access is not enough.
+      if (!issuer || (issuer.id !== this.#client.id && issuer.id !== this.#client.credentials().owner)) {
         throw new Error("Check the sharing device.");
       }
     }
     return readCollection(this.#client, name, field, previous);
+  }
+
+  // The owner issues access for every computer, so its own copy must be one it
+  // sealed itself or one this computer can already open.
+  async #checkIssuer(owner, name, field) {
+    if (field?.keys[this.#client.id]) await this.#open(name, field);
+    else if (field && field.keys[owner.id]?.sender !== owner.credentials().publicKey) {
+      throw new Error("Check the sharing device.");
+    }
   }
 
   async #editCollection(name, id, enabled) {
@@ -718,13 +756,15 @@ class SidebarSync {
     // A manager is trusted to issue new collection keys. Revoke that trust
     // together with its sidebar key, never by dropping just one envelope.
     if (!enabled && device.manager) throw new Error("Remove the manager to revoke its access.");
-    const { state, revision } = this.#checkUpdate(await this.#client.read(0));
-    if (state[name]) await this.#open(name, state[name]);
-    if (enabled) await grantCollection(this.#client, name, state, device);
-    else await revokeCollection(this.#client, name, state, id, this.#roster);
-    state.version = 1;
-    await this.#client.write(revision, state);
-    this.#latest = { state, revision: revision + 1 };
+    this.#latest = await this.#client.editSidebar(async (owner, update, devices) => {
+      const { state } = this.#checkUpdate(update);
+      await this.#checkIssuer(owner, name, state[name]);
+      if (enabled) {
+        if (!state[name]) await grantCollection(owner, name, state, devices.find(d => d.id === owner.id));
+        await grantCollection(owner, name, state, device);
+      } else await revokeCollection(owner, name, state, id, devices);
+      state.version = 1;
+    });
     this.changed();
   }
 
@@ -789,7 +829,7 @@ class SidebarSync {
     try {
       const { signal } = this.#unlock;
       const fleet = await this.#client.unlockFleet(undefined, signal, { remembered, localOperators, installed: true });
-      const status = await this.#enroll(fleet, signal);
+      const status = await this.#enroll(fleet, signal, true);
       this.#remembered = null;
       return status;
     } catch (error) {
@@ -807,7 +847,7 @@ class SidebarSync {
     // A pending pairing isn't trusted until the owner actually approves it.
     if (!this.connected || this.#stopping) return;
     const unlock = this.#unlock;
-    const value = this.#remembered;
+    const value = protectLocal({ ...readLocal(this.#remembered), recipient: this.#client.id });
     this.#remembered = null;
     await IOUtils.writeJSON(unlockFile, { value }, { tmpPath: unlockFile + ".tmp" });
     // A lock while the atomic write was in flight may have removed the old file.
@@ -829,9 +869,10 @@ class SidebarSync {
     this.#status("offline");
   }
 
-  async #enroll(fleet, signal) {
+  // Automatic unlock opens what this computer already has. Only the passphrase adds access.
+  async #enroll(fleet, signal, remembered = false) {
     signal.throwIfAborted();
-    const status = await this.#client.allowFleet({ recipient: fleet.recipient });
+    const status = remembered ? await this.#client.status(signal) : await this.#client.allowFleet({ recipient: fleet.recipient });
     signal.throwIfAborted();
     if (status.status !== "connected") throw new Error("Expected an approved device");
     fleet.devices = this.#client.fleetDevices;
@@ -850,7 +891,7 @@ class SidebarSync {
     try {
       fleet = await this.#client.unlockFleet(passphrase, signal, {
         localOperators, installed: true,
-        remember: remember ? key => { saved = protectLocal(key); } : undefined,
+        remember: remember ? key => { saved = key; } : undefined,
       });
     } catch (error) {
       signal.throwIfAborted();
@@ -859,15 +900,25 @@ class SidebarSync {
       if (!offline || !this.canUnlockLocal) throw error;
       return this.#unlockLocal(passphrase, signal);
     }
-    if (!remember) await this.#forgetUnlock();
+    // A key saved earlier may belong to an older vault. The new one is saved once everything works.
+    await this.#forgetUnlock();
     let status;
     try {
+      // The first computer stays the owner until this succeeds.
+      if (this.connected && fleet.owner === this.#client.id) {
+        await this.#handOver(signal).catch(error => { signal.throwIfAborted(); console.error(error); });
+        fleet.recipient = this.#client.id;
+      }
       status = await this.#enroll(fleet, signal);
+      if (this.#local.handingOver) {
+        await this.#finishHandOver(fleet).catch(error => { console.error(error); });
+        status = await this.#client.status(signal);
+      }
     } catch (error) {
       this.#client.lock();
       throw error;
     }
-    this.#remembered = saved;
+    this.#remembered = saved && protectLocal(saved);
     if (!this.connected) await this.#activate(status);
     else {
       await this.#save();
@@ -884,6 +935,97 @@ class SidebarSync {
   unlockFleet(passphrase, remember = false) {
     const { signal } = this.#unlock;
     return this.#run(() => this.#unlockFleet(passphrase, remember, signal));
+  }
+
+  // Keep the same Fleet object, so a choice waiting for the passphrase stays valid.
+  confirmFleet(passphrase) {
+    const { signal } = this.#unlock;
+    return this.#run(async () => {
+      signal.throwIfAborted();
+      const fleet = this.fleet;
+      if (!fleet) return this.#unlockFleet(passphrase, false, signal);
+      const { changed, ...pins } = await this.#client.confirmFleet(passphrase, signal);
+      Object.assign(fleet, pins);
+      if (this.#local.handingOver) await this.#finishHandOver(fleet).catch(error => { console.error(error); });
+      if (changed) throw Object.assign(new Error("Fleet changed."), { status: 409, code: "fleet-changed" });
+    });
+  }
+
+  get moving() {
+    return !!this.#local?.handingOver || !!this.fleet && this.fleet.owner === this.#client.id;
+  }
+
+  async #handOver(signal) {
+    const next = this.#local.next && await this.#resumeHandOver() || await this.#client.successor(signal);
+    if (next === this.#client) return;
+    this.#local.next = next.credentials();
+    await this.#save();
+    let failure;
+    await this.#client.adopt(next, signal).catch(error => { failure = error; });
+    if (await this.#resumeHandOver() !== this.#client) throw failure ?? new Error("Connect refused the new key.");
+  }
+
+  // Connect may have accepted the new key without its answer arriving here.
+  async #resumeHandOver() {
+    const next = await Connect.restore(this.#local.next, { checkSidebar });
+    const { status, routes } = await next.status().catch(error => {
+      if (error.code !== "revoked") throw error;
+      return {};
+    });
+    if (status !== "connected") {
+      if (status) return next;
+      delete this.#local.next;
+      return void await this.#save();
+    }
+    // This computer gets its own route to the same host. The verified host stays the same.
+    const { routes: before = [] } = await this.#client.status();
+    const moved = id => {
+      const old = before.find(r => r.id === id);
+      return old && routes.find(r => r.host === old.host && r.service === old.service)?.id;
+    };
+    const { next: _, localGrant, tetRouteId, verified, ...local } = this.#local;
+    if (moved(tetRouteId)) local.tetRouteId = moved(tetRouteId);
+    if (verified) {
+      const pin = value => ({ ...value, routeId: moved(value.routeId) ?? value.routeId });
+      local.verified = { hosts: verified.hosts.map(pin), ...(verified.tet && { tet: pin(verified.tet) }) };
+    }
+    this.#client.moveFleet(next);
+    this.#client = next;
+    this.#local = { ...local, manager: false, handingOver: { sidebar: local.sidebar } };
+    this.#localGrant = this.#latest = null;
+    this.#attached = false;
+    if (this.#fleet) this.#fleet.recipient = next.id;
+    await this.#save();
+    return next;
+  }
+
+  // Move the sidebar, bookmarks and history access of the old identity. The
+  // data on this computer stays, so nothing has to merge again.
+  async #finishHandOver(fleet) {
+    const { places = {}, handingOver } = this.#local;
+    fleet.devices = await this.#client.finishHandOver().catch(async error => {
+      // Another computer changed Fleet meanwhile. The next try starts from the newer one.
+      if (error.status === 409) await this.#refreshFleet().catch(() => {});
+      throw error;
+    });
+    const moved = {};
+    if (handingOver.sidebar && Object.keys(places).length) {
+      await this.#client.editSidebar(async (owner, { state }, devices) => {
+        const here = devices.find(d => d.id === this.#client.id);
+        for (const [name, local] of Object.entries(places)) {
+          const field = state[name];
+          if (field?.keys[owner.id]?.grant !== local.grant) continue;
+          await readCollection(owner, name, field, local);
+          await grantCollection(owner, name, state, here);
+          const { grant, sender } = field.keys[here.id];
+          moved[name] = { ...local, grant, sender };
+        }
+      });
+    }
+    const local = { ...this.#local, sidebar: handingOver.sidebar, places: { ...places, ...moved } };
+    delete local.handingOver;
+    this.#local = local;
+    await this.#save();
   }
 
   allowFleet(selection) {
@@ -1031,7 +1173,7 @@ class SidebarSync {
   }
 
   saveFleetRoles(fleet, selection) {
-    return this.#run(async () => {
+    return this.#change(async () => {
       if (!fleet || fleet !== this.fleet) throw new Error("Access changed.");
       const pins = selection.browser
         ? await this.#client.saveBrowserAccess(selection.browser)
@@ -1054,8 +1196,8 @@ class SidebarSync {
       try {
         if (route.service === "manage") {
           await broker("revokeProviders", { routeId: id }).catch(() => {});
-          await this.#client.revokeManagement(id);
-        } else await this.#client.revoke(id);
+        }
+        await this.#client.revokeAccess(id);
         if (route.service === "guidance" && route.device === this.#client.id) this.#editorRevoked(id);
       } finally {
         await this.#members(await this.#client.status());
@@ -1080,10 +1222,10 @@ class SidebarSync {
   }
 
   #remove(id) {
-    return this.#client.remove(id, async (state, remaining, removed) => {
+    return this.#client.removeComputer(id, async (owner, state, remaining, removed) => {
       for (const name of collections) {
-        if (id !== this.#client.id && state[name]?.keys[this.#client.id]) await this.#open(name, state[name]);
-        await revokeCollection(this.#client, name, state, removed, remaining);
+        await this.#checkIssuer(owner, name, state[name]);
+        await revokeCollection(owner, name, state, removed, remaining);
       }
     });
   }
@@ -1106,7 +1248,7 @@ class SidebarSync {
   }
 
   remove(id) {
-    return this.#run(async () => {
+    return this.#change(async () => {
       if (!this.devices.some(d => !d.here && d.id === id && d.canRemove)) throw new Error("Choose another device.");
       await this.#remove(id);
       if (this.#local.operators?.[id]) {
@@ -1214,6 +1356,12 @@ class SidebarSync {
       }
       if (Services.io.offline) return this.#schedule(0);
       this.#changesPending = false;
+      if (this.#local.next) await this.#resumeHandOver();
+      // An unfinished move must not hold back tabs, so try again a little later.
+      if (this.#local.handingOver && this.#client.authorized && this.fleet) {
+        await this.#finishHandOver(this.fleet).catch(error => { console.error(error); });
+      }
+      const moving = this.#local.handingOver && this.#client.authorized;
       const status = await this.#client.status();
       await this.#members(status);
       if (this.#stopping) return;
@@ -1224,9 +1372,9 @@ class SidebarSync {
         delay = 15000;
       }
       this.#failures = 0;
-      if (this.#attached && !this.#dirty && !this.#changesPending && !this.pendingRevocations) return;
+      if (this.#attached && !this.#dirty && !this.#changesPending && !this.pendingRevocations && !moving) return;
       if (this.#changesPending) delay = 60;
-      else if (this.pendingRevocations) delay = 5000;
+      else if (this.pendingRevocations || moving) delay = 5000;
       else if (this.routeError) delay = this.#retryAttachment() ?? 5000;
     } catch (error) {
       if (!this.#watch) for (const name of collections) this.#changes.add(name);
@@ -1279,7 +1427,7 @@ class SidebarSync {
     for (const name of collections) {
       const field = state[name];
       const local = places[name];
-      if (!local) continue;
+      if (!local || this.#local.handingOver) continue;
       if (field?.keys?.[this.#client.id]?.grant !== local.grant) {
         delete places[name];
         continue;
@@ -1338,7 +1486,8 @@ class SidebarSync {
     } finally {
       this.#collecting = false;
     }
-    const fresh = this.#local.revision === 0 && !!state.items.layout && isEmpty(current);
+    // Only a computer that joins has no base. The one that starts sharing already has its own items here.
+    const fresh = this.#local.revision === 0 && !Object.keys(this.#local.items).length && !!state.items.layout && isEmpty(current);
     const items = merge(this.#local.items, fresh ? {} : current, state.items);
     const next = { ...state, version: 1, items };
     const places = { ...this.#local.places };

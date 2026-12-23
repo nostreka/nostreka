@@ -7,27 +7,35 @@ Use the same HTTPS origin and account on each device. Signing in at `/login` let
 1. Choose **Sign in to Nostreka** at the bottom of the sidebar or **Tools → Fleet… → Devices**. Check your [Connect server](https://github.com/nostreka/connect), sign in in the separate tab and confirm only a request you started.
 2. Return and choose **Trust this computer** only for a new account. If you expected an existing account, stop. A fresh account cannot take over an existing host.
 3. [Link your hosts](#use-a-host-or-tet-from-another-machine). Use an independently verified terminal on each host to check its full ID and the original owner's ID. Check the offered services and give each host a private name.
-4. Choose **Set up Fleet**. Use a long, unique encryption passphrase of at least 15 characters. Keep it separate from sign-in. **We cannot retrieve, reset or change the passphrase or recover encrypted data after its loss.** Keep a trusted owner profile and private backups. You can add hosts later without changing the passphrase.
+4. Choose **Set up Fleet**. Use a long, unique encryption passphrase of at least 15 characters. Keep it separate from sign-in. **We cannot retrieve, reset or change the passphrase or recover encrypted data after its loss.** Keep private backups. You can add hosts later without changing the passphrase.
 
-**Unlock Fleet automatically on this computer** is selected by default during setup and unlock. On the first unlock after upgrading, leave it checked to have Nostreka protect a derived key in this profile. Anyone using the profile can then manage Fleet. **Lock Fleet** clears the saved key and ends access to conversations on this computer. Your existing pairings stay in place. On a shared computer, clear the checkbox before unlocking.
+**Unlock Fleet automatically on this computer** is selected by default during setup and unlock. On the first unlock after upgrading, leave it checked to have Nostreka protect a derived key in this profile. Anyone using the profile can then open Tet, conversations and files. **Lock Fleet** clears the saved key and ends access to conversations on this computer. Your existing pairings stay in place. On a shared computer, clear the checkbox before unlocking.
 
 While Fleet is unlocked, you can edit your own Rules & Skills in every Space from the installed browser. Locking Fleet, disconnecting or removing the device ends this. If Tet home runs an older version, the browser asks you to allow editing for each Space.
 
 A [private terminal](OWNER.md#start-without-the-desktop-app) can initialize service access without sidebar sync.
 
+## Change who has access
+
+Every computer with an unlocked Fleet can manage it. Pairing a host, changing roles and granting or removing access ask for the Fleet passphrase if you last typed it on this computer more than 30 minutes ago. Unlocking with the passphrase starts the same 30 minutes. Using Fleet does not extend them, and automatic unlock does not start them. After you type it, the browser finishes the change you chose. Turning on tab, bookmark or history sync on a computer for the first time counts as granting access. Pausing and resuming it does not.
+
+The passphrase opens the vault with two keys. The first opens the names and the list of hosts, and automatic unlock may save it. The second opens the owner's credentials. No computer saves it, so a lost computer with automatic unlock cannot act as the owner. [Block it](#remove-access) to end its access. A computer taken within 30 minutes of typing the passphrase, or one with a program recording the keyboard, can still expose the owner.
+
+**After upgrading,** type the passphrase once on each computer. The first one to do so changes the vault for the whole Fleet, and older browsers cannot open it. Update every computer first. Until an older browser is updated, it keeps syncing tabs but cannot reach remote hosts. The computer that set up Fleet moves to its own key at the same time and keeps its tabs, bookmarks and host access. Web and phone sessions stay signed in.
+
 ## Add another profile
 
-Start sign-in on the new computer. Return to that profile and unlock with your encryption passphrase. The profile enrolls its own key and gets all available content. Each desktop unlock, including automatic unlock, adds any missing routes. Existing routes keep their IDs.
+Start sign-in on the new computer. Return to that profile and unlock with your encryption passphrase. The profile enrolls its own key and gets all available content. Unlocking with the passphrase adds any missing routes. Existing routes keep their IDs.
 
 - **Allow sync on this browser** grants access to the shared sidebar. Choose **Merge tabs** in **Sync** to combine Essentials, folders, pinned and ordinary tabs, and Split View. Existing workspace IDs and tab assignments stay intact.
 - **Bookmarks** and **Browsing history** each require a separate grant and a local choice under **Sync**. Web tabs cannot receive sync keys.
 
 ## Sync two paired browsers
 
-1. Open **Fleet** at the bottom of the sidebar and unlock it. In the original manager profile, choose **Sync → Start syncing tabs**. If the browser uses assigned hosts, [verify the assignments](#switch-an-assigned-profile) and restart first.
-2. On the other computer, unlock Fleet and choose **Sync → Allow sync on this browser**. The unlocked manager encrypts the key for this profile. Existing pairings, host access and Tet grants stay intact.
+1. Open **Fleet** at the bottom of the sidebar and unlock it. On the computer whose tabs you want to share, choose **Sync → Start syncing tabs**. If the browser uses assigned hosts, [verify the assignments](#switch-an-assigned-profile) and restart first.
+2. On the other computer, unlock Fleet and choose **Sync → Allow sync on this browser**. Existing pairings, host access and Tet grants stay intact.
 3. Choose **Merge tabs** when ready. Until then, local tabs stay separate. Closing a shared tab or deleting a shared folder affects both computers.
-4. Choose bookmarks and browsing history separately. Enable each collection in the manager profile, then choose the other browser under **Devices → Manage access** and select **Allow** for that collection. Enable it under **Sync** on the other browser. Deleting a shared bookmark or clearing shared history also affects the other computer.
+4. Choose bookmarks and browsing history separately. Enable each collection on the first computer, then choose the other browser under **Devices → Manage access** and select **Allow** for that collection. Enable it under **Sync** on the other browser. Deleting a shared bookmark or clearing shared history also affects the other computer.
 
 If this profile contains a space protected by the operating system, Sync pauses in both directions for the entire sidebar, including bookmarks and history. Viewing the space after authenticating does not lift that protection. Local data and sharing settings stay intact. Host and Tet access continue. The lock applies only on this computer. Earlier copies on other devices may still be accessible.
 
@@ -35,7 +43,7 @@ If this profile contains a space protected by the operating system, Sync pauses 
 
 Unlock in the installed application, then choose **Add computer**. On the machine running the service, choose **This computer**. The private local broker exchanges both IDs. Complete sign-in for that service and verify its name and offered services before confirming.
 
-For a headless server, run the [pair command](OWNER.md#grant-access-to-an-existing-browser) there. Paste the entire **Host ID** from that trusted terminal into Fleet. Confirm the services and private name, then paste the full **Owner ID** from Fleet back into the terminal. If the list changed elsewhere, lock and unlock again before retrying. Keep the existing bindings. Unlock Fleet again on each device to connect to the new host. Sync stays optional.
+For a headless server, run the [pair command](OWNER.md#grant-access-to-an-existing-browser) there. Paste the entire **Host ID** from that trusted terminal into Fleet. Confirm the services and private name, then paste the full **Owner ID** from Fleet back into the terminal. If the list changed elsewhere, check it and try again. Keep the existing bindings. Your other computers can connect to the new host right away. On the web and phone, sign in and unlock Fleet again. Sync stays optional.
 
 ## Use a host or Tet from another machine
 
@@ -62,7 +70,7 @@ Connect ends sessions after 30 days without use. Resuming a session keeps its ex
 
 The website keeps the Fleet passphrase, management keys, unsent drafts and conversation data out of the saved credential. Each tab checks access again when it resumes. Reloading or closing a tab discards its drafts. On the web, editing instructions requires the passphrase again and applies to one Space in that tab only, for up to 30 minutes.
 
-Locking leaves your account signed in. To sign out as well, choose **Account → Manage devices → Sign out**. If the browser loses its site data or cannot reach Connect during removal, remove the old device from an unlocked manager.
+Locking leaves your account signed in. To sign out as well, choose **Account → Manage devices → Sign out**. If the browser loses its site data or cannot reach Connect during removal, remove the old device in Fleet on a computer.
 
 Only use a computer and site you trust. The browser runs the client delivered by this origin. Code that replaces the client could capture the passphrase or content. The service carrying encrypted data and someone controlling sign-in cannot use those alone to decrypt content or authorize a new recipient. A weak passphrase can be guessed offline. A compromised service can interrupt access or withhold a block. Hosts and models see the work they process.
 
@@ -72,7 +80,7 @@ Shared URLs include query strings and fragments. Review open tabs before merging
 
 The browser keeps local changes offline and merges them when it reconnects. Access to a conversation still requires its host.
 
-Once every enrolled sidebar reader and manager has reported support for incremental sync, a manager with sidebar access can convert the encrypted snapshot automatically. This includes offline devices, which must connect with an updated client at least once. After conversion, the browser uploads only changed encrypted blocks and a new manifest. Older versions can no longer edit that account’s synced data. Upgrade the client if it reports an incompatible sync version. Keep the same Connect origin and data directory throughout the upgrade.
+Once every enrolled sidebar reader and manager has reported support for incremental sync, the browser can convert the encrypted snapshot automatically. This includes offline devices, which must connect with an updated client at least once. After conversion, the browser uploads only changed encrypted blocks and a new manifest. Older versions can no longer edit that account’s synced data. Upgrade the client if it reports an incompatible sync version. Keep the same Connect origin and data directory throughout the upgrade.
 
 ## Use the host on this computer
 
@@ -82,8 +90,8 @@ If Connect is down, the browser can reopen local conversations with the saved un
 
 ## Remove access
 
-Use **Revoke** for a service or **Remove device** on an unlocked manager. If a device is missing, sign in at `/login` and request a block by its full ID. The directory can deny access immediately. Treat the block as pending on each host until it has received and enforced it. A disconnected operator checks grants again before resuming remote service. Direct local access checks the last grant and withdrawals recorded on this computer, so a change made elsewhere takes effect once it arrives here.
+Use **Revoke** for a service or **Remove device** in Fleet. If a device is missing, sign in at `/login` and request a block by its full ID. Blocking does not need the passphrase. The directory can deny access immediately. Treat the block as pending on each host until it has received and enforced it. A disconnected operator checks grants again before resuming remote service. Direct local access checks the last grant and withdrawals recorded on this computer, so a change made elsewhere takes effect once it arrives here.
 
-Remove blocked sidebar readers with an authorized manager to rotate keys before sharing new data. Keep a working manager and a reader. A block cannot erase downloads, old keys or independent pairings. Check the [one-time upgrade steps](OWNER.md#upgrade-from-01a5) for older direct invitations.
+Remove blocked sidebar readers in Fleet to rotate keys before sharing new data. A block cannot erase downloads, old keys, computer names the device already knew or independent pairings. Check the [one-time upgrade steps](OWNER.md#upgrade-from-01a5) for older direct invitations.
 
 A client refuses Fleet settings older than the newest version it has opened or saved, so Connect cannot bring back access you withdrew. A client that has not seen your latest change cannot tell. Changes made by a client older than this check are not numbered. Update every client that unlocks Fleet.

@@ -150,6 +150,61 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  // Changing who has access needs a recently typed passphrase. Ask for it here,
+  // then finish the same choice.
+  const confirming = get("confirmAccess");
+  const confirmPhrase = get("confirmPhrase");
+  let confirmation;
+  function askPassphrase() {
+    confirmPhrase.value = "";
+    message("confirmStatus", "");
+    confirmation = Promise.withResolvers();
+    confirming.showModal();
+    confirmPhrase.focus();
+    return confirmation.promise;
+  }
+  confirming.addEventListener("close", () => {
+    confirmPhrase.value = "";
+    confirmation?.resolve(confirming.returnValue);
+    confirming.returnValue = "";
+  });
+  get("cancelConfirm").addEventListener("click", () => confirming.close());
+  get("confirmForm").addEventListener("submit", async event => {
+    event.preventDefault();
+    const passphrase = confirmPhrase.value;
+    const confirm = get("confirm");
+    if (!passphrase.trim() || confirm.disabled) return confirmPhrase.focus();
+    confirmPhrase.value = "";
+    confirm.disabled = true;
+    message("confirmStatus", t("Checking…", "Sprawdzam…"));
+    try {
+      await sync.confirmFleet(passphrase);
+      confirming.close("confirmed");
+    } catch (e) {
+      if (e.code === "fleet-changed") return confirming.close("changed");
+      message("confirmStatus", e.status === 403 && e.code !== "unauthorized"
+        ? t("Passphrase doesn’t match. Try again.", "Fraza nie pasuje. Spróbuj ponownie.")
+        : t("Couldn’t check the passphrase. Check your connection and try again.",
+          "Nie udało się sprawdzić frazy. Sprawdź połączenie i spróbuj ponownie."), true);
+      confirmPhrase.focus();
+    } finally {
+      confirm.disabled = false;
+    }
+  });
+  controller.signal.addEventListener("abort", () => confirming.close(), { once: true });
+
+  async function confirmed(action) {
+    try {
+      return await action();
+    } catch (e) {
+      if (e.code !== "passphrase" || controller.signal.aborted) throw e;
+      const answer = await askPassphrase();
+      // Another computer changed what this choice was about. Show that before applying anything.
+      if (answer === "changed") throw Object.assign(new Error(), { status: 409 });
+      return answer === "confirmed" ? action() : false;
+    }
+  }
+
   async function run(action, progress = t("Saving…", "Zapisuję…"), failure) {
     if (busy) return;
     clearTimeout(timer);
@@ -159,7 +214,7 @@ window.addEventListener("DOMContentLoaded", () => {
     try {
       // Finish the in-flight roster read before applying the user’s choice.
       if (polling) await polling;
-      if (!controller.signal.aborted) await action();
+      if (!controller.signal.aborted) await confirmed(action);
     } catch (e) {
       error = (typeof failure === "function" ? failure(e) : failure) || {
         400: t("Check the address and try again.", "Sprawdź adres i spróbuj ponownie."),
@@ -430,10 +485,12 @@ window.addEventListener("DOMContentLoaded", () => {
       if (!hosts.length) return message("status", t("Verify at least one host first.", "Najpierw zweryfikuj co najmniej jeden host."), true);
     }
     const key = fleetKey;
-    run(() => {
+    run(async () => {
       renderFleet();
       if (key !== fleetKey || get("unlock").disabled || sync.fleet) return;
-      return setup ? sync.setupFleet(passphrase, hosts, remember) : sync.unlockFleet(passphrase, remember);
+      await (setup ? sync.setupFleet(passphrase, hosts, remember) : sync.unlockFleet(passphrase, remember));
+      if (remember && sync.moving) error = t("Fleet is open, but this computer isn’t fully set up yet. If you restart it now, we’ll ask for the passphrase again.",
+        "Flota jest otwarta, ale konfiguracja tego komputera jeszcze trwa. Jeśli teraz uruchomisz przeglądarkę ponownie, zapytamy o frazę jeszcze raz.");
     }, setup ? t("Setting up Fleet…", "Konfiguruję Flotę…") : t("Unlocking Fleet…", "Odblokowuję Flotę…"), e => {
       if (e.code === "no-fleet-host") return t("No computer to connect yet", "Nie ma jeszcze komputera do połączenia");
       if (e.code === "stale-fleet") return t("Connect returned older Fleet settings than this browser last used. Your access hasn’t changed. Try again later.",
@@ -679,8 +736,8 @@ window.addEventListener("DOMContentLoaded", () => {
     const code = element("code", id);
     code.dir = "ltr";
     code.setAttribute("aria-label", "Host ID");
-    pairPanel.append(code, label, element("p", t("Your devices will get access the next time they unlock Fleet.",
-      "Twoje urządzenia uzyskają dostęp przy następnym odblokowaniu Floty.")));
+    pairPanel.append(code, label, element("p", t("Your other computers get access right away. On the web and phone, sign in again.",
+      "Twoje pozostałe komputery od razu dostaną dostęp. W przeglądarce internetowej i na telefonie zaloguj się ponownie.")));
     const browserHosts = new Map();
     if (services.includes("browser")) {
       pairPanel.append(element("p", t("Your installed Nostreka clients can view and control remote tabs. Choose which personal agent hosts can use them.",
@@ -705,7 +762,7 @@ window.addEventListener("DOMContentLoaded", () => {
         if (pairFleet?.owner !== fleet.owner || pairFleet.recipient !== fleet.recipient || !fleetHost(id)) return;
         pairPage(local ? t("Computer added", "Dodano komputer") :
           t("3 of 3 · Confirm on the other computer", "3 z 3 · Potwierdź na drugim komputerze"),
-          local ? t("Lock and unlock Fleet to connect to this computer.", "Zablokuj i odblokuj Flotę, żeby połączyć się z tym komputerem.")
+          local ? t("Your other computers can now connect to it.", "Pozostałe komputery mogą się już z nim łączyć.")
             : t("Paste the full Owner ID into the terminal and confirm there. Keep your passphrase here.",
               "Wklej cały Owner ID do terminala i tam potwierdź połączenie. Nie wpisuj tam swojej frazy."));
         pairPanel.querySelector("h2").append(" · ", element("bdi", privateName));
@@ -807,7 +864,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
   function saveRoles(fleet, selection) {
     run(() => sync.saveFleetRoles(fleet, selection), undefined, e => e.status === 409
-      ? t("Roles changed. Lock Fleet and unlock it again.", "Role się zmieniły. Zablokuj Flotę i odblokuj ją ponownie.") : "");
+      ? t("Roles changed on another computer. Check them and try again.", "Role zmieniły się na innym komputerze. Sprawdź je i spróbuj ponownie.") : "");
   }
 
   let reviewedFleet, reviewedHosts;
@@ -1520,8 +1577,10 @@ window.addEventListener("DOMContentLoaded", () => {
           `Usunąć komputer ${name} wraz ze wszystkimi urządzeniami i zatwierdzonymi przez nie operatorami? Pobrane dane pozostaną na komputerze.`), group, "computer:" + id);
       const actions = line(remove);
       actions.classList.add("end");
-      if (remove.disabled) actions.prepend(element("small", t("Keep a working manager and a sidebar reader. Remove readers from a manager with sidebar access.",
-        "Zachowaj działającego administratora i urządzenie z dostępem do kart. Usuwaj takie urządzenia z profilu administratora z dostępem do kart.")));
+      if (remove.disabled) actions.prepend(element("small", group.some(d => d.manager)
+        ? t("Fleet was set up here. Update Nostreka on this computer and unlock Fleet with the passphrase before removing it.",
+          "Tu skonfigurowano Flotę. Zanim usuniesz ten komputer, zaktualizuj na nim Nostrekę i odblokuj Flotę frazą.")
+        : t("Remove it from a computer without a protected space.", "Usuń go z komputera bez chronionej przestrzeni.")));
       body.append(actions);
     }
     details.append(body);
@@ -1633,7 +1692,7 @@ window.addEventListener("DOMContentLoaded", () => {
     renderRoleReview();
     const fleet = pairFleet;
     const devices = signedIn() ? [...sync.devices] : [];
-    // A non-manager's directory can omit valid pins. Only the manager's listing defines orphans.
+    // A host added a moment ago may not be in the directory listing yet.
     for (const host of fleet?.hosts ?? []) {
       if (!devices.some(d => d.id === host.id)) {
         const online = sync.services.some(r => r.host === host.id && fleet.onlineRoutes?.includes(r.id));
@@ -1696,7 +1755,7 @@ window.addEventListener("DOMContentLoaded", () => {
           (group.some(d => d.operator) ? "Host" : browserLabel);
         for (const d of group) names.set(d.id, name);
       }
-      const routes = [...sync.services, ...(sync.canApprove ? [] : fleet.roles?.routes ?? [])]
+      const routes = sync.services
         .filter(r => !fleet.unlistedHosts.some(h => h.id === r.host || h.id === r.device));
       renderStatus(names, devices, channels);
       for (const [id, group] of groups) list.append(computerRow(id, group, routes, names, editors));
@@ -1782,8 +1841,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if (sync.sidebar && !sync.pendingSidebar) return "resume";
     if (!sync.fleet || sync.fleet.recipient !== sync.identity.id) return "unlock";
     if (sync.pendingSidebar) return "merge";
-    if (sync.canApprove) return "start";
-    return sync.canJoinSidebar ? "allow" : "waiting";
+    return sync.canJoinSidebar ? "allow" : "start";
   }
 
   const sharedTabs = t(
@@ -1796,7 +1854,6 @@ window.addEventListener("DOMContentLoaded", () => {
     assignments: t("Check your host assignments in Fleet before syncing.", "Przed synchronizacją sprawdź przypisania hostów we Flocie."),
     unavailable: t("Sync is unavailable with the current host configuration.", "Obecna konfiguracja hostów nie pozwala na synchronizację."),
     unlock: t("Unlock Fleet to choose what to sync.", "Odblokuj Flotę, żeby wybrać dane do synchronizacji."),
-    waiting: t("The owner needs to start syncing tabs first.", "Najpierw właściciel musi włączyć synchronizację kart."),
     allow: t("This browser will get access to shared tabs. You can merge them later.",
       "Ta przeglądarka uzyska dostęp do wspólnych kart. Możesz je scalić później."),
     start: sharedTabs, merge: sharedTabs,
@@ -1842,8 +1899,8 @@ window.addEventListener("DOMContentLoaded", () => {
     message("grantHint", current !== "pause" ? "" : !sync.fleet
       ? t("Unlock Fleet to manage access.", "Odblokuj Flotę, żeby zarządzać dostępem.")
       : unavailable.length ? unavailable.join(" · ") + " — " + t(
-        "On the owner’s computer, enable this data in Sync and grant access in Fleet.",
-        "Na komputerze właściciela włącz te dane w Synchronizacji i nadaj dostęp we Flocie.") : "");
+        "Grant access in Fleet on a computer that already syncs this data.",
+        "Nadaj dostęp we Flocie na komputerze, który już synchronizuje te dane.") : "");
   }
 
   get("sidebar").addEventListener("click", event => {
@@ -2988,7 +3045,7 @@ window.addEventListener("DOMContentLoaded", () => {
         if (owner !== win() || !current() || document.hidden) return false;
         if (method === "guidanceOptions") return true;
         return method === "syncGuidance" || method === "unsyncGuidance" ? !get("syncPanel").hidden : !library.hidden;
-      });
+      }, confirmed);
     }
     if (remote && !access?.grant) {
       library.append(element("p", !access ? t("Unlock Fleet and connect to Tet home to edit the library.",

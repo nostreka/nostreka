@@ -509,7 +509,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
   }
   async function apply(list, pins, tetRouteId, directory, profile, root, personalHome) {
     const current = ++generation;
-    verified ??= pins;
+    verified = pins ?? verified;
     selected = verified?.tet?.routeId ?? tetRouteId;
     management.clear();
     for (const route of list) {

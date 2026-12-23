@@ -104,7 +104,7 @@
                 <input type="password" id="repeatPhrase" autocomplete="off" spellcheck="false"/>
               </div>
               <label class="choice"><input type="checkbox" id="rememberFleet" checked="checked" aria-describedby="rememberHint"/><span data-pl="Odblokowuj Flotę automatycznie na tym komputerze">Unlock Fleet automatically on this computer</span></label>
-              <p id="rememberHint" data-pl="Każdy, kto używa tego profilu, może zarządzać Flotą do czasu ponownego zablokowania.">Anyone using this profile can manage Fleet until you choose Lock Fleet.</p>
+              <p id="rememberHint" data-pl="Każdy, kto używa tego profilu, otworzy Teta, rozmowy i pliki. O frazę zapytamy ponownie przy zmianie dostępu.">Anyone using this profile can open Tet, conversations and files. We’ll ask for the passphrase again when access changes.</p>
               <button class="primary" id="unlock"></button>
             </div>
             <p id="blockHint" data-pl="Jeśli urządzenie trafiło w niepowołane ręce, zablokuj je na swoim koncie w ai.nos.re.">If a device falls into the wrong hands, block it in your account at ai.nos.re.</p>
@@ -278,5 +278,18 @@
       </article>
     </div>
   </main>
+  <dialog id="confirmAccess" aria-labelledby="confirmTitle" aria-describedby="confirmHint">
+    <form id="confirmForm">
+      <h2 id="confirmTitle" data-pl="Potwierdź zmianę dostępu">Confirm the access change</h2>
+      <p id="confirmHint" data-pl="Wpisz frazę Floty. Przez kolejne 30 minut nie zapytamy o nią ponownie.">Enter your Fleet passphrase. We won’t ask again for the next 30 minutes.</p>
+      <label for="confirmPhrase" data-pl="Fraza Floty">Fleet passphrase</label>
+      <input type="password" id="confirmPhrase" autocomplete="off" spellcheck="false"/>
+      <p id="confirmStatus" role="status"></p>
+      <div class="actions">
+        <button type="button" id="cancelConfirm" data-pl="Anuluj">Cancel</button>
+        <button id="confirm" class="primary" data-pl="Potwierdź">Confirm</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { sees } from "./library.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { WS_METHODS } from "@seszat/contracts";
 import { createSeszatClient } from "@seszat/sdk";
@@ -93,7 +94,11 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     : null;
   gitSources?.start();
   const timeZone = config.timeZone ?? config.quietHours?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const integrations = createIntegrations(config.integrations, { db, now, timeZone, changed, ...(builtins && { builtins }) });
+  const integrations = createIntegrations(config.integrations, { db, now, timeZone, changed, ...(builtins && { builtins }),
+    seesPersonal(id) {
+      const spaces = lib.spaces(), space = spaces.find(row => row.id === id), personal = spaces.find(row => row.id === "personal");
+      return !!space && !!personal && sees(space, personal);
+    } });
   const kata = tasks ? createKata(tasks) : null;
   const taskReviews = kata && createTaskReviews(db, { home, kata, spaces: lib.spaces, changed });
   const localTime = new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "full", timeStyle: "long" });
@@ -240,8 +245,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
 
   function invalidationDigest(s) {
     const spaces = lib.spaces()
-      .map(({ id, name, archived, seesOthers, visibleToOthers }) =>
-        [id, name, Boolean(archived), Boolean(seesOthers), Boolean(visibleToOthers)])
+      .map(({ id, name, archived, seesOthers, visibleToOthers, parentId }) =>
+        [id, name, Boolean(archived), Boolean(seesOthers), Boolean(visibleToOthers), ...(parentId ? [parentId] : [])])
       .sort((a, b) => a[0].localeCompare(b[0]));
     const activeSpaceIds = spaces.filter(([, , archived]) => !archived).map(([id]) => id);
     if (!activeSpaceIds.includes(s)) activeSpaceIds.push(s);
@@ -816,7 +821,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       call("startWork", s, { targetEnvironmentId: environmentId, text, files: [], commandId, requireResult: true, onReserved }, signal),
     // A work host known to predate matters cannot take a write. One not seen yet may still be current.
     supports: id => id === home.environmentId || work.list().find(row => row.environmentId === id)?.result !== false,
-    jobInSpace: (s, ref) => lib.spaceOf(ref) === s && spaceExists(s),
+    jobInSpace: (s, ref) => lib.spaceOf(ref) === s && spaceExists(s), keep: lib.keep,
     dormant: s => !!lib.spaces().find(space => space.id === s)?.archived,
     backgroundWork,
     settings: s => ({ ...skills.snapshot(s).context, memory: pages.view(s).pages }), updateWake: () => watches.updateWake(),
@@ -1625,8 +1630,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         const spaces = lib.spaces();
         const reader = spaces.find(space => space.id === s && !space.archived);
         const source = spaces.find(space => space.id === action.spaceId);
-        return granted(home) && !!reader && !!source &&
-          (source.id === s || (!!reader.seesOthers && !!source.visibleToOthers));
+        return granted(home) && !!reader && !!source && sees(reader, source);
       };
       if (!action || !allowed()) fail(404, "This action is unavailable here.");
       try {

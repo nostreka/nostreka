@@ -2,6 +2,8 @@
 
 ## Sections
 
+# Shown under the title of each section
+nostreka-scope-browser = Applies to this browser.
 nostreka-computers = Computers
 nostreka-browsing = Browsing
 nostreka-general = General
@@ -50,11 +52,9 @@ nostreka-continue =
     .label = Continue where you left off
 nostreka-translate =
     .label = Translate web pages
-nostreka-import-browsers =
-    .label = From Chrome, Firefox or another browser
-nostreka-import-zen-profile =
-    .label = From Zen
-    .description = Sidebar, bookmarks and history
+nostreka-import =
+    .label = Import browser data…
+    .description = From Chrome, Firefox, Zen or another browser
 
 ## Appearance
 

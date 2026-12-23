@@ -18,12 +18,12 @@ const locale = pl ? "pl" : "en";
 const t = (english, polish) => pl ? polish : english;
 const collections = { bookmarks: t("Bookmarks", "Zakładki"), history: t("Browsing history", "Historia przeglądania") };
 const serviceNames = {
-  host: t("Conversations and agents", "Rozmowy i agenci"), tet: "Tet",
+  host: t("Threads and agents", "Wątki i agenci"), tet: "Tet",
   tools: t("Tools for Tet", "Narzędzia dla Teta"),
   browser: t("Remote browser", "Zdalna przeglądarka"),
   storage: t("Space files", "Pliki Spaces"),
   peer: t("Links between computers", "Połączenia między komputerami"),
-  manage: t("Host management", "Zarządzanie komputerem"),
+  manage: t("Computer management", "Zarządzanie komputerem"),
   guidance: t("Sync Rules, Skills and Tasks with Tet home",
       "Synchronizuj Zasady, Umiejętności i Zadania z domem Teta"),
 };
@@ -86,12 +86,40 @@ export const sections = {
   storage: t("Threads & storage", "Wątki i miejsce na dysku"),
   computer: t("This computer & Sync", "Ten komputer i Sync"),
 };
+// What a section applies to. It stands under the title.
+const chosen = t("Applies to the computer you choose.", "Dotyczy wybranego komputera.");
+const scopes = {
+  integrations: t("Applies to Tet on all your computers.", "Dotyczy Teta na wszystkich Twoich komputerach."),
+  fleet: t("Applies to all your computers and sessions.", "Dotyczy wszystkich Twoich komputerów i sesji."),
+  providers: t("Applies to the computer you choose. Each one signs in separately.",
+    "Dotyczy wybranego komputera. Każdy loguje się osobno."),
+  usage: t("Limits from all your computers, usage from the one you choose.",
+    "Limity ze wszystkich Twoich komputerów, zużycie z wybranego."),
+  models: t("Applies to all your computers, except those with their own choice.",
+    "Dotyczy wszystkich Twoich komputerów oprócz tych z własnym wyborem."),
+  guidance: t("Applies to Tet and the computers that sync with it.", "Dotyczy Teta i komputerów, które się z nim synchronizują."),
+  mcp: chosen,
+  scheduled: t("Tasks from all your computers.", "Zadania ze wszystkich Twoich komputerów."),
+  dictation: t("Applies to the computer you choose. The microphone applies to this browser.",
+    "Dotyczy wybranego komputera. Mikrofon dotyczy tej przeglądarki."),
+  storage: chosen,
+  computer: t("Applies to this computer and this browser.", "Dotyczy tego komputera i tej przeglądarki."),
+};
 export const viewOf = id => "pane" + id[0].toUpperCase() + id.slice(1);
 
-export function start() {
+export function start(mark) {
   const controller = new AbortController();
   const panels = Object.keys(sections).map(id => get("panel-" + id));
-  for (const [id, label] of Object.entries(sections)) get("panel-" + id).querySelector("h1").textContent = label;
+  for (const [id, label] of Object.entries(sections)) {
+    const title = get("panel-" + id).querySelector("h1");
+    title.textContent = label;
+    const scope = element("div");
+    scope.className = "scope";
+    // A search for "computer" should find settings, not every section by this line.
+    scope.dataset.hiddenFromSearch = true;
+    scope.append(element("p", scopes[id]));
+    (title.closest("header") ?? title).after(scope);
+  }
   // The page hides whatever it does not know among its sections, so these two live elsewhere.
   document.body.append(get("confirmAccess"));
   panels[0].prepend(get("status"));
@@ -114,6 +142,7 @@ export function start() {
     denied: t("Access was removed. Disconnect before signing in again.", "Cofnięto dostęp. Odłącz komputer przed ponownym logowaniem."),
     full: t("The shared data is too large for this Connect server.", "Udostępniane dane przekraczają limit serwera Connect."),
     upgrade: t("Update Nostreka to sync this account. Your local changes are saved.", "Zaktualizuj Nostrekę, żeby synchronizować to konto. Lokalne zmiany są zapisane."),
+    failed: t("Something went wrong with Connect. We’ll keep trying.", "Coś poszło nie tak z Connect. Będziemy próbować dalej."),
     limited: t("Connect reached a limit. Your changes stay on this computer and sync will retry.", "Osiągnięto limit Connect. Zmiany pozostaną na tym komputerze do kolejnej próby synchronizacji."),
   };
   let step = "sign-in";
@@ -186,7 +215,6 @@ export function start() {
     const passphrase = confirmPhrase.value;
     const confirm = get("confirm");
     if (!passphrase.trim() || confirm.disabled) return confirmPhrase.focus();
-    confirmPhrase.value = "";
     confirm.disabled = true;
     message("confirmStatus", t("Checking…", "Sprawdzam…"));
     try {
@@ -198,7 +226,7 @@ export function start() {
         ? t("Passphrase doesn’t match. Try again.", "Fraza nie pasuje. Spróbuj ponownie.")
         : t("Couldn’t check the passphrase. Check your connection and try again.",
           "Nie udało się sprawdzić frazy. Sprawdź połączenie i spróbuj ponownie."), true);
-      confirmPhrase.focus();
+      confirmPhrase.select();
     } finally {
       confirm.disabled = false;
     }
@@ -252,14 +280,12 @@ export function start() {
     Nostreka.openSettingsLink(win(), kind);
   }
 
-  const origin = Services.prefs.getStringPref("nostreka.connect.origin", "").trim();
-  get("name").value = Services.appinfo.OS === "Darwin" ? "Mac" : "Linux";
+  const origin = Services.prefs.getStringPref("nostreka.connect.origin", "").trim() || "https://ai.nos.re";
+  const system = Services.appinfo.OS === "Darwin" ? "macOS" : "Linux";
+  const hostname = Services.dns.myHostName.split(".")[0].slice(0, 60);
+  get("name").value = hostname && hostname !== "localhost" ? hostname : system;
   message("defaultOrigin", origin);
-  if (!origin) {
-    get("custom").querySelector("summary").hidden = true;
-    get("custom").open = true;
-    get("defaultOrigin").hidden = true;
-  } else get("custom").addEventListener("toggle", () => {
+  get("custom").addEventListener("toggle", () => {
     get("defaultOrigin").hidden = get("custom").open;
     if (get("custom").open) get("server").focus();
   });
@@ -305,8 +331,8 @@ export function start() {
     message("ownId", get("identity").hidden ? "" : owner);
     get("disconnect").disabled = !sync.canDisconnect;
     const pending = sync.fleet && sync.pendingRevocations + sync.services.filter(r => r.pending).length;
-    message("revocations", pending ? t(`Pending revocations (${pending}). Keep the issuing hosts online until cleanup finishes.`,
-      `Trwa cofanie dostępu (${pending}). Pozostaw hosty, które go przyznały, online do zakończenia operacji.`) : "");
+    message("revocations", pending ? t(`Pending revocations (${pending}). Keep the computers that issued it online until cleanup finishes.`,
+      `Trwa cofanie dostępu (${pending}). Pozostaw komputery, które go przyznały, online do zakończenia operacji.`) : "");
   }
 
   get("disconnect").addEventListener("click", () => {
@@ -359,10 +385,10 @@ export function start() {
     syncNotes.clear();
     panel.replaceChildren();
     panel.hidden = true;
-    message("guidanceHint", !fleet ? t("Connect and unlock Fleet to sync with other hosts.",
-      "Połącz się i odblokuj Flotę, żeby synchronizować z innymi hostami.") :
-      t("Pair a supported host in Fleet and let Tet run agents there.",
-        "Dodaj obsługiwany host we Flocie i zezwól Tetowi na uruchamianie tam agentów."));
+    message("guidanceHint", !fleet ? t("Connect and unlock Fleet to sync with other computers.",
+      "Połącz się i odblokuj Flotę, żeby synchronizować z innymi komputerami.") :
+      t("Pair a supported computer in Fleet and let Tet run agents there.",
+        "Dodaj obsługiwany komputer we Flocie i zezwól Tetowi na uruchamianie tam agentów."));
     if (!source || !homeEnvironmentId || get("syncPanel").hidden) return;
     const { syncHosts, syncGrants } = options;
     for (const grant of syncGrants) {
@@ -463,10 +489,10 @@ export function start() {
         check.autocomplete = name.autocomplete = "off";
         check.spellcheck = false;
         name.maxLength = 60;
-        const label = element("label", t(`Full host ID · ${id.slice(0, 12)}…`,
-            `Pełny identyfikator hosta · ${id.slice(0, 12)}…`));
+        const label = element("label", t(`Full Host ID · ${id.slice(0, 12)}…`,
+            `Pełny Host ID · ${id.slice(0, 12)}…`));
         label.append(check);
-        const title = element("label", t("Private host name", "Prywatna nazwa hosta"));
+        const title = element("label", t("Private computer name", "Prywatna nazwa komputera"));
         title.append(name);
         get("fleetHosts").append(label, element("p", services.map(s => serviceNames[s]).join(" · ")), title);
         pins.push({ id, services, check, name });
@@ -475,11 +501,10 @@ export function start() {
     get("unlock").disabled = !id || (!!pollError && !sync.canUnlockLocal) || (setup && !pins.length);
   }
 
-  get("unlock").addEventListener("click", () => {
+  get("unlock").addEventListener("click", async () => {
     const setup = !get("fleetSetup").hidden;
     const passphrase = get("passphrase").value;
     const repeat = get("repeatPhrase").value;
-    clearPassphrase();
     if (!passphrase.trim()) return get("passphrase").focus();
     const remember = get("rememberFleet").checked;
     const hosts = [];
@@ -490,26 +515,28 @@ export function start() {
       for (const { id, services, check, name } of pins) {
         if (!check.value && !name.value.trim()) continue;
         if (check.value.trim() !== id || !name.value.trim()) {
-          return message("status", t("Check the full host ID and enter a private name.", "Sprawdź pełny identyfikator hosta i wpisz prywatną nazwę."), true);
+          return message("status", t("Check the full Host ID and enter a private name.", "Sprawdź pełny Host ID i wpisz prywatną nazwę."), true);
         }
         hosts.push({ id, name: name.value.trim(), services });
       }
-      if (!hosts.length) return message("status", t("Verify at least one host first.", "Najpierw zweryfikuj co najmniej jeden host."), true);
+      if (!hosts.length) return message("status", t("Verify at least one computer first.", "Najpierw zweryfikuj co najmniej jeden komputer."), true);
     }
     const key = fleetKey;
-    run(async () => {
+    await run(async () => {
       renderFleet();
       if (key !== fleetKey || get("unlock").disabled || sync.fleet) return;
       await (setup ? sync.setupFleet(passphrase, hosts, remember) : sync.unlockFleet(passphrase, remember));
+      clearPassphrase();
       if (remember && sync.moving) error = t("Fleet is open, but this computer isn’t fully set up yet. If you restart it now, we’ll ask for the passphrase again.",
         "Flota jest otwarta, ale konfiguracja tego komputera jeszcze trwa. Jeśli teraz uruchomisz przeglądarkę ponownie, zapytamy o frazę jeszcze raz.");
     }, setup ? t("Setting up Fleet…", "Konfiguruję Flotę…") : t("Unlocking Fleet…", "Odblokowuję Flotę…"), e => {
       if (e.code === "no-fleet-host") return t("No computer to connect yet", "Nie ma jeszcze komputera do połączenia");
       if (e.code === "stale-fleet") return t("Connect returned older Fleet settings than this browser last used. Your access hasn’t changed. Try again later.",
         "Connect zwrócił starsze ustawienia Floty niż ostatnio używane w tej przeglądarce. Dostęp się nie zmienił. Spróbuj ponownie później.");
-      return setup ? t("Couldn’t set up Fleet. Check your hosts and connection.", "Nie udało się skonfigurować Floty. Sprawdź hosty i połączenie.")
+      return setup ? t("Couldn’t set up Fleet. Check your computers and connection.", "Nie udało się skonfigurować Floty. Sprawdź komputery i połączenie.")
         : t("Couldn’t unlock Fleet. Check your passphrase and connection.", "Nie udało się odblokować Floty. Sprawdź frazę i połączenie.");
     });
+    if (get("passphrase").value) get("passphrase").select();
   });
   get("lock").addEventListener("click", () => {
     const locking = sync.lockFleet();
@@ -592,14 +619,14 @@ export function start() {
       return t("Pairing expired. Cancel and start again.", "Parowanie wygasło. Anuluj je i zacznij ponownie.");
     }
     if (e.status === 409) {
-      return t("The host list changed. Lock Fleet and unlock it again.",
-        "Lista hostów się zmieniła. Zablokuj Flotę i odblokuj ją ponownie.");
+      return t("The list of computers changed. Lock Fleet and unlock it again.",
+        "Lista komputerów się zmieniła. Zablokuj Flotę i odblokuj ją ponownie.");
     }
     if (e.status === 403) {
-      return t("Access denied or host key changed. Verify the host before trying again.",
-        "Brak dostępu lub inny klucz. Sprawdź tożsamość hosta przed kolejną próbą.");
+      return t("Access denied or the computer’s key changed. Verify the computer before trying again.",
+        "Brak dostępu lub inny klucz. Sprawdź tożsamość komputera przed kolejną próbą.");
     }
-    return t("Couldn’t pair. Check the connection and whether the host is already linked.",
+    return t("Couldn’t pair. Check the connection and whether the computer is already linked.",
       "Nie udało się połączyć. Sprawdź połączenie i czy komputer nie jest już dodany.");
   }
 
@@ -681,7 +708,7 @@ export function start() {
   function terminal(browser = false) {
     pairPage(browser ? t("1 of 3 · Pair a remote browser", "1 z 3 · Połącz zdalną przeglądarkę")
       : t("1 of 3 · Get the Host ID", "1 z 3 · Skopiuj Host ID"),
-      t("Run this on the host computer and sign in. Paste the full Host ID from its terminal here.",
+      t("Run this on the other computer and sign in. Paste the full Host ID from its terminal here.",
         "Na wybranym komputerze uruchom polecenie i zaloguj się. Wklej tutaj pełny Host ID z terminala."));
     const origin = "'" + sync.origin.replaceAll("'", "'\\''") + "'";
     const role = browser ? " --role browser" : "";
@@ -699,8 +726,8 @@ export function start() {
       element("p", browser
         ? t("Append --always-on to keep the browser running after logout.",
           "Dopisz --always-on, jeśli przeglądarka ma działać po wylogowaniu z Linuksa.")
-        : t("Append --role agent for a host only or --role tet for a dedicated Tet home.",
-          "Dopisz --role agent, jeśli komputer ma być tylko hostem, albo --role tet, jeśli ma być osobnym domem Teta.")),
+        : t("Append --role agent for threads and agents only or --role tet for a dedicated Tet home.",
+          "Dopisz --role agent, jeśli komputer ma służyć tylko do wątków i agentów, albo --role tet, jeśli ma być osobnym domem Teta.")),
       element("p", browser ? t("Pair an installed remote browser", "Połącz zainstalowaną zdalną przeglądarkę")
         : t("Pair an existing Nostreka AI installation", "Parowanie zainstalowanej wersji Nostreka AI")),
       element("code", (browser ? "nostreka-ai-browser pair" : "nostreka-ai connect pair") + " --origin " + origin));
@@ -752,7 +779,7 @@ export function start() {
       "Twoje pozostałe komputery od razu dostaną dostęp. W przeglądarce internetowej i na telefonie zaloguj się ponownie.")));
     const browserHosts = new Map();
     if (services.includes("browser")) {
-      pairPanel.append(element("p", t("Your installed Nostreka clients can view and control remote tabs. Choose which personal agent hosts can use them.",
+      pairPanel.append(element("p", t("Your installed Nostreka clients can view and control remote tabs. Choose which of your computers’ agents can use them.",
         "W zainstalowanej Nostrece możesz oglądać i przejmować zdalne karty. Wybierz, z których komputerów agenci mogą ich używać.")));
       if (!fleet.hosts.some(h => h.services.includes("browser"))) {
         for (const host of fleet.hosts.filter(h => h.services.includes("host") && !fleet.devices[h.id]?.household)) {
@@ -825,11 +852,11 @@ export function start() {
       renderRequests();
       if (!selected || selected !== request || get("approve").disabled) return;
       return sync.approve(selected.id, { trustOperator: true, phrase: selected.phrase });
-    }, t("Trusting operator…", "Zatwierdzam operatora…"), t("Couldn’t trust the operator. Check the request and host connection.", "Nie udało się zatwierdzić operatora. Sprawdź prośbę i połączenie z hostem."));
+    }, t("Trusting operator…", "Zatwierdzam operatora…"), t("Couldn’t trust the operator. Check the request and the connection to that computer.", "Nie udało się zatwierdzić operatora. Sprawdź prośbę i połączenie z tym komputerem."));
   });
 
-  const storageAccess = t("Hosts running Tet, conversations or tools can read and write Space files on all storage hosts.",
-    "Hosty obsługujące Teta, rozmowy lub narzędzia mogą czytać i zapisywać pliki Spaces na wszystkich hostach z magazynem plików.");
+  const storageAccess = t("Computers running Tet, threads or tools can read and write Space files on all computers that store them.",
+    "Komputery obsługujące Teta, wątki lub narzędzia mogą czytać i zapisywać pliki Spaces na wszystkich komputerach, które je przechowują.");
 
   const browserHere = t("Agents can use the remote browser", "Agenci mogą korzystać ze zdalnej przeglądarki");
   const agentsHere = t("Tet may run agents here", "Tet może tu uruchamiać agentów");
@@ -906,8 +933,8 @@ export function start() {
       panel.append(list, line(accept, button(t("Keep separate", "Nie łącz"), () => decide(false))));
     }
     if (fleet?.roles?.error) {
-      panel.append(element("p", t("Couldn’t apply host access. Lock Fleet and unlock it again.",
-        "Nie udało się zastosować uprawnień hostów. Zablokuj Flotę i odblokuj ją ponownie.")));
+      panel.append(element("p", t("Couldn’t apply access to computers. Lock Fleet and unlock it again.",
+        "Nie udało się zastosować uprawnień komputerów. Zablokuj Flotę i odblokuj ją ponownie.")));
     }
     if (!proposal || !fleet.hosts.some(h => !h.roles)) return;
     panel.append(element("h2", t("Confirm computer roles", "Potwierdź role komputerów")),
@@ -949,8 +976,8 @@ export function start() {
       const storage = new Intl.ListFormat(locale).format(stores);
       const section = element("section");
       section.append(element("strong", serviceNames.storage + " · " + storage),
-        element("p", t(`Computers running Tet, conversations or tools can read and write Space files on ${storage}.`,
-          `Komputery obsługujące Teta, rozmowy lub narzędzia mogą odczytywać i zapisywać pliki Spaces na ${storage}.`)));
+        element("p", t(`Computers running Tet, threads or tools can read and write Space files on ${storage}.`,
+          `Komputery obsługujące Teta, wątki lub narzędzia mogą odczytywać i zapisywać pliki Spaces na ${storage}.`)));
       panel.append(section);
     }
     panel.append(confirm);
@@ -1058,7 +1085,7 @@ export function start() {
     }
     const operators = group.filter(d => d.operator);
     for (const [index, device] of operators.entries()) {
-      const label = operators.length > 1 ? privateName(device) || t(`Host ${index + 1}`, `Host ${index + 1}`) : "";
+      const label = operators.length > 1 ? privateName(device) || t(`Installation ${index + 1}`, `Instalacja ${index + 1}`) : "";
       if (fleetHost(device.id)?.services.includes("browser")) {
         browserRow(body, details, device, label || names.get(device.id));
       } else releaseRow(body, details, device, names.get(device.id), label);
@@ -1100,6 +1127,8 @@ export function start() {
     return revoke;
   }
 
+  // Only computers with one of these roles measure their load.
+  const measured = ["host", "tet", "storage"];
   function showReading({ status, meters }, sample) {
     meters.replaceChildren(t("No reading", "Brak pomiaru"));
     if (!sample) {
@@ -1136,15 +1165,15 @@ export function start() {
     const node = get("rollout");
     node.replaceChildren();
     node.classList.remove("error");
-    if (rollout === null) message("rollout", t("Couldn’t check host updates. Retrying…",
-      "Nie udało się sprawdzić aktualizacji hostów. Ponawiam próbę…"), true);
+    if (rollout === null) message("rollout", t("Couldn’t check updates on your computers. Retrying…",
+      "Nie udało się sprawdzić aktualizacji komputerów. Ponawiam próbę…"), true);
     if (!rollout) return;
     const { holder, busy, failures, failedBuilds } = rollout;
-    const host = id => releases.get(id)?.name || t("Another host", "Inny host");
+    const host = id => releases.get(id)?.name || t("Another computer", "Inny komputer");
     node.append(holder
       ? t(`${host(holder.id)} is updating to build ${holder.build}`, `${host(holder.id)} aktualizuje się do wersji ${holder.build}`) +
         (holder.online ? "" : t(" (offline)", " (offline)"))
-      : busy ? t("A host is updating", "Trwa aktualizacja hosta") : t("No updates in progress", "Brak trwających aktualizacji"));
+      : busy ? t("A computer is updating", "Trwa aktualizacja komputera") : t("No updates in progress", "Brak trwających aktualizacji"));
     if (failedBuilds?.length) {
       const failed = element("span", t("Failed builds: ", "Nieudane wersje: ") + failedBuilds.map(build => {
         const name = releases.get(failures?.find(f => f.build === build)?.device)?.name;
@@ -1173,12 +1202,12 @@ export function start() {
   const noRollbackTarget = "Nothing to roll back: no armed release and no previous release.";
   function updateReason(reason) {
     switch (reason) {
-      case "live-tabs": return t("Waiting for tabs to close", "Oczekiwanie na zamknięcie kart");
+      case "live-tabs": return t("Waiting until the open tabs are unused", "Oczekiwanie, aż nikt nie będzie używać otwartych kart");
       case "worker-unavailable": return t("Browser unavailable", "Przeglądarka niedostępna");
       case "incompatible-runtime": return t("Waiting for a compatible runtime", "Oczekiwanie na zgodne środowisko");
       case "No newer compatible release is available.": return t(reason, "Brak nowszej zgodnej wersji.");
       case "This host has no service registered by setup.":
-        return t(reason, "Na tym hoście nie zarejestrowano usługi.");
+        return t("This computer has no service registered by setup.", "Na tym komputerze nie zarejestrowano usługi.");
       case "A rollback is pending.":
         return t(reason, "Trwa przywracanie poprzedniej wersji.");
       case "An update attempt is in progress. Wait for its confirmation or roll it back.":
@@ -1189,9 +1218,10 @@ export function start() {
         return t(reason, "Nie ma nowszej wersji.");
     }
     const failed = /^Build (\d+) failed on another host\. Waiting for a newer release\.$/.exec(reason);
-    if (failed) return t(reason, `Wersja ${failed[1]} zawiodła na innym hoście. Oczekiwanie na nowszą wersję.`);
+    if (failed) return t(`Build ${failed[1]} failed on another computer. Waiting for a newer release.`,
+      `Wersja ${failed[1]} zawiodła na innym komputerze. Oczekiwanie na nowszą wersję.`);
     if (/^Build \d+ waits for the update slot, which another host holds\.$/.test(reason)) {
-      return t("Waiting for another host to finish updating", "Oczekiwanie na zakończenie aktualizacji innego hosta");
+      return t("Waiting for another computer to finish updating", "Oczekiwanie na zakończenie aktualizacji innego komputera");
     }
     const switched = /^Switched back from build (\d+) to build (\d+)\.$/.exec(reason);
     if (switched) return t(reason, `Przywrócono wersję ${switched[2]} zamiast ${switched[1]}.`);
@@ -1384,8 +1414,8 @@ export function start() {
           state.status?.registered && (operation !== "now" || canUpdateNow(state.status));
         if (!available()) return;
         const target = label ? `${computer} (${label})` : computer;
-        if (operation === "rollback" && !window.confirm(t(`Roll back the host on ${target}? The host will restart.`,
-          `Cofnąć aktualizację hosta na komputerze ${target}? Host uruchomi się ponownie.`))) return;
+        if (operation === "rollback" && !window.confirm(t(`Roll back Nostreka AI on ${target}? It will restart.`,
+          `Cofnąć aktualizację Nostreka AI na komputerze ${target}? Uruchomi się ponownie.`))) return;
         if (!available()) return;
         state.pending = true;
         state.error = false;
@@ -1401,7 +1431,7 @@ export function start() {
             : t("Update requested", "Zlecono aktualizację");
         } catch {
           state.error = true;
-          state.notice = t("Couldn’t confirm the request. Check the host’s status.", "Nie udało się potwierdzić żądania. Sprawdź stan hosta.");
+          state.notice = t("Couldn’t confirm the request. Check the computer’s status.", "Nie udało się potwierdzić żądania. Sprawdź stan komputera.");
         } finally {
           state.pending = false;
           state.render();
@@ -1474,7 +1504,8 @@ export function start() {
   function deviceEditor(id, name, kind) {
     const box = element("div");
     box.className = "actions device-editor";
-    const edit = button(t("Edit name and type", "Zmień nazwę i typ"), () => {
+    box.dataset.id = id;
+    const edit = button(t("Rename", "Zmień nazwę"), () => {
       const input = element("input");
       input.type = "text";
       input.autocomplete = "off";
@@ -1523,9 +1554,10 @@ export function start() {
     const active = devices.filter(d => !d.blocked);
     const known = active.filter(d => d.online !== undefined);
     const online = known.some(d => d.online);
-    const state = !active.length ? t("Blocked", "Zablokowano") : online ? "Online" :
-      known.length ? "Offline" : t("Unknown", "Brak danych");
+    // Connect tracks the presence of hosts, not of browsers.
+    const state = !active.length ? t("Blocked", "Zablokowano") : online ? "Online" : known.length ? "Offline" : "";
     const badge = element("small", state);
+    badge.hidden = !state;
     badge.className = online ? "online" : "offline";
     return badge;
   }
@@ -1552,17 +1584,16 @@ export function start() {
     return remove;
   }
 
-  function deviceDetails(device, routes, editors) {
+  function deviceDetails(device, routes, editors, renamed) {
     const { id, operator, blocked, here, manager, sidebar } = device;
     const kind = device.kind ?? pairFleet.devices[id]?.kind ?? (operator ? "host" : "browser");
     const name = privateName(device);
     const roles = [deviceKinds[kind], operator && "Operator", manager && t("Manage devices", "Zarządzanie urządzeniami"),
       sidebar && t("Tab access", "Dostęp do kart"), ...(fleetHost(id)?.services ?? []).map(s => serviceNames[s])];
     const box = element("div");
-    box.dataset.id = id;
     box.append(line(info(name || deviceKinds[kind], roles.filter(Boolean).join(" · ")), deviceState([device])), element("code", id));
     if (device.unlisted) return box;
-    if (!blocked) box.append(editors.get(id) ?? deviceEditor(id, name, kind));
+    if (!blocked && id !== renamed) box.append(editors.get(id) ?? deviceEditor(id, name, kind));
     for (const route of routes) {
       if (route.device !== id && route.host !== id) continue;
       const peer = deviceName(route.device === id ? route.host : route.device);
@@ -1592,8 +1623,10 @@ export function start() {
     const here = group.some(d => d.here);
     const name = names.get(group[0].id);
     const meta = fleet.devices[id];
+    const unnamed = browser && !meta?.name && !group.some(privateName);
     const roles = [
-      browser && (browser.kind === "mobile" ? deviceKinds.mobile : browserLabel),
+      unnamed ? here ? system : t("No name yet", "Jeszcze bez nazwy") :
+        browser && (browser.kind === "mobile" ? deviceKinds.mobile : browserLabel),
       services.has("host") && t("Runs agents", "Uruchamia agentów"),
       hosts.some(h => h.roles?.home) && tetHome,
       services.has("tools") && !services.has("host") && serviceNames.tools,
@@ -1607,12 +1640,18 @@ export function start() {
       tag.className = "tag";
       title.firstChild.append(tag);
     }
-    const meters = element("small", t("No reading", "Brak pomiaru"));
+    const measures = hosts.some(h => h.services.some(s => measured.includes(s)));
+    const meters = element("small", measures ? t("No reading", "Brak pomiaru") : "");
     meters.className = "load";
     const kind = here ? "computer" : browser ? browser.kind || "browser" : services.has("storage") ? "storage" : "fleet";
     const details = disclosure(id, icon(kind), title, deviceState(group), meters);
     const body = element("div");
     body.className = "detail";
+    const main = group.find(d => d.id === id) ?? browser ?? group[0];
+    if (unnamed && !here) body.append(element("p", t("Connect knows only the ID of this browser. Give it a name here, or unlock Fleet there with the passphrase.",
+      "Connect zna tylko identyfikator tej przeglądarki. Nadaj jej nazwę tutaj albo odblokuj na niej Flotę frazą.")));
+    if (!main.blocked && !main.unlisted) body.append(editors.get(main.id) ??
+      deviceEditor(main.id, unnamed ? "" : name, main.kind ?? fleet.devices[main.id]?.kind ?? (main.operator ? "host" : "browser")));
     const peerNotes = new Map();
     accessRows(body, details, group, routes, names, peerNotes);
     if ((meta || browser) && !group.every(d => d.blocked)) {
@@ -1629,10 +1668,10 @@ export function start() {
     }
     if (browser) browserSync(browser, body);
     const tech = disclosure("tech-" + id, technical);
-    for (const device of group) tech.append(deviceDetails(device, routes, editors));
+    for (const device of group) tech.append(deviceDetails(device, routes, editors, main.id));
     body.append(tech);
     const load = sync.services.filter(r => r.device === fleet.recipient && !r.pending &&
-      ["host", "tet", "storage"].includes(r.service) && group.some(d => d.id === r.host && !d.blocked && d.online !== false));
+      measured.includes(r.service) && group.some(d => d.id === r.host && !d.blocked && d.online !== false));
     if (load.length && !offline() && !sync.routeError) {
       const status = element("small", t("Waiting for a reading…", "Czekam na pomiar…"));
       tech.append(status);
@@ -1664,7 +1703,7 @@ export function start() {
       const hosts = fleet.hosts.filter(h => h.services.includes(service) &&
         (service !== "tet" || !h.roles || h.roles.home));
       const caption = [...new Set(hosts.map(h => names.get(h.id)))].join(", ");
-      const box = info(serviceNames[service], caption || t("No host", "Brak hosta"));
+      const box = info(serviceNames[service], caption || t("No computer", "Brak komputera"));
       let working = 0;
       for (const host of hosts) {
         const device = devices.find(d => d.id === host.id);
@@ -1676,7 +1715,7 @@ export function start() {
             (!channel || channel.ready && !channel.denied)) working++;
       }
       const ok = working && working === hosts.length;
-      const state = ok ? t("Working", "Działa") : working ? t("Partially available", "Działa częściowo") :
+      const state = ok ? t("Available", "Dostępne") : working ? t("Partially available", "Częściowo dostępne") :
         hosts.length ? t("Unavailable", "Niedostępne") : t("Not set up", "Nie skonfigurowano");
       const status = element("small", state);
       status.prepend(icon(ok ? "ok" : "warning"));
@@ -1733,16 +1772,16 @@ export function start() {
   function renderMissing() {
     for (const host of pairFleet.unlistedHosts) {
       const title = info(host.name + " · " + t("Missing from Connect", "Brak w Connect"),
-        t("Fleet still has this host’s saved ID. Removing it won’t affect other computers.",
-          "Flota wciąż ma zapisany identyfikator tego hosta. Jego usunięcie nie wpłynie na inne komputery."));
+        t("Fleet still has this computer’s saved ID. Removing it won’t affect other computers.",
+          "Flota wciąż ma zapisany identyfikator tego komputera. Jego usunięcie nie wpłynie na inne komputery."));
       const tech = disclosure("missing-" + host.id, technical);
       tech.append(element("code", host.id));
       title.append(tech);
       const row = line(icon("warning"), title);
       if (sync.canApprove) {
         const remove = button(t("Remove", "Usuń"), () => {
-          if (window.confirm(t(`Remove the saved ID for ${host.name}? If this host returns, you’ll need to pair it again.`,
-            `Usunąć zapisany identyfikator hosta ${host.name}? Jeśli host wróci, trzeba będzie ponownie go sparować.`))) {
+          if (window.confirm(t(`Remove the saved ID for ${host.name}? If this computer returns, you’ll need to pair it again.`,
+            `Usunąć zapisany identyfikator komputera ${host.name}? Jeśli komputer wróci, trzeba będzie ponownie go sparować.`))) {
             run(() => sync.removeUnlistedHost(host.id));
           }
         });
@@ -1819,7 +1858,7 @@ export function start() {
       const names = new Map(sessions.map(d => [d.id, privateName(d) || t("Session", "Sesja")]));
       for (const [id, group] of groups) {
         const name = fleet.devices[id]?.name || group.map(privateName).find(Boolean) ||
-          (group.some(d => d.operator) ? "Host" : browserLabel);
+          (group.some(d => d.operator) ? "Host" : browserLabel + " · " + id.slice(0, 6));
         for (const d of group) names.set(d.id, name);
       }
       const routes = sync.services
@@ -1871,9 +1910,9 @@ export function start() {
       undo: t("Cancel change", "Anuluj zmianę"),
     }[action]);
     message("assignmentHint", {
-      check: t("Link your assigned hosts and Tet home first. Checking won’t change your settings.",
-        "Najpierw połącz przypisane hosty i dom Teta. Sprawdzenie nie zmienia ustawień."),
-      switch: t("Connect matches your current assignments.", "Connect ma dostęp do tych samych hostów."),
+      check: t("Link your assigned computers and Tet home first. Checking won’t change your settings.",
+        "Najpierw połącz przypisane komputery i dom Teta. Sprawdzenie nie zmienia ustawień."),
+      switch: t("Connect matches your current assignments.", "Connect ma dostęp do tych samych komputerów."),
       previous: t("To switch back, keep your previous configuration and credentials.",
         "Aby wrócić, zachowaj poprzednią konfigurację i dane logowania."),
       undo: Hosts.usingConnect ? t("Restart Nostreka to restore previous assignments.", "Uruchom Nostrekę ponownie, żeby przywrócić poprzednie przypisania.")
@@ -1892,8 +1931,8 @@ export function start() {
       if (action === "check") return sync.checkAccess();
       if (action === "switch" && checked === sync.checkedHosts) return sync.switchAfterRestart(true);
     }, t("Checking assignments…", "Sprawdzam przypisania…"),
-      t("Check that the same hosts and Tet home are online and accessible.",
-        "Sprawdź, czy te same hosty i dom Teta są online i masz do nich dostęp."));
+      t("Check that the same computers and Tet home are online and accessible.",
+        "Sprawdź, czy te same komputery i dom Teta są online i masz do nich dostęp."));
   });
 
   function syncStep() {
@@ -1918,8 +1957,8 @@ export function start() {
     protected: t("This profile contains a protected space. Sync can’t transfer its lock. Bookmarks and history are paused too. Earlier copies may still be accessible.",
       "Ten profil zawiera chronioną przestrzeń. Synchronizacja nie przenosi jej blokady. Zakładki i historia też są wstrzymane. Wcześniejsze kopie mogą nadal być dostępne."),
     devices: t("Connect this computer in Fleet.", "Połącz ten komputer we Flocie."),
-    assignments: t("Check your host assignments in Fleet before syncing.", "Przed synchronizacją sprawdź przypisania hostów we Flocie."),
-    unavailable: t("Sync is unavailable with the current host configuration.", "Obecna konfiguracja hostów nie pozwala na synchronizację."),
+    assignments: t("Check your computer assignments in Fleet before syncing.", "Przed synchronizacją sprawdź przypisania komputerów we Flocie."),
+    unavailable: t("Sync is unavailable with the current configuration of computers.", "Obecna konfiguracja komputerów nie pozwala na synchronizację."),
     unlock: t("Unlock Fleet to choose what to sync.", "Odblokuj Flotę, żeby wybrać dane do synchronizacji."),
     allow: t("This browser will get access to shared tabs. You can merge them later.",
       "Ta przeglądarka uzyska dostęp do wspólnych kart. Możesz je scalić później."),
@@ -1940,15 +1979,28 @@ export function start() {
     resume: t("Resume sync", "Wznów synchronizację"),
   };
 
+  function lastSync(kind) {
+    const at = sync.synced[kind];
+    return at ? t("Last synced: ", "Ostatnia synchronizacja: ") + new Date(at).toLocaleString(t("en", "pl"), { dateStyle: "short", timeStyle: "short" })
+      : t("No sync recorded yet", "Brak zapisanej synchronizacji");
+  }
+
   function renderSync() {
     const current = syncStep();
     const paused = current === "protected" || current === "resume";
+    const locked = current === "unlock" && sync.status === "unlock";
+    const failing = locked || (current === "pause" && (offline() || !["off", "ready", "connecting"].includes(sync.status)));
     message("syncTitle", paused ? t("Sync paused", "Synchronizacja wstrzymana")
+      : failing ? t("Sync isn’t working", "Synchronizacja nie działa")
+      : current === "pause" && !sync.working ? t("Checking sync…", "Sprawdzam synchronizację…")
       : current === "merge" ? t("Access granted", "Masz dostęp do wspólnych kart")
       : current === "pause" ? t("Tab sync is on", "Synchronizacja kart włączona")
       : t("Sync on this computer", "Synchronizacja na tym komputerze"));
     const setup = current === "unlock" && sync.needsFleetSetup;
-    message("syncHint", setup ? t("Set up Fleet before syncing tabs.", "Przed synchronizacją kart skonfiguruj Flotę.") : hints[current]);
+    message("syncHint", setup ? t("Set up Fleet before syncing tabs.", "Przed synchronizacją kart skonfiguruj Flotę.")
+      : failing ? messages[sync.status] ?? messages.offline : hints[current]);
+    get("tabsSynced").hidden = !paused && !locked && current !== "pause";
+    message("tabsSynced", t("Tabs", "Karty") + " · " + lastSync("tabs"));
     const control = get("sidebar");
     control.dataset.step = current;
     control.hidden = !labels[current];
@@ -1960,8 +2012,9 @@ export function start() {
     for (const [name, label] of Object.entries(collections)) {
       const { enabled, granted, canGrant } = sync.access(name);
       get(name).checked = enabled;
+      message(name + "Synced", enabled ? lastSync(name) : "");
       get(name).disabled = current !== "pause" || offline() || !sync.fleet || !(granted || canGrant);
-      if (current === "pause" && !granted && !canGrant) unavailable.push(label);
+      if (sync.working && !granted && !canGrant) unavailable.push(label);
     }
     message("grantHint", current !== "pause" ? "" : !sync.fleet
       ? t("Unlock Fleet to manage access.", "Odblokuj Flotę, żeby zarządzać dostępem.")
@@ -2086,8 +2139,8 @@ export function start() {
         return;
       }
       if (selectedComputer && Hosts.managed) {
-        message("managementHint", t("Switch to Connect hosts to manage this computer.",
-          "Przełącz się na hosty Connect, żeby zarządzać tym komputerem."));
+        message("managementHint", t("Switch to computers from Connect to manage this computer.",
+          "Przełącz się na komputery z Connect, żeby zarządzać tym komputerem."));
         access.append(button(t("This computer & Sync", "Ten komputer i Sync"), () => show("computer")));
         return;
       }
@@ -2112,8 +2165,8 @@ export function start() {
         get("managementRevoke").append(revoke, element("small", managementRevocationHint()));
       }
       if (route && (online === false || offline())) {
-        message("managementStatus", t("Host offline. Start Nostreka AI on this host and check again.",
-          "Host jest offline. Uruchom na nim Nostreka AI i sprawdź ponownie."));
+        message("managementStatus", t("Computer offline. Start Nostreka AI on it and check again.",
+          "Komputer jest offline. Uruchom na nim Nostreka AI i sprawdź ponownie."));
         return;
       }
       if (route && sync.routeError) return managementUnavailable();
@@ -2138,18 +2191,45 @@ export function start() {
     },
   });
 
+  // Why local AI on this computer is not running, and what helps.
+  function localProblem({ kind, detail }) {
+    return {
+      missing: t("Some files of Nostreka AI are missing on this computer. Install it again. Your threads stay.",
+        "Na tym komputerze brakuje części plików Nostreka AI. Zainstaluj je ponownie. Wątki zostaną."),
+      port: t(`Another program uses port ${detail}, which local AI needs. Close that program or restart the computer.`,
+        `Inny program zajmuje port ${detail}, którego potrzebuje lokalne AI. Zamknij ten program albo uruchom komputer ponownie.`),
+      shared: t(`Other accounts on this computer can change the folder ${detail}. Make it private, because local AI keeps your threads there.`,
+        `Inne konta na tym komputerze mogą zmieniać folder ${detail}. Ogranicz dostęp do niego, bo lokalne AI trzyma tam Twoje wątki.`),
+      folder: t(`Local AI can’t write to the folder ${detail}. Check its permissions.`,
+        `Lokalne AI nie może zapisywać w folderze ${detail}. Sprawdź uprawnienia tego folderu.`),
+      disk: t("The disk is full. Free some space.", "Dysk jest pełny. Zwolnij trochę miejsca."),
+      service: t("The Nostreka AI service on this computer isn’t running. Start it or restart the computer.",
+        "Usługa Nostreka AI na tym komputerze nie działa. Uruchom ją albo uruchom komputer ponownie."),
+      stopped: t("Local AI stopped right after it started. If trying again doesn’t help, install it again. Your threads stay.",
+        "Lokalne AI zatrzymało się zaraz po uruchomieniu. Jeśli ponowna próba nie pomoże, zainstaluj je ponownie. Wątki zostaną."),
+      slow: t("Local AI didn’t start within 45 seconds. This computer may be busy.",
+        "Lokalne AI nie uruchomiło się w ciągu 45 sekund. Komputer może być mocno obciążony."),
+      client: t("The part of the browser that connects to local AI didn’t start. Restart the browser.",
+        "Nie uruchomiła się część przeglądarki, która łączy się z lokalnym AI. Uruchom przeglądarkę ponownie."),
+    }[kind] ?? t("Local AI didn’t start.", "Lokalne AI się nie uruchomiło.") + (detail ? " " + detail : "");
+  }
+
   function renderLocalHost() {
     get("local").hidden = Hosts.managed;
     get("setupLocal").hidden = Hosts.managed || Hosts.host.enabled;
     void renderLimits();
     renderManagement();
     if (Hosts.managed) return;
-    const { enabled, ready } = Hosts.host;
+    const { enabled, ready, setup } = Hosts.host;
+    const problem = enabled && !ready && Hosts.host.problem;
+    const reinstall = Hosts.canInstallLocalHost && ["missing", "stopped"].includes(problem?.kind);
     const loopback = Hosts.allHosts().some(owner => owner.loopback && owner.ready);
     const pair = sync.canSetupFleet && sync.localPair;
-    get("install").hidden = Hosts.localAvailable;
+    get("install").hidden = Hosts.localAvailable && !reinstall;
+    get("retryLocal").hidden = !problem || problem.kind === "missing";
     message("install", Hosts.localUpgradeRequired || !Hosts.canInstallLocalHost
       ? t("Open installation instructions", "Otwórz instrukcję instalacji")
+      : reinstall ? t("Install again", "Zainstaluj ponownie")
       : t("Install and enable Nostreka AI", "Zainstaluj i włącz Nostreka AI"));
     message("localUpdate", Hosts.localAvailable && Hosts.localUpdateState
       ? t("Nostreka AI update verified. It will take effect on the next restart.",
@@ -2166,13 +2246,15 @@ export function start() {
     else if (!get("localName").value && sync.name && get("localName") !== document.activeElement) {
       get("localName").value = sync.name;
     }
-    message("localHint", Hosts.localUpgradeRequired
-      ? t("Update the local Nostreka AI host once from the terminal. Open the instructions to continue.", "Zaktualizuj lokalny host Nostreka AI z terminala. Otwórz instrukcję, żeby przejść przez tę jednorazową zmianę.")
-      : !Hosts.localAvailable ? ""
+    message("localHint", problem ? localProblem(problem) : Hosts.localUpgradeRequired
+      ? t("Update Nostreka AI on this computer once from the terminal. Open the instructions to continue.", "Zaktualizuj Nostreka AI na tym komputerze z terminala. Otwórz instrukcję, żeby przejść przez tę jednorazową zmianę.")
+      : !Hosts.localAvailable ? Hosts.canInstallLocalHost ? t("Runs threads and agents on this computer. You don’t need an account. The download is about 170 MB.",
+        "Prowadzi wątki i uruchamia agentów na tym komputerze. Nie potrzebujesz konta. Pobieranie zajmie około 170 MB.") : ""
       : loopback ? t("Connected directly on this computer.", "Połączono bezpośrednio na tym komputerze.")
-      : !enabled ? t("Enable Nostreka AI to run conversations and agents here.", "Włącz Nostreka AI, żeby prowadzić tu rozmowy i uruchamiać agentów.")
-      : !ready ? t("Waiting for the local host. Check its status below.", "Czekam na połączenie. Sprawdź stan poniżej.")
-      : t("Running on this computer.", "Działa na tym komputerze."));
+      : !enabled ? t("Enable Nostreka AI to run threads and agents here.", "Włącz Nostreka AI, żeby prowadzić tu wątki i uruchamiać agentów.")
+      : setup ? t("This computer is already connected remotely.", "Ten komputer jest już połączony zdalnie.")
+      : !ready ? t("Starting local AI… The first start can take a minute.", "Uruchamiam lokalne AI… Pierwsze uruchomienie może potrwać minutę.")
+      : t("Running on this computer.", "Działa na tym komputerze."), !!problem);
   }
   async function refreshLocal() {
     await Hosts.refreshLocalHost();
@@ -2180,12 +2262,13 @@ export function start() {
   }
   get("install").addEventListener("click", () => {
     if (Hosts.localUpgradeRequired || !Hosts.canInstallLocalHost) return openTab("install");
-    run(() => Hosts.installLocalHost(), t("Installing Nostreka AI…", "Instaluję Nostreka AI…"), e => e.needsLibatomic
+    run(() => Hosts.installLocalHost(!!Hosts.host.problem), t("Installing Nostreka AI…", "Instaluję Nostreka AI…"), e => e.needsLibatomic
       ? t("Nostreka AI needs the system library libatomic.so.1. Install libatomic1 (Debian, Ubuntu) or libatomic (Fedora) and try again.",
         "Nostreka AI potrzebuje biblioteki systemowej libatomic.so.1. Zainstaluj pakiet libatomic1 (Debian, Ubuntu) albo libatomic (Fedora) i spróbuj ponownie.")
       : t("Couldn’t download or install Nostreka AI. Check your connection and try again.",
         "Nie udało się pobrać lub zainstalować Nostreka AI. Sprawdź połączenie i spróbuj ponownie."));
   });
+  get("retryLocal").addEventListener("click", () => Hosts.retryLocalHost());
   get("enableLocal").addEventListener("click", () => Hosts.enableLocalHost());
   get("disableLocal").addEventListener("click", () => run(() => Hosts.disableLocalHost()));
   get("link").addEventListener("click", () => {
@@ -2195,7 +2278,7 @@ export function start() {
     run(async () => {
       await sync.startLocalPair(name, hostOnly);
       if (sync.localPair) openTab("localPair");
-    }, t("Starting host pairing…", "Rozpoczynam parowanie hosta…"), t("Couldn’t start pairing. Check that the host is online and isn’t already linked.", "Nie udało się rozpocząć parowania. Sprawdź, czy host jest online i nie został już połączony."));
+    }, t("Starting to pair this computer…", "Rozpoczynam parowanie tego komputera…"), t("Couldn’t start pairing. Check that this computer is online and isn’t already linked.", "Nie udało się rozpocząć parowania. Sprawdź, czy ten komputer jest online i nie został już połączony."));
   });
   get("openLocal").addEventListener("click", () => {
     if (sync.localPair) openTab("localPair");
@@ -2232,7 +2315,7 @@ export function start() {
   }
 
   function hostLabel(owner) {
-    if (owner === Hosts.host) return t("This computer", "Ten komputer");
+    if (owner === Hosts.host) return owner.name === owner.ownName ? thisComputer : owner.name + " · " + thisComputer;
     return fleetHost(hostRoute(owner)?.host)?.name || owner.name;
   }
 
@@ -2250,7 +2333,7 @@ export function start() {
       radio.checked = owner === Hosts.defaultHost();
       radio.addEventListener("change", () => Hosts.selectHost(owner));
       label.append(radio, element("bdi", hostLabel(owner)));
-      const description = owner.setup ? t("This host is already connected remotely.", "Ten host jest już połączony zdalnie.") : (owner.denied
+      const description = owner.setup ? t("This computer is already connected remotely.", "Ten komputer jest już połączony zdalnie.") : (owner.denied
         ? (Hosts.managed || owner.account || owner.routeId ? t("Access denied", "Brak dostępu") : t("Pair again", "Sparuj ponownie"))
         : owner.ready ? "Online" : "Offline");
       const source = owner.routeId ? " · Connect" : owner !== Hosts.host ? " · " + owner.origin : "";
@@ -2272,13 +2355,13 @@ export function start() {
       }
       row.append(block);
       if (owner.setup || (!owner.ready && !owner.routeId && !owner.denied && !Hosts.managed)) {
-        row.append(button(t("Check again", "Sprawdź ponownie"), () => run(() => Hosts.connect(owner))));
+        row.append(button(t("Check again", "Sprawdź ponownie"), () => run(() => owner === Hosts.host && !owner.setup ? Hosts.retryLocalHost() : Hosts.connect(owner))));
       }
       if (!Hosts.managed && owner !== Hosts.host && !owner.routeId) {
         row.append(button(t("Forget", "Zapomnij"), () => {
-          if (window.confirm(t(`Forget ${owner.name} on this computer? Its conversations and running agents stay on that host.`,
-            `Zapomnieć ${owner.name} na tym komputerze? Rozmowy i uruchomieni agenci pozostaną na hoście.`))) {
-            run(() => Hosts.removeHost(owner), t("Removing host…", "Usuwam host…"), t("Couldn’t remove the saved host.", "Nie udało się usunąć zapisanego hosta."));
+          if (window.confirm(t(`Forget ${owner.name} on this computer? Its threads and running agents stay on that computer.`,
+            `Zapomnieć ${owner.name} na tym komputerze? Wątki i uruchomieni agenci pozostaną na tamtym komputerze.`))) {
+            run(() => Hosts.removeHost(owner), t("Removing computer…", "Usuwam komputer…"), t("Couldn’t remove the saved computer.", "Nie udało się usunąć zapisanego komputera."));
           }
         }));
       }
@@ -2298,19 +2381,20 @@ export function start() {
   });
   get("pairNow").addEventListener("click", () => {
     const key = get("credential").value.trim();
-    get("credential").value = "";
     const address = get("endpoint").value.trim();
     if (!key || !address) return message("status", t("Enter the HTTPS address and pairing key.", "Wpisz adres HTTPS i klucz parowania."), true);
     run(async () => {
       try {
         await Hosts.addHost(address, get("hostName").value, key);
         get("direct").open = false;
-        get("endpoint").value = get("hostName").value = "";
+        get("credential").value = get("endpoint").value = get("hostName").value = "";
       } catch (e) {
-        error = e.status === 401 || e.status === 403 ? t("The host declined this key. Request a new one.", "Host odrzucił ten klucz. Poproś o nowy.")
-          : t("Couldn’t connect. Check the HTTPS address, key and host permissions.", "Nie udało się połączyć. Sprawdź adres HTTPS, klucz i uprawnienia hosta.");
+        // A key works once, so a declined one is no longer worth keeping.
+        if (e.status === 401 || e.status === 403) get("credential").value = "";
+        error = e.status === 401 || e.status === 403 ? t("The computer declined this key. Request a new one.", "Komputer odrzucił ten klucz. Poproś o nowy.")
+          : t("Couldn’t connect. Check the HTTPS address, the key and the computer’s permissions.", "Nie udało się połączyć. Sprawdź adres HTTPS, klucz i uprawnienia komputera.");
       }
-    }, t("Checking host…", "Sprawdzam host…"));
+    }, t("Checking computer…", "Sprawdzam komputer…"));
   });
   get("credential").addEventListener("keydown", event => {
     if (event.key === "Enter" && !event.isComposing) {
@@ -2342,9 +2426,14 @@ export function start() {
     return {};
   }
 
-  let integrationKey, integrationSession;
+  const holdsSecret = root => Array.from(root.querySelectorAll('input[type="password"]')).some(field => field.value);
+  let integrationKey, integrationSession, integrationAccount;
   async function renderIntegrations() {
     const access = modelAccess();
+    const account = JSON.stringify(access);
+    // A typed secret stays while the person looks elsewhere or Tet reconnects.
+    if (access && account === integrationAccount && holdsSecret(get("integrationList"))) return;
+    integrationAccount = account;
     const focus = contextForTab()?.integrationId;
     const key = shown !== "integrations" ? null : JSON.stringify([access, focus, Hosts.catalog?.available,
       Hosts.catalog?.spaces?.map(({ id, name, archived }) => [id, name, archived])]);
@@ -2370,6 +2459,25 @@ export function start() {
         signal.throwIfAborted();
         return Hosts.broker("integrations", { ...access, params });
       } });
+  }
+
+  let signInsKey, signInsSession;
+  async function renderSignIns() {
+    const fleet = signedIn() && !offline() && !Hosts.managed ? sync.fleet : null;
+    const browsers = shown !== "integrations" || !fleet ? [] : fleet.hosts
+      .filter(h => h.services.includes("browser")).map(({ id, name }) => ({ id, name }));
+    const key = JSON.stringify(browsers);
+    if (key === signInsKey) return;
+    signInsKey = key;
+    signInsSession?.abort();
+    signInsSession = new AbortController();
+    const signal = AbortSignal.any([controller.signal, signInsSession.signal]);
+    const root = get("signInList");
+    root.replaceChildren();
+    if (!browsers.length) return;
+    const { signIns } = await import("./sign-ins.js");
+    if (!signal.aborted) signIns(root, { browsers, signal,
+      call: (id, action, target) => sync.browserAdmin(sync.fleet, id, action, target) });
   }
 
   let scheduledSession, scheduledKey;
@@ -2715,8 +2823,8 @@ export function start() {
     }
     const editable = access.homeEnvironmentId ? Hosts.catalog.available : access.environmentId && Hosts.host.ready;
     if (!preview && !editable) {
-      message("modelStatus", t("Connect to Tet or choose an online conversation host.",
-        "Połącz się z Tetem lub wybierz dostępny komputer do rozmów."));
+      message("modelStatus", t("Connect to Tet or choose an online computer for threads.",
+        "Połącz się z Tetem lub wybierz dostępny komputer do wątków."));
       return;
     }
     get("refreshModels").disabled = true;
@@ -2918,7 +3026,34 @@ export function start() {
   get("syncTab").addEventListener("click", () => libraryTab(true));
   libraryTab(false);
 
+  // What only the person can finish, by section. The list of sections marks it with a dot. Names of computers
+  // appear only while Fleet is unlocked, and a locked Fleet asks for nothing that needs it.
+  const waiting = {
+    fleet() {
+      if (sync.status === "denied") return t("Sign in again", "Zaloguj się ponownie");
+      if (sync.signIn) return t("Finish signing in", "Dokończ logowanie");
+      if (!get("add").hidden) return t("A computer asks for access", "Komputer prosi o dostęp");
+      if (signedIn() && !pairFleet && sync.needsFleetSetup) return t("Finish setting up Fleet", "Dokończ konfigurację Floty");
+      if (pairFleet && !get("hostRoles").hidden) return get("hostRoles").querySelector("h2, p")?.textContent;
+    },
+    providers() {
+      const manageable = owner => owner.routeId
+        ? pairFleet && sync.services.some(r => r.service === "manage" && r.host === hostRoute(owner)?.host && !r.pending) : owner === Hosts.host;
+      const rows = Hosts.allHosts().filter(owner => owner.ready && owner.signIn?.length && manageable(owner));
+      if (rows.length) return t("Sign-in needed: ", "Wymaga logowania: ") +
+        rows.map(owner => owner.signIn.join(", ") + " · " + hostLabel(owner)).join("; ");
+    },
+  };
+  const here = t("Applies to this computer.", "Dotyczy tego komputera.");
+  let access = "";
   function update() {
+    // Locking Fleet or signing out ends the session that the typed secrets belong to.
+    const next = signedIn() ? sync.identity.id + (sync.fleet || sync.localUnlocked ? ":unlocked" : "") : "";
+    if (!next.startsWith(access)) clearSecrets();
+    access = next;
+    // Without an account, these two stay on the computer itself.
+    const alone = !signedIn() && !Hosts.catalog?.homeEnvironmentId;
+    for (const id of ["models", "guidance"]) get("panel-" + id).querySelector(".scope p").textContent = alone ? here : scopes[id];
     renderEnrollment();
     renderFleet();
     renderRequests();
@@ -2929,12 +3064,14 @@ export function start() {
     renderHomes();
     renderModels();
     renderIntegrations();
+    renderSignIns();
     renderLibrary();
     renderScheduledTasks();
+    for (const id of Object.keys(sections)) mark(id, waiting[id]?.());
     const warning = error || pollError || (sync.pairingError || sync.routeError
-      ? t("A host couldn’t connect. Check its address and access in Connect.", "Nie udało się połączyć z hostem. Sprawdź jego adres i dostęp w Connect.") : "");
-    const local = sync.localUnlocked && t("Only local host access is unlocked. Fleet management needs Connect.",
-      "Odblokowano tylko dostęp lokalny. Zarządzanie Flotą wymaga Connect.");
+      ? t("A computer couldn’t connect. Check its address and access in Connect.", "Nie udało się połączyć z komputerem. Sprawdź jego adres i dostęp w Connect.") : "");
+    const local = sync.localUnlocked && t("Only access to this computer is unlocked. Fleet management needs Connect.",
+      "Odblokowano tylko dostęp do tego komputera. Zarządzanie Flotą wymaga Connect.");
     if (!busy) message("status", warning || local || messages[sync.status] || "", !!warning);
   }
   function refreshHosts() {
@@ -2942,18 +3079,19 @@ export function start() {
     update();
   }
   function clearSecrets() {
-    clearPassphrase();
-    get("credential").value = "";
-    for (const field of get("usageDetails").querySelectorAll('input[type="password"]')) field.value = "";
-    for (const field of get("integrationList").querySelectorAll('input[type="password"]')) field.value = "";
+    for (const root of [...panels, confirming]) {
+      for (const field of root.querySelectorAll('input[type="password"]')) field.value = "";
+    }
   }
   function open(panel) {
     shown = panel;
     if (panel) get("panel-" + panel).prepend(get("status"));
     get("account").open = false;
     if (!busy) error = "";
-    clearSecrets();
-    if (panel === "integrations") integrationKey = undefined;
+    if (panel === "integrations") {
+      signInsKey = undefined;
+      if (!holdsSecret(get("integrationList"))) integrationKey = undefined;
+    }
     if (panel === "guidance") libraryTab(false);
     if (panel === "computer" || Object.hasOwn(managedPages, panel)) refreshLocal();
     update();
@@ -2974,7 +3112,6 @@ export function start() {
     if (controller.signal.aborted) return;
     clearTimeout(timer);
     if (document.hidden) {
-      clearSecrets();
       checkController?.abort();
       return;
     }

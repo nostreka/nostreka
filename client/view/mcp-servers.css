@@ -20,17 +20,7 @@
 .mcp-servers .mcp-sign-in form { margin: 0; }
 .mcp-variable { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) auto auto; align-items: center; gap: 8px; margin-top: 8px; }
 .mcp-variable > * { margin: 0 !important; }
-.mcp-servers input[role=switch] {
-  appearance: none; width: 36px; height: 21px; padding: 0; border: 0; border-radius: 12px; background: var(--sub); cursor: pointer;
-}
-.mcp-servers input[role=switch]::before { content: ""; display: block; margin: 3px; width: 15px; height: 15px; border-radius: 50%; background: white; }
-.mcp-servers input[role=switch]:checked { background: #245aea; }
-.mcp-servers input[role=switch]:checked::before { margin-left: 18px; }
 @media (max-width: 560px) {
   .mcp-variable { grid-template-columns: minmax(0, 1fr) auto auto; }
   .mcp-variable > input:nth-child(2) { grid-area: 2 / 1 / auto / -1; }
-}
-@media (forced-colors: active) {
-  .mcp-servers input[role=switch] { appearance: auto; }
-  .mcp-servers input[role=switch]::before { display: none; }
 }

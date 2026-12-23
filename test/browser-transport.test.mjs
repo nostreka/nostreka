@@ -31,10 +31,10 @@ function browser() {
   const settings = { scope: "thread", revision: 0 };
   const tabs = ["one", "two"].map(tab => ({ tab, environment: "work", thread: "thread", peer: "agent", version: 1,
     generation: 1, partition: "thread", controller: "executor", owner: null, private: false }));
-  const jobs = [], saved = new Set();
+  const jobs = [], saved = new Set(), closed = [];
   const connect = browserBroker({ id: "boot", hello: { settings, uploads: true, signIn: true }, async call(q) {
     if (q.op === "reopen") return { meta: saved.has(q.tab) ? { record: { ...tabs[0], tab: "again" } } : { refused: "expired" } };
-    if (q.op === "catalog") return { meta: { catalog: { revision: 1, tabs: structuredClone(tabs) } } };
+    if (q.op === "catalog") return { meta: { catalog: { revision: 1, tabs: structuredClone(tabs), closed: structuredClone(closed) } } };
     const record = tabs.find(row => row.tab === q.tab);
     if (q.op === "control") {
       const owner = q.controller === "owner";
@@ -48,13 +48,13 @@ function browser() {
     jobs.push(job);
     return job.promise;
   } });
-  return { connect, jobs, tabs, saved };
+  return { connect, jobs, tabs, saved, closed };
 }
 
-// Real AES-GCM endpoints over in-memory links. Every connection is one owner device.
-async function attach(t, connect, device = random()) {
+// Real AES-GCM endpoints over in-memory links. Every connection is one device.
+async function attach(t, connect, device = random(), scope = "owner") {
   const grant = { id: random(), host: operator, device, service: "browser", secret: random(), mode: "control",
-    browser: { host: operator, device, scope: "owner", placement: "open", generation: 1 } };
+    browser: { host: operator, device, scope, placement: "open", generation: 1 } };
   grant.browser.route = grant.id;
   const host = {}, viewer = {};
   function start(link, peer, side) {
@@ -327,6 +327,31 @@ test("a sign-in passes beside the viewer and ends with its control", { timeout: 
   assert.equal(jobs.length, 1);
 });
 
+// A sign-in window must appear by itself, and closing itself must lead back instead of reporting a lost tab.
+test("a view follows a window its page opens and returns when it closes", { timeout: 10000 }, async t => {
+  const { connect, jobs, tabs, closed } = browser();
+  const service = await attach(t, connect);
+  await service.client.call({ op: "control", tab: "one", worker: "boot", generation: 1, controller: "owner" });
+  const { viewer, command } = await watch(t, service, "one");
+  const popup = { ...tabs[0], tab: "popup", opener: "one", front: true };
+  await command(1);
+  await until(() => jobs.length === 1);
+  tabs.push(popup);
+  jobs[0].resolve({ meta: { opened: true } });
+  let message;
+  do message = await viewer.read(undefined, true); while (message?.type !== "opened");
+  assert.deepEqual(message, { type: "opened", tabId: "popup", front: true });
+
+  const child = await watch(t, service, "popup");
+  tabs.splice(tabs.indexOf(popup), 1);
+  closed.push(popup);
+  await child.command(1);
+  await until(() => jobs.length === 2);
+  jobs[1].resolve({ meta: { refused: "expired", opened: true } });
+  do message = await child.viewer.read(undefined, true); while (message?.type !== "closed");
+  assert.deepEqual(message, { type: "closed", code: 4405, opener: "one" });
+});
+
 test("only a worker that stops replying is disconnected", { timeout: 10000 }, async t => {
   const home = await mkdtemp(join(tmpdir(), "browser-worker-"));
   const ids = [];
@@ -407,4 +432,67 @@ test("owner locale sync seeds once, updates on viewer open and skips old workers
   const legacy = await attach(t, legacyConnect, "desktop-a");
   assert.equal(await syncBrowserLocale(legacy, ["pl", "en-US", "en"], true), null);
   assert.equal(legacyCalls, 0);
+});
+
+// An agent must never keep, list or clear sign-ins, an older worker must not be asked, and the person's choice must keep the tab private and in their hands.
+test("kept sign-ins belong to the owner and need a worker that offers them", { timeout: 10000 }, async t => {
+  function fixture(keptSignIns) {
+    const sent = [], settings = { scope: "thread", revision: 0 };
+    const tab = { tab: "one", environment: "work", thread: "thread", peer: "agent", version: 1, generation: 1,
+      partition: "thread", controller: "executor", owner: null, private: false };
+    const connect = browserBroker({ id: "boot", hello: { settings, ...(keptSignIns && { keptSignIns }) }, async call(q) {
+      sent.push(q.op);
+      if (q.op === "catalog") return { meta: { catalog: { revision: 1, tabs: [{ ...tab }] } } };
+      if (q.op === "control") Object.assign(tab, { controller: "owner", owner: q.as.peer, private: q.private, generation: 2, version: 2 });
+      if (q.op === "settings") {
+        settings.scope = q.scope;
+        return { meta: { settings: { ...settings, revision: ++settings.revision } } };
+      }
+      if (q.op === "stay") {
+        Object.assign(tab, { partition: "shared", generation: 3, version: 3 });
+        return { meta: { record: { ...tab }, settings: { scope: "shared", revision: 1 } } };
+      }
+      return { meta: q.op === "control" ? { record: { ...tab } } : { sites: ["example.org"] } };
+    } });
+    return { connect, sent, settings };
+  }
+  const ops = ["stay", "signins", "signout", "signoutall"];
+  const admin = (service, method, args) => {
+    const app = workspace({ hosts: new Map(), native: true, emit() {} });
+    app.setBrowserHost(operator, service);
+    return app.browserAdmin(method, { host: operator, routeId: service.route.id, ...args });
+  };
+  for (const [offered, scope] of [[false, "owner"], [true, "executor"]]) {
+    const { connect, sent, settings } = fixture(offered);
+    const service = await attach(t, connect, random(), scope);
+    assert.equal(service.info.keptSignIns, undefined);
+    for (const op of ops) {
+      const { meta } = await service.client.call({ op, environment: "work", thread: "thread", tab: "one", worker: "boot", generation: 1, site: "example.org" });
+      assert.equal(meta.refused, "request");
+    }
+    if (scope === "owner") {
+      assert.deepEqual(await admin(service, "browserSignIns"), { available: false, kept: false });
+      // Logins shared before the update must not become impossible to stop sharing.
+      settings.scope = "shared";
+      assert.deepEqual(await admin(service, "browserSignIns"), { available: true, kept: true });
+      assert.deepEqual(await admin(service, "browserKeepSignIns", { keep: false }), { available: false, kept: false });
+      const { viewer } = await watch(t, service, "one");
+      await viewer.send({ type: "takeControl", private: true });
+      assert.equal((await viewer.read()).canStay, false);
+      await assert.rejects(viewer.send({ type: "stay" }), { status: 403 });
+    }
+    assert.ok(!sent.some(op => ops.includes(op)));
+  }
+
+  const { connect, sent } = fixture(true);
+  const service = await attach(t, connect);
+  const { viewer } = await watch(t, service, "one");
+  await assert.rejects(viewer.send({ type: "stay" }), { status: 403 });
+  await viewer.send({ type: "takeControl", private: true });
+  assert.equal((await viewer.read()).loginScope, "thread");
+  await viewer.send({ type: "stay" });
+  const { loginScope, newTabScope, controller, private: hidden } = await viewer.read();
+  assert.deepEqual([loginScope, newTabScope, controller, hidden], ["shared", "shared", "you", true]);
+  assert.deepEqual(await admin(service, "browserSignOut", { site: "example.org" }), { available: true, sites: ["example.org"], kept: true });
+  assert.ok(sent.includes("signout"));
 });

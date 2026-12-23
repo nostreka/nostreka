@@ -91,6 +91,7 @@ export function accessSwitch(provider, save) {
   input.setAttribute("role", "switch");
   input.onchange = async () => {
     input.disabled = true;
+    error.textContent = "";
     try {
       await save({ instanceId: provider.instanceId, usageAccess: input.checked ? "allowed" : "denied" });
     } catch {
@@ -177,9 +178,10 @@ function sourceEditor(id, source, save, cancel) {
     const value = { url: url.value.trim(), kind: kind.value, enabled: enabled.checked };
     if (label.value.trim()) value.label = label.value.trim();
     if (clear.checked || key.value) value.managementKey = clear.checked ? "" : key.value;
-    key.value = "";
     submit.disabled = true;
-    try { await save(id ?? crypto.randomUUID(), value); }
+    try {
+      await save(id ?? crypto.randomUUID(), value);
+    }
     catch { error.textContent = t("Couldn’t save this source.", "Nie udało się zapisać źródła."); }
     finally { submit.disabled = false; }
   };
@@ -273,9 +275,11 @@ export function managedUsage(root, { panel, others, signal, refreshLimits }) {
 
   async function loadSources(revision) {
     const { usageLimitSources } = await panel.request("getHostSettings");
-    if (signal.aborted || revision !== reading) return;
+    const typed = () => sources.querySelector('input[type="password"]');
+    if (signal.aborted || revision !== reading || typed()?.value) return;
     async function save(id, source) {
       await panel.request("setHostSettings", { usageLimitSources: { [id]: source } });
+      if (typed()) typed().value = "";
       if (!signal.aborted) await read(true);
     }
     const edit = (id, value = {}) => sources.replaceChildren(heading(t("Limit sources", "Źródła limitów")),

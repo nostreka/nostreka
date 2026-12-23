@@ -43,12 +43,11 @@ register("nostrekaDefaultBrowser", [{ id: "isNotDefaultPane", l10nId: "nostreka-
 itemsOf("startupHome").push(row("nostrekaContinue", "zen.workspaces.continue-where-left-off"));
 itemsOf("translations").unshift(row("nostrekaTranslate", "browser.translations.enable"));
 Preferences.addSetting({
-  id: "nostrekaImportZen",
-  visible: () => !!browserWindow().document.getElementById("nostreka-import-zen"),
-  onUserClick: () => browserWindow().document.getElementById("nostreka-import-zen").doCommand(),
+  id: "nostrekaImport",
+  visible: () => !!browserWindow().document.getElementById("nostreka-import"),
+  onUserClick: () => browserWindow().document.getElementById("nostreka-import").doCommand(),
 });
-itemsOf("importBrowserData")[0].l10nId = "nostreka-import-browsers";
-itemsOf("importBrowserData").push({ id: "nostrekaImportZen", l10nId: "nostreka-import-zen-profile", control: "moz-box-button" });
+itemsOf("importBrowserData").splice(0, 1, { id: "nostrekaImport", l10nId: "nostreka-import", control: "moz-box-button" });
 
 // Appearance
 Preferences.addSetting({ id: "nostrekaMods", onUserClick: () => window.gotoPref("paneZenMarketplace") });

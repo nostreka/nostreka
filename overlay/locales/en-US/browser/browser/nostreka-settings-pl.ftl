@@ -2,6 +2,8 @@
 
 ## Sections
 
+# Shown under the title of each section
+nostreka-scope-browser = Dotyczy tej przeglądarki.
 nostreka-computers = Komputery
 nostreka-browsing = Przeglądanie
 nostreka-general = Ogólne
@@ -50,11 +52,9 @@ nostreka-continue =
     .label = Wznawiaj pracę tam, gdzie została przerwana
 nostreka-translate =
     .label = Tłumacz strony
-nostreka-import-browsers =
-    .label = Z Chrome, Firefoksa lub innej przeglądarki
-nostreka-import-zen-profile =
-    .label = Z Zena
-    .description = Pasek boczny, zakładki i historia
+nostreka-import =
+    .label = Importuj dane przeglądarki…
+    .description = Z Chrome, Firefoksa, Zena lub innej przeglądarki
 
 ## Appearance
 

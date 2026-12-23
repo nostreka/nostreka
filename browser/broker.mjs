@@ -18,6 +18,8 @@ export function browserBroker(worker, manage) {
         assignment?.host !== browser || assignment.device !== peer || assignment.route !== route.id ||
         !["executor", "owner"].includes(assignment.scope)) return channel.close();
     const owner = assignment.scope === "owner";
+    // An older worker cannot keep, list or clear sign-ins. Never offer it.
+    const keptSignIns = owner && worker.hello.keptSignIns === true;
     const runs = new Map();
     const session = { channel, owner, ready: false };
     peers.get(peer)?.channel.close();
@@ -52,21 +54,25 @@ export function browserBroker(worker, manage) {
         return { meta: { protocol: browserProtocol, browser, worker: worker.id, scope: assignment.scope,
           generation, placement: assignment.placement, uploads: worker.hello.uploads === true,
           ...(owner && worker.hello.describe && { describe: true }),
-          ...(owner && worker.hello.signIn && { signIn: true }) } };
+          ...(owner && worker.hello.signIn && { signIn: true }),
+          ...(keptSignIns && { keptSignIns }) } };
       }
       if (!session.ready) return refused("incompatible");
       if (!owner && (!name(environment) || !name(thread))) return refused("request");
       if (op === "catalog") {
         const { meta } = await worker.call({ op: "catalog" });
         if (!meta.catalog) return refused(meta.refused ?? "busy");
-        const tabs = meta.catalog.tabs.filter(t => owner ||
-          t.peer === peer && t.thread === thread && t.environment === environment).map(describe);
-        return { meta: { tabs, revision: meta.catalog.revision, ...(owner && { settings: preferences }) } };
+        const own = t => owner || t.peer === peer && t.thread === thread && t.environment === environment;
+        const tabs = meta.catalog.tabs.filter(own).map(describe);
+        // Tabs that closed on purpose. Any other missing tab is lost.
+        const closed = (meta.catalog.closed ?? []).filter(own).map(t => t.tab);
+        return { meta: { tabs, closed, revision: meta.catalog.revision, ...(owner && { settings: preferences }) } };
       }
       if (owner && ["status", "update", "restart"].includes(op)) {
         if (!manage || op === "restart" && !/^[a-f0-9]{64}$/.test(body.tabSet)) return refused("request");
         return { meta: await manage(op, body.tabSet).catch(() => ({ refused: "unavailable" })) };
       }
+      if (["stay", "signins", "signout", "signoutall"].includes(op) && !keptSignIns) return refused("request");
       const key = JSON.stringify([environment, thread]);
       if (owner && (op === "run" || op === "open")) return refused("request");
       if (op === "run") {
@@ -104,19 +110,23 @@ export function browserBroker(worker, manage) {
       } else if (op === "reopen" && owner && name(tab)) {
         // A lost tab can belong to an earlier worker.
         request = { op, tab, as, ref };
+      } else if (op === "signins") {
+        request = { op, as };
+      } else if (op === "signout" || op === "signoutall") {
+        request = { op, as, ref, ...(op === "signout" && { site: body.site }) };
       } else {
         if (body.worker !== worker.id || !name(tab)) return refused("expired");
         if (!Number.isSafeInteger(generation)) return refused("controller");
         if (op === "control" && owner) {
           request = { op, tab, as, generation, controller: body.controller, private: body.private === true, ref };
-        } else if (op === "close") {
+        } else if (op === "close" || op === "stay") {
           request = { op, tab, as, generation, ref };
         } else if (op === "command") {
           const command = body.command;
           const allowed = owner
             ? ["go", "point", "key", "sync", "attach", "strip", "inspect", "snapshot", "back",
               "forward", "reload", "hover", "leave", "drag", "range", "find", "escape", "edit", "paste", "insert", "wheel",
-              "select", "dialog", "upload", "login", "passkey"]
+              "select", "dialog", "upload", "login", "passkey", "popups", "menu", "image"]
             : ["go", "point", "hover", "edit", "insert", "key", "sync", "inspect", "snapshot", "select", "dialog", "wheel", "download", "upload",
               "resize"];
           if (!command || !allowed.includes(command.op)) return refused("request");
@@ -138,7 +148,9 @@ export function browserBroker(worker, manage) {
         meta.record = describe(record);
       }
       if (meta.closed) generations.delete(tab);
-      if (["control", "close", "settings", "open", "reopen"].includes(op) || op === "command" && !meta.refused &&
+      // The page opened a tab. Every device of the owner looks for it now.
+      if (meta.opened) changed();
+      if (["control", "close", "settings", "open", "reopen", "stay", "signout", "signoutall"].includes(op) || op === "command" && !meta.refused &&
           (["go", "point", "key", "insert", "select", "dialog", "login", "passkey"].includes(request.command.op) ||
             request.command.step === "attach")) changed();
       const usable = () => valid() && (!meta.record ||

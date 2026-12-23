@@ -131,7 +131,8 @@ fn supervise(root: &Path, home: &Path, config: Option<ManagedConfig>) -> AppResu
                 continue;
             }
             if trial || home.join("maintenance.json").exists() {
-                hold = Some(worker::Reservation::acquire(home, None)?);
+                // Tabs kept over an update load only after this hold.
+                hold = Some(worker::Reservation::acquire(home, worker::Tabs::Unused)?);
             }
             first = false;
         }
@@ -203,7 +204,8 @@ fn supervise(root: &Path, home: &Path, config: Option<ManagedConfig>) -> AppResu
 }
 
 /// Catches a broker crash killing the worker, a raced open entering cutover,
-/// and cancellation or a full service stop leaving admission or the worker stuck.
+/// tabs in use not holding an update, unused ones holding it forever, and
+/// cancellation or a full service stop leaving admission or the worker stuck.
 #[test]
 fn broker_recovery_and_drain() {
     use std::os::unix::fs::PermissionsExt;
@@ -256,12 +258,12 @@ if(op==='worker') {
   fs.appendFileSync(state+'/workers','started\n');
   let draining=false;
   const server=net.createServer(socket=>socket.once('data',data=>{
-    const {action,tabSet}=JSON.parse(data);
+    const {action,tabSet,unused}=JSON.parse(data), quiet=fs.existsSync(state+'/unused');
     let liveTabs=fs.existsSync(state+'/live') ? 1 : 0;
     if(action==='drain' && fs.existsSync(state+'/race')) liveTabs=1;
-    if(action==='drain') draining=tabSet===undefined ? !liveTabs : tabSet==='current';
+    if(action==='drain') draining=tabSet===undefined ? !liveTabs || unused===true && quiet : tabSet==='current';
     if(action==='release') draining=false;
-    const body=Buffer.from(JSON.stringify({liveTabs,pendingOpens:0,tabSet:'current',draining}));
+    const body=Buffer.from(JSON.stringify({liveTabs,pendingOpens:0,tabSet:'current',draining,unused:quiet}));
     const header=Buffer.alloc(8);
     header.writeUInt32BE(body.length+4);
     header.writeUInt32BE(body.length,4);
@@ -297,11 +299,11 @@ if(op==='worker') {
         )?;
         fs::write(home.join("state/race"), "")?;
         require(
-            worker::Reservation::acquire(&home, None).is_err(),
+            worker::Reservation::acquire(&home, worker::Tabs::None).is_err(),
             "raced open admitted",
         )?;
         fs::remove_file(home.join("state/race"))?;
-        let hold = worker::Reservation::acquire(&home, None)?;
+        let hold = worker::Reservation::acquire(&home, worker::Tabs::None)?;
         require(hold.valid(), "missing hold")?;
         drop(hold);
         require(
@@ -310,9 +312,23 @@ if(op==='worker') {
         )?;
         fs::write(home.join("state/live"), "")?;
         require(
-            worker::Reservation::acquire(&home, Some("stale")).is_err(),
+            worker::Reservation::acquire(&home, worker::Tabs::Set("stale")).is_err(),
             "stale tab set admitted",
         )?;
+        require(
+            worker::Reservation::acquire(&home, worker::Tabs::Unused).is_err(),
+            "tab in use ignored",
+        )?;
+        fs::write(home.join("state/unused"), "")?;
+        require(
+            worker::Reservation::acquire(&home, worker::Tabs::None).is_err(),
+            "tabs lost without a choice",
+        )?;
+        let hold = worker::Reservation::acquire(&home, worker::Tabs::Unused)?;
+        require(hold.valid(), "unused tabs held the update")?;
+        fs::remove_file(home.join("state/unused"))?;
+        require(!hold.valid(), "missed a returning user")?;
+        drop(hold);
         worker::maintenance(&home, &["drain", "current"])?;
         require(
             worker::status(&home)?["draining"] == true,

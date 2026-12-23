@@ -356,8 +356,8 @@ async function runStdioMcp(env = process.env) {
   server.registerTool(
     "list_spaces",
     {
-      description: "List the person's Spaces with what each is about, its Tasks project, that project's repositories, " +
-        "open tasks and last task activity. Archived Spaces are left out unless includeArchived is true; their documents stay available by name.",
+      description: "List the person's Spaces and the projects inside them, with what each is about. A project names its Space, its " +
+        "Tasks project, repositories, open tasks and last task activity. Archived Spaces are left out unless includeArchived is true; their documents stay available by name.",
       inputSchema: z.strictObject({ includeArchived: z.boolean().optional() }),
       annotations: { readOnlyHint: true },
     },
@@ -369,15 +369,16 @@ async function runStdioMcp(env = process.env) {
   server.registerTool(
     "edit_space",
     {
-      description: "Create, rename, describe, archive or restore a Space when the person asks. Only the given fields change. " +
-        "Renaming a project Space renames its Tasks project. Archiving only files a Space away: its documents, tasks and " +
+      description: "Create, rename, describe, archive or restore a Space or a project in it when the person asks, or move a project to " +
+        "another Space. Only the given fields change. Renaming a project renames its Tasks project. Archiving only files it away: its documents, tasks and " +
         "repository bindings stay usable and its reminders keep coming. Prefer a description and archiving over renaming a legacy project, because references contain its name.",
       inputSchema: z.strictObject({
-        space: z.string().min(1).nullable().describe("Space ID or name, or null to create one."),
+        space: z.string().min(1).nullable().describe("ID or name of a Space or project, or null to create a Space."),
         name: z.string().trim().min(1).max(160).optional(),
         description: z.string().trim().max(500).optional()
-          .describe("One or two sentences on what the Space is about. An empty string clears it."),
+          .describe("One or two sentences on what it is about. An empty string clears it."),
         archived: z.boolean().optional().describe("True archives, false restores."),
+        moveTo: z.string().min(1).optional().describe("ID or name of the Space that should hold this project."),
       }),
       annotations: { readOnlyHint: false },
     },

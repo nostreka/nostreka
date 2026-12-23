@@ -23,6 +23,8 @@ let init;
 let ownerLibrary;
 let ownerLibraryDb;
 let ownerLibraryClient;
+let ownerLibraryHost;
+let repositoryWatch;
 let ownerGitSources;
 let tasksBridge;
 let tasksBridgePromise;
@@ -141,9 +143,25 @@ async function ensureOwnerLibrary({ createIfMissing = false } = {}) {
 }
 
 async function detachOwnerLibraryClient() {
+  repositoryWatch?.abort();
+  repositoryWatch = null;
   await ownerLibrary?.detach().catch(() => {});
   await ownerLibraryClient?.close().catch(() => {});
   ownerLibraryClient = null;
+}
+
+// The sync route that brings the owner's rules here also lets a thread find its Space.
+async function watchThreadRepositories() {
+  if (repositoryWatch || !ownerLibraryClient || !syncRoutes.size) return;
+  const watch = repositoryWatch = new AbortController(), { signal } = watch, client = ownerLibraryClient;
+  try {
+    const [bridge, { watchRepositories }] = await Promise.all([ensureTasksBridge(), import("./thread-repositories.mjs")]);
+    if (!bridge || signal.aborted) return;
+    await watchRepositories({ ...ownerLibraryHost, client }, (id, repositories) => bridge.placeThread(id, repositories, signal), { signal });
+  } finally {
+    // An older home refused. Its next connection brings a new sync route.
+    if (repositoryWatch === watch) repositoryWatch = null;
+  }
 }
 
 async function syncOwnerLibraryAttachment() {
@@ -159,7 +177,10 @@ async function syncOwnerLibraryAttachment() {
     post({ t: "ownerLibraryNeed", needed: true });
     return;
   }
-  if (ownerLibraryClient) return;
+  if (ownerLibraryClient) {
+    void watchThreadRepositories().catch(() => {});
+    return;
+  }
   const host = pendingLocalHost;
   if (init.saved?.person && (!host.person || host.person.subject !== init.saved.person.subject)) {
     return;
@@ -174,10 +195,11 @@ async function syncOwnerLibraryAttachment() {
     expectedEnvironmentId: init.saved.environmentId,
     reconnect: { enabled: false },
   });
+  let environmentOwnerSubject;
   try {
     await client.connect();
     if (init.saved?.person || host.person) {
-      await requirePerson({ client, ...host }, globalThis.fetch, AbortSignal.timeout(12_000));
+      environmentOwnerSubject = await requirePerson({ client, ...host }, globalThis.fetch, AbortSignal.timeout(12_000));
     } else {
       await requirePersonal(client);
     }
@@ -190,7 +212,9 @@ async function syncOwnerLibraryAttachment() {
     return;
   }
   ownerLibraryClient = client;
+  ownerLibraryHost = { person: host.person, environmentOwnerSubject };
   await controller.attach(client);
+  void watchThreadRepositories().catch(() => {});
 }
 
 async function setLocalHost(host) {

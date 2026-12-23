@@ -1,6 +1,6 @@
 ---
 name: verifying
-description: "Use to verify completed work or substantiate claims that a change is fixed, passing, delivered or live."
+description: "Use to define evidence before a high-risk change or verify claims that work is fixed, passing, delivered or live."
 for: work
 ---
 
@@ -11,6 +11,11 @@ in question. Read the result yourself, including delegated work, before
 reporting it as proved.
 
 ## Choose the proof
+
+Before an expensive or hard-to-reverse change, name the observable outcome
+and what must remain true. Capture a baseline while the old behavior is
+available. For example, a successful new login does not show that existing
+sessions survived an upgrade.
 
 Use the smallest meaningful check that supports the user-visible claim.
 Broaden it when shared behavior or a concrete risk warrants it. Suitable
@@ -32,6 +37,10 @@ requested outcome. Failed or partial verification must stay visible.
 - **Code and configuration:** exercise the affected behavior using the
   repository's supported checks. Compilation proves compilation; it does not
   prove a user interaction, visual behavior or runtime integration.
+- **Behavior that must survive a change:** compare old and new results on the
+  same inputs. For a rule that must hold across inputs, try boundary cases.
+  When partial failure matters, exercise the failure and retry. Use
+  `migrating` for stored formats or contracts shared across versions.
 - **Documents and skills:** read the final text against relevant callers and
   neighboring rules; check metadata and affected references. Render when
   layout matters, and exercise a representative instruction where useful.

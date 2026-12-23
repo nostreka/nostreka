@@ -1,31 +1,27 @@
 ---
 name: wayfinding
-description: "Use when a large unclear effort needs a shared decision map before its implementation route is visible."
+description: "Use when a large, unclear effort needs a map of decisions and dependencies before it can be planned."
 for: work
 ---
 
 # Wayfinding
 
-Chart the route to an outcome too large or unclear for one planning session.
-If ordinary planning can settle the route, use `planning` directly.
-Produce a shared map of decisions and dependencies; do not turn every known
-future task into a ticket before its question is clear.
+If the route is clear enough for one plan, use `planning` directly.
+Otherwise map the goal, constraints, settled decisions and their sources,
+open questions and what lies outside the request.
 
-The map records the destination, shared context, settled decisions with links,
-material fog, and explicit out-of-scope work. Open children remain queryable
-through `nostreka-work`. A decision ticket asks one focused question and may be
-agent-driven research, a prototype or grilling session worked with the user, or
-a bounded task that unblocks a decision. Never answer the user's side of a
-user-decision ticket as an agent.
+Start with the question that unlocks other choices. Identify what depends
+on the answer and the cheapest useful way to find it. Look up a fact,
+run a focused prototype or work through a product choice with the user.
+Leave the user's decisions to them. Revisit dependent questions when
+evidence changes an assumption.
 
-Name the destination, explore the first decision frontier, create only tickets
-that can be stated precisely, and wire their blocking edges. Delegate
-independent research through Seszat. Resolve a ticket, record its answer and
-link, graduate newly clear questions, and update invalidated tickets.
+A map in the conversation can be the whole result. When tracking decisions
+is authorized, use the project's tracker (`nostreka-work` for Tasks). Open
+tickets only for questions precise enough to resolve, link dependencies
+and keep the map current as answers arrive.
 
-Stop after a requested map or when a material human decision remains. If the
-first frontier is clear and continued work is authorized, take it; a session or
-one-ticket convention is a focus aid, not a stopping rule. When the fog clears,
-hand the settled decisions to `planning` and `ticketing`. A wayfinding-only
-request ends with the map and its evidence; implementation requires its own
-authorization or an explicit continuation.
+A map-only request ends with the map and its evidence. When further work
+is authorized, continue independent investigation while a decision is
+pending. Move to `planning` and, where useful, `ticketing` once the route
+is clear.

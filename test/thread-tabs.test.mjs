@@ -35,7 +35,8 @@ function sidebar(restored = new Promise(() => {})) {
   context.createTetBrowser = runInNewContext(chrome("Tet") + "\ncreateTetBrowser");
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, viewFor, mark, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
     " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, canStopOnSettle, canClearThread, showWork, refreshWork, tetView, persist, sessions," +
-    " handle, bound, page, release, threadTabDescriptor, decorateState })", context);
+    " handle, bound, page, release, threadTabDescriptor, decorateState," +
+    " sharedReference, sharedDestination, bindReference, canAutoOpenThread })", context);
   const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
     callbacks: { ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
     loaded: true, usingConnect: false, verified: null, selectedHome: null, broker() {} };
@@ -64,7 +65,7 @@ function sidebar(restored = new Promise(() => {})) {
       { after(marker) { tab.marker = marker; } } });
     tabs.push(tab);
     if (restored) api.restore(Object.assign(tab, { saved: restored.saved, label: restored.label }));
-    else api.remember(tab, { environmentId: ref.environmentId, ...view });
+    else if (view) api.remember(tab, { environmentId: ref.environmentId, ...view });
     return tab;
   }
   const parent = add(ref), child = add({ parentThreadId: ref.threadId, threadTab: agent });
@@ -330,6 +331,61 @@ test("sync adopts a pending thread reference without granting access or opening 
   api.showWork(owner, owner.threads.get(ref.threadId));
   assert.equal(api.viewFor(pending).account, owner.account);
   assert.equal(api.viewFor(parent).account, "another");
+});
+
+// A browser without Tet can publish a running helper as an ordinary tab before this device gets its catalog.
+test("sidebar sync waits for Tet and does not import background helpers as browser tabs", async () => {
+  const sender = sidebar();
+  const { api, context, owner, parent, catalog, add, layout } = sidebar();
+  const win = parent.ownerDocument.defaultView;
+  const incoming = {};
+  sender.context.catalog = undefined;
+  sender.context.selectedHome = null;
+  sender.parent.ownerDocument.defaultView.gBrowser.addTrustedTab = () => sender.add(null);
+  for (const id of ["helper", "ordinary"]) {
+    const thread = { id, title: id, createdBy: "user", activeRunId: "run" };
+    sender.owner.threads.set(id, thread);
+    sender.api.showWork(sender.owner, thread);
+    const tab = sender.parent.ownerDocument.defaultView.gZenWorkspaces.allStoredTabs.at(-1);
+    incoming[id] = { kind: "tab", data: { thread: sender.api.sharedReference(tab) } };
+    owner.threads.set(id, { ...thread, activeRunId: null });
+  }
+  const opened = [];
+  win.Nostreka = api;
+  win.gBrowser.isTab = tab => !!tab;
+  win.gZenWorkspaces.getWorkspaces = () => [];
+  const apply = runInNewContext(chrome("Sidebar") + "\ncollect = async () => ({}); apply", {
+    ZenSessionStore: { getSidebarData: () => ({}) }, ZenWindowSync: { firstSyncedWindow: win },
+    canonicalJSON: JSON.stringify,
+    ZenSpacesSyncApplier: { async applyBatch(records) {
+      for (const { id } of records) {
+        opened.push(id);
+        add(null).id = id;
+      }
+      return [];
+    } },
+  });
+  context.sync.tetRouteId = "home";
+  context.selectedHome = null;
+  context.catalog = undefined;
+  const deferred = [];
+  await apply(incoming, {}, false, deferred);
+  assert.deepEqual(opened, []);
+  assert.deepEqual(deferred.map(ref => ref.threadId), ["helper", "ordinary"]);
+  context.catalog = catalog;
+  await apply(incoming, {});
+  assert.deepEqual(opened, []);
+  const key = id => JSON.stringify([owner.environmentId, id]);
+  catalog.hiddenHelpers = { [key("helper")]: true };
+  for (const id of Object.keys(incoming)) catalog.threadSpaces[key(id)] = "personal";
+  assert.deepEqual(deferred.filter(api.canAutoOpenThread).map(ref => ref.threadId), ["ordinary"]);
+  await apply(incoming, {});
+  assert.deepEqual(opened, ["ordinary"]);
+  assert.equal(api.viewFor(win.document.getElementById("ordinary")).threadId, "ordinary");
+  assert.ok(layout().includes(win.document.getElementById("ordinary")));
+  catalog.hiddenHelpers[key("helper")] = false;
+  await apply(incoming, { ordinary: incoming.ordinary });
+  assert.deepEqual(opened, ["ordinary", "helper"]);
 });
 
 // The worker can broadcast a running thread before its start acknowledgement reaches Tet.

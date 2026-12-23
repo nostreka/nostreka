@@ -245,3 +245,27 @@ export function moveReviewLines({ readers = [], unavailable = [] } = {}, t) {
     unavailable.length && t("No longer available here: ", "Tu nie będą już dostępne: ") + unavailable.join(", "),
   ].filter(Boolean);
 }
+
+// What goes on in one Space, for its page. `rows` describe threads the way the web list does. The page follows the
+// rule of that list: a Space hidden from others shows neither titles nor what was said.
+export function spaceActivity(spaceId, spaces, rows, { decisions = [], waiting = [], loading = false } = {}) {
+  const inside = new Map(spaces.filter(s => (s.parentId ?? s.id) === spaceId).map(s => [s.id, s]));
+  const order = ["waiting", "failed", "limit", "", "background", "running"];
+  const threads = rows.flatMap(row => {
+    const { environmentId, threadId, title, unread } = row;
+    const status = row.waiting ? "waiting" : row.running ? "running" : row.outcome || (row.background ? "background" : "");
+    // A settled thread is done even when nobody read its result.
+    if (!threadId || !inside.has(row.spaceId) || row.hiddenHelper || row.archived || (row.settled && !status)) return [];
+    const hidden = inside.get(row.spaceId).visibleToOthers === false;
+    // A second question on a thread that already waited has its own notice.
+    const ask = status === "waiting" ? row.notices?.find(notice => ["question", "approval"].includes(notice.kind))?.id : undefined;
+    return [{ environmentId, threadId, status, unread: !!unread, hidden, time: Date.parse(row.date) || 0,
+      ...(!hidden && { title, ...(status === "background" && { line: row.backgroundDescription }) }), ...(ask && { ask }),
+      closable: ["", "failed", "limit"].includes(status) && !row.stoppable }];
+  }).sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || (!a.status && b.unread - a.unread) || b.time - a.time);
+  return { loading, threads, waiting: waiting.filter(row => inside.has(row.spaceId)).map(({ key, title }) => ({ key, title })),
+    decisions: decisions.flatMap(({ spaceId: project, issue, title }) => {
+      const space = inside.get(project);
+      return space?.parentId ? [{ project, issue, title, name: space.name }] : [];
+    }) };
+}

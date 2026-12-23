@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
-import { freshNotices, groupOpenThreads, isWorkingMoveError, moveReviewLines, noticeDefault, noticeKinds, noticeText, sees, spaceFoldSummary, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
+import { freshNotices, groupOpenThreads, isWorkingMoveError, moveReviewLines, noticeDefault, noticeKinds, noticeText, sees, spaceActivity, spaceFoldSummary, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
 import { jobPages, normalize, searchTerms, waitingRows } from "./exchange.js";
 import { button, confirm, dialog, el, icon, locale, noConfirmation, notSent, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
@@ -395,12 +395,12 @@ function included(row) {
 }
 
 function taskThreads(ids) {
-  const project = nav.spaces.find(s => s.id === current.spaceId && s.kataProject && !s.archived);
+  const reader = nav.spaces.find(s => s.id === current.spaceId && !s.archived);
   return nav.threads.flatMap(row => {
     const { environmentId, spaceId, space, title } = row;
     const threadId = row.threadId || row.liveThreadId;
     if (!nav.environments.some(h => h.environmentId === environmentId && h.ready)) return [];
-    if (!threadId || !space || !project || !sees(project, space)) return [];
+    if (!threadId || !space || !reader || !sees(reader, space)) return [];
     const result = ids.includes(threadId) ? [{ environmentId, threadId, spaceId, title }] : [];
     for (const agent of row.agents ?? []) {
       if (ids.includes(agent.threadId)) result.push({ ...agent, environmentId, spaceId, parentThreadId: threadId });
@@ -909,18 +909,30 @@ function saveDefaultHost(environmentId) {
 // Threads belong to Spaces, so one started from a project goes to the Space that holds it.
 const holder = id => nav.spaces.find(s => s.id === id)?.parentId ?? id;
 
-function newConversation(spaceId) {
+// With `text` the thread starts at once. Every way out before that leaves the text where the person wrote it.
+function newConversation(spaceId, text) {
   spaceId = holder(spaceId);
   if (!nav.environments.length) return dialog(t("Connect a computer", "Podłącz komputer"), el("p", "", executorHelp()));
   const id = defaultHost() || (nav.defaultEnvironmentId === undefined ?
     nav.environments.length === 1 && nav.environments[0].environmentId : nav.defaultEnvironmentId);
-  if (!id) return chooseComputer(spaceId);
+  if (!id) return chooseComputer(spaceId, text);
   const host = nav.environments.find(h => h.environmentId === id);
   if (!host?.ready) return dialog(t("Computer unavailable", "Komputer niedostępny"),
     el("p", "", t("The default computer is offline or access has ended. Your drafts are still here.",
       "Domyślny komputer jest offline lub dostęp wygasł. Szkice zostają tutaj.")),
-    nav.environments.some(h => h.ready) && button(t("Choose a computer", "Wybierz komputer"), () => chooseComputer(spaceId)));
-  return open({ environmentId: id, spaceId });
+    nav.environments.some(h => h.ready) && button(t("Choose a computer", "Wybierz komputer"), () => chooseComputer(spaceId, text)));
+  return startThread({ environmentId: id, spaceId }, text);
+}
+
+// The composer sends the text itself, with its own checks, and keeps it when it cannot.
+async function startThread(route, text) {
+  if (!await open(route) || !text) return;
+  const earlier = draft();
+  // An unfinished message for this Space is not ours to send.
+  const kept = filled(earlier);
+  const next = kept ? { ...earlier, text: [earlier.text, text].filter(Boolean).join("\n\n") } : { text };
+  edit(next);
+  publish({ type: "draft", draft: { ...next, send: !kept } });
 }
 
 // Without a default, ask once where imported chats and new threads run.
@@ -937,7 +949,7 @@ function chooseReplyHost() {
   });
 }
 
-function chooseComputer(spaceId) {
+function chooseComputer(spaceId, text) {
   const select = el("select");
   select.ariaLabel = t("Computer", "Komputer");
   for (const host of nav.environments) {
@@ -953,7 +965,7 @@ function chooseComputer(spaceId) {
   confirm(t("Choose a computer", "Wybierz komputer"), [select, label], compose, () => {
     if (!nav.environments.some(h => h.ready && h.environmentId === select.value)) throw new Error(t("Computer offline.", "Komputer jest offline."));
     const environmentId = select.value;
-    return open({ environmentId, spaceId }).then(() => {
+    return startThread({ environmentId, spaceId }, text).then(() => {
       if (remember.checked && current.environmentId === environmentId) saveDefaultHost(environmentId);
     });
   });
@@ -1316,6 +1328,34 @@ function threadSpaceMove(data, state) {
   return { spaceId: space?.parentId ?? rawId, spaces: data.spaces };
 }
 
+// The page of a Space cannot see the list of threads. It gets the ones it shows with every change of the list.
+function activity(state) {
+  if (state.mode !== "space" || state.document || state.threadTasks) return;
+  const waiting = nav.waiting.flatMap((row, index) => row.action ? [{ spaceId: row.spaceId, title: row.title, key: "action/" + row.action.id }] :
+    row.integration ? [{ spaceId: row.spaceId, title: row.title, key: "integration/" + row.integration }] :
+    row.tet ? [{ spaceId: row.spaceId, title: row.title, key: "tet/" + index }] : []);
+  return spaceActivity(state.spaceId, nav.spaces, nav.threads, { decisions: nav.decisions, waiting, loading: !!portal?.threadSources().loading });
+}
+
+// Work on a thread that is not on screen, through a view of its own.
+async function inThread({ environmentId, threadId }, run) {
+  const row = nav.threads.find(row => row.environmentId === environmentId && row.threadId === threadId);
+  if (!row) throw new Error(t("Thread unavailable", "Wątek niedostępny"));
+  const signal = AbortSignal.any([view.controller.signal, AbortSignal.timeout(20_000)]);
+  const route = { environmentId, threadId, spaceId: row.spaceId };
+  portal?.target(route);
+  let { value } = await post("open", route, signal);
+  const { id } = value;
+  try {
+    let { state } = value;
+    while (state.loading) {
+      ({ value } = await post("poll", { id, after: value.version, seen: value.revision }, signal));
+      if (value.state) ({ state } = value);
+    }
+    return await run(async (method, params) => (await post("call", { id, method, params }, signal)).value);
+  } finally { post("close", { id }).catch(() => {}); }
+}
+
 function guidanceState(state) {
   if (!portal) return state;
   const access = portal.guidanceAccess(state);
@@ -1398,7 +1438,10 @@ function update(data, opening) {
     if (data.state) syncJobPages();
     if (opening) refreshSelection();
   }
-  if (data.state && opened) publish({ type: opening ? "open" : "state", state: current });
+  const shown = activity(current);
+  const moved = !!shown && JSON.stringify(shown) !== JSON.stringify(current.activity);
+  if (shown) current = { ...current, activity: shown };
+  if ((data.state || moved) && opened) publish({ type: opening ? "open" : "state", state: current });
 }
 
 function withArchive(archive, state) {
@@ -1823,6 +1866,32 @@ bind(async (method, params) => {
         return call(method, params);
       }
       return;
+    case "answerThread": {
+      const { threadId, requestId, answers } = params;
+      return inThread(params, call => call("respond", { threadId, requestId, answers, files: [], questionIds: [] }));
+    }
+    case "closeThread":
+      try {
+        return await inThread(params, call => call("settleThread", { settled: params.settled }));
+      } catch (error) {
+        // A computer from before this page does not know the request.
+        if (error.status !== 400) throw error;
+        throw new Error(t("Update Nostreka AI on this computer.", "Zaktualizuj Nostreka AI na tym komputerze."));
+      }
+    case "openListedThread": {
+      const row = nav.threads.find(row => row.environmentId === params.environmentId && row.threadId === params.threadId);
+      if (!row) throw new Error(t("Thread unavailable", "Wątek niedostępny"));
+      return open(rowRoute(row));
+    }
+    case "openWaiting": {
+      const [kind] = params.key.split("/");
+      if (kind === "integration") return openIntegrations(params.key.slice(12));
+      if (kind === "tet") return open({ mode: "tet", spaceId: params.spaceId });
+      const row = nav.waiting.find(row => row.action?.id === params.key.slice(7));
+      if (!row || (!row.tet && !row.environmentId)) throw new Error(t("Thread unavailable", "Wątek niedostępny"));
+      return open(row.tet ? { mode: "tet", focusId: "integration/" + row.action.id } :
+        { environmentId: row.environmentId, threadId: row.threadId, spaceId: row.spaceId, parentThreadId: row.parentThreadId });
+    }
     case "taskThreads": return taskThreads(params.ids);
     case "openTaskThread": {
       const match = taskThreads([params.threadId]).find(row => row.environmentId === params.environmentId);
@@ -1940,6 +2009,7 @@ bind(async (method, params) => {
       return;
     }
     case "newThread": return newConversation(params.spaceId);
+    case "startThread": await newConversation(params.spaceId, params.text); return;
     case "openHandoff": {
       if (current.handoff?.state !== "departed") throw uncertain();
       const { environmentId, threadId } = current.handoff;

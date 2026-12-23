@@ -14,6 +14,7 @@ import { limits } from "./usage.js";
 import { tetModel } from "./tet-model.js";
 import { spacesView } from "./spaces.js";
 import { projectView } from "./project.js";
+import { spacePage } from "./space-page.js";
 import { documentView } from "./document.jsx";
 import { forgetFileDrafts, warnBeforeLeaving } from "./space-edit-session.js";
 import { button, dialog, el, report, request, reset, t } from "./ui.js";
@@ -98,7 +99,7 @@ function render(state) {
     const draft = sameThread ? view.currentDraft() : null;
     replace();
     main.className = state.tetPopover ? "tet popover" : state.mode;
-    view = state.mode === "space" ? (state.document ? documentView(main) : projectView(main)) :
+    view = state.mode === "space" ? (state.document ? documentView(main) : state.threadTasks ? projectView(main) : spacePage(main)) :
       state.mode === "spaces" ? spacesView(main, state) : conversation(main);
     if (draft && !state.draft && !state.readOnly) state = { ...state, draft };
   }
@@ -222,6 +223,7 @@ subscribe(event => {
   else if (event.type === "threadTabComment" && previous?.nativeTabs === true && !previous.threadTab) view.comment?.(event);
   else if (event.type === "draftHosts" && previous?.mode === "thread" && !previous.threadId)
     render({ ...previous, draftHosts: event.hosts });
+  else if (event.type === "activity" && previous?.mode === "space") render({ ...previous, activity: event.activity });
   else if (event.type === "guidanceAccess" && previous &&
       JSON.stringify(event.access) !== JSON.stringify(previous.guidanceAccess))
     render({ ...previous, guidanceAccess: event.access });

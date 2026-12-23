@@ -102,8 +102,9 @@ export function browserBroker(worker, manage) {
           const command = body.command;
           const allowed = owner
             ? ["go", "point", "key", "sync", "attach", "strip", "inspect", "snapshot", "back",
-              "forward", "reload", "hover", "leave", "drag", "range", "find", "escape", "edit", "paste", "insert", "wheel"]
-            : ["go", "point", "hover", "edit", "key", "sync", "inspect", "snapshot", "select", "wheel", "download"];
+              "forward", "reload", "hover", "leave", "drag", "range", "find", "escape", "edit", "paste", "insert", "wheel",
+              "select", "dialog"]
+            : ["go", "point", "hover", "edit", "key", "sync", "inspect", "snapshot", "select", "dialog", "wheel", "download"];
           if (!command || !allowed.includes(command.op)) return refused("request");
           request = { op, tab, as, generation, ref, command: owner ? command : { ...command, metadataOnly: true } };
         } else return refused("request");
@@ -121,7 +122,7 @@ export function browserBroker(worker, manage) {
       }
       if (meta.closed) generations.delete(tab);
       if (["control", "close", "settings", "open"].includes(op) || op === "command" && !meta.refused &&
-          ["go", "point", "key", "select"].includes(request.command.op)) changed();
+          ["go", "point", "key", "select", "dialog"].includes(request.command.op)) changed();
       const usable = () => valid() && (!meta.record ||
         generations.get(meta.record.tab) === meta.record.generation);
       if (!usable()) return refused("revoked");

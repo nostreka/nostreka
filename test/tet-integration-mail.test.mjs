@@ -65,7 +65,7 @@ const messages = [
   { id: "ordinary", subject: "Security warning", threadId: "thread", textBody: [{ partId: "1" }],
     bodyValues: { 1: { value: "Hello".repeat(4000) } }, attachments: [{ blobId: "blob", name: "memo.txt", size: 21 }] },
   { id: "code", subject: "Kod weryfikacyjny", preview: "123456. Keep this.", textBody: [{ partId: "1" }],
-    bodyValues: { 1: { value: "123456. Keep this." } } },
+    bodyValues: { 1: { value: "123456. Keep this. https://example.org/sign-in/abc" } } },
   { id: "link", subject: "Hello", bodyValues: { html: { value: '<a href="https://example.org/reset/abc">Open</a>' } } },
   { id: "magic", subject: "Hello", bodyValues: { text: { value: "https://example.org/sign-in/abc" } } },
   { id: "normal", subject: "Meeting" },
@@ -99,6 +99,7 @@ test("search, thread, plain text, attachments and new mail all apply the same fi
   }
   const code = await call("read_mail", { id: "code" });
   assert.match(code.message.body, /one-time code withheld.*Keep this/);
+  assert.match(code.message.body, /sign-in link withheld/);
   assert.deepEqual(results.messages.find(item => item.id === "link").withheld, ["sign-in link"]);
   assert.doesNotMatch(JSON.stringify([results, thread, code]), /123456|example.org/);
   const { message } = await call("read_mail", { id: "ordinary" });

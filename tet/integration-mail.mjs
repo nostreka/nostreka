@@ -114,10 +114,10 @@ function redactMail(email) {
   }
   // With no authentication context, require a code label directly beside the number.
   const codes = new Set();
-  for (const match of raw.matchAll(/\b(?:code|kod|pin)\s*(?:(?:is\b|to\b|[:=])\s*)?(\d{4,8})\b|\b(\d{4,8})\b[ \t]+(?:code|kod|pin)\b/gi)) {
+  for (const match of raw.matchAll(/\b(?:code|kod|pin)\s*(?:(?:is|to)\b\s*)?(?:[:=]\s*)?(\d{4,8})\b|\b(\d{4,8})\b[ \t]+(?:code|kod|pin)\b/gi)) {
     codes.add(match[1] ?? match[2]);
   }
-  const codePattern = /\b(?:\d{3}[- ]\d{3}|(?=[a-z\d]{4,12}\b)(?=[a-z\d]*\d)[a-z\d]+)\b/gi;
+  const codePattern = /\b(?:\d{3}[-\s]+\d{3}|(?=[a-z\d]{4,12}\b)(?=[a-z\d]*\d)[a-z\d]+)\b/gi;
   if ((auth && codePattern.test(text)) || codes.size) withheld.add("one-time code");
   if (credentials.size) withheld.add("credential");
   const urlPattern = /https?:\/\/[^\s<>"']+/gi;

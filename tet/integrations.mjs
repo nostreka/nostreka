@@ -10,7 +10,7 @@ import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { builtins as registry } from "./integration-builtins.mjs";
-import { createIntegrationStore } from "./integration-store.mjs";
+import { addressOf, createIntegrationStore } from "./integration-store.mjs";
 import { createOAuth as defaultOAuth } from "./integration-oauth.mjs";
 import { integrationSettings } from "./integration-settings.mjs";
 import { plainText } from "./integration-catalog.mjs";
@@ -32,6 +32,8 @@ const MAX_REQUEST_STATE = 16 * 1024; // Bytes of a server's opaque continuation 
 const MAX_ROUNDS = 3; // Questions from the server one call may chain.
 const MAX_CHOICES = 20;
 const MAX_MESSAGE = 2000; // Characters of the server's question a card shows.
+const SEND = "send_mail"; // The one tool a rule or a clear request can run without a card.
+const SPENT = "This draft was already sent or may have been. Check Sent mail.";
 const ACTION_MS = 60 * 60_000; // A pending action expires after an hour.
 const RECEIPT_MS = 24 * 60 * 60_000; // Resolved actions stay listed for a day.
 const KEEP_MS = 30 * 24 * 60 * 60_000;
@@ -57,6 +59,11 @@ const short = (value, max) => typeof value === "string" && value.length > 0 && v
 const distinct = value => Array.isArray(value) && value.length <= 100 && new Set(value).size === value.length;
 const envName = value => short(value, 128) && /^[A-Z_][A-Z0-9_]*$/.test(value);
 const plain = value => !!value && typeof value === "object" && !Array.isArray(value);
+// Everyone a draft goes to, each address once. Nothing when one of them has no plain address to compare.
+function recipientsOf({ to, cc, bcc }) {
+  const all = [to, cc, bcc].flatMap(group => group ?? []).map(({ email }) => addressOf(email));
+  return all.length && all.every(Boolean) ? [...new Set(all)] : null;
+}
 const hex = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const iso = ms => new Date(ms).toISOString();
 // Arguments are compared and stored with sorted keys, so the same call always has the same digest.
@@ -381,6 +388,9 @@ function offered(tools, name) {
   return found.length === 1 && !OBSERVER_TOOLS.includes(name) ? found[0] : null;
 }
 
+// Sending set to confirm by name, not only by the tool's own declaration, always asks: no rule or request changes that.
+const alwaysAsks = bank => bank.classes.get(SEND) === "confirm";
+
 // The configuration decides first. Under the older readTools allowlist only a listed read-only tool is a read and
 // every other tool is off. Otherwise a read-only tool is a read, only a built-in may declare act, and every other
 // tool needs the person's confirmation.
@@ -554,13 +564,15 @@ const recordDigest = ({ id, version }) => createHash("sha256").update(`${id}\n${
 const actionDigest = (bank, tool, json) => hex([bank.id, revisionOf(bank), tool, json]);
 
 // input is the server's question, for an action that waits for the person's answer. Its message is untrusted text.
-function view(row) {
+function shown(row) {
   const input = row.input && JSON.parse(row.input);
   const open = input && question(input.requests);
   const args = { ...JSON.parse(row.args), ...input?.card };
   return { id: row.id, spaceId: row.spaceId, integration: row.integration, tool: row.tool, args,
     summary: row.summary, status: row.status, createdAt: iso(row.createdAt), expiresAt: iso(row.expiresAt),
     ...(open && { input: { message: open.message, choices: open.choices, round: input.round } }),
+    // Sent without a card: who got it and its subject. For the person only, because a subject can hold a code.
+    ...(input?.subject !== undefined && { receipt: { recipients: input.to, subject: input.subject } }),
     ...(row.resolvedAt != null && { resolvedAt: iso(row.resolvedAt) }), ...(row.outcome && { outcome: JSON.parse(row.outcome) }),
     origin: { environmentId: row.environmentId, threadId: row.threadId, runId: row.runId, messageId: row.messageId } };
 }
@@ -689,8 +701,26 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     input=json_remove(input,'$.requestState','$.card') WHERE status='pending' AND expiresAt<=${now()}`;
   const row = id => typeof id === "string" ? sql.get`SELECT * FROM tet_integration_actions WHERE id=${id}` : undefined;
 
-  // input holds either a question ({ requests, requestState, round }) or private card details.
-  function insert(bank, spaceId, tool, json, origin, hide, input) {
+  // The recipient a card can add a rule for: the only one of its draft without a rule, unless sending always asks.
+  function ruleOffer({ status, integration, input }) {
+    const { card, to } = (status === "pending" && JSON.parse(input)) || {};
+    const bank = card && banks.find(bank => bank.id === integration);
+    if (!bank || alwaysAsks(bank)) return;
+    const open = to?.filter(recipient => !store.rules.has(bank.id, SEND, recipient));
+    return open?.length === 1 ? open[0] : undefined;
+  }
+  function view(row) {
+    const always = ruleOffer(row);
+    return { ...shown(row), ...(always && { always }) };
+  }
+
+  // Whether this very draft was already sent, may have been or is being sent, from whichever card, Space or restored home.
+  const spent = digest => !!sql.get`SELECT 1 FROM tet_integration_actions
+    WHERE digest=${digest} AND status IN ('running','unknown','done')`;
+
+  // input holds a question ({ requests, requestState, round }) or a draft's recipients (to) with either its private
+  // card or, once sent without one, its subject.
+  function insert(bank, spaceId, tool, json, origin, hide, input, status = "pending") {
     const at = now();
     // A title comes from the server, so it is redacted like a result.
     const label = hide([tool.title, tool.annotations?.title].find(title => short(title?.trim?.(), 200))?.trim() ?? tool.name);
@@ -701,7 +731,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
         runId,messageId,createdAt,expiresAt,status,input)
       VALUES (${id},${bank.id},${tool.name},${json},${actionDigest(bank, tool.name, json)},${summary},${spaceId},
         ${origin?.environmentId ?? null},${origin?.threadId ?? null},${origin?.runId ?? null},${origin?.messageId ?? null},
-        ${at},${at + ACTION_MS},'pending',${input ? JSON.stringify(input) : null})`;
+        ${at},${at + ACTION_MS},${status},${input ? JSON.stringify(input) : null})`;
     return row(id);
   }
 
@@ -729,14 +759,57 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
   // transfer() may run them. Any other caller gets their description, which names the command to run instead.
   const transfers = (bank, tool) => !!bank.module?.transfers?.includes(tool);
 
+  // Sends a saved draft without a card when every recipient has a rule or the person's own message asked for exactly
+  // this. Otherwise returns nothing. The conditions are checked again right before sending, so a removed rule, a changed
+  // class, a newer message or a refusal still wins. A card the draft already has becomes the receipt in the same step.
+  async function sendDraft(bank, spaceId, json, origin, draft, { standing, event, asked, check } = {}, signal) {
+    const { recipients, card } = draft;
+    if (!recipients || alwaysAsks(bank)) return;
+    const digest = actionDigest(bank, SEND, json);
+    // An event that is repeated may word its mail differently. Whoever already got one because of it needs a card.
+    const repeated = () => event && sql.get`SELECT 1 FROM tet_integration_actions, json_each(input,'$.to') recipient
+      WHERE integration=${bank.id} AND messageId=${origin.messageId} AND tool=${SEND} AND status IN ('running','unknown','done')
+        AND recipient.value IN (SELECT value FROM json_each(${JSON.stringify(recipients)}))`;
+    const ruled = () => standing && !repeated() && recipients.every(recipient => store.rules.has(bank.id, SEND, recipient));
+    // requested is when the person asked for it in their own words, or 0 when only rules can allow it.
+    const allowed = requested => (requested || ruled()) && !spent(digest) && !sql.get`SELECT 1 FROM tet_integration_actions
+      WHERE digest=${digest} AND status='declined' AND resolvedAt>=${requested}`;
+    let requested = 0;
+    if (!allowed(0)) {
+      expire();
+      // Any other card waiting here, a mail or not, could be what a plain yes means.
+      const cards = sql.all`SELECT * FROM tet_integration_actions WHERE status='pending'
+        AND environmentId=${origin?.environmentId ?? null} AND threadId=${origin?.threadId ?? null}`;
+      const shown = cards.length === 1 && cards[0].digest === digest && cards[0].spaceId === spaceId;
+      requested = await asked?.(draft, shown && cards[0].createdAt, signal);
+      if (!requested) return;
+    }
+    const sent = await execute({ integration: bank.id, spaceId, tool: SEND, args: json, digest }, signal, "act", (latest, found, hide) => {
+      try {
+        check?.();
+      } catch (error) {
+        fail(error.status ?? 403, error.message);
+      }
+      if (alwaysAsks(latest) || !allowed(requested)) return;
+      sql.run`DELETE FROM tet_integration_actions WHERE digest=${digest} AND status='pending'`;
+      return insert(latest, spaceId, found, json, origin, hide, { to: recipients, subject: card.subject ?? "" }, "running").id;
+    });
+    if (!sent) return;
+    const { status, id, summary, outcome } = sent;
+    const result = { status, actionId: id, summary, outcome };
+    return { ...result, content: [{ type: "text", text: JSON.stringify(result) }] };
+  }
+
   // use is "read", "act" or "any". A read or act tool runs now; a confirm tool only records a pending action for
   // the person. So does a server's question on a call from a conversation; a call without origin runs in the
-  // background, where a question fails.
-  async function run(spaceId, id, tool, args, origin, signal, show, use) {
+  // background, where a question fails. grant says what may send a draft without a card (see sendDraft). With
+  // grant.ask, even sending set to run directly needs that or a card.
+  async function run(spaceId, id, tool, args, origin, signal, show, use, grant) {
     const bank = find(spaceId, id);
     preset(bank, tool, use);
     const json = argument(args);
-    return session(bank, signal, deps, async ({ tools, call, hide, card }) => {
+    let sending;
+    const result = await session(bank, signal, deps, async ({ tools, call, hide, card }) => {
       const found = offered(await tools(), tool);
       if (!found) fail(403, "The integration does not offer this tool.");
       const latest = stillCurrent(bank, deps);
@@ -744,8 +817,9 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       const kind = classOf(latest, found);
       permit(kind, use);
       if (transfers(latest, tool)) return { content: [{ type: "text", text: found.description }] };
-      if (kind === "confirm") {
-        if (latest.kind === "mail" && tool === "send_mail") {
+      const mail = latest.kind === "mail" && tool === SEND;
+      if (kind === "confirm" || (mail && grant?.ask)) {
+        if (mail) {
           const { id, draftVersion, ...extra } = JSON.parse(json);
           if (Object.keys(extra).length) fail(400, "Send only the saved draft id and draftVersion.");
           const result = await call("read_mail", { id });
@@ -753,22 +827,92 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
           if (!card.draft || result.structuredContent.message?.draftVersion !== draftVersion) {
             fail(409, "Read and confirm the complete saved draft again.");
           }
-          return propose(latest, spaceId, found, json, origin, hide, { card: hide(card.draft) });
+          // Tet's model checks requests, so it gets the subject as read_mail masks it, never the card's.
+          const { receivedAt, subject } = result.structuredContent.message;
+          sending = { latest, found, hide,
+            draft: { id, receivedAt, subject, recipients: recipientsOf(card.draft), card: hide(card.draft) } };
+          return;
         }
         return propose(latest, spaceId, found, json, origin, hide);
       }
       const result = await call(tool, JSON.parse(json));
       // Only Nostreka's own servers may say what kind of failure it was.
       const status = latest.module && result._meta?.["nostreka/error"];
+      // A replaced, deleted or sent draft takes its card along, so only the current text waits for the person.
+      if (latest.kind === "mail" && ["draft_mail", "delete_draft", SEND].includes(tool) && !result.isError &&
+        sql.run`DELETE FROM tet_integration_actions WHERE integration=${id} AND tool=${SEND} AND status='pending'
+          AND args->>'id'=${JSON.parse(json).id ?? null}`.changes) changed();
       if (result.resultType !== "input_required" || !origin) return readResult(result, show, status || undefined);
       return propose(latest, spaceId, found, json, origin, hide, asked(result, 1));
     });
+    if (!sending) return result;
+    // Checking a request takes a model call, too long for the session that read the draft.
+    const { latest, found, hide, draft } = sending;
+    const unspent = () => { if (spent(actionDigest(latest, SEND, json))) fail(409, SPENT); };
+    unspent();
+    const sent = await sendDraft(latest, spaceId, json, origin, draft, grant, signal);
+    if (sent) return sent;
+    unspent();
+    signal?.throwIfAborted();
+    if (!stillCurrent(latest, deps).spaces.includes(spaceId)) fail(403, "This integration is unavailable here.");
+    return propose(latest, spaceId, found, json, origin, hide, { to: draft.recipients, card: draft.card });
   }
 
   function settle(id, status, outcome) {
     sql.run`UPDATE tet_integration_actions SET status=${status}, resolvedAt=${now()}, outcome=${JSON.stringify(outcome)}
       WHERE id=${id} AND status='running'`;
     return view(row(id));
+  }
+
+  // Runs one recorded call. start(bank, tool, hide) follows every check, records the call as running in the same step
+  // and returns its ID, or nothing when it may not run. retry answers the server's question of the given round.
+  async function execute({ integration, spaceId, tool, args, digest }, signal, use, start, retry, asking = 0) {
+    const stale = "This integration changed since the action was proposed. Ask Tet again.";
+    const bank = banks.find(bank => bank.id === integration);
+    if (!bank?.spaces.includes(spaceId) || actionDigest(bank, tool, args) !== digest) fail(409, stale);
+    preset(bank, tool, use);
+    return session(bank, signal, deps, async ({ tools, call, hide }) => {
+      const found = offered(await tools(), tool);
+      if (!found) fail(403, "The integration no longer offers this tool.");
+      signal?.throwIfAborted();
+      const latest = banks.find(entry => entry.id === bank.id);
+      if (!latest?.spaces.includes(spaceId) || actionDigest(latest, tool, args) !== digest) fail(409, stale);
+      permit(classOf(latest, found), use);
+      const id = start(latest, found, hide);
+      if (!id) return;
+      let result;
+      try {
+        result = await call(tool, JSON.parse(args), retry);
+      } catch {
+        return settle(id, "unknown", { error: "The integration did not confirm the outcome. Check it before asking again." });
+      }
+      // The receipt keeps the start of the result. Clients list it with every pending action. A new question
+      // from the server becomes a new card for the same call, up to MAX_ROUNDS. The answered card and the new
+      // one change together, so the question is never lost or attached to another card.
+      try {
+        if (result.resultType === "input_required") {
+          const round = asking + 1;
+          if (round > MAX_ROUNDS) fail(502, `The integration kept asking after ${MAX_ROUNDS} answers.`);
+          const next = asked(result, round);
+          const { environmentId, threadId, runId, messageId } = row(id);
+          db.exec("BEGIN IMMEDIATE");
+          try {
+            insert(latest, spaceId, found, args, { environmentId, threadId, runId, messageId }, hide, next);
+            const answered = settle(id, "continued", { text: "The integration asked a question. Answer it on the new card." });
+            db.exec("COMMIT");
+            return answered;
+          } catch (error) {
+            db.exec("ROLLBACK");
+            throw error;
+          }
+        }
+        return settle(id, "done", { text: (await readResult(result)).content[0].text.slice(0, MAX_RECEIPT) });
+      } catch (error) {
+        // Only Nostreka's own servers can say that a failed call may still have run.
+        const lost = latest.module && result._meta?.["nostreka/status"] === "unknown";
+        return settle(id, lost ? "unknown" : "failed", { error: error.message });
+      }
+    });
   }
 
   const api = {
@@ -783,6 +927,9 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
           // Only Nostreka's own weather service can mark a change as an official warning.
           ...(bank.kind === "weather" && { alerts: true }) }));
     },
+
+    // Every connection that lost its sign-in, once, whichever Spaces use it.
+    signIns: () => banks.filter(deps.settings.needsSignIn).map(({ id, name, spaces }) => ({ id, name, spaces })),
 
     async inspect(spaceId, id, signal) {
       const bank = find(spaceId, id);
@@ -832,15 +979,24 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       return run(spaceId, id, tool, args, origin, signal, show, "read");
     },
 
-    // An act tool runs now. A confirm tool only records a pending action for the person.
-    act(spaceId, id, tool, args, origin, signal, show) {
-      return run(spaceId, id, tool, args, origin, signal, show, "act");
+    // An act tool runs now. A confirm tool only records a pending action for the person, unless grant lets a draft go.
+    act(spaceId, id, tool, args, origin, signal, show, grant) {
+      return run(spaceId, id, tool, args, origin, signal, show, "act", grant);
     },
 
     // Any tool that is not off, for callers with one tool for every class: helpers and owner conversations.
-    call(spaceId, id, tool, args, origin, signal, show) {
-      return run(spaceId, id, tool, args, origin, signal, show, "any");
+    call(spaceId, id, tool, args, origin, signal, show, grant) {
+      return run(spaceId, id, tool, args, origin, signal, show, "any", grant);
     },
+
+    // The person's rules for the integrations of a Space, for Tet to list and remove at their request.
+    rules: spaceId => banks.filter(bank => bank.spaces.includes(spaceId))
+      .flatMap(({ id, name }) => store.rules.list(id).map(rule => ({ integration: id, name, ...rule }))),
+    removeRule: (spaceId, id, tool, recipient) => store.rules.remove(find(spaceId, id).id, tool, recipient),
+
+    // The two steps of sending mail, which Tet may also take when it wakes on its own.
+    mailStep: (spaceId, id, tool) => [SEND, "draft_mail"].includes(tool) &&
+      banks.some(bank => bank.id === id && bank.kind === "mail" && bank.spaces.includes(spaceId)),
 
     // The address a host needs to move a file's contents itself, with what it belongs to. The answer goes to the
     // host's own command and never to a model, a card or a log. Without an ID, the Space's only such integration.
@@ -890,7 +1046,8 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     // recorded state without running anything. allowed() rechecks the caller's access just before any change,
     // and an aborted request changes nothing. An action that holds the server's question is approved with one of
     // its choices, which the retry sends with the server's requestState. Declining sends nothing.
-    async resolve(id, approve, signal, allowed = () => true, choice) {
+    // always is the recipient the card offered a rule for; approving with it saves that rule.
+    async resolve(id, approve, signal, allowed = () => true, choice, always) {
       expire();
       const pending = row(id);
       if (!pending) fail(404, "This action is unavailable.");
@@ -914,63 +1071,29 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
           input=json_remove(input,'$.requestState','$.card') WHERE id=${id} AND status='pending'`;
         return view(row(id));
       }
-      const bank = banks.find(bank => bank.id === pending.integration);
-      if (!bank?.spaces.includes(pending.spaceId) || actionDigest(bank, pending.tool, pending.args) !== pending.digest) {
-        fail(409, "This integration changed since the action was proposed. Ask Tet again.");
-      }
-      if (bank.kind === "mail" && pending.tool === "send_mail" && !stored?.card) {
+      if (pending.tool === SEND && !stored?.card && banks.find(bank => bank.id === pending.integration)?.kind === "mail") {
         fail(409, "Ask Tet for a new card showing the complete saved draft.");
       }
-      preset(bank, pending.tool, use);
-      return session(bank, signal, deps, async ({ tools, call, hide }) => {
-        const found = offered(await tools(), pending.tool);
-        if (!found) fail(403, "The integration no longer offers this tool.");
+      if (always !== undefined && always !== ruleOffer(pending)) fail(409, "This card no longer offers that choice. Reload it.");
+      const retry = input && { inputResponses: { [open.key]: { action: "accept", content: { [open.field]: choice } } },
+        ...(input.requestState !== undefined && { requestState: input.requestState }) };
+      const sent = await execute(pending, signal, use, ({ kind }) => {
         access();
-        const latest = banks.find(entry => entry.id === bank.id);
-        if (!latest?.spaces.includes(pending.spaceId) || actionDigest(latest, pending.tool, pending.args) !== pending.digest) {
-          fail(409, "This integration changed since the action was proposed. Ask Tet again.");
+        if (kind === "mail" && pending.tool === SEND && spent(pending.digest)) {
+          sql.run`UPDATE tet_integration_actions SET status='expired', resolvedAt=${now()}, input=json_remove(input,'$.card')
+            WHERE id=${id} AND status='pending'`;
+          fail(409, SPENT);
         }
-        permit(classOf(latest, found), use);
         // Only the approval that moves the action out of pending runs it.
-        // input above still holds the requestState this run sends.
+        // retry above still holds the requestState this run sends.
         if (!sql.run`UPDATE tet_integration_actions SET status='running', input=json_remove(input,'$.requestState','$.card')
-            WHERE id=${id} AND status='pending' AND expiresAt>${now()}`.changes) {
-          expire();
-          return view(row(id));
-        }
-        const retry = input && { inputResponses: { [open.key]: { action: "accept", content: { [open.field]: choice } } },
-          ...(input.requestState !== undefined && { requestState: input.requestState }) };
-        let result;
-        try {
-          result = await call(pending.tool, JSON.parse(pending.args), retry);
-        } catch {
-          return settle(id, "unknown", { error: "The integration did not confirm the outcome. Check it before asking again." });
-        }
-        // The receipt keeps the start of the result. Clients list it with every pending action. A new question
-        // from the server becomes a new card for the same call, up to MAX_ROUNDS. The answered card and the new
-        // one change together, so the question is never lost or attached to another card.
-        try {
-          if (result.resultType === "input_required") {
-            const round = (input?.round ?? 0) + 1;
-            if (round > MAX_ROUNDS) fail(502, `The integration kept asking after ${MAX_ROUNDS} answers.`);
-            const next = asked(result, round);
-            const { environmentId, threadId, runId, messageId } = pending;
-            db.exec("BEGIN IMMEDIATE");
-            try {
-              insert(latest, pending.spaceId, found, pending.args, { environmentId, threadId, runId, messageId }, hide, next);
-              const answered = settle(id, "continued", { text: "The integration asked a question. Answer it on the new card." });
-              db.exec("COMMIT");
-              return answered;
-            } catch (error) {
-              db.exec("ROLLBACK");
-              throw error;
-            }
-          }
-          return settle(id, "done", { text: (await readResult(result)).content[0].text.slice(0, MAX_RECEIPT) });
-        } catch (error) {
-          return settle(id, "failed", { error: error.message });
-        }
-      });
+            WHERE id=${id} AND status='pending' AND expiresAt>${now()}`.changes) return;
+        if (always !== undefined) store.rules.add(pending.integration, SEND, always);
+        return id;
+      }, retry, input?.round);
+      if (sent) return sent;
+      expire();
+      return view(row(id) ?? fail(404, "This action is unavailable."));
     },
 
     async changes(spaceId, id, previous, signal) {

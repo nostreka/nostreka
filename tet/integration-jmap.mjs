@@ -76,8 +76,8 @@ export function provider(kind, config, ctx) {
         return { content: [{ type: "text", text }], structuredContent: JSON.parse(text) };
       } catch (error) {
         const text = error instanceof JmapError ? error.message : "JMAP operation failed.";
-        return { isError: true, content: [{ type: "text", text }],
-          ...(error instanceof SignIn && { _meta: { "nostreka/status": "needs_sign_in" } }) };
+        const status = error instanceof SignIn ? "needs_sign_in" : error?.unknown && "unknown";
+        return { isError: true, content: [{ type: "text", text }], ...(status && { _meta: { "nostreka/status": status } }) };
       }
     });
   }

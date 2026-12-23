@@ -164,6 +164,8 @@ main { display: flex; flex-direction: column; height: 100dvh; }
 .older { align-self: center; color: var(--blue); }
 .messages { display: flex; flex-direction: column; gap: 16px; }
 article { scroll-margin-block: 24px; }
+.new-messages { display: flex; align-items: center; gap: 12px; scroll-margin-block: 24px; color: var(--blue); font-size: 13px; }
+.new-messages::before, .new-messages::after { content: ""; flex: 1; border-top: 1px solid color-mix(in srgb, var(--blue) 35%, transparent); }
 .system { color: var(--muted); font-size: 14px; }
 .target { outline: 2px solid var(--blue); outline-offset: 5px; border-radius: 10px; }
 .body { display: grid; gap: 10px; }

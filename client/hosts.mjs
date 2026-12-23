@@ -201,16 +201,17 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
   async function observeModels(host, signal) {
     for await (const event of host.client.subscribeConfig(signal)) {
       if (!["snapshot", "providerStatuses", "providerStatusDeltas", "settingsUpdated", "settingsPatched"].includes(event.type)) continue;
-      const config = await host.client.getConfig();
+      const settings = event.type === "snapshot" || event.type.startsWith("settings");
+      const [config, session] = await Promise.all([host.client.getConfig(),
+        settings && host.client.getSessionState().catch(() => null)]);
       if (signal.aborted) return;
+      if (settings) host.operate = !!session && sessionGrantsScope(session, AuthOrchestrationOperateScope);
       host.config = config;
       changed(host, []);
-      if (native && (event.type === "snapshot" || event.type.startsWith("settings"))) {
-        const session = await host.client.getSessionState().catch(() => null);
-        if (signal.aborted) return;
+      if (native && settings) {
         const { capabilities } = config.environment;
         emit("threadMenu", { environmentId: host.environmentId, routeId: host.routeId, options: {
-          operate: !!session && sessionGrantsScope(session, AuthOrchestrationOperateScope),
+          operate: host.operate,
           move: !viewer(host) && !!capabilities.threadWorkspaceMoves,
           handoff: !viewer(host) && !managedCapabilityDenial(config.managedPolicy, "linkedEnvironments"),
           presets: config.settings.snoozePresets,

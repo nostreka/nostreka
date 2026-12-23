@@ -168,3 +168,34 @@ test("a built-in that signs in connects with one button", async t => {
   await find(find(root, "details"), "button").onclick();
   assert.deepEqual(calls, ["list", "signIn", "completeSignIn", "list"]);
 });
+
+// Catches rules hidden on a managed integration, or an unrelated save turning "Ask first" into "Always ask", which
+// would switch every rule off.
+test("rules can be removed from a managed integration and survive an unrelated save", async t => {
+  const { integrations, root, find } = await editor(t);
+  const entry = { name: "Mail", kind: "mail", spaces: ["personal"], tools: { send_mail: "confirm", draft_mail: "act" },
+    asks: { send_mail: "first" }, secrets: {}, status: { state: "connected" } };
+  const rule = { tool: "send_mail", recipient: "ania@example.org" };
+  const calls = [];
+  integrations(root, { spaces: [{ id: "personal", name: "Personal" }], signal: new AbortController().signal, async call(params) {
+    if (params.op !== "list") return void calls.push(params);
+    return { builtins: [], entries: [{ ...entry, id: "managed", source: "managed", readOnly: true, rules: [rule] },
+      { ...entry, id: "own", source: "builtin", rules: [] }] };
+  } });
+  await setImmediate();
+  const [managed, own] = root.children[1].children.filter(node => node.tag === "details");
+  const rules = managed.children[1].children.at(-1);
+  assert.equal(rules.children[1].children[0].children[0], rule.recipient);
+  await find(rules, "button").onclick();
+  assert.deepEqual(calls.pop(), { op: "removeRule", id: "managed", ...rule });
+
+  const form = find(own, "form");
+  const [send, draft] = form.children[0].children.filter(node => node.className === "integration-tool").map(node => node.children[1]);
+  assert.deepEqual(send.children.map(option => option.value), ["read", "act", "default", "confirm", "off"]);
+  draft.value = "off";
+  form.onsubmit({ preventDefault() {} });
+  await setImmediate();
+  const { tools, base } = calls.pop();
+  assert.equal(tools.send_mail, base.tools.send_mail);
+  assert.equal(tools.draft_mail, "off");
+});

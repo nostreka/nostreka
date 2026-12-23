@@ -8,6 +8,7 @@ import { Plan, WorkLog } from "../view/work.jsx";
 import { HelperReply } from "../view/matters.jsx";
 import { IntegrationCard } from "../view/integration-card.jsx";
 import { Message } from "../view/messages.jsx";
+import { NewMessages } from "../view/new-messages.jsx";
 
 const TimelineRowCtx = createContext(null);
 
@@ -29,10 +30,13 @@ function TimelineRowContent({ row }) {
   return <Message message={row} flags={flags} links={links} signature={signature} focus={focusId === row.id} />;
 }
 
-export function MessagesTimeline({ rows, ...sharedState }) {
+export function MessagesTimeline({ rows, news, ...sharedState }) {
   return <TimelineRowCtx value={sharedState}>
     <div className="messages chat-content-lane" data-timeline-root="">
-      {rows.map(item => <TimelineRowContent key={keyExtractor(item)} row={item} />)}
+      {rows.flatMap(item => [
+        news && item.id === news.id && <NewMessages key="new-messages" count={news.count} more={news.more} />,
+        <TimelineRowContent key={keyExtractor(item)} row={item} />,
+      ])}
     </div>
   </TimelineRowCtx>;
 }

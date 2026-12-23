@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { permissionModes as modes } from "./permission-modes.js";
 import { date, el, size, t } from "./ui.js";
 
 const pl = t(false, true);
@@ -10,18 +11,6 @@ const kinds = [
   { kind: "logs", field: "logsAfterDays", label: t("Logs", "Logi"),
     hint: t("Files still being written to stay.", "Pliki, które są jeszcze zapisywane, zostają.") },
 ];
-const modes = {
-  auto: [t("Automatic approval", "Automatyczna zgoda"),
-    t("The computer approves safe actions and asks about the rest.", "Komputer zatwierdza bezpieczne działania, a o resztę pyta.")],
-  "approval-required": [t("Ask", "Pytaj"),
-    t("Agents ask before sensitive actions.", "Agenci pytają przed wrażliwymi działaniami.")],
-  "full-access": [t("Full access", "Pełny dostęp"),
-    t("Agents can run any command and change any file your account can, without asking.",
-      "Agenci mogą bez pytania wykonać każde polecenie i zmienić każdy plik, do którego ma dostęp Twoje konto.")],
-  // Not offered, but the settings file can hold it.
-  "auto-accept-edits": [t("Auto-accept edits", "Akceptuj zmiany"),
-    t("Agents edit files without asking.", "Agenci edytują pliki bez pytania.")],
-};
 
 // The engine explains itself in English. A reason missing here stays in English.
 const reasons = [
@@ -338,7 +327,9 @@ export function threadsStorage(root, { call, methods, signal }) {
   }
 
   function renderSettings(dirty) {
-    mode.replaceChildren(...Object.entries(modes).filter(([id]) => id !== "auto-accept-edits" || id === saved.defaultRuntimeMode)
+    mode.replaceChildren(...Object.entries(modes)
+      // The settings file can hold this one, but it is not offered.
+      .filter(([id]) => id !== "auto-accept-edits" || id === saved.defaultRuntimeMode)
       .map(([id, [label]]) => Object.assign(el("option", "", label), { value: id })));
     mode.value = saved.defaultRuntimeMode;
     describeMode();

@@ -314,7 +314,7 @@ function limit(provider, model, entry, pools = []) {
     (entry && entry.slug !== model && exhaustedUsageWindow(provider, now, entry.slug));
 }
 
-function providerMode(provider, requested) {
+export function providerMode(provider, requested) {
   const supported = provider.supportedRuntimeModes;
   if (!requested || !supported?.length || supported.includes(requested)) return requested;
   return RuntimeMode.literals.findLast(mode => !isRuntimeModeAbove(mode, requested) && supported.includes(mode));
@@ -367,7 +367,7 @@ function checkUsage(config, selection, pools) {
 
 // Check before uploading or searching memory, then recheck on send. A stale
 // choice must fail with the draft intact, never fall back to another model.
-export async function checkReplyModel(host, { threadId, projectId = null, modelSelection, signal, thread }) {
+export async function checkReplyModel(host, { threadId, projectId = null, modelSelection, runtimeMode, signal, thread }) {
   if (threadId && !thread) thread = (await host.client.threads.get(threadId)).thread;
   if (!modelSelection && !thread) fail(409, "Choose a model before sending.");
   if (modelSelection && thread?.lineage?.relationshipToParent === "subagent") {
@@ -377,7 +377,7 @@ export async function checkReplyModel(host, { threadId, projectId = null, modelS
   signal?.throwIfAborted();
   if (modelSelection) {
     const config = await host.client.getConfig();
-    const rows = models(config, thread ? thread.projectId : projectId, host.pools, thread?.runtimeMode);
+    const rows = models(config, thread ? thread.projectId : projectId, host.pools, thread?.runtimeMode ?? runtimeMode);
     const row = rows.find(row => matches(row, modelSelection));
     if (!row?.info.available || !validOptions(row.entry, modelSelection)) {
       fail(409, "This model or its options are no longer available. Review your choice.");
@@ -418,7 +418,7 @@ async function automaticModel(host, projectId, signal) {
 // Never start work as a side effect of reading a projection or reconnecting.
 export async function send(host, ref, message, {
   create = false, projectId = null, modelSelection, routedComplexity, automatic = false, title, commandId, messageId, delivery = "auto", targetRunId, signal,
-  applicationAgentId, freshContext = false,
+  applicationAgentId, freshContext = false, runtimeMode: shownMode,
 } = {}) {
   const { threadId } = ref;
   if (ref.environmentId !== host.environmentId) fail(503, "Reconnect to the host.");
@@ -437,7 +437,8 @@ export async function send(host, ref, message, {
       }
     } else if (automatic) modelSelection = await automaticModel(host, projectId, signal);
     const runtimeMode = applicationAgentId || (!modelSelection && automatic) ? undefined :
-      await checkReplyModel(host, { projectId, modelSelection, signal });
+      await checkReplyModel(host, { projectId, modelSelection, runtimeMode: shownMode, signal });
+    if (shownMode && runtimeMode !== shownMode) fail(409, "The permissions available here changed. Review them before sending.");
     check();
     const explicitTitle = title?.trim();
     const launchModelSelection =

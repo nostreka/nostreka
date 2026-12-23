@@ -264,7 +264,7 @@ export function createMatters(db, {
   const reminderView = row => ({ ...view(row), ...taskFields(JSON.parse(row.data)) });
   function reminders(s) {
     return sql.all`SELECT * FROM tet_matters WHERE spaceId=${s} AND kind='reminder' AND status IN ('active','paused')
-      ORDER BY nextCheck`.map(reminderView);
+      ORDER BY status='paused', nextCheck`.map(reminderView);
   }
   // Requested checks of a source as Watches shows them. The clients word each problem themselves.
   function monitors(s) {

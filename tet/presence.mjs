@@ -32,16 +32,18 @@ function toolTopic({ type, toolName, input }) {
   return match(sources, input?.tool) ?? match(sources, input?.integration) ?? "🔌";
 }
 
-/** What Tet's own conversation shows: a running turn, the topic of its current tool and the last turn if it failed. */
-export function contactPresence({ thread, runs, turnItems }) {
+/** What Tet's own conversation shows: a running turn, the topic of its current tool, the last turn if it failed and
+ * whether something waits for the person. */
+export function contactPresence({ thread, runs, turnItems, runtimeRequests }) {
+  const waiting = runtimeRequests?.some(request => request.status === "pending") && { waiting: true };
   // Event turns are private until they speak.
   const run = runs.findLast(run => run.threadId === thread.id && !run.applicationEvent &&
     run.status !== "queued" && run.status !== "cancelled");
-  if (run?.status === "failed") return { running: false, failed: run.id };
-  if (!run || run.completedAt) return { running: false };
+  if (run?.status === "failed") return { running: false, failed: run.id, ...waiting };
+  if (!run || run.completedAt) return { running: false, ...waiting };
   const item = turnItems.findLast(item => item.threadId === thread.id && item.runId === run.id && item.status === "running" &&
     (item.type === "web_search" || item.type === "dynamic_tool"));
-  return { running: true, topic: item && toolTopic(item) };
+  return { running: true, topic: item && toolTopic(item), ...waiting };
 }
 
 // Follows Tet's conversation so every client can show the avatar at work, also when the conversation is closed.
@@ -50,8 +52,11 @@ export function followPresence({ home, contact, onChange, settle = 400 }) {
   function publish(next) {
     clearTimeout(timer);
     if (JSON.stringify(next) === JSON.stringify(value)) return;
+    const change = () => { value = next; onChange(); };
+    // A question and its answer reach every client at once, even while the turn streams.
+    if (next.waiting !== value?.waiting) return change();
     // Tools that finish at once would only make the bubble flicker and every client read the catalog again.
-    timer = setTimeout(() => { value = next; onChange(); }, settle);
+    timer = setTimeout(change, settle);
     timer.unref?.();
   }
   function stop() {

@@ -874,7 +874,8 @@ function edited(old, params, sending = false) {
     if (!file) throw new Error("Unrecognized attachment");
     return file;
   });
-  const result = { text: String(params.text || ""), files, point: params.point, reply: params.reply, choice: old.choice };
+  const result = { text: String(params.text || ""), files, point: params.point, reply: params.reply, choice: old.choice,
+    runtimeMode: old.runtimeMode };
   if (params.quote) result.quote = String(params.quote);
   if (params.source && params.source === old.source) result.source = old.source;
   if (!sending && !params.source && old.source && params.quote) result.source = old.source;
@@ -980,7 +981,7 @@ function saveDraft(entry, next, replace = false, before = draft(entry.view)) {
     const pending = readLocal(view.sealedPending);
     if (!pending.edited) view.sealedPending = protectLocal({ ...pending, edited: true });
   }
-  view.sealedDraft = next.text || next.files?.length || next.source || next.quote || next.reply || next.point || next.choice
+  view.sealedDraft = next.text || next.files?.length || next.source || next.quote || next.reply || next.point || next.choice || next.runtimeMode
     ? protectLocal(next) : undefined;
   persist(entry);
   discardFiles(before.files, next.files);
@@ -1125,7 +1126,7 @@ function ready(entry) {
     parentThreadId: view.parentThreadId, mode, spaceId, projectId,
     chatModes: JSON.parse(Services.prefs.getStringPref(modelPref(view, "chatModes"), "{}")),
     autoTiers: JSON.parse(Services.prefs.getStringPref(modelPref(view, "autoTiers"), "{}")),
-    pending, choice: draft(view).choice ?? null, originRef, focusId, section: position || section, query }).then(state => {
+    pending, choice: draft(view).choice ?? null, runtimeMode: draft(view).runtimeMode, originRef, focusId, section: position || section, query }).then(state => {
     if (!valid(entry) || (threadTab && !threadTabDescriptor(view))) throw new Error("This view changed");
     delete view.focusId;
     decorateState(entry, state);
@@ -1394,6 +1395,12 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       saveDraft(entry, { ...draft(view), choice });
       return;
     }
+    case "choosePermissions": {
+      const runtimeMode = await call(method, params);
+      if (!valid(entry)) throw new Error("View changed");
+      saveDraft(entry, { ...draft(view), runtimeMode });
+      return;
+    }
     case "curateModels": {
       await call(method, params);
       if (valid(entry)) await openTet(win, spaceOf(view));
@@ -1581,7 +1588,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "resolveIntegrationAction":
     case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "watches": case "changeReminder": case "quietHours": case "backgroundSettings": case "tetModel":
     case "backgroundCommand": case "threadCommand": case "retryMessage": case "rewindMessage": case "limitRecovery": case "skills": case "dictate":
-    case "stop": case "cancelQueued": case "focusMessage": case "react": case "older": case "watch": case "pause":
+    case "stop": case "cancelQueued": case "retryTet": case "focusMessage": case "react": case "older": case "watch": case "pause":
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
     case "steerWork": case "stopWork": case "editSpace": case "deleteSpace": case "createSpace":
     case "previewMove": case "move": case "search": case "library": case "saveFile":
@@ -2652,6 +2659,11 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
       if (owner && !owner.denied && owner.threads.has(job.threadId)) continue;
       rows.push({ spaceId: job.spaceId, title: job.title, source: "Tet", refs: [], status: "waiting", time: 0,
         open: () => openTet(win, job.spaceId) });
+    }
+    for (const { id, spaceId, name } of catalog.integrationSignIns ?? []) {
+      rows.push({ spaceId, title: name, integration: id, refs: [], status: "waiting", time: 0,
+        source: /^pl\b/i.test(Services.locale.requestedLocale) ? "Wymagane logowanie" : "Sign in required",
+        open: () => openSettings(win, "integrations", { integrationId: id }) });
     }
     for (const { spaceId, title, issue } of catalog.decisions ?? []) {
       rows.push({ spaceId, title, issue, source: "Kata", refs: [], status: "waiting", time: 0,

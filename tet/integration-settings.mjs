@@ -103,7 +103,8 @@ function mergePermissions({ spaces, classes, observer }, p) {
     for (const [name, value] of Object.entries(p.tools)) {
       const before = started.get(name), now = classes.get(name);
       if (value === before) continue;
-      if (now === undefined || now === before || now === value) tools.set(name, value);
+      // "default" drops the person's own class, so the tool's declared one applies again.
+      if (now === undefined || now === before || now === value) value === "default" ? tools.delete(name) : tools.set(name, value);
       else conflicts.push({ field: "tools", name });
     }
     next.tools = Object.fromEntries(tools);
@@ -222,6 +223,9 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
       ...(result?.listing && { toolDescriptions: result.listing.toolDescriptions }),
       tools: { ...Object.fromEntries((bank.readTools ?? []).map(tool => [tool, "read"])), ...result?.listing?.tools,
         ...Object.fromEntries(bank.classes) },
+      rules: store.rules.list(id),
+      // Sending asks first unless a rule or a clear request covers it. Set to confirm by name, it always asks.
+      ...(kind === "mail" && { asks: { send_mail: bank.classes.get("send_mail") === "confirm" ? "always" : "first" } }),
       observer, observable: result?.listing?.observable ?? (observer || kind === "mail" || kind === "calendar" || !!settings?.imgw),
       setup: !!person?.setup,
       status: collision ? { state: "failed", detail: "A managed integration has this ID." }
@@ -324,6 +328,12 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
         signal?.throwIfAborted();
         report(bank, error.status === 401 ? "needs_sign_in" : "failed");
       }
+      return view(current(bank));
+    }
+    // The rules are the person's own, for managed integrations too.
+    if (op === "removeRule") {
+      if (!short(p.tool, 128) || !short(p.recipient, 320)) invalid();
+      if (store.rules.remove(id, p.tool, p.recipient)) changed();
       return view(current(bank));
     }
     if (!bank.person) fail(403, "Managed integrations are read-only.");

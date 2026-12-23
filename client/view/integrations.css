@@ -11,7 +11,8 @@ dialog.integration-dialog {
 .integrations .integration-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .integrations :is(label, button, details, summary) { margin: 0; }
 .integrations label:not(.integration-row) { display: grid; gap: 5px; }
-.integration-spaces legend { font-weight: 600; padding: 0 0 6px; }
+.integration-rules .integration-row { justify-content: space-between; }
+:is(.integration-spaces, .integration-rules) legend { font-weight: 600; padding: 0 0 6px; }
 .integration-spaces > .integration-row { column-gap: 20px; }
 .integration-spaces label { min-height: 28px; }
 .integrations label.integration-tool { grid-template-columns: minmax(0, 1fr) minmax(13em, 28%); align-items: center; }

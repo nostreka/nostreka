@@ -226,6 +226,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     const waiting = thread?.workState == null ? thread?.pendingRuntimeRequest : thread.workState === "waiting";
     const inbox = { unread: catalog?.unread ?? 0, notices: catalog?.notices, waitingJobs: catalog?.waitingJobs,
       integrationActions: catalog?.integrationActions?.filter(a => a.origin && a.origin.threadId !== contact?.threadId),
+      integrationSignIns: catalog?.integrationSignIns,
       taskLinks: catalog?.taskLinks, decisions: catalog?.decisions, decisionsPartial: catalog?.decisionsPartial,
       contactWaiting: waiting ?? catalog?.contactWaiting, contactPresence: catalog?.contactPresence };
     if (homeOnly) return { environments: [], threads: [], home: !!catalog, homeId: catalog?.homeEnvironmentId, ...inbox,
@@ -266,7 +267,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     return reply;
   }
   async function open(client, { mode = "thread", environmentId, threadId, parentThreadId, spaceId = "personal", originRef,
-    focusId, section, projectId, choice, chatModes, autoTiers, seen, pagesOnly }, signal) {
+    focusId, section, projectId, choice, runtimeMode, chatModes, autoTiers, seen, pagesOnly }, signal) {
     if (!authorized(client)) fail(401, "Access ended.");
     if (homeOnly && (threadId || parentThreadId || projectId || (environmentId && environmentId !== primary) ||
         (mode === "thread" && !["chatgpt", "backup"].includes(originRef?.source)) || (["spaces", "space"].includes(mode) && originRef) ||
@@ -298,7 +299,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     views.set(id, v);
     try {
       const initial = await app.open({ id, environmentId, mode, threadId: mode === "thread" ? threadId : null,
-        parentThreadId, spaceId, originRef, focusId, section, projectId, choice, chatModes, autoTiers });
+        parentThreadId, spaceId, originRef, focusId, section, projectId, choice, runtimeMode, chatModes, autoTiers });
       // A panel update may precede the contact subscription during open.
       if (!v.state || (initial.contactOnly && !v.state.contactOnly)) setState(v, initial);
       // A quick projection fits in the opening reply. For a slow read, let the
@@ -477,10 +478,10 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
           fail(403, "Git repository sources are unavailable.");
         }
         return call(method, params);
-      case "handoffOptions": case "respond": case "reference": case "stop": case "cancelQueued": case "focusMessage": case "forkThread":
+      case "handoffOptions": case "respond": case "reference": case "stop": case "cancelQueued": case "retryTet": case "focusMessage": case "forkThread":
       case "backgroundCommand": case "threadCommand": case "retryMessage": case "rewindMessage": case "limitRecovery": case "skills":
       case "visit": case "older": case "inspectThread": case "changePermissions": case "editQueued": case "refreshPullRequests": case "workDetail": case "previewFile":
-      case "checkProviders": case "chooseModel": case "curateModels": case "react": case "search": case "library": case "startWork":
+      case "checkProviders": case "chooseModel": case "choosePermissions": case "curateModels": case "react": case "search": case "library": case "startWork":
       case "resolveGuidanceProposal": case "resolveTask":
       case "spaceStorageBindings": case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
       case "integrations":

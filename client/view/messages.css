@@ -21,6 +21,10 @@
   font-size: 14px; line-height: 1.5; overflow-wrap: anywhere;
 }
 .system-card > .row { color: var(--system-card-heading); font-size: 13px; gap: 6px; margin-bottom: 5px; }
+.messages .system-card.failure { --system-card-heading: var(--danger); background: none; border-color: color-mix(in srgb, var(--danger) 35%, var(--line)); }
+.system-card.failure details { color: var(--muted); }
+.system-card.failure details > div { white-space: pre-wrap; margin-top: 6px; }
+.system-card.failure button { justify-self: start; }
 .system-card time { margin-inline-start: 10px; }
 .system-card > [dir] { white-space: pre-wrap; }
 .messages article.assistant { padding: 2px 4px; }
@@ -169,7 +173,7 @@
 .chat-markdown [data-markdown-alert-label] { color: var(--alert); gap: 6px; font-weight: 500; }
 .chat-markdown [data-markdown-alert-label] svg { width: 14px; height: 14px; }
 
-.timeline .latest.new-helper-reply { border-radius: 20px; font-size: 13px; white-space: nowrap; color: var(--blue); }
+.timeline .latest:is(.new-helper-reply, .jump-new) { border-radius: 20px; font-size: 13px; white-space: nowrap; color: var(--blue); }
 .messages .helper-reply, .peer > [data-user-message-bubble] {
   --surface: light-dark(#f2f5fa, #1e293b);
   --mint: light-dark(#086657, #96e0ce);

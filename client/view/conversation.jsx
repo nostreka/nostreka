@@ -25,7 +25,9 @@ import { buildTimelineRows } from "../t3/timelineRows.js";
 import { ReplySelection } from "./replies.jsx";
 import { Panel, ProResults, withTurnChanges } from "./panel.jsx";
 import { ThreadStatus } from "./thread-status.jsx";
+import { useNewMessages } from "./new-messages.jsx";
 import { Composer, GuidanceButton, Queue } from "./composer.jsx";
+import { DraftPermissions } from "./permissions.jsx";
 import { canPreview, fileKey, Preview } from "./artifacts.jsx";
 import { changesLabel, fileTab, openFileTab, tabsLabel, useFileTabs } from "./thread-tabs.jsx";
 
@@ -101,6 +103,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
             onClick={e => run(e.currentTarget, () => request("chooseProject"))}>
             <Folder /><span className="truncate">{state.projectId ? state.project : t("No project", "Bez projektu")}</span>
           </button>}
+        {state.permissions && <DraftPermissions permissions={state.permissions} disabled={offline || busy} />}
         {tet && <GuidanceButton state={state} />}
       </div>
     </div>
@@ -257,6 +260,7 @@ function Conversation({ ref, state }) {
   const isDocument = recordKind === "page" || recordKind === "library";
   const { details, setDetails, open, setOpen, latest, following, scrolled, bottom, layout } =
     useTimelineFollow(scroll, state, isDocument);
+  const news = useNewMessages(scroll, state, visible);
   const canDetail = !tet && !isDocument && (!readOnly || (!recordKind && !messages[0]?.historical));
   const detailed = canDetail && details;
   const showWork = detailed && !tet && !recordKind;
@@ -305,7 +309,7 @@ function Conversation({ ref, state }) {
   const reading = state.mode === "thread" && !state.loading && !offline && !state.error && state.reading;
   const resume = visible && entering.current && following.current && !state.focusId && !focused.current &&
     !requests.length && reading;
-  const focusId = state.focusId ?? (resume && !resume.earlier ? resume.first : undefined);
+  const focusId = state.focusId ?? (resume && !resume.earlier ? news?.id : undefined);
   const annotated = state.inspectable ? withTurnChanges(history, state.workLog, state.threadId) : history;
   const combined = showWork ? withWorkLog(annotated, state.workLog) : annotated;
   const allRows = queue.length ? combined.filter(m => !m.queuedRunId) : combined;
@@ -355,6 +359,12 @@ function Conversation({ ref, state }) {
     target?.closest("article")?.focus({ preventScroll: true });
     scrolled();
     setUnseen(ids => ids.filter(id => id !== nextReply));
+  }
+  function jumpToNew() {
+    const line = news.line();
+    line.scrollIntoView({ block: "start" });
+    line.parentElement.querySelector('[data-message="' + CSS.escape(news.id) + '"]')?.focus({ preventScroll: true });
+    scrolled();
   }
   const [address, setAddress] = useState(null);
   const drafts = useMemo(() => new Map(), [state.threadId, state.spaceId, state.accessRevision]);
@@ -538,8 +548,9 @@ function Conversation({ ref, state }) {
     if (target) {
       hidePreview();
       node.querySelector(".target")?.classList.remove("target");
-      target.classList.add("target");
-      target.scrollIntoView({ block: state.focusId ? "center" : "start" });
+      const line = !state.focusId && focus === news?.id && news.line();
+      if (!line) target.classList.add("target");
+      (line || target).scrollIntoView({ block: state.focusId ? "center" : "start" });
       if (state.focusId) target.focus({ preventScroll: true });
       scrolled();
     } else if (before?.element?.isConnected && before.first !== rowKey(rows[0] ?? {}) && !following.current) {
@@ -643,7 +654,7 @@ function Conversation({ ref, state }) {
                 {state.hasOlder && <button className="older" disabled={offline}
                   onClick={e => run(e.currentTarget, () => request("older"))}>{t("Load earlier messages", "Pokaż wcześniejsze wiadomości")}</button>}
                 <MessagesTimeline rows={rows} state={state} open={open} toggle={toggle} flags={flags} links={links}
-                  team={canInspect ? openTeam : null} plan={state.workspace?.plan} signature={signature} focusId={state.focusId} />
+                  team={canInspect ? openTeam : null} plan={state.workspace?.plan} signature={signature} focusId={state.focusId} news={news} />
                 {empty && <div className="empty" role="status">{state.loading ? t("Loading conversation…", "Wczytywanie rozmowy…") :
                   isDocument ? t("Empty document", "Pusty dokument") : readOnly ? t("No messages available.", "Brak dostępnych wiadomości.") :
                   tet ? t("What’s on your mind?", "O czym myślisz?") : t("Send a message to start the conversation.", "Napisz wiadomość, żeby rozpocząć rozmowę.")}</div>}
@@ -658,6 +669,8 @@ function Conversation({ ref, state }) {
             {!readOnly && <ReplySelection scroll={scroll} reply={links.reply} />}
             {nextReply ? <button className="latest new-helper-reply" aria-live="polite" onClick={jumpToReply}>
               <ArrowDown aria-hidden />{t("New helper reply", "Nowa odpowiedź pomocnika")}</button> :
+              !latest && news?.below ? <button className="latest jump-new" onClick={jumpToNew}>
+                <ArrowDown aria-hidden />{t("Jump to new", "Przejdź do nowych")}</button> :
               !latest && !isDocument && <Tool label={t("Jump to latest", "Do ostatniej wiadomości")} className="latest" icon={ArrowDown} action={() => bottom(true)} />}
           </div>
           {preview && <Preview file={selected} files={visuals} change={showPreview} links={links} position={selection.position}
@@ -721,6 +734,8 @@ export function conversation(main) {
     cancelAnimationFrame(frame);
     flushSync(render);
   }
+  // Frames wait while the tab is hidden. Catch up before the view learns that the person is back.
+  document.addEventListener("visibilitychange", flush);
   return {
     update(state) {
       pending = state;
@@ -740,6 +755,10 @@ export function conversation(main) {
     draftStatus() { flush(); return ref.current?.draftStatus(); },
     focus() { flush(); ref.current?.focus(); },
     currentDraft() { return ref.current?.currentDraft(); },
-    dispose() { cancelAnimationFrame(frame); root.unmount(); },
+    dispose() {
+      document.removeEventListener("visibilitychange", flush);
+      cancelAnimationFrame(frame);
+      root.unmount();
+    },
   };
 }

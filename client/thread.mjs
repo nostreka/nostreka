@@ -15,7 +15,7 @@ const time = date => Date.parse(date?.toJSON?.() ?? date) || 0;
 // messages, and inherited messages belong to the original thread.
 function reading(host, { thread, runs }, messages, cursor, page) {
   const visited = time(personalState(host, thread)?.lastVisitedAt);
-  const last = messages.findLast(m => m.ref.threadId === thread.id && m.role === "assistant" && !m.streaming);
+  const last = messages.findLast(m => m.ref.threadId === thread.id && (m.incoming || (m.role === "assistant" && !m.streaming)));
   let through = time(last?.createdAt);
   // A later queue entry can be withdrawn before the active turn finishes.
   for (const run of runs) {
@@ -25,12 +25,10 @@ function reading(host, { thread, runs }, messages, cursor, page) {
   }
   if (through <= visited) return;
   const first = messages.find(m => m.ref.threadId === thread.id);
-  if (!first) return cursor ? { earlier: page + 1 } : undefined;
+  // A page of steps alone can't mark a visit, but the view still needs to know what was new on arrival.
+  if (!first) return cursor ? { since: visited, until: new Date(through).toISOString(), earlier: page + 1 } : undefined;
   const earlier = cursor && time(first.createdAt) > visited;
-  // Resuming at hidden commentary would open the entire work log.
-  const unread = messages.find(m => m.ref.threadId === thread.id && m.role === "assistant" &&
-    !m.fold && time(m.createdAt) > visited);
-  return { at: new Date(through).toISOString(), earlier: earlier ? page + 1 : undefined, first: unread?.id };
+  return { at: new Date(through).toISOString(), since: visited, earlier: earlier ? page + 1 : undefined };
 }
 
 export function follow(host, threadId, focusId, update, resume, parentThreadId) {

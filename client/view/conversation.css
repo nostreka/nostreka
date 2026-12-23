@@ -44,6 +44,12 @@
 .subtitle .draft-host { position: relative; gap: 3px; min-width: 0; color: var(--blue); cursor: pointer; }
 .draft-host select { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; min-height: 0; opacity: 0; cursor: pointer; }
 .draft-host:focus-within { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 4px; }
+.subtitle .draft-permissions { min-width: 0; }
+.subtitle span.draft-permissions { gap: 4px; padding: 0 3px; }
+.permission-list { right: auto; }
+.conversation .permission-list > button { padding: 8px 10px; gap: 1px; color: var(--ink); font-size: 13px; }
+.permission-list > button:first-child { border-top: 0; }
+.permission-list small { font-weight: 420; }
 .command-list { width: min(440px, 100% - 24px); }
 .command-list small { display: block; }
 .command-list svg { width: 17px; height: 17px; flex: none; }

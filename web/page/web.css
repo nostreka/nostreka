@@ -210,8 +210,8 @@ dialog a.devices { display:block; text-align:center; color:var(--ink); text-unde
 .conversation .thread-icon, .conversation .views svg { display:none }
 .conversation > .top > .grow { container:heading / inline-size }
 @container heading (max-width: 235px) {
-  .subtitle button .truncate { position:absolute; width:1px; height:1px; clip-path:inset(50%) }
-  .subtitle button { flex:none }
+  .subtitle > button:not(.draft-permissions) .truncate { position:absolute; width:1px; height:1px; clip-path:inset(50%) }
+  .subtitle > button:not(.draft-permissions) { flex:none }
 }
 .conversation .views { background:var(--glass) }
 .conversation .views button[aria-pressed=true] { background:var(--selected); box-shadow:none }

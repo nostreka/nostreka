@@ -24,7 +24,7 @@ import {
   createOwnerLibraryController,
   migrateLegacyLocalGuidance,
 } from "../shared/owner-library.mjs";
-import { createSkills, evaluateAgentGuidanceEdit, role } from "./skills.mjs";
+import { createSkills, evaluateAgentGuidanceEdit, role, sendCheck } from "./skills.mjs";
 import { sameModel } from "./model.mjs";
 import { historySource } from "./observer.mjs";
 import { parseCall, tools } from "./tools.mjs";
@@ -1157,7 +1157,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       open.some(matter => matter.work && same(matter.work.ref, item) && lib.spaceOf(item) === s);
   }
 
-  async function perform(s, ref, words, name, args, id, signal, attachments = [], event, matterSpace = s) {
+  async function perform(s, ref, words, name, args, id, signal, attachments = [], event, matterSpace = s, sending) {
     const commandId = command(id);
     let subject;
     if (name === "ask_person" || name === "answer_person") {
@@ -1256,12 +1256,32 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       case "act_integration": {
         const result = await integrations.act(s, args.integration, args.tool, args.args,
           { environmentId: home.environmentId, threadId: ref.threadId, runId: turns.get(ref.messageId)?.runId ?? null,
-            messageId: ref.messageId }, signal,
-          images => showImages(s, ref, args.integration, args.tool, images, signal));
-        if (result.status === "pending") changed?.();
+            messageId: sending.messageId }, signal,
+          images => showImages(s, ref, args.integration, args.tool, images, signal),
+          // Without send, the person sees the draft on a card first. In an event turn nobody is there to look.
+          { event: sending.event, ask: !!event || !args.send || !sending.standing, ...((event || args.send) && sending), check() { check(s, ref, signal); checkLatest(ref); } });
+        if (result.actionId) changed?.();
+        const saved = args.tool === "draft_mail" && result.structuredContent?.id;
+        if (saved && turns.has(ref.messageId)) (turns.get(ref.messageId).drafts ??= new Set()).add(saved);
         return result;
       }
+      case "standing_rules": {
+        const removed = integrations.removeRule(s, args.integration, "send_mail", args.recipient);
+        if (!removed) fail(404, "There is no such rule. List them first.");
+        changed?.();
+        return { removed: true, rules: integrations.rules(s) };
+      }
     }
+  }
+
+  // Whether the person's own message in this turn asks to send this exact draft to everyone it goes to. Returns when
+  // they asked. shownAt is when the draft's card appeared here, if it is the only mail card waiting. A draft without
+  // one has to be older than the message, and the message has to name its recipients.
+  async function askedToSend(s, ref, { words, at }, draft, shownAt, signal) {
+    // A card from a Space closed to Personal has no text in the conversation.
+    const shown = !!shownAt && shownAt < at && spaceOpen("personal", s);
+    if (!shown && (turns.get(ref.messageId)?.drafts?.has(draft.id) || !(Date.parse(draft.receivedAt) <= at))) return;
+    if (await sendCheck(home, words, draft, shown, signal)) return at;
   }
 
   // A fresh session gets the whole state and a bounded replay of the conversation; a warm one only what
@@ -1403,7 +1423,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       fail(403, "Only the person can request this write.");
     }
     // Approving a helper is the owner's standing consent to its granted append, also when Tet wakes on its own.
-    const consented = event && name === "call_helper" && change && !!helpers.approved(s, args.name);
+    // Saving a draft is private, and sending one waits on a card unless the person's rules cover every recipient.
+    const consented = event && change && (name === "call_helper" ? !!helpers.approved(s, args.name)
+      : name === "act_integration" && integrations.mailStep(s, args.integration, args.tool));
     if (event && change && !consented && name !== "write_to_matter" && name !== "answer_person" &&
         !(name === "change_matter" && ["correct", "resolve"].includes(args.action) && matters.ideas.read(s, args.id))) {
       fail(403, "This event cannot authorize a new commitment. Ask the person and wait for their answer.");
@@ -1413,6 +1435,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     const ownerTurn = thisTurn && turn.ownerRequest && !target?.context?.guest;
     if ((name === "edit_helper" || (name === "call_helper" && change) || (name === "run_skill" && change)) && !ownerTurn && !consented)
       fail(403, "Only the owner’s current request can use custom helpers.");
+    if (name === "standing_rules" && !ownerTurn) fail(403, "Only the owner’s current request can use their rules.");
     if ((name === "list_spaces" || name === "edit_space") && !ownerTurn) fail(403, "Only the owner’s current request can list or change Spaces.");
     if (name === "connect_integration" && (target.context?.guest || !thisTurn || !turn.ownerRequest)) {
       fail(403, "Only the owner can start connecting an integration.");
@@ -1431,13 +1454,19 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       }
     }
     if (change) {
-      // A check that is repeated gets a new event ID, but must not repeat a helper's append.
+      // A check that is repeated gets a new event ID, but must not repeat a helper's append or a mail.
       const id = digest([consented ? { ...ref, messageId: firstEvent } : ref, name, args]);
       const done = sql.get`SELECT result FROM tet_receipts WHERE id=${id}`;
       if (done) return JSON.parse(done.result);
       if (pending.has(id)) return pending.get(id);
       checkLatest(ref);
-      const action = perform(s, ref, words, name, args, id, signal, target?.attachments, event, adopted?.space).then(result => {
+      // Rules cover the owner's turns and Tet's own. Only a message the person wrote themselves can ask for more: the
+      // text of a choice comes from Tet's question.
+      const at = Date.parse(target?.createdAt?.toJSON?.() ?? target?.createdAt);
+      const sending = { event: !!event, messageId: firstEvent ?? ref.messageId, standing: !!event || ownerTurn,
+        ...(ownerTurn && post.kind === "person" && post.digest !== null &&
+          { asked: (draft, shownAt, signal) => askedToSend(s, ref, { words, at }, draft, shownAt, signal) }) };
+      const action = perform(s, ref, words, name, args, id, signal, target?.attachments, event, adopted?.space, sending).then(result => {
         sql.run`INSERT INTO tet_receipts VALUES (${id},${JSON.stringify(result)})`;
         return result;
       }).finally(() => pending.delete(id));
@@ -1516,6 +1545,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         recordReadThreads(result.citations?.map(c => c.ref));
         return memoryContext(result);
       }
+      case "standing_rules": return { rules: integrations.rules(s) };
       case "inspect_integration": return integrations.inspect(s, args.integration, signal);
       // An event turn reads in the background: no images for the person and no card for a question from the server.
       case "read_integration": {
@@ -1573,11 +1603,20 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       return integrations.actions(visible).map(row => visible(row.spaceId) ? row
         : { id: row.id, spaceId: row.spaceId, status: row.status, createdAt: row.createdAt, expiresAt: row.expiresAt });
     },
+    // Integrations waiting for a new sign-in. One used only in Spaces not visible here keeps its name to itself.
+    integrationSignIns(visible) {
+      const active = new Set(lib.spaces().filter(space => !space.archived).map(space => space.id));
+      return integrations.signIns().flatMap(({ id, name, spaces }) => {
+        const used = spaces.filter(space => active.has(space));
+        const spaceId = used.find(visible);
+        return used.length ? [{ id, spaceId: spaceId ?? used[0], ...(spaceId && { name }) }] : [];
+      });
+    },
     // The person's approval or decline from a card, asked from Space s. The home grant must hold, both Spaces must
     // exist and the action's Space be visible from s, checked again just before anything changes. The integration
     // rechecks its own grant, the tool's class and the digest. An aborted request changes nothing. choice answers the
-    // integration's own question on the card.
-    async resolveIntegrationAction(s, id, approve, signal, choice) {
+    // integration's own question on the card, and always is the recipient its button offered a rule for.
+    async resolveIntegrationAction(s, id, approve, signal, choice, always) {
       const action = integrations.action(id);
       const allowed = () => {
         const spaces = lib.spaces();
@@ -1588,7 +1627,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       };
       if (!action || !allowed()) fail(404, "This action is unavailable here.");
       try {
-        return await integrations.resolve(id, approve, signal, allowed, choice);
+        return await integrations.resolve(id, approve, signal, allowed, choice, always);
       } finally {
         changed?.();
       }

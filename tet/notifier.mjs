@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 // Tells the person's paired phones when Tet sends a message, a matter card
-// waits for an answer or approval or delivers a result, or a reminder comes
-// due. Sends through Tet's Connect control socket; Connect relays only the
-// encrypted box. The browser and the web app read the same events from the catalog.
+// waits for an answer or approval or delivers a result, an integration action
+// waits for approval, or a reminder comes due. Sends through Tet's Connect
+// control socket; Connect relays only the encrypted box. The browser and the
+// web app read the same events from the catalog.
 import { setTimeout as delay } from "node:timers/promises";
 import { eventPrefix } from "../client/transcript.mjs";
 import {
@@ -189,13 +190,33 @@ export function matterCardEvent(card, canSee = true) {
   return null;
 }
 
+// An integration action waiting for the person, such as a mail to send. Nothing once it is resolved or expired.
+export function integrationActionEvent(action, canSee = true) {
+  if (action.status !== "pending") return null;
+  const [name, ...rest] = action.summary.split(" · ");
+  // The home appends the arguments to the summary as JSON. A mail is named by its subject instead.
+  const label = rest.join(" · ").split(" {")[0];
+  const detail = action.input?.message ?? action.args.subject;
+  const key = "action:" + action.id;
+  return {
+    kind: "tet-card",
+    subject: key,
+    key,
+    at: time(action.createdAt),
+    expiresAt: time(action.expiresAt),
+    title: canSee ? name : "Tet",
+    body: canSee ? [label, typeof detail === "string" && detail].filter(Boolean).join("\n") : "Approval needed.",
+    ...(canSee && { requestId: action.id }),
+  };
+}
+
 const sameEvent = (a, b) => !!a && !!b && a.kind === b.kind && a.key === b.key && a.at === b.at &&
   a.title === b.title && a.body === b.body && a.requestId === b.requestId;
 
 // `file` keeps the registered phone keys and reserved events. `send(message)`
 // resolves true once the Connect control socket took the message. `log`
 // receives fixed, content-free lines. `changed` runs when `notices()` has something new outside `sync`.
-export function tetNotifier({ file, home, contact, cards, visible, isEventRun, send, quiet = () => false, changed = () => {},
+export function tetNotifier({ file, home, contact, cards, actions, visible, isEventRun, send, quiet = () => false, changed = () => {},
   log = console.error, retryEvery = 30_000, now = Date.now }) {
   const store = notificationStore(file);
   let started = false;
@@ -228,6 +249,7 @@ export function tetNotifier({ file, home, contact, cards, visible, isEventRun, s
   async function consider(threadId, event, retry) {
     const since = store.since;
     if (!event || since === null || event.at < since || event.at < now() - notificationWindow) return;
+    if (event.expiresAt <= now()) return;
     if (waitsForMorning(event)) {
       held.set(event.subject, event);
       return;
@@ -283,13 +305,17 @@ export function tetNotifier({ file, home, contact, cards, visible, isEventRun, s
     try {
       const cutoff = now() - notificationWindow;
       const next = new Map();
-      for (const card of cards?.(cutoff) ?? []) {
-        const event = matterCardEvent(card, visible ? visible(card.spaceId) : true);
-        if (!event || event.at < cutoff) continue;
-        event.agreed = card.agreed;
+      const add = event => {
+        if (!event || event.at < cutoff) return;
         next.set(event.subject, event);
         if (!sameEvent(seenCards.get(event.subject), event)) void check(ref.threadId, event);
+      };
+      for (const card of cards?.(cutoff) ?? []) {
+        const event = matterCardEvent(card, visible ? visible(card.spaceId) : true);
+        if (event) event.agreed = card.agreed;
+        add(event);
       }
+      for (const action of actions?.() ?? []) add(integrationActionEvent(action, visible ? visible(action.spaceId) : true));
       seenCards = next;
     } catch {
       report("Could not read matter cards for phone notifications.");
@@ -399,7 +425,7 @@ export function tetNotifier({ file, home, contact, cards, visible, isEventRun, s
     sync,
     // What the phone gets, for clients that show it themselves. `later` waits for the end of quiet hours.
     notices() {
-      return [...seenContact.values(), ...seenCards.values()].filter(event => event.at >= now() - notificationWindow)
+      return [...seenContact.values(), ...seenCards.values()].filter(event => event.at >= now() - notificationWindow && !(event.expiresAt <= now()))
         .map(event => ({ id: event.kind + ":" + event.key, kind: event.kind, at: event.at, title: event.title,
           body: notificationText(event.body, 300), requestId: event.requestId, later: waitsForMorning(event) || undefined }));
     },

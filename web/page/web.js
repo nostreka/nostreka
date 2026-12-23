@@ -279,7 +279,7 @@ function edit(next) {
 }
 
 function storeDraft(next) {
-  drafts.set(view.draft, { content: next, choice: view.choice, grant: view.route.grant,
+  drafts.set(view.draft, { content: next, choice: view.choice, runtimeMode: view.runtimeMode, grant: view.route.grant,
     answers: view.answers, cursor: view.cursor });
   if (portal) {
     sealReply(view);
@@ -287,11 +287,11 @@ function storeDraft(next) {
   }
   if (next.text) sessionStorage.setItem(view.draft, next.text);
   else sessionStorage.removeItem(view.draft);
-  if (next.point || next.reply || next.quote || next.source || next.files?.length || view.choice) {
+  if (next.point || next.reply || next.quote || next.source || next.files?.length || view.choice || view.runtimeMode) {
     // Keep File objects in this page only. A reload must not silently send without them.
     const files = next.files?.map(({ id, name, mime }) => ({ id, name, mime, missing: true }));
     sessionStorage.setItem(view.draft + ".context", JSON.stringify({
-      point: next.point, reply: next.reply, quote: next.quote, source: next.source, files, choice: view.choice,
+      point: next.point, reply: next.reply, quote: next.quote, source: next.source, files, choice: view.choice, runtimeMode: view.runtimeMode,
     }));
   } else sessionStorage.removeItem(view.draft + ".context");
 }
@@ -478,7 +478,7 @@ function appendThreads(list, rows) {
         }, selectedActions, report));
         continue;
       }
-      const b = button("", () => open(row.tet ? { mode: "tet", spaceId } :
+      const b = button("", () => row.integration ? openIntegrations(row.integration) : open(row.tet ? { mode: "tet", spaceId } :
         row.issue ? { mode: "space", spaceId, section: { issue: row.issue } } : rowRoute(row)));
       if ((threadId && threadId === (current.parentThreadId || current.threadId) && environmentId === current.environmentId) ||
           (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
@@ -490,7 +490,7 @@ function appendThreads(list, rows) {
         row.background ? t("In the background", "W tle") : t("Finished", "Zakończone");
       if (space?.visibleToOthers === false) {
         b.append(el("span", "truncate", status));
-        b.title = t("Open private thread", "Otwórz prywatny wątek");
+        b.title = row.integration ? t("Open integrations", "Otwórz integracje") : t("Open private thread", "Otwórz prywatny wątek");
         const line = el("div", "row private-thread", b);
         const target = threadId || row.liveThreadId;
         if ((row.stoppable ?? row.running) && target && host?.ready && !space.archived) {
@@ -502,7 +502,7 @@ function appendThreads(list, rows) {
       }
       const title = el("span", "truncate grow", row.title || t("Untitled", "Bez tytułu"));
       b.title = title.textContent + (space ? " · " + space.name : "") + (row.date ? " · " + new Date(row.timestamp).toLocaleString() : "");
-      const source = row.tet && space ? "Tet" : row.issue ? "Kata" : originRef?.source === "backup" ? "Nostreka" : originRef ? "ChatGPT" : nav.environments.length > 1 && host?.name;
+      const source = row.tet && space ? "Tet" : row.issue ? "Kata" : row.integration ? t("Sign in required", "Wymagane logowanie") : originRef?.source === "backup" ? "Nostreka" : originRef ? "ChatGPT" : nav.environments.length > 1 && host?.name;
       if (space || source) title.append(el("small", "truncate", space && marker(space), space && source && " · ", source));
       b.append(title);
       if (row.unread) {
@@ -901,7 +901,7 @@ function renderNav(data) {
   if (!portal) pruneDrafts(data);
   const hosts = data.environments.map(host => [host.environmentId, host.name]);
   const signature = JSON.stringify([hosts, data.spaces, data.threads, data.taskLinks, data.decisions, data.decisionsPartial,
-    data.contactWaiting, data.waitingJobs, data.integrationActions]);
+    data.contactWaiting, data.waitingJobs, data.integrationActions, data.integrationSignIns]);
   if (threadSignature !== signature) {
     threadSignature = signature;
     listSignature = undefined;
@@ -1000,6 +1000,7 @@ function rememberThread({ threadId, environmentId }) {
   Object.assign(view.route, { threadId, environmentId });
   sessionStorage.setItem(slot + ".route", JSON.stringify(view.route));
   view.draft = draftKey(view.route);
+  view.runtimeMode = undefined;
   edit(content);
 }
 
@@ -1220,7 +1221,7 @@ function modes(environmentId) {
     autoTiers: JSON.parse(localStorage.getItem(autoTiersKey(environmentId)) || "{}") };
 }
 
-async function open(route, { reconnect = false, background = reconnect } = {}) {
+async function open(route, { reconnect = false, background = reconnect, runtimeMode } = {}) {
   const choice = ++generation;
   opening.hidden = true;
   if (portal && !route.mode && !route.environmentId && !route.threadId && !route.originRef) {
@@ -1274,13 +1275,15 @@ async function open(route, { reconnect = false, background = reconnect } = {}) {
   }
   const saved = portal ? drafts.get(draftKey(route)) ?? {} :
     JSON.parse(sessionStorage.getItem(draftKey(route) + ".context") || "{}");
+  // A draft that moves to another computer or Space brings its own permissions, or none.
+  if (runtimeMode === undefined) ({ runtimeMode } = saved);
   const { chatModes, autoTiers } = route.environmentId ? modes(route.environmentId) : {};
   // Keep the previous draft mounted for recovery, but never offer its send target during navigation.
   opening.hidden = !view || reconnect;
   const earlier = route.archive && openArchive(route).catch(() => null);
   let value;
   try {
-    ({ value } = await post("open", { ...route, ...(portal && background && { background }), choice: saved.choice, chatModes, autoTiers, seen: view?.seen }));
+    ({ value } = await post("open", { ...route, ...(portal && background && { background }), choice: saved.choice, runtimeMode, chatModes, autoTiers, seen: view?.seen }));
   } catch (error) {
     if (choice === generation) throw error;
     return;
@@ -1295,7 +1298,7 @@ async function open(route, { reconnect = false, background = reconnect } = {}) {
   if (!route.environmentId && value.state.mode === "thread" &&
       (localStorage.getItem(chatModesKey(value.state.environmentId)) || localStorage.getItem(autoTiersKey(value.state.environmentId)))) {
     post("close", { id: value.id }).catch(() => {});
-    return open({ ...route, environmentId: value.state.environmentId }, { reconnect, background });
+    return open({ ...route, environmentId: value.state.environmentId }, { reconnect, background, runtimeMode });
   }
   const archive = earlier && await Promise.race([earlier, pause(3000)]);
   if (choice !== generation) {
@@ -1316,7 +1319,7 @@ async function open(route, { reconnect = false, background = reconnect } = {}) {
   const fromTet = rootThreadId && (current?.mode === "tet" ? current.matters?.some(m =>
     !m.added && !m.adopted && m.thread?.environmentId === route.environmentId && m.thread?.threadId === rootThreadId) :
     last?.fromTet && current.environmentId === route.environmentId && (current.parentThreadId || current.threadId) === rootThreadId);
-  view = { route, id: value.id, controller: new AbortController(), draft: draftKey(route), choice: saved.choice,
+  view = { route, id: value.id, controller: new AbortController(), draft: draftKey(route), choice: saved.choice, runtimeMode,
     fromTet, sealed: imported, repeats: imported,
     binary: value.binary === true, checkpoint: value.checkpoint === true, archive };
   if (view.checkpoint) view.pending = JSON.parse(sessionStorage.getItem(sendKey(view)) || "null");
@@ -1661,6 +1664,10 @@ bind(async (method, params) => {
       edit(draft());
       return;
     }
+    case "choosePermissions":
+      active.runtimeMode = await call(method, params);
+      edit(draft());
+      return;
     case "curateModels": {
       await call(method, params);
       await open({ mode: "tet" });
@@ -1742,16 +1749,16 @@ bind(async (method, params) => {
       const key = draftKey(route);
       publish({ type: "flushDraft" });
       const content = draft();
-      const move = async () => {
-        const switched = await open(route);
+      const move = async options => {
+        const switched = await open(route, options);
         // The last computer chosen for a new thread is the default next time.
         if (switched) saveDefaultHost(environmentId);
         return switched;
       };
-      if (!filled(content)) return move();
+      if (!filled(content) && (!active.runtimeMode || filled(draft(key)))) return move();
       if (filled(draft(key)) || sessionStorage.getItem(sendKey({ draft: key, route })))
         throw new Error(t("There’s already a draft on this computer.", "Na tym komputerze jest już szkic."));
-      if (await move() && view.draft === key) {
+      if (await move({ runtimeMode: active.runtimeMode ?? null }) && view.draft === key) {
         edit(content);
         clearDraft(active.draft);
         publish({ type: "draft", draft: content });
@@ -1766,7 +1773,8 @@ bind(async (method, params) => {
       if (current.mode !== "thread") return;
       publish({ type: "flushDraft" });
       const content = draft();
-      const switched = await open({ ...view.route, spaceId: params.spaceId, focusId: undefined });
+      const switched = await open({ ...view.route, spaceId: params.spaceId, focusId: undefined },
+        { runtimeMode: view.runtimeMode ?? null });
       if (switched && current.mode === "thread") {
         edit(content);
         publish({ type: "draft", draft: content });

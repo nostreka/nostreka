@@ -289,7 +289,7 @@ function viewMessage(message, environmentId, item, currentThreadId) {
     ...(role === "user" && message.scheduledTaskId && { scheduled: true }), ...visibleContent(message),
     ...(role === "assistant" && message.applicationEvent?.agentId === "tet" && { eventId: message.applicationEvent.eventId }),
     createdAt: iso(createdAt), files, streaming, itemId: item?.id, reaction: item?.reaction,
-    ...(item?.freshContext && { freshContext: true }),
+    ...(item?.freshContext && { freshContext: true }), ...(message.answers && { answers: message.answers }),
     canReact: item?.type === "assistant_message" && item.threadId === currentThreadId &&
       item.status === "completed" && !item.streaming && !streaming };
 }
@@ -364,17 +364,21 @@ function ownPrompt(run, message, subject) {
 function questionReply(item) {
   const { answers, attachmentsByQuestionId = {} } = item.questionAnswer;
   const attachments = Object.values(attachmentsByQuestionId).flat();
-  const text = item.questions.map(({ id, question }) => {
+  const answered = (id, label = value => value) => {
     const files = attachmentsByQuestionId[id] ?? [];
-    const lines = [answers[id]].flat().filter(value => typeof value === "string").join("\n").split("\n");
+    const lines = [answers[id]].flat().filter(value => typeof value === "string").map(label).join("\n").split("\n");
     for (const file of files.toReversed()) {
       const line = lines.at(-1);
       if (line?.startsWith("Attached " + file.type + " " + JSON.stringify(file.name) + ': "') &&
           line.includes(file.id) && /[/\\]attachments[/\\]/.test(line)) lines.pop();
     }
-    return [question, lines.join("\n").trimEnd()].filter(Boolean).join("\n");
-  }).join("\n\n");
-  return { text, attachments };
+    return lines.join("\n").trimEnd();
+  };
+  const text = item.questions.map(({ id, question }) => [question, answered(id)].filter(Boolean).join("\n")).join("\n\n");
+  return { text, attachments, answers: item.questions.map(({ id, question, options }) => ({ question,
+    // A choice is submitted as its value. The person picked its label.
+    answer: answered(id, value => options?.find(option => option.value === value)?.label ?? value),
+    ...(attachmentsByQuestionId[id]?.length && { fileIds: attachmentsByQuestionId[id].map(file => file.id) }) })) };
 }
 
 // Adapted from T3 Code, client-runtime/state/threadWorkflows.ts (MIT, see seszat/T3-LICENSE).
@@ -397,6 +401,12 @@ export function forkableRuns({ thread, runs, providerThreads, providerSessions, 
     result.set(run.id, item.messageId);
   }
   return result;
+}
+
+// The engine's own text stays the message's text. This says what failed in a form every client can word itself.
+function failureOf({ runId, failure }) {
+  const { class: cause, code, resetAt } = failure;
+  return { ...(runId && { runId }), cause, ...(code && { code }), ...(resetAt && { resetAt: iso(resetAt) }) };
 }
 
 // A rewind keeps the last surviving turn before the prompt. Ordinals can have
@@ -448,8 +458,14 @@ function runActivity({ thread, turnItems }, run) {
   return run?.resourceWaitReason ?? run?.status;
 }
 
+function fromOthers(row, message, subject) {
+  return row.agent || !!message?.context?.guest ||
+    (!row.scheduled && !!message?.senderSubject && message.senderSubject !== subject);
+}
+
 export function transcript(projection, environmentId, subject) {
   const { thread, runs } = projection;
+  const tet = thread.applicationAgent?.agentId === "tet";
   const byId = new Map(projection.messages.filter(message => message.threadId === thread.id)
     .map(message => [message.id, message]));
   const timeline = [];
@@ -459,6 +475,8 @@ export function transcript(projection, environmentId, subject) {
   const attempts = supersededWork(projection);
   const forks = forkableRuns(projection);
   const checkpoints = new Map(projection.checkpoints?.map(checkpoint => [checkpoint.id, checkpoint]));
+  const activeRuns = new Set(runs.filter(r => activeRunStatuses.has(r.status)).map(r => r.id));
+  const interim = new Set();
   const documents = new Map();
   const seen = new Set();
   const replies = new Set();
@@ -488,12 +506,15 @@ export function transcript(projection, environmentId, subject) {
       const visible = viewMessage({
         ...item, ...message, id: item.messageId, threadId: sourceThreadId,
         role: item.type === "user_message" ? "user" : "assistant",
-        text, attachments, streaming, createdAt: message?.createdAt ?? item.startedAt ?? item.updatedAt,
+        text, attachments, streaming, answers: reply?.answers, createdAt: message?.createdAt ?? item.startedAt ?? item.updatedAt,
       }, environmentId, item, thread.id);
       if (!attachments?.length && !streaming) {
         if (folds.has(item)) visible.fold = folds.get(item);
         if (attempts.has(item)) visible.attempt = attempts.get(item);
       }
+      // Until the turn ends, only a marked answer is known not to become part of its work.
+      if (activeRuns.has(item.runId) && item.delivery !== "async" && !["final_answer", "partial_answer"].includes(item.phase))
+        interim.add(visible);
       if (item.runId && forks.get(item.runId) === item.messageId) visible.forkRunId = item.runId;
       timeline.push(visible);
       continue;
@@ -533,6 +554,7 @@ export function transcript(projection, environmentId, subject) {
       // A synchronous answer has an item ID for navigation, but the home tracks its request ID.
       if (item.type === "user_input_request" && item.questionAnswer)
         message.answerMessageId = "async-answer:" + item.questionAnswer.requestId;
+      if (item.type === "error" && tet) message.error = failureOf(item);
       if (guidance) message.guidance = guidance;
       if (result.publishedHeight) message.files[0].publishedHeight = result.publishedHeight;
       timeline.push(message);
@@ -553,7 +575,7 @@ export function transcript(projection, environmentId, subject) {
     if (message.notification || message.delegatedCompletion?.parentRunId != null ||
         (message.role === "user" && message.createdBy === "agent" && message.senderThreadId)) continue;
     const reply = answers.get(JSON.stringify([thread.id, message.id]));
-    const row = viewMessage(reply?.attachments.length ? { ...message, ...reply } : message, environmentId);
+    const row = viewMessage(reply?.attachments.length ? { ...message, ...reply } : { ...message, answers: reply?.answers }, environmentId);
     // Work timestamps can overlap several messages. Keep the original message order.
     let index = timeline.findLastIndex(other => !other.step && other.createdAt <= row.createdAt) + 1;
     while (timeline[index]?.step && timeline[index].createdAt <= row.createdAt) index++;
@@ -587,12 +609,21 @@ export function transcript(projection, environmentId, subject) {
       groups = [];
       if (row.role === "user" && !row.agent && row.ref.threadId === thread.id && failed.has(row.id)) row.failed = true;
       if (queued) row.queuedRunId = queued.id;
+      else if (row.ref.threadId === thread.id && !row.streaming && !row.fold && !row.attempt &&
+          (row.role === "assistant" ? !interim.has(row) : row.role === "user" && fromOthers(row, byId.get(row.id), subject)))
+        row.incoming = true;
       messages.push(row);
     }
   }
 
   const run = runs.findLast(r => r.threadId === thread.id && activeRunStatuses.has(r.status) && r.status !== "queued") ??
     runs.find(r => r.threadId === thread.id && r.status === "queued");
+  // Only Tet's last turn can be tried again, with the person's own message. An answer belongs to its closed question.
+  if (tet && !run && latest?.status === "failed") {
+    const failure = messages.findLast(m => m.error?.runId === latest.id);
+    const sent = messages.find(m => m.id === latest.userMessageId && m.failed && !m.answers && !m.id.startsWith("async-answer:"));
+    if (failure && sent) failure.error.retryMessageId = sent.id;
+  }
   if (!run && latest && ["completed", "interrupted", "failed", "cancelled"].includes(latest.status) &&
       ownPrompt(latest, byId.get(latest.userMessageId), subject)) {
     const prompt = messages.findLast(m => m.role === "user" && m.ref.threadId === thread.id);

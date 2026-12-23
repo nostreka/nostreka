@@ -1118,4 +1118,10 @@ test("web channel forwards live-thread previewMove and move to the Tet home", as
   lost = true;
   await assert.rejects(request("move", { spaceId: work.id, ref, to: "personal", preview: back.preview }), { status: 502 });
   assert.notEqual(await listed(), work.id);
+
+  // Another device moved the thread. The refused question about the old Space is the first this page hears of it.
+  lost = false;
+  lib.move(ref, work.id, { commit: true });
+  await assert.rejects(request("previewMove", { spaceId: "personal", ref, to: work.id }), { status: 404 });
+  assert.equal(await listed(), work.id);
 });

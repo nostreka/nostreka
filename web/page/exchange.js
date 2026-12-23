@@ -285,6 +285,8 @@ export function portalNavigation(executors, homes, names) {
     });
   }
   const placement = new Map(assignments.map(({ ref, spaceId }) => [key(ref), spaceId]));
+  // Its row stays where it was, but nothing may act on a Space the thread is known to have left.
+  if (moves?.size) assignments = assignments.filter(({ ref }) => !moves.get(key(ref))?.elsewhere);
   const environments = [], threads = [];
   // An imported chat and the thread that continues it are one row. A reservation without a thread is not a continuation yet.
   const imported = new Map(history.filter(row => row.live && ["chatgpt", "backup"].includes(row.ref?.source)).map(row => [key(row.live), row]));
@@ -317,9 +319,9 @@ export function portalNavigation(executors, homes, names) {
       const archive = imported.get(id);
       if (archive) continued.add(archive);
       const move = moves?.get(id);
-      const hide = hidden(move);
       add({ ...row, ...(archive && { originRef: archive.ref, title: archive.title }),
-        hiddenHelper: home.nav.hiddenHelpers?.[id], spaceId: placement.has(id) ? placement.get(id) : "personal" }, hide);
+        hiddenHelper: home.nav.hiddenHelpers?.[id], spaceId: placement.has(id) ? placement.get(id) : "personal",
+        ...(move?.elsewhere && { unplaced: true }) }, hidden(move));
     }
   }
   // Imported history is opened through the home, independently of live host grants.
@@ -386,7 +388,7 @@ export function searchResults(results, current, hasHome, spaceId = "personal") {
       if ((space.parentId ?? space.id) === holder || (reader.seesOthers && space.visibleToOthers)) readable.add(space.id);
     }
   }
-  const visible = new Set(current.threads.filter(row => !current.home || readable.has(row.spaceId))
+  const visible = new Set(current.threads.filter(row => !row.unplaced && (!current.home || readable.has(row.spaceId)))
     .map(row => JSON.stringify([row.environmentId, row.threadId])));
   let partial = results.partial || (!current.home && hasHome);
   let truncated = false;

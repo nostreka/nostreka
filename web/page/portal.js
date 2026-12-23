@@ -374,7 +374,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const nav = navigation();
     const from = row => row.environmentId === view.environmentId && row.threadId === view.threadId;
     const row = nav.threads.find(from);
-    if (other || !request || !nav.home || !row?.spaceId) throw keepSpace();
+    if (other || !request || !nav.home || !row?.spaceId || row.unplaced) throw keepSpace();
     if (row.originRef || view.archive || nav.assignments.some(a => a.helper && from(a.ref))) throw ended();
     if (row.spaceId === "personal") return;
     if (!view.moveAction?.reservation || !home.nav.handoffs) throw failure(409, t("Update Nostreka AI on this computer and Tet’s computer.",

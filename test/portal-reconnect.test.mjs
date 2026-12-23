@@ -5,6 +5,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import * as exchanges from "../build/seszat/web/page/exchange.js";
+import { readHosts } from "../build/seszat/shared/transport.mjs";
 
 // A portal page over fake channels. `reply(host, action, data)` is what each computer answers.
 function portalPage(t, { routes, names = new Map(), reply }) {
@@ -46,7 +47,7 @@ function portalPage(t, { routes, names = new Map(), reply }) {
   }
   const source = readFileSync(new URL("../build/seszat/web/page/portal.js", import.meta.url), "utf8");
   const connectPortal = runInNewContext(source.replace(/^import .*$/gm, "").replace("export function", "function") +
-    "\nconnectPortal", { ...exchanges, connectRoute, attachControl, document, window, crypto, AbortController, AbortSignal,
+    "\nconnectPortal", { ...exchanges, connectRoute, readHosts, attachControl, document, window, crypto, AbortController, AbortSignal,
     BroadcastChannel: class { close() {} }, isSecureContext: true, location: {}, setTimeout, clearTimeout, setInterval, clearInterval,
     localStorage: { getItem() {} }, forgetDevice() {}, t: en => en, button() {},
     device: async () => ({ client, names }) });
@@ -149,6 +150,8 @@ async function placedPage(t, { ids = ["thread", "open", "hidden", "closed"], mod
       if (move) return move(action, data);
       return { readers: [], unavailable: [], preview: "preview-" + data.to };
     }
+    if (action === "search") return { hits: host === "mac" ? ids.map(threadId =>
+      ({ ref: { source: "seszat", environmentId: "env", threadId }, title: "Title " + threadId, text: "Words" })) : [] };
     if (action === "call") {
       sent.push([data.method, data.id, data.params.excludePersonalGuidance === true]);
       return { ref: { environmentId: "env", threadId: "started" } };
@@ -479,11 +482,18 @@ test("a thread the home does not find where the page expects it stays closed unt
     await known(true);
     const viewId = await open("open");
     const row = () => portal.navigation().threads.find(r => r.threadId === "open");
+    const found = async () => (await portal.post("search", { id: viewId, query: "words", spaceId: "personal" })).value.hits
+      .some(hit => hit.ref.threadId === "open");
+    const guidance = () => portal.guidanceAccess({ mode: "thread", environmentId: "env", threadId: "open" })?.spaceId;
+    assert.equal(await found(), true);
+    assert.equal(guidance(), "personal");
     // Another device moved it into a hidden Space. This page still believes in "open" and moves it on.
     holdNav = true;
     if (refusedAction === "move") await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "personal" } });
     await assert.rejects(portal.post("call", { id: viewId, method: refusedAction, params: { spaceId: "personal" } }), { status: 404 });
     assert.equal(row().title, undefined);
+    assert.equal(await found(), false);
+    assert.equal(guidance(), undefined);
     await call(viewId);
     assert.deepEqual(sent.splice(0), [["send", "open", true]]);
     tet.mode = "offline";

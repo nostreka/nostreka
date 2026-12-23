@@ -275,6 +275,8 @@ In the Nostreka browser a sign-in page opens over the remote tab once you have p
 
 When a site asks for a passkey or a security key, the same page opens while you control the tab, private or not. Check the address before you confirm. The key stays on your device and only the signed answer goes to the site. A USB key needs no setup. Passkeys work through an extension that provides them, such as a password manager. Nostreka cannot use the passkeys stored in macOS yet. The web app and the phone cannot answer such a request.
 
+Links to a new tab, middle clicks and Command- or Control-clicks open another remote tab of the same thread. A sign-in window keeps its connection to the page that opened it, and closing it leads back there. A window that a page opens without a click stays closed until you choose **Open**. The secondary mouse button opens a menu for the link, image, selection or page. From there you can open a link on this computer or save an image to it. Links and copies use this computer's browser and clipboard.
+
 For a site that needs private network access, use a local tab. Its sign-in stays local.
 
 In the desktop browser, choose **Keep as separate tab** during private control to move the page out of the conversation. **Return to thread** puts the same page back. Moving it leaves control and sign-in state unchanged.

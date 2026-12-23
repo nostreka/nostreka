@@ -1,5 +1,5 @@
 {
-  "build": 19,
+  "build": 20,
   "minAiBuild": 875,
   "worker": {
     "url": "https://github.com/nostreka/remote-tabs/releases/download/browser-6/worker.tar.gz",

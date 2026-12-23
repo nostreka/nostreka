@@ -1904,6 +1904,8 @@ bind(async (method, params) => {
   };
   switch (method) {
     case "ready": return current;
+    // Browser's reply counts also when the person has left this conversation meanwhile.
+    case "threadMediaControl": return (await post("call", { id: active.id, method, params })).value;
     case "dictation": {
       const state = portal && current.mode === "tet" ? await portal.dictation(active.controller.signal) : await call(method, params);
       if (active !== view) throw new DOMException("View changed", "AbortError");

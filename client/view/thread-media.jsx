@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useEffect, useId, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ArrowLeft, ArrowRight, Copy, Crosshair, House, Keyboard, KeyRound, LockKeyhole, Minus, MousePointer2, PanelsTopLeft, Plus, Power, RotateCw, Trash, X } from "lucide-react";
 import { Tool } from "./controls.jsx";
 import { flash, noBrowserAccess, report, request, run, t } from "./ui.js";
 import { bindInput, screenPoint } from "./thread-media-input.js";
 import { geckoViewer } from "./gecko-viewer.js";
-import { choose, comeBack, did, leave, once, otherMode, privately, reopenedHelp, repeat, returned } from "./page-request.js";
+import { choose, comeBack, did, exposed, leave, once, privately, reopenedHelp, repeat, takesControl } from "./page-request.js";
 import { stream } from "./thread-media-stream.js";
 
 const privateLogin = t("Private sign-in", "Prywatne logowanie");
@@ -14,6 +14,7 @@ const cancel = t("Cancel", "Anuluj");
 const connecting = t("Connecting…", "Łączenie…");
 const retryLabel = t("Reconnect", "Połącz ponownie");
 const closeLabel = t("Close view", "Zamknij widok");
+const notConfirmed = t("Control change was not confirmed.", "Nie udało się potwierdzić zmiany sterowania.");
 
 // Start the write in the trusted key/button gesture. The selection only
 // arrives after a network round trip, possibly after activation has expired.
@@ -207,8 +208,8 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
   const [reply, setReply] = useState();
   const gecko = control?.renderer === "gecko-v1";
   const held = control?.controller === "you" && control.canOperate && (device || control.interactive);
-  // Another window can hold the page in another mode. Nothing is typed here until the person takes it over.
-  const elsewhere = !!help && held && otherMode(help, control);
+  // Another window can share a page meant to be private. Nothing is typed here until the person takes it over.
+  const elsewhere = !!help && held && exposed(help, control);
   const mine = held && !elsewhere;
   const locked = mine && control.private === true;
   const granted = device ? control?.canOperate : !control?.interactive || control.canOperate;
@@ -249,17 +250,9 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
   const canTake = enabled && !mine;
   const wantsPrivate = !!help && privately(help);
   const arrived = !!help && mine;
-  const [, chosen] = useReducer(n => n + 1, 0);
   const privateAvailable = typeof control?.private === "boolean";
-  // The request this view is handing back. That outlasts the view, see part() in thread-media-stream.js.
-  const returning = useRef(null);
-  function confirmed(next) {
-    const back = returning.current;
-    if (!back || !returned(back, next)) return false;
-    returning.current = null;
-    back.handedBack(back.help);
-    return true;
-  }
+  // The control period on screen when the person took the page or handed it back, and one that was over by then.
+  const since = useRef(), missed = useRef();
   function send(data) {
     if (shared && data.type === "key" && data.action === "down" && /^[cx]$/i.test(data.key) &&
         [2, 4].includes(data.modifiers & 7)) {
@@ -297,14 +290,13 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
           setKeyboard(false);
         }
         setPending(before => {
-          if (before === "release") return next.controller === "you" ? before : "";
+          if (before === "release") return next.controller === "you" && next.epoch === since.current ? before : "";
           // An unrelated update can arrive while the page still reopens.
           if (before === "stay" && next.epoch === staying.current && next.loginScope !== "shared") return before;
           if (next.controller === "another-viewer" || (device || next.interactive) && !next.canOperate) return "";
           if (next.controller !== "you" || before === "private" && !next.private) return before;
           return "";
         });
-        confirmed(next);
       },
       pointer({ x, y, phase }) {
         const size = viewport.current;
@@ -317,11 +309,7 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
         hide = setTimeout(() => { cursor.hidden = true; }, 1200);
       },
     });
-    return () => {
-      clearTimeout(hide);
-      if (returning.current) session.current.part(confirmed);
-      else session.current.close();
-    };
+    return () => { clearTimeout(hide); session.current.close(); };
   }, []);
 
   useEffect(() => {
@@ -330,7 +318,7 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
       session.current.close();
       setPending("");
       setError(pending === "private" ? t("Private sign-in was not confirmed.", "Nie udało się potwierdzić prywatnego logowania.") :
-        t("Control change was not confirmed.", "Nie udało się potwierdzić zmiany sterowania."));
+        notConfirmed);
     }, 12000);
     return () => clearTimeout(timer);
   }, [pending]);
@@ -435,23 +423,36 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
     return () => { clearTimeout(timer); observer.disconnect(); };
   }, [act, device, gecko]);
 
-  function take(privateMode) {
+  // Only Browser's reply says whether the page changed hands. It belongs to the request on screen when the
+  // person asked, whatever they follow or close until then.
+  async function change(kind, next, { done, late }) {
+    const { epoch } = control;
+    since.current = epoch;
+    setPending(kind);
+    try {
+      if (await session.current.change({ ...next, epoch })) return done?.();
+      // Somebody else changed who has the page first.
+      missed.current = epoch;
+      late?.();
+    } catch {
+      flash(notConfirmed);
+    }
+    setPending(before => before === kind ? "" : before);
+  }
+  function take(privateMode, late) {
     if (help) choose(help, privateMode);
-    setPending(privateMode ? "private" : "take");
+    const kind = privateMode ? "private" : "take";
+    if (control.remoteBrowser) return change(kind, { take: true, private: privateMode }, { late });
+    setPending(kind);
     send({ type: "takeControl", private: privateMode });
   }
-  // Following a request asks for control once. Whatever happens to it later is the person's own choice.
   useEffect(() => {
-    if (!help || !control || pending || error || readOnly) return;
-    const taken = control.controller === "another-viewer";
-    if (!taken && !arrived && !enabled) return;
-    if (!once(help, "control") || taken || arrived) return;
-    // A page this person already has in private stays so. Sharing it would show what is on it.
-    if (held && control.private) {
-      choose(help, true);
-      chosen();
-    } else if (!help.passive && (!wantsPrivate || privateAvailable)) take(wantsPrivate);
-  }, [help, control, pending, error, enabled, arrived]);
+    if (!help || !control || pending || error || readOnly || control.epoch !== undefined && control.epoch === missed.current) return;
+    if (!takesControl(help, control, enabled)) return;
+    // Following a request asked for the page, not for the moment that was on screen.
+    take(privately(help), () => repeat(help, "control"));
+  }, [help, control, pending, error, enabled]);
+  useEffect(() => setConfirm(""), [control?.epoch]);
   function seek() {
     session.current.viewer.reveal(help.page.field, found => {
       once(help, "field");
@@ -468,9 +469,11 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
   }
   function release() {
     setConfirm("");
-    returning.current = help && { help, handedBack, epoch: control.epoch };
+    if (control.remoteBrowser) return change("release", { take: false }, { done: () => help && handedBack(help) });
+    // Another host has no such reply, and its questions name no page.
     setPending("release");
     send({ type: "releaseControl" });
+    if (help) handedBack(help);
   }
   const arriving = !!help && !mine && (!control || pending === "take" || pending === "private");
   const sessionLabel = device ? t("End device session", "Zakończ sesję urządzenia") :

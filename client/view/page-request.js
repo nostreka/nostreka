@@ -27,33 +27,40 @@ export function followPage(page, instruction, { tabs, open }) {
 }
 
 // The Browser gives the fields of an expired tab to the new one, under the same IDs.
-export const reopenedHelp = ({ page, instruction }, { tabId, remoteBrowser }) =>
-  helpFor({ ...page, tabId, remoteBrowser }, instruction);
+export const reopenedHelp = ({ page, instruction, passive }, { tabId, remoteBrowser }) =>
+  ({ ...helpFor({ ...page, tabId, remoteBrowser }, instruction), ...(passive && { passive }) });
 
 // A view unmounts whenever its tab is hidden. What a request did must outlive that,
 // or coming back would take control from an agent that has it again.
-const steps = new Set(), modes = new Map();
-const key = (help, step) => help.id + " " + step;
-export const did = (help, step) => steps.has(key(help, step));
-export const repeat = (help, step) => steps.delete(key(help, step));
+const states = new WeakMap();
+function stateOf(help) {
+  if (!states.has(help)) states.set(help, { steps: new Set() });
+  return states.get(help);
+}
+export const did = (help, step) => stateOf(help).steps.has(step);
+export const repeat = (help, step) => stateOf(help).steps.delete(step);
 export function once(help, step) {
   if (did(help, step)) return false;
-  steps.add(key(help, step));
+  stateOf(help).steps.add(step);
   return true;
 }
+// The request takes the first focus on its page. After that a panel opened again treats it like any other tab.
+export const firstFocus = (help, tab) => !!help && help.page.tabId === tab?.tabId && !did(help, "focus");
 
 // Whether the person works on the page in private. The request says so until they choose otherwise here.
-// Another window of the same device can hold the page in another mode, and that is no choice made here.
-export const privately = help => modes.get(help.id) ?? help.page.private === true;
-export const choose = (help, isPrivate) => modes.set(help.id, isPrivate);
-export const otherMode = (help, control) => control.controller === "you" &&
-  typeof control.private === "boolean" && control.private !== privately(help);
+// Another window of the same device can share it meanwhile, and that is no choice made here.
+export const privately = help => stateOf(help).private ?? help.page.private === true;
+export const choose = (help, isPrivate) => { stateOf(help).private = isPrivate; };
+// Private is the stricter mode, so it does for any request.
+export const exposed = (help, control) => control.controller === "you" && control.private === false && privately(help);
 
-// Whether Browser has confirmed the hand-back that began with the grant `epoch`. Its catalog can show who
-// has the page now before or after that. A lost connection or another device taking over confirms nothing.
-// Other hosts have no such receipt, so there the agent having the page has to do.
-export const returned = ({ epoch }, control) => control.remoteBrowser ? control.released >= epoch :
-  !["you", "another-viewer"].includes(control.controller);
+// Whether to take the page now. Following a request asks for that once. Whatever happens to the page later is the
+// person's own choice, as is taking it from another device or for a question that names no page.
+export function takesControl(help, control, ready) {
+  const theirs = control.controller === "another-viewer", mine = control.controller === "you" && !exposed(help, control);
+  if (!theirs && !mine && !ready) return false;
+  return once(help, "control") && !theirs && !mine && !help.passive && (!privately(help) || typeof control.private === "boolean");
+}
 
 // A request takes control only while the person is on their way to its page. Closing the view ends that and
 // so does a longer absence, but not a glance at another window.

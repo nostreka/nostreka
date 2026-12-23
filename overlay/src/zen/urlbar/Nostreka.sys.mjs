@@ -1468,7 +1468,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
         if (!params.ref?.fileId) throw new Error("Missing file");
         break;
       case "threadMediaOpen": case "threadMediaSend": case "threadMediaRead":
-      case "threadMediaClose": case "threadSessionClose": case "threadSessionReopen": case "remoteSignIn":
+      case "threadMediaControl": case "threadMediaClose": case "threadSessionClose": case "threadSessionReopen": case "remoteSignIn":
       case "threadTabOpened":
         if (!["preview", "device"].includes(view.threadTab.kind)) throw new Error("Inactive media");
         break;
@@ -1499,7 +1499,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       if (attachment && current()) entry.browserTab = attachment;
       return result;
     }
-    case "threadMediaSend": case "threadMediaRead": case "threadMediaClose": case "threadSessionClose":
+    case "threadMediaSend": case "threadMediaRead": case "threadMediaControl": case "threadMediaClose": case "threadSessionClose":
     case "threadSessionReopen": case "threadTabOpened":
       return call(method, params);
     case "visit":

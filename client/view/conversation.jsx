@@ -16,7 +16,7 @@ import { HandoffNotice } from "./request-cards.jsx";
 import { Requests } from "./requests.jsx";
 import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
-import { parted } from "./thread-media-stream.js";
+import { firstFocus } from "./page-request.js";
 import { conversationContent, foldWork, followTab, helperAuthors, switchView, withWorkLog } from "./details.js";
 import { linkedFile } from "./file-links.js";
 import { openReference, PartialJobs, Record, Tool, useGrace } from "./controls.jsx";
@@ -243,7 +243,7 @@ function NativeThreadTab({ state, ref }) {
   const visible = useVisible();
   const current = useRef();
   current.current = state;
-  const close = () => parted().then(() => request("closeThreadTab")).catch(report);
+  const close = () => request("closeThreadTab").catch(report);
   const links = { ...tabLinks(state, openThreadTab, current), openFile: file => request("openFile", { ref: file.ref }) };
   const comment = !state.readOnly && !state.offline && !state.archived ?
     (path, line, pick) => request("threadTabComment", { path, line, pick }).catch(report) : null;
@@ -418,7 +418,7 @@ function Conversation({ ref, state }) {
   const overlay = panelOpen && !preview && (full || !wide);
   useLayoutEffect(() => {
     // A followed request takes the focus itself.
-    if (overlay && !(help && help.page.tabId === tab?.tabId)) container.current.querySelector(".pro-panel .panel-bar button:enabled:not(.maximize)")?.focus();
+    if (overlay && !firstFocus(help, tab)) container.current.querySelector(".pro-panel .panel-bar button:enabled:not(.maximize)")?.focus();
   }, [overlay, panel]);
   function closePanel(restore = true) {
     const origin = panelOrigin.current;

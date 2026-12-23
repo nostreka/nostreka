@@ -40,6 +40,7 @@ function browser(features = {}, manage) {
     if (q.op === "catalog") return { meta: { catalog: { revision: 1, tabs: structuredClone(tabs), closed: structuredClone(closed) } } };
     const record = tabs.find(row => row.tab === q.tab);
     if (q.op === "control") {
+      if (q.generation !== record.generation) return { meta: { refused: "controller" } };
       const owner = q.controller === "owner";
       Object.assign(record, { controller: q.controller, owner: owner ? q.as.peer : null, private: q.private,
         generation: record.generation + 1, version: record.version + 1 });
@@ -55,7 +56,7 @@ function browser(features = {}, manage) {
 }
 
 // Real AES-GCM endpoints over in-memory links. Every connection is one device.
-async function attach(t, connect, device = random(), scope = "owner", session) {
+async function attach(t, connect, device = random(), scope = "owner", session, dialed) {
   const grant = { id: random(), host: operator, device, service: "browser", secret: random(), mode: "control",
     browser: { host: operator, device, scope, placement: "open", generation: 1,
       ...(session && { session }) }, ...(session === "web" && { web: true }) };
@@ -81,6 +82,7 @@ async function attach(t, connect, device = random(), scope = "owner", session) {
   viewer.relayed(true);
   const route = { ...grant, side: "device" }, { channel } = viewer;
   connect({ ...route, side: "host" }, host.channel, () => !host.closed);
+  if (dialed) return dialed({ route, channel });
   const client = browserClient(channel), info = await client.hello(route);
   const lost = new AbortController(), close = channel.onclose;
   channel.onclose = code => { close(code); lost.abort(); };
@@ -106,14 +108,6 @@ async function reply(viewer) {
     assert.equal(raw.length, frame.total);
     return { id: frame.gecko, meta: JSON.parse(raw.toString("utf8", 4, end)), bytes: raw.subarray(end) };
   }
-}
-
-// The view's own module needs only a document to know the language.
-async function pageRequests(t) {
-  globalThis.document ??= { documentElement: { dataset: {} } };
-  globalThis.window ??= new EventTarget();
-  t.after(() => { delete globalThis.window; delete globalThis.document; });
-  return import("../client/view/page-request.js");
 }
 
 test("an executor can hit-test and drag without using a viewer's text selection", async t => {
@@ -227,7 +221,7 @@ test("a control change withdraws one reply and keeps both devices connected", { 
   // Keep the reply larger than a full Browser receive window.
   jobs[0].finish(randomBytes(1024 * 1024));
   await reading.promise;
-  await one.viewer.send({ type: "takeControl", private: true });
+  await one.viewer.change({ take: true, private: true, epoch: one.epoch });
   const mine = await one.viewer.read();
   assert.deepEqual([mine.controller, mine.private], ["you", true]);
   gate.resolve();
@@ -268,7 +262,8 @@ test("a viewer reopens on the next channel without replaying input", { timeout: 
   const service = await attach(t, connect);
   app.setBrowserHost(operator, service);
   const old = await call("threadMediaOpen", { threadId: "thread", tab });
-  await call("threadMediaSend", { id: old.id, data: { type: "takeControl", private: true } });
+  const { epoch: before } = await call("threadMediaRead", { id: old.id });
+  assert.deepEqual(await call("threadMediaControl", { id: old.id, change: { take: true, private: true, epoch: before } }), { changed: true });
   const { epoch } = await call("threadMediaRead", { id: old.id });
   const send = (id, op) => call("threadMediaSend", { id: old.id, data: { type: "gecko", epoch, id, command: { op, n: id } } });
   await send(1, "attach");
@@ -391,7 +386,7 @@ test("web tabs keep their own channels and a session cannot update or restart Br
     const device = random(), desktop = await attach(t, connect);
     const pages = [await attach(t, connect, device, "owner", "web"), await attach(t, connect, device, "owner", "web")];
     const [first, second] = [await watch(t, pages[0], "one"), await watch(t, pages[1], "one")];
-    await first.viewer.send({ type: "takeControl", private: true });
+    await first.viewer.change({ take: true, private: true, epoch: first.epoch });
     assert.deepEqual([tabs[0].owner, tabs[0].private], [device, true]);
     await second.viewer.read();
     await second.command(1, "attach", 2);
@@ -494,7 +489,7 @@ test("an agent keeps a field and only the owner in control reveals it", { timeou
   assert.equal(watching.keptFields, undefined);
   const reveal = epoch => viewer.send({ type: "gecko", epoch, id: 1, command: { op: "reveal", kept: "field" } });
   await assert.rejects(reveal(watching.epoch), { status: 403 });
-  await viewer.send({ type: "takeControl", private: true });
+  await viewer.change({ take: true, private: true, epoch: watching.epoch });
   const mine = await viewer.read();
   assert.deepEqual([mine.controller, mine.private, mine.keptFields, mine.released], ["you", true, true, undefined]);
   await reveal(mine.epoch);
@@ -527,62 +522,74 @@ test("a worker that cannot keep fields is never asked to", { timeout: 10000 }, a
   }
 });
 
-// A page counts as handed back only when Browser confirms this viewer's own release.
-test("losing control to another device is not handing the page back", { timeout: 10000 }, async t => {
-  const { connect } = browser();
+// Two windows can show one page. A button pressed for what this one shows must not act on what the other one just did.
+test("taking and handing back act only on the control period on screen", { timeout: 10000 }, async t => {
+  const { connect, tabs } = browser();
   const service = await attach(t, connect), other = await attach(t, connect);
   const viewer = await remoteViewer(service, descriptor("one"), "work", new AbortController().signal);
   t.after(() => viewer.close());
-  const next = async check => {
-    for (;;) {
-      const message = await viewer.read();
-      if (message?.type === "control" && check(message)) return message;
-    }
-  };
-  await viewer.send({ type: "takeControl" });
-  const { epoch } = await next(m => m.controller === "you");
-  const { meta } = await other.client.call({ op: "control", tab: "one", worker: "boot", generation: epoch, controller: "owner" });
-  assert.equal((await next(m => m.controller === "another-viewer")).released, undefined);
-  await other.client.call({ op: "control", tab: "one", worker: "boot", generation: meta.record.generation, controller: "executor" });
-  assert.equal((await next(m => m.controller === "agent")).released, undefined);
-  await viewer.send({ type: "takeControl" });
-  const mine = await next(m => m.controller === "you");
-  await viewer.send({ type: "releaseControl" });
-  assert.equal((await next(m => m.released !== undefined)).released, mine.epoch);
+  const control = ({ client }, more) => client.call({ op: "control", tab: "one", worker: "boot", generation: tabs[0].generation, ...more });
+  const { epoch } = await viewer.read();
+  assert.equal(await viewer.change({ take: true, epoch }), true);
+  const shared = tabs[0].generation;
+  // Another window of this device makes the page private. Handing back what is on screen would show it to the agent.
+  await control(service, { controller: "owner", private: true });
+  for (const change of [{ take: false, epoch: shared }, { take: true, epoch: shared }, { take: false }]) {
+    const record = structuredClone(tabs[0]);
+    assert.equal(await viewer.change(change), false);
+    assert.deepEqual(tabs[0], record);
+  }
+  assert.equal(await viewer.change({ take: false, epoch: tabs[0].generation }), true);
+  assert.equal(tabs[0].controller, "executor");
+  // Another device that takes the page has not handed it back, nor has its own hand-back come from here.
+  assert.equal(await viewer.change({ take: true, epoch: tabs[0].generation }), true);
+  const mine = tabs[0].generation;
+  await control(other, { controller: "owner" });
+  await control(other, { controller: "executor" });
+  assert.equal(await viewer.change({ take: false, epoch: mine }), false);
 });
 
-// Browser tells every device about a hand-back, so the news can overtake the reply to the viewer that did it.
-test("a hand-back is confirmed whether the catalog or the reply comes first", { timeout: 10000 }, async t => {
-  const { returned } = await pageRequests(t);
-  for (const late of [false, true]) {
-    const { connect, tabs } = browser();
-    const service = await attach(t, connect), reply = Promise.withResolvers(), { client } = service;
-    const viewer = await remoteViewer({ ...service, client: { ...client, async call(body, ...rest) {
+// The person often puts the phone away or closes the tab right after Hand back.
+test("a hand-back is answered after its viewer has closed", { timeout: 10000 }, async t => {
+  const tab = { kind: "preview", tabId: "one", remoteBrowser: descriptor("one") };
+  async function desktop(connect, gate) {
+    const service = await attach(t, connect), { client } = service;
+    service.client = { ...client, async call(body, ...rest) {
       const result = await client.call(body, ...rest);
-      if (late && body.controller === "executor") await reply.promise;
+      if (body.controller !== "executor") return result;
+      // Another window of this device can have the page again before the reply arrives.
+      await client.call({ op: "control", tab: "one", worker: "boot", generation: result.meta.record.generation, controller: "owner" });
+      await gate;
       return result;
-    } } }, descriptor("one"), "work", new AbortController().signal);
-    t.after(() => viewer.close());
-    await viewer.send({ type: "takeControl" });
-    let control;
-    const next = async check => {
-      do control = await viewer.read() ?? control; while (!check(control));
-      return control;
-    };
-    const back = { epoch: (await next(m => m.controller === "you")).epoch };
-    assert.equal(returned(back, control), false);
-    const sent = viewer.send({ type: "releaseControl" });
-    if (late) {
-      assert.equal(returned(back, await next(m => m.controller === "agent")), false);
-      // Another window of this device has the page again by the time the reply arrives.
-      const held = await service.client.call({ op: "control", tab: "one", worker: "boot", generation: tabs[0].generation, controller: "owner" });
-      assert.ok(held.meta.record);
-      await next(m => m.controller === "you");
-      reply.resolve();
-    }
-    await sent;
-    await next(m => returned(back, m));
-    assert.equal(control.controller, late ? "you" : "agent");
+    } };
+    const projection = { thread: { id: "thread" }, messages: [], runs: [], subagents: [], visibleTurnItems: [], turnItems: [], runtimeRequests: [] };
+    const host = { environmentId: "work", client: {}, ready: true, controller: new AbortController(), projects: [], browserOperator: "agent",
+      config: { environment: { capabilities: {} }, providers: [], settings: {} }, threads: new Map([["thread", { id: "thread", tabs: [tab] }]]) };
+    const app = workspace({ hosts: new Map([["work", host]]), native: async () => {}, emit() {},
+      followThread: (_, threadId) => ({ threadId, stop() {}, projection: () => projection }) });
+    t.after(() => app.dispose());
+    await app.open({ id: "view", environmentId: "work", threadId: "thread", threadTab: tab });
+    app.setBrowserHost(operator, service);
+    const { id } = await app.call("view", "threadMediaOpen", { threadId: "thread", tab });
+    return (method, change) => app.call("view", method, { id, change });
+  }
+  async function web(connect) {
+    let route, channel;
+    await attach(t, connect, random(), "owner", "web", dialed => { ({ route, channel } = dialed); });
+    const pages = browserTabs((_, handlers) => { queueMicrotask(() => handlers.onopen(channel)); return channel; });
+    t.after(() => pages.close());
+    const { id } = await pages.open(route, tab.remoteBrowser, { environmentId: "work" });
+    return (method, change) => pages.call(method, { id, change });
+  }
+  for (const open of [desktop, web]) {
+    const { connect, tabs } = browser(), gate = Promise.withResolvers();
+    const call = await open(connect, gate.promise);
+    assert.deepEqual(await call("threadMediaControl", { take: true, epoch: 1 }), { changed: true });
+    const epoch = tabs[0].generation, back = call("threadMediaControl", { take: false, epoch });
+    await until(() => tabs[0].generation > epoch);
+    await call("threadMediaClose");
+    gate.resolve();
+    assert.deepEqual(await back, { changed: true });
   }
 });
 
@@ -735,8 +742,8 @@ test("kept sign-ins belong to the owner and need a worker that offers them", { t
       settings.scope = "shared";
       assert.deepEqual(await admin(service, "browserSignIns"), { available: true, kept: true });
       assert.deepEqual(await admin(service, "browserKeepSignIns", { keep: false }), { available: false, kept: false });
-      const { viewer } = await watch(t, service, "one");
-      await viewer.send({ type: "takeControl", private: true });
+      const { viewer, epoch } = await watch(t, service, "one");
+      await viewer.change({ take: true, private: true, epoch });
       assert.equal((await viewer.read()).canStay, false);
       await assert.rejects(viewer.send({ type: "stay" }), { status: 403 });
     }
@@ -745,9 +752,9 @@ test("kept sign-ins belong to the owner and need a worker that offers them", { t
 
   const { connect, sent } = fixture(true);
   const service = await attach(t, connect);
-  const { viewer } = await watch(t, service, "one");
+  const { viewer, epoch } = await watch(t, service, "one");
   await assert.rejects(viewer.send({ type: "stay" }), { status: 403 });
-  await viewer.send({ type: "takeControl", private: true });
+  await viewer.change({ take: true, private: true, epoch });
   assert.equal((await viewer.read()).loginScope, "thread");
   await viewer.send({ type: "stay" });
   const { loginScope, newTabScope, controller, private: hidden } = await viewer.read();

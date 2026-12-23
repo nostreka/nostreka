@@ -5,16 +5,11 @@ import { request, t } from "./ui.js";
 const disconnected = t("Connection lost.", "Utracono połączenie.");
 const denied = t("You don’t have access to this view.", "Nie masz dostępu do tego widoku.");
 
-// A page can be hidden or closed right after it was handed back. Its session then stays, without
-// pixels or input, until Browser confirms that. The next session of this document waits for it.
-let parting;
-export const parted = async () => parting;
-
 // One mounted, visible surface owns one session. Even an open that resolves
 // after navigation has to yield its ID for cleanup, so use the bridge directly.
 export function stream(threadId, tab, canvas, handlers) {
   let id, pipelined, stopped = false, writing = false, parts = [], painted = false;
-  let origin, interactive = false, settled;
+  let origin, interactive = false, written = Promise.resolve(), changing;
   const { stage } = handlers;
   const size = () => {
     const scale = Math.min(window.devicePixelRatio, 2);
@@ -33,27 +28,13 @@ export function stream(threadId, tab, canvas, handlers) {
     queue.length = 0;
     parts = [];
     canvas.width = 0;
-    if (id) void drop();
-    settled?.done();
-  }
-  function part(confirmed) {
-    if (stopped || !id) return close();
-    const { promise, resolve } = Promise.withResolvers(), timer = setTimeout(close, 12000);
-    parting = promise;
-    settled = { confirmed, done() {
-      clearTimeout(timer);
-      if (parting === promise) parting = undefined;
-      resolve();
-    } };
-    stopWatchingSize?.();
-    viewer?.detach();
-    canvas.width = 0;
+    // A page handed back in this moment goes back first.
+    if (id) changing ? void changing.then(drop) : void drop();
   }
 
   function fail(error) {
     if (stopped) return;
     close();
-    if (settled) return;
     if (tab.remoteBrowser && error?.status === 410) return handlers.expired();
     if (tab.remoteBrowser && error?.code === "browser-access") return handlers.desktop("access");
     if (tab.remoteBrowser && error?.status === 426) return handlers.desktop("update");
@@ -91,7 +72,13 @@ export function stream(threadId, tab, canvas, handlers) {
     }
     if (queue.length >= 128) return fail(disconnected);
     queue.push(data);
-    if (!writing) void write();
+    if (!writing) written = write();
+  }
+  // Take a Browser tab or hand it back, after whatever the person did in it. The answer is Browser's own.
+  async function change(change) {
+    const sent = written.then(() => call("threadMediaControl", { id, change }));
+    changing = sent.catch(() => {});
+    return (await sent).changed;
   }
 
   async function draw(message) {
@@ -125,8 +112,6 @@ export function stream(threadId, tab, canvas, handlers) {
   }
 
   async function open() {
-    await parting;
-    if (stopped) return;
     socketSize = tab.kind === "preview" ? size() : undefined;
     const render = viewer ? "gecko-v1" : undefined;
     ({ id, pipelined } = await call("threadMediaOpen", { threadId, tab, size: socketSize, render,
@@ -174,7 +159,6 @@ export function stream(threadId, tab, canvas, handlers) {
     if (stopped) return;
     // A close revokes even earlier pixels still in transit or decoding.
     const incoming = pipelined ? reply.message : reply;
-    if (settled) return incoming?.type === "closed" || incoming?.type === "control" && settled.confirmed(incoming) ? close() : poll();
     if (incoming?.type === "closed") {
       if (incoming.code === 1012) {
         close();
@@ -202,7 +186,7 @@ export function stream(threadId, tab, canvas, handlers) {
     replies.set(sequence, incoming);
     if (draining) return;
     draining = true;
-    while (!stopped && !settled && replies.has(next)) {
+    while (!stopped && replies.has(next)) {
       const message = replies.get(next);
       replies.delete(next++);
       poll();
@@ -244,5 +228,5 @@ export function stream(threadId, tab, canvas, handlers) {
     draining = false;
   }
   void open().catch(fail);
-  return { send, close, part, viewer, get id() { return id; } };
+  return { send, change, close, viewer, get id() { return id; } };
 }

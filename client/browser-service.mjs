@@ -104,7 +104,7 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
   const mine = (row = record) => row.controller === "owner" && row.owner === route.device;
   const frames = [];
   let terminal, waiting, control, bytes = 0, refreshing = false, dirty = false;
-  let outstanding = 0, uploading = 0, room, shown, repeat = false, delivered = false, released;
+  let outstanding = 0, uploading = 0, room, shown, repeat = false, delivered = false;
   function release() {
     room?.resolve();
     room = null;
@@ -115,7 +115,6 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
       ...(service.info.describe && mine() && !record.private && { describe: true }),
       ...(service.info.signIn && { signIn: true }),
       ...(service.info.keptFields && mine() && { keptFields: true }),
-      ...(released !== undefined && { released }),
       controller: mine() ? "you" : record.controller === "owner" ? "another-viewer" : "agent",
       interactive: mine(), canOperate: mine(), uploads: service.info.uploads === true, loginScope: record.partition === "shared" ? "shared" : "thread",
       newTabScope: settings.scope, canStay: service.info.keptSignIns === true, transport: service.channel.path };
@@ -222,15 +221,6 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
     if (terminal) fail(403, "Browser access ended.");
     const generation = record.generation;
     const target = { tab, worker, generation };
-    if (data.type === "takeControl" || data.type === "releaseControl") {
-      const { meta } = await client.call({ ...target, op: "control",
-        controller: data.type === "takeControl" ? "owner" : "executor", private: data.private === true });
-      if (!meta.record || meta.refused) return refresh();
-      // The grant this viewer has handed back. The catalog can report the change first, and another
-      // window can already hold the page again, so this stays until the next hand-back.
-      if (data.type === "releaseControl") released = generation;
-      return apply(meta.record);
-    }
     if (data.type === "stay") {
       if (!mine() || !service.info.keptSignIns) fail(403, "Take control before keeping a sign-in.");
       const { meta } = await client.call({ ...target, op: "stay" });
@@ -267,6 +257,24 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
       .catch(drop)
       .finally(() => { outstanding--; release(); });
   }
+  // Take the page or hand it back, and tell whether Browser did that. The person decided about the page as it was
+  // on screen in `epoch`. Another window can have taken it or made it private since, and handing that back would
+  // show it to the agent unasked. The view can be gone before the reply, which still belongs to this one call.
+  async function change({ take, private: hidden, epoch }) {
+    const { generation } = record;
+    if (epoch !== generation || take && terminal) {
+      publish();
+      return false;
+    }
+    const { meta } = await client.call({ tab, worker, generation, op: "control",
+      controller: take ? "owner" : "executor", private: hidden === true });
+    if (!meta.record || meta.refused) {
+      void refresh();
+      return false;
+    }
+    apply(meta.record);
+    return true;
+  }
   // The window sends this itself. The values and the signed answer never pass
   // through the page that shows the remote tab.
   async function signIn(epoch, command) {
@@ -296,6 +304,6 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
     }
     waiting?.resolve();
   }
-  return { send, signIn, read, close, get terminal() { return terminal; },
+  return { send, change, signIn, read, close, get terminal() { return terminal; },
     get privateControl() { return !terminal && mine() && record.private; } };
 }

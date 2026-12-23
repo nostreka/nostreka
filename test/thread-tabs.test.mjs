@@ -1134,7 +1134,7 @@ test("following a page request opens only its own tab and asks for control once"
   globalThis.document = { documentElement: { dataset: {} } };
   globalThis.window = new EventTarget();
   t.after(() => { delete globalThis.window; delete globalThis.document; });
-  const { choose, comeBack, did, followPage, leave, once, otherMode, privately, reopenedHelp, repeat, showPage } = await import("../client/view/page-request.js");
+  const { choose, comeBack, did, exposed, firstFocus, followPage, leave, once, privately, reopenedHelp, repeat, showPage, takesControl } = await import("../client/view/page-request.js");
   const remote = tab => ({ browser: "browser", worker: "boot", peer: "work", thread: "thread", tab });
   const row = tabId => ({ kind: "preview", tabId, remoteBrowser: remote(tabId) });
   const tabs = [row("other"), row("page")];
@@ -1160,23 +1160,42 @@ test("following a page request opens only its own tab and asks for control once"
   assert.equal(once(help, "control"), false);
   repeat(help, "field");
   assert.equal(did(help, "control"), true);
+  // Only following a request to a known page takes control, once, and never from another device.
+  const control = controller => ({ controller, private: false }), fresh = more => ({ id: "fresh", page, ...more });
+  const takes = (help, controller = "agent", ready = true) => takesControl(help, control(controller), ready);
+  const waiting = fresh();
+  assert.equal(takes(waiting, "agent", false), false);
+  assert.deepEqual([takes(waiting), takes(waiting)], [true, false]);
+  const taken = fresh();
+  assert.deepEqual([takes(taken, "another-viewer"), takes(taken)], [false, false]);
+  assert.equal(takes(shown), false);
+  assert.equal(takes(fresh(), "you"), true);
+  assert.equal(takes(fresh({ page: { ...page, private: false } }), "you"), false);
+  // The request has the first focus once. A list, a file or the same page opened again keeps the panel's own.
+  assert.deepEqual([firstFocus(null, undefined), firstFocus(null, row("page")), firstFocus(help, undefined), firstFocus(help, row("other"))],
+    [false, false, false, false]);
+  assert.equal(firstFocus(help, row("page")), true);
+  once(help, "focus");
+  assert.equal(firstFocus(help, row("page")), false);
   // A request the person has left never takes control later, but a glance at another window is not leaving.
   const [glance, away, closed] = ["glance", "away", "closed"].map(id => ({ id, page }));
   comeBack(glance, 5_000);
   comeBack(away, 60_000);
   leave(closed);
   assert.deepEqual([glance, away, closed].map(help => once(help, "control")), [true, false, false]);
-  // Another window of this device can hold the page in shared control. Typing a code there is no choice made here.
+  // Another window of this device can share a page meant to be private. Private itself does for any request.
   const shared = { controller: "you", private: false }, hidden = { controller: "you", private: true };
-  assert.deepEqual([otherMode(help, shared), otherMode(help, hidden), otherMode(help, { ...shared, controller: "agent" })], [true, false, false]);
+  assert.deepEqual([exposed(help, shared), exposed(help, hidden), exposed(help, { ...shared, controller: "agent" })], [true, false, false]);
   const asked = { id: "shared", page: { ...page, private: false } };
-  assert.deepEqual([otherMode(asked, shared), otherMode(asked, hidden)], [false, true]);
+  assert.deepEqual([exposed(asked, shared), exposed(asked, hidden)], [false, false]);
   choose(asked, true);
-  assert.deepEqual([privately(asked), otherMode(asked, shared), otherMode(asked, hidden)], [true, true, false]);
+  assert.deepEqual([privately(asked), exposed(asked, shared), exposed(asked, hidden)], [true, true, false]);
   // The person asks again by opening an expired page. Its new tab has the same fields.
   const again = reopenedHelp(help, row("new"));
   assert.deepEqual(again.page, { ...page, tabId: "new", remoteBrowser: remote("new") });
   assert.equal(once(again, "control"), true);
+  assert.equal(again.passive, undefined);
+  assert.equal(reopenedHelp(shown, row("new")).passive, true);
 });
 
 // The window hands a request to the page's own view, but a restored tab must not take control by itself.
@@ -1236,10 +1255,9 @@ test("an open desktop page hears of a request at once and a reloaded one does no
   assert.deepEqual(helps(), []);
 });
 
-const mediaStream = overrides => mediaModule(overrides).stream;
-function mediaModule(overrides) {
+function mediaStream(overrides) {
   const source = readFileSync(new URL("../client/view/thread-media-stream.js", import.meta.url), "utf8");
-  return runInNewContext(source.replace(/^import .*$/gm, "").replace(/^export /gm, "") + "\n({ stream, parted })", {
+  return runInNewContext(source.replace(/^import .*$/gm, "").replace("export ", "") + "\nstream", {
     t: text => text, window: Object.assign(new EventTarget(), { devicePixelRatio: 1 }),
     ResizeObserver: class { observe() {} disconnect() {} }, clearTimeout, Blob, navigator: { languages: ["pl"] },
     call: async () => ({ id: "viewer", pipelined: true }),
@@ -1247,31 +1265,28 @@ function mediaModule(overrides) {
   });
 }
 
-// The person often puts the phone away right after Hand back. The agent must still hear of it, once.
-test("a hand-back is confirmed after its view has gone, before the next one opens", async () => {
-  const reads = [], calls = [], confirmed = [];
-  const { stream } = mediaModule({
-    async call(method) { calls.push(method); return { id: "viewer", pipelined: true }; },
-    request(method) { const read = Promise.withResolvers(); if (method === "threadMediaRead") reads.push(read); return read.promise; },
-    setTimeout,
+// A release that overtook the last keystrokes would lose them, and closing the view must not cut it off.
+test("a hand-back follows the last input and outlives its view", async () => {
+  const calls = [], replies = [];
+  const hold = method => { calls.push(method); const reply = Promise.withResolvers(); replies.push(reply); return reply.promise; };
+  const stream = mediaStream({
+    call: method => method === "threadMediaOpen" ? Promise.resolve({ id: "viewer", pipelined: true }) : hold(method),
+    request: (method, params) => method === "threadMediaRead" ? new Promise(() => {}) : hold(method),
   });
-  const canvas = { parentElement: {} }, tab = { kind: "preview", remoteBrowser: {} };
-  const handlers = { stage: {}, control: () => assert.fail("the view is gone"), error: () => assert.fail("the view is gone") };
-  const old = stream("thread", tab, canvas, handlers);
+  const view = stream("thread", { kind: "preview", remoteBrowser: {} }, {}, { stage: {} });
   await setImmediate();
-  old.part(control => control.released === 2 && confirmed.push(control) > 0);
-  const next = stream("thread", tab, canvas, handlers);
+  view.send({ type: "gecko", command: { op: "key" } });
+  const back = view.change({ take: false, epoch: 2 });
   await setImmediate();
-  assert.deepEqual(calls, ["threadMediaOpen"]);
-  const answer = (index, message) => { reads[index].resolve({ sequence: index, message }); return setImmediate(); };
-  await answer(1, { type: "control", controller: "agent" });
-  await answer(0, { type: "frame", bytes: Uint8Array.of(1) });
-  assert.deepEqual([confirmed.length, calls.length], [0, 1]);
-  await answer(2, { type: "control", controller: "agent", released: 2 });
+  assert.deepEqual(calls, ["threadMediaSend"]);
+  replies[0].resolve();
   await setImmediate();
-  assert.equal(confirmed.length, 1);
-  assert.deepEqual(calls, ["threadMediaOpen", "threadMediaClose", "threadMediaOpen"]);
-  next.close();
+  view.close();
+  assert.deepEqual(calls, ["threadMediaSend", "threadMediaControl"]);
+  replies[1].resolve({ changed: true });
+  assert.equal(await back, true);
+  await setImmediate();
+  assert.deepEqual(calls, ["threadMediaSend", "threadMediaControl", "threadMediaClose"]);
 });
 
 // Losing Firefox or closing the page on another device must retire the view without offering a retry.

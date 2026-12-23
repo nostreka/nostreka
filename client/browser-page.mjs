@@ -93,7 +93,7 @@ export function browserTabs(dial) {
     end: (route, remote, environmentId) => use(route, service => closeRemoteTab(service, remote, environmentId)),
     reopen: (route, remote) => use(route, service => reopenRemoteTab(service, remote)),
     signIns: (route, action, target) => use(route, service => keptSignIns(service, action, target)),
-    async call(method, { id, data }, signal) {
+    async call(method, { id, data, change }, signal) {
       const viewer = viewers.get(id);
       if (method === "threadMediaClose") return stop(id);
       if (method === "threadMediaSend") {
@@ -102,6 +102,7 @@ export function browserTabs(dial) {
         for (const input of inputs) await viewer.session.send(input);
         return;
       }
+      if (method === "threadMediaControl") return { changed: await viewer.session.change(change) };
       if (method !== "threadMediaRead") throw failure(400, "Unavailable for a Browser tab.");
       // Number replies in the order of the requests, as a work host does.
       if (viewer.reads >= 2) throw failure(409, "Too many media reads.");

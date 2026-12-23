@@ -149,7 +149,7 @@ function GeckoFrame({ session, epoch, interactive, uploads, title, inert }) {
     }} />;
 }
 
-function Surface({ threadId, tab, host, close, retry, expired, readOnly, native, separate, comment }) {
+function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly, native, separate, comment }) {
   const device = tab.kind === "device" && tab.platform;
   const canvas = useRef(), stage = useRef(), viewport = useRef(), session = useRef(), pointer = useRef();
   const [control, setControl] = useState();
@@ -212,7 +212,7 @@ function Surface({ threadId, tab, host, close, retry, expired, readOnly, native,
     let hide;
     const cursor = pointer.current;
     session.current = stream(threadId, tab, canvas.current, {
-      viewer: device ? undefined : send => geckoViewer(send, setPickerEpoch), expired,
+      viewer: device ? undefined : send => geckoViewer(send, setPickerEpoch), expired, desktop,
       stage: stage.current, viewport, ready: setPainted, waiting: () => setDelayed(true), retry, menu: setMenu, reply: setReply,
       // Paint the address and canvas together, including redirects during sign-in.
       origin: value => flushSync(() => setOrigin(value)),
@@ -516,6 +516,7 @@ export function ThreadMedia({ tab, state, close, comment }) {
   const [visible, show] = useState(false);
   const [attempt, retry] = useState(0);
   const [expired, setExpired] = useState(false);
+  const [desktop, setDesktop] = useState(false);
   useLayoutEffect(() => {
     let onScreen = false;
     const visibility = () => {
@@ -535,18 +536,20 @@ export function ThreadMedia({ tab, state, close, comment }) {
   }, []);
   const current = state.threadTabs?.find(row => row.kind === tab.kind &&
     (tab.kind === "preview" ? row.tabId === tab.tabId : row.deviceId === tab.deviceId && row.hostId === tab.hostId));
-  const gone = expired || current?.remoteBrowserState === "expired";
+  // The web cannot open these tabs again either, so there the host says where they open.
+  const gone = expired || state.nativeTabs && current?.remoteBrowserState === "expired";
   return <section ref={container} className="thread-media" aria-label={tab.title}>
     {visible && (gone && current && !state.offline && !state.readOnly && !state.archived ?
       <Expired threadId={state.threadId} tab={current} close={close} /> :
-      gone || !current || state.offline ? <div className="preview-message" role="status">
+      gone || desktop || !current || state.offline ? <div className="preview-message" role="status">
       <p>{state.offline ? "Offline" : gone ? t("This remote tab has expired.", "Ta zdalna karta wygasła.") :
+        desktop ? t("This tab opens in Nostreka on a computer.", "Tę kartę otworzysz w Nostrece na komputerze.") :
         t("Session unavailable.", "Sesja niedostępna.")}</p>
       <button className="secondary" onClick={close}>{closeLabel}</button>
     </div> : <Surface key={JSON.stringify([state.threadId, current.tabId, current.hostId, current.deviceId,
       current.openedAt, current.sessionThreadId, attempt])}
       threadId={state.threadId} tab={current} host={state.host} readOnly={state.readOnly || state.archived} native={!!state.threadTab}
-      expired={() => setExpired(true)}
+      expired={() => setExpired(true)} desktop={() => setDesktop(true)}
       close={close} separate={state.separateThreadTab === true} comment={comment} retry={() => retry(value => value + 1)} />)}
   </section>;
 }

@@ -128,7 +128,7 @@ function servePage(channel, device, host, tet, current, hostClient) {
       signal.throwIfAborted();
       reply = { request, status: 200, value };
     } catch (error) {
-      const safe = [400, 401, 403, 404, 409, 410, 413, 429, 502, 503].includes(error.status);
+      const safe = [400, 401, 403, 404, 409, 410, 413, 426, 429, 502, 503].includes(error.status);
       reply = { request, status: safe ? error.status : 500, error: safe ? error.message : "Request failed." };
     } finally {
       if (controller.upload) uploads--;

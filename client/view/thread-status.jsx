@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useLayoutEffect, useState } from "react";
 import { Hourglass, Target } from "lucide-react";
-import { request, run, t } from "./ui.js";
+import { locale, request, run, t } from "./ui.js";
 
-const locale = t("en", "pl");
 const number = new Intl.NumberFormat(locale);
 
 function when(iso) {

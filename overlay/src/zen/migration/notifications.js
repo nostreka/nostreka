@@ -3,8 +3,7 @@
 export function showNotifications(section) {
   const { enableNotification, notificationEnabled, notificationKinds } =
     ChromeUtils.importESModule("resource:///modules/NostrekaNotifications.sys.mjs");
-  const pl = /^pl\b|-PL$/i.test(navigator.language);
-  const t = (english, polish) => pl ? polish : english;
+  const { t } = ChromeUtils.importESModule("resource:///modules/NostrekaLanguage.sys.mjs");
   const make = (tag, text = "") => {
     const node = document.createElementNS("http://www.w3.org/1999/xhtml", tag);
     node.textContent = text;

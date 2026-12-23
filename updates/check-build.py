@@ -4,6 +4,7 @@
 import os
 from pathlib import Path
 import sys
+from zipfile import ZipFile
 
 from manifest import update_settings
 
@@ -26,6 +27,9 @@ else:
         and 'pref("app.update.channel", "nostreka");' in prefs.read_text().splitlines()
     )
 
+with ZipFile((image / "Contents/Resources" if (image / "Contents").is_dir() else image) / "omni.ja") as archive:
+    if b"pl" not in archive.read("res/multilocale.txt").strip().split(b","):
+        raise SystemExit("The staged application has no Polish texts")
 if not channel_ok:
     raise SystemExit("The staged application is not on the Nostreka update channel")
 der = certificate.read_bytes()

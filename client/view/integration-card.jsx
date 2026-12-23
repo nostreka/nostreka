@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useState } from "react";
 import { describeAction, draftPreview } from "./integration.js";
-import { request, run, t } from "./ui.js";
+import { locale, request, run, t } from "./ui.js";
 
 export function IntegrationCard({ action, state }) {
   const [receipt, setReceipt] = useState();
@@ -9,7 +9,7 @@ export function IntegrationCard({ action, state }) {
   const [expired, setExpired] = useState(false);
   const row = receipt && ["pending", "running"].includes(action.status) ? receipt : action;
   const { name, title, details, draft, sent, status, label, expiry, result, source, buttons } =
-    describeAction(expired && row.status === "pending" ? { ...row, status: "expired" } : row, t);
+    describeAction(expired && row.status === "pending" ? { ...row, status: "expired" } : row, t, locale);
   const disabled = sending || state.offline || state.readOnly || state.loading;
   useEffect(() => {
     if (status !== "pending") return;

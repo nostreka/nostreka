@@ -212,7 +212,7 @@ test("portal serves local files on Tet and follows another session’s rebind wi
     const source = readFileSync(new URL("../build/seszat/web/page/portal.js", import.meta.url), "utf8");
     const connectPortal = runInNewContext(source.replace(/^import .*$/gm, "").replace("export function", "function") +
       "\nconnectPortal", { ...exchanges, storageRoute, connectRoute, AbortController, AbortSignal, ReadableStream, Uint8Array, BroadcastChannel,
-      crypto, isSecureContext: true, location: {}, window, document: Object.assign(new EventTarget(), { documentElement: {} }),
+      crypto, isSecureContext: true, location: {}, window, document: Object.assign(new EventTarget(), { documentElement: { dataset: {} } }),
       setTimeout, clearTimeout, setInterval, clearInterval, t: en => en, button() {}, device: async () => ({ client, names: new Map() }),
       attachControl(origin, info, options) { changes = () => options.onchange(control); return control; } });
     const ready = Promise.withResolvers();

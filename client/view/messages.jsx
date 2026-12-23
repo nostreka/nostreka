@@ -2,7 +2,7 @@
 import { GuidanceCard } from "./guidance-cards.jsx";
 import { memo } from "react";
 import { Bell, Bookmark, GitFork, Layers, MapPin, Pencil, RotateCcw, Smile, TriangleAlert } from "lucide-react";
-import { confirm, el, request, run, t } from "./ui.js";
+import { confirm, el, locale, request, run, t } from "./ui.js";
 import { addWatch, files, note, react, result } from "./content.js";
 import { oldReactions, originalReply, records } from "./history.js";
 import { Record, Tool } from "./controls.jsx";
@@ -23,11 +23,11 @@ function Historical({ message, save, links }) {
     if (!image?.artifactId) return;
     const file = message.files?.find(f => (f.ref?.fileId ?? f.id) === image.artifactId);
     if (image.alt) parent.append(el("small", "", image.alt));
-    if (!file) parent.append(el("small", "", "Image unavailable"));
+    if (!file) parent.append(el("small", "", t("Image unavailable", "Obraz niedostępny")));
     else if (remaining.delete(file)) parent.append(...files([file], message.ref, save && links.messages));
   });
   root.append(...files([...remaining], message.ref, save && links.messages));
-  if (!message.text?.trim() && !root.childElementCount) root.append(el("small", "no-content", "Empty message"));
+  if (!message.text?.trim() && !root.childElementCount) root.append(el("small", "no-content", t("Empty message", "Pusta wiadomość")));
   return root;
 }
 
@@ -50,7 +50,7 @@ function Failure({ message, flags }) {
     <div className="row wrap">
       <TriangleAlert size={16} aria-hidden="true" /><strong>{label}</strong><TimelineRowTimestamp createdAt={createdAt} />
     </div>
-    {resetAt && <div>{t("Renews ", "Odnowi się: ") + new Date(resetAt).toLocaleString(t("en", "pl"), { dateStyle: "medium", timeStyle: "short" })}</div>}
+    {resetAt && <div>{t("Renews ", "Odnowi się: ") + new Date(resetAt).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" })}</div>}
     <details><summary>{t("Details", "Szczegóły")}</summary><div dir="auto">{text}</div></details>
     {retryMessageId && !flags.readOnly && <button className="secondary" disabled={flags.offline}
       onClick={e => run(e.currentTarget, () => request("retryTet", { messageId: id }))}>{t("Try again", "Spróbuj ponownie")}</button>}
@@ -104,7 +104,7 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
   const page = files?.length === 1 && files[0];
   const before = (group || (historical ? message.replyTo?.messageId : message.reply) || quote ||
     message.quoteSource || (point && active)) && <>
-    {group && <strong className="speaker">{message.author}{message.ambiguousAuthor && " · Author uncertain"}</strong>}
+    {group && <strong className="speaker">{message.author}{message.ambiguousAuthor && t(" · Author uncertain", " · Autor niepewny")}</strong>}
     {historical && message.replyTo?.messageId &&
       <Record identity={JSON.stringify(message.replyTo)} render={() => originalReply(message)} />}
     {message.reply && !historical && <ReplyQuote reply={message.reply} jump={links.jump} />}
@@ -123,7 +123,7 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
   const after = (message.turnChanges || (memory && !historical) || citations?.length > 0) && <>
     {message.turnChanges && <TurnChanges changes={message.turnChanges} time={message.createdAt} links={links} />}
     {memory && !historical && <>
-      {memory.answer && <details className="memory"><summary>Memory answer</summary>
+      {memory.answer && <details className="memory"><summary>{t("Memory answer", "Odpowiedź z pamięci")}</summary>
         <Markdown text={memory.answer} /></details>}
       {memory.gaps.map((gap, i) => <small className="warning" key={i}>{gap}</small>)}
     </>}

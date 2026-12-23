@@ -43,7 +43,7 @@ fi
 npm run import
 npm run build -- --jobs "$NOSTREKA_JOBS"
 cd engine
-./mach package
+./mach package-multi-locale --locales en-US pl
 
 image="$PWD/obj-nostreka/dist/nostreka/Nostreka.app"
 if [[ -n ${NOSTREKA_UPDATE_BASE_URL-} ]]; then

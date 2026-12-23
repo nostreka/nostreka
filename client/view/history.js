@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { button, el, request } from "./ui.js";
+import { button, el, request, t } from "./ui.js";
 
 // Imported cards are records. Only display known text fields and references to this archive.
 const list = value => Array.isArray(value) ? value.filter(v => v != null) : [];
@@ -8,8 +8,9 @@ const join = (...parts) => parts.map(text).filter(Boolean).join(" · ");
 
 export function originalReply(message) {
   const { ref, replyTo } = message;
-  const who = ref.source === "tet" && replyTo.role === "assistant" ? "Tet" : "original message";
-  const label = (replyTo.isQuote ? "Quoted from " : "Reply to ") + who;
+  const who = ref.source === "tet" && replyTo.role === "assistant" ? "Tet" : null;
+  const label = replyTo.isQuote ? t("Quoted from ", "Cytat: ") + (who ?? t("original message", "pierwotna wiadomość")) :
+    t("Reply to ", "Odpowiedź na: ") + (who ?? t("original message", "pierwotna wiadomość"));
   const reply = button(label, () => request("openRef", {
     ref: { source: ref.source, environmentId: ref.environmentId, threadId: ref.threadId, messageId: replyTo.messageId },
   }), "reply-source");
@@ -59,14 +60,14 @@ function items(parent, card, picture) {
 
 function comparison(parent, card, picture) {
   const table = el("table");
-  const headings = el("tr", "", el("th", "", "Option"));
+  const headings = el("tr", "", el("th", "", t("Option", "Opcja")));
   if (card.verdict) parent.append(el("p", "", text(card.verdict)));
   const columns = list(card.columns);
   columns.forEach((column, i) => {
     const heading = el("th", "", text(column.label ?? column));
     heading.scope = "col";
     if (column.sub) heading.append(el("small", "", text(column.sub)));
-    if (card.winner === i) heading.append(el("small", "accent", "Top pick"));
+    if (card.winner === i) heading.append(el("small", "accent", t("Top pick", "Najlepszy wybór")));
     picture(heading, column.image);
     headings.append(heading);
   });
@@ -85,12 +86,12 @@ function comparison(parent, card, picture) {
   const scroll = el("div", "comparison", table);
   scroll.tabIndex = 0;
   scroll.role = "region";
-  scroll.ariaLabel = text(card.title) || "Comparison";
+  scroll.ariaLabel = text(card.title) || t("Comparison", "Porównanie");
   parent.append(scroll);
 }
 
 function presentation(card, picture) {
-  const box = el("section", "record stack", el("h3", "", text(card.title) || "Archived card"));
+  const box = el("section", "record stack", el("h3", "", text(card.title) || t("Archived card", "Karta z archiwum")));
   const summary = join(card.caption, card.status?.label, card.asOf);
   if (summary) box.append(el("small", "", summary));
   switch (card.type) {
@@ -111,11 +112,11 @@ function presentation(card, picture) {
     case "draft":
       box.append(el("small", "", join(card.status, card.via, card.when)));
       facts(box, [
-        { label: "From", value: card.from },
-        { label: "To", value: list(card.to).map(text).join(", ") },
-        { label: "Cc", value: list(card.cc).map(text).join(", ") },
-        { label: "Subject", value: card.subject, strong: true },
-        { label: "Attachments", value: list(card.attachments).map(text).join(", ") },
+        { label: t("From", "Od"), value: card.from },
+        { label: t("To", "Do"), value: list(card.to).map(text).join(", ") },
+        { label: t("Cc", "DW"), value: list(card.cc).map(text).join(", ") },
+        { label: t("Subject", "Temat"), value: card.subject, strong: true },
+        { label: t("Attachments", "Załączniki"), value: list(card.attachments).map(text).join(", ") },
       ]);
       box.append(el("p", "passage", text(card.body)));
       break;
@@ -131,10 +132,10 @@ function presentation(card, picture) {
     case "schedule-run":
       box.append(el("strong", "", join(card.outcome, card.reason)));
       facts(box, [
-        { label: "Due", value: card.dueAt },
-        { label: "Started", value: card.startedAt },
+        { label: t("Due", "Termin"), value: card.dueAt },
+        { label: t("Started", "Początek"), value: card.startedAt },
         ...list(card.skipped).map(s => ({ label: s.reason, value: s.at })),
-        { label: "Next run", value: card.nextRunAt },
+        { label: t("Next run", "Następne uruchomienie"), value: card.nextRunAt },
       ]);
       break;
     case "booking":
@@ -177,7 +178,7 @@ function presentation(card, picture) {
       const endpoint = p => join(p?.airport, p?.date, p?.time, p?.timeZone, p?.terminal);
       for (const option of list(card.options)) {
         box.append(el("strong", "", join(option.label, option.status, option.bookingReference,
-          option.price, option.baggage, option.recommended && "Recommended")));
+          option.price, option.baggage, option.recommended && t("Recommended", "Polecane"))));
         for (const trip of list(option.journeys)) {
           box.append(el("small", "", join(trip.label, trip.duration)));
           for (const leg of list(trip.segments)) {
@@ -185,7 +186,7 @@ function presentation(card, picture) {
               el("small", "", join(leg.airline, leg.flightNumber, leg.aircraft, leg.cabin, leg.duration))));
             for (const stop of list(leg.technicalStops)) box.append(el("small", "", join(stop.airport, stop.duration, stop.details)));
             const change = leg.connectionAfter;
-            if (change) box.append(el("small", "", join("Connection", change.duration, change.details)));
+            if (change) box.append(el("small", "", join(t("Connection", "Przesiadka"), change.duration, change.details)));
           }
         }
       }
@@ -195,7 +196,7 @@ function presentation(card, picture) {
       box.append(el("p", "", join(card.flight, card.aircraft, card.coverage?.description)));
       for (const section of list(card.sections)) {
         const pick = card.recommended?.sectionId === section.id && card.recommended?.seatLabel;
-        box.append(el("strong", "", join(section.name, section.deck, pick && "Recommended " + text(pick))));
+        box.append(el("strong", "", join(section.name, section.deck, pick && t("Recommended ", "Polecane: ") + text(pick))));
         facts(box, list(section.rows).map(row => ({
           label: row.label,
           value: list(row.groups).flatMap(group => list(group).map(s => join(s.label, s.status, s.price, s.note))).join("\n"),
@@ -203,7 +204,7 @@ function presentation(card, picture) {
       }
       break;
     default:
-      box.append(el("small", "", join("Archived card", card.type)));
+      box.append(el("small", "", join(t("Archived card", "Karta z archiwum"), card.type)));
   }
   if (card.note) box.append(el("p", "", text(card.note)));
   const sources = list(card.sources).map(s => text(s.label)).filter(Boolean);
@@ -224,10 +225,10 @@ export function withAnswerLabels(messages) {
     if (!needsLabel(message)) return message;
     const { questionAnswer } = message.historicalCardAnswer;
     const ids = list(questionAnswer.choiceIds);
-    if (!ids.length) return { ...message, answerLabel: questionAnswer.custom ? "Custom response" : "" };
+    if (!ids.length) return { ...message, answerLabel: questionAnswer.custom ? t("Custom response", "Własna odpowiedź") : "" };
     const options = questions.get(key(message.ref, message.replyTo?.messageId)) || [];
     const labels = options.filter(option => ids.includes(option.id)).map(option => text(option.label));
-    const count = ids.length === 1 ? "1 choice" : ids.length + " choices";
+    const count = ids.length === 1 ? t("1 choice", "1 opcja") : t(ids.length + " choices", "Wybrane opcje: " + ids.length);
     return { ...message, answerLabel: labels.length === ids.length ? labels.join(", ") : count };
   });
 }
@@ -237,7 +238,7 @@ export function records(body, message, picture) {
   const approval = message.historicalApproval;
   if (approval) {
     const box = el("section", "record stack", el("small", "",
-      join("Past approval", approval.state !== "historical" && approval.state)));
+      join(t("Past approval", "Dawna zgoda"), approval.state !== "historical" && approval.state)));
     const details = new Set([approval.title || approval.action, approval.cardQuestion, approval.failure].map(text));
     for (const line of details) if (line && line !== message.text) box.append(el("p", "passage", line));
     body.append(box);
@@ -245,27 +246,27 @@ export function records(body, message, picture) {
   const question = message.historicalQuestion;
   if (question) {
     const state = question.questionState !== "historical" && question.questionState;
-    const box = el("section", "record stack", el("small", "", join("Past question", state || question.interaction?.status)));
+    const box = el("section", "record stack", el("small", "", join(t("Past question", "Dawne pytanie"), state || question.interaction?.status)));
     const chosen = new Set(list(question.choiceAnswer?.choiceIds ?? question.interaction?.selectedOptionIds));
     for (const option of list(question.answerChoices?.options)) {
       const selected = chosen.has(option.id);
       box.append(el("div", "", el(selected ? "strong" : "span", selected ? "accent" : "", text(option.label)),
-        selected && el("span", "answer", "Selected"), option.description && el("small", "", text(option.description))));
+        selected && el("span", "answer", t("Selected", "Wybrano")), option.description && el("small", "", text(option.description))));
     }
     if (question.choiceAnswer?.text) box.append(el("blockquote", "", text(question.choiceAnswer.text)));
     body.append(box);
   }
   if (message.cardAnswer || message.historicalCardAnswer) {
     const decision = message.historicalCardAnswer?.approvalAnswer;
-    const value = typeof decision === "boolean" ? (decision ? "Approved" : "Declined") : message.answerLabel;
-    body.prepend(el("small", "", "Recorded answer"));
+    const value = typeof decision === "boolean" ? (decision ? t("Approved", "Zaakceptowano") : t("Declined", "Odrzucono")) : message.answerLabel;
+    body.prepend(el("small", "", t("Recorded answer", "Zapisana odpowiedź")));
     if (value && value !== message.text?.trim()) body.append(el("p", "", value));
   }
 }
 
 export function oldReactions(message) {
   return list(message.reactions).map(({ actor, reaction }) => {
-    const by = actor === "assistant" ? "Tet" : actor === "user" ? "You" : text(actor);
+    const by = actor === "assistant" ? "Tet" : actor === "user" ? t("You", "Ty") : text(actor);
     return el("span", "past-reaction", text(reaction), " ", by);
   });
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { button, confirm, date, dialog, el, field, icon, openSpaceButton, report, request, reset, t, tool } from "./ui.js";
+import { button, confirm, date, dialog, el, field, icon, locale, openSpaceButton, report, request, reset, t, tool } from "./ui.js";
 import { storageTitle, storageView } from "./storage.js";
 import { note, result } from "./content.js";
 import { tetModel } from "./tet-model.js";
@@ -421,7 +421,7 @@ function interval(minutes) {
     minutes % 60 === 0 ? ["hour", 60, t("every hour", "co godzinę")] : ["minute", 1, t("every minute", "co minutę")];
   const count = minutes / size;
   return count === 1 ? one : t("every ", "co ") +
-    new Intl.NumberFormat(t("en", "pl"), { style: "unit", unit, unitDisplay: "long" }).format(count);
+    new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "long" }).format(count);
 }
 
 const watchProblems = {

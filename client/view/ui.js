@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 import { call } from "./bridge.js";
 
-const pl = /^pl\b|-PL$/i.test(navigator.language);
+// The desktop app names its language on the page. The web follows the reader's browser.
+const { locale: app } = document.documentElement.dataset;
+const pl = app ? /^pl\b/i.test(app) : /^pl\b|-PL$/i.test(navigator.language);
 if (pl) document.documentElement.lang = "pl";
+export const locale = app || (pl ? "pl" : /^en\b/i.test(navigator.language) ? navigator.language : "en");
 export const t = (english, polish) => pl ? polish : english;
 
 export function el(tag, className = "", ...children) {
@@ -87,7 +90,7 @@ export function field(placeholder, multiline = false, value = "") {
   return input;
 }
 
-const dateTime = new Intl.DateTimeFormat(pl ? "pl" : "en", { dateStyle: "medium", timeStyle: "short" });
+const dateTime = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
 export function date(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
@@ -98,7 +101,7 @@ export function size(bytes) {
   const units = ["B", "KB", "MB", "GB", "TB", "PB"];
   let unit = 0;
   while (bytes >= 1000 && unit < units.length - 1) { bytes /= 1000; unit++; }
-  return bytes.toLocaleString(t("en", "pl"), { maximumFractionDigits: 1 }) + " " + units[unit];
+  return bytes.toLocaleString(locale, { maximumFractionDigits: 1 }) + " " + units[unit];
 }
 
 let noticeTimer;
@@ -128,9 +131,61 @@ export const notSent = t("The message wasn’t sent. Send it again.", "Wiadomoś
 // Hosts and the browser report a lost connection in English. Hosts of other versions still send the older wording.
 const incomplete = "Nie udało się wczytać całego wątku.";
 const unconfirmed = "Brak potwierdzenia. Sprawdź wątek przed ponowną próbą.";
+const threadChanged = "Wątek się zmienił. Spróbuj ponownie.";
 const hostErrors = {
   "Couldn’t load the whole thread.": incomplete,
   "Couldn’t load the whole conversation.": incomplete,
+  "Access changed.": "Dostęp się zmienił. Spróbuj ponownie.",
+  "Access to this computer is unavailable.": "Brak dostępu do tego komputera.",
+  "Unavailable through the Tet home.": "Dom Teta tego nie udostępnia.",
+  "Update Nostreka AI on this computer.": "Zaktualizuj Nostreka AI na tym komputerze.",
+  "Reconnect to the computer.": "Połącz się ponownie z tym komputerem.",
+  "Reconnect to the selected computer.": "Połącz się ponownie z wybranym komputerem.",
+  "Thread unavailable.": "Wątek jest niedostępny.",
+  "Thread access ended.": "Dostęp do wątku wygasł.",
+  "Thread changed.": threadChanged,
+  "This thread changed.": threadChanged,
+  "The thread changed.": threadChanged,
+  "This conversation changed.": threadChanged,
+  "This view changed.": "Widok się zmienił. Spróbuj ponownie.",
+  "This request changed.": "Ta prośba się zmieniła. Spróbuj ponownie.",
+  "This question changed.": "To pytanie się zmieniło. Spróbuj ponownie.",
+  "The thread changed. Review your message.": "Wątek się zmienił. Sprawdź swoją wiadomość.",
+  "History changed. Reopen this thread.": "Historia się zmieniła. Otwórz wątek ponownie.",
+  "This thread is read-only.": "Ten wątek jest tylko do odczytu.",
+  "Wait for the thread to load.": "Poczekaj, aż wątek się wczyta.",
+  "Write a message first.": "Najpierw wpisz wiadomość.",
+  "Message unavailable.": "Ta wiadomość jest niedostępna.",
+  "This reply is unavailable.": "Ta odpowiedź jest niedostępna.",
+  "This message can’t be sent again.": "Tej wiadomości nie można wysłać ponownie.",
+  "This message is no longer queued.": "Tej wiadomości nie ma już w kolejce.",
+  "This message changed. Review the queue.": "Ta wiadomość się zmieniła. Sprawdź kolejkę.",
+  "This view cannot send now.": "Teraz nie można stąd wysłać wiadomości.",
+  "This turn cannot be retried now.": "Teraz nie można powtórzyć tej odpowiedzi.",
+  "This run ended. Your draft is still here.": "Ten przebieg się zakończył. Szkic zostaje tutaj.",
+  "This run ended.": "Ten przebieg się zakończył.",
+  "This command is unavailable now.": "To polecenie jest teraz niedostępne.",
+  "This mode is unavailable.": "Ten tryb jest niedostępny.",
+  "This model or option is unavailable.": "Ten model lub opcja są niedostępne.",
+  "This model or its options are no longer available. Review your choice.": "Ten model lub jego opcje nie są już dostępne. Sprawdź wybór.",
+  "This model has reached its limit. Your draft is still here.": "Ten model osiągnął limit. Szkic zostaje tutaj.",
+  "No model is ready on this computer.": "Na tym komputerze żaden model nie jest gotowy.",
+  "The permissions available here changed. Review them before sending.": "Dostępne uprawnienia się zmieniły. Sprawdź je przed wysłaniem.",
+  "This attachment is unavailable.": "Ten załącznik jest niedostępny.",
+  "This attachment changed. Choose it again.": "Ten załącznik się zmienił. Wybierz go ponownie.",
+  "File not found.": "Nie znaleziono pliku.",
+  "File changed.": "Plik się zmienił. Spróbuj ponownie.",
+  "File access unavailable.": "Brak dostępu do plików.",
+  "Storage access ended.": "Dostęp do plików wygasł.",
+  "Space storage is unavailable.": "Pliki tego Space są niedostępne.",
+  "Space unavailable.": "Ten Space jest niedostępny.",
+  "Space not found.": "Nie znaleziono tego Space.",
+  "Read-only Space.": "Ten Space jest tylko do odczytu.",
+  "Project unavailable.": "Projekt jest niedostępny.",
+  "Dictation is unavailable.": "Dyktowanie jest niedostępne.",
+  "Browser access ended.": "Dostęp do przeglądarki wygasł.",
+  "This remote tab has expired.": "Ta zdalna karta wygasła.",
+  "This remote tab is no longer available.": "Ta zdalna karta nie jest już dostępna.",
   "No confirmation received. Check the conversation before sending again.": noConfirmation(true),
   "No confirmation received. Check the thread before sending again.": noConfirmation(false),
   "The message wasn’t sent. Send it again.": notSent,

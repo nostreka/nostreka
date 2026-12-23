@@ -21,7 +21,7 @@ async function renderSpaces(t) {
   }
   globalThis.window = new EventTarget();
   bridge ??= window;
-  globalThis.document = Object.assign(new EventTarget(), { hidden: true, documentElement: {},
+  globalThis.document = Object.assign(new EventTarget(), { hidden: true, documentElement: { dataset: {} },
     createElement: node, createElementNS: (_, tag) => node(tag) });
   const { spacesView } = await import("../client/view/spaces.js");
   const main = node("main");

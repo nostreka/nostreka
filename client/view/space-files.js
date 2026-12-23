@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { button, confirm, date, dialog, el, field, notice, report, request, t, tool } from "./ui.js";
+import { button, confirm, date, dialog, el, field, hostError, locale, notice, report, request, t, tool } from "./ui.js";
 import { childPath, parentPath } from "./space-path.js";
 import { downloadStream } from "../space-download.mjs";
 import { uploadFile } from "./space-upload.js";
@@ -7,9 +7,9 @@ import { uploadFile } from "./space-upload.js";
 const cloud = t("Cloud only", "Tylko w chmurze");
 const downloadLabel = t("Download", "Pobierz");
 const removeLabel = t("Delete", "Usuń");
-const compareNames = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-const shortDate = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
-const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+const compareNames = new Intl.Collator(locale, { numeric: true, sensitivity: "base" });
+const shortDate = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", year: "numeric" });
+const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
 
 export function sizeLabel(size) {
   let unit = 0;
@@ -183,7 +183,7 @@ export function spaceFiles(container, space, initial, fileList, refreshStorage) 
       render();
     } catch (error) {
       if (current === generation && error.name !== "AbortError")
-        table.replaceChildren(el("p", "warning", error.message), button(t("Retry", "Spróbuj ponownie"), () => load()));
+        table.replaceChildren(el("p", "warning", hostError(error.message)), button(t("Retry", "Spróbuj ponownie"), () => load()));
     }
   }
 
@@ -338,7 +338,7 @@ export function spaceFiles(container, space, initial, fileList, refreshStorage) 
           if (entry && now !== undefined && now?.revisionId !== entry.revisionId) return changed.push(path);
           if (!entry && now?.kind === "file") return changed.push(path);
         }
-        failed.push(path + " · " + error.message);
+        failed.push(path + " · " + hostError(error.message));
       }
     }
     try {

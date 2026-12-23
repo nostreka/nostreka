@@ -163,3 +163,76 @@ export function waitingAction(action, link, el, t, decide, selected, report) {
   render(action);
   return box;
 }
+
+// Variant 2a: Spaces with at least two unpinned open threads get headings in catalog order;
+// single-thread Spaces follow below a separator with inline names. Hidden Spaces stay unlabelled.
+export function groupOpenThreads(rows, spaces = [], {
+  spaceOf = row => row.spaceId,
+  waitingOf = row => !!row.waiting,
+  pinnedOf = row => !!row.pinned,
+} = {}) {
+  const topSpaces = spaces.filter(s => !s.parentId);
+  const allById = new Map(spaces.map(s => [s.id, s]));
+  const topById = new Map(topSpaces.map(s => [s.id, s]));
+  const fallback = topById.has("personal") ? "personal" : topSpaces[0]?.id;
+  const waitingFirst = list => [...list].sort((a, b) => (waitingOf(b) ? 1 : 0) - (waitingOf(a) ? 1 : 0));
+  const pinned = [], unpinned = [], spaceOfRow = new Map(), activeSpaceIds = new Set();
+  for (const row of rows) {
+    let space = null;
+    if (topSpaces.length) {
+      const rawId = spaceOf(row);
+      if (rawId !== null) {
+        const raw = allById.get(rawId);
+        const target = topById.get(raw?.parentId || rawId) || (fallback && topById.get(fallback)) || null;
+        if (target && target.visibleToOthers !== false) space = target;
+      }
+    }
+    spaceOfRow.set(row, space);
+    if (space) activeSpaceIds.add(space.id);
+    (pinnedOf(row) ? pinned : unpinned).push(row);
+  }
+  const multiSpace = topSpaces.length > 1 && activeSpaceIds.size > 1;
+  const showPinnedSpace = row => {
+    const space = spaceOfRow.get(row);
+    return !!space && (multiSpace || (topSpaces.length > 1 && space.id !== "personal"));
+  };
+  if (!topSpaces.length || activeSpaceIds.size <= 1) {
+    return {
+      topSpaces, pinned, groups: [], singles: waitingFirst(unpinned), spaceOfRow, showPinnedSpace, multiSpace,
+      showSingleSpace: topSpaces.length > 1 && activeSpaceIds.size === 1 && !activeSpaceIds.has("personal"),
+    };
+  }
+  const buckets = new Map(), hidden = [];
+  for (const row of unpinned) {
+    const space = spaceOfRow.get(row);
+    if (!space) { hidden.push(row); continue; }
+    const list = buckets.get(space.id);
+    if (list) list.push(row);
+    else buckets.set(space.id, [row]);
+  }
+  const openSpaces = topSpaces.filter(s => (buckets.get(s.id)?.length ?? 0) > 0);
+  const groups = openSpaces.filter(s => buckets.get(s.id).length >= 2)
+    .map(space => ({ space, rows: waitingFirst(buckets.get(space.id)) }));
+  const singles = waitingFirst([
+    ...openSpaces.filter(s => buckets.get(s.id).length === 1).flatMap(s => buckets.get(s.id)),
+    ...hidden,
+  ]);
+  return { topSpaces, pinned, groups, singles, spaceOfRow, showPinnedSpace, showSingleSpace: true, multiSpace };
+}
+
+export function spaceFoldSummary(rows, waitingOf, t) {
+  const waiting = rows.filter(waitingOf).length;
+  return { waiting, text: waiting ? t(waiting + " waiting", "czeka " + waiting) : String(rows.length) };
+}
+
+export const workingMoveNote = t => t("Wait for the thread to finish before moving it.", "Poczekaj, aż wątek skończy pracę, zanim go przeniesiesz.");
+export const tetOfflineMoveNote = t => t("Tet must be online to move a thread.", "Tet musi być online, żeby przenieść wątek.");
+export const isWorkingMoveError = error => error?.status === 409 && /finish before moving|not ready to move/i.test(error.message || "");
+
+// What a move changes about access. Dropping a thread on a Space is the choice, so without changes there is nothing to ask.
+export function moveReviewLines({ readers = [], unavailable = [] } = {}, t) {
+  return [
+    readers.length && readers.join(", ") + t(" will be able to find the full history, including quotes.", " — dostęp do pełnej historii wraz z cytatami."),
+    unavailable.length && t("No longer available here: ", "Tu nie będą już dostępne: ") + unavailable.join(", "),
+  ].filter(Boolean);
+}

@@ -56,7 +56,9 @@ impl Drop for Children<'_> {
             && matches!(worker.try_wait(), Ok(None))
             && worker::shutdown(self.home).is_ok()
         {
-            let deadline = Instant::now() + Duration::from_secs(30);
+            // The worker gives Firefox a minute to save its data. Stay below the
+            // 90 seconds that systemd allows for the whole stop.
+            let deadline = Instant::now() + Duration::from_secs(75);
             while Instant::now() < deadline {
                 match worker.try_wait() {
                     Ok(Some(exit)) => {

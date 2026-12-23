@@ -2,7 +2,7 @@ diff --git a/src/zen/migration/jar.inc.mn b/src/zen/migration/jar.inc.mn
 index f372af1..ad7d71d 100644
 --- a/src/zen/migration/jar.inc.mn
 +++ b/src/zen/migration/jar.inc.mn
-@@ -3,3 +3,41 @@
+@@ -3,3 +3,44 @@
  # file, You can obtain one at http://mozilla.org/MPL/2.0/.
  
          content/browser/zen-images/migration/dia.png                            (../../zen/migration/brands/dia.png)
@@ -18,6 +18,7 @@ index f372af1..ad7d71d 100644
 +        content/browser/nostreka/preferences-shortcuts.mjs                                (../../zen/migration/preferences-shortcuts.mjs)
 +        content/browser/nostreka/l10n/en/nostreka/preferences.ftl                         (../../zen/migration/l10n/en/nostreka/preferences.ftl)
 +        content/browser/nostreka/l10n/pl/nostreka/preferences.ftl                         (../../zen/migration/l10n/pl/nostreka/preferences.ftl)
++        content/browser/nostreka/notifications.js                                (../../zen/migration/notifications.js)
 +        content/browser/nostreka/Inter-Latin.woff2                               (../../zen/migration/Inter-Latin.woff2)
 +        content/browser/nostreka/Inter-LatinExt.woff2                            (../../zen/migration/Inter-LatinExt.woff2)
 +        content/browser/nostreka/Inter-LICENSE.txt                               (../../zen/migration/Inter-LICENSE.txt)
@@ -28,6 +29,8 @@ index f372af1..ad7d71d 100644
 +        content/browser/nostreka/usage.js                                        (../../zen/migration/usage.js)
 +        content/browser/nostreka/usage-data.js                                   (../../zen/migration/usage-data.js)
 +        content/browser/nostreka/usage.css                                       (../../zen/migration/usage.css)
++        content/browser/nostreka/computer-settings.js                            (../../zen/migration/computer-settings.js)
++        content/browser/nostreka/computer-settings.css                           (../../zen/migration/computer-settings.css)
 +        content/browser/nostreka/mcp-servers.js                                  (../../zen/migration/mcp-servers.js)
 +        content/browser/nostreka/mcp-servers.css                                 (../../zen/migration/mcp-servers.css)
 +        content/browser/nostreka/tet-model.js                                    (../../zen/migration/tet-model.js)

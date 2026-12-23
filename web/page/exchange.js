@@ -20,7 +20,7 @@ export function binaryExchange(channel) {
     const hostFile = method === "readThreadResource" && data.params.kind === "download";
     const download = hostFile || ["previewFile", "openFile", "openSaved", "spaceFilesDownloadChunk"].includes(method);
     const preview = method === "threadMediaRead" && data.params.pipelined;
-    const files = ["send", "respond", "spaceFilesUploadChunk"].includes(method) && data.params.files;
+    const files = ["send", "respond", "dictate", "spaceFilesUploadChunk"].includes(method) && data.params.files;
     const parts = [];
     let size = 0;
     function abort() {
@@ -245,7 +245,7 @@ export function excludesPersonalGuidance(nav, { environmentId, threadId, spaceId
 // Build from the current grants every time. Never attach home metadata to a cached host listing.
 export function portalNavigation(executors, homes, names) {
   const home = homes.length === 1 && homes[0].nav?.home ? homes[0] : null;
-  const { homeId, contact = null, spaces = [], assignments = [], history = [], files = [], feeds = [], unread,
+  const { homeId, contact = null, spaces = [], assignments = [], history = [], files = [], feeds = [], unread, notices,
     taskLinks, decisions, decisionsPartial, contactWaiting, contactPresence, waitingJobs, integrationActions } = home?.nav ?? {};
   const key = ({ environmentId, threadId }) => JSON.stringify([environmentId, threadId]);
   const placement = new Map(assignments.map(({ ref, spaceId }) => [key(ref), spaceId]));
@@ -259,6 +259,7 @@ export function portalNavigation(executors, homes, names) {
     if (!space) return;
     if (space.visibleToOthers === false) {
       delete row.title;
+      row.notices = row.notices?.map(notice => ({ ...notice, body: notice.plain }));
       if (row.agents) row.agents = row.agents.map(({ threadId }) => ({ threadId }));
     }
     threads.push(row);
@@ -289,7 +290,7 @@ export function portalNavigation(executors, homes, names) {
     if (!["chatgpt", "backup"].includes(row.ref?.source) || row.isDocument || continued.has(row)) continue;
     add({ environmentId: homeId, originRef: row.ref, title: row.title, date: row.createdAt, spaceId: row.spaceId, archived: true });
   }
-  return { environments, threads, home: !!home, homeId, contact, split: home?.route.host, unread,
+  return { environments, threads, home: !!home, homeId, contact, split: home?.route.host, unread, notices,
     spaces, assignments, history, files, feeds, taskLinks, decisions, decisionsPartial, contactWaiting, contactPresence, waitingJobs, integrationActions,
     defaultEnvironmentId: executors.length === 1 ? environments[0]?.environmentId ?? null : null };
 }

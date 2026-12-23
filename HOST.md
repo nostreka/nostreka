@@ -1,6 +1,6 @@
 # Conversation hosts
 
-Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.52](https://github.com/nostreka/seszat/releases/tag/v1.2.52) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
+Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.53](https://github.com/nostreka/seszat/releases/tag/v1.2.53) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
 
 Closing the browser disconnects the client. Jobs can continue on the host. Ordinary browsing needs neither a host nor an AI account.
 
@@ -321,7 +321,11 @@ To use an existing Seszat installation, [pair the running host](connect/OWNER.md
 
 ### Manage a computer
 
-Choose a computer under **Providers**. The personal local host works without Fleet. For a remote computer, unlock Fleet in an installed desktop browser. On a shared installation only the environment owner's pairing can manage the host. Existing management grants keep working after an update. Revoke management in Fleet or Providers to close the channel immediately. The next Fleet unlock with the passphrase restores access. To end access permanently, remove the device from Fleet.
+On the desktop, open **Settings → Providers**. The personal local host works without Fleet. For a remote computer, unlock Fleet. On the Connect web app, sign in, enter the Fleet passphrase and open **Account → Computer settings**. Choose a computer under **Providers**, **Limits & usage**, **MCP & Tools** or **Threads & storage**. On a shared installation only the environment owner's pairing can manage the host.
+
+The web app remembers access to those computers for the lifetime of the browser or tab session you chose. Choose **Refresh Fleet access** to include newly paired computers, or **Unlock Fleet** if the saved session predates computer settings. Entering the passphrase allows provider sign-in and sign-out for 30 minutes in this tab. Reloading the tab ends that window. Other settings keep working. On a shared computer, choose **Don’t remember** and close the tab when done.
+
+Revoke management in desktop Fleet or Providers to close the channel immediately. The next Fleet unlock with the passphrase restores access. To end access permanently, remove the device from Fleet.
 
 A management grant lets the owner see usage history, configure providers and sign in, install or update CLIs, change thread defaults, run storage cleanup and configure MCP servers that can run commands on the host. The host opens its own engine session with exactly `orchestration:read`, `providers:manage`, `settings:write` and `diagnostics:read`. The client never receives that remote session. Conversation, tools and temporary grants do not confer management. Locking Fleet closes remote management channels and cancels their open provider sign-ins.
 
@@ -339,10 +343,13 @@ On a session channel, `capabilities` returns a random `challenge`. For provider 
 - `tools.agentMcpServers` discovers agent configuration. `provider.mcpSignIn.start` and `provider.mcpSignIn.complete` use the thread and provider session from a startup failure.
 - `server.getStorageCleanupReport` and `server.getDatabaseStorage` return the latest snapshots. Database repair requires separate maintenance access.
 - `server.previewStorageCleanup` lists what a cleanup would remove and changes nothing. It can take a few minutes and needs Seszat 1.2.50, so `capabilities` lists it only where it works. A new preview replaces a running one. `server.runStorageCleanup` cleans up. Both accept `storageCleanup` with the retention fields. A run saves them.
+- `dictation.state` returns the chosen engine, the language, which online services have a key, and the local model with its download progress. `dictation.choose` sets `engine` (`local`, `openai`, `xai`, `openrouter`, `elevenlabs` or `null`) and `language`. `dictation.download`, `dictation.cancel` and `dictation.remove` act on the local model, and a download continues when the channel closes. `dictation.setKey` takes a `provider` and a write-only `key`, or `null` to remove it. `prefer` in any of the others is the person's language, used to pick a model while `language` is `auto`. `capabilities` lists these methods only when Seszat supports them.
+
+A conversation connection of the computer's owner can also ask whether dictation is ready and send a recording of up to five minutes. The host transcribes it with the engine chosen here and ignores what a client would prefer. Other people with access to the computer cannot use it, because the owner would pay for their recordings and an online service would receive them.
 
 ### Choose thread defaults and clean up storage
 
-Open **Settings → Threads & storage** in the desktop browser and choose a computer. Set the permissions for new threads, whether a thread resumes when a limit renews, and whether agents compact idle threads and suggest the next message. Existing threads keep their permissions.
+Open **Threads & storage** in computer settings and choose a computer. Set the permissions for new threads, whether a thread resumes when a limit renews, and whether agents compact idle threads and suggest the next message. Existing threads keep their permissions.
 
 Enter after how many days worktrees, browser artifacts and logs are removed. Leave a field empty to keep everything. Saving starts a cleanup right away, and it then runs every hour. **Clean up now** first lists what would go and waits for you to confirm.
 
@@ -350,7 +357,7 @@ A worktree with uncommitted changes, or commits that are on no branch, is never 
 
 ### Give agents MCP servers
 
-Open **Settings → MCP & Tools** in the desktop browser and choose a computer. Every coding agent on it gets the servers you add, starting with its next session. A command runs there with your account's access. Tet's own connections are under [Integrations](#personal-integrations).
+Open **MCP & Tools** in computer settings and choose a computer. Every coding agent on it gets the servers you add, starting with its next session. A command runs there with your account's access. Tet's own connections are under [Integrations](#personal-integrations).
 
 Paste the JSON from a server's documentation to fill in the form. Nothing is saved or started until you select **Add server**. Values from the JSON are marked secret and can't be read back once saved. Arguments and addresses are stored as plain text. `${NAME}` takes a value from the computer's environment, and agents don't get the server if it isn't set there.
 
@@ -521,7 +528,9 @@ When you clarify an ongoing request or answer a question in the helper’s threa
 
 Attachments on your request travel with the brief. Answer questions in Helpers or by telling Tet. Use the pending approval in Helpers to accept or decline a one-time action. The home checks the pending request again on the worker before forwarding your answer. The title next to an answer opens the helper's thread on a device with access to the work host.
 
-For browser work, enable agent browser access and server Chromium on the work host. In Fleet, allow this device to use both Tet and the work host. When the helper needs you on a page, open the matter in Helpers and choose **Take over page**. On desktop it opens a native tab under the helper's thread. On the web the page opens beside Tet. [Watch, take control, sign in privately and hand back the page](#browse-with-an-agent), then choose **Hand back to helper**. Approve the helper's request in Helpers before it submits a form.
+For browser work, enable agent browser access and server Chromium on the work host. In Fleet, allow this device to use both Tet and the work host. When the helper needs you on a page, open the matter in Helpers and choose **Take over page**. On desktop it opens a native tab under the helper's thread. On the web the page opens beside Tet. [Watch, take control, sign in privately and hand back the page](#browse-with-an-agent), then choose **Hand back to helper**. Approve free bookings and other forms with outside effects in Helpers.
+
+You make every payment yourself, including the start of a trial that later charges. The helper prepares the checkout and hands you the page with the payee, purpose, total, account and any recurring terms. A budget, “decide for me” or a yes in chat never replaces your click. This relies on the helper following its brief, because the browser cannot tie your approval to what a site charges. Threads you started yourself follow their own agent’s rules. Nostreka has no payment tool of its own. If an integration offers one, the home enforces the class you gave it: `confirm` runs the exact call you approved once, and `act` runs without asking.
 
 These pages use isolated sessions. Closing a page or restarting the host loses its login. Plan to sign in again after a restart. Only the owner of the environment can use server browsing. Use a personal work environment for each person who needs this feature.
 
@@ -533,7 +542,7 @@ Set `timeZone` to an IANA zone such as `Europe/London`. If omitted, Tet uses the
 
 Ask Tet for a fixed reminder once or on selected weekdays at a local time, for example every Monday at 08:00 in Europe/Warsaw. The home delivers the agreed text on a reminder card without using a model. Agree on any quiet-hours exception before saving. To move the card, tell Tet when to remind you again. A skipped clock time moves forward by the clock change and a repeated time fires only once. After sleep or quiet hours, the home delivers one card for missed occurrences, marked late after a minute. Ask Tet or use Watches to edit, pause, resume or cancel a reminder in its Space. Repeating reminders resume at the next scheduled time.
 
-Ask Tet for a recurring task when something has to be checked or prepared each time, for example “every morning at 8 check X and tell me what changed”. At the agreed time the home starts a helper on a ready work host with the saved instructions, the results of the last runs, your replies to them and what it finds in your history for the questions Tet saved with the task. The result arrives as the helper’s card. Ask to hear only about news and a run with nothing to tell stays silent. A task starts during quiet hours without a sound, and your phone rings only if you agreed to it. While no work host is ready the task waits, Tet says so once after half an hour, and a newer run replaces one that has not started. Tasks of an archived Space wait until you restore it. Mail, payments, purchases and forms still need your approval. In Watches you can read and edit the instructions, pause the task or choose **Do it now**.
+Ask Tet for a recurring task when something has to be checked or prepared each time, for example “every morning at 8 check X and tell me what changed”. At the agreed time the home starts a helper on a ready work host with the saved instructions, the results of the last runs, your replies to them and what it finds in your history for the questions Tet saved with the task. The result arrives as the helper’s card. Ask to hear only about news and a run with nothing to tell stays silent. A task starts during quiet hours without a sound, and your phone rings only if you agreed to it. While no work host is ready the task waits, Tet says so once after half an hour, and a newer run replaces one that has not started. Tasks of an archived Space wait until you restore it. Mail and forms still need your approval, and you make payments yourself. In Watches you can read and edit the instructions, pause the task or choose **Do it now**.
 
 Ask Tet to keep an eye on something a connected integration can read, for example “watch the forecast for Saturday and tell me if rain moves in”. Tet checks the source regularly and writes only when a change matters. The watch runs until you cancel it, or until the end you name. **Watches**, on the phone **Reminders**, shows its source, how often it checks, its end and its status, and lets you pause, resume or cancel it. You can also ask Tet. If the source is disconnected or changed, the watch pauses and stays listed until you cancel it.
 

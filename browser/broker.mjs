@@ -50,7 +50,8 @@ export function browserBroker(worker, manage) {
         if (body.protocol !== browserProtocol || generation !== assignment.generation) return refused("incompatible");
         session.ready = true;
         return { meta: { protocol: browserProtocol, browser, worker: worker.id, scope: assignment.scope,
-          generation, placement: assignment.placement, uploads: worker.hello.uploads === true } };
+          generation, placement: assignment.placement, uploads: worker.hello.uploads === true,
+          ...(owner && worker.hello.describe && { describe: true }) } };
       }
       if (!session.ready) return refused("incompatible");
       if (!owner && (!name(environment) || !name(thread))) return refused("request");

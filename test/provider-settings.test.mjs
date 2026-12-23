@@ -6,7 +6,8 @@ import { setImmediate } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 
 const settings = readFileSync(new URL("../overlay/src/zen/migration/settings.js", import.meta.url), "utf8");
-const source = settings.slice(settings.indexOf('  const providerDetails = get("providerDetails")'), settings.indexOf("  function renderLocalHost()"));
+const source = readFileSync(new URL("../client/view/computer-settings.js", import.meta.url), "utf8");
+const desktop = settings.slice(settings.indexOf("  function managementRevocationHint()"), settings.indexOf("  const { managedPages, renderManagement"));
 
 function element(tag, textContent) {
   return {
@@ -22,13 +23,15 @@ function element(tag, textContent) {
     querySelectorAll(tags) {
       return this.children.flatMap(c => [...(tags.split(", ").includes(c.tag) ? [c] : []), ...c.querySelectorAll(tags)]);
     },
-    addEventListener(event, callback) { this[event] = callback; },
+    focus() {}, addEventListener(event, callback) { this[event] = callback; },
   };
 }
 
-async function providers(legacy = false, request) {
+async function providers(legacy = false, request, authorize) {
   const elements = {};
   const get = id => elements[id] ??= element(id);
+  get("panel-usage").hidden = true;
+  get("panel-mcp").hidden = true;
   const pairFleet = { recipient: "browser", hosts: [{ id: "a", name: "One", services: ["tet"] },
     { id: "b", name: "Two", services: ["host"] }] };
   const sync = { devices: [{ id: "b", online: true }], services: [{ host: "a", device: "browser", id: "grant", service: "manage" }] };
@@ -36,6 +39,7 @@ async function providers(legacy = false, request) {
   const refresh = Promise.withResolvers(), keys = [];
   let notify, closes = 0;
   const panel = {
+    authorize,
     close() { closes++; },
     async request(method, input) {
       if (method === "capabilities") {
@@ -55,7 +59,10 @@ async function providers(legacy = false, request) {
     notify = state => listener({ instanceId: "test", ...state });
     return { ...panel };
   } };
-  const { render, pages, open } = runInNewContext('let shown = "providers";\n' + source + '\nselectedComputer = "a"; ({ render: renderManagement, pages: managedPages, open(id) { shown = id; } })', {
+  const { renderManagement: render, managedPages: pages } = runInNewContext(desktop + source.replace("export ", "") + `
+    selectedComputer = "a";
+    computerSettings({ get, element, message, button, selection, t,
+      select(id) { selectedComputer = id; }, openPanel: (...args) => Hosts.providerPanel(...args) })`, {
     get, element, pairFleet, sync, Hosts, URL, setTimeout, clearTimeout, signedIn: () => true, offline: () => false, t: en => en,
     message: (id, value) => { get(id).textContent = value; },
     button: (label, click) => Object.assign(element("button", label), { click }),
@@ -64,8 +71,33 @@ async function providers(legacy = false, request) {
   await setImmediate();
   const list = get("providerList");
   const button = label => list.querySelectorAll("button").find(b => b.textContent === label);
-  return { get, list, button, render, open, pages, refresh, pairFleet, sync, keys, notify, closes: () => closes };
+  return { get, list, button, render, pages, refresh, pairFleet, sync, keys, notify, closes: () => closes };
 }
+
+// Browser activation can expire during authorization. A cancelled or unclicked link must never accept the registry prompt.
+test("registry sign-in waits for a direct click after web authorization", async () => {
+  const pending = Promise.withResolvers();
+  const accepted = [];
+  const row = { enabled: true, instanceId: "test", displayName: "Agent", installed: true,
+    auth: { action: { url: "https://example.org/sign-in", elicitationId: "prompt" } } };
+  const ui = await providers(false, async (method, input) => {
+    if (method === "listProviders") return [row];
+    if (method === "getHostSettings") return {};
+    if (method === "server.acceptAcpRegistryUrlAuth") accepted.push(input.elicitationId);
+  }, () => pending.promise);
+  const signIn = ui.button("Sign in").click();
+  assert.equal(ui.list.querySelectorAll("a").length, 0);
+  pending.resolve(true);
+  await signIn;
+  ui.button("Cancel").click();
+  await ui.button("Sign in").click();
+  const [link] = ui.list.querySelectorAll("a");
+  assert.equal(link.href, row.auth.action.url);
+  assert.equal(link.rel, "noopener noreferrer");
+  assert.deepEqual(accepted, []);
+  link.click();
+  assert.deepEqual(accepted, ["prompt"]);
+});
 
 // A slow refresh must disable sign-in and cannot detach a form opened by an already queued click.
 test("Check again cannot overwrite an active sign-in", async () => {
@@ -147,11 +179,11 @@ test("terminal auth preserves prompts and applies PTY cursor and erase commands"
 // A new page must follow the selected computer and an old host must keep its working Providers page.
 test("per-computer sections share selection, handle old hosts and drop stale panels", async () => {
   for (const legacy of [false, true]) {
-    const { get, pages, button, render, open, closes, sync } = await providers(legacy);
+    const { get, pages, button, render, closes, sync } = await providers(legacy);
     assert.ok(button("Sign in"));
     let reads = 0;
     pages.storage = { details: element("div"), requires: ["getHostSettings"], read: () => reads++, clear() {} };
-    open("storage");
+    get("panel-providers").hidden = true;
     render();
     await setImmediate();
     assert.equal(reads, legacy ? 0 : 1);
@@ -163,7 +195,8 @@ test("per-computer sections share selection, handle old hosts and drop stale pan
     assert.match(get("managementStatus").textContent, /offline/);
     get("managementHosts").children.at(-1).click();
     assert.equal(get("managementAccess").children[0].textContent, "Allow management");
-    open("providers");
+    get("panel-storage").hidden = true;
+    get("panel-providers").hidden = false;
     render();
     assert.equal(get("managementAccess").children[0].textContent, "Allow management");
     assert.equal(get("providerDetails").hidden, true);
@@ -190,9 +223,9 @@ test("provider updates survive panel changes and only offer a retry after failur
   assert.equal(ui.list.children[1].querySelectorAll("button, input").length, 0);
   const pending = ui.button("Update 2").click();
   assert.ok(!ui.button("Update 2"));
-  ui.open(null);
+  ui.get("panel-providers").hidden = true;
   ui.render();
-  ui.open("providers");
+  ui.get("panel-providers").hidden = false;
   ui.render();
   await setImmediate();
   const status = text => ui.list.querySelectorAll("small").some(node => node.textContent === text);

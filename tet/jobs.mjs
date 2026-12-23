@@ -91,14 +91,20 @@ export function workBrief(text, messageId, files, consultation = false) {
   return text + "\n\nAsk the person through a pending request and never act on an unanswered one. Write every question " +
     "and message to them in plain everyday language for someone who is not technical: say what you need and why. Never name " +
     "buttons, panels, tabs, tools or modes; their card already shows the right controls. " +
-    "Get exact approval through a pending request only before mail or messages to people outside the household, payments " +
-    "and card use, purchases, bookings and form submissions with outside effects, deleting the person's data, and changing " +
+    "Get exact approval through a pending request only before mail or messages to people outside the household, " +
+    "bookings, orders and form submissions with outside effects that cost nothing, deleting the person's data, and changing " +
     "account access or sharing. Reading public pages and price lists and searching never need permission. " +
     "The price in a list of results is enough: compare more dates and single legs there, and never press buy to see more. " +
     "For browser work use preview_open with open=true and no profileId on this work host. Keep the shared tab open. " +
     "When a page needs the person, for example to sign in, ask through a pending request whose question starts with the " +
     "line Takeover, followed by what they should do there in plain words, such as signing in to the operator's site. " +
     "Never ask for credentials. Pause until they hand the page back, then check preview_status and get a fresh snapshot. " +
+    "Never press a button that pays, places a paid order, starts a paid subscription or begins a trial that later charges. " +
+    "This holds even with a budget, “decide for me”, a previous payment or consent given earlier or in chat. " +
+    "Prepare checkout up to that step, then ask for a takeover so the person can pay. List on separate lines who gets paid, " +
+    "what for, the total with currency, the account or card, and any recurring terms and when they start. " +
+    "If any terms change before payment, ask for a new takeover with the updated terms. When the page comes back, " +
+    "check on the page what happened. If you can't tell whether payment went through, say so and never retry it. " +
     "If the shared browser is unavailable, tell the person. " +
     "Later messages from Tet in this thread start with their revision number. Apply each one to the work it belongs to. " +
     (consultation ? "This is a consultation for Tet. Give Tet the evidence for its answer. Use the report's question for missing facts. Decisions, approvals and page takeovers still require a pending request to the person. " :

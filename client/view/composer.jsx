@@ -335,11 +335,15 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       change({ reply });
       focus();
     },
-    comment(path, line) {
+    comment(path, line, pick) {
       if (submitting.current) return;
       const excerpt = [path, "> " + line].join("\n");
-      if (draft.quote || draft.source) return setError(t("Remove the current quote first.", "Najpierw usuń obecny cytat."));
-      change({ quote: excerpt });
+      if (draft.source || draft.quote && !pick) return setError(t("Remove the current quote first.", "Najpierw usuń obecny cytat."));
+      change({ quote: draft.quote ? draft.quote + "\n\n" + excerpt : excerpt });
+      if (pick?.thumbnail) {
+        const bytes = Uint8Array.from(atob(pick.thumbnail.split(",")[1]), c => c.charCodeAt(0));
+        add([new File([bytes], "Firefox.png", { type: "image/png" })]);
+      }
       focus();
     },
     mark(point) { if (!sending) { change({ point }); focus(); } },

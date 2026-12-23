@@ -9,7 +9,9 @@ import { applyShellStreamItem, initialShellStreamState, isEnvironmentAuthorizati
 import { linkedRequests, pullRequest } from "./pull-requests.mjs";
 import { browserTabs, serveTabs } from "./browser.mjs";
 import { threadTabs } from "./thread-tabs.mjs";
+import { hostDictation } from "../shared/dictation.mjs";
 import { deviceScreenshot, openMedia } from "../shared/media.mjs";
+import { threadNotices } from "./notices.mjs";
 import { bindThreadReads, readResource } from "./thread-read.mjs";
 import { backgroundCommands } from "./background-commands.mjs";
 import { answerText } from "./transcript.mjs";
@@ -309,6 +311,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
           if (early) {
             host.threads = merged;
             host.threadTabs.refresh([]);
+            host.notices.refresh(current.threads, []);
             emit("snapshot", { environmentId, threads: [...merged.values()], projects: host.projects });
             changed(host);
           }
@@ -331,6 +334,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
           writeShellCache(key, environmentId, state, archived, authoritative);
           host.threads = merged;
           host.threadTabs.refresh(added);
+          host.notices.refresh(current.threads, added);
           host.tabs?.refresh();
           if (!early) emit("snapshot", { environmentId, threads: [...merged.values()], projects: host.projects });
           else if (added.length) emit("delta", { environmentId, threads: added, removed: [], projects: host.projects });
@@ -387,6 +391,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
           if (previous.projects !== current.projects) host.projects = projects(current.projects);
           if (updates.length || removed.length || previous.projects !== current.projects) {
             host.threadTabs.refresh(updates);
+            host.notices.refresh(current.threads, updates);
             host.tabs?.refresh();
             emit("delta", { environmentId, threads: updates, removed, projects: host.projects });
             changed(host, updates, removed);
@@ -432,11 +437,15 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
       const { capabilities } = host.config.environment;
       host.openMedia = spec.openMedia ?? ((input, signal) => openMedia(spec, input, signal));
       host.deviceScreenshot = spec.deviceScreenshot ?? ((input, signal) => deviceScreenshot(spec, input, signal));
+      // A remote host says itself whether it takes dictation from this person.
+      host.dictation = spec.fetch ? spec.dictation : viewer(host) ? undefined : hostDictation(spec, host.client);
       host.mediaAllowed = spec.readAllowed;
-      host.threadTabs = threadTabs(host, threads => {
+      const update = threads => {
         emit("delta", { environmentId, threads, removed: [], projects: host.projects });
         changed(host, threads);
-      });
+      };
+      host.threadTabs = threadTabs(host, update);
+      host.notices = threadNotices(host, update);
       host.canReact = !!capabilities.threadReactions && typeof host.client.threads.react === "function";
       if (browserProof && spec.personalHome) {
         let direct;

@@ -5,8 +5,9 @@ import {
   AcpRegistryAcceptUrlAuthInput, AcpRegistryPrepareInput, AcpRegistrySearchInput,
   ProviderConsumeResetCreditInput, ProviderInstallCancelInput, ProviderMcpSignInCompleteInput,
   ProviderMcpSignInStartInput, ProviderSetupInput, ProviderUsageAccess, ServerProviderUpdateInput,
-  ServerSettingsPatch, UsageSummaryInput, globalIdleCompaction,
+  CloudSpeechApiKey, CloudSpeechProvider, ServerSettingsPatch, SpeechLanguage, UsageSummaryInput, globalIdleCompaction,
 } from "@seszat/contracts";
+import { localModel } from "./dictation.mjs";
 
 const settingsKeys = ["defaultRuntimeMode", "autoResumeLimitedThreads", "idleCompaction",
   "promptSuggestionsEnabled", "storageCleanup", "autoUpdateProviders", "usageLimitSources", "mcpServers"];
@@ -14,6 +15,8 @@ const retention = ["worktreeAfterDays", "browserArtifactsAfterDays", "logsAfterD
 const pick = (object, keys) => Object.fromEntries(keys.map(key => [key, object[key]]));
 const entries = (object, map) => Object.fromEntries(Object.entries(object).map(([id, value]) => [id, map(value)]));
 const empty = Schema.Struct({});
+const dictationEngine = Schema.NullOr(Schema.Literals(["local", ...CloudSpeechProvider.literals]));
+const preference = { prefer: Schema.optionalKey(SpeechLanguage) };
 const cleanup = { storageCleanup: Schema.optionalKey(Schema.Struct(
   pick(ServerSettingsPatch.fields.storageCleanup.schema.fields, retention))) };
 const settingsSchema = Schema.Struct({ ...pick(ServerSettingsPatch.fields, settingsKeys), ...cleanup });
@@ -99,7 +102,7 @@ async function snapshot(client, signal, method, input, event) {
   throw new Error("Missing host snapshot.");
 }
 
-export function hostManagement(client, rpc, signal, providerRow) {
+export function hostManagement(client, rpc, signal, providerRow, voice) {
   const config = () => rpc("server.getConfig", {});
   const mutate = async providerInstanceMutation => {
     signal.throwIfAborted();
@@ -122,11 +125,12 @@ export function hostManagement(client, rpc, signal, providerRow) {
   const sources = async () => (await snapshot(client, signal, "subscribeServerConfig",
     { usageLimitSources: true, omitKeybindings: true }, "usageLimitSourcesUpdated")).sources;
 
-  // Engines before 1.2.50 have no preview. Offering it only where it works lets the page say why it's missing.
+  // Offering a method only where the engine supports it lets a page say why it's missing.
   const available = async () => {
-    const names = Object.keys(methods);
     const { environment } = await config();
-    return environment?.capabilities?.storageCleanupPreview ? names : names.filter(m => m !== "server.previewStorageCleanup");
+    const { storageCleanupPreview, dictationChoice } = environment?.capabilities ?? {};
+    return Object.keys(methods).filter(m => m === "server.previewStorageCleanup" ? storageCleanupPreview :
+      m.startsWith("dictation.") ? voice && dictationChoice : true);
   };
   let preview;
   async function runCleanup({ storageCleanup = {} }) {
@@ -142,6 +146,27 @@ export function hostManagement(client, rpc, signal, providerRow) {
     }
     return rpc("server.runStorageCleanup", {});
   }
+
+  let downloadFailed = false;
+  async function speechModels() {
+    const response = await voice("models", { signal });
+    check(response.ok);
+    return (await response.json()).models;
+  }
+  // `prefer` is the person's own language. It picks the model while recognition is automatic.
+  async function dictation({ prefer = "auto" } = {}) {
+    const [settings, models] = await Promise.all([rpc("server.getSettings", {}), speechModels()]);
+    const { dictationEngine: engine, dictationLanguage: language, cloudSpeechCredentials } = settings;
+    const wanted = language === "auto" ? prefer : language;
+    const current = models.find(m => m.id === settings.speechModelId);
+    // An installed model that knows the language stays, whoever chose it.
+    const model = current?.state === "installed" && engine === "local" && (wanted === "auto" || current.languages.includes(wanted))
+      ? current : localModel(models, wanted);
+    return { engine, language, keys: entries(cloudSpeechCredentials, key => !!key),
+      model: { ...pick(model, ["id", "name", "size", "state", "downloaded"]), failed: downloadFailed } };
+  }
+  const modelAction = async (action, modelId) => check((await voice("models/" + action, { method: "POST",
+    type: "application/json", body: JSON.stringify({ modelId }) })).ok);
 
   // Each wire method has a closed input schema. Only entries without an adapter
   // have the same input and safe reply as their corresponding engine method.
@@ -208,6 +233,40 @@ export function hostManagement(client, rpc, signal, providerRow) {
       return client.rpc("server.previewStorageCleanup", input, AbortSignal.any([signal, preview.signal]));
     }],
     "server.runStorageCleanup": [Schema.Struct(cleanup), runCleanup],
+    "dictation.state": [Schema.Struct(preference), dictation],
+    // The local model is saved with the choice, so dictation starts working when its download ends, even with this page closed.
+    "dictation.choose": [Schema.Struct({ ...preference, engine: Schema.optionalKey(dictationEngine),
+      language: Schema.optionalKey(SpeechLanguage) }), async ({ engine, language, prefer }) => {
+      await rpc("server.updateSettings", { patch: { ...(engine !== undefined && { dictationEngine: engine }),
+        ...(language !== undefined && { dictationLanguage: language }) } });
+      const state = await dictation({ prefer });
+      if (state.engine === "local") await rpc("server.updateSettings", { patch: { speechModelId: state.model.id } });
+      return state;
+    }],
+    "dictation.download": [Schema.Struct(preference), async input => {
+      const { model } = await dictation(input);
+      downloadFailed = false;
+      // The engine answers when the download ends, and keeps going if this channel closes.
+      modelAction("download", model.id).catch(() => { downloadFailed = true; });
+      return true;
+    }],
+    "dictation.cancel": [Schema.Struct(preference), async input => {
+      await modelAction("cancel", (await dictation(input)).model.id);
+      return true;
+    }],
+    "dictation.remove": [Schema.Struct(preference), async input => {
+      const { engine, model } = await dictation(input);
+      if (engine === "local") await rpc("server.updateSettings", { patch: { dictationEngine: null } });
+      await modelAction("remove", model.id);
+      return true;
+    }],
+    // Write-only. The state says whether a service has a key, never what it is.
+    "dictation.setKey": [Schema.Struct({ provider: CloudSpeechProvider, key: Schema.NullOr(CloudSpeechApiKey) }), async ({ provider, key }) => {
+      const { dictationEngine } = await rpc("server.getSettings", {});
+      await rpc("server.updateSettings", { patch: { cloudSpeechCredentials: { [provider]: key ?? "" },
+        ...(key === null && dictationEngine === provider && { dictationEngine: null }) } });
+      return true;
+    }],
   };
   return {
     available,

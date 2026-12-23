@@ -194,9 +194,11 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   async function requireSpace(view, fork, signal) {
     function blocked() {
       const [home, other] = grants("tet");
-      if (!home || (!other && home.request && home.nav?.home)) return false;
+      if (home && !other && home.request && home.nav?.home) return false;
       const last = lastSpace(view);
-      const space = last === undefined ? view.space : last;
+      // Without any home there are no Spaces, unless one had this thread before its grant ended.
+      const space = last === undefined ? view.space ?? (home ? undefined : view.lastSpace) : last;
+      if (!home && !space) return false;
       return !space || (space.id !== "personal" && (fork || !space.open));
     }
     for (const until = Date.now() + 5000; blocked() && Date.now() < until &&
@@ -274,13 +276,18 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   const keepSpace = () => failure(503, t("Tet must be online to keep this thread in its Space.",
     "Tet musi być online, żeby wątek pozostał w swoim Space."));
 
+  function spaceKnown(id) {
+    navigation();
+    return id === "personal" || grants("tet").some(home => home.known?.spaces.some(space => space.id === id));
+  }
+
   // Only Tet chooses the new ID. The work channel receives no Space or Tet credentials.
   async function reserveThread(route, fork, signal) {
     const [home, other] = grants("tet");
-    if (!home) return;
     const { environmentId } = route;
     const spaceId = fork ? lastSpace(route)?.id : route.spaceId || "personal";
-    const request = !other && home.request;
+    if (!home && (fork || spaceId === "personal")) return;
+    const request = !other && home?.request;
     if (!request && spaceId === "personal") return;
     if (!request || !spaceId) throw keepSpace();
     const ref = await request("reserve", { environmentId, spaceId }, signal);
@@ -919,10 +926,21 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const current = () => view.starts ? views.get(data.id) === view : active()?.id === data.id;
       if (!current()) throw ended();
       const route = view.starts ?? active().route;
-      const reservedThreadId = await reserveThread(route, fork, signal);
+      const spaceId = route.spaceId || "personal";
+      // The same message again keeps the thread that was reserved for it.
+      const again = view.starts && body.params.repeat?.create && body.params.repeat.ref?.threadId;
+      if (again && !spaceKnown(spaceId)) throw keepSpace();
+      const reservedThreadId = again || await reserveThread(route, fork, signal);
       if (request !== host.request || !current()) throw ended();
       body.params = { ...body.params, reservedThreadId };
-      started = fork ? lastSpace(view)?.id : route.spaceId || "personal";
+      started = fork ? lastSpace(view)?.id : spaceId;
+      if (!fork) view.meant = spaceId;
+    }
+    // A new thread keeps to the Space it was reserved in. Without that Space its first message does not leave.
+    const spaceId = view && (view.meant ?? (view.starts ?? (active()?.id === data.id ? active().route : undefined))?.spaceId ?? "personal");
+    if (action === "call" && host.route.service === "host" && !view.threadId && !view.archive && !view.reserved &&
+        ["send", "askMemory"].includes(body.method) && spaceId !== "personal" && (view.meant !== spaceId || !spaceKnown(spaceId))) {
+      throw failure(409, keepSpace().message);
     }
     if (action === "call" && host.route.service === "host" && view.archive && messages.includes(body.method)) {
       const space = chatSpace(view);
@@ -935,8 +953,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (space === null || (space && excludesPersonalGuidance({ home: true, spaces: [space] }, { spaceId: space.id }))) {
         body.params = { ...body.params, excludePersonalGuidance: true };
       } else if (!space) {
-        const spaceId = view.threadId ? view.spaceId : (view.starts ?? (active()?.id === data.id ? active().route : view)).spaceId;
-        if (excludesPersonalGuidance({ home: true, spaces: grants("tet").flatMap(home => home.known?.spaces ?? []) }, { spaceId })) {
+        if (excludesPersonalGuidance({ home: true, spaces: grants("tet").flatMap(home => home.known?.spaces ?? []) },
+          { spaceId: view.threadId ? view.spaceId : spaceId })) {
           body.params = { ...body.params, excludePersonalGuidance: true };
         }
       }
@@ -977,7 +995,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (action === "open") {
       const id = crypto.randomUUID();
       views.set(id, { host, id: value.id, spaceId: data.spaceId || "personal", parentThreadId: data.parentThreadId,
-        starts: starts && { environmentId: data.environmentId, spaceId: data.spaceId },
+        starts: starts ? { environmentId: data.environmentId, spaceId: data.spaceId } : undefined,
         archive: archive ?? (["chatgpt", "backup"].includes(data.originRef?.source) ? data.originRef : undefined) });
       value.id = id;
       // Later sends keep these rules even if the home goes away first. A missing Space is reported then.
@@ -1090,6 +1108,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
 
   function revoke(host, notify = true) {
     if (hosts.get(host.route.id) !== host) return;
+    if (host.route.service === "tet") {
+      for (const view of views.values()) if (view.threadId && view.host.route.service === "host") view.lastSpace = lastSpace(view) ?? view.lastSpace;
+    }
     hosts.delete(host.route.id);
     if (host.route.service === "storage") {
       revokedStorage.set(host.route.id, host.storageMeta);

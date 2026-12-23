@@ -402,6 +402,40 @@ test("a thread started off screen is reserved in its own Space", { timeout: 10_0
   assert.deepEqual(sent.filter(([method]) => method === "send").map(([, , closed]) => closed), [true, false]);
 });
 
+// Catches private text that starts a thread in Personal, or takes Personal's rules along, once the grant to Tet ends.
+// The composer and the page of a Space share this path.
+test("a new thread for another Space needs that Space until its message leaves", { timeout: 10_000 }, async t => {
+  for (const starts of [true, false]) for (const prepared of [false, true]) {
+    const { page, portal, routes, tet, sent, refresh, known } = await placedPage(t);
+    await known(true);
+    const route = { mode: "thread", environmentId: "env", spaceId: "secret" };
+    portal.target(route);
+    const { value: { id } } = await portal.post("open", { ...route, starts });
+    page.view = starts ? { route: { mode: "space" }, id: "page" } : { route, id };
+    const call = method => portal.post("call", { id, method, params: { text: "Private" } });
+    if (prepared) await call("prepareSend");
+    routes.splice(routes.indexOf(tet), 1);
+    refresh();
+    await known(false);
+    for (const method of prepared ? ["send"] : ["prepareSend", "send"])
+      await assert.rejects(call(method), error => /Tet must be online/.test(error.message) && error.status !== 502, `${method}, starts ${starts}`);
+    assert.deepEqual(sent.filter(([method]) => method === "send"), []);
+  }
+});
+
+// Catches the same for a thread that is already in such a Space.
+test("a thread in a closed Space takes no message once the grant to Tet ends", { timeout: 10_000 }, async t => {
+  const { portal, routes, tet, sent, open, call, refresh, known } = await placedPage(t);
+  await known(true);
+  const views = await Promise.all(["closed", "open"].map(id => open(id)));
+  routes.splice(routes.indexOf(tet), 1);
+  refresh();
+  await known(false);
+  await assert.rejects(call(views[0]), { status: 503 });
+  await call(views[1]);
+  assert.deepEqual(sent, [["send", "open", false]]);
+});
+
 // Catches an uncertain move (lost reply / 5xx) or a closed view aborting move and keeping the old placement.
 test("an uncertain or view-aborted move keeps stricter Space rules and does not abort in-flight move", { timeout: 10_000 }, async t => {
   let moveHandler = null, holdNav = false;

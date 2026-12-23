@@ -26,6 +26,14 @@ driven with the `ntsk` command. The model:
 - Closing a ticket carries **evidence**: what was done and the check that
   proves it (`ntsk` supports typed evidence on close — a test command, a
   message). Close with the proof, not just a status flip.
+- **Close a ticket once its work is delivered and you have checked it** where
+  it runs. Make every check you can make yourself. If one is left that only
+  the owner can make, such as on their device or account, close the ticket
+  anyway: tell the owner in your report how to check it, in a few concrete
+  steps, and put the same steps in the closing message. They reopen it if
+  something is wrong. Keep it open while work, delivery or your own check
+  remains. A step the result depends on is work, not a check, even if only the
+  owner can do it, such as registering an account.
 
 Exact commands and flags come from `ntsk --help` on the machine — the CLI is
 the source of truth, this document is not a flag reference. Use the configured

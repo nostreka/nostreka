@@ -15,6 +15,9 @@ const toolClasses = [
   ["read", t("Read", "Odczyt")], ["act", t("Run directly", "Od razu")],
   ["confirm", t("Ask first", "Z potwierdzeniem")], ["off", t("Off", "Wyłączone")],
 ];
+// Sending mail asks unless a rule or a clear request covers it. The person can also make it ask every time.
+const sendClasses = toolClasses.flatMap(([id, label]) => id === "confirm" ?
+  [["default", label], ["confirm", t("Always ask", "Zawsze pytaj")]] : [[id, label]]);
 const add = t("Add integration", "Dodaj integrację");
 const connect = t("Connect", "Połącz");
 const save = t("Save", "Zapisz");
@@ -252,7 +255,9 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
   }
 
   function details(entry) {
-    const { id, revision, status, source, name, account, tools, observer, observable } = entry;
+    const { id, revision, status, source, name, account, observer, observable, asks = {}, rules = [] } = entry;
+    const tools = { ...entry.tools };
+    for (const [tool, when] of Object.entries(asks)) if (tools[tool] === "confirm" && when === "first") tools[tool] = "default";
     const managed = entry.readOnly || source === "managed";
     const summary = el("summary", "", el("span", "", el("strong", "", name), " · ",
       el("span", status.state === "failed" ? "warning" : "", states[status.state]),
@@ -326,7 +331,7 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
     const controls = stack(el("fieldset", "integration-spaces", el("legend", "", "Spaces"), choices),
       el("label", "integration-row", observe, t("Observe changes", "Obserwuj zmiany")));
     const classes = Object.entries(tools).map(([name, value]) => {
-      const choice = select(toolClasses, value);
+      const choice = select(asks[name] ? sendClasses : toolClasses, value);
       const description = entry.toolDescriptions?.[name];
       choice.disabled = managed;
       controls.append(el("label", "integration-tool",
@@ -356,6 +361,16 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
         token.value = "";
         return update(params);
       }, controls));
+    }
+    // The person's own rules, for managed integrations too.
+    if (rules.length || Object.keys(asks).length) {
+      body.append(el("fieldset", "integration-rules", el("legend", "", t("Always send without asking", "Zawsze wysyłaj bez pytania")),
+        ...rules.map(({ tool, recipient }) => row(el("bdi", "", recipient),
+          button(t("Remove", "Usuń"), () => call({ op: "removeRule", id, tool, recipient }).then(() => load(id))))),
+        !rules.length ? hint(t("Nobody yet. Choose “Send and always to this person” on a card.",
+          "Na razie nikogo. Wybierz „Wyślij i zawsze do tej osoby” na karcie.")) :
+          Object.values(asks).includes("always") && hint(t("Sending is set to always ask, so these don’t apply now.",
+            "Wysyłanie ma ustawione „Zawsze pytaj”, więc teraz to nie działa."))));
     }
     return item;
   }

@@ -262,7 +262,7 @@ async function session(config, ctx, libs) {
         if (["ECONNECTION", "EDNS", "ETLS", "EENVELOPE"].includes(error?.code)) {
           throw Object.assign(new MailError("Sending failed."), { notSent: true });
         }
-        throw new MailError("Sending may have failed. Check Sent.");
+        throw Object.assign(new MailError("Sending may have failed. Check Sent."), { unknown: true });
       } finally {
         transport.close();
       }
@@ -291,7 +291,7 @@ export function provider(config, ctx, libs = { ImapFlow, createTransport }) {
         const signIn = error instanceof SignIn || error?.authenticationFailed === true;
         const text = signIn ? new SignIn().message : error instanceof MailError ? error.message : "Mail operation failed.";
         return { isError: true, content: [{ type: "text", text }],
-          ...(signIn && { _meta: { "nostreka/status": "needs_sign_in" } }) };
+          ...((signIn || error?.unknown) && { _meta: { "nostreka/status": signIn ? "needs_sign_in" : "unknown" } }) };
       } finally {
         await mail?.close();
       }

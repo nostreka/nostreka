@@ -297,12 +297,13 @@ function jmapServer(config, ctx) {
         result = await call("EmailSubmission/set", { create: { item: { emailId: id, identityId: sender.id } },
           onSuccessUpdateEmail: { "#item": { mailboxIds: { [sent]: true }, "keywords/$draft": null } } });
       } catch (error) {
-        if (error instanceof SignIn) ctx.state.set("send." + id, undefined);
+        if (!(error instanceof SignIn)) throw Object.assign(new JmapError("Sending may have failed. Check Sent."), { unknown: true });
+        ctx.state.set("send." + id, undefined);
         throw error;
       }
       if (result.notCreated?.item) ctx.state.set("send." + id, undefined);
       const submissionId = result.created?.item?.id;
-      if (!submissionId) throw new JmapError("Submission failed. Check Sent.");
+      if (!submissionId) throw Object.assign(new JmapError("Submission failed. Check Sent."), { unknown: !result.notCreated?.item });
       return { submissionId };
     },
     async delete_draft(call, { id }) {

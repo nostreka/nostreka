@@ -54,6 +54,8 @@ test("a paired home exports and restores visible history even when an attachment
   integrations.clients.put({ issuer: "example", redirectUri: "*", scope: "integration:private",
     source: "own", clientId: "test", clientSecret: secret });
   integrations.signins.put({ state: "pending", integration: "private", verifier: secret, expiresAt: Date.now() + 60_000 });
+  // Catches a restore that forgets whom the person always lets Tet write to.
+  integrations.rules.add("managed-mail", "send_mail", "ania@example.org");
   using ledger = new DatabaseSync(join(dir, "tasks/tasks.db"));
   ledger.exec("PRAGMA journal_mode=WAL; CREATE TABLE issues(title); INSERT INTO issues VALUES ('Research')");
   const lib = createLibrary(db, undefined, { storage: { tetDir: dir, localHostId: "home" } });
@@ -156,6 +158,7 @@ test("a paired home exports and restores visible history even when an attachment
   assert.deepEqual(JSON.parse(watch.ref), reminder);
   assert.deepEqual(JSON.parse(watch.delivery), { feedKey: "feed" });
   assert.deepEqual(JSON.parse(restored.prepare("SELECT input FROM tet_integration_actions").get().input), { requests: {}, round: 1 });
+  assert.equal(createIntegrationStore(restored).rules.has("managed-mail", "send_mail", "ania@example.org"), true);
   const [{ ref }] = history.search(space.id, "Magnolia").filter(hit => hit.ref.threadId === "old");
   const page = history.page(space.id, ref);
   assert.equal(page.archived, true);

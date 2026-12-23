@@ -103,7 +103,7 @@ function servePage(channel, device, host, tet, current, hostClient) {
     let reply;
     try {
       const call = binary && action === "call" && data.method;
-      const uploading = call === "send" || call === "respond" || call === "spaceFilesUploadChunk";
+      const uploading = call === "send" || call === "respond" || call === "dictate" || call === "spaceFilesUploadChunk";
       if ((uploading || call === "askMemory") && data.params?.files !== undefined &&
           (!Array.isArray(data.params.files) || !uploading)) fail(400, "Invalid attachments.");
       if (uploading && data.params?.files?.length) {

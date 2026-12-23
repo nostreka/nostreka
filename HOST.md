@@ -339,6 +339,9 @@ On a session channel, `capabilities` returns a random `challenge`. For provider 
 - `tools.agentMcpServers` discovers agent configuration. `provider.mcpSignIn.start` and `provider.mcpSignIn.complete` use the thread and provider session from a startup failure.
 - `server.getStorageCleanupReport` and `server.getDatabaseStorage` return the latest snapshots. Database repair requires separate maintenance access.
 - `server.previewStorageCleanup` lists what a cleanup would remove and changes nothing. It can take a few minutes and needs Seszat 1.2.50, so `capabilities` lists it only where it works. A new preview replaces a running one. `server.runStorageCleanup` cleans up. Both accept `storageCleanup` with the retention fields. A run saves them.
+- `dictation.state` returns the chosen engine, the language, which online services have a key, and the local model with its download progress. `dictation.choose` sets `engine` (`local`, `openai`, `xai`, `openrouter`, `elevenlabs` or `null`) and `language`. `dictation.download`, `dictation.cancel` and `dictation.remove` act on the local model, and a download continues when the channel closes. `dictation.setKey` takes a `provider` and a write-only `key`, or `null` to remove it. `prefer` in any of the others is the person's language, used to pick a model while `language` is `auto`. `capabilities` lists these methods only when Seszat supports them.
+
+A conversation connection of the computer's owner can also ask whether dictation is ready and send a recording of up to five minutes. The host transcribes it with the engine chosen here and ignores what a client would prefer. Other people with access to the computer cannot use it, because the owner would pay for their recordings and an online service would receive them.
 
 ### Choose thread defaults and clean up storage
 

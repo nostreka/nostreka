@@ -9,6 +9,7 @@ import { readHosts, storageRoute, reconcileHandoffs } from "../shared/transport.
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, refreshModelRoutingPreview, routingPreviewKey, send } from "../shared/seszat.mjs";
 import { findFile, forkableRuns, readAsset, readAttachment, outgoing, pendingRequests, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
+import { maxRecording } from "../shared/dictation.mjs";
 import { handoffStatus, viewer } from "./hosts.mjs";
 import { answerCard, cardChoices, cardReads } from "./cards.mjs";
 import { chunkSize } from "./space-download.mjs";
@@ -627,6 +628,12 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       return saved.tab;
   }
 
+  function canDictate(v) {
+    const host = hosts.get(v.environmentId);
+    return !!(host?.ready && granted(host) && host.dictation && host.config?.environment.capabilities.dictationChoice &&
+      !v.contactOnly && !readOnly(v));
+  }
+
   // A thread outside a project works in a scratch folder. Older hosts cannot search.
   function canSearchFiles(v) {
     return !!(threadRead(v) && v.live.projectId && hosts.get(v.environmentId)?.config?.environment.capabilities.threadFileSearch);
@@ -731,7 +738,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       ...live, ...v.panel, inspectable: inspectable || connectedTab, workLog: inspectable ? live.workLog : undefined, canFork: owner,
       pullRequests: v.mode === "thread" && !v.threadTab ? current?.pullRequests : undefined,
       threadTabs, threadTab: v.threadTab, parentThreadId: v.parentThreadId, nativeTabs: !!native, jobThreads: jobThreads || undefined,
-      readRevision: threadRead(v)?.revision, fileSearch: canSearchFiles(v) || undefined,
+      readRevision: threadRead(v)?.revision, fileSearch: canSearchFiles(v) || undefined, dictation: canDictate(v) || undefined,
       matters,
       helper: direct(v) && !homeOffline ? catalog?.assignments.find(a => a.spaceId === spaceId && same(a.ref, v.ref))?.helper : undefined,
       integrationActions: v.mode === "tet" && catalog?.contact && !homeOffline ?
@@ -2426,6 +2433,24 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
           v.stream.focus(messageId);
         }
         return;
+      }
+      case "dictation": {
+        if (!canDictate(v)) fail(403, "Dictation is unavailable.");
+        return hosts.get(v.environmentId).dictation.state(signal);
+      }
+      // A view records one thing at a time. Cancelling stops the transcription on the computer too.
+      case "dictate": {
+        v.dictating?.abort();
+        if (params.cancel) return;
+        if (!canDictate(v)) fail(403, "Dictation is unavailable.");
+        const { dictation } = online(hosts, v.environmentId);
+        const stop = v.dictating = new AbortController();
+        const { stream, size, base64 } = params.files?.length === 1 ? await pickedFile(params.files[0]) : {};
+        if (size > maxRecording) fail(413, "The recording is too long.");
+        const samples = stream ? Buffer.concat(await Array.fromAsync(stream)) : Buffer.from(base64 ?? "", "base64");
+        const result = await dictation.transcribe(samples, AbortSignal.any([signal, stop.signal]));
+        ensure(v);
+        return result;
       }
       case "skills": {
         if (!state(v).commands) fail(403, "Skills are unavailable here.");

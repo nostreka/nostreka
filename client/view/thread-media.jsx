@@ -163,6 +163,9 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
   const [menu, setMenu] = useState();
   const [keyboard, setKeyboard] = useState(false);
   const [gesture, setGesture] = useState();
+  const [stayed, setStayed] = useState();
+  const staying = useRef();
+  const [direct, setDirect] = useState(false);
   const [reply, setReply] = useState();
   const gecko = control?.renderer === "gecko-v1";
   const mine = control?.controller === "you" && control.canOperate && (device || control.interactive);
@@ -228,11 +231,15 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
         else setControl(next);
         if (next.private) setNavigation(null);
         if (next.controller !== "you") {
+          setStayed(null);
+          setDirect(false);
           setMenu(null);
           setKeyboard(false);
         }
         setPending(before => {
           if (before === "release") return next.controller === "you" ? before : "";
+          // An unrelated update can arrive while the page still reopens.
+          if (before === "stay" && next.epoch === staying.current && next.loginScope !== "shared") return before;
           if (next.controller === "another-viewer" || (device || next.interactive) && !next.canOperate) return "";
           if (next.controller !== "you" || before === "private" && !next.private) return before;
           return "";
@@ -268,9 +275,12 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
   }, [input, picking, shared, device, origin, navigation?.url, control?.generation]);
 
   const wanted = gecko && act && asked?.epoch === control.epoch ? asked : null;
+  // A login made before the choice stays in this thread. Do not cover the
+  // choice with the sign-in page until the person makes it or goes on without.
+  const undecided = control?.canStay && control.loginScope !== "shared" && !direct;
   function signIn(open) {
     return request("remoteSignIn", { id: session.current.id, epoch: control.epoch, host, open, visible,
-      login: wanted?.login, passkey: wanted?.passkey });
+      login: open || !undecided ? wanted?.login : undefined, passkey: wanted?.passkey, kept: stayed === "first" });
   }
   useEffect(() => {
     if (!native || device) return;
@@ -364,6 +374,13 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
     setPending(privateMode ? "private" : "take");
     send({ type: "takeControl", private: privateMode });
   }
+  function stay() {
+    // Turning the shared session on is the one moment to say who can use it.
+    setStayed(control.newTabScope === "shared" ? "again" : "first");
+    staying.current = control.epoch;
+    setPending("stay");
+    send({ type: "stay" });
+  }
   function release() {
     setConfirm("");
     setPending("release");
@@ -383,7 +400,8 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
   const address = !painted || locked || pending === "private" ? undefined : origin === undefined ? tab.origin : origin;
   const page = address && navigation?.origin === address ? navigation : undefined;
   const pendingLabel = pending === "release" ? t("Handing back…", "Oddawanie sterowania…") :
-    pending === "take" ? t("Taking over…", "Przejmowanie sterowania…") : connecting;
+    pending === "take" ? t("Taking over…", "Przejmowanie sterowania…") :
+    pending === "stay" ? t("Reopening the page…", "Otwieranie strony na nowo…") : connecting;
   const reconnect = error || delayed && !painted;
   const awaiting = tab.remoteBrowser && !control ? t("Connecting to Browser…", "Łączenie z usługą Browser…") :
     !device && canTake && (control.controller === "unclaimed" || delayed) ?
@@ -398,14 +416,17 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
       <small className={"grow" + (locked ? " accent" : "")} role="status">
         {!device && host && <bdi>{host}</bdi>}{!device && host && !error && " · "}{pending ? pendingLabel : !error && watching}
       </small>
-      {gecko && mine && !readOnly && !error && control.loginScope && control.newTabScope && <>
-        <span>{control.loginScope === "shared" ? t("Shared logins in this tab", "W tej karcie wspólne logowania") :
-          t("Logins for this thread only", "Logowania tylko w tym wątku")}</span>
-        <label className="row"><input type="checkbox" checked={control.newTabScope === "shared"} disabled={!act || !!confirm}
-          onChange={event => session.current.viewer.profile(control.epoch, event.target.checked ? "shared" : "thread")} />
-          {t("Share logins across threads for new tabs", "W nowych kartach współdziel logowania między wątkami")}</label>
-      </>}
-      {native && wanted?.login && <button className="secondary" onClick={event => run(event.currentTarget, () => signIn(true))}>
+      {control?.canStay && mine && !readOnly && !error && (control.loginScope === "shared" ?
+        <button className="secondary" title={t("See kept sites and sign out", "Zobacz zapamiętane strony i wyloguj się")}
+          onClick={event => run(event.currentTarget, () => request("openIntegrationSettings"))}>
+          {t("Kept sign-ins", "Zapamiętane logowania")}</button> :
+        <button className="secondary" disabled={!act || !!confirm} onClick={stay}
+          title={t("The page will reopen. Sign in after that.", "Strona otworzy się na nowo. Zaloguj się dopiero wtedy.")}>
+          {t("Stay signed in here", "Zostań tu zalogowany")}</button>)}
+      {native && wanted?.login && <button className="secondary" onClick={event => {
+        setDirect(true);
+        run(event.currentTarget, () => signIn(true));
+      }}>
         <KeyRound />{t("Sign in from this computer", "Zaloguj z tego komputera")}</button>}
       {native && locked && <button className="secondary" disabled={!act} onClick={event => run(event.currentTarget, () =>
         request("separateThreadTab", { id: session.current.id, separate: !separate }))}>{place}</button>}
@@ -421,6 +442,11 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
       {!gecko && <strong><bdi>{origin || t("Page origin unavailable", "Adres strony niedostępny")}</bdi></strong>}
       {t("Hidden from agents and other viewers until you share again.",
         "Karta pozostanie ukryta przed agentami i innymi osobami, dopóki jej ponownie nie udostępnisz.")}
+    </span></small>}
+    {stayed && control.loginScope === "shared" && mine && !error && <small className="media-privacy" role="status"><KeyRound /><span>
+      {t("Once you sign in here, you’ll stay signed in.", "Gdy się tu zalogujesz, logowanie zostanie zapamiętane.")}
+      {stayed === "first" && " " + t("All of Tet’s helpers can use logins kept here.",
+        "Z zapamiętanych tu logowań mogą korzystać wszyscy pomocnicy Teta.")}
     </span></small>}
     {gecko && !error && asked?.passkey && !asked.passkey.conditional && (!act || !native) && <div className="media-bar row wrap">
       <small className="grow" role="status">{act ?

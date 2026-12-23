@@ -11,6 +11,8 @@ dialog.integration-dialog {
 .integrations .integration-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .integrations :is(label, button, details, summary) { margin: 0; }
 .integrations label:not(.integration-row) { display: grid; gap: 5px; }
+.integrations h2 { margin-bottom: 10px; }
+.integrations .sign-in { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
 .integration-rules .integration-row { justify-content: space-between; }
 :is(.integration-spaces, .integration-rules) legend { font-weight: 600; padding: 0 0 6px; }
 .integration-spaces > .integration-row { column-gap: 20px; }

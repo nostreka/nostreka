@@ -261,11 +261,15 @@ An open tab reconnects automatically when Browser comes back. If Firefox itself 
 
 Choose **Take over** to use the page and **Hand back** to return control. Wait for confirmation before typing. The agent stays paused across turns and reconnects until you hand control back. A second owner device can watch or explicitly take over. Closing the remote tab ends the session for everyone.
 
-Browser supports public HTTPS pages. Each work host and thread starts with separate site storage. During takeover you can choose to share logins across your threads for new tabs. Existing tabs keep their original setting. Storage never carries over from the desktop profile.
+Browser supports public HTTPS pages. Each work host and thread starts with separate site storage. Storage never carries over from the desktop profile.
 
 Choose **Private sign-in** and wait for confirmation. Check the site address in the remote tab before typing or pasting from your password manager. Browser supports password fields and one-time codes, including a single paste into a site that splits the code across boxes. Only text from your paste travels to Firefox.
 
 Private control hides the page from agents and other viewers. It survives reconnects and an explicit takeover on a second owner device. Use a Browser host you trust, as Firefox and the site receive your input there. Other tabs that already share site storage may gain the same sign-in. Finish signing in and check what is visible before choosing **Share again**. This lets the agent see the page and act on the signed-in account.
+
+To keep a login, take over the page and choose **Stay signed in here** before you sign in. The local sign-in page described below waits for that choice. Choose **Sign in from this computer** to sign in only for this thread. The page opens again in one session shared by all your threads, still under your control and as private as before. A login made there survives a Browser restart for as long as the site accepts it. Every helper can use it in new tabs, including on sites you add later. It gives no permission to submit, publish or pay. Tabs that were already open keep their own storage.
+
+**Settings → Integrations → Kept sign-ins** lists the sites with stored data in that session. Sign out of one or of all of them. Open pages of those sites reload signed out, and unsaved input on them is lost. Logins that belong to a single thread are neither listed nor removed. Turn off **Tet’s helpers use these sign-ins in new tabs** to give each thread separate storage again without signing out. Listing sites and signing out need an up-to-date Browser service. All of this needs the installed desktop.
 
 In the Nostreka browser a sign-in page opens over the remote tab once you have private control. It has the real address of the site and only its sign-in fields, so password manager extensions and saved passwords work as usual. The page itself is local and loads nothing from the site. What you submit goes to remote Firefox, which fills the form and sends it. Close the page to type in the remote tab instead. **Sign in from this computer** opens it again.
 

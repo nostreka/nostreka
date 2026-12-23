@@ -173,7 +173,7 @@
 .chat-markdown [data-markdown-alert-label] { color: var(--alert); gap: 6px; font-weight: 500; }
 .chat-markdown [data-markdown-alert-label] svg { width: 14px; height: 14px; }
 
-.timeline .latest.new-helper-reply { border-radius: 20px; font-size: 13px; white-space: nowrap; color: var(--blue); }
+.timeline .latest:is(.new-helper-reply, .jump-new) { border-radius: 20px; font-size: 13px; white-space: nowrap; color: var(--blue); }
 .messages .helper-reply, .peer > [data-user-message-bubble] {
   --surface: light-dark(#f2f5fa, #1e293b);
   --mint: light-dark(#086657, #96e0ce);

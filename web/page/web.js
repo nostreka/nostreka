@@ -1098,10 +1098,14 @@ function update(data, opening) {
       draftHosts: data.state.mode === "thread" && !data.state.threadId && !view.route.originRef && !view.pending ? environments : undefined });
     rememberThread(current);
     current.draftScope = view.draft;
+    if (current.mode === "thread") {
+      const chosen = current.threadId ? localStorage.getItem(view.draft + ".timelineDetails") : null;
+      current.timelineDetails = (chosen ?? localStorage.getItem(slot + ".timelineDetails")) === "true";
+    }
     current.fileDraftGrant = view.route.grant;
     current.answerDrafts = view.answers;
     current.draftCursor = view.cursor;
-    if (opening) current.draft = draft();
+    if (opening || current.handoff?.state === "departed") current.draft = draft();
   }
   if (data.navigation) renderNav(data.navigation);
   else {
@@ -1475,6 +1479,11 @@ bind(async (method, params) => {
   };
   switch (method) {
     case "ready": return current;
+    case "openTetUsage":
+      if (current.mode !== "tet" || current.spaceId !== "personal") {
+        if (!await open({ mode: "tet", spaceId: "personal" })) return;
+      }
+      return publish({ type: "tetUsage" });
     case "openIntegrationSettings": return openIntegrations(params.id);
     case "spaceFileDraft": {
       const path = current.document.name;
@@ -1526,6 +1535,10 @@ bind(async (method, params) => {
     }
     case "newOnComputer": return chooseComputer();
     case "draft": if (active) edit(params); return;
+    case "timelineDetails":
+      if (!params.threadOnly) localStorage.setItem(slot + ".timelineDetails", params.details);
+      if (current.threadId) localStorage.setItem(active.draft + ".timelineDetails", params.details);
+      return;
     case "modelFavorites": {
       const name = slot + ".modelFavorites." + current.environmentId;
       const ids = new Set(JSON.parse(localStorage.getItem(name) || "[]"));
@@ -1537,7 +1550,6 @@ bind(async (method, params) => {
       return [...ids];
     }
     case "chooseModel": {
-      if (params.preview) return call(method, params);
       if (params.autoTier) {
         const result = await call(method, params);
         localStorage.setItem(autoTiersKey(current.environmentId), JSON.stringify(result.autoTiers || {}));
@@ -1611,6 +1623,21 @@ bind(async (method, params) => {
       return;
     }
     case "newThread": return newConversation(nav.split ? undefined : params.spaceId);
+    case "openHandoff": {
+      if (current.handoff?.state !== "departed") throw uncertain();
+      const { environmentId, threadId } = current.handoff;
+      const route = { environmentId, threadId };
+      portal?.target(route);
+      const key = draftKey(route);
+      const content = draft();
+      if (await open(route) && view.draft === key && !current.readOnly && !active.pending && !view.pending &&
+          filled(content) && !filled(draft())) {
+        edit(content);
+        clearDraft(active.draft);
+        publish({ type: "draft", draft: content });
+      }
+      return;
+    }
     case "switchComputer": {
       const { environmentId } = params;
       if (current.mode !== "thread" || current.threadId || active.route.originRef || active.route.threadId ||
@@ -1698,6 +1725,10 @@ function openScheduledTasks() {
 
 const profile = button("", () => dialog(account,
   nav.home && button(t("Integrations", "Integracje"), () => openIntegrations(), "secondary", "spaces"),
+  nav.environments.length > 0 && button(t("Limits & usage", "Limity i zużycie"), () => {
+    browse(false);
+    publish({ type: "usageSettings", home: !!nav.home });
+  }, "secondary", "filter"),
   (nav.home || current?.guidanceTargets) && button(t("Rules & Skills", "Zasady i umiejętności"), async () => {
     if (nav.home && (!current?.guidanceTargets && !current?.guidanceHome || current?.readOnly))
       await open({ mode: "tet" });

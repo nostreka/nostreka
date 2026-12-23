@@ -6,6 +6,7 @@ import { ComposerPrimaryActions } from "../t3/ComposerPrimaryActions.jsx";
 import { fileLabel } from "./content.js";
 import { flash, report, request, run, t } from "./ui.js";
 import { guidanceAction } from "./guidance.js";
+import { useFiles } from "./files.js";
 import { useSkills } from "./skills.js";
 import { Tool } from "./controls.jsx";
 import { imageType, Thumbnail } from "./artifacts.jsx";
@@ -143,6 +144,8 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
   const [sending, setSending] = useState(false);
   const submitting = useRef(false);
   const [choosing, setChoosing] = useState(false);
+  const [withdrawn, setWithdrawn] = useState(null);
+  const [restoring, setRestoring] = useState(false);
   const [adding, setAdding] = useState(0);
   const [error, setError] = useState("");
   const [previewId, setPreviewId] = useState(null);
@@ -220,7 +223,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       if (reason.name !== "AbortError") setError(reason.message);
     } finally { setAdding(n => n - 1); }
   }
-  async function restore(message, withdrawOnly = false) {
+  async function restore(message, withdrawOnly = false, prepared) {
     const { id, queuedRunId, text, files: attachments = [], reply, quote, quoteSource, point } = message;
     if (blocked || adding || submitting.current) return;
     if (queuedRunId) flash();
@@ -230,15 +233,15 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
     setError("");
     setAdding(n => n + 1);
     try {
-      const incoming = [];
+      const incoming = prepared ?? [];
       // Fetch everything before cancelling. An unreadable file leaves the queue intact.
-      for (const { ref } of withdrawOnly ? [] : attachments) {
+      for (const { ref } of prepared ? [] : attachments) {
         const file = await request("previewFile", { ref });
         incoming.push(new File([Uint8Array.fromBase64(file.base64)], file.name, { type: file.mime }));
       }
       const warning = fileError(incoming, web);
       if (warning) return setError(warning);
-      if (queuedRunId) {
+      if (queuedRunId && !prepared) {
         try {
           await request("cancelQueued", { targetRunId: queuedRunId, messageId: id });
         } catch (reason) {
@@ -246,12 +249,13 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
           return setError(t("Withdrawal not confirmed. Check the conversation before sending again.",
             "Brak potwierdzenia wycofania. Sprawdź rozmowę przed ponownym wysłaniem."));
         }
-        if (withdrawOnly) return flash(t("Message withdrawn.", "Wiadomość wycofana."));
+        if (withdrawOnly) return setWithdrawn({ message, incoming });
       }
       // A newer draft wins even when it arrived during the cancellation.
       const restore = { text: text ?? "", reply, quote, source: quoteSource, point };
       let restored;
       try {
+        setRestoring(true);
         flushDraft();
         restored = await request("attachFiles", { files: incoming, restore });
       } catch (reason) {
@@ -261,10 +265,11 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       }
       if (!restored) return setError(queuedRunId ?
         t("Withdrawn. Your current draft was kept.", "Wycofano. Bieżący szkic pozostał bez zmian.") : occupied);
+      if (prepared) setWithdrawn(null);
       if (queuedRunId) flash(t("Message withdrawn and ready to edit.",
         "Wiadomość wycofana. Możesz ją edytować."));
       requestAnimationFrame(focus);
-    } finally { setAdding(n => n - 1); }
+    } finally { setRestoring(false); setAdding(n => n - 1); }
   }
   async function submit(text = draft.text, enqueue = false) {
     const queue = next || (canQueue && enqueue);
@@ -285,6 +290,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
     try {
       flushDraft();
       await request("send", payload);
+      setWithdrawn(null);
       setVersion(v => v + 1);
       setDraft(current => current === draft ? { text: "" } : current);
       setInclude(false);
@@ -348,6 +354,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
   const guidance = !tet && guidanceAction(state);
   const commands = [];
   const [skills, loadSkills] = useSkills(state, blocked);
+  const [found, findFiles] = useFiles(state, blocked);
   if (showModels && !blocked && !choosing && state.modelOptions.length) {
     commands.push({ command: "model", description: t("Switch response model for this thread", "Zmień model odpowiedzi w tym wątku"),
       run: () => models.current.open() });
@@ -373,6 +380,13 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
     error={problem || error || (adding > 0 && t("Preparing…", "Przygotowuję…"))}
     attachments={
       <div className="context stack" data-composer-attachments="" inert={sending}>
+        {withdrawn && <div className="row" role="status">
+          <span className="grow">{t("Message withdrawn.", "Wiadomość wycofana.")}</span>
+          <button type="button" className="accent" disabled={blocked || adding > 0}
+            onClick={e => run(e.currentTarget, () => restore(withdrawn.message, false, withdrawn.incoming))}>
+            {t("Undo", "Cofnij")}</button>
+          <Tool icon={X} label={t("Dismiss", "Zamknij")} action={() => { setWithdrawn(null); focus(); }} />
+        </div>}
         {fresh && <div className="row">
           <small className="grow">{t("New session. The model won’t see earlier messages.", "Nowa sesja. Model nie zobaczy wcześniejszych wiadomości.")}</small>
           <Tool icon={X} label={t("Keep the current session", "Zostań w obecnej sesji")} action={() => { setFresh(false); focus(); }} />
@@ -402,9 +416,13 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       </div>
     }
     version={version} editor={{
-      ref: prompt, text: draft.text, cursor: state.draftCursor, placeholder, commands: commands.length ? commands : null, onCommands: loadSkills,
+      ref: prompt, text: draft.text, cursor: state.draftCursor, placeholder, commands: commands.length || state.fileSearch ? commands.concat(found) : null,
+      onCommands(trigger, opened) {
+        if (opened && trigger && trigger.kind !== "@") loadSkills();
+        findFiles(trigger?.kind === "@" ? trigger.query : null);
+      },
       ariaLabel: state.title ? t("Message ", "Wiadomość · ") + state.title : placeholder,
-      readOnly: sending, suggestion, edit: text => change({ text }), submit, add, files, offline: state.offline,
+      readOnly: sending || restoring, suggestion, edit: text => change({ text }), submit, add, files, offline: state.offline,
       history: !tet && !hasContext && !point && !draft.source && !state.requests.length ? history : null,
     }}
     leading={{

@@ -54,10 +54,12 @@ function icon(kind) {
     fleet: "M4 3h16v6H4zM4 15h16v6H4zM8 6h1m-1 12h1M12 9v6",
     providers: "M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v4",
     integrations: "M9 15l6-6m-5-3 2-2a5 5 0 0 1 7 7l-2 2m-3 5-2 2a5 5 0 0 1-7-7l2-2",
+    usage: "M4 20V4m0 16h16M9 16v-4m5 4V6m5 10V9",
     models: "M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5",
     guidance: "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",
     mcp: "M3 8h18v12H3zM9 8V4h6v4M3 13h6m6 0h6M9 11h6v4H9z",
     scheduled: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2",
+    storage: "M3 5h18v6H3zM3 13h18v6H3zM7 8h.2M7 16h.2",
     computer: "M2 4h20v13H2zM12 17v4m-5 0h10",
     browser: "M4 5h16v12H4zM2 20h20",
     globe: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20",
@@ -78,13 +80,15 @@ function icon(kind) {
 window.addEventListener("DOMContentLoaded", () => {
   const controller = new AbortController();
   const sections = {
+    integrations: t("Integrations", "Integracje"),
     fleet: t("Fleet", "Flota"),
     providers: t("Providers", "Dostawcy"),
-    integrations: t("Integrations", "Integracje"),
+    usage: t("Limits & usage", "Limity i zużycie"),
     models: t("Models (Auto)", "Modele (Auto)"),
     guidance: t("Rules & Skills", "Zasady i umiejętności"),
     mcp: t("MCP & Tools", "MCP i narzędzia"),
     scheduled: t("Scheduled tasks", "Zaplanowane zadania"),
+    storage: t("Threads & storage", "Wątki i miejsce na dysku"),
     computer: t("This computer & Sync", "Ten komputer i Sync"),
   };
   document.documentElement.lang = pl ? "pl" : "en";
@@ -1235,12 +1239,18 @@ window.addEventListener("DOMContentLoaded", () => {
           if (!status.tabSet && !status.offline) content.append(element("small",
             t("Tabs changed. Refresh before restarting.", "Lista kart się zmieniła. Odśwież ją przed restartem.")));
         }
-        for (const tab of tabs) {
+        // An older Browser does not report how long a tab has been unused.
+        for (const tab of tabs.toSorted((a, b) => (b.idle ?? 0) - (a.idle ?? 0))) {
           const title = tab.title || tab.origin || tab.tab;
+          const holder = tab.private ? t("Private sign-in", "Prywatne logowanie") : tab.controller === "owner" &&
+            (tab.owner === fleet.recipient ? t("You have control", "Ty sterujesz") :
+              t("Another device has control", "Steruje inne urządzenie"));
+          const used = tab.idle >= 60 && since(Date.now() / 1000 - tab.idle);
           const peer = fleet.devices[tab.peer]?.name || tab.peer;
           const close = button(t("Close tab", "Zamknij kartę"), () => read("close", tab));
           close.ariaLabel = close.textContent + " · " + title;
-          content.append(line(info(title, [tab.origin !== title && tab.origin, peer, tab.thread].filter(Boolean).join(" · ")), close));
+          content.append(line(info(title, [tab.origin !== title && tab.origin, peer, tab.thread,
+            holder, tab.edited && t("Unsaved changes", "Niezapisane zmiany"), used && t(`Last used ${used}`, `Ostatnio używana ${used}`)].filter(Boolean).join(" · ")), close));
         }
       } catch {
         summary.textContent = t("Browser unavailable", "Przeglądarka niedostępna");
@@ -1942,6 +1952,35 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  // Conversation grants supply the entire overview even when Fleet is locked.
+  let limitsKey, limitsSession, reloadLimits;
+  async function renderLimits() {
+    const visible = !get("panel-usage").hidden;
+    const tet = modelAccess()?.homeEnvironmentId && Hosts.catalog?.available;
+    const key = visible && JSON.stringify([tet, Hosts.allHosts().map(h => [h.environmentId, h.name, h.ready, h.denied])]);
+    if (key === limitsKey) return;
+    limitsKey = key;
+    limitsSession?.abort();
+    reloadLimits = null;
+    if (!visible) return;
+    const { signal } = limitsSession = new AbortController();
+    const { limits } = await import("./usage.js");
+    if (signal.aborted) return;
+    reloadLimits = limits(get("usageLimits"), () => Hosts.broker("usageLimits"), signal, tet && (() => show("models")));
+  }
+
+  function otherComputers(signal) {
+    const others = [];
+    if (selectedComputer && Hosts.host.enabled && Hosts.host.ready) others.push({
+      name: t("This computer", "Ten komputer"), read: input => Hosts.usageSummary(undefined, input, signal),
+    });
+    for (const route of sync.services) {
+      if (route.service !== "manage" || route.host === selectedComputer || route.pending || route.device !== pairFleet?.recipient) continue;
+      others.push({ name: deviceName(route.host), read: input => Hosts.usageSummary(route.id, input, signal) });
+    }
+    return others;
+  }
+
   const providerDetails = get("providerDetails");
   function managementRevocationHint() {
     return t("The next Fleet unlock with the passphrase restores access. Remove the device from Fleet to end access permanently.",
@@ -1952,6 +1991,7 @@ window.addEventListener("DOMContentLoaded", () => {
   let selectedComputer = "", requestedComputer, managementKey, chipsKey, page, panel, auth;
   let latestReadId = 0, reading = false;
   let mcpSession, mcpView;
+  let storageSession, storageView;
   message("providerModel", t("You can change the model and provider in Pro.",
     "Model i dostawcę możesz zmienić w widoku Pro."));
   message("refreshManagement", t("Check again", "Sprawdź ponownie"));
@@ -1968,6 +2008,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
   // One switcher and one live channel for all per-computer sections. A page
   // declares its required methods and drops any per-host state on disconnect.
+  let usageSession, readUsage, providerUsage;
   const managedPages = {
     providers: {
       details: providerDetails,
@@ -1982,6 +2023,26 @@ window.addEventListener("DOMContentLoaded", () => {
         if (providerDialog.open) providerDialog.close();
         reading = false;
         providerList.replaceChildren();
+        providerUsage = null;
+      },
+    },
+    usage: {
+      details: get("usageDetails"),
+      requires: ["getUsageLimits", "server.getUsageSummary", "setHostSettings", "setProviderUsageAccess", "provider.consumeResetCredit"],
+      async read(refresh, current) {
+        if (!readUsage) {
+          const { managedUsage } = await import("./usage.js");
+          if (current !== panel) return;
+          const { signal } = usageSession = new AbortController();
+          readUsage = managedUsage(this.details, { panel, signal, others: otherComputers(signal), refreshLimits: () => reloadLimits?.() });
+        }
+        message("managementStatus", "");
+        await readUsage(refresh);
+      },
+      clear() {
+        usageSession?.abort();
+        readUsage = null;
+        this.details.replaceChildren();
       },
     },
     mcp: {
@@ -1993,6 +2054,16 @@ window.addEventListener("DOMContentLoaded", () => {
         mcpSession?.abort();
         mcpSession = mcpView = null;
         get("mcpDetails").replaceChildren();
+      },
+    },
+    storage: {
+      details: get("storageDetails"),
+      requires: ["getHostSettings", "setHostSettings"],
+      read: readStorage,
+      clear() {
+        storageSession?.abort();
+        storageSession = storageView = null;
+        get("storageDetails").replaceChildren();
       },
     },
   };
@@ -2041,7 +2112,8 @@ window.addEventListener("DOMContentLoaded", () => {
       }));
     }
     const key = JSON.stringify([section, Hosts.managed, selectedComputer, route?.id, locked, selectedComputer ? online : available,
-      selectedComputer && (offline() || sync.routeError), requestedComputer]);
+      selectedComputer && (offline() || sync.routeError), requestedComputer,
+      section === "usage" && [available, sync.services.filter(r => r.service === "manage").map(r => [r.id, r.pending])]]);
     if (managementKey === key) return;
     managementKey = key;
     closeManagement();
@@ -2164,11 +2236,21 @@ window.addEventListener("DOMContentLoaded", () => {
       message("managementStatus", t("Checking…", "Sprawdzam…"));
     }
     try {
+      if (capabilities?.methods.includes("getUsageLimits") && capabilities.methods.includes("setProviderUsageAccess")) {
+        const { accessSwitch, windowName } = await import("./usage.js");
+        if (panel !== current || readId !== latestReadId) return;
+        providerUsage = { accessSwitch, windowName };
+      }
       const [rows, settings] = await Promise.all([
         current.request("listProviders", { refresh }),
         setup && !background && current.request("getHostSettings"),
       ]);
       if (panel !== current || readId !== latestReadId) return;
+      if (providerUsage && !background) {
+        const snapshot = await current.request("getUsageLimits").catch(() => null);
+        if (panel !== current || readId !== latestReadId) return;
+        providerUsage.snapshot = snapshot;
+      }
       if (setup) await Promise.all(rows.map(async row => {
         if (row.enabled && !row.installed && row.setup?.canInstall && !row.applicationOnly) {
           row.install = await current.request("provider.install.status", { instanceId: row.instanceId }).catch(() => null);
@@ -2503,6 +2585,26 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  async function readStorage(refresh, current, capabilities) {
+    refreshManagement.disabled = true;
+    message("managementStatus", t("Checking…", "Sprawdzam…"));
+    try {
+      if (!storageView) {
+        const { signal } = storageSession = new AbortController();
+        const { threadsStorage } = await import("./threads-storage.js");
+        if (panel !== current) return;
+        storageView = threadsStorage(get("storageDetails"), { signal, methods: capabilities.methods,
+          call: (method, input) => current.request(method, input) });
+      }
+      await storageView.load();
+      if (panel === current) message("managementStatus", refresh ? t("Status updated.", "Status odświeżony.") : "");
+    } catch {
+      if (panel === current) managementUnavailable();
+    } finally {
+      if (panel === current) refreshManagement.disabled = false;
+    }
+  }
+
   refreshManagement.addEventListener("click", () => {
     if (panel) return page.read(true, panel);
     managementKey = null;
@@ -2576,28 +2678,46 @@ window.addEventListener("DOMContentLoaded", () => {
       item.append(hint);
     } else if (!row.applicationOnly && !busy) item.append(toggle);
     const usage = row.usageLimits;
-    if (usage) {
+    const snapshot = providerUsage?.snapshot;
+    const permission = snapshot?.providers.find(p => p.instanceId === instanceId)?.usageAccess;
+    const hub = snapshot?.sources.flatMap(s => s.accounts).filter(a => a.driver === driver) ?? [];
+    if (usage || permission || hub.length && enabled) {
       const limits = element("div");
       limits.className = "limits";
-      if (usage.zeroSpendCap) limits.append(element("small", t("Monthly spending limit is $0.", "Miesięczny limit wydatków wynosi 0 USD.")));
-      if (usage.needsUsageAccess) limits.append(element("small", t("Allow usage access on this host to see limits.",
-        "Zezwól na odczyt zużycia na tym hoście, żeby zobaczyć limity.")));
-      if (usage.unavailable) limits.append(element("small", usage.unavailable.reason === "unsupported"
-        ? t("This provider doesn’t report usage limits.", "Ten dostawca nie udostępnia limitów zużycia.")
-        : t("Couldn’t refresh usage limits. Check again.", "Nie udało się odświeżyć limitów zużycia. Sprawdź ponownie.")));
-      for (const { label, usedPercent, exhausted, resetsAt } of usage.windows.slice(0, 2)) {
-        const remaining = exhausted ? 0 : Math.round(100 - usedPercent);
+      if (usage?.zeroSpendCap) limits.append(element("small", t("Monthly spending limit is $0.", "Miesięczny limit wydatków wynosi 0 USD.")));
+      if (providerUsage && (usage?.needsUsageAccess || permission)) {
+        limits.append(providerUsage.accessSwitch({ ...row, usageAccess: permission }, async input => {
+          if (!await providerAction("setProviderUsageAccess", input)) throw new Error();
+        }));
+      }
+      const fromHub = !usage?.windows.length && hub.length > 0;
+      const readings = fromHub ? hub.map(a => a.usageLimits) : usage ? [usage] : [];
+      const remaining = w => w.exhausted ? 0 : 100 - w.usedPercent;
+      const windows = readings.flatMap(r => r.unavailable || Date.now() - Date.parse(r.checkedAt) > 15 * 60_000
+        ? [] : r.windows.filter(w => !w.resetsAt || Date.parse(w.resetsAt) > Date.now()));
+      if (!windows.length && !usage?.needsUsageAccess) {
+        limits.append(element("small", !fromHub && usage?.unavailable?.reason === "unsupported"
+          ? t("This provider doesn’t report usage limits.", "Ten dostawca nie udostępnia limitów zużycia.")
+          : t("No current reading", "Brak aktualnego odczytu")));
+      }
+      windows.sort((a, b) => remaining(a) - remaining(b));
+      for (const w of windows.slice(0, fromHub ? 1 : 2)) {
+        const left = Math.round(remaining(w));
+        const label = (fromHub ? t("Hub minimum · ", "Minimum w hubie · ") : "") + (providerUsage?.windowName(w) ?? w.label);
         const line = element("div");
         const bar = element("progress");
         bar.max = 100;
-        bar.value = remaining;
+        bar.value = left;
         bar.setAttribute("aria-label", label);
-        const reset = resetsAt && new Date(resetsAt).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
-        line.append(element("small", label), bar, element("small", t(remaining + "% left", "Pozostało " + remaining + "%")));
+        const reset = w.resetsAt && new Date(w.resetsAt).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
+        line.append(element("small", label), bar, element("small", t(left + "% left", "Pozostało " + left + "%")));
         if (reset) line.append(element("small", t("Resets ", "Odnowienie ") + reset));
         limits.append(line);
       }
-      if (limits.childElementCount) item.append(limits);
+      const link = button(t("Limits & usage", "Limity i zużycie"), () => show("usage"));
+      link.className = "plain";
+      limits.append(link);
+      item.append(limits);
     }
     return item;
   }
@@ -2812,6 +2932,7 @@ window.addEventListener("DOMContentLoaded", () => {
   function renderLocalHost() {
     get("local").hidden = Hosts.managed;
     get("setupLocal").hidden = Hosts.managed || Hosts.host.enabled;
+    void renderLimits();
     renderManagement();
     if (Hosts.managed) return;
     const { enabled, ready } = Hosts.host;
@@ -3613,6 +3734,7 @@ window.addEventListener("DOMContentLoaded", () => {
   function clearSecrets() {
     clearPassphrase();
     get("credential").value = "";
+    for (const field of get("usageDetails").querySelectorAll('input[type="password"]')) field.value = "";
     for (const field of get("integrations").querySelectorAll('input[type="password"]')) field.value = "";
   }
   function show(panel) {
@@ -3688,6 +3810,7 @@ window.addEventListener("DOMContentLoaded", () => {
     clearTimeout(timer);
     checkController?.abort();
     controller.abort();
+    limitsSession?.abort();
     closeManagement();
     closeLibrary();
     get("panels").replaceChildren();

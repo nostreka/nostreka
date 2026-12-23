@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-import { CLIENT_CAPABILITIES_QUERY_PARAM, HTTP_USAGE_LIMIT_SOURCES_CAPABILITY, PROVIDER_DISPLAY_NAMES } from "@seszat/contracts";
+import { PROVIDER_DISPLAY_NAMES } from "@seszat/contracts";
 import { createSeszatClient } from "@seszat/sdk";
 import { hostManagement } from "./management.mjs";
-import { requireManagement } from "./seszat.mjs";
+import { requireManagement, usageSocket } from "./seszat.mjs";
 
 function check(valid) {
   if (!valid) throw new Error("Invalid provider request.");
@@ -37,10 +37,15 @@ const providerMethods = ["listProviders", "provider.auth.subscribe", "provider.a
   "provider.auth.logout", "provider.auth.cancel", "provider.auth.respond", "provider.auth.complete"];
 
 // A manager owns one sign-in at a time. The raw settings and engine session stay on the host.
-export function providerManager(client, notify, local = false, legacy = false) {
+export function providerManager(client, notify, local = false, legacy = false, verify) {
   const lifetime = new AbortController();
   const { signal } = lifetime;
-  const rpc = (method, input) => client.rpc(method, input, signal);
+  const challenge = verify && crypto.randomUUID();
+  const critical = method => method.startsWith("provider.auth.") || method === "server.acceptAcpRegistryUrlAuth";
+  const auth = new AbortController();
+  const authSignal = AbortSignal.any([signal, auth.signal]);
+  let until, timer;
+  const rpc = (method, input) => client.rpc(method, input, critical(method) ? authSignal : signal);
   const management = hostManagement(client, rpc, signal, providerRow);
   let subscription, flow, starting;
   const active = state => state.flowId && ["starting", "waiting", "verifying"].includes(state.phase);
@@ -54,10 +59,20 @@ export function providerManager(client, notify, local = false, legacy = false) {
     flow = null;
     if (owned) await client.rpc("provider.auth.cancel", owned, AbortSignal.timeout(3000)).catch(() => {});
   }
+  function expire() {
+    if (auth.signal.aborted) return;
+    auth.abort();
+    void cancelFlow();
+  }
+  function requireWindow() {
+    if (until && Date.now() >= until) expire();
+    if (!until || auth.signal.aborted) throw Object.assign(new Error("Unlock Fleet again."), { code: "passphrase" });
+  }
   async function watch(instanceId, watchSignal) {
     try {
       for await (const state of client.subscribe("provider.auth.subscribe", { instanceId }, { signal: watchSignal })) {
         if (watchSignal.aborted) return;
+        if (verify) requireWindow();
         await notify(observe(state));
       }
     } catch { /* A closed or broken stream needs a fresh subscription. */ }
@@ -67,13 +82,24 @@ export function providerManager(client, notify, local = false, legacy = false) {
     subscription = null;
     await notify({ instanceId, phase: "failed" });
   }
-  async function request(method, input = {}) {
+  async function request(method, input = {}, proof) {
     signal.throwIfAborted();
     if (method === "capabilities") {
       check(!Object.keys(input).length);
-      return { methods: ["capabilities", ...providerMethods, ...(legacy ? ["setProviderEnabled"] : management.methods)],
+      if (verify && proof !== undefined) {
+        check(!until && typeof proof === "string");
+        const deadline = await verify(challenge, proof);
+        signal.throwIfAborted();
+        const now = Date.now();
+        check(!until && Number.isSafeInteger(deadline) && deadline > now);
+        until = Math.min(deadline, now + 30 * 60_000);
+        timer = setTimeout(expire, until - now);
+      }
+      return { methods: ["capabilities", ...providerMethods, ...(legacy ? ["setProviderEnabled"] : await management.available())],
+        ...(verify && (until ? { criticalUntil: until } : { challenge })),
         settingsKeys: legacy ? [] : management.settingsKeys };
     }
+    if (verify && critical(method)) requireWindow();
     if (!providerMethods.includes(method)) {
       check(!legacy || method === "setProviderEnabled");
       return management.request(method, input);
@@ -90,7 +116,7 @@ export function providerManager(client, notify, local = false, legacy = false) {
         check(!flow && !starting);
         subscription?.abort();
         subscription = new AbortController();
-        const watchSignal = AbortSignal.any([signal, subscription.signal]);
+        const watchSignal = AbortSignal.any([authSignal, subscription.signal]);
         void watch(instanceId, watchSignal).catch(() => {});
         return true;
       }
@@ -103,7 +129,11 @@ export function providerManager(client, notify, local = false, legacy = false) {
             if (active(state)) flow = { instanceId, flowId: state.flowId };
             return state;
           });
-        try { return await starting; } finally { starting = null; }
+        try {
+          const state = await starting;
+          if (verify) requireWindow();
+          return state;
+        } finally { starting = null; }
       case "provider.auth.logout":
         check(!flow && !starting);
         return rpc(method, { instanceId });
@@ -126,6 +156,7 @@ export function providerManager(client, notify, local = false, legacy = false) {
   return {
     request,
     async close() {
+      clearTimeout(timer);
       lifetime.abort();
       await cancelFlow();
       await client.close();
@@ -133,23 +164,17 @@ export function providerManager(client, notify, local = false, legacy = false) {
   };
 }
 
-export async function openProviders(host, notify, signal, local = false, legacy = false) {
+export async function openProviders(host, notify, signal, local = false, legacy = false, verify) {
   const client = createSeszatClient({
     url: host.url, auth: host.auth, expectedEnvironmentId: host.environmentId,
-    // The pinned SDK advertises secret references but omits HTTP sources by default.
-    webSocketConstructor(address) {
-      const url = new URL(address);
-      const capabilities = url.searchParams.get(CLIENT_CAPABILITIES_QUERY_PARAM)?.split(",") ?? [];
-      url.searchParams.set(CLIENT_CAPABILITIES_QUERY_PARAM, [...capabilities, HTTP_USAGE_LIMIT_SOURCES_CAPABILITY].join(","));
-      return new WebSocket(url);
-    },
+    webSocketConstructor: usageSocket(),
     reconnect: { enabled: false },
   });
   try {
     await client.connect();
     await requireManagement({ ...host, client }, signal, legacy);
     signal.throwIfAborted();
-    return providerManager(client, notify, local, legacy);
+    return providerManager(client, notify, local, legacy, verify);
   } catch {
     await client.close();
     throw new Error("Provider management unavailable.");
@@ -161,7 +186,7 @@ export async function openProviders(host, notify, signal, local = false, legacy 
 // `listProviders`, `setProviderEnabled` and `provider.auth.*` above. A registered host
 // also serves `hostUpdate.status`, `hostUpdate.now` and `hostUpdate.rollback` through
 // `hostUpdate` (connect/updates.mjs), each with an empty input; see HOST.md.
-export async function serveProviders(channel, host, current, release, hostUpdate) {
+export async function serveProviders(channel, host, current, release, hostUpdate, verify) {
   const stop = new AbortController();
   let manager;
   channel.onclose = () => {
@@ -172,19 +197,21 @@ export async function serveProviders(channel, host, current, release, hostUpdate
     if (!current()) return channel.close();
     await channel.send(value).catch(() => channel.close());
   }
-  manager = await openProviders(host, state => send({ state }), stop.signal);
+  manager = await openProviders(host, state => send({ state }), stop.signal, false, false, verify);
   if (!current()) return channel.close();
   channel.onmessage = async message => {
     if (!current() || !Number.isSafeInteger(message?.id)) return channel.close();
     const { id, method, input } = message;
     try {
       const value = hostUpdate && typeof method === "string" && method.startsWith("hostUpdate.")
-        ? await hostUpdate(method, input) : await manager.request(method, input);
+        ? await hostUpdate(method, input) : await manager.request(method, input, message.proof);
       if (method === "capabilities" && hostUpdate) {
         value.methods.push("hostUpdate.status", "hostUpdate.now", "hostUpdate.rollback");
       }
       await send({ id, value });
-    } catch { await send({ id, error: true }); }
+    } catch (error) {
+      await send({ id, error: true, ...(error?.code === "passphrase" && { code: "passphrase" }) });
+    }
   };
 }
 

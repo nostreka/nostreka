@@ -14,6 +14,8 @@ const iso = when => new Date(when).toISOString();
 const hash = data => createHash("sha256").update(JSON.stringify(data)).digest("hex");
 const unknown = "Tet could not verify this check. Delivery may be delayed.";
 const workOff = "Background work is off. The person can turn it on under Watches.";
+// A monitor without an end runs until the person cancels it.
+const ended = ({ until }, at) => !!until && Date.parse(until) <= at;
 const checkable = row => !["conversation", "source", "heartbeat"].includes(row.kind);
 const period = 120 * minute;
 // Private background checks in any 24 hours, over all Spaces.
@@ -263,6 +265,19 @@ export function createMatters(db, {
   function reminders(s) {
     return sql.all`SELECT * FROM tet_matters WHERE spaceId=${s} AND kind='reminder' AND status IN ('active','paused')
       ORDER BY nextCheck`.map(reminderView);
+  }
+  // Requested checks of a source as Watches shows them. The clients word each problem themselves.
+  function monitors(s) {
+    return sql.all`SELECT * FROM tet_matters WHERE spaceId=${s} AND kind='monitor' AND status IN ('active','paused')
+      ORDER BY nextCheck`.map(monitorView);
+  }
+  function monitorView(row) {
+    const { id, status, title, revision, until, everyMinutes, nextCheck } = view(row);
+    const data = JSON.parse(row.data);
+    const source = sourceFor(row.spaceId, data.integration);
+    const problem = source?.revision !== data.revision ? "source" : status !== "active" ? null
+      : !backgroundWork.enabled ? "background" : row.risk && row.risk !== workOff ? "check" : null;
+    return { id, status, title, revision, until, everyMinutes, nextCheck, problem, source: source?.name ?? data.source };
   }
   function put(id, kind, spaceId, origin, data, due, checkpoint = null) {
     sql.run`INSERT OR IGNORE INTO tet_matters(id,spaceId,kind,origin,data,status,nextCheck,checkpoint)
@@ -906,10 +921,12 @@ export function createMatters(db, {
     } else if (kind === "monitor") {
       if (!backgroundWork.enabled) fail(403, workOff);
       due += data.everyMinutes * minute;
-      if (!(due < Date.parse(data.until))) fail(400, "The watch would expire before its first check.");
+      if (ended(data, due)) fail(400, "The watch would expire before its first check.");
       const initial = await integrations.read(spaceId, data.integration, data.tool, data.args, signal);
       if (initial == null) fail(503, "The source could not be verified.");
-      data = { ...data, revision: sourceFor(spaceId, data.integration).revision };
+      // The name stays with the watch, so its entry can still say what it checked after a disconnect.
+      const { revision, name: source } = sourceFor(spaceId, data.integration);
+      data = { ...data, revision, source };
       checkpoint = hash(initial);
     }
     signal.throwIfAborted();
@@ -1000,8 +1017,8 @@ export function createMatters(db, {
     if ((!editing && row.status === status) || !["active", "paused"].includes(row.status)) return view(row);
     if ((editing || action === "resume") && !await allowed(s, JSON.parse(row.origin))) fail(403, "Source unavailable.");
     if (action === "resume" && row.kind === "monitor") {
-      const { integration, revision, until } = JSON.parse(row.data);
-      if (sourceFor(s, integration)?.revision !== revision || Date.parse(until) <= now()) {
+      const data = JSON.parse(row.data);
+      if (sourceFor(s, data.integration)?.revision !== data.revision || ended(data, now())) {
         fail(409, "Check the source and agree on a new watch.");
       }
     }
@@ -1054,7 +1071,7 @@ export function createMatters(db, {
       const row = get(subject);
       if (!row || row.spaceId !== s || !["active", "delivered"].includes(row.status)) return false;
       const data = JSON.parse(row.data);
-      if (row.kind === "monitor") return Date.parse(data.until) > now() && JSON.parse(row.checkpoint) === check.version &&
+      if (row.kind === "monitor") return !ended(data, now()) && JSON.parse(row.checkpoint) === check.version &&
         sourceFor(s, data.integration)?.revision === data.revision;
       // A retry or deferral is for the same result. Once someone continues the matter,
       // its new run owns the next check. Let the turn that wrote the correction finish.
@@ -1296,9 +1313,8 @@ export function createMatters(db, {
       return source?.observer && source.revision === observer.revision;
     };
     if (kind === "source" && !observedSource()) return advance(row, "closed");
-    const expired = () => data.until && Date.parse(data.until) <= now();
-    if (expired()) return advance(row, "expired");
-    const active = () => !signal.aborted && current(row) && home.ready && granted(home) && !expired() &&
+    if (ended(data, now())) return advance(row, "expired");
+    const active = () => !signal.aborted && current(row) && home.ready && granted(home) && !ended(data, now()) &&
       (kind !== "source" || observedSource()) && (!data.work || jobInSpace(s, data.work.ref));
     const valid = async () => {
       signal.throwIfAborted();
@@ -1795,7 +1811,7 @@ export function createMatters(db, {
     if (added(data) && data.work) return { space: row.spaceId, ref: data.work.ref };
   }
 
-  return { list, reminders, add, launch, adopt, agentMatter, threadMatters, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, setIdeas, ideasOn, ideas,
+  return { list, reminders, monitors, add, launch, adopt, agentMatter, threadMatters, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, setIdeas, ideasOn, ideas,
     onCard, contactWork, labelHelpers,
     cardStates(since = 0) {
       const result = [];

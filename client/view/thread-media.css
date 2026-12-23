@@ -9,6 +9,8 @@
   container: viewer / inline-size;
 }
 .thread-media > .preview-message { margin: auto; }
+.thread-media > .preview-message > .row { justify-content: center; }
+.thread-media > .preview-message > .row + p { margin-top: 12px; }
 .thread-media .media-bar {
   flex: none;
   margin: 0;

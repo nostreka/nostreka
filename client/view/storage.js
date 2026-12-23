@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { button, confirm, el, request, t, tool } from "./ui.js";
+import { button, confirm, el, request, size, t, tool } from "./ui.js";
 
 export const storageTitle = t("Storage", "Dysk");
 const recreate = t("Recreate", "Utwórz ponownie");
@@ -33,13 +33,6 @@ function storageSnapshot(snapshot) {
 function route(transport) {
   return { direct: t("Direct", "Bezpośrednio"), relay: t("Relay", "Przekaźnik"),
     connecting: t("Connecting…", "Łączenie…") }[transport?.mode];
-}
-
-function size(bytes) {
-  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
-  let unit = 0;
-  while (bytes >= 1000 && unit < units.length - 1) { bytes /= 1000; unit++; }
-  return bytes.toLocaleString(t("en", "pl"), { maximumFractionDigits: 1 }) + " " + units[unit];
 }
 
 function free(root) {

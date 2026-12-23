@@ -75,16 +75,11 @@
 .auto-models .model-row .row { gap: 6px; }
 .auto-models .model-row .row small { white-space: nowrap; }
 .auto-models .curate-models { color: var(--muted); }
-.model-list .model-commit { border-top: 1px solid var(--line); padding: 7px 10px; font-size: 12px; }
-.model-commit button:first-child { margin-right: auto; }
-.model-list .model-commit button.primary { padding-inline: 13px; }
 .mode-settings { padding: 8px 12px; overflow-y: auto; }
 .mode-assignment { display: grid; align-items: center; grid-template-columns: 58px 1fr 112px 32px; gap: 8px; padding: 5px 0; }
 .mode-assignment select { font-size: 13px; padding: 7px; text-overflow: ellipsis; }
 .model-panel { display: flex; height: 346px; min-height: 126px; }
 .model-list :is(.model-rows,.provider-rail,.model-settings) { min-height: 0; }
-.model-list .model-commit { flex: none; }
-.model-list .model-commit button.primary:enabled { color: var(--paper); background: var(--blue); }
 .model-list button { font: inherit; border-radius: 6px; min-height: 32px; padding: 5px 8px; gap: 8px; text-align: start; }
 .model-list button:focus-visible { outline-offset: -2px; }
 .model-list small { font-size: 12px; font-weight: 400; }

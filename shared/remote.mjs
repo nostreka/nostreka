@@ -172,8 +172,8 @@ const homeMethods = new Set([
   "spaceStorageBindings", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder",
   "contact", "contactReference", "contactSearch", "contactFile", "searchSettings", "memoryPages", "contactMemory", "resolveGuidanceProposal", "contactWork", "writeMatter",
   "integrations", "resolveIntegrationAction",
-  "reminders", "changeReminder", "quietHours", "backgroundSettings", "tetModel", "readNotification", "pause", "resume", "cancel", "watch", "helper",
-  "reserve", "preparePost", "postOutcome", "sendTet", "respondTet", "stopTet", "cancelQueuedTet",
+  "reminders", "watches", "changeReminder", "quietHours", "backgroundSettings", "tetModel", "readNotification", "pause", "resume", "cancel", "watch", "helper",
+  "reserve", "finishHandoff", "preparePost", "postOutcome", "sendTet", "respondTet", "stopTet", "cancelQueuedTet",
 ]);
 const homeDownloads = new Set(["contactFile", "openFile", "openSaved"]);
 
@@ -201,7 +201,7 @@ export function homeGrant(tet, native = false, guidance) {
       return { status: 403, data: { error: "Unavailable through the Tet home." } };
     }
     // A caller cannot nominate live threads for the home's own SDK sessions.
-    if (method === "reserve") params = { environmentId: params.environmentId, archive: params.archive };
+    if (method === "reserve") params = { environmentId: params.environmentId, archive: params.archive, handoffFrom: params.handoffFrom };
     if (method === "search" || method === "sendTet") params = { ...params, visibleThreads: [] };
     if ((method === "writeMatter" || (!tet.request && (method === "sendTet" || method === "respondTet"))) &&
         params.files?.some(file => file.stream instanceof ReadableStream)) {

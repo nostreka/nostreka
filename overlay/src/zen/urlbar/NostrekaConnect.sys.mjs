@@ -437,8 +437,8 @@ export class Connect {
     return this.#request("/v2/attach", {}, signal);
   }
 
-  async status(signal, { version, wait } = {}) {
-    const result = await this.#request("status", { sync: 2, version, wait, overview: this.#overview || undefined }, signal);
+  async status(signal, { version, wait, sessionManage } = {}) {
+    const result = await this.#request("status", { sync: 2, version, wait, sessionManage, overview: this.#overview || undefined }, signal);
     if (!result) return null;
     requireValid(result.fleet === 1 && result.wire === 2 && result.instance && !result.webSessions, 426);
     const { instance, salt, sync } = result;
@@ -1571,23 +1571,27 @@ export class Connect {
         issuer === await fingerprint(sender) && ["control", "offline"].includes(route.mode) &&
         typeof service === "string" && /^[a-z0-9-]{1,32}$/.test(service), 403);
       if (!["tet", "tools", "host", "guidance", "storage", "manage", "browser"].includes(service)) continue;
+      const sessionManage = route.sessionManage === 1;
+      requireValid(route.sessionManage === undefined || sessionManage && operatorPin && service === "manage", 403);
       requireValid(operatorPin ? side === "host" || service === "tools" || service === "guidance" || service === "storage" || service === "browser" :
         side === "device" && service !== "tools" && (!this.#credentials.mobile || service !== "guidance") &&
         fleet.hosts.some(h => h.id === host && serves(h.services, service)), 403);
       if (service === "manage") {
-        requireValid(!route.web && route.expires === undefined && route.tetRouteId === undefined, 403);
+        requireValid(route.web === undefined && route.expires === undefined && route.tetRouteId === undefined, 403);
         requireValid(operatorPin ? side === "host" && serves(self.services, service)
           : this.canManageProviders && !self.temporary && !self.session && !self.web, 403);
       }
       const tabEdit = !operatorPin && fleet.web && service === "guidance";
       if (tabEdit && !fleet.edits.has(id)) continue;
-      const purpose = `fleet/1/route/${id}/${host}/${device}/${service}/${side}`;
+      // The relay cannot strip the session marker to get desktop sign-in privileges.
+      const prefix = sessionManage ? "extension/fleet/1/session-manage" : "fleet/1/route";
+      const purpose = `${prefix}/${id}/${host}/${device}/${service}/${side}`;
       const { secret, token, expires, guidance, tetRouteId, web, backupWriter, browser } = tabEdit
         ? await open(fleet.edits.get(id), purpose, route.box) : await this.#unwrap(route, purpose);
       requireValid(validId(secret) && validId(token) && (expires === undefined || Number.isSafeInteger(expires)), 403);
-      requireValid((web === undefined || web === true && service !== "tools") &&
+      requireValid((sessionManage ? typeof web === "boolean" : web === undefined || web === true && service !== "tools") &&
         (operatorPin || !!web === !!fleet.web && (!web || tabEdit || expires === undefined)), 403);
-      if (service === "manage") requireValid(!web && expires === undefined && tetRouteId === undefined, 403);
+      if (service === "manage") requireValid((sessionManage || !web) && expires === undefined && tetRouteId === undefined, 403);
       if (service === "browser") {
         if (!operatorPin && !fleet.installed) continue;
         requireValid(!web && !route.web && expires === undefined && route.expires === undefined && !tetRouteId && !guidance &&
@@ -1612,6 +1616,7 @@ export class Connect {
       }
       result.push({ id, host, device, service, side, web, guidance: scope, tetRouteId, mode: route.mode, origin: this.origin,
         stun: status.stun, secret, token, expires, fleetUnlocked: !operatorPin,
+        ...(sessionManage && { sessionManager: sender }),
         ...(service === "browser" && { browser }),
         ...(!operatorPin && self.session === true && { session: true }),
         ...(backupWriter === true && operatorPin && service === "storage" && side === "host" && { backupWriter: true }) });

@@ -430,7 +430,13 @@ export async function connectRoutes(args) {
       catalogChanged();
     }
   }
-  return broker("routes", args.local && localAvailable ? { ...args, root, personalHome: host.enabled ? home : undefined } : args);
+  let languages = [];
+  try {
+    languages = Services.prefs.getComplexValue("intl.accept_languages", Ci.nsIPrefLocalizedString).data
+      .split(",").map(s => s.trim()).filter(Boolean);
+  } catch {}
+  const payload = { ...args, languages };
+  return broker("routes", args.local && localAvailable ? { ...payload, root, personalHome: host.enabled ? home : undefined } : payload);
 }
 
 async function native(frame) {
@@ -503,6 +509,20 @@ export function providerPanel(routeId, onState, onClose) {
       if (providerPanels.delete(panel)) broker("closeProviders", { panel }).catch(() => {});
     },
   };
+}
+
+export async function usageSummary(routeId, input, signal) {
+  // A second channel to the same host would interrupt a sign-in in another tab.
+  if (Array.from(providerPanels.values()).some(p => p.routeId === routeId)) throw new Error("Management busy.");
+  signal.throwIfAborted();
+  const panel = providerPanel(routeId, () => {}, () => {});
+  signal.addEventListener("abort", panel.close, { once: true });
+  try {
+    return await panel.request("server.getUsageSummary", input);
+  } finally {
+    signal.removeEventListener("abort", panel.close);
+    panel.close();
+  }
 }
 
 export async function hostUpdate(routeId, operation) {

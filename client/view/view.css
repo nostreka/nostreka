@@ -6,6 +6,7 @@
 @import "./composer.css";
 @import "./guidance.css";
 @import "./integrations.css";
+@import "./usage.css";
 @import "./scheduled-tasks.css";
 @import "./requests.css";
 @import "./models.css";
@@ -277,6 +278,17 @@ nav { gap: 2px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-b
 .search button { align-self: stretch; flex: none; }
 .library .source { padding: 4px 0; margin-bottom: 6px; border-left: none; border-bottom: 1px solid var(--line); }
 .item { padding-block: 16px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; }
+[data-desktop] .spaces > .top { background: var(--paper); }
+[data-desktop] .spaces .scroll > .column {
+  width: min(100%, 740px + 2 * var(--pad));
+  min-height: auto;
+  margin-block: 16px;
+  padding-inline: var(--pad);
+  background: var(--paper);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+}
+.archived-spaces > summary { padding-block: 12px; font-weight: 550; cursor: pointer; }
 .space-row { padding-block: 10px; gap: 3px; overflow-wrap: anywhere; }
 .space-row .grow { flex-basis: 210px; }
 .space-row summary { cursor: pointer; }

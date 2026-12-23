@@ -57,6 +57,19 @@
   margin-inline-end: 5px;
   white-space: nowrap;
 }
+.tabbrowser-tab .nostreka-commands {
+  font: 550 11px/1.5 NostrekaInter, system-ui;
+  color: inherit;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  border: none;
+  border-radius: 6px;
+  padding: 2px 6px;
+  margin-inline: 5px 20px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.tabbrowser-tab .nostreka-commands:hover { background: color-mix(in srgb, currentColor 17%, transparent); }
+:root:not([zen-sidebar-expanded=true]) .tabbrowser-tab .nostreka-commands { display: none; }
 
 .tabbrowser-tab[nostreka-status] {
   &:not([nostreka-thread-tab],[nostreka-helper]) .tab-close-button {
@@ -99,6 +112,17 @@
   to {
     transform: rotate(1turn);
   }
+}
+
+#urlbar-results .urlbarView-row[selected] {
+  --zen-selected-bg: light-dark(#245aea, #90b3ff);
+  --zen-selected-color: #111f37;
+
+  & *, & .urlbarView-title-separator::before { color: light-dark(white, #111f37) !important; }
+  & :is(.urlbarView-prettyName, .urlbarView-tabGroup) {
+    background-color: light-dark(#111f3733, #ffffff33) !important;
+  }
+  & .urlbarView-shortcutContent { color: var(--zen-selected-color) !important; }
 }
 
 #urlbar:not([focused], [zen-newtab], [breakout-extend]) [nostreka-address] {
@@ -394,7 +418,7 @@
     &:is(:hover, :focus-within) :is(.tab-close-button, .tab-reset-button) {
       opacity: 1;
       &:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 10%, transparent) !important; }
-      &[aria-disabled] { opacity: .28; cursor: default; background: transparent !important; }
+      &[aria-disabled=true] { opacity: .28; cursor: default; background: transparent !important; }
     }
     &:not([pinned], [nostreka-unloading]) .tab-reset-button,
     &[pinned][pending]:not([folder-active], [nostreka-unloading]) .tab-reset-button,

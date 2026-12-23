@@ -181,7 +181,7 @@ export function operator(saved, client, update, { file, services, select, reconc
       const poll = version == null ? attemptSignal : AbortSignal.any([attemptSignal, AbortSignal.timeout(6000)]);
       let status;
       try {
-        status = await client.status(poll);
+        status = await client.status(poll, { sessionManage: 1 });
       } catch (error) {
         if (!current()) return;
         if (error.status === 401) local.block(client.id);
@@ -232,7 +232,7 @@ export function operator(saved, client, update, { file, services, select, reconc
         if (!current()) return;
         if (info.instance !== status.instance) throw new Error("Connect installation changed.");
         const next = await attachControl(client.origin, info, {
-          services, signal: attemptSignal, onchange: changed, onoffer: incoming, canOpen,
+          services, sessionManage: 1, signal: attemptSignal, onchange: changed, onoffer: incoming, canOpen,
           onhint: id => onHint?.(id),
           onlost(_code, source) { if (control === source) reset(); },
           onwatch(list, source) {

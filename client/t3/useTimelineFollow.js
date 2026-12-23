@@ -6,6 +6,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { CHAT_TIMELINE_ANCHOR_OFFSET, observeTimelineRun, readTimelinePosition, rememberTimelinePosition } from "./timelineScrollAnchoring";
 import { createUpwardScrollDetector, isTimelineScrollTarget } from "./timelineScrollTarget";
 import { createPageScrollController, getTimelinePageScrollKey } from "./pageScrollController";
+import { report, request } from "../view/ui.js";
 import { preserveReadingPosition } from "./preserveReadingPosition";
 
 const rowSelector = "article[data-message], [data-step], [data-fold]";
@@ -20,7 +21,20 @@ export function useTimelineFollow(scroll, state, isDocument) {
   const key = state.mode === "thread" && state.threadId && !state.recordKind ?
     JSON.stringify([state.draftScope, state.environmentId, state.spaceId, state.threadId, state.accessRevision]) : null;
   const [initial] = useState(() => key && readTimelinePosition(key));
-  const [details, setDetails] = useState(initial?.details ?? false);
+  const [details, showDetails] = useState(state.timelineDetails ?? false);
+  const pickedInDraft = useRef(false);
+  function setDetails(details) {
+    showDetails(details);
+    if (state.mode !== "thread" || state.recordKind) return;
+    pickedInDraft.current = !state.threadId;
+    request("timelineDetails", { details }).catch(report);
+  }
+  useLayoutEffect(() => {
+    // A new conversation only gets its own preference key after the first send.
+    if (!key || !pickedInDraft.current) return;
+    pickedInDraft.current = false;
+    request("timelineDetails", { details, threadOnly: true }).catch(report);
+  }, [key, details]);
   const [open, setOpen] = useState(() => initial?.disclosures ?? new Set());
   const run = state.latestRun;
   const [previous, setPrevious] = useState(run);
@@ -140,14 +154,14 @@ export function useTimelineFollow(scroll, state, isDocument) {
       const row = [...node.querySelectorAll(rowSelector)].find(el => el.getBoundingClientRect().bottom > top);
       rememberTimelinePosition(saved.current.key, {
         rowId: row ? rowId(row) : "", offsetWithinRow: row ? top - row.getBoundingClientRect().top : 0,
-        scrollOffset: node.scrollTop, atEnd: false, details: saved.current.details, disclosures: saved.current.open,
+        scrollOffset: node.scrollTop, atEnd: false, disclosures: saved.current.open,
       }, following.current);
     };
   }, [follow, bottom]);
 
   useLayoutEffect(() => {
     const node = scroll.current;
-    if (hydrated) saved.current = { key, details, open };
+    if (hydrated) saved.current = { key, open };
     if (state.focusId) restore.current = null;
     if (restore.current && hydrated && node.clientHeight) {
       const position = restore.current;

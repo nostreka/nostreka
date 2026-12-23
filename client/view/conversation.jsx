@@ -8,9 +8,11 @@ import { useTimelineFollow } from "../t3/useTimelineFollow";
 import { report, request, run, t } from "./ui.js";
 import { chooseSpace, currentSpace, notifications } from "./spaces.js";
 import { withGuidance } from "./guidance-data.js";
+import { BackgroundCommands } from "./background-commands.jsx";
 import { GuidanceRequests } from "./guidance-cards.jsx";
 import { BackgroundChecks, FollowUp, Helpers } from "./matters.jsx";
 import { PullRequests } from "./pull-requests.jsx";
+import { HandoffNotice } from "./request-cards.jsx";
 import { Requests } from "./requests.jsx";
 import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
@@ -103,6 +105,8 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
       </div>
     </div>
     {!tet && !!state.pullRequests?.length && <PullRequests key={state.environmentId + state.threadId} state={state} />}
+    {!tet && !!state.backgroundCommands?.length &&
+      <BackgroundCommands key={"commands:" + state.environmentId + state.threadId} state={state} />}
     {preview ? <button className="return" onClick={toggle}><MessageSquare />{t("Thread", "Wątek")}</button> : <>
       {toggleHelpers && !helpersOpen && background.length > 0 && <BackgroundChecks checks={background} links={links} />}
       {toggleHelpers && <button className="helpers-toggle" aria-pressed={helpersOpen} onClick={toggleHelpers}
@@ -152,12 +156,13 @@ function Status({ state, isDocument, focus, live }) {
   return <div className="status" role="status">
     {error && <p className="warning">{error}</p>}
     {offline ? <p className="warning">{homeOffline ? "Tet" : host}{t(" is offline.", " jest offline.")}{!readOnly && t(" Your draft stays here.", " Szkic zostaje tutaj.")}</p> :
+      state.handoff ? <HandoffNotice state={state} /> :
       readOnly ? !error && !state.loading && <p className="muted">{state.providerNative ?
         t("This subagent is read-only. Message the parent thread.", "Ten subagent jest tylko do odczytu. Napisz w wątku głównym.") :
         isDocument ? t("Read-only document", "Dokument tylko do odczytu") : t("Read-only history", "Historia tylko do odczytu")}</p> :
         requests.some(r => !r.childId) || live ? null :
           running ? <p className="working truncate">{label}</p> :
-            state.backgroundWork && !error ? <p className="muted truncate" title={state.backgroundWork.description}>
+            state.backgroundWork && !state.backgroundCommands?.length && !error ? <p className="muted truncate" title={state.backgroundWork.description}>
               {t("Running in the background", "Działa w tle")}{state.backgroundWork.description && `: ${state.backgroundWork.description}`}</p> :
             !state.loading && !error && !state.limit && state.modelRequired && !model?.available ? <p className="warning">
               {model ? t("The selected model is unavailable.", "Wybrany model jest niedostępny.") :

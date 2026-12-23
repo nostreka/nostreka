@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { connectHost, fail, granted, liveRef, online } from "../shared/seszat.mjs";
-import { storageRoute } from "../shared/transport.mjs";
+import { reconcileHandoffs, storageRoute } from "../shared/transport.mjs";
 import { chunkSize } from "../client/space-download.mjs";
 import { available, createCatalog } from "./catalog.mjs";
 import { createBackup } from "./backup.mjs";
@@ -104,6 +104,19 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
   home.usage = createUsage(db, home, { timeZone: quietHours.timeZone, now: config.now });
   // History also comes from the person's own threads on work hosts reached through Connect.
   const readers = new Map(hosts);
+  const pendingMoves = new Set();
+  // Reuse the home’s regular history reads, even when the initiating client never reconnects.
+  function observeHandoffs(host, threads) {
+    if (readers.get(host.environmentId) !== host || !db.isOpen) return;
+    reconcileHandoffs(lib.handoffs(), ({ environmentId, threadId }) => {
+      if (environmentId !== host.environmentId) return;
+      const row = threads.find(t => t.id === threadId);
+      // Old Connect readers omitted handoff even from a moved thread.
+      if (!row || (host.connect && row.handoff === undefined)) return;
+      return { handoff: row.handoff, arrived: row.arrived || (!!row.linkOrigin && row.id.startsWith("thread:import:")) };
+    }, async params => { if (lib.finishHandoff(params)) changed(); }, pendingMoves);
+  }
+  for (const host of hosts.values()) host.observeHandoffs = observeHandoffs;
   let lib, embeddings, backup;
   const syncStorageQueue = new Map();
   const syncStorageDirty = new Set();
@@ -200,7 +213,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     },
     undefined,
     {
-      readers, db,
+      readers, db, observeHandoffs,
       jobSettled: (space, ref) => assistant.background.jobSettled(space, ref),
       onStatus: status => updates?.observe(status),
       notifications: {
@@ -704,6 +717,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       p = { ...p, visibleThreads: current ? [current] : [] };
     }
     const reminders = () => assistant.background.reminders(s);
+    const monitors = () => assistant.background.monitors(s);
     switch (method) {
       case "memoryPages": {
         if (!ownerRequest || space.archived) fail(403, "Use your own Tet home.");
@@ -909,7 +923,12 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         return { ...work, files: conversation.jobFiles(targetThreadId, legacy, s) };
       }
       case "contact": case "contactFile": case "contactSearch": case "stopTet": return readContact(method, space, p, signal);
+      case "finishHandoff": {
+        if (!ownerRequest) fail(403, "Use your own Tet home.");
+        return lib.finishHandoff(p) ? modified(true) : false;
+      }
       case "catalog": {
+        const handoffs = ownerRequest ? lib.handoffs() : undefined;
         const refs = home.tetOnly ? [] : p.threads ?? [];
         const assignments = refs.length ? [] : lib.assignments();
         await loadThreads(hosts, refs);
@@ -952,7 +971,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           return [{ spaceId, issue: ref, title: project.visibleToOthers ? title : undefined, ...(threadIds && { threadIds }),
             ...(closed && { closed }) }];
         };
-        return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, spaces, assignments, history, files,
+        return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, spaces, handoffs, assignments, history, files,
           defaultStorageHostId: lib.spaceFiles?.getDefaultBinding().storageHostId,
           canManageStorage: ownerRequest, guidanceSync: ownerRequest && work.syncOptions()
             ? { ...work.syncOptions(), synced: assistant.hostSyncs() } : undefined,
@@ -964,13 +983,19 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           pageRevision: ownerRequest ? assistant.pages.update : undefined,
           unreadEvents: watches.unreadEvents(), memoryRevisions, feeds: watches.feeds, available: home.ready };
       }
+      // Installed phones list every row of this as a reminder, so watches have a request of their own.
       case "reminders": return reminders();
+      case "watches": {
+        const releases = (await watches.list(s)).filter(row => row.status === "active" || row.status === "paused");
+        return { monitors: monitors(), releases: releases.map(row =>
+          ({ ...row, source: watches.feeds.find(feed => feed.id === row.feedId)?.name })) };
+      }
       case "quietHours": return p.start === undefined && p.end === undefined ? quietHours : setQuietHours(p);
       case "panel": {
         const [panel, local, releaseHelpers, remote] = await Promise.all([
           watches.panel(s), home.tetOnly ? { jobs: [] } : conversation.jobs(s, signal), watches.helpers.status(s), work.jobs(s, signal),
         ]);
-        return { ...panel, reminders: reminders(), jobs: local.jobs.concat(remote.jobs), jobsPartial: local.partial || remote.partial,
+        return { ...panel, reminders: reminders(), monitors: monitors(), jobs: local.jobs.concat(remote.jobs), jobsPartial: local.partial || remote.partial,
           helpers: ownerRequest && !space.archived ? releaseHelpers.concat(helpers.list(s)) : releaseHelpers, workHosts: work.list() };
       }
       case "history": {
@@ -1013,9 +1038,10 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       case "pause": case "resume": case "cancel": return watches[method](p.id, s);
       case "changeReminder": {
         const { args } = parseCall("change_matter", { id: p.id, action: p.action, reminder: p.reminder });
-        available(reminders().some(row => row.id === args.id));
+        const find = () => [...reminders(), ...monitors()].find(row => row.id === args.id);
+        available(find());
         const updated = await assistant.background.manage(s, args.id, args.action, args.reminder, p.revision);
-        return reminders().find(row => row.id === args.id) ?? updated;
+        return find() ?? updated;
       }
       case "stopWork": return assistant.background.stop(s, p, undefined, signal);
     }
@@ -1028,6 +1054,10 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           fail(400, "Invalid destination.");
         // Connect has its own work channel. Only the owner may reserve a fresh ID there.
         if (!ownerRequest || hosts.has(p.environmentId)) online(hosts, p.environmentId);
+        if (p.handoffFrom) {
+          if (!ownerRequest || p.archive) fail(403, "Use your own Tet home.");
+          return modified(lib.reserveHandoff(s, p.handoffFrom, p.environmentId));
+        }
         const ref = liveRef(p.environmentId, randomUUID());
         if (p.archive) {
           available(imported(p.archive) && lib.spaceOf(p.archive) === s);

@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { readLimits } from "../client/usage.mjs";
 import { connections } from "../client/hosts.mjs";
 import { readHostLoad } from "../client/inspection.mjs";
 import { scheduledTasks } from "../client/scheduled-tasks.mjs";
@@ -129,6 +130,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
       add({ environmentId, threadId: row.id, spaceId, hiddenHelper: catalog?.hiddenHelpers?.[key], title: row.title, date: row.lastMessageAt,
         agents: row.tabs?.filter(tab => tab.kind === "agent").map(tab => ({ threadId: tab.childId, title: tab.title })),
         ...activity(row, spaceId),
+        ...(row.handoff && { handoff: { ...row.handoff, lastError: undefined } }), ...(row.arrived && { arrived: true }),
         unread: row.unread, archived: !!row.archivedAt });
     }
   }
@@ -225,7 +227,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       taskLinks: catalog?.taskLinks, decisions: catalog?.decisions, decisionsPartial: catalog?.decisionsPartial,
       contactWaiting: waiting ?? catalog?.contactWaiting, contactPresence: catalog?.contactPresence };
     if (homeOnly) return { environments: [], threads: [], home: !!catalog, homeId: catalog?.homeEnvironmentId, ...inbox,
-      contact: catalog?.contact, spaces: catalog?.spaces, assignments: catalog?.assignments, hiddenHelpers: catalog?.hiddenHelpers,
+      contact: catalog?.contact, spaces: catalog?.spaces, handoffs: catalog?.handoffs, assignments: catalog?.assignments, hiddenHelpers: catalog?.hiddenHelpers,
       history: catalog?.history, files: catalog?.files, feeds: catalog?.feeds };
     return { ...threadNavigation(pool.hosts, primary, catalog, !!tet), ...inbox };
   }
@@ -337,6 +339,13 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     if (!authorized(client) || !granted(host)) fail(403, "Host access ended.");
     return sample;
   }
+  async function usageLimits(client, signal) {
+    if (homeOnly || !authorized(client)) fail(403, "Host access unavailable.");
+    const result = await readLimits(pool.hosts, signal);
+    signal.throwIfAborted();
+    if (!authorized(client)) fail(403, "Host access ended.");
+    return result;
+  }
   async function tasks(client, { environmentId = primary, ...params }, signal) {
     if (homeOnly || !authorized(client)) fail(403, "Host access unavailable.");
     const result = await scheduledTasks(online(pool.hosts, environmentId), params, signal);
@@ -378,6 +387,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     const call = (name, input) => app.call(id, name, input, transfer ?? { signal, operationId: data.operationId });
     if (homeOnly && mode === "spaces" && method === "addToChats") return call(method, params);
     if (!v.pagesOnly && method === "resolveIntegrationAction") return call(method, params);
+    if (!v.pagesOnly && method === "usageLimits") return usageLimits(v.client, signal);
     if (!v.pagesOnly && method === "scheduledTasks") return tasks(v.client, params, signal);
     if (!v.pagesOnly && method === "stopListedThread") return app.stopListedThread(params);
     if (mode === "space") {
@@ -462,14 +472,14 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
           fail(403, "Git repository sources are unavailable.");
         }
         return call(method, params);
-      case "respond": case "reference": case "stop": case "cancelQueued": case "focusMessage": case "forkThread":
-      case "threadCommand": case "limitRecovery": case "skills":
+      case "handoffOptions": case "respond": case "reference": case "stop": case "cancelQueued": case "focusMessage": case "forkThread":
+      case "backgroundCommand": case "threadCommand": case "limitRecovery": case "skills":
       case "visit": case "older": case "inspectThread": case "changePermissions": case "editQueued": case "refreshPullRequests": case "workDetail": case "previewFile":
       case "checkProviders": case "chooseModel": case "curateModels": case "react": case "search": case "library": case "startWork":
       case "resolveGuidanceProposal": case "resolveTask":
       case "spaceStorageBindings": case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
       case "integrations":
-      case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "changeReminder": case "quietHours": case "backgroundSettings": case "tetModel":
+      case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "watches": case "changeReminder": case "quietHours": case "backgroundSettings": case "tetModel":
       case "spaceFilesList": case "spaceFilesStat": case "spaceFilesRead":
       case "spaceFilesWrite": case "spaceFilesMkdir": case "spaceFilesMove": case "spaceFilesRemove":
       case "spaceFilesUploadStart": case "spaceFilesUploadStatus":
@@ -498,7 +508,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     for (const id of [...pool.hosts.keys()]) pool.detach(id, keepCache ? { keepCache: true } : undefined);
   }
   return {
-    open, request, hostLoad, scheduledTasks: tasks, resolve: app.resolve, stopListedThread: app.stopListedThread,
+    open, request, hostLoad, usageLimits, scheduledTasks: tasks, resolve: app.resolve, stopListedThread: app.stopListedThread,
     setStorageHost: app.setStorageHost,
     suspendStorageHost: app.suspendStorageHost,
     readSpaceFileStream(client, id, params = {}, signal) {

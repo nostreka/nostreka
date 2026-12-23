@@ -5,15 +5,18 @@ import { scheduledTasksDialog } from "./scheduled-tasks-dialog.js";
 import { refreshMemory } from "./memory.js";
 import { guidanceAction } from "./guidance.js";
 import { subscribe } from "./bridge.js";
+import { openHandoff } from "./request-cards.jsx";
 import { clearAnswers } from "./requests.jsx";
 import { conversation } from "./conversation.jsx";
 import { clearFileTabs, tabTitle } from "./thread-tabs.jsx";
 import { clearTimelinePositions } from "../t3/timelineScrollAnchoring";
+import { limits } from "./usage.js";
+import { tetModel } from "./tet-model.js";
 import { spacesView } from "./spaces.js";
 import { projectView } from "./project.js";
 import { documentView } from "./document.jsx";
 import { forgetFileDrafts, warnBeforeLeaving } from "./space-edit-session.js";
-import { button, el, report, request, reset, t } from "./ui.js";
+import { button, dialog, el, report, request, reset, t } from "./ui.js";
 
 // The web app draws Tet in its own navigation.
 export { Tet } from "../../overlay/src/zen/urlbar/NostrekaTetAvatar.sys.mjs";
@@ -22,7 +25,7 @@ let main = document.querySelector("main");
 let view;
 let previous;
 let cleared = false;
-let pendingState, pendingDraft, pendingComment;
+let pendingHandoff, pendingState, pendingDraft, pendingComment;
 
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape" || event.isComposing || !(previous?.tetPopover || previous?.backToTet) ||
@@ -124,7 +127,12 @@ function render(state) {
         previous?.accessRevision !== state.accessRevision || JSON.stringify(previous?.spaces) !== JSON.stringify(state.spaces)) reset();
     else if (previous?.pageRevision !== state.pageRevision) refreshMemory();
   }
+  if (state.handoff && state.readOnly && !previous?.readOnly) view.flushDraft?.();
   view.update(state);
+  if (pendingHandoff && !state.loading) {
+    pendingHandoff = false;
+    if (state.moveAction) openHandoff(state);
+  }
   if (changed && !state.focusId) view.focus?.();
   previous = state;
   if (pendingSettings && (guidance || !state.loading)) {
@@ -159,6 +167,7 @@ subscribe(event => {
   if (cleared) return;
   if (event.type === "clear") {
     cleared = true;
+    pendingHandoff = false;
     pendingSettings = false;
     clearAnswers();
     clearFileTabs();
@@ -167,6 +176,9 @@ subscribe(event => {
     clearTimelinePositions();
     document.title = "Nostreka";
     main.append(el("p", "empty", "Access ended. Reopen this view to continue."));
+  } else if (event.type === "handoff") {
+    if (!view || previous?.loading) pendingHandoff = true;
+    else if (previous?.moveAction) openHandoff(previous);
   } else if (!view) {
     // The first push can race ready(), which also supplies the persisted draft.
     if (event.type === "guidanceSettings") pendingSettings = true;
@@ -175,6 +187,22 @@ subscribe(event => {
     if (event.type === "threadTabComment") pendingComment = event;
   } else if (event.type === "state") receive(event.state);
   else if (event.type === "helperUnavailable") report(new Error(t("Couldn’t open this conversation.", "Nie udało się otworzyć rozmowy.")));
+  else if (event.type === "usageSettings") {
+    const root = el("div");
+    const box = dialog(t("Limits & usage", "Limity i zużycie"), root);
+    box.className = "usage-dialog";
+    const controller = new AbortController();
+    box.addEventListener("close", () => controller.abort(), { once: true });
+    limits(root, () => request("usageLimits"), controller.signal, event.home && (() => request("openTetUsage")));
+  }
+  else if (event.type === "tetUsage") {
+    const call = params => request("tetModel", params);
+    call({}).then(settings => {
+      const section = tetModel(settings, call);
+      dialog(t("Tet’s model and tokens", "Model i tokeny Teta"), section);
+      section.querySelector("details").open = true;
+    }).catch(report);
+  }
   else if (event.type === "integrationSettings") integrationDialog(previous.spaces, event.id);
   else if (event.type === "scheduledTasks") scheduledTasksDialog(event);
   else if (event.type === "guidanceSettings") {

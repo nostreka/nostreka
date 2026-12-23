@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { openProviders } from "../shared/providers.mjs";
 import { pages } from "./pages.mjs";
 import { closeDevServer } from "./dev-server.mjs";
+import { readLimits } from "./usage.mjs";
 import { connections } from "./hosts.mjs";
 import { workspace } from "./workspace.mjs";
 import { scheduledTasks } from "./scheduled-tasks.mjs";
@@ -203,7 +204,8 @@ async function command(method, args, transfer) {
       // The privileged client only moves a pin to this computer's new route.
       verified = args.verified ?? verified;
       selectedHome = verified?.tet?.routeId ?? args.tetRouteId;
-      return updateRoutes(args.routes, verified, selectedHome, args.directory, args.local, args.root, args.personalHome);
+      return updateRoutes(args.routes, verified, selectedHome, args.directory, args.local, args.root, args.personalHome, args.languages);
+    case "usageLimits": return readLimits(pool.hosts);
     case "modelRouting": {
       const host = online(pool.hosts, args.environmentId);
       if (!host.config.environment.capabilities.threadModelRouting) return [];

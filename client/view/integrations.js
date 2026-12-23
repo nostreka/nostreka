@@ -209,19 +209,21 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
       needsToken && el("label", "", "Token", token));
   }
 
-  function confirmHosts(issuerHost, host) {
+  async function confirmAction(message, label, style) {
     const decision = Promise.withResolvers();
-    const proceed = el("button", "primary", t("Continue", "Kontynuuj"));
+    const proceed = el("button", style, label);
     const stop = el("button", "secondary", cancel);
     proceed.onclick = () => decision.resolve(true);
     stop.onclick = () => decision.resolve(false);
     status.className = "integration-review";
-    status.replaceChildren(el("strong", "", t(
-      "You'll sign in at " + issuerHost + ". " + host + " gets the access.",
-      "Zalogujesz się w " + issuerHost + ". Dostęp otrzyma " + host + ".")), row(proceed, stop));
+    status.replaceChildren(el("strong", "", message), row(proceed, stop));
     status.scrollIntoView({ block: "nearest" });
     stop.focus();
-    return decision.promise;
+    const approved = await decision.promise;
+    signal.throwIfAborted();
+    status.className = "muted";
+    status.textContent = t("Working…", "Proszę czekać…");
+    return approved;
   }
 
   async function signIn(entry, client) {
@@ -239,10 +241,11 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
     }, signal);
     if (result.review) {
       const { review, host } = result;
-      const approved = await confirmHosts(review.issuerHost, host);
-      signal.throwIfAborted();
-      status.className = "muted";
-      status.textContent = t("Working…", "Proszę czekać…");
+      const { issuerHost } = review;
+      const approved = await confirmAction(t(
+        "You'll sign in at " + issuerHost + ". " + host + " gets the access.",
+        "Zalogujesz się w " + issuerHost + ". Dostęp otrzyma " + host + "."),
+        t("Continue", "Kontynuuj"), "primary");
       if (!approved) return load(entry.id);
       result = await authorize(() => review, signal);
     }
@@ -283,11 +286,23 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
       }
       if (!entry.setup) actions.append(button("Test", () => call({ op: "test", id }).then(() => load(id))));
       for (const [op, label] of [["disconnect", t("Disconnect", "Rozłącz")], ["remove", t("Remove", "Usuń")]]) {
-        actions.append(button(label, async () => {
-          if (!window.confirm(label + " · " + name + "?")) return;
+        const removing = op === "remove";
+        const style = removing ? "danger" : "secondary";
+        const action = button(label, async () => {
+          const message = removing ? t(
+            `Tet will remove “${name}”, its settings and saved credentials without deleting your data in the service.`,
+            `Tet usunie integrację „${name}”, jej ustawienia i zapisane dane dostępowe, ale Twoje dane w serwisie pozostaną bez zmian.`) : t(
+            `Tet will delete the saved credentials for “${name}” but keep the integration and its settings.`,
+            `Tet usunie zapisane dane dostępowe do „${name}”, ale zachowa integrację i jej ustawienia.`);
+          if (!await confirmAction(message, label, style)) {
+            requestAnimationFrame(() => action.focus());
+            return;
+          }
           await call({ op, id });
-          await load(op === "remove" ? null : id);
-        }, op === "remove" ? "danger" : "secondary"));
+          await load(removing ? null : id);
+          requestAnimationFrame(() => content.querySelector(removing ? "button" : "details[open] summary")?.focus());
+        }, style);
+        actions.append(action);
       }
       body.append(actions);
       if (status.state === "needs_client") {

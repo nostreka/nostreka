@@ -14,25 +14,57 @@ async function lookup(service, descriptor, environment) {
   return { record, settings: meta.settings };
 }
 
+// Seed on connect only when unset; update on viewer open when this desktop differs.
+export async function syncBrowserLocale(service, languages, force = false) {
+  if (!service?.client) return null;
+  const { meta } = await service.client.call({ op: "catalog" });
+  const current = meta.settings;
+  if (!current || !Array.isArray(current.languages) || !("timeZone" in current)) return null;
+  if (!force && (current.languages.length || current.timeZone)) return current;
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  const patch = {};
+  if (Array.isArray(languages) && languages.length &&
+      (languages.length !== current.languages.length ||
+       languages.some((t, i) => t.toLowerCase() !== current.languages[i].toLowerCase()))) {
+    patch.languages = languages;
+  }
+  if (timeZone && timeZone !== current.timeZone) patch.timeZone = timeZone;
+  if (!Object.keys(patch).length) return current;
+  const reply = await service.client.call({ op: "settings", ...patch, revision: current.revision });
+  return reply.meta.settings ?? current;
+}
+
 export async function closeRemoteTab(service, descriptor, environment) {
   const { record } = await lookup(service, descriptor, environment);
   const { meta } = await service.client.call({ op: "close", tab: record.tab, worker: record.worker, generation: record.generation });
   if (!meta.closed) fail(409, "Could not close the remote tab.");
 }
 
-const maxOutstanding = 4;
+// Load a lost tab's address in a new tab. The Browser keeps that address and
+// returns the same new tab when asked again.
+export async function reopenRemoteTab(service, { tab }) {
+  if (!service) fail(503, "Reconnect to the remote browser.");
+  const { meta } = await service.client.call({ op: "reopen", tab });
+  if (!meta.record) fail(["busy", "updating"].includes(meta.refused) ? 503 : 404, "Could not open this page again.");
+  return meta.record.tab;
+}
+
+// Two of these can wait on the host for the page to change.
+const maxOutstanding = 6;
+const maxUploads = 8;
 const backlog = 8 * 1024 * 1024;
 
 // Adapt the direct Browser channel to the existing sandboxed Gecko viewer.
 // There is no capture timer. Only a mounted viewer requests a patch.
-export async function remoteViewer(service, descriptor, environment, signal) {
+export async function remoteViewer(service, descriptor, environment, signal, languages) {
   let { record, settings } = await lookup(service, descriptor, environment);
+  void syncBrowserLocale(service, languages, true).catch(() => {});
   const { client, route } = service;
   const { tab, worker } = descriptor;
   const mine = () => record.controller === "owner" && record.owner === route.device;
   const frames = [];
   let terminal, waiting, control, bytes = 0, refreshing = false, dirty = false;
-  let outstanding = 0, room, shown, repeat = false, delivered = false;
+  let outstanding = 0, uploading = 0, room, shown, repeat = false, delivered = false;
   function release() {
     room?.resolve();
     room = null;
@@ -41,7 +73,7 @@ export async function remoteViewer(service, descriptor, environment, signal) {
     const next = { type: "control", renderer: "gecko-v1", remoteBrowser: true,
       epoch: record.generation, generation: record.generation, private: record.private,
       controller: mine() ? "you" : record.controller === "owner" ? "another-viewer" : "agent",
-      interactive: mine(), canOperate: mine(), loginScope: record.partition === "shared" ? "shared" : "thread",
+      interactive: mine(), canOperate: mine(), uploads: service.info.uploads === true, loginScope: record.partition === "shared" ? "shared" : "thread",
       newTabScope: settings.scope, transport: service.channel.path };
     // Every click also announces a catalog change. Do not render it again.
     const text = JSON.stringify(next);
@@ -142,6 +174,20 @@ export async function remoteViewer(service, descriptor, environment, signal) {
     if (command.op === "profile") {
       const { meta } = await client.call({ op: "settings", scope: command.scope, revision: settings.revision });
       return meta.settings ? apply(null, meta.settings) : refresh();
+    }
+    // The viewer bounds its own uploads. They pass beside the commands, so
+    // neither waits for the other.
+    if (command.op === "upload") {
+      const contents = typeof data.base64 === "string" ? Buffer.from(data.base64, "base64") : undefined;
+      // A list of long names must not exceed a request, which would end the channel.
+      const refused = !service.info.uploads || uploading >= maxUploads ? "busy" :
+        Buffer.byteLength(JSON.stringify(command)) > 110 * 1024 ? "files" : null;
+      if (refused) return void receive({ meta: { refused } }, id, generation);
+      uploading++;
+      return void client.call({ ...target, op: "command", command }, undefined, contents)
+        .then(result => receive(result, id, generation))
+        .catch(drop)
+        .finally(() => { uploading--; });
     }
     // The next command must not wait for these pixels. Commands leave in order
     // and the worker runs them in order. Hold back only a view that falls behind.

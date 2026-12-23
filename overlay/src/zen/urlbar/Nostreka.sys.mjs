@@ -227,6 +227,7 @@ function forget(tab) {
   tab.removeAttribute("nostreka-finished-count");
   tab.removeAttribute("nostreka-has-tabs");
   tab.removeAttribute("nostreka-count");
+  tab.querySelector(".nostreka-commands")?.remove?.();
   setCloseHeld(tab, false);
   tabSnapshots.delete(tab);
   tab.removeAttribute("nostreka-folded");
@@ -603,7 +604,11 @@ function mark(tab) {
   if (state) tab.setAttribute("nostreka-status", state);
   else tab.removeAttribute("nostreka-status");
   const personal = !hidden && !view.shared && (!space || space.id === "personal");
-  setCloseHeld(tab, keepVisible(tab) && (view.sending || (canSettle(owner, thread) && busy(thread))), state,
+  const commands = !view.sending && !view.mode && !hidden && thread?.backgroundCommands;
+  const count = commands && !thread.workState && !thread.activeRunId && !thread.pendingRuntimeRequest &&
+    !thread.runningSubagentCount && !thread.holdsCompletion && commands.filter(item => !item.awaited).length;
+  commandBadge(tab, count);
+  setCloseHeld(tab, keepVisible(tab) && (view.sending || (canSettle(owner, thread) && hasWork(thread))), state,
     !view.sending && thread, personal);
   const description = describeThread(tab, state, thread, personal, unread,
     state === "offline" && (owner?.setup ||
@@ -753,8 +758,16 @@ function decorateState(entry, state) {
     state.separateThreadTab = !!view.separateThreadTab;
     return;
   }
+  if (state.handoff?.state === "departed") state.draft = publicDraft(view);
   if (state.localFiles) state.canOpenLocally = localDocument.test(state.document?.name);
   if (state.mode === "thread") {
+    const fallback = Services.prefs.getBoolPref(timelinePref(view), false);
+    state.timelineDetails = state.threadId ?
+      Services.prefs.getBoolPref(timelinePref(view, state.threadId), fallback) : fallback;
+    if (view.showCommands && state.backgroundCommands?.length) {
+      state.showCommands = true;
+      delete view.showCommands;
+    }
     entry.work = { mode: state.mode, environmentId: state.environmentId, threadId: state.threadId,
       driver: state.currentModel?.driver, host: state.host, spaceId: state.spaceId,
       projectId: state.projectId, project: state.project };
@@ -1020,6 +1033,11 @@ function load(browser, view) {
   });
 }
 
+function timelinePref(view, threadId) {
+  return threadId ? modelPref(view, "timelineDetails") + "." + encodeURIComponent(threadId) :
+    "nostreka.timelineDetails." + encodeURIComponent(view.account || "local");
+}
+
 function modelPref(view, name) {
   return "nostreka." + name + "." + encodeURIComponent(view.account || "local") + "." +
     encodeURIComponent(view.environmentId);
@@ -1235,7 +1253,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
         if (!params.ref?.fileId) throw new Error("Missing file");
         break;
       case "threadMediaOpen": case "threadMediaSend": case "threadMediaRead":
-      case "threadMediaClose": case "threadSessionClose":
+      case "threadMediaClose": case "threadSessionClose": case "threadSessionReopen":
         if (!["preview", "device"].includes(view.threadTab.kind)) throw new Error("Inactive media");
         break;
       default: throw new Error("Read-only thread tab");
@@ -1260,6 +1278,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return result;
     }
     case "threadMediaSend": case "threadMediaRead": case "threadMediaClose": case "threadSessionClose":
+    case "threadSessionReopen":
       return call(method, params);
     case "visit":
       // Rewinding the read marker also makes the visible transcript report a visit.
@@ -1287,6 +1306,11 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "draftStatus":
       if (view.draftCheck && view.draftCheck.token === params.token) view.draftCheck.resolve({ entry, status: params.status });
       return;
+    case "timelineDetails":
+      if (typeof params.details !== "boolean" || !entry.work) break;
+      if (!params.threadOnly) Services.prefs.setBoolPref(timelinePref(view), params.details);
+      if (entry.work.threadId) Services.prefs.setBoolPref(timelinePref(view, entry.work.threadId), params.details);
+      return;
     case "modelFavorites": {
       if (!tab && !view.tetParent) break;
       const pref = modelPref(view, "modelFavorites");
@@ -1299,7 +1323,6 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return [...ids];
     }
     case "chooseModel": {
-      if (params.preview) return call(method, params);
       const choice = await call(method, params);
       if (!valid(entry)) throw new Error("View changed");
       if (params.autoTier) {
@@ -1349,6 +1372,36 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return call("previewDraft", { file: selected });
     }
     case "attachTab": if (!tab) return attachPage(entry); break;
+    case "handoffOptions": return call(method, params);
+    case "openHandoff": {
+      const move = threadFor(view)?.handoff;
+      if (!tab || view.mode || view.threadTab || move?.state !== "departed") break;
+      const { environmentId, threadId } = move;
+      await call("reference", { ref: { source: "seszat", environmentId, threadId } });
+      if (!current()) return;
+      const target = hostFor(environmentId);
+      const thread = target?.threads.get(threadId);
+      if (!thread || target.denied) break;
+      const existing = openTabFor(win, target, threadId);
+      const next = existing ? viewFor(existing) : threadView(target, thread);
+      const transfer = view.sealedDraft && !view.sealedPending && !next.sealedDraft && !next.sealedPending && !thread.readOnly;
+      if (transfer) {
+        const { choice, ...content } = draft(view);
+        next.sealedDraft = protectLocal(content);
+      }
+      if (!existing) openView(win, next);
+      else {
+        if (transfer) {
+          remember(existing, next);
+          const other = sessions.get(next.id);
+          if (other?.ready) push(other, { type: "draft", draft: publicDraft(next) });
+        }
+        await focusTab(win, existing);
+      }
+      // The new tab now owns any local attachment files.
+      if (transfer) { delete view.sealedDraft; persist(entry); }
+      return;
+    }
     case "switchComputer": {
       const target = hostFor(params.environmentId);
       if (!tab || win.gBrowser.selectedTab !== tab || view.mode || view.threadId || view.threadTab || view.originRef ||
@@ -1472,8 +1525,8 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "checkProviders": case "previewFile": case "readThreadResource": case "inspectThread": case "changePermissions": case "editQueued": case "refreshPullRequests": case "workDetail":
     case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
     case "resolveIntegrationAction":
-    case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "changeReminder": case "quietHours": case "backgroundSettings": case "tetModel":
-    case "threadCommand": case "limitRecovery": case "skills":
+    case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "watches": case "changeReminder": case "quietHours": case "backgroundSettings": case "tetModel":
+    case "backgroundCommand": case "threadCommand": case "limitRecovery": case "skills":
     case "stop": case "cancelQueued": case "focusMessage": case "react": case "older": case "watch": case "pause":
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
     case "steerWork": case "stopWork": case "editSpace": case "deleteSpace": case "createSpace":
@@ -1505,6 +1558,10 @@ function receive(_, message, context) {
     reply({ value });
     if (method === "ready") {
       entry.ready = true;
+      if (view.pendingHandoff) {
+        delete view.pendingHandoff;
+        push(entry, { type: "handoff" });
+      }
       if (view.pendingComment) {
         push(entry, view.pendingComment);
         delete view.pendingComment;
@@ -2924,14 +2981,49 @@ function canStopOnSettle(thread) {
   return thread.pendingBackgroundTasks?.length && !blocksSettlement(thread) && !thread.runningSubagentCount && !thread.workState;
 }
 
+function showCommands(tab) {
+  const view = viewFor(tab);
+  if (!threadFor(view)?.backgroundCommands?.length) return;
+  const win = tab.ownerDocument.defaultView;
+  win.gBrowser.selectedTab = tab;
+  const entry = sessions.get(view.id);
+  if (entry?.ready && valid(entry)) push(entry, { type: "showCommands" });
+  else view.showCommands = true;
+}
+
+function commandBadge(tab, count) {
+  let button = tab.querySelector(".nostreka-commands");
+  if (!count) return button?.remove?.();
+  if (!button) {
+    button = tab.ownerDocument.createElementNS("http://www.w3.org/1999/xhtml", "button");
+    button.className = "nostreka-commands";
+    button.onmousedown = event => event.stopPropagation();
+    button.onclick = event => {
+      event.stopPropagation();
+      showCommands(tab);
+    };
+    tab.querySelector(".tab-label-container")?.after(button);
+  }
+  const pl = /^pl\b/i.test(Services.locale.requestedLocale);
+  button.textContent = count + (pl ? " w tle" : " in background");
+}
+
 function setCloseHeld(tab, held, state, thread, personal) {
   const button = tab.closeButton;
   if (!button || (!held && !button.hasAttribute("aria-disabled"))) return;
   if (held) {
     // Fluent translates newly inserted tabs asynchronously and would overwrite this tooltip.
     button.removeAttribute("data-l10n-id");
-    button.setAttribute("aria-disabled", "true");
+    button.setAttribute("aria-disabled", thread?.backgroundCommands?.length ? "false" : "true");
     const pl = /^pl\b/i.test(Services.locale.requestedLocale);
+    if (thread?.backgroundCommands?.length) {
+      button.setAttribute("tooltiptext", pl ? "Pokaż polecenia w tle" : "Show background commands");
+      return;
+    }
+    if (thread?.runningSubagentCount || thread?.hasPendingAgents) {
+      button.setAttribute("tooltiptext", pl ? "Agenci nadal pracują" : "Agents are still working");
+      return;
+    }
     if (thread && canStopOnSettle(thread)) {
       const name = (personal && thread.backgroundDescription) || (pl ? "Polecenie" : "A command");
       button.setAttribute("tooltiptext", pl
@@ -2956,15 +3048,20 @@ export function holdClose(tab, options, onSettled) {
   const thread = threadFor(view);
   if (view.sending) return true;
   if (!canSettle(owner, thread)) return false;
-  if (view.inspecting && !busy(thread)) return false;
-  if (view.resuming || busy(thread) || closing.has(view)) return true;
+  if (thread.backgroundCommands?.length) {
+    showCommands(tab);
+    return true;
+  }
+  if (hasWork(thread)) return true;
+  if (view.inspecting) return false;
+  if (view.resuming || closing.has(view)) return true;
   // The command can be acknowledged before the shell reports the settlement.
   // Wait for that event so even an immediate Undo sees the correct state.
   closing.set(view, { tab, options, onSettled });
   dispatch(owner, {
     type: "thread.settle",
     threadId: thread.id,
-    ...(thread.latestRunId && { expectedLatestRunId: thread.latestRunId }),
+    onlyIfIdle: true,
   }).catch(() => {
     // Host rechecks pending work inside the serialized settlement command.
     closing.delete(view);
@@ -3469,29 +3566,6 @@ function copyThread(environmentId, { id: threadId, title }) {
   Services.clipboard.setData(transfer, null, Ci.nsIClipboard.kGlobalClipboard);
 }
 
-function chooseHandoff(win, title, options, pl) {
-  const targets = options.flatMap(({ environmentId, label, reason, projectSelectionRequired, projectChoices }) => {
-    if (!projectSelectionRequired) return reason ? [] : [{ environmentId, label }];
-    const projects = new Map((projectChoices ?? []).map(project => [project.id, project]));
-    const target = hostFor(environmentId);
-    if (target?.ready) for (const project of target.projects.values()) {
-      if (!project.archivedAt) projects.set(project.id, project);
-    }
-    return [...projects.values()].map(project => ({ environmentId,
-      projectId: project.id, label: label + " · " + project.title + " · " + project.workspaceRoot }));
-  });
-  if (!targets.length) {
-    Services.prompt.alert(win, title, pl ? "Brak dostępnych komputerów." : "No available machines.");
-    return;
-  }
-  const selection = {};
-  const message = pl ? "Przenieś rozmowę i kod, w tym lokalne zmiany. Ta kopia będzie tylko do odczytu."
-    : "Move the conversation and code, including local changes. This copy will become read-only.";
-  if (Services.prompt.select(win, title, message, targets.map(target => target.label), selection)) {
-    const { environmentId, projectId } = targets[selection.value];
-    return { environmentId, projectId };
-  }
-}
 
 function installThreadMenu(win, locale) {
   const pl = /^pl\b|-PL$/i.test(locale);
@@ -3609,12 +3683,19 @@ function installThreadMenu(win, locale) {
       });
       if (edit && owner.threadMenu.move) action(section, pl ? "Zmień lokalizację roboczą…" : "Change working location…",
         () => chooseProject(owner, { win, tab, view }), !idle || !!settledAt);
-      if (edit && owner.threadMenu.handoff && !thread.fenced && !tied) action(section, pl ? "Kontynuuj na innym komputerze…" : "Continue on another machine…", async () => {
-        const { options } = await send("threadHandoff.options");
-        if (!writable()) return;
-        const target = chooseHandoff(win, title, options, pl);
-        if (target) await send("threadHandoff.start", target);
-      }, !idle);
+      if (edit && owner.threadMenu.handoff && !thread.fenced && !tied && !archivedAt &&
+          !catalog?.assignments?.some(a => a.helper && a.ref.threadId === threadId && a.ref.environmentId === owner.environmentId)) {
+        const reason = thread.subagentsWorking || thread.runningSubagentCount ? (pl ? "Podagenci pracują" : "Subagents are working") :
+          !idle || thread.handoffBlocked ? (pl ? "Wątek pracuje" : "Thread is busy") : "";
+        const label = pl ? "Przenieś na inny komputer" : "Move to another computer";
+        action(section, label + (reason ? " · " + reason : "…"), async () => {
+          await focusTab(win, tab);
+          if (!writable()) return;
+          const entry = sessions.get(view.id);
+          if (entry?.ready) push(entry, { type: "handoff" });
+          else view.pendingHandoff = true;
+        }, !!reason);
+      }
       separator();
     }
     const copy = action(section, pl ? "Kopiuj" : "Copy");

@@ -86,6 +86,7 @@ export function chooseSpace(state, item, onMoved) {
 function settings(state, disclosures) {
   const list = el("section", "", el("div", "row", el("h2", "grow", t("Manage Spaces", "Zarządzaj Spaces")),
     button(t("Create a Space", "Utwórz Space"), () => edit(), "primary", "add")));
+  const archived = el("details", "archived-spaces");
   for (const space of state.spaces) {
     const sources = searchable(state, space);
     const readers = space.visibleToOthers ? state.spaces.filter(s => s.id !== space.id && s.seesOthers) : [];
@@ -117,11 +118,16 @@ function settings(state, disclosures) {
       el("p", "", sources.length ? t("Also searches ", "Przeszukuje też ") + names(sources) : t("Searches only this Space", "Przeszukuje tylko ten Space")),
       el("p", "", readers.length ? t("Also searchable from ", "Można też przeszukiwać z ") + names(readers) : t("Hidden from other Spaces", "Niewidoczny z innych Spaces")));
     disclosures.set(space.id, details);
-    list.append(el("section", "item space-row",
+    (space.archived ? archived : list).append(el("section", "item space-row",
       el("div", "row wrap", el("div", "grow",
-        el("h3", "", space.name, space.archived ? t(" · Archived", " · W archiwum") : ""),
+        el("h3", "", space.name),
         space.description ? el("p", "truncate", space.description) : null, location), actions),
       details));
+  }
+  if (archived.childElementCount) {
+    archived.prepend(el("summary", "", t("Archived Spaces", "Zarchiwizowane Spaces") + ` (${archived.childElementCount})`));
+    disclosures.set(null, archived);
+    list.append(archived);
   }
   return list;
 }
@@ -200,8 +206,10 @@ function editReminder({ title, task, onlyNews, repeat, at, duringQuietHours }, c
   fields.at(-1).after(box.querySelector("[role=alert]"));
 }
 
+const noWatches = () => el("p", "muted", t("Ask Tet to remind you, do something regularly or keep an eye on something.",
+  "Poproś Teta o przypomnienie, o coś, co ma robić regularnie, albo żeby czegoś pilnował."));
+
 function reminderRows(rows) {
-  if (!rows.length) return [el("p", "muted", t("Ask Tet to remind you or to do something regularly.", "Poproś Teta o przypomnienie albo o coś, co ma robić regularnie."))];
   return rows.map(row => {
     const { id, title, task, onlyNews, repeat, status, risk } = row;
     const pause = status === "active";
@@ -215,11 +223,7 @@ function reminderRows(rows) {
         throw new Error(t("This reminder changed. Reopen Watches to see the latest version.",
           "Przypomnienie się zmieniło. Otwórz ponownie Obserwowane, żeby zobaczyć aktualną wersję."));
       }
-      if (!item.isConnected || updated.status === "cancelled") return;
-      const focused = item.contains(document.activeElement);
-      const [next] = reminderRows([updated]);
-      item.replaceWith(next);
-      if (focused) next.querySelector("button").focus();
+      replaceRow(item, updated, row => reminderRows([row])[0]);
     }
     const cancel = task ? t("Delete task", "Usuń zadanie") : t("Cancel reminder", "Usuń przypomnienie");
     const started = el("small", "muted");
@@ -325,17 +329,90 @@ async function settingsSections() {
   return [...(model?.providers ? [tetModel(model, params => request("tetModel", params))] : []), ...(hours?.start ? [quietHours(hours)] : []), ...(typeof background?.work === "boolean" ? [backgroundSettings(background)] : [])];
 }
 
-export async function showReminders() {
-  const [rows, settings] = await Promise.all([request("reminders"), settingsSections()]);
-  dialog(t("Watches", "Obserwowane"), ...reminderRows(rows), ...settings);
-}
-
 const watchStatus = {
   active: t("Active", "Aktywne"),
   paused: t("Paused", "Wstrzymane"),
   delivered: t("Delivered", "Dostarczone"),
   cancelled: t("Cancelled", "Anulowane"),
 };
+
+// Show the saved change in place. A cancelled row leaves with the dialog or the next refresh.
+function replaceRow(item, row, build) {
+  if (!item.isConnected || row.status === "cancelled") return;
+  const focused = item.contains(document.activeElement);
+  const next = build(row);
+  item.replaceWith(next);
+  if (focused) next.querySelector("button").focus();
+}
+
+function interval(minutes) {
+  const [unit, size, one] = minutes % 1440 === 0 ? ["day", 1440, t("every day", "codziennie")] :
+    minutes % 60 === 0 ? ["hour", 60, t("every hour", "co godzinę")] : ["minute", 1, t("every minute", "co minutę")];
+  const count = minutes / size;
+  return count === 1 ? one : t("every ", "co ") +
+    new Intl.NumberFormat(t("en", "pl"), { style: "unit", unit, unitDisplay: "long" }).format(count);
+}
+
+const watchProblems = {
+  source: t("This source is disconnected or was changed. Ask Tet to set up the watch again.",
+    "To źródło zostało odłączone albo zmienione. Poproś Teta o ustawienie obserwowania od nowa."),
+  background: t("Background work is off, so Tet is not checking this now. You can turn it on below.",
+    "Praca w tle jest wyłączona, więc Tet teraz tego nie sprawdza. Możesz ją włączyć poniżej."),
+  check: t("The last check failed. Tet will try again.", "Ostatnie sprawdzenie się nie udało. Tet spróbuje ponownie."),
+};
+const cancelWatch = t("Cancel watch", "Przestań obserwować");
+const cancelWatchTitle = t("Cancel watch?", "Przestać obserwować?");
+
+function monitorRow(row) {
+  const { id, title, source, everyMinutes, until, status, problem } = row;
+  const pause = status === "active";
+  async function change(action) {
+    let updated;
+    try { updated = await request("changeReminder", { id, action, revision: row.revision }); }
+    catch (error) {
+      if (error.status !== 409 && error.status !== 404) throw error;
+      throw new Error(t("This watch changed. Reopen Watches to see the latest version.",
+        "To się zmieniło. Otwórz ponownie Obserwowane, żeby zobaczyć aktualną wersję."));
+    }
+    replaceRow(item, updated, monitorRow);
+  }
+  const item = el("section", "item", el("h3", "", title),
+    el("small", "", [watchStatus[status], source, interval(everyMinutes),
+      until ? t("until ", "do ") + date(until) : t("until you cancel it", "do odwołania")].filter(Boolean).join(" · ")),
+    problem && el("p", "warning", watchProblems[problem]),
+    el("div", "row wrap",
+      // A paused watch cannot go on without the source it was agreed for.
+      (pause || problem !== "source") && button(pause ? t("Pause", "Wstrzymaj") : t("Resume", "Wznów"), () => change(pause ? "pause" : "resume")),
+      button(cancelWatch, () => confirm(cancelWatchTitle, [el("p", "", title)], cancelWatch, () => change("cancel"), true), "danger")));
+  return item;
+}
+
+function releaseRow(watch, name) {
+  const { id, status } = watch;
+  const change = async action => replaceRow(item, await request(action, { id }), row => releaseRow(row, name));
+  const pause = status === "active";
+  const item = el("section", "item", el("h3", "", name || watch.feedId, " · ", watchStatus[status] ?? status),
+    el("p", "", watch.agreement), el("small", "", watch.timing),
+    watch.lastCheckedAt && el("small", "", t("Last checked ", "Ostatnio sprawdzono ") + date(watch.lastCheckedAt)),
+    watch.risk && el("p", "warning", watch.risk),
+    el("div", "row wrap", button(t("Original message", "Oryginalna wiadomość"), () => request("openRef", { ref: watch.ref }), "accent"),
+      (pause || status === "paused") && button(pause ? t("Pause", "Wstrzymaj") : t("Resume", "Wznów"), () => change(pause ? "pause" : "resume")),
+      (pause || status === "paused") && button(cancelWatch, () => confirm(cancelWatchTitle, [el("p", "", watch.agreement)],
+        cancelWatch, () => change("cancel"), true), "danger")));
+  return item;
+}
+
+export async function showReminders() {
+  const [reminders, watches, settings] = await Promise.all([request("reminders"),
+    // A home that predates this request has only reminders to show.
+    request("watches").catch(error => {
+      if (error.status !== 400 && error.status !== 403) throw error;
+      return { monitors: [], releases: [] };
+    }), settingsSections()]);
+  const rows = [...reminderRows(reminders), ...watches.monitors.map(monitorRow),
+    ...watches.releases.map(row => releaseRow(row, row.source))];
+  dialog(t("Watches", "Obserwowane"), ...(rows.length ? rows : [noWatches()]), ...settings);
+}
 
 function helperRow(state, helper) {
   const { name, version, grants, enabled, microagents, deletionRequested } = helper;
@@ -369,24 +446,11 @@ function helperRow(state, helper) {
 }
 
 function watches(state) {
+  const rows = [...reminderRows(state.reminders ?? []), ...(state.monitors ?? []).map(monitorRow)];
   const list = el("section", "", el("h2", "", t("Watches", "Obserwowane")), ...notifications(state),
-    ...reminderRows(state.reminders ?? []));
+    ...(rows.length || state.watches.length ? rows : [noWatches()]));
   if (state.feeds.length && !state.watches.length) list.append(el("p", "muted", t("To watch a release, choose the bell below a message.", "Aby obserwować wydanie, wybierz dzwonek pod wiadomością.")));
-  for (const watch of state.watches) {
-    const id = watch.id;
-    const actions = el("div", "row wrap", button(t("Original message", "Oryginalna wiadomość"), () => request("openRef", { ref: watch.ref }), "accent"));
-    if (watch.status === "active" || watch.status === "paused") {
-      const pause = watch.status === "active";
-      actions.append(button(pause ? t("Pause", "Wstrzymaj") : t("Resume", "Wznów"), () => request(pause ? "pause" : "resume", { id })),
-        button(t("Cancel watch", "Przestań obserwować"), () => confirm(t("Cancel watch?", "Przestać obserwować?"), [el("p", "", watch.agreement)],
-          t("Cancel watch", "Przestań obserwować"), () => request("cancel", { id }), true), "danger"));
-    }
-    const feed = state.feeds.find(f => f.id === watch.feedId);
-    list.append(el("section", "item", el("h3", "", feed?.name || watch.feedId, " · ", watchStatus[watch.status] ?? watch.status),
-      el("p", "", watch.agreement), el("small", "", watch.timing),
-      watch.lastCheckedAt && el("small", "", t("Last checked ", "Ostatnio sprawdzono ") + date(watch.lastCheckedAt)),
-      watch.risk && el("p", "warning", watch.risk), actions));
-  }
+  list.append(...state.watches.map(watch => releaseRow(watch, state.feeds.find(f => f.id === watch.feedId)?.name)));
   const custom = state.helpers?.filter(h => h.grants);
   if (custom?.length) list.append(el("h2", "", t("Helpers", "Narzędzia pomocnicze")), ...custom.map(h => helperRow(state, h)));
   const release = state.helpers?.find(h => h.name === "compare_releases");

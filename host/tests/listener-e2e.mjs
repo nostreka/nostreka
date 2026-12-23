@@ -134,8 +134,11 @@ try {
   // The grant the owner's browser uses, a web tab's grant and Tet's tools grant.
   async function grant(device, service, extra = {}) {
     const id = opaque(), secret = opaque(), hostToken = opaque(), token = opaque();
-    const purpose = `fleet/1/route/${id}/${operator.id}/${device}/${service}`;
+    const session = service === "manage" && extra.web !== undefined;
+    const prefix = session ? "extension/fleet/1/session-manage" : "fleet/1/route";
+    const purpose = `${prefix}/${id}/${operator.id}/${device}/${service}`;
     const route = { id, host: operator.id, device, service, hostAuth: digest(hostToken), deviceAuth: digest(token),
+      ...(session && { sessionManage: 1 }),
       deviceBox: opaque(96), hostBox: await seal(owner.id, ownerCredentials, { id: operator.id, publicKey: operatorCredentials.publicKey },
         purpose + "/host", { secret, token: hostToken, ...extra }) };
     return { route, device: { id, host: operator.id, device, service, side: "device", mode: "control", origin: srv.origin,
@@ -149,7 +152,8 @@ try {
   const phone = await Connect.begin(srv.origin, "Phone");
   await post("identify", srv.token(), { id: phone.id });
   const tab = await grant(phone.id, "host", { web: true });
-  await post("approve", ownerCredentials.access, { id: phone.id, routes: [tab.route] });
+  const admin = await grant(phone.id, "manage", { web: true });
+  await post("approve", ownerCredentials.access, { id: phone.id, session: true, routes: [tab.route, admin.route] });
   // Tet shares a Space's guidance with this host, which calls the home as a device.
   const guide = { id: opaque(), secret: opaque(), hostToken: opaque(), token: opaque() };
   const scope = { access: "use", homeEnvironmentId: "tet-home", spaceId: "personal", environmentId,
@@ -175,14 +179,10 @@ try {
   const control = await attachControl(srv.origin, await post("/v2/attach", ownerCredentials.access), {});
   cleanups.push(() => control.close());
   const replies = new Map();
-  let closed;
   const open = (route = browser.device, via = control) => new Promise((resolve, reject) => {
     const channel = via.open(route, {
       Peer, onopen: () => resolve(channel),
-      onclose: (code, reason) => {
-        if (route === browser.device) closed = { code, reason };
-        reject(new Error("closed " + code + " " + reason));
-      },
+      onclose: (code, reason) => reject(new Error("closed " + code + " " + reason)),
     });
     channel.onmessage = message => replies.get(message.id ?? message.request)?.(message);
   });
@@ -206,7 +206,6 @@ try {
     const exit = new Promise(resolve => visitor.once("exit", resolve));
     visitor.kill();
     await exit;
-    closed = null;
   } else {
     step("local browser attach across versions");
     const { attach } = await import(pathToFileURL(join(staged, "web/host.mjs")));
@@ -323,9 +322,12 @@ try {
   assert.equal((await call(channel, { id: 14, fetch: { method: "GET", path: "/api/auth/session", headers: {} } })).status, 200);
 
   step("revocation");
+  // An offline refusal while waiting for the listener must not count as this channel's close.
+  let closed;
+  channel.onclose = code => { closed = code; };
   await post("revoke", ownerCredentials.access, { id });
   await waitFor(async () => closed, "the channel to close");
-  assert.equal(closed.code, 4003);
+  assert.equal(closed, 4003);
   await waitFor(async () => (await sessions()).length === 0, "the session to be revoked");
 
   // A Fleet lock must retire an in-use management channel even while the server grant still exists.
@@ -357,7 +359,9 @@ try {
   await waitFor(async () => !(await sessions()).some(s => s.scopes.includes("providers:manage")), "management logout");
 
   step("web page");
-  const phoneControl = await attachControl(srv.origin, await post("/v2/attach", phone.credentials().access), {});
+  const webControl = async () => attachControl(srv.origin, await post("/v2/attach", phone.credentials().access),
+    { web: true, sessionManage: 1 });
+  const phoneControl = await webControl();
   cleanups.push(() => phoneControl.close());
   const page = await waitFor(() => open(tab.device, phoneControl), "the web grant's channel", 60_000);
   const navigation = await call(page, { request: 1, action: "navigation" });
@@ -365,6 +369,31 @@ try {
   assert.equal(navigation.value.environments[0].environmentId, environmentId);
 
   assert.notEqual((await call(page, { request: 2, action: "getHostSettings" })).status, 200);
+
+  // A second tab with the same grant must not inherit or replay the first tab's sign-in window.
+  step("owner session management");
+  const otherControl = await webControl();
+  cleanups.push(() => otherControl.close());
+  const first = await waitFor(() => open(admin.device, phoneControl), "first management tab");
+  const second = await waitFor(() => open(admin.device, otherControl), "second management tab");
+  const ask = (ch, method, proof) => call(ch, { id: ++sequence, method, proof,
+    input: method === "provider.auth.subscribe" ? { instanceId } : {} });
+  const { challenge } = (await ask(first, "capabilities")).value;
+  assert.ok(challenge && challenge !== (await ask(second, "capabilities")).value.challenge);
+  assert.equal((await ask(first, "provider.auth.subscribe")).code, "passphrase");
+  const until = Date.now() + 60_000;
+  const purpose = `fleet/1/critical/${admin.route.id}/${operator.id}/${phone.id}/manage/${challenge}`;
+  const proof = await owner.wrap({ id: operator.id, publicKey: operatorCredentials.publicKey }, purpose, { until });
+  assert.equal((await ask(first, "capabilities", proof)).value.criticalUntil, until);
+  assert.ok((await ask(first, "provider.auth.subscribe")).value);
+  assert.ok((await ask(second, "capabilities", proof)).error);
+  assert.equal((await ask(second, "provider.auth.subscribe")).code, "passphrase");
+  first.close();
+  assert.ok((await ask(second, "getHostSettings")).value);
+  await post("revoke", ownerCredentials.access, { id: admin.route.id });
+  await waitFor(async () => !second.active && !(await sessions()).some(s => s.scopes.includes("providers:manage")),
+    "last management tab and engine session to close");
+  assert.ok(page.active);
 
   step("Tet work");
   const guidance = Promise.withResolvers();
@@ -387,6 +416,22 @@ try {
   if (own) {
     step("guidance");
     await Promise.race([guidance.promise, delay(30_000).then(() => { throw new Error("No guidance channel"); })]);
+  } else {
+    // A listener crash must not leave a usable management session behind when the same grant reconnects.
+    step("restart with an open session grant");
+    const restored = await grant(phone.id, "manage", { web: true });
+    await post("grant", ownerCredentials.access, restored.route);
+    const beforeCrash = await waitFor(() => open(restored.device, phoneControl), "management before restart");
+    assert.ok((await ask(beforeCrash, "capabilities")).value.challenge);
+    const previous = (await sessions()).find(s => s.scopes.includes("providers:manage")).sessionId;
+    const exited = new Promise(resolve => listener.once("exit", resolve));
+    listener.kill("SIGKILL");
+    await exited;
+    listen("owner");
+    await waitFor(async () => !beforeCrash.active && !(await sessions()).some(s => s.sessionId === previous),
+      "orphaned management session to retire");
+    const reopened = await waitFor(() => open(restored.device, phoneControl), "management after restart");
+    assert.equal((await ask(reopened, "provider.auth.subscribe")).code, "passphrase");
   }
   console.error("✓ listener end to end");
 } finally {

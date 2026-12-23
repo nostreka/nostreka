@@ -20,7 +20,7 @@ import { serveContact } from "../web/channel.mjs";
 // Memory reads the person's own threads on each work host as a reader in `readers`. With `db` the home
 // remembers each reader's grant, so a host asleep after a restart still reports a gap and keeps its vectors.
 export function workHosts(file, home, changed, tet, people, onImportGrants, onStorageEvent, connectRoutes = routes,
-  { readers = new Map(), db, jobSettled, onStatus, notifications } = {}) {
+  { readers = new Map(), db, observeHandoffs, jobSettled, onStatus, notifications } = {}) {
   const targets = new Map();
   let routingHostVersion = 0;
   // Storage-only and remote storage hosts live in their own registry and NEVER appear in workHosts.list().
@@ -101,7 +101,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
   const expiry = 30 * 86_400_000;
   function reader({ environmentId, routeId, name, seen = Date.now() }) {
     const call = (action, fields) => current.target ? invoke(current.target, action, fields) : fail(503, name + " is offline.");
-    const current = { environmentId, routeId, name, seen, connect: true, ready: false, config: null, target: null,
+    const current = { environmentId, routeId, name, seen, observeHandoffs, connect: true, ready: false, config: null, target: null,
       // A host unseen for 30 days counts as revoked, so the index deletes its vectors on its next sync.
       get denied() { return !current.ready && current.seen < Date.now() - expiry; },
       client: { threads: {

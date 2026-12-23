@@ -308,7 +308,7 @@ impl Control {
         tokio::spawn(async move { timers.timers().await });
         tokio::spawn(control.clone().relay_writer());
 
-        control.send(&json!({ "ticket": ticket, "wire": 2, "services": services }));
+        control.send(&json!({ "ticket": ticket, "wire": 2, "services": services, "sessionManage": 1 }));
         let auth = control.clone();
         tokio::spawn(async move {
             tokio::select! {

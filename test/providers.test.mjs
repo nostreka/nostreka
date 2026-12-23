@@ -90,6 +90,38 @@ test("local and remote provider panels use the same narrow operations", async ()
   }
 });
 
+// The deadline must stop a pending sign-in and further auth calls without locking ordinary settings or desktop grants.
+test("session sign-in ends at minute 30 even if the owner sends a later deadline", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const calls = [], input = { instanceId: "test" };
+  const client = {
+    async rpc(method) {
+      if (method === "server.getConfig") return { providers: [] };
+      calls.push(method);
+      return { ...input, flowId: "pending", phase: "waiting" };
+    },
+    async close() {},
+  };
+  const duration = 30 * 60_000;
+  const manager = providerManager(client, null, false, false, async () => Date.now() + 2 * duration);
+  const denied = { code: "passphrase" };
+  await assert.rejects(manager.request("provider.auth.start", input), denied);
+  await assert.rejects(manager.request("server.acceptAcpRegistryUrlAuth", {}), denied);
+  const { criticalUntil } = await manager.request("capabilities", {}, "proof");
+  assert.equal(criticalUntil, Date.now() + duration);
+  t.mock.timers.tick(duration - 1);
+  await manager.request("provider.auth.start", input);
+  await assert.rejects(manager.request("capabilities", {}, "proof"));
+  t.mock.timers.tick(1);
+  assert.deepEqual(calls, ["provider.auth.start", "provider.auth.cancel"]);
+  await assert.rejects(manager.request("provider.auth.logout", input), denied);
+  assert.deepEqual(await manager.request("listProviders"), []);
+  await manager.close();
+  const desktop = providerManager(client, null);
+  assert.equal((await desktop.request("provider.auth.start", input)).phase, "waiting");
+  await desktop.close();
+});
+
 // A slow update must survive another request timing out, and closing the panel must still settle pending work.
 test("remote management isolates timeouts from long operations", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -310,4 +342,28 @@ test("management adapts install progress, ACP, accounts, Codex resets and MCP si
   provider.applicationOnly = true;
   await assert.rejects(request("removeProviderInstance", { instanceId }));
   await assert.rejects(request("provider.consumeResetCredit", { instanceId }));
+});
+
+// New days start the engine's own cleanup. Running another would report "nothing removed" after files were deleted.
+test("a cleanup with new days reports the run that removed things, and old engines offer no preview", async () => {
+  const saved = { worktreeAfterDays: null, logsAfterDays: 14 }, calls = [], capabilities = {};
+  const report = (offset, bytesFreed) => ({ startedAt: new Date(Date.now() + offset).toISOString(), bytesFreed });
+  const { request } = providerManager({
+    async rpc(method, input) {
+      calls.push(method);
+      if (method === "server.getSettings") return { storageCleanup: saved };
+      if (method === "server.getConfig") return { environment: { capabilities } };
+      if (method === "server.updateSettings") Object.assign(saved, input.patch.storageCleanup);
+      return report(0, 0);
+    },
+    async *subscribe() { yield null; yield report(-60_000, 1); yield report(1000, 2); },
+  });
+  const storageCleanup = { worktreeAfterDays: 30, logsAfterDays: 14 };
+  assert.equal((await request("server.runStorageCleanup", { storageCleanup })).bytesFreed, 2);
+  assert.ok(!calls.includes("server.runStorageCleanup"));
+  await request("server.runStorageCleanup", { storageCleanup });
+  assert.equal(calls.at(-1), "server.runStorageCleanup");
+  assert.ok(!(await request("capabilities")).methods.includes("server.previewStorageCleanup"));
+  capabilities.storageCleanupPreview = true;
+  assert.ok((await request("capabilities")).methods.includes("server.previewStorageCleanup"));
 });

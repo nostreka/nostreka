@@ -9,25 +9,25 @@ export function geckoViewer(send) {
     port = packet = null;
     pending.clear();
   }
-  function request(epoch, command, id) {
+  function request(epoch, command, id, bytes) {
     const wire = ++next;
     if (id !== undefined) pending.set(wire, id);
-    send({ type: "gecko", epoch, id: wire, command });
+    send({ type: "gecko", epoch, id: wire, command, ...(bytes && { base64: new Uint8Array(bytes).toBase64() }) });
   }
-  function attach(target, epoch, interactive) {
+  function attach(target, epoch, interactive, uploads) {
     detach();
     const { port1, port2 } = new MessageChannel();
     port = port1;
     port.onmessage = ({ data }) => {
       if (port !== port1) return;
-      const { id, command } = data ?? {};
+      const { id, command, bytes } = data ?? {};
       if (!Number.isSafeInteger(id) || id < 1 || typeof command?.op !== "string" || command.op === "profile" ||
           !interactive && !(command.op === "attach" || command.op === "sync" && !command.scroll)) {
         return port.postMessage({ id, error: "refused" });
       }
-      request(epoch, command, id);
+      request(epoch, command, id, bytes instanceof ArrayBuffer && command.op === "upload" ? bytes : undefined);
     };
-    target.postMessage({ type: "remote-tabs", interactive }, "*", [port2]);
+    target.postMessage({ type: "remote-tabs", interactive, ...(uploads && { uploads }) }, "*", [port2]);
   }
   function expire(wire) {
     if (packet?.wire === wire) packet = null;

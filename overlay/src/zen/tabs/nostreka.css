@@ -57,6 +57,19 @@
   margin-inline-end: 5px;
   white-space: nowrap;
 }
+.tabbrowser-tab .nostreka-commands {
+  font: 550 11px/1.5 NostrekaInter, system-ui;
+  color: inherit;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  border: none;
+  border-radius: 6px;
+  padding: 2px 6px;
+  margin-inline: 5px 20px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.tabbrowser-tab .nostreka-commands:hover { background: color-mix(in srgb, currentColor 17%, transparent); }
+:root:not([zen-sidebar-expanded=true]) .tabbrowser-tab .nostreka-commands { display: none; }
 
 .tabbrowser-tab[nostreka-status] {
   &:not([nostreka-thread-tab],[nostreka-helper]) .tab-close-button {

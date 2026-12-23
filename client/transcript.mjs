@@ -448,6 +448,11 @@ function runActivity({ thread, turnItems }, run) {
   return run?.resourceWaitReason ?? run?.status;
 }
 
+function fromOthers(row, message, subject) {
+  return row.agent || !!message?.context?.guest ||
+    (!row.scheduled && !!message?.senderSubject && message.senderSubject !== subject);
+}
+
 export function transcript(projection, environmentId, subject) {
   const { thread, runs } = projection;
   const byId = new Map(projection.messages.filter(message => message.threadId === thread.id)
@@ -459,6 +464,8 @@ export function transcript(projection, environmentId, subject) {
   const attempts = supersededWork(projection);
   const forks = forkableRuns(projection);
   const checkpoints = new Map(projection.checkpoints?.map(checkpoint => [checkpoint.id, checkpoint]));
+  const activeRuns = new Set(runs.filter(r => activeRunStatuses.has(r.status)).map(r => r.id));
+  const interim = new Set();
   const documents = new Map();
   const seen = new Set();
   const replies = new Set();
@@ -494,6 +501,9 @@ export function transcript(projection, environmentId, subject) {
         if (folds.has(item)) visible.fold = folds.get(item);
         if (attempts.has(item)) visible.attempt = attempts.get(item);
       }
+      // Until the turn ends, only a marked answer is known not to become part of its work.
+      if (activeRuns.has(item.runId) && item.delivery !== "async" && !["final_answer", "partial_answer"].includes(item.phase))
+        interim.add(visible);
       if (item.runId && forks.get(item.runId) === item.messageId) visible.forkRunId = item.runId;
       timeline.push(visible);
       continue;
@@ -587,6 +597,9 @@ export function transcript(projection, environmentId, subject) {
       groups = [];
       if (row.role === "user" && !row.agent && row.ref.threadId === thread.id && failed.has(row.id)) row.failed = true;
       if (queued) row.queuedRunId = queued.id;
+      else if (row.ref.threadId === thread.id && !row.streaming && !row.fold && !row.attempt &&
+          (row.role === "assistant" ? !interim.has(row) : row.role === "user" && fromOthers(row, byId.get(row.id), subject)))
+        row.incoming = true;
       messages.push(row);
     }
   }

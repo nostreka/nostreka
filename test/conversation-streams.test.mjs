@@ -68,6 +68,35 @@ test("resume replays into the matching projection and recovers a missing delta",
   assert.equal(inputs[4].afterSequence, undefined);
 });
 
+// Work commentary, the person's own words or a scheduled prompt must never count as new messages after a visit.
+test("only finished answers and other people's messages count as new", { timeout: 3000 }, async t => {
+  const painted = Promise.withResolvers();
+  const minute = n => new Date(Date.parse(at) + n * 60_000).toISOString();
+  const runs = [{ id: "done", status: "completed", startedAt: minute(1), completedAt: minute(4) }, { id: "live", status: "running", startedAt: minute(6) }]
+    .map(run => ({ ...run, threadId: "thread" }));
+  const messages = [["ask", "user", { senderSubject: "me" }], ["note", "assistant", { runId: "done" }], ["answer", "assistant", { runId: "done" }],
+    ["colleague", "user", { senderSubject: "ola" }], ["scheduled", "user", { senderSubject: "ola", scheduledTaskId: "task" }], ["interim", "assistant", { runId: "live" }]]
+    .map(([id, role, rest], i) => ({ id, role, threadId: "thread", createdAt: minute(i + 1), text: id, attachments: [],
+      createdBy: role === "user" ? "user" : "agent", streaming: false, ...rest }));
+  const visibleTurnItems = messages.filter(m => m.runId).map(m => ({ visibility: "local", sourceThreadId: "thread", sourceItemId: "item-" + m.id,
+    item: { id: "item-" + m.id, type: "assistant_message", threadId: "thread", messageId: m.id, runId: m.runId, status: "completed", text: m.text,
+      startedAt: m.createdAt, completedAt: m.createdAt, updatedAt: m.createdAt } }));
+  const { projection } = snapshot("", 1);
+  Object.assign(projection, { runs, messages, visibleTurnItems, turnItems: visibleTurnItems.map(row => row.item) });
+  projection.thread.personalStates = { me: { lastVisitedAt: at } };
+  const client = { async *subscribe(tag, input, { signal }) {
+    yield { kind: "snapshot", snapshotSequence: 1, projection };
+    yield sync;
+    await new Promise(resolve => signal.addEventListener("abort", resolve));
+  } };
+  const config = { settings: {}, environment: { capabilities: { threadVisitedTracking: true } } };
+  const stream = follow({ ...host, config, person: { subject: "me", expiresAt: "2999-01-01" }, client }, "thread", undefined, painted.resolve);
+  t.after(() => stream.stop());
+  const { messages: shown, reading } = await painted.promise;
+  assert.equal(reading.since, Date.parse(at));
+  assert.deepEqual(shown.filter(m => m.incoming).map(m => m.id), ["answer", "colleague"]);
+});
+
 // Repository metadata can arrive ahead of a thread edit and must never erase the catalog or trigger a full read.
 test("a single active snapshot survives metadata enrichment while the archive loads", { timeout: 3000 }, async t => {
   const archive = Promise.withResolvers(), edited = Promise.withResolvers();

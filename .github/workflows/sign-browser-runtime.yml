@@ -12,7 +12,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     environment: release
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -25,10 +25,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$GITHUB_SHA" = "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
-          build=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA" \
-            --jq '.workflow_runs | max_by(.run_number) | select(.conclusion == "success") | .run_number')
-          test "$build" -gt 0
+          # Later merges may land on main while this waits. A new push has no run for a few seconds.
+          while :; do
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA" \
+              --jq '.workflow_runs | max_by(.run_number) | "\(.run_number) \(.status) \(.conclusion)"')
+            read -r build status conclusion <<<"$run"
+            [ "$status" != completed ] || break
+            echo "Waiting for push CI on main ($status)..."
+            sleep 10
+          done
+          [ "$conclusion" = success ] || { echo "Push CI on main for $GITHUB_SHA ended with $conclusion." >&2; exit 1; }
           echo "AI_BUILD=$build" >> "$GITHUB_ENV"
           node --input-type=module <<'JS'
           import { download } from "./browser/runtime.mjs";

@@ -25,6 +25,30 @@ export function packet(meta, bytes = Buffer.alloc(0)) {
   return output;
 }
 
+// A piece of a file on its way up to a page. Its request travels in the binary
+// lane like a reply with pixels, so it never holds up the input next to it.
+export const uploadChunk = 64 * 1024;
+const maximumRequest = 8 + 4096 + uploadChunk;
+
+// Put the pieces of one packet together. Returns it once it is complete.
+function collect(entry, bytes, limit) {
+  if (!entry.bytes) {
+    const size = bytes.length < 8 ? 0 : 4 + new DataView(bytes.buffer, bytes.byteOffset).getUint32(0);
+    if (size < 8 || size > limit) throw new Error("Invalid Browser packet.");
+    entry.bytes = Buffer.allocUnsafe(size);
+    entry.offset = 0;
+  }
+  if (entry.offset + bytes.length > entry.bytes.length) throw new Error("Invalid Browser packet.");
+  entry.bytes.set(bytes, entry.offset);
+  entry.offset += bytes.length;
+  if (entry.offset < entry.bytes.length) return;
+  const end = 8 + entry.bytes.readUInt32BE(4);
+  if (end > entry.bytes.length) throw new Error("Invalid Browser packet.");
+  const meta = JSON.parse(entry.bytes.toString("utf8", 8, end));
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) throw new Error("Invalid Browser packet.");
+  return { meta, bytes: entry.bytes.subarray(end) };
+}
+
 export function browserClient(channel, current = () => channel.active) {
   const waiting = new Map(), listeners = new Set();
   let buffered = 0, closed = false;
@@ -49,25 +73,25 @@ export function browserClient(channel, current = () => channel.active) {
   channel.onbinary = (id, bytes) => {
     const entry = waiting.get(id);
     if (!current() || !entry || !bytes.length || bytes.length > chunk) return channel.close();
-    if (!entry.bytes) {
-      const size = bytes.length < 8 ? 0 : 4 + new DataView(bytes.buffer, bytes.byteOffset).getUint32(0);
-      if (size < 8 || size + buffered > maximumPacket) return channel.close();
-      buffered += size;
-      entry.bytes = Buffer.allocUnsafe(size);
-    }
-    if (entry.offset + bytes.length > entry.bytes.length) return channel.close();
-    entry.bytes.set(bytes, entry.offset);
-    entry.offset += bytes.length;
-    if (entry.offset < entry.bytes.length) return;
     try {
-      const end = 8 + entry.bytes.readUInt32BE(4);
-      if (end > entry.bytes.length) return channel.close();
-      const meta = JSON.parse(entry.bytes.toString("utf8", 8, end));
-      if (!meta || typeof meta !== "object" || Array.isArray(meta)) return channel.close();
-      entry.finish({ meta, bytes: entry.bytes.subarray(end) });
+      const first = !entry.bytes;
+      const reply = collect(entry, bytes, maximumPacket - buffered);
+      if (first) buffered += entry.bytes.length;
+      if (reply) entry.finish(reply);
     } catch { channel.close(); }
   };
-  function call(body, id = randomUUID()) {
+  // One whole packet after another. A short one must not overtake the end of
+  // the previous one, because the worker takes a file strictly in order.
+  let sending = Promise.resolve();
+  function sendPacket(id, request) {
+    const sent = sending.then(async () => {
+      for (let at = 0; at < request.length; at += chunk) await channel.sendBinary(id, request.subarray(at, at + chunk));
+    });
+    sending = sent.catch(() => {});
+    return sent;
+  }
+  // Send bytes only to a Browser that announced uploads. Earlier ones close the channel.
+  function call(body, id = randomUUID(), bytes) {
     if (closed || !current() || !channel.active || waiting.size >= 24 || !validRequest(id) || waiting.has(id)) {
       return Promise.reject(new Error("Browser unavailable."));
     }
@@ -83,8 +107,8 @@ export function browserClient(channel, current = () => channel.active) {
         if (result && current() && !closed) resolve(result);
         else reject(new Error("Browser request outcome unknown."));
       }
-      waiting.set(id, { offset: 0, finish });
-      channel.send({ id, body }).catch(() => { finish(); channel.close(); });
+      waiting.set(id, { finish });
+      (bytes ? sendPacket(id, packet(body, bytes)) : channel.send({ id, body })).catch(() => { finish(); channel.close(); });
     });
   }
   return {
@@ -101,7 +125,7 @@ export function browserClient(channel, current = () => channel.active) {
 }
 
 export function serveBrowser(channel, current, handle, disconnect) {
-  const pending = new Set();
+  const pending = new Set(), arriving = new Map();
   let buffered = 0, ended = false;
   const live = () => !ended && channel.active && current();
   const prior = channel.onclose;
@@ -110,17 +134,27 @@ export function serveBrowser(channel, current, handle, disconnect) {
     disconnect();
     prior?.(code);
   };
-  channel.onbinary = () => channel.close();
-  channel.onmessage = message => {
-    const { id, body } = message ?? {};
+  channel.onbinary = (id, piece) => {
+    try {
+      if (!live() || !arriving.has(id) && arriving.size >= 8) return channel.close();
+      const entry = arriving.get(id) ?? {};
+      arriving.set(id, entry);
+      const request = collect(entry, piece, maximumRequest);
+      if (!request) return;
+      arriving.delete(id);
+      accept(id, request.meta, request.bytes);
+    } catch { channel.close(); }
+  };
+  channel.onmessage = message => accept(message?.id, message?.body);
+  function accept(id, body, bytes) {
     if (!live() || !validRequest(id) || pending.has(id) || pending.size >= 32 ||
         !body || typeof body.op !== "string" || Buffer.byteLength(JSON.stringify(body)) > 120 * 1024)
       return channel.close();
     pending.add(id);
-    void respond(id, body).catch(() => channel.close()).finally(() => pending.delete(id));
-  };
-  async function respond(id, body) {
-    const result = await handle(body, id);
+    void respond(id, body, bytes).catch(() => channel.close()).finally(() => pending.delete(id));
+  }
+  async function respond(id, body, bytes) {
+    const result = await handle(body, id, bytes);
     if (!live()) return;
     if (result.valid && !result.valid()) result.meta = { refused: "revoked" };
     const { meta } = result;

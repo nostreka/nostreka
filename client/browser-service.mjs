@@ -20,7 +20,8 @@ export async function closeRemoteTab(service, descriptor, environment) {
   if (!meta.closed) fail(409, "Could not close the remote tab.");
 }
 
-const maxOutstanding = 4;
+// Two of these can wait on the host for the page to change.
+const maxOutstanding = 6;
 const backlog = 8 * 1024 * 1024;
 
 // Adapt the direct Browser channel to the existing sandboxed Gecko viewer.

@@ -26,7 +26,7 @@ const browserPanes = {
       "spellCheck", "downloads", "applications", "importBrowserData", "profiles", "backup", "updates"],
   },
   appearance: {
-    l10nId: "preferences-appearance-header", iconSrc: icons + "palette.svg", module: groupsModule,
+    l10nId: "nostreka-appearance-section", iconSrc: icons + "palette.svg", module: groupsModule,
     groupIds: ["appearance", "browserTheme", "nostrekaMods", "nostrekaSidebar", "nostrekaBackdrop", "browserIconEntry",
       "windowDensity", "zoom", "fonts", "contrast"],
   },
@@ -36,7 +36,8 @@ const browserPanes = {
   },
   passwordsAutofill: { l10nId: "nostreka-passwords-section" },
   permissionsData: { l10nId: "nostreka-sites-section" },
-  search: { module: groupsModule },
+  search: { l10nId: "nostreka-search-section", module: groupsModule },
+  privacy: { l10nId: "nostreka-privacy-section" },
   advanced: {
     l10nId: "nostreka-advanced-section", iconSrc: icons + "sliders.svg", module: groupsModule,
     groupIds: ["keyboardAndScrolling", "motionAndLink", "media", "performance", "nostrekaWindow", "recommendations"],
@@ -52,11 +53,11 @@ const moved = { sync: "general", home: "general", downloads: "general", language
   accessibility: "appearance" };
 
 const navigation = [
-  [null, { general: "nostreka-general", appearance: "pane-appearance-title", shortcuts: "nostreka-shortcuts" }],
+  [null, { general: "nostreka-general", appearance: "nostreka-appearance", shortcuts: "nostreka-shortcuts" }],
   ["AI", { providers: "sparkles", usage: "selectable/stats-chart", models: "selectable/layers", guidance: "selectable/book",
     integrations: "link", mcp: "developer", scheduled: "history" }],
   ["nostreka-computers", { fleet: "network", computer: "screen", storage: "persistent-storage" }],
-  ["nostreka-browsing", { tabsBrowsing: "nostreka-tabs", search: "pane-search-title2", privacy: "nostreka-privacy",
+  ["nostreka-browsing", { tabsBrowsing: "nostreka-tabs", search: "nostreka-search", privacy: "nostreka-privacy",
     passwordsAutofill: "nostreka-passwords", permissionsData: "nostreka-sites", advanced: "nostreka-advanced",
     experimental: "settings-pane-labs-title2" }],
 ];

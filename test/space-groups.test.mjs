@@ -107,7 +107,7 @@ test("dissolving a folded split clears hidden pages and TabSelect skips unnecess
   const src = readFileSync(new URL("../overlay/src/zen/urlbar/NostrekaConversations.sys.mjs", import.meta.url), "utf8")
     .replace(/^import [\s\S]*?;$/gm, "").replace(/^export /gm, "");
   const { installConversations } = runInNewContext(src + "\n({ installConversations })", {
-    groupOpenThreads, spaceFoldSummary, waitingCount, waitingAction() {}, matchesShortcut: () => false, shortcutTooltip() {},
+    pl: false, t: en => en, groupOpenThreads, spaceFoldSummary, waitingCount, waitingAction() {}, matchesShortcut: () => false, shortcutTooltip() {},
   });
 
   function mkEl(tag, cls = "") {

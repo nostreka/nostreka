@@ -1,0 +1,401 @@
+diff --git a/prefs/firefox/multilingual.yaml b/prefs/firefox/multilingual.yaml
+--- a/prefs/firefox/multilingual.yaml
++++ b/prefs/firefox/multilingual.yaml
+@@ -4,3 +4,7 @@
+ 
+ - name: intl.multilingual.downloadEnabled
+   value: false
++
++# Empty follows the system. People choose in Settings.
++- name: intl.locale.requested
++  value: ""
+diff --git a/locales/pl/browser/browser/preferences/zen-preferences.ftl b/locales/pl/browser/browser/preferences/zen-preferences.ftl
+index 033a79b..1ca3d42 100644
+--- a/locales/pl/browser/browser/preferences/zen-preferences.ftl
++++ b/locales/pl/browser/browser/preferences/zen-preferences.ftl
+@@ -129,20 +129,20 @@ zen-vertical-tabs-dont-expand-tabs-by-default = Nie rozwijaj domyślnie kart
+ zen-vertical-tabs-expand-tabs-on-hover = Rozwijaj karty po najechaniu kursorem (nie działa w trybie kompaktowym)
+ zen-vertical-tabs-expand-tabs-header = Jak rozwinąć karty
+ zen-vertical-tabs-expand-tabs-description = Wybierz sposób rozwijania kart na panelu bocznym
+-zen-theme-marketplace-header = Modyfikacje Zen
++zen-theme-marketplace-header = Dodatki wyglądu
+ zen-theme-disable-all-enabled = 
+     .title = Wyłącz wszystkie modyfikacje
+ zen-theme-disable-all-disabled = 
+     .title = Włącz wszystkie modyfikacje
+-zen-theme-marketplace-description = Znajdź i zainstaluj modyfikacje ze sklepu.
++zen-theme-marketplace-description = Zainstaluj dodatki z zewnętrznego katalogu Zena albo zaimportuj je z pliku.
+ zen-theme-marketplace-remove-button = 
+     .label = Usuń modyfikację
+ zen-theme-marketplace-check-for-updates-button = 
+     .label = Sprawdź dostępność aktualizacji
+ zen-theme-marketplace-import-button = 
+     .label = Importuj modyfikacje
+-zen-theme-marketplace-export-button = 
+-    .label = Eksportuj modyfikacje
++zen-theme-marketplace-export-button =
++    .label = Eksportuj dodatki
+ zen-theme-marketplace-import-success = Modyfikacje zaimportowane poprawnie
+ zen-theme-marketplace-import-failure = Pojawił się błąd podczas importu modyfikacji
+ zen-theme-marketplace-export-success = Modyfikacje wyeksportowane poprawnie
+@@ -161,11 +161,11 @@ zen-theme-marketplace-dropdown-default-label =
+     .label = Brak
+ zen-theme-marketplace-input-default-placeholder = 
+     .placeholder = Wpisz coś...
+-pane-zen-marketplace-title = Modyfikacje Zen
++pane-zen-marketplace-title = Dodatki wyglądu
+ zen-preferences-open-zen-settings = Ustawienia { -brand-short-name }
+ zen-settings-workspaces-force-container-tabs-to-workspace = 
+     .label = Przełącz na przestrzeń, w której kontener jest ustawiony jako domyślny, podczas otwierania kart kontenera
+-zen-theme-marketplace-link = Odwiedź sklep
++zen-theme-marketplace-link = Przeglądaj dodatki na zen-browser.app
+ zen-dark-theme-styles-header = Style ciemnego motywu
+ zen-dark-theme-styles-description = Dostosuj ciemny motyw do swoich upodobań
+ zen-dark-theme-styles-amoled = Motyw nocny
+@@ -177,8 +177,8 @@ zen-compact-mode-styles-both = Ukryj oba
+ pane-zen-CKS-title = Skróty klawiaturowe
+ category-zen-CKS = 
+     .tooltiptext = { pane-zen-CKS-title }
+-category-zen-marketplace = 
+-    .tooltiptext = Modyfikacje Zen
++category-zen-marketplace =
++    .tooltiptext = { pane-zen-marketplace-title }
+ zenCKSOption-group-zen-workspace = Obszary robocze
+ zenCKSOption-group-zen-tabs = Karty
+ zenCKSOption-group-zen-split-view = Podziel widok
+@@ -210,3 +210,5 @@ zen-split-view-shortcut-unsplit = Zamknij widok podzielony
+ zen-new-empty-split-view-shortcut = Nowy pusty widok podzielony
+ zen-close-all-unpinned-tabs-shortcut = Zamknij wszystkie nieprzypięte karty
+ zen-duplicate-tab-shortcut = Duplikuj kartę
++
++zen-rename-tab-shortcut = Zmień nazwę karty
+diff --git a/locales/pl/browser/browser/zen-about.ftl b/locales/pl/browser/browser/zen-about.ftl
+index 150acdf..4228e9b 100644
+--- a/locales/pl/browser/browser/zen-about.ftl
++++ b/locales/pl/browser/browser/zen-about.ftl
+@@ -28,10 +28,10 @@ zen-about-firefox-version = Bazuje na { -zen-engine-name } { $firefoxVersion }
+ zen-about-update-check = Sprawdź dostępność aktualizacji
+ zen-about-update-try-again = Spróbuj ponownie
+ zen-about-update-checking = Sprawdzanie aktualizacji…
+-zen-about-update-up-to-date = { -brand-short-name } jest aktualny
++zen-about-update-up-to-date = { -brand-short-name } jest aktualna
+ # Variables:
+ #   $version (String): the version that can be downloaded, e.g. 1.25b
+-zen-about-update-available = { -brand-short-name } { $version } jest dostępny
++zen-about-update-available = { -brand-short-name } { $version } jest dostępna
+ zen-about-update-download = Pobierz i zainstaluj
+ # Variables:
+ #   $transfer (String): download progress, e.g. 12.3 of 90.1 MB
+@@ -46,16 +46,19 @@ zen-about-update-internal-error = Aktualizacje nie są dostępne z powodu wewnę
+ zen-about-update-download-manually = Pobierz ręcznie
+ zen-about-update-manual = Nowa wersja jest dostępna na stronie pobierania
+ zen-about-update-policy-disabled = Aktualizacje są wyłączone przez Twoją organizację
+-zen-about-update-other-instance = { -brand-short-name } jest aktualizowany przez inną instancję
++zen-about-update-other-instance = { -brand-short-name } jest aktualizowana przez inną instancję
+ zen-about-update-unsupported = Ten system nie może już otrzymywać aktualizacji
+ zen-about-update-learn-more = Dowiedz się więcej
+ 
+ ## Links
+ 
+-zen-about-release-notes = Co nowego
++zen-about-release-notes = Wydania
+ zen-about-donate = Wesprzyj
+ zen-about-report-issue = Zgłoś problem
+-zen-about-community = { -brand-short-name } jest darmowym i otwartym oprogramowaniem, zbudowanym na { -zen-engine-name } przez <a data-l10n-name="github-link">społeczność twórców</a>.
+-zen-about-license = Licencja
++zen-about-community = { -brand-short-name } to niezależna przeglądarka. <a data-l10n-name="github-link">Kod źródłowy i autorzy</a>
++zen-about-license = Licencje
+ zen-about-rights = Twoje prawa
+ zen-about-privacy = Prywatność
++
++zen-about-trademarks = Znaki towarowe
++zen-about-privacy-settings = Ustawienia prywatności
+diff --git a/locales/pl/browser/browser/zen-boosts.ftl b/locales/pl/browser/browser/zen-boosts.ftl
+index 29bf2ad..bc45ec5 100644
+--- a/locales/pl/browser/browser/zen-boosts.ftl
++++ b/locales/pl/browser/browser/zen-boosts.ftl
+@@ -55,7 +55,7 @@ zen-boost-receive-by = przez
+ zen-boost-receive-info = 
+     .tooltiptext = O tym Booście
+ zen-boost-receive-info-text = Nazwy twórców Boostów nie są weryfikowane. Boosty mogą zmieniać wygląd strony za pomocą CSS i filtrów wizualnych. Nie mogą uruchamiać kodu ani nigdzie wysyłać Twoich danych. Ten Boost będzie działać tylko na { $domain }.
+-zen-boost-receive-title = Dodać ten Boost do Zen?
++zen-boost-receive-title = Dodać ten Boost?
+ # The span carries the Library icon in front of the word.
+ zen-boost-receive-description = Wypróbuj! W każdej chwili możesz wrócić do poprzedniego ustawienia w <span data-l10n-name="library">Bibliotece</span>.
+ zen-boost-received-toast = Dodano Boost!
+diff --git a/locales/pl/browser/browser/zen-command-palette.ftl b/locales/pl/browser/browser/zen-command-palette.ftl
+index 0019c06..bd03b4d 100644
+--- a/locales/pl/browser/browser/zen-command-palette.ftl
++++ b/locales/pl/browser/browser/zen-command-palette.ftl
+@@ -45,3 +45,5 @@ zen-action-focus-on = Przejdź do
+ zen-action-extension = Rozszerzenie
+ zen-action-open = Otwórz
+ zen-action-reset-zoom = Resetuj poziom powiększenia
++
++zen-action-pin-to-folder = Przypnij do folderu
+diff --git a/locales/pl/browser/browser/zen-general.ftl b/locales/pl/browser/browser/zen-general.ftl
+index 1c72c1e..b11d9f8 100644
+--- a/locales/pl/browser/browser/zen-general.ftl
++++ b/locales/pl/browser/browser/zen-general.ftl
+@@ -3,7 +3,7 @@
+ # file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ 
+ zen-panel-ui-current-profile-text = aktualny profil
+-unified-extensions-description = Rozszerzenia są używane, aby zapewnić dodatkową funkcjonalność w { -brand-short-name }.
++unified-extensions-description = Rozszerzenia są używane, aby zapewnić dodatkową funkcjonalność w { -brand-short-name(case: "loc") }.
+ tab-context-zen-reset-pinned-tab = 
+     .label =
+         { $isEssential ->
+@@ -41,7 +41,7 @@ tab-context-zen-edit-title =
+     .label = Zmień nazwę...
+ tab-context-zen-edit-icon = 
+     .label = Zmień ikonę...
+-zen-themes-corrupted = Twój plik modyfikacji { -brand-short-name } jest uszkodzony. Przywrócono domyślny motyw.
++zen-themes-corrupted = Twój plik modyfikacji { -brand-short-name(case: "gen") } jest uszkodzony. Przywrócono domyślny motyw.
+ # note: Do not translate the "<br/>" tags in the following string
+ zen-new-urlbar-notification =
+     Włączono nowy pasek adresu URL, dzięki czemu nie ma już potrzeby korzystania ze strony nowej karty.<br/><br/>
+@@ -78,7 +78,7 @@ zen-zoom-changed-toast = { NUMBER($percentage, style: "percent") }
+ zen-workspace-renamed-toast = Zmieniono nazwę przestrzeni!
+ zen-split-view-limit-toast = Nie można dodać kolejnych paneli do widoku podzielonego!
+ zen-shortcut-blocked-toast = Naciśnij ponownie <span>{ $shortcut }</span>: { $action }
+-zen-shortcut-blocked-toast-default-action = użyj w { -brand-short-name }
++zen-shortcut-blocked-toast-default-action = użyj w { -brand-short-name(case: "loc") }
+ zen-sidebar-drag-collapsed-toast = Pasek boczny ukryty! Użyj <span>{ $shortcut }</span>, aby przywrócić pasek boczny.
+ zen-toggle-compact-mode-button = 
+     .label = Tryb kompaktowy
+@@ -209,10 +209,10 @@ zen-sidebar-notification-updated-heading = Aktualizacja ukończona!
+ 
+ # See ZenSidebarNotification.mjs to see how these would be used
+ 
+-zen-sidebar-notification-updated-label = Co nowego w { -brand-short-name }
++zen-sidebar-notification-updated-label = Co nowego w { -brand-short-name(case: "loc") }
+ zen-sidebar-notification-updated-tooltip = 
+     .title = Zobacz informacje o aktualizacji
+-zen-sidebar-notification-donate-label = Wesprzyj { -brand-short-name }
++zen-sidebar-notification-donate-label = Wesprzyj { -brand-short-name(case: "acc") }
+ zen-sidebar-notification-donate-tooltip = 
+     .title = Wesprzyj projekt
+ zen-sidebar-notification-restart-safe-mode-label = Coś się zepsuło?
+@@ -227,16 +227,16 @@ zen-appmenu-new-blank-window =
+ zen-appmenu-new-little-window = 
+     .label = Nowe małe okno
+ zen-little-window-open-in-space = Otwórz w <b data-l10n-name="space">{ $space }</b>
+-zen-little-window-open-in-new-window = Otwórz w { -brand-short-name }
++zen-little-window-open-in-new-window = Otwórz w { -brand-short-name(case: "loc") }
+ zen-little-window-choose-space = 
+     .tooltiptext = Wybierz przestrzeń
+-zen-little-window-title = Mały Zen
+-zen-little-window-intro-title = Otwarto w <i data-l10n-name="name">Małym Zenie</i>
++zen-little-window-title = Małe okno
++zen-little-window-intro-title = Otwarto w <i data-l10n-name="name">małym oknie</i>
+ zen-little-window-intro-description = Kliknij „Otwórz w”, aby przenieść tę stronę do pełnego okna, lub { $shortcut }, aby zamknąć
+-zen-little-window-shortcut-notice-title = 
+-    .value = Ten skrót otwiera Mały { -brand-short-name } z dowolnej aplikacji.
+-zen-little-window-shortcut-notice-title-key = 
+-    .value = { $shortcut } otwiera Mały { -brand-short-name } z dowolnej aplikacji.
++zen-little-window-shortcut-notice-title =
++    .value = Ten skrót otwiera małe okno z dowolnej aplikacji.
++zen-little-window-shortcut-notice-title-key =
++    .value = { $shortcut } otwiera małe okno z dowolnej aplikacji.
+ zen-little-window-shortcut-notice-description = 
+     .value = Możesz to wyłączyć tutaj, lub później w ustawieniach.
+ zen-little-window-shortcut-notice-turn-off = 
+@@ -245,3 +245,5 @@ zen-little-window-shortcut-notice-dismiss =
+     .label = Odrzuć
+ zen-little-window-download-source = 
+     .value = Z { $host }
++
++urlbar-search-mode-workspaces = Spaces
+diff --git a/locales/pl/browser/browser/zen-library.ftl b/locales/pl/browser/browser/zen-library.ftl
+index 0484a58..af7edf7 100644
+--- a/locales/pl/browser/browser/zen-library.ftl
++++ b/locales/pl/browser/browser/zen-library.ftl
+@@ -67,7 +67,7 @@ library-media-search-placeholder =
+     .placeholder = Szukaj multimediów…
+ library-media-loading = Szukanie multimediów…
+ library-media-opt-in-title = Twoje multimedia w Bibliotece
+-library-media-opt-in-body = Miej pod ręką zrzuty ekranu, obrazy i filmy ze swojego komputera, pokazując je w Bibliotece Zen.
++library-media-opt-in-body = Miej pod ręką zrzuty ekranu, obrazy i filmy ze swojego komputera. Biblioteka może je pokazywać.
+ library-media-opt-in-button = Pokaż multimedia
+ library-media-opt-in-note = Multimedia nigdy nie opuszczają Twojego komputera i nie są widoczne dla nikogo poza Tobą.
+ library-media-filter-title = Filtruj multimedia…
+@@ -117,7 +117,7 @@ library-space-routing-open-it-in = Otwórz w
+ -library-space-routing-most-recent = Ostatnio używana przestrzeń
+ library-space-routing-most-recent-space = { -library-space-routing-most-recent }
+     .label = { -library-space-routing-most-recent }
+--library-space-routing-little-window-name = Mały Zen
++-library-space-routing-little-window-name = Małe okno
+ library-space-routing-little-window = { -library-space-routing-little-window-name }
+     .label = { -library-space-routing-little-window-name }
+ library-space-routing-cancel = Anuluj
+@@ -137,8 +137,8 @@ library-downloads-menu-open =
+     .label = Otwórz { $name }
+ library-downloads-menu-copy = 
+     .label = Kopiuj { $name }
+-library-downloads-menu-hide = 
+-    .label = Ukryj z Zen
++library-downloads-menu-hide =
++    .label = Ukryj w pobranych
+ library-downloads-menu-delete = 
+     .label = Usuń plik
+ library-downloads-menu-clear-preview = 
+@@ -188,3 +188,8 @@ library-boosts-delete-button =
+     .title = Usuń Boost
+ library-boosts-menu-edit = 
+     .label = Edytuj Boost
++
++library-files-section-title = Pliki
++library-files-search =
++    .placeholder = Szukaj plików…
++    .aria-label = Szukaj plików
+diff --git a/locales/pl/browser/browser/zen-settings.ftl b/locales/pl/browser/browser/zen-settings.ftl
+index 36b5de9..6a9a4c3 100644
+--- a/locales/pl/browser/browser/zen-settings.ftl
++++ b/locales/pl/browser/browser/zen-settings.ftl
+@@ -27,7 +27,7 @@ zen-settings-window-link-privacy = Prywatność i bezpieczeństwo
+ zen-settings-window-link-passwords = Hasła i autouzupełnianie
+ zen-settings-window-link-permissions = Uprawnienia
+ zen-settings-window-link-accessibility = Ułatwienia dostępu
+-zen-settings-window-link-mods = Modyfikacje
++zen-settings-window-link-mods = Dodatki wyglądu
+ zen-settings-window-link-more = Więcej ustawień
+ zen-settings-window-link-donate = Wesprzyj
+ zen-settings-window-link-about = O { -brand-short-name }
+@@ -68,7 +68,7 @@ zen-settings-window-toolbar-tint = Dopasuj kolor pasków narzędzi paneli do str
+ zen-settings-window-toolbar-tint-description = W widoku podzielonym pasek narzędzi każdego panelu przyjmuje kolor swojej strony.
+ zen-settings-window-backdrop-header = Okno
+ zen-settings-window-backdrop = Tło okna
+-zen-settings-window-backdrop-description = Materiał, który system Windows wyświetla w tle okien { -brand-short-name }
++zen-settings-window-backdrop-description = Materiał, który system Windows wyświetla w tle okien { -brand-short-name(case: "gen") }
+ zen-settings-window-backdrop-mica = 
+     .label = Mica
+ zen-settings-window-backdrop-mica-alt = 
+@@ -133,13 +133,13 @@ zen-settings-window-containers-remove-cancel = Anuluj
+ 
+ ## Links
+ 
+-zen-settings-window-little-header = Mały { -brand-short-name }
+-zen-settings-window-little-description = Mały { -brand-short-name } to mniejsze, prostsze okno { -brand-short-name }, idealne do linków z innych aplikacji lub tymczasowych linków, których nie chcesz otwierać w głównym oknie { -brand-short-name }.
+-zen-settings-window-little-global-shortcut = Otwieraj Mały { -brand-short-name } za pomocą skrótu z dowolnej aplikacji
++zen-settings-window-little-header = Małe okno
++zen-settings-window-little-description = Otwieraj linki z innych aplikacji w mniejszym oknie, osobno od głównego okna przeglądarki.
++zen-settings-window-little-global-shortcut = Otwieraj małe okno skrótem z dowolnej aplikacji
+ # Variables:
+ #   $shortcut (String): the keyboard shortcut, e.g. ⌥⌘N
+-zen-settings-window-little-global-shortcut-key = Otwieraj Mały { -brand-short-name } po naciśnięciu { $shortcut } w dowolnej aplikacji
+-zen-settings-window-little-external-links = Otwieraj linki z innych aplikacji w Małym { -brand-short-name }
++zen-settings-window-little-global-shortcut-key = Otwieraj małe okno po naciśnięciu { $shortcut } w dowolnej aplikacji
++zen-settings-window-little-external-links = Otwieraj linki z innych aplikacji w małym oknie
+ zen-settings-window-glance-header = Szybki podgląd
+ zen-settings-window-glance-description = Szybki podgląd otwiera link w podglądzie nad bieżącą kartą. Idealnie nadaje się do szybkiego sprawdzania informacji.
+ zen-settings-window-glance-trigger = Otwieraj szybki podgląd po kliknięciu linku z przytrzymanym { $shortcut }
+@@ -199,11 +199,11 @@ zen-settings-window-shortcuts-conflict =
+ zen-settings-window-shortcuts-conflict-both = 
+     .label = Użyj obu
+ zen-settings-window-shortcuts-conflict-zen = 
+-    .label = Preferuj { -brand-short-name }
++    .label = Preferuj { -brand-short-name(case: "acc") }
+ zen-settings-window-shortcuts-conflict-website = 
+     .label = Preferuj stronę internetową
+-zen-settings-window-shortcuts-conflict-both-description = Naciśnij skrót raz, aby użyć skrótu strony internetowej. Naciśnij go dwa razy, aby użyć skrótu { -brand-short-name }.
+-zen-settings-window-shortcuts-conflict-zen-description = Gdy strona internetowa używa tego samego skrótu, zawsze działa skrót { -brand-short-name }.
++zen-settings-window-shortcuts-conflict-both-description = Naciśnij skrót raz, aby użyć skrótu strony internetowej. Naciśnij go dwa razy, aby użyć skrótu { -brand-short-name(case: "gen") }.
++zen-settings-window-shortcuts-conflict-zen-description = Gdy strona internetowa używa tego samego skrótu, zawsze działa skrót { -brand-short-name(case: "gen") }.
+ zen-settings-window-shortcuts-conflict-website-description = Gdy strona internetowa używa tego samego skrótu, zawsze działa skrót strony internetowej.
+ zen-settings-window-shortcuts-conflict-reserved-description = { -brand-short-name } zawsze wykonuje ten skrót, więc strony internetowe nie mogą go przejąć.
+ zen-settings-window-shortcuts-reset-one = Przywróć domyślny skrót
+@@ -217,7 +217,7 @@ zen-settings-window-shortcuts-menu-extensions =
+     .label = Skróty rozszerzeń…
+ zen-settings-window-shortcuts-unassigned = ---
+ zen-settings-window-shortcuts-recording = Naciśnij klawisze…
+-zen-settings-window-shortcuts-no-window = Otwórz okno { -brand-short-name }, aby zobaczyć i zmienić jego skróty.
++zen-settings-window-shortcuts-no-window = Otwórz okno { -brand-short-name(case: "gen") }, aby zobaczyć i zmienić jego skróty.
+ zen-settings-window-shortcuts-no-results = Żadne skróty nie pasują do Twojego wyszukiwania.
+ 
+ ## Sync
+diff --git a/locales/pl/browser/browser/zen-share.ftl b/locales/pl/browser/browser/zen-share.ftl
+index c65dc94..4cf287e 100644
+--- a/locales/pl/browser/browser/zen-share.ftl
++++ b/locales/pl/browser/browser/zen-share.ftl
+@@ -19,11 +19,11 @@ zen-share-error-network-description = Nie można połączyć się z serwerem udo
+ zen-share-error-empty-description = Nie ma tutaj nic do udostępnienia
+ zen-share-error-server-description = Serwer udostępniania zwrócił błąd
+ zen-share-overlay-loading = Ładowanie udostępnionych kart…
+-zen-share-overlay-from-space = Przestrzeń od { $name }
++zen-share-overlay-from-space = Karty od { $name }
+ zen-share-overlay-from-folder = Folder od { $name }
+ zen-share-overlay-shared-with-you = Udostępnione Tobie
+-zen-share-overlay-add-space = Dodaj przestrzeń do Zen
+-zen-share-overlay-add-folder = Dodaj folder do Zen
++zen-share-overlay-add-space = Dodaj udostępnione karty
++zen-share-overlay-add-folder = Dodaj folder
+ zen-share-imported-toast = Dodano do Twojej przeglądarki!
+ zen-share-import-error-toast = Nie udało się zaimportować tego udostępnienia
+ zen-share-import-error-dead-description = Link wygasł lub nie istnieje
+diff --git a/locales/pl/browser/browser/zen-vertical-tabs.ftl b/locales/pl/browser/browser/zen-vertical-tabs.ftl
+index f99d3f5..c6ae176 100644
+--- a/locales/pl/browser/browser/zen-vertical-tabs.ftl
++++ b/locales/pl/browser/browser/zen-vertical-tabs.ftl
+@@ -52,3 +52,6 @@ zen-tab-sublabel =
+         [zen-default-pinned-cmd] Oddziel od przypiętej karty
+        *[other] { $tabSubtitle }
+     }
++
++zen-scroll-to-selected-tab-label =
++    .value = Przewiń do karty
+diff --git a/locales/pl/browser/browser/zen-welcome.ftl b/locales/pl/browser/browser/zen-welcome.ftl
+index 92b1b45..753cf13 100644
+--- a/locales/pl/browser/browser/zen-welcome.ftl
++++ b/locales/pl/browser/browser/zen-welcome.ftl
+@@ -9,9 +9,9 @@ zen-welcome-skip = Na razie pomiń
+ zen-welcome-import-title = Świeży start, te same zakładki
+ zen-welcome-import-description = Wybierz przeglądarkę, aby zaimportować z niej zakładki, historię i hasła oraz kontynuować od miejsca, w którym skończono.
+ zen-welcome-import-no = <strong>NIE</strong>, zacznij od nowa.
+-zen-welcome-default-browser-title = Ustawić { -brand-short-name } jako domyślną przeglądarkę?
+-zen-welcome-default-browser-description = Linki z innych aplikacji będą otwierane w { -brand-short-name }. Zawsze możesz to później zmienić.
+-zen-welcome-set-default-browser = <strong>TAK</strong>, ustaw { -brand-short-name } jako domyślną przeglądarkę.
++zen-welcome-default-browser-title = Ustawić { -brand-short-name(case: "acc") } jako domyślną przeglądarkę?
++zen-welcome-default-browser-description = Linki z innych aplikacji będą otwierane w { -brand-short-name(case: "loc") }. Zawsze możesz to później zmienić.
++zen-welcome-set-default-browser = <strong>TAK</strong>, ustaw { -brand-short-name(case: "acc") } jako domyślną przeglądarkę.
+ zen-welcome-dont-set-default-browser = <strong>NIE</strong>, jeszcze się rozglądam.
+ zen-welcome-default-search-title = Wybierz domyślną wyszukiwarkę.
+ zen-welcome-default-search-description = Wybierz swój domyślny silnik wyszukiwania. Możesz to zmienić w przyszłości!
+@@ -21,8 +21,8 @@ zen-welcome-block-ads-title = Zablokować reklamy i usługi śledzące?
+ zen-welcome-block-ads-description = { -brand-short-name } może zainstalować za Ciebie rozszerzenie uBlock Origin, dzięki czemu strony będą się ładować płynniej i szybciej. Możesz je usunąć w dowolnym momencie.
+ zen-welcome-block-ads-yes = <strong>TAK</strong>, blokuj dla mnie reklamy.
+ zen-welcome-block-ads-no = <strong>NIE</strong>, pokaż mi wszystko.
+-zen-welcome-workspace-colors-title = Twój obszar roboczy, Twoje kolory
+-zen-welcome-workspace-colors-description = Spersonalizuj przeglądarkę, nadając każdej przestrzeni unikatową identyfikację kolorystyczną.
++zen-welcome-workspace-colors-title = Twoja przeglądarka, Twoje kolory
++zen-welcome-workspace-colors-description = Wybierz kolor przeglądarki.
+ zen-welcome-start-browsing-title = Wszystko gotowe? Zaczynajmy!
+-zen-welcome-start-browsing-description-1 = Wszystko gotowe, możesz zaczynać. Kliknij przycisk poniżej, aby zacząć przeglądanie z { -brand-short-name }.
++zen-welcome-start-browsing-description-1 = Wszystko gotowe, możesz zaczynać. Kliknij przycisk poniżej, aby zacząć przeglądanie z { -brand-short-name(case: "ins") }.
+ zen-welcome-start-browsing = Wskakuj!
+diff --git a/locales/pl/browser/browser/zen-workspaces.ftl b/locales/pl/browser/browser/zen-workspaces.ftl
+index 62b15e5..48ebf7b 100644
+--- a/locales/pl/browser/browser/zen-workspaces.ftl
++++ b/locales/pl/browser/browser/zen-workspaces.ftl
+@@ -97,4 +97,20 @@ zen-space-lock-os-auth-message-win = Aby odblokować zablokowane przestrzenie, w
+ # This message is shown in the macOS authentication prompt when unlocking spaces.
+ # On macOS, only provide the reason that account verification is needed. Do not put a complete sentence here
+ # (the system adds “Zen is trying to…” before it).
+-zen-space-lock-os-auth-message-macosx = odblokuj zablokowane przestrzenie
++zen-space-lock-os-auth-message-macosx = odblokuj karty
++
++nostreka-pinned-tabs = Przypięte karty
++nostreka-saved-tabs =
++    .label = Zestaw kart { $number } · { $name }
++nostreka-locked-tabs =
++    .label = Zestaw kart { $number } (zablokowany)
++nostreka-unlock-tabs =
++    .label = Odblokuj karty…
++zen-move-tab-profile =
++    .label = Profil { $name }
++zen-move-tab-default-profile =
++    .label = Domyślny profil
++zen-move-tab-pinned =
++    .label = Przypięta
++zen-move-tab-unpinned =
++    .label = Nieprzypięta

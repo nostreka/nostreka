@@ -6,6 +6,7 @@
 import { memo, useId, useState } from "react";
 import { Ellipsis, TriangleAlert } from "lucide-react";
 import { approvalTextParts } from "./Approvals";
+import { locale } from "../view/ui.js";
 
 function ApprovalTextBox({ parts, detail, onClipped }) {
   const watch = box => {
@@ -34,7 +35,7 @@ const ApprovalText = memo(function ApprovalText({ text, t }) {
       <ApprovalTextBox parts={parts} detail={cut ? "cut" : "complete"} onClipped={setClipped} />
       {cut && <>
         <small className="warning">
-          {t("Characters omitted from the middle", "Pominięte znaki w środku tekstu")} · {hiddenLength.toLocaleString()}
+          {t("Characters omitted from the middle", "Pominięte znaki w środku tekstu")} · {hiddenLength.toLocaleString(locale)}
         </small>
         <ApprovalTextBox parts={tail} detail="end" onClipped={setEndClipped} />
       </>}

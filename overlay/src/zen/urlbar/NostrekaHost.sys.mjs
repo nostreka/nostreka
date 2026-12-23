@@ -3,6 +3,7 @@
 import { Subprocess } from "resource://gre/modules/Subprocess.sys.mjs";
 import { FileUtils } from "resource://gre/modules/FileUtils.sys.mjs";
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
+import { locale, t } from "./NostrekaLanguage.sys.mjs";
 
 const env = Cc["@mozilla.org/process/environment;1"].getService(Ci.nsIEnvironment);
 async function hasFile(path, executable = false) {
@@ -73,7 +74,7 @@ function indexFile(owner, file) {
   }
 }
 
-const thisComputer = /^pl\b/i.test(Services.locale.requestedLocale) ? "Ten komputer" : "This computer";
+const thisComputer = t("This computer", "Ten komputer");
 export const host = {
   enabled: false,
   ready: false,
@@ -435,11 +436,7 @@ export async function connectRoutes(args) {
       catalogChanged();
     }
   }
-  let languages = [];
-  try {
-    languages = Services.prefs.getComplexValue("intl.accept_languages", Ci.nsIPrefLocalizedString).data
-      .split(",").map(s => s.trim()).filter(Boolean);
-  } catch {}
+  const languages = Services.locale.acceptLanguages.split(",").map(s => s.trim()).filter(Boolean);
   const payload = { ...args, languages };
   return broker("routes", args.local && localAvailable ? { ...payload, root, personalHome: host.enabled ? home : undefined } : payload);
 }
@@ -858,7 +855,7 @@ export async function disableLocalHost() {
 async function start(ready) {
   const client = processHandle = await Subprocess.call({
     command: PathUtils.join(runtime, "node"),
-    arguments: [PathUtils.join(runtime, "client", "main.mjs")],
+    arguments: [PathUtils.join(runtime, "client", "main.mjs"), locale],
   });
   async function read() {
     const size = await client.stdout.readUint32();

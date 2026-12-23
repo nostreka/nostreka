@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 T3 Tools Inc. Adapted from T3 Code v0.1.16, apps/web/src/components/chat/TimelineRowParts.tsx and timestampFormat.ts.
 // See seszat/T3-LICENSE.
-import { t } from "../view/ui.js";
+import { locale, t } from "../view/ui.js";
 
 export const MESSAGE_HEADING_LEVEL = 3;
 
@@ -9,11 +9,11 @@ export function MessageAuthorHeading({ children }) {
   return <h3 className="message-author">{children}</h3>;
 }
 
-const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+const clock = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" });
 const numericDateOptions = { month: "numeric", day: "numeric" };
-const numericDate = new Intl.DateTimeFormat(undefined, numericDateOptions);
-const numericDateWithYear = new Intl.DateTimeFormat(undefined, { ...numericDateOptions, year: "numeric" });
-const longDate = new Intl.DateTimeFormat(undefined, { dateStyle: "long" });
+const numericDate = new Intl.DateTimeFormat(locale, numericDateOptions);
+const numericDateWithYear = new Intl.DateTimeFormat(locale, { ...numericDateOptions, year: "numeric" });
+const longDate = new Intl.DateTimeFormat(locale, { dateStyle: "long" });
 
 function calendarDay(date) {
   const year = date.getFullYear();

@@ -72,6 +72,28 @@ fi
   exit 1
 }
 "$PWD/overlay/nostreka/restore.sh" "$zen"
+# Mozilla's own Polish texts, at the firefox-l10n commit that this Zen revision pins.
+l10n=$(cat "$zen/build/firefox-cache/l10n-last-commit-hash")
+[[ "$l10n" =~ ^[0-9a-f]{40}$ ]]
+polish="upstream/firefox-l10n-pl-$l10n.tar.gz"
+if [[ ! -e .git && -f $polish ]]; then
+  [[ $(gzip -dc "$polish" | { git get-tar-commit-id; cat >/dev/null; }) == "$l10n" ]] || {
+    echo "Unexpected firefox-l10n revision in $polish" >&2
+    exit 1
+  }
+  tar -xzf "$polish" -C "$zen/locales"
+else
+  mozilla="$PWD/build/firefox-l10n"
+  if [[ $(git -C "$mozilla" rev-parse --verify --quiet HEAD 2>/dev/null) != "$l10n" ]]; then
+    git init -q "$mozilla"
+    git -C "$mozilla" sparse-checkout set pl
+    git -C "$mozilla" fetch --quiet --no-tags --depth=1 --filter=blob:none \
+      https://github.com/mozilla-l10n/firefox-l10n.git "$l10n"
+    git -C "$mozilla" checkout --quiet --force --detach "$l10n"
+  fi
+  # Take the files from the commit itself. Git checks every object against its hash.
+  git -C "$mozilla" archive "$l10n" pl | tar -xf - -C "$zen/locales"
+fi
 # Keep the originals in Git only. Surfer links every non-patch file under src/.
 git -C "$zen" sparse-checkout set --no-cone '/*' "!/src/$icons/nucleo/*.svg" "!/src/$icons/sf/*.svg"
 for svg in "$zen"/{src,engine}/"$icons"/{nucleo,sf}/*.svg; do

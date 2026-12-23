@@ -4,14 +4,14 @@ import { Download, History, X } from "lucide-react";
 import { Tool } from "./controls.jsx";
 import { download, sizeLabel } from "./space-files.js";
 import { readDraft, saveShortcut, writeDraft } from "./space-edit-session.js";
-import { report, request, run, t } from "./ui.js";
+import { hostError, locale, report, request, run, t } from "./ui.js";
 
 const CodeEditor = lazy(() => import("./code-editor.jsx"));
 const loading = <p className="empty">{t("Loading…", "Wczytywanie…")}</p>;
 const limit = 10 * 1024 * 1024;
 const latestLabel = t("Latest on disk", "Na dysku");
 const yours = t("Your edits", "Twoje zmiany");
-const versionTime = new Intl.DateTimeFormat(t("en", "pl"), { dateStyle: "medium", timeStyle: "medium" });
+const versionTime = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "medium" });
 const versionDate = iso => versionTime.format(new Date(iso));
 const versionsLabel = t("Versions", "Wersje");
 
@@ -36,7 +36,7 @@ function Versions({ file, dirty, close, restore, saving }) {
       if (!active) return;
       setRows(result);
       select(current => current ?? result.find(row => row.revisionId !== file.revisionId)?.revisionId ?? result[0]?.revisionId);
-    }, error => { if (active) setError(error.message); });
+    }, error => { if (active) setError(hostError(error.message)); });
     return () => { active = false; };
   }, [file.revisionId]);
   useEffect(() => {
@@ -45,7 +45,7 @@ function Versions({ file, dirty, close, restore, saving }) {
     setError(null);
     request("spaceFilesUndoRead", { path, revisionId: selected }).then(
       result => { if (active) setVersion(result); },
-      error => { if (active) setError(error.message); });
+      error => { if (active) setError(hostError(error.message)); });
     return () => { active = false; };
   }, [selected]);
   const ready = version && version.revisionId === selected;

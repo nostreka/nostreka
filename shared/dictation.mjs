@@ -41,14 +41,15 @@ export function hostDictation(host, client) {
       const { dictationEngine: engine } = await choice(signal);
       if (!engine) return { engine: null, ready: false };
       if (engine !== "local") return { engine, ready: (await read("cloud/keys", signal))[engine] === true };
-      const status = await read("status", signal);
-      if (status.supported && status.state !== "missing-model") {
+      // Not "status": its first answer waits for a check of the graphics cards, up to ten seconds on a busy computer.
+      const { models } = await read("models", signal);
+      if (models.some(m => m.active)) {
         // Load it while the person is still speaking.
         call("models/prepare", { method: "POST", signal: AbortSignal.timeout(60_000) }).then(r => r.body?.cancel()).catch(() => {});
         return { engine, ready: true };
       }
-      const model = status.supported && (await read("models", signal)).models.find(m => m.id === status.modelId);
-      return { engine, ready: false, ...(model?.downloaded !== undefined && { downloaded: model.downloaded, size: model.size }) };
+      const model = models.find(m => m.downloaded !== undefined);
+      return { engine, ready: false, ...(model && { downloaded: model.downloaded, size: model.size }) };
     },
     // Returns { text } or { problem }, never the service's own error text.
     async transcribe(samples, signal) {

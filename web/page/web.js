@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
-import { freshNotices, groupOpenThreads, isWorkingMoveError, moveReviewLines, noticeDefault, noticeKinds, sees, spaceFoldSummary, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
+import { freshNotices, groupOpenThreads, isWorkingMoveError, moveReviewLines, noticeDefault, noticeKinds, noticeText, sees, spaceFoldSummary, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
 import { jobPages, normalize, searchTerms, waitingRows } from "./exchange.js";
-import { button, confirm, dialog, el, icon, noConfirmation, notSent, openSpaceButton, report, reset, t, tool } from "./ui.js";
+import { button, confirm, dialog, el, icon, locale, noConfirmation, notSent, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
 const query = new URLSearchParams(location.search);
 const callback = query.has("state") && (query.has("code") || query.has("error"));
@@ -20,7 +20,7 @@ const get = id => document.getElementById(id);
 const narrow = matchMedia("(width < 670px)");
 const threads = t("Threads", "Wątki");
 const compose = t("New thread", "Nowy wątek");
-const settledLabel = t("Settled", "Zakończone");
+const settledLabel = t("Settled", "Dokończone");
 const archived = t("Archived", "Archiwum");
 const groupVisibility = new Map();
 const listLimits = new Map();
@@ -649,7 +649,7 @@ function appendThreads(list, rows, { grouped = false, inlineSpace = false, space
         continue;
       }
       const title = el("span", "truncate grow", row.title || t("Untitled", "Bez tytułu"));
-      b.title = title.textContent + (space ? " · " + space.name : "") + (row.date ? " · " + new Date(row.timestamp).toLocaleString() : "");
+      b.title = title.textContent + (space ? " · " + space.name : "") + (row.date ? " · " + new Date(row.timestamp).toLocaleString(locale) : "");
       const source = row.tet && space ? "Tet" : row.issue ? "Kata" : row.integration ? t("Sign in required", "Wymagane logowanie") : originRef?.source === "backup" ? "Nostreka" : originRef ? "ChatGPT" : nav.environments.length > 1 && host?.name;
       if (!grouped && !inlineSpace && (space || source)) {
         title.append(el("small", "truncate", space?.name, space && source && " · ", source));
@@ -1018,7 +1018,7 @@ function announce(data) {
     setTimeout(() => {
       if (onScreen.has(id)) return;
       // Tabs share the tag, so the browser keeps one notification.
-      const notification = new Notification(title, { body, tag: id });
+      const notification = new Notification(title, { body: noticeText(body, t), tag: id });
       notification.onclick = () => {
         window.focus();
         notification.close();

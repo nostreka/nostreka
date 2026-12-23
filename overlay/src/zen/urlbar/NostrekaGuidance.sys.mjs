@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import { catalog, managed, host } from "./NostrekaHost.sys.mjs";
+import { t } from "./NostrekaLanguage.sys.mjs";
 import { sync } from "./NostrekaSync.sys.mjs";
 
-const t = (en, pl) => /^pl\b/i.test(Services.locale.requestedLocale) ? pl : en;
 const denied = () => { throw Object.assign(new Error(t("Editing access ended.", "Dostęp do edycji wygasł.")),
   { status: 403, userSafe: true }); };
 const label = text => String(text).replace(/[\p{Cc}\p{Cf}]/gu, " ").trim();

@@ -4,17 +4,18 @@ import { button, date, dialog, el, field, report, request, t } from "./ui.js";
 export const memoryTitle = t("Memory", "Pamięć");
 export let refreshMemory;
 
-function sourceLink({ ref, origin, createdAt }, suffix, box) {
+function sourceLink({ ref, origin, createdAt }, suffix, box, open) {
   const label = origin ? t("Original request", "Pierwotna prośba") : t("Source", "Źródło");
   const link = button(label + suffix, async () => {
-    await request("openRef", { ref: origin?.ref ?? ref });
+    await open(origin?.ref ?? ref);
     box.close();
   }, "accent", "open");
   if (createdAt) link.title = date(createdAt);
   return link;
 }
 
-export function showMemory() {
+/** Settings has no conversation of its own, so it brings its own way to Tet's home and to a source. */
+export function showMemory({ call = request, open = ref => request("openRef", { ref }) } = {}) {
   const content = el("div", "stack", el("small", "", t("Loading…", "Wczytywanie…")));
   const box = dialog(memoryTitle, content);
   box.className = "memory-pages";
@@ -31,7 +32,7 @@ export function showMemory() {
   }
 
   async function change(params, confirm) {
-    const result = await request("memoryPages", params);
+    const result = await call("memoryPages", params);
     confirm?.(result);
     show(result);
   }
@@ -53,7 +54,7 @@ export function showMemory() {
     if (tentative) labels.push(t("Unconfirmed", "Niepotwierdzone"));
     if (labels.length) row.append(el("small", "row wrap", ...labels));
     row.append(el("p", "", text));
-    const links = sources.map((source, i) => sourceLink(source, sources.length > 1 ? ` ${i + 1}` : "", box));
+    const links = sources.map((source, i) => sourceLink(source, sources.length > 1 ? ` ${i + 1}` : "", box, open));
     if (unavailable) row.append(el("small", "", t("Source temporarily unavailable.", "Źródło jest chwilowo niedostępne.")));
     // Removal needs no model, so it works even where memory updates are off.
     const remove = button(t("Remove", "Usuń"), async () => {
@@ -90,7 +91,7 @@ export function showMemory() {
         draft.commandId ??= crypto.randomUUID();
         update();
         try {
-          await request("memoryPages", { id, replacement: draft.value, language: t("en", "pl"), commandId: draft.commandId });
+          await call("memoryPages", { id, replacement: draft.value, language: t("en", "pl"), commandId: draft.commandId });
           edits.delete(id);
           submitted.add(id);
           if (box.open) refreshMemory();
@@ -144,14 +145,14 @@ export function showMemory() {
     content.replaceChildren(section("about", t("About you", "O tobie")),
       section("current", t("What’s going on", "Co u ciebie")));
     if (!result.canCorrect) content.append(el("small", "", result.enabled === false
-      ? t("Memory is off, so Tet doesn’t use these entries. Turn it on under Watches.",
-        "Pamięć jest wyłączona, więc Tet nie korzysta z tych wpisów. Włączysz ją w Obserwowanych.")
+      ? t("Memory is off, so Tet doesn’t use these entries. You can turn it on in Tet’s settings.",
+        "Pamięć jest wyłączona, więc Tet nie korzysta z tych wpisów. Włączysz ją w ustawieniach Teta.")
       : t("Memory updates are off here.", "Aktualizacje pamięci są tu wyłączone.")));
   }
   refreshMemory = async () => {
     const current = ++requestId;
     try {
-      const result = await request("memoryPages");
+      const result = await call("memoryPages");
       baseline ??= result.previous;
       show(result);
     } catch (error) {

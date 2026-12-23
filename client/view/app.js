@@ -2,7 +2,7 @@
 import { createGuidance } from "./guidance-session.js";
 import { integrationDialog } from "./integration-dialog.js";
 import { scheduledTasksDialog } from "./scheduled-tasks-dialog.js";
-import { refreshMemory } from "./memory.js";
+import { refreshMemory, showMemory } from "./memory.js";
 import { guidanceAction } from "./guidance.js";
 import { subscribe } from "./bridge.js";
 import { openHandoff } from "./request-cards.jsx";
@@ -212,6 +212,7 @@ subscribe(event => {
       section.querySelector("details").open = true;
     }).catch(report);
   }
+  else if (event.type === "tetMemory") showMemory();
   else if (event.type === "integrationSettings") integrationDialog(previous.spaces, event.id);
   else if (event.type === "scheduledTasks") scheduledTasksDialog(event);
   else if (event.type === "guidanceSettings") {

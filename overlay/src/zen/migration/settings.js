@@ -72,13 +72,13 @@ function icon(kind) {
 }
 
 export const sections = {
-  integrations: t("Integrations", "Integracje"),
+  tet: "Tet",
+  integrations: t("Integrations & tools", "Integracje i narzędzia"),
   fleet: t("Fleet", "Flota"),
   providers: t("Providers", "Dostawcy"),
   usage: t("Limits & usage", "Limity i zużycie"),
   models: t("Models (Auto)", "Modele (Auto)"),
   guidance: t("Rules & Skills", "Zasady i umiejętności"),
-  mcp: t("MCP & Tools", "MCP i narzędzia"),
   scheduled: t("Scheduled tasks", "Zaplanowane zadania"),
   dictation: t("Dictation", "Dyktowanie"),
   storage: t("Threads & storage", "Wątki i miejsce na dysku"),
@@ -87,7 +87,9 @@ export const sections = {
 // What a section applies to. It stands under the title.
 const chosen = t("Applies to the computer you choose.", "Dotyczy wybranego komputera.");
 const scopes = {
-  integrations: t("Applies to Tet on all your computers.", "Dotyczy Teta na wszystkich Twoich komputerach."),
+  tet: t("Applies to Tet on all your computers.", "Dotyczy Teta na wszystkich Twoich komputerach."),
+  integrations: t("For Tet on all your computers, for agents on the computer you choose.",
+    "Dla Teta na wszystkich Twoich komputerach, dla agentów na wybranym."),
   fleet: t("Applies to all your computers and sessions.", "Dotyczy wszystkich Twoich komputerów i sesji."),
   providers: t("Applies to the computer you choose. Each one signs in separately.",
     "Dotyczy wybranego komputera. Każdy loguje się osobno."),
@@ -96,7 +98,6 @@ const scopes = {
   models: t("Applies to all your computers, except those with their own choice.",
     "Dotyczy wszystkich Twoich komputerów oprócz tych z własnym wyborem."),
   guidance: t("Applies to Tet and the computers that sync with it.", "Dotyczy Teta i komputerów, które się z nim synchronizują."),
-  mcp: chosen,
   scheduled: t("Tasks from all your computers.", "Zadania ze wszystkich Twoich komputerów."),
   dictation: t("Applies to the computer you choose. The microphone applies to this browser.",
     "Dotyczy wybranego komputera. Mikrofon dotyczy tej przeglądarki."),
@@ -128,7 +129,7 @@ export function start(mark) {
   }
   showNotifications(get("notifications"));
   // The open section. Search results keep the last one, and a browser section leaves none.
-  let shown;
+  let shown, searching = false;
   const show = id => window.gotoPref(viewOf(id));
   for (const link of document.querySelectorAll("[data-go]")) link.addEventListener("click", () => show(link.dataset.go));
 
@@ -1950,7 +1951,7 @@ export function start(mark) {
 
   const sharedTabs = t(
     "Sync includes tabs with full URLs, Essentials, folders and Split View layouts. Closing a tab or deleting a folder affects all synced computers.",
-    "Synchronizacja obejmie karty z pełnymi adresami, Essentials, foldery i układy Split View. Zamknięcie karty lub usunięcie folderu zadziała na wszystkich synchronizowanych komputerach.");
+    "Synchronizacja obejmie karty z pełnymi adresami, niezbędne karty, foldery i układy Split View. Zamknięcie karty lub usunięcie folderu zadziała na wszystkich synchronizowanych komputerach.");
   const hints = {
     protected: t("This profile contains a protected space. Sync can’t transfer its lock. Bookmarks and history are paused too. Earlier copies may still be accessible.",
       "Ten profil zawiera chronioną przestrzeń. Synchronizacja nie przenosi jej blokady. Zakładki i historia też są wstrzymane. Wcześniejsze kopie mogą nadal być dostępne."),
@@ -2070,7 +2071,7 @@ export function start(mark) {
     const { signal } = limitsSession = new AbortController();
     const { limits } = await import("./usage.js");
     if (signal.aborted) return;
-    reloadLimits = limits(get("usageLimits"), () => Hosts.broker("usageLimits"), signal, tet && (() => show("models")));
+    reloadLimits = limits(get("usageLimits"), () => Hosts.broker("usageLimits"), signal, tet && (() => show("tet-usage")));
   }
 
   function otherComputers(signal) {
@@ -2174,10 +2175,9 @@ export function start(mark) {
 
   const { managedPages, renderManagement, closeManagement } = computerSettings({
     get, element, button, option, message, t, locale, show, selection, otherComputers,
-    isShown: id => id === shown,
+    isShown: id => id === (shown === "integrations" ? "mcp" : shown),
     select(id) { requestedComputer = null; selectedComputer = id; },
     openPanel: (...args) => Hosts.providerPanel(...args),
-    openIntegrations: () => show("integrations"),
     refreshLimits: () => reloadLimits?.(),
     openSignIn: url => Nostreka.openProviderSignIn(win(), url),
     microphone: { get: () => Services.prefs.getStringPref("nostreka.microphone", ""),
@@ -2441,13 +2441,9 @@ export function start(mark) {
     const root = get("integrationList");
     root.replaceChildren();
     if (!key) return;
-    if (!access?.homeEnvironmentId || !Hosts.catalog?.available) {
-      root.append(element("p", t("Unlock Fleet and connect to Tet to manage integrations.",
-        "Odblokuj Flotę i połącz się z Tetem, żeby zarządzać integracjami.")), button(sections.fleet, () => show("fleet")));
-      return;
-    }
     integrationSession = new AbortController();
     const signal = AbortSignal.any([controller.signal, integrationSession.signal]);
+    if (await noTet(root, access, signal, () => { integrationKey = undefined; renderIntegrations(); })) return;
     const { integrations } = await import("./integrations.js");
     if (signal.aborted) return;
     const { authorize, redirectUri } = ChromeUtils.importESModule("resource:///modules/NostrekaSignIn.sys.mjs");
@@ -2457,6 +2453,63 @@ export function start(mark) {
         signal.throwIfAborted();
         return Hosts.broker("integrations", { ...access, params });
       } });
+  }
+
+  // Why Tet's settings can't be shown and what helps. An empty section would look as if there was nothing to set.
+  async function noTet(root, access, signal, retry) {
+    if (access?.homeEnvironmentId && Hosts.catalog?.available) return false;
+    const { tetProblem, tetUnreachable } = await import("./tet-settings.js");
+    if (signal.aborted) return true;
+    const fleet = button(sections.fleet, () => show("fleet"));
+    if (!access) {
+      root.append(tetProblem(t("Fleet is locked", "Flota jest zablokowana"),
+        t("Unlock it to see and change what belongs to Tet.", "Odblokuj ją, żeby zobaczyć i zmienić to, co należy do Teta."), fleet));
+    } else if (Hosts.managed) {
+      root.append(element("p", t("Settings are managed externally.", "Ustawieniami zarządza administrator.")));
+    } else if (access.homeEnvironmentId || sync.tetRouteId || pairFleet?.hosts.some(h => h.services.includes("tet"))) {
+      root.append(tetUnreachable(retry));
+    } else {
+      root.append(tetProblem(t("Tet has no home yet", "Tet nie ma jeszcze domu"),
+        t("Turn on Nostreka AI on this computer, or add the computer where Tet runs in Fleet.",
+          "Włącz Nostreka AI na tym komputerze albo dodaj we Flocie komputer, na którym działa Tet."),
+        button(sections.computer, () => show("computer")), fleet));
+    }
+    return true;
+  }
+
+  let tetKey, tetSession, tetUsage = false, memory, memoryAccess, pageRevision;
+  async function renderTet() {
+    const access = modelAccess();
+    const visible = shown === "tet" || searching;
+    // What Tet remembers leaves the screen with the access to it, and follows what Tet does with a correction.
+    const pages = document.querySelector("dialog.memory-pages");
+    if (pages && memoryAccess !== JSON.stringify(access)) pages.close();
+    else if (pages && pageRevision !== Hosts.catalog?.pageRevision) memory.refreshMemory?.();
+    pageRevision = Hosts.catalog?.pageRevision;
+    const key = visible ? JSON.stringify([access, Hosts.catalog?.available, sync.tetRouteId, pairFleet?.hosts.length]) : null;
+    if (key === tetKey) return;
+    tetKey = key;
+    tetSession?.abort();
+    const root = get("tetSettings");
+    root.replaceChildren();
+    if (!key) return;
+    tetSession = new AbortController();
+    const signal = AbortSignal.any([controller.signal, tetSession.signal]);
+    if (await noTet(root, access, signal, () => { tetKey = undefined; renderTet(); })) return;
+    const [{ tetSettings }, loaded] = await Promise.all([import("./tet-settings.js"), import("./memory.js")]);
+    if (signal.aborted) return;
+    memory = loaded;
+    const call = (method, params) => {
+      signal.throwIfAborted();
+      return Hosts.broker(method, { ...access, params });
+    };
+    root.append(tetSettings({ call, usage: tetUsage,
+      openMemory() {
+        memoryAccess = JSON.stringify(access);
+        memory.showMemory({ call: (method, params = {}) => Hosts.broker(method, { ...access, params }),
+          open: ref => Nostreka.openMemorySource(win(), ref) });
+      } }));
+    tetUsage = false;
   }
 
   let signInsKey, signInsSession;
@@ -2680,7 +2733,7 @@ export function start(mark) {
       const preview = element("div");
       preview.className = "tier-preview";
       const selection = element("div");
-      selection.append(element("strong", winner?.model || (tier?.enabled === false ? states.disabled :
+      selection.append(element("strong", winner?.model || (tier?.enabled === false ? t("Disabled", "Wyłączony") :
         tier?.status === "waiting" ? t("Waiting", "Oczekuje") : t("No available model", "Brak dostępnego modelu"))));
       if (winner) {
         const controls = catalogEntry(winner)?.controls ?? [];
@@ -2770,14 +2823,6 @@ export function start(mark) {
     return { policy, revision, scope, dirty: false };
   }
 
-  // A home that predates the setting shows no section for it.
-  async function renderTetModel(access, read) {
-    const call = params => Hosts.broker("tetModel", { ...access, params });
-    const [settings, { tetModel }] = await Promise.all([call({}).catch(() => null), import("./tet-model.js")]);
-    if (!settings?.providers || read !== modelRead || controller.signal.aborted) return;
-    get("tetModel").replaceChildren(tetModel(settings, call));
-  }
-
   let pendingDraft, expandedScope, openTiers;
   async function renderModels(force = false) {
     const access = modelAccess();
@@ -2807,9 +2852,7 @@ export function start(mark) {
     get("refreshModels").hidden = !access;
     get("refreshModels").disabled = false;
     get("modelSetup").hidden = !access || !!preview;
-    get("tetModel").replaceChildren();
     if (!visible) return;
-    if (access?.homeEnvironmentId && Hosts.catalog.available) void renderTetModel(access, read);
     if (!access) {
       message("modelStatus", t("Unlock Fleet to manage models.", "Odblokuj Flotę, żeby zarządzać modelami."));
       return;
@@ -3034,6 +3077,10 @@ export function start(mark) {
       if (signedIn() && !pairFleet && sync.needsFleetSetup) return t("Finish setting up Fleet", "Dokończ konfigurację Floty");
       if (pairFleet && !get("hostRoles").hidden) return get("hostRoles").querySelector("h2, p")?.textContent;
     },
+    integrations() {
+      const rows = modelAccess()?.homeEnvironmentId ? Hosts.catalog?.integrationSignIns ?? [] : [];
+      if (rows.length) return t("Sign-in needed: ", "Wymaga logowania: ") + rows.map(row => row.name).join(", ");
+    },
     providers() {
       const manageable = owner => owner.routeId
         ? pairFleet && sync.services.some(r => r.service === "manage" && r.host === hostRoute(owner)?.host && !r.pending) : owner === Hosts.host;
@@ -3061,6 +3108,7 @@ export function start(mark) {
     renderLocalHost();
     renderHomes();
     renderModels();
+    renderTet();
     renderIntegrations();
     renderSignIns();
     renderLibrary();
@@ -3091,7 +3139,7 @@ export function start(mark) {
       if (!holdsSecret(get("integrationList"))) integrationKey = undefined;
     }
     if (panel === "guidance") libraryTab(false);
-    if (panel === "computer" || Object.hasOwn(managedPages, panel)) refreshLocal();
+    if (["computer", "integrations"].includes(panel) || Object.hasOwn(managedPages, panel)) refreshLocal();
     update();
     if (panel === "fleet") refreshLoad();
     clearTimeout(timer);
@@ -3103,8 +3151,34 @@ export function start(mark) {
     open(shown);
   }
   window.addEventListener("nostreka-settings-context", showContext);
-  document.addEventListener("paneshown", ({ detail: { category } }) => {
-    if (category !== "paneSearchResults") open(Object.keys(sections).find(id => viewOf(id) === category));
+  // A link can lead to one part of a section. The parts load on their own, so keep the place until they settle
+  // or the person moves.
+  let place;
+  const settled = new ResizeObserver(() => place?.scrollIntoView({ block: "start" }));
+  function leave() {
+    place = null;
+    settled.disconnect();
+  }
+  for (const type of ["wheel", "pointerdown", "keydown"]) window.addEventListener(type, leave, { capture: true, passive: true });
+  function goTo(part, panel) {
+    leave();
+    place = part && get("panel-" + panel)?.querySelector(`[data-subcategory="${part}"]`);
+    if (!place) return;
+    settled.observe(get("panel-" + panel));
+    const title = place.querySelector("h2") ?? place;
+    title.tabIndex = -1;
+    title.focus({ preventScroll: true });
+  }
+  document.addEventListener("paneshown", ({ detail: { category, subcategory } }) => {
+    searching = category === "paneSearchResults";
+    if (searching) return renderTet();
+    const panel = Object.keys(sections).find(id => viewOf(id) === category);
+    if (panel === "tet" && subcategory === "usage") {
+      tetUsage = true;
+      tetKey = undefined;
+    }
+    open(panel);
+    goTo(subcategory, panel);
   });
   function resumePolling() {
     if (controller.signal.aborted) return;

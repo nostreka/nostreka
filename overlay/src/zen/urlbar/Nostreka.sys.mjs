@@ -1430,7 +1430,10 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       if (params.sharing) break;
       return call(method, params);
     case "openIntegrationSettings":
-      return openSettings(win, "integrations", { integrationId: params.id });
+      // Without an id, the person asked for the sites a remote browser stays signed in to.
+      return openSettings(win, params.id ? "integrations" : "integrations-signins", { integrationId: params.id });
+    case "openTetSettings":
+      return openSettings(win, "tet");
     case "openGuidanceSettings":
       // A thread follows the Rules & Skills of Personal, whichever open Space it is in.
       return openSettings(win, "guidance", { spaceId: view.mode === "tet" ? spaceOf(view) : "personal", work: entry.work });
@@ -2310,6 +2313,11 @@ async function openReference(win, { ref, spaceId, contact, document }) {
     openView(win, { environmentId: owner.environmentId, account: owner.account, spaceId,
       originRef: ref, focusId: ref.messageId, inspecting: true });
   }
+}
+
+/** Opens the message or file a memory entry comes from. Settings has no conversation of its own to do it. */
+export function openMemorySource(win, ref) {
+  return openReference(win, { ref, spaceId: "personal", contact: isContactThread(ref, ref.threadId) });
 }
 
 function openTabFor(win, owner, threadId, except) {
@@ -3691,6 +3699,7 @@ export function settingsContext(browser) {
   return settingsContexts.get(browser?.permanentKey);
 }
 
+// A section can name one of its parts, as in "integrations-agents".
 async function openSettings(win, section = "fleet", context) {
   if (!windows.has(win)) return;
   ensureClient();
@@ -3699,7 +3708,7 @@ async function openSettings(win, section = "fleet", context) {
   const browser = win.gBrowser;
   const existing = Array.from(browser.tabs).find(tab => !tab.closing && tab.linkedBrowser.currentURI.specIgnoringRef === settingsURL);
   const tab = existing ?? browser.addTrustedTab(url, { skipAnimation: true, inBackground: false });
-  if (["guidance", "providers", "integrations", "dictation"].includes(section)) {
+  if (["guidance", "providers", "integrations", "dictation"].includes(section.split("-")[0])) {
     settingsContexts.set(tab.linkedBrowser.permanentKey, context);
   }
   await focusTab(win, tab);

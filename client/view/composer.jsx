@@ -4,7 +4,7 @@ import { AppWindow, ChevronLeft, ChevronRight, FileText, MapPin, NotebookText, T
 import { ComposerFrame } from "../t3/ComposerFrame.jsx";
 import { ComposerPrimaryActions } from "../t3/ComposerPrimaryActions.jsx";
 import { fileLabel } from "./content.js";
-import { flash, hostError, report, request, run, sendLater, t } from "./ui.js";
+import { flash, hostError, noConfirmation, report, request, run, sendLater, t } from "./ui.js";
 import { guidanceAction } from "./guidance.js";
 import { useDictation } from "./dictation.jsx";
 import { useFiles } from "./files.js";
@@ -192,8 +192,9 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
   }, [flushDraft]);
 
   function replace(next) {
-    // A native attachment or quote can arrive while the editor has newer text.
-    if (pending.current && (next.files?.length || next.quote || next.source)) {
+    // A native attachment or quote can arrive while the editor has newer text. So can the news that
+    // the message sent before it arrived, which clears the draft.
+    if (pending.current && (next.files?.length || next.quote || next.source || !next.text)) {
       next = { ...next, text: pending.current.next.text };
       pending.current.next = next;
     }
@@ -413,7 +414,8 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
     for (const { name, description } of skills) commands.push({ skill: true, command: name, description });
   }
   return <ComposerFrame running={busy} onBlur={flushDraft}
-    error={problem || error.offline || error || (adding > 0 && t("Preparing…", "Przygotowuję…"))}
+    error={problem || error.offline || error || (adding > 0 && t("Preparing…", "Przygotowuję…")) ||
+      (state.unconfirmed && !sending && !empty && noConfirmation(tet))}
     attachments={
       <div className="context stack" data-composer-attachments="" inert={sending}>
         {withdrawn && <div className="row" role="status">

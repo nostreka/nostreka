@@ -195,7 +195,7 @@ function tab({ portal, sealed, state }) {
     }
     ({ show, send, type: text => edit({ text }), text: () => draft().text })`, { portal, state, crypto, AbortController, DOMException,
     view: null, current: null, lastThread: null, generation: 0, opened: true, choosingHost: false, drafts: new Map(), slot: "slot", login: "browser",
-    opening: { hidden: true }, t: en => en, report() {}, publish() {}, browse() {}, observe() {}, observeArchive() {}, get: () => element,
+    opening: { hidden: true }, noConfirmation: () => "No confirmation received.", notSent: "The message wasn’t sent.", report() {}, publish() {}, browse() {}, observe() {}, observeArchive() {}, get: () => element,
     pause: ms => new Promise(resolve => setTimeout(resolve, ms)), post: portal.post, location: { hash: "" }, history: {},
     sessionStorage: storage, localStorage: storage,
     async replyDraft(scope, value) {

@@ -3,7 +3,7 @@ import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
 import { freshNotices, noticeDefault, noticeKinds, waitingAction, waitingCount } from "./integration.js";
 import { jobPages, normalize, searchTerms, waitingRows } from "./exchange.js";
-import { button, confirm, dialog, el, icon, openSpaceButton, report, reset, t, tool } from "./ui.js";
+import { button, confirm, dialog, el, icon, noConfirmation, notSent, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
 const query = new URLSearchParams(location.search);
 const callback = query.has("state") && (query.has("code") || query.has("error"));
@@ -1024,11 +1024,14 @@ function saveSend(active, pending) {
   else sessionStorage.removeItem(sendKey(active));
   active.pending = pending;
   sealReply(active);
+  // The composer warns about an unconfirmed send for as long as it is one.
+  const unconfirmed = pending?.unconfirmed;
+  if (view !== active || !active.state || current.unconfirmed === unconfirmed) return;
+  current = { ...current, unconfirmed };
+  if (opened) publish({ type: "state", state: current });
 }
 
-const uncertain = () => new Error(current?.mode === "tet" ?
-  t("No confirmation received. Check the conversation before sending again.", "Brak potwierdzenia. Sprawdź rozmowę przed ponownym wysłaniem.") :
-  t("No confirmation received. Check the thread before sending again.", "Brak potwierdzenia. Sprawdź wątek przed ponownym wysłaniem."));
+const uncertain = () => new Error(noConfirmation(current?.mode === "tet"));
 
 // This is a read on the original view's host. Even a successful reservation
 // leaves the draft in place until the original message or run is visible.
@@ -1056,7 +1059,8 @@ async function recoverSend(active) {
     }
     return value;
   } catch {
-    if (view === active && active.pending === pending) report(uncertain());
+    if (view === active && active.pending?.checkpoint === pending.checkpoint)
+      saveSend(active, { ...active.pending, unconfirmed: true });
   } finally { active.checking = false; }
 }
 
@@ -1079,6 +1083,8 @@ async function submit(active, method, params, call) {
   if (!active.checkpoint) return call(method, params);
   if (active.sending || active.checking) throw uncertain();
   const operationId = crypto.randomUUID();
+  // If the new message never leaves, the one before it still needs checking.
+  const earlier = active.pending?.unconfirmed ? active.pending : null;
   // An unconfirmed reply to an imported chat goes out again under its own IDs, so the host can only accept it once.
   const previous = active.repeats && active.pending?.checkpoint && !active.pending.edited ? active.pending : null;
   saveSend(active, previous ?? { operationId, method, grant: active.route.grant });
@@ -1096,8 +1102,8 @@ async function submit(active, method, params, call) {
   } catch (error) {
     if (view !== active) throw error;
     if (!prepared || error.refused || (error.status >= 400 && error.status < 500 && error.status !== 410)) {
-      saveSend(active, error.refused ? null : previous);
-      throw error;
+      saveSend(active, error.refused ? null : previous ?? earlier);
+      throw !prepared && error.name !== "AbortError" && (!error.status || error.status === 500 || error.unanswered) ? new Error(notSent) : error;
     }
     active.sending = false;
     if (active.repeats) return await settle(active, error, previous, call);
@@ -1113,7 +1119,9 @@ async function settle(active, error, previous, call) {
   const refused = sent === null && previous && error.status === 500;
   if (sent || refused) saveSend(active, null);
   if (sent) return sent;
-  throw refused ? new Error(t("The message wasn’t sent. Send it again.", "Wiadomość nie została wysłana. Wyślij ją ponownie.")) : uncertain();
+  if (refused) throw new Error(notSent);
+  saveSend(active, { ...active.pending, unconfirmed: true });
+  throw uncertain();
 }
 
 // In the split portal the worker supplies the transcript and the home knows who sent each instruction.
@@ -1181,7 +1189,7 @@ function update(data, opening) {
   if (data.state) {
     view.state = data.state;
     const environments = (data.navigation || nav)?.environments;
-    current = guidanceState({ ...data.state, ...withArchive(view.archive?.state, data.state), platform: "web", multipleHosts: environments?.length > 1,
+    current = guidanceState({ ...data.state, ...withArchive(view.archive?.state, data.state), platform: "web", unconfirmed: view.pending?.unconfirmed, multipleHosts: environments?.length > 1,
       backToTet: view.fromTet && !data.state.parentThreadId,
       ...(portal && { computerSettings: true, helper: threadHelper(data.navigation || nav, data.state),
         guidanceAccess: opening ? undefined : current?.guidanceAccess }),

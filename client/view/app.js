@@ -74,8 +74,8 @@ function receive(state) {
     }, 45_000) };
     gap.state = state;
     if (["tet", "thread"].includes(state.mode) && !state.threadTab &&
-        ["offline", "homeOffline", "remoteHost"].some(key => previous.away?.[key] !== state[key]))
-      render({ ...previous, away: state, focusId: undefined });
+        ["offline", "homeOffline", "remoteHost", "unconfirmed"].some(key => previous.away?.[key] !== state[key]))
+      render({ ...previous, away: state, unconfirmed: state.unconfirmed, focusId: undefined });
     return;
   }
   clearTimeout(gap?.timer);

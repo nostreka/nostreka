@@ -2,11 +2,12 @@
 // A new document can start numbering requests at 1 again. Keep wire IDs
 // unique for the entire media session so late patches never cross grants.
 export function geckoViewer(send, ready, signIn, menu) {
-  let next = 0, port, packet, pick, token = 0;
+  let next = 0, port, packet, pick, token = 0, reveals = false, sought;
   const pending = new Map();
   function detach() {
     port?.close();
-    port = packet = pick = null;
+    port = packet = pick = sought = null;
+    reveals = false;
     pending.clear();
     signIn?.(null);
   }
@@ -15,7 +16,10 @@ export function geckoViewer(send, ready, signIn, menu) {
     if (id !== undefined) pending.set(wire, id);
     send({ type: "gecko", epoch, id: wire, command, ...(bytes && { base64: new Uint8Array(bytes).toBase64() }) });
   }
-  function attach(target, epoch, interactive, uploads) {
+  function seek() {
+    if (reveals && sought) port.postMessage({ type: "reveal", kept: sought.kept });
+  }
+  function attach(target, epoch, interactive, uploads, fields) {
     detach();
     const { port1, port2 } = new MessageChannel();
     port = port1;
@@ -24,6 +28,19 @@ export function geckoViewer(send, ready, signIn, menu) {
       if (data?.type === "pickerReady" && interactive) return ready?.(epoch);
       // Its context menu can open a link and save an image on this computer.
       if (["openLink", "save"].includes(data?.type) && interactive) return menu?.(data);
+      // Only a viewer in control can look for a field an agent kept.
+      if (data?.type === "revealReady" && interactive && fields) {
+        reveals = true;
+        return seek();
+      }
+      if (data?.type === "revealed") {
+        if (interactive && sought && data.kept === sought.kept) {
+          const { finish } = sought;
+          sought = null;
+          finish(data.found === true);
+        }
+        return;
+      }
       if (data?.type === "signIn") return signIn?.({ epoch, login: data.login, passkey: data.passkey });
       if (data?.type === "picked") {
         if (interactive && pick && data.token === token) {
@@ -42,7 +59,7 @@ export function geckoViewer(send, ready, signIn, menu) {
     };
     target.postMessage({ type: "remote-tabs", interactive, ...(uploads && { uploads }),
       ...(interactive && ready && { describe: true }), ...(signIn && { signIn: true }),
-      ...(interactive && menu && { menu: true }) }, "*", [port2]);
+      ...(interactive && menu && { menu: true }), ...(interactive && fields && { reveal: true }) }, "*", [port2]);
   }
   function expire(wire) {
     if (packet?.wire === wire) packet = null;
@@ -74,6 +91,11 @@ export function geckoViewer(send, ready, signIn, menu) {
       if (!pick && !finish) return;
       pick = finish;
       port?.postMessage({ type: "pick", token: finish ? ++token : null });
+    },
+    // Outline a kept field once the viewer can. An older one never answers.
+    reveal(kept, finish) {
+      sought = { kept, finish };
+      seek();
     },
     refresh: () => port?.postMessage({ type: "refresh" }),
     refusePasskey: (epoch, id) => request(epoch, { op: "passkey", id, error: "NotAllowedError" }),

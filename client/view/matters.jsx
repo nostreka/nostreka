@@ -11,6 +11,7 @@ import { ComposerPendingApprovalActions } from "../t3/ComposerPendingApprovalAct
 import { needsReply } from "./details.js";
 import { CopyText, PartialJobs, Record, Tool } from "./controls.jsx";
 import { addToChatsLabel, work } from "./actions.js";
+import { followPage, pageTab } from "./page-request.js";
 import { Pending } from "./requests.jsx";
 import { flash, report as showError, request, run, t } from "./ui.js";
 
@@ -323,7 +324,11 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
     <button className="accent" onClick={e => run(e.currentTarget, () => cardAction(() => request("openSpace", { spaceId })))}>
       {t("Open", "Otwórz")}</button>
   </article>;
-  const tab = state.threadTabs?.find(t => t.job?.threadId === thread.threadId && t.job.environmentId === thread.environmentId);
+  const pages = state.threadTabs?.filter(t => t.job?.threadId === thread.threadId && t.job.environmentId === thread.environmentId);
+  // An older host leaves the page out of its question.
+  const page = pending?.page ?? (pages?.[0] && { tabId: pages[0].tabId, remoteBrowser: pages[0].remoteBrowser });
+  const tab = page && pageTab(page, pages);
+  const takeover = pending?.questions?.find(q => q.header === "Takeover")?.question;
   const { adopted } = matter;
   const editor = adopted ? agentEditor : helperEditor;
   const lastReply = log.findLast(line => !line.tet);
@@ -357,17 +362,18 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
           label: o.decision === "accept" ? t("Yes", "Tak") : t("No", "Nie") })) }}
         onRespondToApproval={({ decision }) => send({ decision }).catch(showError)} />}
       {status === "takeover" && pending && <>
-        <p dir="auto">{pending.questions.find(q => q.header === "Takeover")?.question}</p>
+        <p dir="auto">{takeover}</p>
         <div className="row wrap">
-          <button className="primary" disabled={!tab || disabled} onClick={() => openTab(tab, { beside: true })}>
+          <button className="primary" disabled={!tab || disabled}
+            onClick={e => run(e.currentTarget, () => followPage(page, takeover, { tabs: pages, open: openTab }))}>
             <Globe />{t("Take over page", "Przejmij stronę")}</button>
           {!tab && <small>{t("Page unavailable", "Strona niedostępna")}</small>}
           {tab && <button className="secondary" disabled={disabled}
             onClick={e => run(e.currentTarget, () => send({ text: t("The page is yours again.", "Oddaję stronę.") }))}>
             {adopted ? t("Hand back to agent", "Oddaj agentowi") : t("Hand back to helper", "Oddaj pomocnikowi")}</button>}
         </div>
-        {tab && <small>{t("Release control on the page first, then hand it back here.",
-          "Najpierw oddaj sterowanie na stronie, potem wróć tutaj i przekaż ją z powrotem.")}</small>}
+        {tab && <small>{t("When you’re done, choose Hand back on the page, then confirm it here.",
+          "Gdy skończysz, wybierz na stronie „Oddaj stronę”, a potem potwierdź to tutaj.")}</small>}
       </>}
       {(!matter.added || needsReply(matter)) && !matter.stopping && status !== "cancelled" && <Pending key={question.id} expanded item={question}
         sendLabel={adopted ? t("Send to agent", "Wyślij do agenta") : t("Send to helper", "Wyślij do pomocnika")}

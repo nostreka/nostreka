@@ -64,7 +64,8 @@ export function browserBroker(worker, manage) {
           generation, placement: assignment.placement, uploads: worker.hello.uploads === true,
           ...(owner && worker.hello.describe && { describe: true }),
           ...(owner && worker.hello.signIn && { signIn: true }),
-          ...(keptSignIns && { keptSignIns }) } };
+          ...(keptSignIns && { keptSignIns }),
+          ...(worker.hello.keptFields && { keptFields: true }) } };
       }
       if (!session.ready) return refused("incompatible");
       if (!owner && (!name(environment) || !name(thread))) return refused("request");
@@ -134,11 +135,11 @@ export function browserBroker(worker, manage) {
         } else if (op === "command") {
           const command = body.command;
           const allowed = owner
-            ? ["go", "point", "key", "sync", "attach", "strip", "inspect", "snapshot", "back",
+            ? ["go", "point", "key", "sync", "attach", "strip", "inspect", "snapshot", "reveal", "back",
               "forward", "reload", "hover", "leave", "drag", "grab", "range", "find", "escape", "edit", "paste", "insert", "wheel",
               "select", "dialog", "upload", "login", "passkey", "popups", "menu", "image"]
             : ["go", "point", "mouseDrag", "hover", "edit", "insert", "key", "sync", "inspect", "snapshot", "select", "dialog", "wheel", "download", "upload",
-              "resize", "scheme"];
+              "resize", "scheme", "keep"];
           if (!command || !allowed.includes(command.op)) return refused("request");
           const data = command.op === "upload" && command.step === "data";
           if (data ? !contents?.length || contents.length > uploadChunk : contents) return refused("request");

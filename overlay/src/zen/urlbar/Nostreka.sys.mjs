@@ -1836,6 +1836,10 @@ function receive(_, message, context) {
         push(entry, view.pendingComment);
         delete view.pendingComment;
       }
+      if (view.pendingHelp) {
+        push(entry, view.pendingHelp);
+        delete view.pendingHelp;
+      }
       if (view.draftCheck) push(entry, { type: "draftStatus", token: view.draftCheck.token });
     }
   }, error => {
@@ -2259,6 +2263,7 @@ function clearView(view, tab) {
   delete view.lastPlacement;
   delete view.query;
   delete view.pendingComment;
+  delete view.pendingHelp;
   if (view.mode === "tet") {
     delete view.originRef;
     delete view.focusId;
@@ -2860,7 +2865,17 @@ function splitBeside(win, parent, tab) {
   if (parent.splitView && parent.group === tab.group) besideTabs.set(parent, tab);
 }
 
-async function openThreadTab(entry, { tab: requested, beside, pinned, focusId }) {
+// The person followed an agent's request to this page. Its view hears of that once. A restored
+// tab or a reload only shows the page, because taking control has to be somebody's choice.
+function helpOnPage(tab, { id, page, instruction }) {
+  const view = viewFor(tab);
+  const event = { type: "pageHelp", help: { id, page, instruction } };
+  const entry = sessions.get(view.id);
+  if (entry?.ready && valid(entry)) push(entry, event);
+  else view.pendingHelp = event;
+}
+
+async function openThreadTab(entry, { tab: requested, beside, pinned, focusId, help }) {
   const { win, view } = entry;
   if (view.tetParent) {
     if (requested === null && view.parentThreadId) return closeHelper(view.tetParent.view, true);
@@ -2901,6 +2916,8 @@ async function openThreadTab(entry, { tab: requested, beside, pinned, focusId })
   root.dismissedTabs?.delete(key);
   const children = threadChildren(parent);
   let tab = children.find(child => threadTabKey(viewFor(child).threadTab) === key);
+  if (ref.kind !== "preview" || help?.page?.tabId !== ref.tabId) help = null;
+  if (tab && help) helpOnPage(tab, help);
   if (tab && viewFor(tab).separateThreadTab && !tet) return focusTab(win, tab, focusId);
   parent.removeAttribute("nostreka-folded");
   if (descriptor?.kind === "agent" && !descriptor.live) {
@@ -2911,7 +2928,10 @@ async function openThreadTab(entry, { tab: requested, beside, pinned, focusId })
     tab = children.find(child => child.hasAttribute("nostreka-temporary"));
   }
   let update;
-  if (!tab) tab = addThreadTab(parent, ref, ref.kind === "file" && pinned ? true : undefined);
+  if (!tab) {
+    tab = addThreadTab(parent, ref, ref.kind === "file" && pinned ? true : undefined);
+    if (help) helpOnPage(tab, help);
+  }
   else if (ref.kind === "file" || ref.kind === "changes") update = updateThreadTab(tab, ref, pinned);
   tab.removeAttribute("nostreka-fold-hidden");
   await focusTab(win, tab, focusId);

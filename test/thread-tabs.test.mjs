@@ -1129,6 +1129,58 @@ test("the web panel follows a window and returns, whichever of list and view cha
   assert.equal(followTab({ ...page, next: "again" }, [other, row("again")]).tabId, "again");
 });
 
+// A thread can have several pages, and taking control of the wrong one would interrupt an agent.
+test("following a page request opens only its own tab and asks for control once", async t => {
+  globalThis.document = { documentElement: { dataset: {} } };
+  globalThis.window = new EventTarget();
+  t.after(() => { delete globalThis.window; delete globalThis.document; });
+  const { did, followPage, once, reopenedHelp, repeat } = await import("../client/view/page-request.js");
+  const remote = tab => ({ browser: "browser", worker: "boot", peer: "work", thread: "thread", tab });
+  const row = tabId => ({ kind: "preview", tabId, remoteBrowser: remote(tabId) });
+  const tabs = [row("other"), row("page")];
+  const page = { tabId: "page", remoteBrowser: remote("page"), step: "code", field: "field", private: true };
+  const opened = [];
+  const open = (tab, options) => { opened.push([tab, options]); return "opened"; };
+  assert.equal(followPage(page, "Enter the code", { tabs, open }), "opened");
+  const [[tab, { beside, help }]] = opened;
+  assert.equal(tab, tabs[1]);
+  assert.equal(beside, true);
+  assert.deepEqual([help.page, help.instruction], [page, "Enter the code"]);
+  for (const list of [undefined, [tabs[0]], [{ ...tabs[1], remoteBrowser: { ...remote("page"), worker: "restarted" } }]])
+    assert.throws(() => followPage(page, "", { tabs: list, open }));
+  assert.equal(opened.length, 1);
+
+  assert.equal(once(help, "control"), true);
+  assert.equal(once(help, "control"), false);
+  repeat(help, "field");
+  assert.equal(did(help, "control"), true);
+  // The person asks again by opening an expired page. Its new tab has the same fields.
+  const again = reopenedHelp(help, row("new"));
+  assert.deepEqual(again.page, { ...page, tabId: "new", remoteBrowser: remote("new") });
+  assert.equal(once(again, "control"), true);
+});
+
+// The window hands a request to the page's own view, but a restored tab must not take control by itself.
+test("the desktop tells only the requested page about a request and never saves it", async () => {
+  const { api, owner, parent, add } = sidebar();
+  const row = owner.threads.get("parent");
+  row.tabs = ["page", "other"].map(tabId => ({ kind: "preview", tabId, remoteBrowser: { tab: tabId, worker: "boot" } }));
+  const win = parent.ownerDocument.defaultView;
+  const [tab, other] = row.tabs.map(({ tabId }) =>
+    add({ id: tabId, parentThreadId: row.id, threadTab: { kind: "preview", tabId } }));
+  for (const item of [parent, tab, other]) item.linkedBrowser.focus = () => {};
+  const entry = { win, tab: parent, view: api.viewFor(parent) };
+  const help = { id: "request", instruction: "Enter the code", page: { tabId: "page", private: true } };
+  await api.handle(entry, "openThreadTab", { tab: row.tabs[1], help }, () => true);
+  assert.equal(api.viewFor(other).pendingHelp, undefined);
+  await api.handle(entry, "openThreadTab", { tab: row.tabs[0], help }, () => true);
+  assert.equal(win.gBrowser.selectedTab, tab);
+  assert.deepEqual(JSON.parse(JSON.stringify(api.viewFor(tab).pendingHelp)), { type: "pageHelp", help });
+  api.remember(tab, api.viewFor(tab));
+  assert.ok(tab.saved);
+  assert.ok(!tab.saved.includes("Enter the code"));
+});
+
 function mediaStream(overrides) {
   const source = readFileSync(new URL("../client/view/thread-media-stream.js", import.meta.url), "utf8");
   return runInNewContext(source.replace(/^import .*$/gm, "").replace("export ", "") + "\nstream", {

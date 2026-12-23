@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { geckoViewer } from "../client/view/gecko-viewer.js";
 import { bindInput } from "../client/view/thread-media-input.js";
 import { mediaSession } from "../client/thread-media.mjs";
@@ -331,6 +332,51 @@ test("only the current Gecko picking gesture can add a quote", { timeout: 3000 }
   port.postMessage({ type: "picked", token: revoked, item: "revoked" });
   await pick();
   assert.deepEqual(items, ["picked"]);
+});
+
+// The outline follows a person's own request. A page that is only watched must neither offer nor accept it.
+test("only a viewer in control looks for a kept field", { timeout: 3000 }, async t => {
+  const viewer = geckoViewer(() => assert.fail("the search starts in the viewer"));
+  t.after(() => viewer.detach());
+  let port, first, messages;
+  function attach(interactive, fields = true) {
+    messages = [];
+    viewer.attach({ postMessage(message, origin, ports) {
+      first = message;
+      [port] = ports;
+      port.onmessage = ({ data }) => messages.push(data);
+    } }, 1, interactive, false, fields);
+  }
+  const found = [];
+  async function received() {
+    await delay(20);
+    return messages.filter(({ type }) => type === "reveal");
+  }
+  attach(false);
+  assert.equal(first.reveal, undefined);
+  viewer.reveal("field", result => found.push(result));
+  port.postMessage({ type: "revealReady" });
+  port.postMessage({ type: "revealed", kept: "field", found: true });
+  assert.deepEqual(await received(), []);
+
+  // An older Browser gets no offer, and an answer to an earlier view counts for nothing.
+  attach(true, false);
+  assert.equal(first.reveal, undefined);
+  viewer.reveal("field", result => found.push(result));
+  port.postMessage({ type: "revealReady" });
+  assert.deepEqual(await received(), []);
+
+  attach(true);
+  assert.equal(first.reveal, true);
+  viewer.reveal("field", result => found.push(result));
+  assert.deepEqual(await received(), []);
+  port.postMessage({ type: "revealReady" });
+  assert.deepEqual(await received(), [{ type: "reveal", kept: "field" }]);
+  port.postMessage({ type: "revealed", kept: "other", found: true });
+  port.postMessage({ type: "revealed", kept: "field", found: false });
+  port.postMessage({ type: "revealed", kept: "field", found: true });
+  await delay(20);
+  assert.deepEqual(found, [false]);
 });
 
 // Expiry must overtake delayed reads, credit unread bytes and leave the next watch request usable.

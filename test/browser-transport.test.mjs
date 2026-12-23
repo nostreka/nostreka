@@ -462,6 +462,71 @@ test("a sign-in passes beside the viewer and ends with its control", { timeout: 
   assert.equal(jobs.length, 1);
 });
 
+// An agent may name the field it needs help with. Only the person in control can be led there.
+test("an agent keeps a field and only the owner in control reveals it", { timeout: 10000 }, async t => {
+  const { connect, jobs, tabs } = browser({ keptFields: true });
+  tabs[0].origin = "https://shop.example";
+  const agent = await attach(t, connect, random(), "executor");
+  assert.equal(agent.info.keptFields, true);
+  const scope = { environment: "work", thread: "thread", run: "active" };
+  const { meta } = await agent.client.call({ op: "run", ...scope });
+  const ask = command => agent.client.call({ op: "command", ...scope, execution: meta.generation,
+    worker: "boot", tab: "one", generation: 1, command });
+  assert.equal((await ask({ op: "reveal", kept: "field" })).meta.refused, "request");
+  const keeping = ask({ op: "keep", kind: "code" });
+  await until(() => jobs.length === 1);
+  assert.equal(jobs[0].q.as.role, "executor");
+  jobs[0].resolve({ meta: { kept: "field", origin: "https://shop.example" } });
+  assert.deepEqual((({ kept, origin }) => ({ kept, origin }))((await keeping).meta), { kept: "field", origin: "https://shop.example" });
+
+  const service = await attach(t, connect);
+  assert.equal(service.info.keptFields, true);
+  const viewer = await remoteViewer(service, descriptor("one"), "work", new AbortController().signal);
+  t.after(() => viewer.close());
+  const watching = await viewer.read();
+  assert.equal(watching.keptFields, undefined);
+  assert.equal(watching.origin, "https://shop.example");
+  const reveal = epoch => viewer.send({ type: "gecko", epoch, id: 1, command: { op: "reveal", kept: "field" } });
+  await assert.rejects(reveal(watching.epoch), { status: 403 });
+  await viewer.send({ type: "takeControl", private: true });
+  const mine = await viewer.read();
+  assert.deepEqual([mine.controller, mine.private, mine.keptFields, mine.released], ["you", true, true, undefined]);
+  await reveal(mine.epoch);
+  await until(() => jobs.length === 2);
+  assert.deepEqual([jobs[1].q.as.role, jobs[1].q.command], ["owner", { op: "reveal", kept: "field" }]);
+  jobs[1].resolve({ meta: { found: true, target: 4, box: [0, 0, 1, 1] }, bytes: image });
+  assert.equal((await reply(viewer)).meta.found, true);
+  assert.equal((await service.client.call({ op: "command", worker: "boot", tab: "one", generation: mine.epoch,
+    command: { op: "keep", kind: "code" } })).meta.refused, "request");
+
+  const older = await attach(t, browser().connect);
+  assert.equal(older.info.keptFields, undefined);
+});
+
+// A page counts as handed back only when Browser confirms this viewer's own release.
+test("losing control to another device is not handing the page back", { timeout: 10000 }, async t => {
+  const { connect } = browser();
+  const service = await attach(t, connect), other = await attach(t, connect);
+  const viewer = await remoteViewer(service, descriptor("one"), "work", new AbortController().signal);
+  t.after(() => viewer.close());
+  const next = async check => {
+    for (;;) {
+      const message = await viewer.read();
+      if (message?.type === "control" && check(message)) return message;
+    }
+  };
+  await viewer.send({ type: "takeControl" });
+  const { epoch } = await next(m => m.controller === "you");
+  const { meta } = await other.client.call({ op: "control", tab: "one", worker: "boot", generation: epoch, controller: "owner" });
+  assert.equal((await next(m => m.controller === "another-viewer")).released, undefined);
+  await other.client.call({ op: "control", tab: "one", worker: "boot", generation: meta.record.generation, controller: "executor" });
+  assert.equal((await next(m => m.controller === "agent")).released, undefined);
+  await viewer.send({ type: "takeControl" });
+  await next(m => m.controller === "you");
+  await viewer.send({ type: "releaseControl" });
+  assert.equal((await next(m => m.controller === "agent")).released, true);
+});
+
 // A sign-in window must appear by itself, and closing itself must lead back instead of reporting a lost tab.
 test("a view follows a window its page opens and returns when it closes", { timeout: 10000 }, async t => {
   const { connect, jobs, tabs, closed } = browser();

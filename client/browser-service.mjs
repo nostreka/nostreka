@@ -104,16 +104,21 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
   const mine = (row = record) => row.controller === "owner" && row.owner === route.device;
   const frames = [];
   let terminal, waiting, control, bytes = 0, refreshing = false, dirty = false;
-  let outstanding = 0, uploading = 0, room, shown, repeat = false, delivered = false;
+  let outstanding = 0, uploading = 0, room, shown, repeat = false, delivered = false, released = false;
   function release() {
     room?.resolve();
     room = null;
   }
   function publish(always = true) {
+    if (mine()) released = false;
     const next = { type: "control", renderer: "gecko-v1", remoteBrowser: true,
       epoch: record.generation, generation: record.generation, private: record.private,
       ...(service.info.describe && mine() && !record.private && { describe: true }),
       ...(service.info.signIn && { signIn: true }),
+      ...(service.info.keptFields && mine() && { keptFields: true }),
+      // Browser names the site. Neither the page nor the agent can.
+      ...(record.origin && { origin: record.origin }),
+      ...(released && { released }),
       controller: mine() ? "you" : record.controller === "owner" ? "another-viewer" : "agent",
       interactive: mine(), canOperate: mine(), uploads: service.info.uploads === true, loginScope: record.partition === "shared" ? "shared" : "thread",
       newTabScope: settings.scope, canStay: service.info.keptSignIns === true, transport: service.channel.path };
@@ -224,6 +229,8 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
       const { meta } = await client.call({ ...target, op: "control",
         controller: data.type === "takeControl" ? "owner" : "executor", private: data.private === true });
       if (!meta.record || meta.refused) return refresh();
+      // Only this confirmation means that this viewer handed the page back.
+      released = data.type === "releaseControl";
       return apply(meta.record);
     }
     if (data.type === "stay") {
@@ -280,7 +287,11 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
       waiting?.resolve();
       return void refresh();
     }
-    if (next && next.version >= record.version) record = next;
+    if (next && next.version >= record.version) {
+      record = next;
+      // A click can lead to another site.
+      publish(false);
+    }
     delivered = true;
     const raw = packet(meta, result.bytes).subarray(4);
     bytes += raw.length;

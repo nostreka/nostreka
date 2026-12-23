@@ -47,6 +47,17 @@ function servePage(channel, device, host, tet, current, hostClient) {
   const authorized = c => c === client && !lifetime.signal.aborted && current();
   const home = tet && { ...homeGrant(tet), transport: () => channelTransport(channel) };
   const app = connect({ hosts: host ? [host] : [], tet: home, remote: true }, authorized, channel.close);
+  // The page trusts a list it asks for after a move. One read before the move ended, in either way, must not answer it.
+  // A refused preview counts too: it can be the first sign that another device moved the thread.
+  const moving = new Set();
+  let ended = 0, read = 0;
+  async function readMoves() {
+    await Promise.allSettled(moving);
+    if (read === ended) return;
+    const seen = ended;
+    await app.refreshHome();
+    read = seen;
+  }
   async function run(action, data, signal, transfer) {
     // Reopening a parked host creates a new workspace. Even a connected SDK
     // has no threads or projects until its first shell snapshot arrives.
@@ -55,10 +66,22 @@ function servePage(channel, device, host, tet, current, hostClient) {
       signal.throwIfAborted();
       if (!ready) fail(503, "This computer is offline.");
     }
+    if (tet && action === "navigation") await readMoves();
     if (tet && ["navigation", "open", "search", "resolve"].includes(action)) await app.ensureHome();
     if (!authorized(client)) return channel.close();
     if (action === "finishHandoff" && home) {
       const { status, data: reply } = await home.request({ method: action, spaceId: "personal", params: data }, signal);
+      if (status !== 200) fail(status, reply.error);
+      return reply.value;
+    }
+    if ((action === "previewMove" || action === "move") && home) {
+      const { spaceId, ref, to, preview } = data;
+      const answer = home.request({ method: action, spaceId, params: { ref, to, preview } }, signal);
+      const done = answer.then(({ status }) => action === "move" || status !== 200, () => true)
+        .then(changed => { if (changed) ended++; moving.delete(done); });
+      if (action === "move") moving.add(done);
+      await done;
+      const { status, data: reply } = await answer;
       if (status !== 200) fail(status, reply.error);
       return reply.value;
     }

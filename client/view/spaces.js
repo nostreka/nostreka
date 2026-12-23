@@ -113,10 +113,12 @@ function edit(state, space, afterCreate) {
 }
 
 export function currentSpace(state) {
-  return state.spaces.find(s => s.id === state.spaceId);
+  const source = state.spaceMove ?? state;
+  return source.spaces.find(s => s.id === source.spaceId);
 }
 
 export function chooseSpace(state, item, onMoved) {
+  const source = item ? state : (state.spaceMove ?? state);
   const thread = state.mode === "thread" && state.threadId;
   const moving = !!(thread || item);
   const destination = async space => {
@@ -138,13 +140,14 @@ export function chooseSpace(state, item, onMoved) {
         await request("moveSaved", { id: item.id, spaceId: space.id });
         onMoved();
       } else await request("move", { spaceId: space.id });
+      box.close();
     });
   };
   const choices = el("div", "choices");
-  for (const space of onlySpaces(state.spaces)) {
+  for (const space of onlySpaces(source.spaces)) {
     if (space.archived) continue;
     const choice = button(space.name, () => destination(space), "choice grow", "spaces");
-    choice.disabled = space.id === state.spaceId;
+    choice.disabled = space.id === source.spaceId;
     choices.append(el("div", "row", choice, openSpaceButton(space, async () => {
       await request("openSpace", { spaceId: space.id });
       box.close();

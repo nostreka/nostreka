@@ -280,6 +280,7 @@ nav { gap: 2px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-b
 .space-row summary { cursor: pointer; }
 @media (width < 480px) { .space-row summary { font-size: 12px; } }
 .item + h3 { margin-top: 20px; }
+.item .usage > * { margin: 10px 0 0; }
 .item button:first-child { margin-left: -9px; }
 dialog {
   width: min(420px, 100% - 24px);

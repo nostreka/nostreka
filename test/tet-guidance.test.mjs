@@ -26,7 +26,7 @@ test("Tet previews the next instruction and reads the selected skill only on dem
   const ref = { source: "seszat", environmentId: "home", threadId: "tet" };
   const signal = AbortSignal.timeout(5000);
   let invoke;
-  const home = { environmentId: "home", ready: true, model: { async current() {} }, client: {
+  const home = { environmentId: "home", ready: true, model: { async current() {} }, usage: { add() {} }, client: {
     applicationAgents: { register(options, callback) {
       assert.equal(options.turnContext, "application");
       assert.equal(options.webSearch, true);
@@ -283,7 +283,7 @@ test("sync guidance route enforces scope filtering, authorize gating, dated offl
     name: "athena",
     ready: true,
     generation: 1,
-    model: { async current() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } },
+    model: { async current() {} }, usage: { add() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } },
     client: {
       rpc: async (_method, params) => {
         lastAuthorizePrompt = params?.prompt ?? "";

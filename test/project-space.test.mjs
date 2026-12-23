@@ -254,7 +254,7 @@ test("project document passages respect Space access, including during generatio
   documents.write({ name: "preview.html", text: "<h1>Atrium</h1>", baseRevisionId: null });
   let hide = false;
   const home = { environmentId: "home", ready: true,
-    model: { async current() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } },
+    model: { async current() {} }, usage: { add() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } },
     client: { rpc(_, { prompt, outputSchema }) {
       if (outputSchema.properties.queries) return { output: { queries: ["sandstone"] } };
       assert.ok(prompt.includes("sandstone for the lobby"));

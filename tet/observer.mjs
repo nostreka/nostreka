@@ -52,7 +52,7 @@ this person finds useful and whose interest a fact describes.`;
 // Neither inference receives tools. The home owns the one read, its fixed
 // arguments and the scope of the historical search.
 export async function investigate(home, context, records, read, signal) {
-  const plan = await temporary(home, `You are Tet. This is a private opportunity to help, not a user request.
+  const plan = await temporary(home, "ideas", `You are Tet. This is a private opportunity to help, not a user request.
 Consider an overlooked connection, something worth checking or a new possibility. Look in both directions: what
 you know about them that changes the meaning of this, and what this changes about something that mattered before.
 ${earlier} You may search their conversations with Tet, with other agents and their imported history. Put what you
@@ -67,7 +67,7 @@ Return a focused question, or an empty question to stop. Use an empty query to s
   const sources = [...records, ...extra].filter(({ sourceId, id, version }) =>
     !seen.has(JSON.stringify([sourceId, id, version])) && seen.add(JSON.stringify([sourceId, id, version])));
   if (!sources.length) return;
-  const { message, evidence, hypothesis, repeats, later } = await temporary(home, `This private check can only propose an idea for Tet to consider later. Check the original evidence, later corrections and previous suggestions.
+  const { message, evidence, hypothesis, repeats, later } = await temporary(home, "ideas", `This private check can only propose an idea for Tet to consider later. Check the original evidence, later corrections and previous suggestions.
 Name one concrete thing they could do and why. Distinguish your idea from a fact. Use the person's
 language. Never infer permission, invent a task or add links. If uncertain, already addressed or
 not worth interrupting, leave the message empty. Cite the numbered evidence supporting the message.
@@ -90,14 +90,14 @@ idea's number, otherwise 0. In hypothesis, say briefly why you guess it would he
 // alter a commitment. The home keeps the mapping to real evidence.
 export async function review(home, context, records, signal) {
   const evidence = records.map(({ data }, i) => ({ number: i + 1, data }));
-  const { findings } = await temporary(home, research, {
+  const { findings } = await temporary(home, "ideas", research, {
     now: context.now, matter: context.matter, open: context.open, conversation: context.conversation, evidence,
   }, report, signal);
   if (!findings.length) return [];
   for (const finding of findings) {
     if (finding.evidence.some(n => n > records.length)) throw new Error("Missing observation.");
   }
-  const { updates } = await temporary(home, decide, { ...context, evidence,
+  const { updates } = await temporary(home, "ideas", decide, { ...context, evidence,
     findings: findings.map((item, i) => ({ number: i + 1, ...item })) }, verdict, signal);
   return updates.map(({ finding, message }) => {
     const source = findings[finding - 1];

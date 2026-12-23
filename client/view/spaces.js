@@ -322,7 +322,7 @@ async function settingsSections() {
   const web = !document.documentElement.hasAttribute("data-desktop");
   const [hours, background, model] = await Promise.all(["quietHours", "backgroundSettings", web && "tetModel"]
     .map(name => name && request(name).catch(() => null)));
-  return [...(model?.providers ? [tetModel(model, choice => request("tetModel", { choice }))] : []), ...(hours?.start ? [quietHours(hours)] : []), ...(typeof background?.work === "boolean" ? [backgroundSettings(background)] : [])];
+  return [...(model?.providers ? [tetModel(model, params => request("tetModel", params))] : []), ...(hours?.start ? [quietHours(hours)] : []), ...(typeof background?.work === "boolean" ? [backgroundSettings(background)] : [])];
 }
 
 export async function showReminders() {

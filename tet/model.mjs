@@ -61,8 +61,10 @@ export function createTetModel(db, home) {
   };
 }
 
-// Every tool-free run of the home goes through here.
-export async function toolFree(home, prompt, outputSchema, signal) {
+// Every tool-free run of the home goes through here. The purpose is what its usage counts under.
+export async function toolFree(home, purpose, prompt, outputSchema, signal) {
   const modelSelection = await home.model.current();
-  return home.client.rpc("server.runEphemeral", { prompt, outputSchema, ...(modelSelection && { modelSelection }) }, signal);
+  const answer = await home.client.rpc("server.runEphemeral", { prompt, outputSchema, ...(modelSelection && { modelSelection }) }, signal);
+  home.usage.add(purpose, answer);
+  return answer;
 }

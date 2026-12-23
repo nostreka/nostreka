@@ -410,6 +410,8 @@ Tet uses your ordinary Codex sign-in and configuration. If your Codex home has a
 
 Tet uses one model for everything: the conversation, memory, ideas, answers from history, microagents and background checks. Choose it under **Tet’s model**: in the desktop app in **Settings → Models (Auto)**, on the web in Tet under **⋯** → **Watches**, on the phone in **Settings**. **Automatic** takes the model your new threads start on. If that one cannot run Tet, it takes the default model of the first signed-in Codex or Claude Code provider. A change applies from your next message, and the home gives the new model the recent conversation. If the model you chose is no longer available, Tet says so and names the setting. It never switches on its own.
 
+Open **Token usage** next to the model to see how many tokens Tet used in the last 7 or 30 days, by what it used them for. The home keeps these numbers and no text with them. Conversation turns are counted from the provider's own reports. Work outside the conversation is counted since the home was updated to this version, and only when it succeeds.
+
 Reserve a separate Codex instance for Tet if Codex keeps your sign-in in the system keyring and your Codex home has a global `AGENTS.md`, or if Tet should use another account. Create a separate, writable `CODEX_HOME` directory for it and sign in there. While the host is stopped, add this entry inside `providerInstances` in the engine's local `userdata/settings.json`. Replace the example path with the absolute path of the separate profile. Add `config.binaryPath` only if the service does not find a suitable `codex` on its `PATH`.
 
 ```json

@@ -243,7 +243,7 @@ export function createFollowUps(db, {
     },
     async writeHelper({ prompt }) {
       await requireReady();
-      const { output } = await toolFree(host, prompt, writerSchema, rpcSignal());
+      const { output } = await toolFree(host, 'helper', prompt, writerSchema, rpcSignal());
       return JSON.stringify(output);
     },
   });

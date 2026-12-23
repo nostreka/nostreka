@@ -94,7 +94,7 @@ test("run_skill checks the offer and approval before applying a sandboxed append
   const docs = lib.documents(space);
   const original = docs.write({ name: grant.name, baseRevisionId: null, text: "# Notes\n" });
   const call = { name, args: JSON.stringify({ note: "sample" }) };
-  const home = { ready: true, model: { async current() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } },
+  const home = { ready: true, model: { async current() {} }, usage: { add() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } },
     client: { rpc: async () => ({ output: { answer: "Ready", uncertainty: "", sources: [1], call } }) } };
   const skills = createSkills(db, home);
   let concurrent = true;

@@ -668,84 +668,24 @@ index ed797d1b1d..1cf0bd847c 100644
  import * as Predicate from "effect/Predicate";
  import * as Schema from "effect/Schema";
  import * as Semaphore from "effect/Semaphore";
-@@ -1630,40 +1631,52 @@ export const layer: Layer.Layer<
-       });
-       const { isCurrentAttemptInStatus } = runControls;
-       const isSubagentThread = isDelegatedAppThread(projection.thread);
--      const ownerLibraryEligible = yield* Effect.gen(function* () {
-+      const { ownerLibraryEligible, ownerTasksEligible } = yield* Effect.gen(function* () {
-         if (application || work) {
--          return false;
-+          return { ownerLibraryEligible: false, ownerTasksEligible: false };
-         }
-         if (LocalGuidance.messageExcludesOwnerLibrary(projection.thread, message)) {
--          return false;
-+          return { ownerLibraryEligible: false, ownerTasksEligible: false };
-         }
-+        const getThread = (id: ThreadId) =>
-+          projectionStore
-+            .getThread(id)
-+            .pipe(Effect.catchCause(() => Effect.succeed(undefined)));
-         let parent: typeof projection.thread | undefined;
-         if (LocalGuidance.localSubagent(projection.thread)) {
-           const parentId = projection.thread.lineage.parentThreadId;
--          if (parentId === null) return false;
--          parent = yield* projectionStore
--            .getThread(parentId)
--            .pipe(Effect.catchCause(() => Effect.succeed(undefined)));
--        }
--        if (!LocalGuidance.eligibleOwnerThread(projection.thread, environmentId, parent)) {
--          return false;
-+          if (parentId === null) {
-+            return { ownerLibraryEligible: false, ownerTasksEligible: false };
-+          }
-+          parent = yield* getThread(parentId);
-         }
-+        let libraryAllowed = LocalGuidance.eligibleOwnerThread(
-+          projection.thread,
-+          environmentId,
-+          parent,
-+        );
-+        let tasksAllowed = LocalGuidance.eligibleOwnerTasksThread(projection.thread, parent);
-         if (
-           message.senderThreadId !== undefined &&
-           message.senderThreadId !== projection.thread.id
-         ) {
--          const senderAllowed = yield* LocalGuidance.eligibleSenderThread({
--            getThread: (id) =>
--              projectionStore
--                .getThread(id)
--                .pipe(Effect.catchCause(() => Effect.succeed(undefined))),
--            targetThread: projection.thread,
--            senderThreadId: message.senderThreadId,
--            environmentId,
--          });
--          if (!senderAllowed) return false;
-+          if (libraryAllowed) {
-+            libraryAllowed = yield* LocalGuidance.eligibleSenderThread({
-+              getThread,
-+              targetThread: projection.thread,
-+              senderThreadId: message.senderThreadId,
-+              environmentId,
-+            });
-+          }
-+          if (tasksAllowed) {
-+            tasksAllowed = yield* LocalGuidance.eligibleTasksSenderThread({
-+              getThread,
-+              targetThread: projection.thread,
-+              senderThreadId: message.senderThreadId,
-+            });
-+          }
-         }
--        return true;
-+        return { ownerLibraryEligible: libraryAllowed, ownerTasksEligible: tasksAllowed };
-       });
-       const ownerHasLibrary =
-         Option.isSome(applications) &&
-@@ -1709,6 +1722,19 @@ export const layer: Layer.Layer<
+@@ -1709,6 +1710,33 @@ export const layer: Layer.Layer<
          return;
        }
        let baseRuntimePolicy = resolvedPolicy.success;
++      // Tasks is available in every Space, independently of personal library membership.
++      const getThread = (id: ThreadId) =>
++        projectionStore.getThread(id).pipe(Effect.catchCause(() => Effect.succeed(undefined)));
++      const ownerTasksEligible =
++        !application &&
++        !work &&
++        !LocalGuidance.messageExcludesOwnerLibrary(projection.thread, message) &&
++        (yield* LocalGuidance.eligibleNostrekaThread(projection.thread, getThread)) &&
++        (message.senderThreadId === undefined ||
++          (yield* LocalGuidance.eligibleTasksSenderThread({
++            getThread,
++            targetThread: projection.thread,
++            senderThreadId: message.senderThreadId,
++          })));
 +      const localTasksEnv = ownerTasksEligible ? LocalGuidance.readLocalTasksEnv() : undefined;
 +      if (localTasksEnv !== undefined) {
 +        // Workspace variables reach every provider's processes and reload a thread when they change.

@@ -2314,6 +2314,20 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         }
         return;
       }
+      case "skills": {
+        if (!state(v).commands) fail(403, "Skills are unavailable here.");
+        const host = online(hosts, v.environmentId);
+        const instanceId = (choiceFor(v, host).selection ?? v.live.modelSelection)?.instanceId;
+        const scope = v.ref ? { threadId: v.ref.threadId } : v.projectId ? { projectId: v.projectId } : {};
+        const { skills } = await host.client.rpc(WS_METHODS.toolsList, scope, signal);
+        ensure(v);
+        // The list says which skills this thread has on. Only the provider's own scan says which are for agents alone.
+        const provider = host.config?.providers.find(p => p.instanceId === instanceId);
+        const agentOnly = new Set([provider, ...provider?.workspaceSnapshots ?? []].flatMap(row => row?.skills ?? [])
+          .filter(skill => skill.userInvocable === false).map(skill => skill.name));
+        return skills.filter(skill => skill.enabled && skill.providers.includes(instanceId) && !agentOnly.has(skill.name))
+          .map(({ name, description }) => ({ name, description: description?.slice(0, 300) }));
+      }
       case "threadCommand": {
         const { goal, commands } = state(v);
         const { command } = params;

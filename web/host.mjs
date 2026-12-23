@@ -401,7 +401,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       check(v);
       return result;
     }
-    if (v.pagesOnly && (!["threadMediaOpen", "threadMediaRead", "threadMediaSend", "threadMediaClose", "threadSessionClose"].includes(method) ||
+    if (v.pagesOnly && (!["threadMediaOpen", "threadMediaRead", "threadMediaSend", "threadMediaClose", "threadSessionClose", "threadSessionReopen", "threadTabOpened"].includes(method) ||
         (params.tab && params.tab.kind !== "preview")))
       fail(403, "Only job pages are available.");
     if (method === "prepareSend" || method === "sendOutcome") {
@@ -461,7 +461,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
         return { threadId, environmentId };
       }
       case "threadMediaOpen": case "threadMediaRead": case "threadMediaSend": case "threadMediaClose":
-      case "threadDeviceOpen": case "threadSessionClose":
+      case "threadDeviceOpen": case "threadSessionClose": case "threadSessionReopen": case "threadTabOpened":
         return call(method, params);
       case "dictation": case "dictate":
         if (!host?.dictation) fail(403, "Dictation is unavailable.");

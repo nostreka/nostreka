@@ -49,6 +49,7 @@ class SidebarSync {
   #deferredThreads = [];
   #stopping = false;
   #roster = [];
+  #sought = new Set();
   #routes = [];
   #editors = [];
   #changes = new Set();
@@ -447,10 +448,14 @@ class SidebarSync {
     if (this.#stopping) return;
     // A host added on another computer comes with a route before this one knows its name.
     const known = this.fleet && new Set([...this.fleet.hosts, ...this.fleet.unlistedHosts].map(h => h.id));
-    if (known && result.routes?.some(r => r.device === this.#client.id && !r.pending && !known.has(r.host))) {
-      await this.#refreshFleet().catch(() => {});
+    // So does a session paired elsewhere. Its switch needs the type in the vault. Ask once for each.
+    const sessions = !known ? [] : (result.devices ?? []).filter(d => d.session && !d.pending && !d.blocked &&
+      !this.fleet.devices[d.id] && !this.#sought.has(d.id));
+    if (sessions.length || known && result.routes?.some(r => r.device === this.#client.id && !r.pending && !known.has(r.host))) {
+      await this.#refreshFleet().then(() => sessions.forEach(d => this.#sought.add(d.id)), () => {});
     }
     this.#setRoster(result.devices);
+    this.browserSessions = result.browserSessions === 1;
     // Direct invitations from the previous release are no longer authority.
     const issued = Object.values(this.#local.issued);
     const retiring = issued.some(entry => !entry.pending);

@@ -560,7 +560,7 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
 
 // The Browser keeps the address of a lost page. The page comes back as a new
 // tab in the same thread and storage.
-function Expired({ threadId, tab, close }) {
+function Expired({ threadId, tab, openRow, close }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   async function reopen() {
@@ -568,10 +568,7 @@ function Expired({ threadId, tab, close }) {
     setError("");
     try {
       const { tab: opened } = await request("threadSessionReopen", { threadId, tab });
-      if (opened) {
-        await request("openThreadTab", { tab: opened });
-        return close();
-      }
+      if (opened) return await openRow(opened, true);
       // Only with a host that does not look for the new tab yet.
       flash(t("The page is open again. It will appear in the thread when the agent next uses the browser.",
         "Strona jest znów otwarta. Pojawi się w wątku, gdy agent następnym razem użyje przeglądarki."));
@@ -592,22 +589,26 @@ function Expired({ threadId, tab, close }) {
   </div>;
 }
 
-export function ThreadMedia({ tab, state, close, comment }) {
+export function ThreadMedia({ tab, state, open, close, comment }) {
   const rows = useRef();
   rows.current = state.threadTabs;
   // Show another tab of the thread. A finished window gives the ID of the tab
   // that opened it and closes itself.
-  async function openRow(next) {
+  async function openRow(next, replace = typeof next === "string") {
     const back = typeof next === "string";
+    // The web shows its tabs in one panel, which switches as soon as the thread lists the tab.
+    if (state.platform === "web") return open({ ...tab, next: back ? next : next.tabId });
     const row = back ? rows.current?.find(t => t.kind === "preview" && t.tabId === next) : next;
     if (row) await request("openThreadTab", { tab: row });
-    if (back) await close();
+    if (replace) await close();
   }
   const container = useRef();
   const [visible, show] = useState(false);
   const [attempt, retry] = useState(0);
   const [expired, setExpired] = useState(false);
-  const [desktop, setDesktop] = useState(false);
+  // Another set of Browser routes is a reason to try again.
+  const [refused, setRefused] = useState();
+  const desktop = refused?.access === state.browserAccess && refused?.reason;
   useLayoutEffect(() => {
     let onScreen = false;
     const visibility = () => {
@@ -627,20 +628,22 @@ export function ThreadMedia({ tab, state, close, comment }) {
   }, []);
   const current = state.threadTabs?.find(row => row.kind === tab.kind &&
     (tab.kind === "preview" ? row.tabId === tab.tabId : row.deviceId === tab.deviceId && row.hostId === tab.hostId));
-  // The web cannot open these tabs again either, so there the host says where they open.
+  // The web learns this when it opens the tab, after it checked its access to Browser.
   const gone = expired || state.nativeTabs && current?.remoteBrowserState === "expired";
   return <section ref={container} className="thread-media" aria-label={tab.title}>
     {visible && (gone && current && !state.offline && !state.readOnly && !state.archived ?
-      <Expired threadId={state.threadId} tab={current} close={close} /> :
+      <Expired threadId={state.threadId} tab={current} openRow={openRow} close={close} /> :
       gone || desktop || !current || state.offline ? <div className="preview-message" role="status">
       <p>{state.offline ? "Offline" : gone ? t("This remote tab has expired.", "Ta zdalna karta wygasła.") :
+        desktop === "access" ? t("This device has no access to remote tabs. Turn it on in Fleet in Nostreka on a computer, or sign in here again.",
+          "To urządzenie nie ma dostępu do zdalnych kart. Włącz go we Flocie w Nostrece na komputerze albo zaloguj się tu ponownie.") :
         desktop ? t("This tab opens in Nostreka on a computer.", "Tę kartę otworzysz w Nostrece na komputerze.") :
         t("Session unavailable.", "Sesja niedostępna.")}</p>
       <button className="secondary" onClick={close}>{closeLabel}</button>
     </div> : <Surface key={JSON.stringify([state.threadId, current.tabId, current.hostId, current.deviceId,
       current.openedAt, current.sessionThreadId, attempt])}
       threadId={state.threadId} tab={current} host={state.host} readOnly={state.readOnly || state.archived} native={!!state.threadTab}
-      expired={() => setExpired(true)} desktop={() => setDesktop(true)}
+      expired={() => setExpired(true)} desktop={reason => setRefused({ reason, access: state.browserAccess })}
       close={close} openRow={openRow} separate={state.separateThreadTab === true} comment={comment} retry={() => retry(value => value + 1)} />)}
   </section>;
 }

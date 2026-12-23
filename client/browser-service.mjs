@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 import { packet } from "../shared/browser-protocol.mjs";
-import { fail } from "../shared/seszat.mjs";
+
+// The web page runs this file too. See browser-page.mjs.
+const utf8 = new TextEncoder();
+function fail(status, message) {
+  throw Object.assign(new Error(message), { status });
+}
 
 async function lookup(service, descriptor, environment) {
   if (!service) fail(503, "Reconnect to the remote browser.");
@@ -62,7 +67,8 @@ const backlog = 8 * 1024 * 1024;
 export async function remoteViewer(service, descriptor, environment, signal, languages) {
   let { record, children, settings } = await lookup(service, descriptor, environment);
   const seen = new Set(children.map(row => row.tab));
-  void syncBrowserLocale(service, languages, true).catch(() => {});
+  // Languages and the time zone belong to all devices. A phone or a web tab leaves them alone.
+  if (!service.route.browser.session) void syncBrowserLocale(service, languages, true).catch(() => {});
   const { client, route } = service;
   const { tab, worker } = descriptor;
   const mine = (row = record) => row.controller === "owner" && row.owner === route.device;
@@ -178,7 +184,7 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
     release();
     if (binary) return frame;
     const { bytes: content, ...meta } = frame;
-    return { ...meta, base64: content.toString("base64") };
+    return { ...meta, base64: Buffer.from(content.buffer, content.byteOffset, content.length).toString("base64") };
   }
   async function send(data) {
     if (terminal) fail(403, "Browser access ended.");
@@ -203,10 +209,10 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
     // The viewer bounds its own uploads. They pass beside the commands, so
     // neither waits for the other.
     if (command.op === "upload") {
-      const contents = typeof data.base64 === "string" ? Buffer.from(data.base64, "base64") : undefined;
+      const contents = typeof data.base64 === "string" ? Uint8Array.from(atob(data.base64), c => c.charCodeAt(0)) : undefined;
       // A list of long names must not exceed a request, which would end the channel.
       const refused = !service.info.uploads || uploading >= maxUploads ? "busy" :
-        Buffer.byteLength(JSON.stringify(command)) > 110 * 1024 ? "files" : null;
+        utf8.encode(JSON.stringify(command)).length > 110 * 1024 ? "files" : null;
       if (refused) return void receive({ meta: { refused } }, id, generation);
       uploading++;
       return void client.call({ ...target, op: "command", command }, undefined, contents)

@@ -1969,8 +1969,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       return {};
     }
     if (method === "threadTabOpened") {
-      if (!viewer || viewer.id !== params.id || !viewer.tab.remoteBrowser || typeof params.tabId !== "string")
-        fail(409, "Viewer unavailable.");
+      // A web page shows these tabs without a viewer here, so it names the tab.
+      const opener = params.tab ? matchMediaTab(tabs, params.tab) : viewer?.id === params.id && viewer.tab;
+      if (!opener?.remoteBrowser || typeof params.tabId !== "string") fail(409, "Viewer unavailable.");
       const { signal } = v.cancel;
       await host.client.rpc(WS_METHODS.previewList, { threadId }, signal).catch(() => {});
       return arrival(params.tabId, signal);
@@ -2029,19 +2030,31 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (remote) {
       const foreign = remote.tab !== tab.tabId || native && remote.peer !== host.browserOperator ||
         (!reopening && remote.thread !== threadId && host.threads.get(remote.thread)?.parentId !== threadId);
-      // Only the desktop holds a Browser grant. Refuse here too, but say where the tab opens.
+      // This host has no Browser grant of the owner. A web page with one never asks here to show a tab.
       if (!native && !foreign && method === "threadMediaOpen") fail(426, "This tab opens in Nostreka on a computer.");
-      if (!native || foreign) fail(403, "Browser tab does not belong to this thread.");
+      const reopened = !native && method === "threadSessionReopen" && typeof params.reopened === "string";
+      if (!native && !reopened || foreign) fail(403, "Browser tab does not belong to this thread.");
     }
     if (method === "threadSessionReopen") {
       if (!remote) fail(400, "Invalid remote tab.");
-      const tabId = await reopenRemoteTab(await browserHost(remote.browser, v.cancel.signal), remote);
-      // The new tab is confirmed. Closing the expired one makes its host look
-      // for the thread's current tabs. An older host finds them later.
+      const tabId = native ? await reopenRemoteTab(await browserHost(remote.browser, v.cancel.signal), remote) : params.reopened;
       const signal = AbortSignal.any(signals);
-      await host.client.rpc(WS_METHODS.previewClose,
+      const close = () => host.client.rpc(WS_METHODS.previewClose,
         { threadId: tab.sessionThreadId ?? threadId, tabId: tab.tabId, source: "tab-button" }, signal).catch(() => {});
-      return arrival(tabId, signal);
+      if (native) {
+        // The new tab is confirmed. Closing the expired one makes its host look
+        // for the thread's current tabs. An older host finds them later.
+        await close();
+        return arrival(tabId, signal);
+      }
+      // This host cannot check what a web page says about Browser. It waits for the new
+      // tab and closes the old one only if it knows that it is gone.
+      await host.client.rpc(WS_METHODS.previewList, { threadId }, signal).catch(() => {});
+      const opened = await arrival(tabId, signal);
+      const next = opened.tab;
+      if (next && next.tabId !== tab.tabId && next.remoteBrowser?.browser === remote.browser && next.remoteBrowserState !== "expired" &&
+          matchMediaTab(current(), tab)?.remoteBrowserState === "expired") await close();
+      return opened;
     }
     if (remote && tab.remoteBrowserState === "expired") fail(410, "This remote tab has expired.");
     if (method === "threadSessionClose") {

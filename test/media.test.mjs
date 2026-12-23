@@ -173,7 +173,7 @@ test("Browser delivers Gecko frames directly and fences the previous controller"
   await viewer.send({ type: "gecko", epoch: before.epoch, id: 1, command: { op: "attach" } });
   const frame = await viewer.read(undefined, true);
   assert.equal(frame.gecko, 1);
-  assert.deepEqual(frame.bytes.subarray(4 + frame.bytes.readUInt32BE()), image);
+  assert.deepEqual(Buffer.from(frame.bytes.subarray(4 + new DataView(frame.bytes.buffer, frame.bytes.byteOffset).getUint32(0))), image);
   await viewer.send({ type: "takeControl" });
   const after = await viewer.read();
   assert.equal(after.controller, "you");

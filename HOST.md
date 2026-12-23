@@ -261,6 +261,8 @@ An open tab reconnects automatically when Browser comes back. After an update it
 
 Choose **Take over** to use the page and **Hand back** to return control. Wait for confirmation before typing. The agent stays paused across turns and reconnects until you hand control back. A second owner device can watch or explicitly take over. Closing the remote tab ends the session for everyone.
 
+The web app shows and controls remote tabs too, once you have entered the Fleet passphrase in it. Its pictures and input travel straight to Browser, not through Tet or the work host. To turn it off for one web session or phone, open **Fleet → Sessions** on a computer and switch off **View and control remote tabs**. Its view ends at once and it keeps its threads. A private page stays private, and you can take it over from another of your devices. For a session signed in before this update, turn the switch on once, or enter the passphrase in it again.
+
 Browser supports public HTTPS pages. Each work host and thread starts with separate site storage. Storage never carries over from the desktop profile.
 
 Choose **Private sign-in** and wait for confirmation. Check the site address in the remote tab before typing or pasting from your password manager. Browser supports password fields and one-time codes, including a single paste into a site that splits the code across boxes. Only text from your paste travels to Firefox.

@@ -86,8 +86,9 @@ export async function keptSignIns(service, action, { site, keep } = {}) {
   return { available: true, sites, kept: settings.scope === "shared" };
 }
 
-// Two of these can wait on the host for the page to change.
-const maxOutstanding = 6;
+// Two of these can wait on the host for the page to change, and four while a
+// person drags something in the page. The moves of the drag take four more.
+const maxOutstanding = 10;
 const maxUploads = 8;
 const backlog = 8 * 1024 * 1024;
 

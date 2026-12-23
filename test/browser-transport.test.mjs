@@ -131,17 +131,44 @@ test("an executor can hit-test and drag without using a viewer's text selection"
   assert.equal((await send({ ...command, op: "drag" })).meta.refused, "request");
 });
 
+// Only a person holds the button down across commands. The other devices hear of a drag once, when it ends.
+test("the owner can drag in a page and an executor cannot", async t => {
+  const { connect, jobs } = browser();
+  const grab = { op: "grab", step: "start", hold: 5, rev: 3, x: 45, v: 20, y: 0, endX: 51, endY: 20 };
+  const agent = await attach(t, connect, random(), "executor");
+  const scope = { environment: "work", thread: "thread", run: "active" };
+  const { meta } = await agent.client.call({ op: "run", ...scope });
+  const refused = await agent.client.call({ op: "command", ...scope, execution: meta.generation,
+    worker: "boot", tab: "one", generation: 1, command: grab });
+  assert.equal(refused.meta.refused, "request");
+  assert.equal(jobs.length, 0);
+
+  const owner = await attach(t, connect), other = await attach(t, connect);
+  let heard = 0;
+  other.client.subscribe(() => heard++);
+  for (const [command, news] of [[grab, 0], [{ ...grab, step: "move" }, 0], [{ ...grab, step: "end" }, 1]]) {
+    const sent = owner.client.call({ op: "command", worker: "boot", tab: "one", generation: 1, command });
+    await until(() => jobs.length);
+    const job = jobs.pop();
+    assert.deepEqual(job.q.command, command);
+    job.resolve({ meta: { taken: true } });
+    assert.equal((await sent).meta.taken, true);
+    await delay(10);
+    assert.equal(heard, news);
+  }
+});
+
 // A click must reach Firefox while an earlier image is still in transit, in order and only so far ahead.
 test("viewer commands overlap in order and stop at a bounded backlog", { timeout: 10000 }, async t => {
   const { connect, jobs } = browser();
   const service = await attach(t, connect);
   const { viewer, command } = await watch(t, service, "one");
   let sent = 0;
-  const sending = (async () => { for (let id = 1; id <= 8; id++) { await command(id); sent = id; } })();
-  await until(() => jobs.length === 6);
+  const sending = (async () => { for (let id = 1; id <= 12; id++) { await command(id); sent = id; } })();
+  await until(() => jobs.length === 10);
   await delay(20);
-  assert.deepEqual([sent, jobs.length], [6, 6]);
-  for (let i = 0; i < 8; i++) {
+  assert.deepEqual([sent, jobs.length], [10, 10]);
+  for (let i = 0; i < 12; i++) {
     await until(() => jobs[i]);
     jobs[i].finish();
     const { id, meta, bytes } = await reply(viewer);
@@ -149,7 +176,7 @@ test("viewer commands overlap in order and stop at a bounded backlog", { timeout
     assert.deepEqual(bytes, image);
   }
   await sending;
-  assert.deepEqual(jobs.map(job => job.q.command.n), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(jobs.map(job => job.q.command.n), Array.from({ length: 12 }, (_, i) => i + 1));
 
   // A view that stops reading holds later commands back instead of losing its session.
   const large = randomBytes(9 * 1024 * 1024);
@@ -161,18 +188,18 @@ test("viewer commands overlap in order and stop at a bounded backlog", { timeout
     remaining -= chunk.length;
     if (!remaining) received.resolve();
   };
-  await command(9);
-  await until(() => jobs[8]);
-  jobs[8].finish(large);
+  await command(13);
+  await until(() => jobs[12]);
+  jobs[12].finish(large);
   await received.promise;
   await setImmediate();
   let accepted = false;
-  const held = command(10).then(() => { accepted = true; });
+  const held = command(14).then(() => { accepted = true; });
   await delay(20);
-  assert.deepEqual([accepted, jobs.length], [false, 9]);
+  assert.deepEqual([accepted, jobs.length], [false, 13]);
   assert.deepEqual((await reply(viewer)).bytes, large);
   await held;
-  await until(() => jobs.length === 10);
+  await until(() => jobs.length === 14);
   assert.equal(viewer.terminal, undefined);
 });
 

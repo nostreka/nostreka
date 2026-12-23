@@ -135,7 +135,7 @@ export function browserBroker(worker, manage) {
           const command = body.command;
           const allowed = owner
             ? ["go", "point", "key", "sync", "attach", "strip", "inspect", "snapshot", "back",
-              "forward", "reload", "hover", "leave", "drag", "range", "find", "escape", "edit", "paste", "insert", "wheel",
+              "forward", "reload", "hover", "leave", "drag", "grab", "range", "find", "escape", "edit", "paste", "insert", "wheel",
               "select", "dialog", "upload", "login", "passkey", "popups", "menu", "image"]
             : ["go", "point", "mouseDrag", "hover", "edit", "insert", "key", "sync", "inspect", "snapshot", "select", "dialog", "wheel", "download", "upload",
               "resize", "scheme"];
@@ -162,7 +162,7 @@ export function browserBroker(worker, manage) {
       if (meta.opened) changed();
       if (["control", "close", "settings", "open", "reopen", "stay", "signout", "signoutall"].includes(op) || op === "command" && !meta.refused &&
           (["go", "point", "mouseDrag", "key", "insert", "select", "dialog", "login", "passkey"].includes(request.command.op) ||
-            request.command.step === "attach")) changed();
+            request.command.step === "attach" || request.command.op === "grab" && request.command.step === "end")) changed();
       const usable = () => valid() && (!meta.record ||
         generations.get(meta.record.tab) === meta.record.generation);
       if (!usable()) return refused("revoked");

@@ -221,15 +221,15 @@ ul, .rows { padding: 0; list-style: none; margin: 8px 0 0; border: 1px solid var
 li, .rows > * { padding: 11px 14px; }
 li + li, .rows > * + *:not(:empty) { border-top: 1px solid var(--line); }
 /* Rows that stand in a section without a list of their own make the same card. */
-:scope :is(.role-switch, .guidance-entry, .dictation-option, .scheduled-task, .usage-group, #usageDetails .usage-access:has([role=switch]), .integrations:not(.scheduled-tasks) > div > details):not(.box *, .detail *) {
+:scope :is(.role-switch, .guidance-entry, .dictation-option, .scheduled-task, .sign-in, .usage-group, #usageDetails .usage-access:has([role=switch]), .integrations:not(.scheduled-tasks) > div > details):not(.box *, .detail *) {
   margin: 0;
   padding: 11px 14px;
   border: 1px solid var(--line);
   border-radius: 0;
   background: var(--background-color-box);
-  &:not(:nth-last-child(1 of .role-switch, .guidance-entry, .dictation-option, .scheduled-task, .usage-group, .usage-access, details)) { border-bottom: 0; }
-  &:nth-child(1 of .role-switch, .guidance-entry, .dictation-option, .scheduled-task, .usage-group, .usage-access, details) { margin-top: 8px; border-start-start-radius: 10px; border-start-end-radius: 10px; }
-  &:nth-last-child(1 of .role-switch, .guidance-entry, .dictation-option, .scheduled-task, .usage-group, .usage-access, details) { border-end-start-radius: 10px; border-end-end-radius: 10px; }
+  &:not(:nth-last-child(1 of .role-switch, .guidance-entry, .dictation-option, .scheduled-task, .sign-in, .usage-group, .usage-access, details)) { border-bottom: 0; }
+  &:nth-child(1 of .role-switch, .guidance-entry, .dictation-option, .scheduled-task, .sign-in, .usage-group, .usage-access, details) { margin-top: 8px; border-start-start-radius: 10px; border-start-end-radius: 10px; }
+  &:nth-last-child(1 of .role-switch, .guidance-entry, .dictation-option, .scheduled-task, .sign-in, .usage-group, .usage-access, details) { border-end-start-radius: 10px; border-end-end-radius: 10px; }
 }
 :scope .guidance-entry:hover { background: linear-gradient(var(--hover), var(--hover)), var(--background-color-box); }
 :scope .threads-storage > section:first-child { margin-top: 24px; }
@@ -240,6 +240,8 @@ li + li, .rows > * + *:not(:empty) { border-top: 1px solid var(--line); }
 :scope :is(#managementRevoke, .usage-page) > :is(.plain, .accent) { margin-inline-start: calc(-1 * var(--button-padding-inline)); }
 :scope .row > :is(.plain, .accent):last-child { margin-inline-end: calc(-1 * var(--button-padding-inline)); }
 #providerList .limits { align-items: center; }
+/* The rows of a card touch, so the stack leaves its gap to what follows them. */
+:scope .integration-stack:has(> .role-switch) { display: block; > :is(.integration-row, .muted):not(.role-switch) { margin-top: 12px; } }
 #providerList .usage-access { flex: 1 0 100%; }
 #usageDetails { margin-top: 16px; }
 #providerTools:not([hidden]) + dialog + ul { margin-top: 12px; }

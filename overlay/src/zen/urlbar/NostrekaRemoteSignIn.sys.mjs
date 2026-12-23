@@ -33,7 +33,7 @@ const labels = {
 };
 const known = /^(username|email|tel|current-password|new-password|one-time-code|webauthn)$/;
 
-function page({ url, login, passkey, host }) {
+function page({ url, login, passkey, host, kept }) {
   const site = safe(url.host);
   const fields = (login?.fields ?? []).map(({ kind, type, name, htmlId, autocomplete, label }, i) => {
     // Keep what a password manager recognizes the site's own field by.
@@ -68,6 +68,7 @@ function page({ url, login, passkey, host }) {
     : t("The remote tab asks for a passkey or a security key. The key stays here and only the signed answer goes to the remote tab",
       "Zdalna karta prosi o passkey lub klucz bezpieczeństwa. Klucz zostaje u Ciebie, do zdalnej karty trafi tylko podpisana odpowiedź")
   }${host ? t(" on ", " na ") + safe(host) : ""}.</p>
+${login && kept ? `<p>${t("All of Tet’s helpers can use logins kept here.", "Z zapamiętanych tu logowań mogą korzystać wszyscy pomocnicy Teta.")}</p>` : ""}
 ${login ? `<form>${fields}<button>${last ? t("Sign in", "Zaloguj się") : t("Next", "Dalej")}</button></form>` : ""}
 <p role="status">${login ? "" : t("Follow the prompt from your browser or password manager.", "Postępuj zgodnie z monitem przeglądarki lub menedżera haseł.")}</p>
 </main></html>`;
@@ -148,7 +149,7 @@ class SignIn {
   }
 
   // What the remote page shows and asks for now. Null means nothing.
-  update({ viewer, login = null, passkey = null, open = false, visible = true, host = "", reply }) {
+  update({ viewer, login = null, passkey = null, open = false, visible = true, host = "", kept = false, reply }) {
     if (this.tab.closing || !this.tab.linkedBrowser) return;
     this.viewer = viewer;
     this.reply = reply;
@@ -180,7 +181,7 @@ class SignIn {
     this.origin = url.prePath;
     this.request = modal?.id ?? null;
     const conditional = passkey?.conditional ? passkey : null;
-    void this.present({ url, login: modal ? null : login, passkey: modal ?? conditional, host });
+    void this.present({ url, login: modal ? null : login, passkey: modal ?? conditional, host, kept });
   }
 
   show() {

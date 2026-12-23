@@ -76,7 +76,7 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
       ...(service.info.signIn && { signIn: true }),
       controller: mine() ? "you" : record.controller === "owner" ? "another-viewer" : "agent",
       interactive: mine(), canOperate: mine(), uploads: service.info.uploads === true, loginScope: record.partition === "shared" ? "shared" : "thread",
-      newTabScope: settings.scope, transport: service.channel.path };
+      newTabScope: settings.scope, canStay: service.info.keptSignIns === true, transport: service.channel.path };
     // Every click also announces a catalog change. Do not render it again.
     const text = JSON.stringify(next);
     if (!always && text === shown) return;
@@ -168,15 +168,16 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
       if (!meta.record || meta.refused) return refresh();
       return apply(meta.record);
     }
+    if (data.type === "stay") {
+      if (!mine() || !service.info.keptSignIns) fail(403, "Take control before keeping a sign-in.");
+      const { meta } = await client.call({ ...target, op: "stay" });
+      return meta.record && !meta.refused ? apply(meta.record, meta.settings) : refresh();
+    }
     if (data.type !== "gecko") fail(400, "Invalid remote browser action.");
     const { command, id, epoch } = data;
     if (generation !== epoch || !Number.isSafeInteger(id) || id < 1 || typeof command?.op !== "string") return;
     if (!mine() && (record.private || !(command.op === "attach" || command.op === "sync" && !command.scroll)))
       fail(403, "Take control before sending input.");
-    if (command.op === "profile") {
-      const { meta } = await client.call({ op: "settings", scope: command.scope, revision: settings.revision });
-      return meta.settings ? apply(null, meta.settings) : refresh();
-    }
     // The viewer bounds its own uploads. They pass beside the commands, so
     // neither waits for the other.
     if (command.op === "upload") {

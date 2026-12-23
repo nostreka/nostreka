@@ -22,7 +22,7 @@ export function computerSettings({
     missingSdk: t("Needs setup", "Wymaga konfiguracji"),
     unavailable: t("Unavailable", "Niedostępny"),
     warning: t("Needs attention", "Wymaga uwagi"),
-    error: t("Error", "Błąd"),
+    error: t("Unavailable", "Niedostępny"),
   };
 
   // One switcher and one live channel for all per-computer sections. A page

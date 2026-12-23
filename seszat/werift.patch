@@ -1,0 +1,68 @@
+--- a/lib/index.mjs
++++ b/lib/index.mjs
+@@ -1382,6 +1382,14 @@
+     this.socketType = socketType;
+     this.options = options;
+     this.socket = createSocket2(socketType);
++    // Nostreka: the default holds only a few hundred packets of a screen update.
++    this.socket.once("listening", () => {
++      try {
++        this.socket.setRecvBufferSize(4 << 20);
++        this.socket.setSendBufferSize(4 << 20);
++      } catch {
++      }
++    });
+     this.socket.on("message", (data, info) => {
+       if (normalizeFamilyNodeV18(info.family) === 6) {
+         [info.address] = info.address.split("%");
+@@ -34827,7 +34835,8 @@
+     this.mtu = options.mtu ?? DEFAULT_SCTP_MTU;
+     validateSctpMtu(this.mtu);
+     this.maxPayloadSize = maxPayloadSizeForMtu(this.mtu);
+-    this.cwnd = 3 * this.maxPayloadSize;
++    // Nostreka: show a small screen change in one round trip, also after a pause.
++    this.cwnd = 64 * this.maxPayloadSize;
+     this.localPort = this.port;
+     this.transport.onData = (buf) => {
+       this.handleData(buf);
+@@ -35457,7 +35466,8 @@
+       }
+       if (loss) {
+         this.ssthresh = Math.max(
+-          Math.floor(this.cwnd / 2),
++          // Nostreka: the factor of CUBIC (RFC 9438).
++          Math.floor(this.cwnd * 0.7),
+           4 * this.maxPayloadSize
+         );
+         this.cwnd = this.ssthresh;
+@@ -35672,7 +35682,11 @@
+       }
+     }
+     const burstSize = this.fastRecoveryExit != void 0 ? 2 * this.maxPayloadSize : 4 * this.maxPayloadSize;
+-    const cwnd = Math.min(this.flightSize + burstSize, this.cwnd);
++    // Nostreka: four packets per acknowledgement made a warm window useless.
++    // Use all of it, spread over time so a short router queue can keep up.
++    const recovering = this.fastRecoveryExit != void 0;
++    const cwnd = recovering ? Math.min(this.flightSize + burstSize, this.cwnd) : this.cwnd;
++    let burst = 0;
+     let abandoned = false;
+     let retransmitEarliest = true;
+     if (this.retransmitCount > 0) {
+@@ -35716,9 +35730,16 @@
+         abandoned = true;
+         continue;
+       }
+-      if (this.flightSize >= cwnd || this.peerRwnd <= 0) {
++      if (burst >= 64) {
++        this.paceHandle = setTimeout(() => {
++          this.paceHandle = void 0;
++          void this.transmit();
++        }, 3);
++      }
++      if (this.paceHandle || this.flightSize >= cwnd || this.peerRwnd <= 0) {
+         break;
+       }
++      burst++;
+       if (chunk.bookSize > this.peerRwnd && this.flightSize > 0) {
+         break;
+       }

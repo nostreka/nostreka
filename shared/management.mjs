@@ -14,7 +14,9 @@ const retention = ["worktreeAfterDays", "browserArtifactsAfterDays", "logsAfterD
 const pick = (object, keys) => Object.fromEntries(keys.map(key => [key, object[key]]));
 const entries = (object, map) => Object.fromEntries(Object.entries(object).map(([id, value]) => [id, map(value)]));
 const empty = Schema.Struct({});
-const settingsSchema = Schema.Struct(pick(ServerSettingsPatch.fields, settingsKeys));
+const cleanup = { storageCleanup: Schema.optionalKey(Schema.Struct(
+  pick(ServerSettingsPatch.fields.storageCleanup.schema.fields, retention))) };
+const settingsSchema = Schema.Struct({ ...pick(ServerSettingsPatch.fields, settingsKeys), ...cleanup });
 const name = Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(128));
 const instance = ProviderSetupInput.fields;
 
@@ -35,11 +37,22 @@ function transport({ type, command, args, env, url, headers, oauth }) {
   } };
 }
 
+// Rules written by hand in the settings file also decide about worktrees. The page shows them as they are.
+function worktreeRules({ storageCleanup, worktreeCleanup, projectSettingsOverrides = {} }) {
+  const policies = [worktreeCleanup, ...Object.values(projectSettingsOverrides).map(o => o.worktreeCleanup)].filter(Boolean);
+  return {
+    custom: !!policies.length || storageCleanup.worktreeSettledAfterDays != null ||
+      ["worktreeOnMerge", "worktreeOnDelete", "worktreeUnchanged"].some(key => storageCleanup[key]),
+    removesUntracked: [storageCleanup, ...policies.map(p => p.rules)].some(r => r?.worktreeKeepWhen === "tracked-changes"),
+  };
+}
+
 function settingsView(settings) {
   return {
     ...pick(settings, settingsKeys),
     idleCompaction: globalIdleCompaction(settings),
     storageCleanup: pick(settings.storageCleanup, retention),
+    worktreeRules: worktreeRules(settings),
     usageLimitSources: entries(settings.usageLimitSources, ({ kind, url, label, enabled, managementKey }) =>
       ({ kind, url, label, enabled, managementKeySet: !!managementKey })),
     mcpServers: entries(settings.mcpServers, server =>
@@ -53,7 +66,7 @@ function check(ok) {
 
 async function settingsPatch(input, rpc) {
   let saved;
-  check(Object.keys(input).length && Object.keys(input.storageCleanup ?? {}).every(k => retention.includes(k)));
+  check(Object.keys(input).length);
   check(input.defaultRuntimeMode === undefined || ["auto", "approval-required", "full-access"].includes(input.defaultRuntimeMode));
   for (const [id, source] of Object.entries(input.usageLimitSources ?? {})) {
     check(id.trim() && !Object.hasOwn(Object.prototype, id));
@@ -108,6 +121,27 @@ export function hostManagement(client, rpc, signal, providerRow) {
   }
   const sources = async () => (await snapshot(client, signal, "subscribeServerConfig",
     { usageLimitSources: true, omitKeybindings: true }, "usageLimitSourcesUpdated")).sources;
+
+  // Engines before 1.2.50 have no preview. Offering it only where it works lets the page say why it's missing.
+  const available = async () => {
+    const names = Object.keys(methods);
+    const { environment } = await config();
+    return environment?.capabilities?.storageCleanupPreview ? names : names.filter(m => m !== "server.previewStorageCleanup");
+  };
+  let preview;
+  async function runCleanup({ storageCleanup = {} }) {
+    const { storageCleanup: saved } = await rpc("server.getSettings", {});
+    if (Object.entries(storageCleanup).some(([key, days]) => days !== saved[key])) {
+      // The engine cleans up as soon as these change, so a separate run would only report what was left.
+      const since = Date.now();
+      await rpc("server.updateSettings", { patch: { storageCleanup } });
+      for await (const report of client.subscribe("server.getStorageCleanupReport", {}, { signal })) {
+        if (Date.parse(report?.startedAt) >= since) return report;
+      }
+      throw new Error("Missing cleanup report.");
+    }
+    return rpc("server.runStorageCleanup", {});
+  }
 
   // Each wire method has a closed input schema. Only entries without an adapter
   // have the same input and safe reply as their corresponding engine method.
@@ -167,10 +201,16 @@ export function hostManagement(client, rpc, signal, providerRow) {
     "provider.mcpSignIn.complete": [ProviderMcpSignInCompleteInput],
     "server.getStorageCleanupReport": [empty, () => snapshot(client, signal, "server.getStorageCleanupReport", {})],
     "server.getDatabaseStorage": [empty, () => snapshot(client, signal, "server.getDatabaseStorage", {})],
-    "server.runStorageCleanup": [empty],
+    // Previews wait for each other on the engine, so a new one replaces the one nobody waits for.
+    "server.previewStorageCleanup": [Schema.Struct(cleanup), input => {
+      preview?.abort();
+      preview = new AbortController();
+      return client.rpc("server.previewStorageCleanup", input, AbortSignal.any([signal, preview.signal]));
+    }],
+    "server.runStorageCleanup": [Schema.Struct(cleanup), runCleanup],
   };
   return {
-    methods: Object.keys(methods),
+    available,
     settingsKeys,
     async request(method, input) {
       check(typeof method === "string" && Object.hasOwn(methods, method));

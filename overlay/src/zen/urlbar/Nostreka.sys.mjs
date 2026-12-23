@@ -227,6 +227,7 @@ function forget(tab) {
   tab.removeAttribute("nostreka-finished-count");
   tab.removeAttribute("nostreka-has-tabs");
   tab.removeAttribute("nostreka-count");
+  tab.querySelector(".nostreka-commands")?.remove?.();
   setCloseHeld(tab, false);
   tabSnapshots.delete(tab);
   tab.removeAttribute("nostreka-folded");
@@ -603,7 +604,11 @@ function mark(tab) {
   if (state) tab.setAttribute("nostreka-status", state);
   else tab.removeAttribute("nostreka-status");
   const personal = !hidden && !view.shared && (!space || space.id === "personal");
-  setCloseHeld(tab, keepVisible(tab) && (view.sending || (canSettle(owner, thread) && busy(thread))), state,
+  const commands = !view.sending && !view.mode && !hidden && thread?.backgroundCommands;
+  const count = commands && !thread.workState && !thread.activeRunId && !thread.pendingRuntimeRequest &&
+    !thread.runningSubagentCount && !thread.holdsCompletion && commands.filter(item => !item.awaited).length;
+  commandBadge(tab, count);
+  setCloseHeld(tab, keepVisible(tab) && (view.sending || (canSettle(owner, thread) && hasWork(thread))), state,
     !view.sending && thread, personal);
   const description = describeThread(tab, state, thread, personal, unread,
     state === "offline" && (owner?.setup ||
@@ -755,6 +760,10 @@ function decorateState(entry, state) {
   }
   if (state.localFiles) state.canOpenLocally = localDocument.test(state.document?.name);
   if (state.mode === "thread") {
+    if (view.showCommands && state.backgroundCommands?.length) {
+      state.showCommands = true;
+      delete view.showCommands;
+    }
     entry.work = { mode: state.mode, environmentId: state.environmentId, threadId: state.threadId,
       driver: state.currentModel?.driver, host: state.host, spaceId: state.spaceId,
       projectId: state.projectId, project: state.project };
@@ -1473,7 +1482,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
     case "resolveIntegrationAction":
     case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "changeReminder": case "quietHours": case "backgroundSettings": case "tetModel":
-    case "threadCommand": case "limitRecovery":
+    case "backgroundCommand": case "threadCommand": case "limitRecovery": case "skills":
     case "stop": case "cancelQueued": case "focusMessage": case "react": case "older": case "watch": case "pause":
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
     case "steerWork": case "stopWork": case "editSpace": case "deleteSpace": case "createSpace":
@@ -2924,14 +2933,49 @@ function canStopOnSettle(thread) {
   return thread.pendingBackgroundTasks?.length && !blocksSettlement(thread) && !thread.runningSubagentCount && !thread.workState;
 }
 
+function showCommands(tab) {
+  const view = viewFor(tab);
+  if (!threadFor(view)?.backgroundCommands?.length) return;
+  const win = tab.ownerDocument.defaultView;
+  win.gBrowser.selectedTab = tab;
+  const entry = sessions.get(view.id);
+  if (entry?.ready && valid(entry)) push(entry, { type: "showCommands" });
+  else view.showCommands = true;
+}
+
+function commandBadge(tab, count) {
+  let button = tab.querySelector(".nostreka-commands");
+  if (!count) return button?.remove?.();
+  if (!button) {
+    button = tab.ownerDocument.createElementNS("http://www.w3.org/1999/xhtml", "button");
+    button.className = "nostreka-commands";
+    button.onmousedown = event => event.stopPropagation();
+    button.onclick = event => {
+      event.stopPropagation();
+      showCommands(tab);
+    };
+    tab.querySelector(".tab-label-container")?.after(button);
+  }
+  const pl = /^pl\b/i.test(Services.locale.requestedLocale);
+  button.textContent = count + (pl ? " w tle" : " in background");
+}
+
 function setCloseHeld(tab, held, state, thread, personal) {
   const button = tab.closeButton;
   if (!button || (!held && !button.hasAttribute("aria-disabled"))) return;
   if (held) {
     // Fluent translates newly inserted tabs asynchronously and would overwrite this tooltip.
     button.removeAttribute("data-l10n-id");
-    button.setAttribute("aria-disabled", "true");
+    button.setAttribute("aria-disabled", thread?.backgroundCommands?.length ? "false" : "true");
     const pl = /^pl\b/i.test(Services.locale.requestedLocale);
+    if (thread?.backgroundCommands?.length) {
+      button.setAttribute("tooltiptext", pl ? "Pokaż polecenia w tle" : "Show background commands");
+      return;
+    }
+    if (thread?.runningSubagentCount || thread?.hasPendingAgents) {
+      button.setAttribute("tooltiptext", pl ? "Agenci nadal pracują" : "Agents are still working");
+      return;
+    }
     if (thread && canStopOnSettle(thread)) {
       const name = (personal && thread.backgroundDescription) || (pl ? "Polecenie" : "A command");
       button.setAttribute("tooltiptext", pl
@@ -2956,15 +3000,20 @@ export function holdClose(tab, options, onSettled) {
   const thread = threadFor(view);
   if (view.sending) return true;
   if (!canSettle(owner, thread)) return false;
-  if (view.inspecting && !busy(thread)) return false;
-  if (view.resuming || busy(thread) || closing.has(view)) return true;
+  if (thread.backgroundCommands?.length) {
+    showCommands(tab);
+    return true;
+  }
+  if (hasWork(thread)) return true;
+  if (view.inspecting) return false;
+  if (view.resuming || closing.has(view)) return true;
   // The command can be acknowledged before the shell reports the settlement.
   // Wait for that event so even an immediate Undo sees the correct state.
   closing.set(view, { tab, options, onSettled });
   dispatch(owner, {
     type: "thread.settle",
     threadId: thread.id,
-    ...(thread.latestRunId && { expectedLatestRunId: thread.latestRunId }),
+    onlyIfIdle: true,
   }).catch(() => {
     // Host rechecks pending work inside the serialized settlement command.
     closing.delete(view);

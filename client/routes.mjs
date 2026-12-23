@@ -14,6 +14,7 @@ import { draftAccount } from "./hosts.mjs";
 import { connectHome } from "./home.mjs";
 import { localRoute } from "./local-route.mjs";
 import { readHostLoad } from "./inspection.mjs";
+import { syncBrowserLocale } from "./browser-service.mjs";
 
 function identity({ host, tet }) {
   const fields = host ? ["host", host.environmentId, host.person?.subject ?? null] : ["tet", tet.homeEnvironmentId, tet.owner];
@@ -265,7 +266,11 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       if (!current() || !fleet.has(route.id) || route.browser?.scope !== "owner") return channel.close();
       const client = browserClient(channel, () => current() && control?.active && fleet.has(route.id));
       const info = await client.hello(route);
-      if (current()) app.setBrowserHost(route.host, { client, route, info, channel });
+      if (current()) {
+        const entry = { client, route, info, channel };
+        app.setBrowserHost(route.host, entry);
+        void syncBrowserLocale(entry, desktopLanguages).catch(() => {});
+      }
       return;
     }
     if (route.service === "storage") {
@@ -507,7 +512,9 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     }, 5000);
     retry.unref();
   }
-  async function apply(list, pins, tetRouteId, directory, profile, root, personalHome) {
+  let desktopLanguages;
+  async function apply(list, pins, tetRouteId, directory, profile, root, personalHome, languages) {
+    if (Array.isArray(languages)) desktopLanguages = languages;
     const current = ++generation;
     verified = pins ?? verified;
     selected = verified?.tet?.routeId ?? tetRouteId;

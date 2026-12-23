@@ -90,7 +90,10 @@ export function browserBroker(worker, manage) {
       } else if (op === "outcome" && validRequest(body.ref)) {
         request = { op, ref: namespace + ":" + body.ref };
       } else if (op === "settings" && owner) {
-        request = { op, as, scope: body.scope, revision: body.revision, ref };
+        request = { op, as, revision: body.revision, ref,
+          ...(body.scope !== undefined && { scope: body.scope }),
+          ...(body.languages !== undefined && { languages: body.languages }),
+          ...(body.timeZone !== undefined && { timeZone: body.timeZone }) };
       } else {
         if (body.worker !== worker.id || !name(tab)) return refused("expired");
         if (!Number.isSafeInteger(generation)) return refused("controller");

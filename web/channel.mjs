@@ -50,7 +50,7 @@ function servePage(channel, device, host, tet, current, hostClient) {
   async function run(action, data, signal, transfer) {
     // Reopening a parked host creates a new workspace. Even a connected SDK
     // has no threads or projects until its first shell snapshot arrives.
-    if (host && ["navigation", "open", "search", "resolve", "hostLoad", "stopListedThread", "scheduledTasks"].includes(action)) {
+    if (host && ["navigation", "open", "search", "resolve", "hostLoad", "usageLimits", "stopListedThread", "scheduledTasks"].includes(action)) {
       const ready = await Promise.race([app.firstShell, delay(12_000, false, { signal })]);
       signal.throwIfAborted();
       if (!ready) fail(503, "This host is offline.");
@@ -78,6 +78,7 @@ function servePage(channel, device, host, tet, current, hostClient) {
       if (!authorized(client)) fail(403, "Host access ended.");
       return sample;
     }
+    if (action === "usageLimits" && host) return app.usageLimits(client, signal);
     if (action === "scheduledTasks" && host) return app.scheduledTasks(client, { ...data, environmentId: host.environmentId }, signal);
     if (action === "stopListedThread" && host) return app.stopListedThread({ environmentId: host.environmentId, threadId: data.threadId });
     if (action === "navigation") return app.navigation();

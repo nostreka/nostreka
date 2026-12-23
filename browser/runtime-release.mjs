@@ -5,6 +5,8 @@
 // worker/ (relocatable Python, native libraries and notices, Remote Tabs and
 // bench/fixture.html), firefox-VERSION.tar.xz and Mozilla SHA512SUMS{,.asc}.
 // Pin the trusted Mozilla release keyring outside INPUTS. No network or upload.
+// firefox-release.mjs tries new Firefox releases with the published worker:
+// node browser/runtime-release.mjs try VERSION INPUTS RUNTIME
 import { createHash, sign } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -36,6 +38,37 @@ function signed(bytes, key) {
   return { payload: bytes.toString("base64"), signature: sign(null, bytes, key).toString("base64") };
 }
 
+// Return the Firefox archive once Mozilla's signed checksums vouch for it.
+async function mozilla(input, version) {
+  const name = "firefox-" + version + ".tar.xz";
+  const firefox = resolve(input, name);
+  const sums = resolve(input, "SHA512SUMS");
+  execFileSync("/usr/bin/gpgv", ["--keyring", resolve(process.env.MOZILLA_RELEASE_KEYRING), sums + ".asc", sums]);
+  const hash = await digest(firefox, "sha512");
+  check(readFileSync(sums, "utf8").split("\n").some(line => {
+    const parts = line.trim().split(/\s+/);
+    return parts.length === 2 && parts[0] === hash && parts[1] === "linux-x86_64/en-US/" + name;
+  }), "Firefox does not match Mozilla's signed digest.");
+  return firefox;
+}
+
+// Extract both archives into an empty directory and run them in the release sandbox.
+function trial(worker, firefox, version, temp) {
+  extract(worker, temp, "worker");
+  verifyWorker(join(temp, "worker"));
+  extract(firefox, temp, "firefox");
+  // The offline page uses Tab directly. Also exercise the actual service
+  // import and interpreter from the relocated archive before signing.
+  const state = mkdtempSync(join(temp, "state-"));
+  execFileSync("/usr/bin/bwrap", ["--unshare-net", ...sandbox(temp, state), "-c", [
+    "import sys, remote_tabs.service",
+    "if sys.implementation.name != 'cpython' or sys.version_info < (3, 11) or sys.base_prefix != '/runtime/worker':",
+    "    raise RuntimeError('Relocatable CPython 3.11+ required')",
+  ].join("\n")],
+    { timeout: 30000, stdio: ["ignore", "inherit", "inherit"] });
+  qualify(temp, resolve(tmpdir()), version);
+}
+
 async function main(mode, spec, input, output) {
   if (mode === "sign-pinned") {
     // The protected release job signs only reviewed, qualified inputs from this checkout.
@@ -50,21 +83,17 @@ async function main(mode, spec, input, output) {
     writeFileSync("latest.json", JSON.stringify(envelope) + "\n", { flag: "wx" });
     return;
   }
-  check(["sign", "verify"].includes(mode) && process.platform === "linux" && process.arch === "x64" && process.getuid() !== 0,
-    "Run sign or verify as an unprivileged Linux x86-64 user.");
+  check(["sign", "verify", "try"].includes(mode) && process.platform === "linux" && process.arch === "x64" && process.getuid() !== 0,
+    "Run sign, verify or try as an unprivileged Linux x86-64 user.");
+  if (mode === "try") {
+    // A beta calls itself by the version it leads to.
+    trial(resolve(input, "worker.tar.gz"), await mozilla(input, spec), spec.replace(/b\d+$/, ""), output);
+    return;
+  }
   const { build, ai, workerUrl, firefoxVersion } = JSON.parse(readFileSync(spec, "utf8"));
   const key = readFileSync(process.env.NOSTREKA_AI_UPDATE_KEY, "utf8");
   check(/^\d+(?:\.\d+){1,3}(?:esr)?$/.test(firefoxVersion), "Invalid Firefox version.");
-  const name = "firefox-" + firefoxVersion + ".tar.xz";
-  const path = "linux-x86_64/en-US/" + name;
-  const firefox = resolve(input, name);
-  const sums = resolve(input, "SHA512SUMS");
-  execFileSync("/usr/bin/gpgv", ["--keyring", resolve(process.env.MOZILLA_RELEASE_KEYRING), sums + ".asc", sums]);
-  const hash = await digest(firefox, "sha512");
-  check(readFileSync(sums, "utf8").split("\n").some(line => {
-    const parts = line.trim().split(/\s+/);
-    return parts.length === 2 && parts[0] === hash && parts[1] === path;
-  }), "Firefox does not match Mozilla's signed digest.");
+  const firefox = await mozilla(input, firefoxVersion);
   const workerName = basename(new URL(workerUrl).pathname);
   check(/^[A-Za-z0-9._-]+\.tar\.gz$/.test(workerName), "Invalid worker archive name.");
   const worker = resolve(output, workerName);
@@ -78,22 +107,10 @@ async function main(mode, spec, input, output) {
       "-czf", worker, "-C", resolve(input), "worker"], { env: { PATH: "/usr/bin:/bin", LC_ALL: "C" } });
   }
   const data = runtime(build, ai, await artifact(worker, workerUrl), { version: firefoxVersion, ...await artifact(firefox,
-    "https://archive.mozilla.org/pub/firefox/releases/" + firefoxVersion + "/" + path) });
+    "https://archive.mozilla.org/pub/firefox/releases/" + firefoxVersion + "/linux-x86_64/en-US/" + basename(firefox)) });
   const temp = mkdtempSync(join(tmpdir(), "browser-release-"));
   try {
-    extract(worker, temp, "worker");
-    verifyWorker(join(temp, "worker"));
-    extract(firefox, temp, "firefox");
-    // The offline page uses Tab directly. Also exercise the actual service
-    // import and interpreter from the relocated archive before signing.
-    const state = mkdtempSync(join(temp, "state-"));
-    execFileSync("/usr/bin/bwrap", ["--unshare-net", ...sandbox(temp, state), "-c", [
-      "import sys, remote_tabs.service",
-      "if sys.implementation.name != 'cpython' or sys.version_info < (3, 11) or sys.base_prefix != '/runtime/worker':",
-      "    raise RuntimeError('Relocatable CPython 3.11+ required')",
-    ].join("\n")],
-      { timeout: 30000, stdio: ["ignore", "inherit", "inherit"] });
-    qualify(temp, resolve(tmpdir()), firefoxVersion);
+    trial(worker, firefox, firefoxVersion, temp);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
@@ -107,7 +124,8 @@ async function main(mode, spec, input, output) {
 if (import.meta.main) {
   process.umask(0o077);
   main(...process.argv.slice(2)).catch(error => {
-    console.error("Browser release qualification failed.", error.message);
+    // The output above explains a failed command. Its arguments include the whole fixture.
+    console.error("Browser release qualification failed.", error.message.replace(/^(Command failed: \S+).*/s, "$1"));
     process.exitCode = 1;
   });
 }

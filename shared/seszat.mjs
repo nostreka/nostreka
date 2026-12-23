@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createSeszatClient } from "@seszat/sdk";
 import {
+  CLIENT_CAPABILITIES_QUERY_PARAM, HTTP_USAGE_LIMIT_SOURCES_CAPABILITY,
   RuntimeMode, WS_METHODS, exhaustedUsageWindow, isProviderAvailable, isRuntimeModeAbove,
   modelRoutingPoolModel, modelRoutingUsesProxyPool, resolveInitialThreadModel, resolveProjectProviderInstanceEnabled,
 } from "@seszat/contracts";
@@ -86,6 +87,16 @@ export async function requirePerson({ client, person, url, auth }, fetch, signal
   return environmentOwnerSubject;
 }
 
+// The pinned SDK omits HTTP quota sources from its advertised capabilities.
+export function usageSocket(open = address => new WebSocket(address)) {
+  return address => {
+    const url = new URL(address);
+    const capabilities = url.searchParams.get(CLIENT_CAPABILITIES_QUERY_PARAM)?.split(",") ?? [];
+    url.searchParams.set(CLIENT_CAPABILITIES_QUERY_PARAM, [...capabilities, HTTP_USAGE_LIMIT_SOURCES_CAPABILITY].join(","));
+    return open(url.href);
+  };
+}
+
 // Keep one authenticated subscription per environment. Neither a changed environment
 // ID nor rejected credentials may turn an offline connection into another host.
 export function connectHost({ environmentId, name, url, auth, fetch = globalThis.fetch, webSocketConstructor, person, personal, local }, onChange) {
@@ -97,7 +108,7 @@ export function connectHost({ environmentId, name, url, auth, fetch = globalThis
   const hostFetch = (input, init) => fetch(input, { ...init, redirect: "error" });
   const client = createSeszatClient({
     url, auth, label: "Nostreka", expectedEnvironmentId: environmentId, verifyDescriptor: true,
-    fetch: hostFetch, webSocketConstructor,
+    fetch: hostFetch, webSocketConstructor: usageSocket(webSocketConstructor),
   });
   const control = new AbortController();
   const guarded = person || personal;

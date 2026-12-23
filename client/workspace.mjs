@@ -14,6 +14,7 @@ import { chunkSize } from "./space-download.mjs";
 import { connectHome, followContact, spaceFileMethods, spaceFileReads, tetRequest } from "./home.mjs";
 import { allowedModes, inspect, modelLabel } from "./inspection.mjs";
 import { follow } from "./thread.mjs";
+import { controlCommand } from "./background-commands.mjs";
 import { goalControls, threadCommands } from "./thread-status.mjs";
 import { matchMediaTab, openDevice } from "./thread-tabs.mjs";
 import { closeRemoteTab, remoteViewer } from "./browser-service.mjs";
@@ -620,6 +621,11 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       return saved.tab;
   }
 
+  // A thread outside a project works in a scratch folder. Older hosts cannot search.
+  function canSearchFiles(v) {
+    return !!(threadRead(v) && v.live.projectId && hosts.get(v.environmentId)?.config?.environment.capabilities.threadFileSearch);
+  }
+
   // Tet's conversation keeps none of this. Only the thread's owner can change it.
   function statusView(v, host, owner, chosen) {
     const { limit, context, goal } = v.live;
@@ -680,11 +686,15 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     }
     const projectId = v.ref && live.projectId !== undefined ? live.projectId : v.projectId;
     const chosen = choiceFor(v, host);
+    const commandRow = v.mode === "thread" && !v.threadTab && v.ref && granted(host) &&
+      host.threads.get(v.ref.threadId);
+    v.lastCommands = commandRow?.backgroundCommands;
     return {
+      backgroundCommands: v.lastCommands, commandAccess: !!owner,
       ...live, ...v.panel, inspectable: inspectable || connectedTab, workLog: inspectable ? live.workLog : undefined, canFork: owner,
       pullRequests: v.mode === "thread" && !v.threadTab ? current?.pullRequests : undefined,
       threadTabs, threadTab: v.threadTab, parentThreadId: v.parentThreadId, nativeTabs: !!native, jobThreads: jobThreads || undefined,
-      readRevision: threadRead(v)?.revision,
+      readRevision: threadRead(v)?.revision, fileSearch: canSearchFiles(v) || undefined,
       matters,
       helper: direct(v) && !homeOffline ? catalog?.assignments.find(a => a.spaceId === spaceId && same(a.ref, v.ref))?.helper : undefined,
       integrationActions: v.mode === "tet" && catalog?.contact && !homeOffline ?
@@ -1239,7 +1249,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       if (!updates || !host.ready || removed.length || updates.some(row => row.parentId === v.ref?.threadId))
         void readChildApprovals(v, host);
       if (!updates || !host.ready || removed.length || (v.mode !== "spaces" && !updates.length) ||
-          updates.some(row => row.id === v.ref?.threadId && (row.tabs !== v.lastTabs || row.pullRequests !== v.lastPullRequests)) ||
+          updates.some(row => row.id === v.ref?.threadId && (row.tabs !== v.lastTabs || row.pullRequests !== v.lastPullRequests || row.backgroundCommands !== v.lastCommands)) ||
           v.lastSuggestion !== v.stream?.promptSuggestion()) push(v);
     }
     if (!updates || removed.length || updates.some(row => row.settledAt || row.archivedAt ||
@@ -1831,7 +1841,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const next = v.viewer = { id: randomUUID(), tab, threadId, environmentId: host.environmentId, signal, stop, reads: 0, sequence: 0, tail: Promise.resolve() };
     try {
       next.session = remote
-        ? await remoteViewer(await browserHost(remote.browser, signal), remote, host.environmentId, signal)
+        ? await remoteViewer(await browserHost(remote.browser, signal), remote, host.environmentId, signal, params.languages)
         : await mediaSession(host, threadId, tab, signal, params.size, params.render);
       signal.throwIfAborted();
       if (v.viewer !== next || !matchMediaTab(current(), tab)) fail(409, "Viewer changed.");
@@ -1950,7 +1960,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       }
       case "readThreadResource": {
         const read = threadRead(v);
-        const { kind, revision, path, locationId, rangeId } = params;
+        const { kind, revision, path, locationId, rangeId, query } = params;
         if (!read || read.revision !== revision || read.threadId !== params.threadId) fail(403, "File access unavailable.");
         const input = { kind, threadId: read.threadId };
         if (["file", "image", "download"].includes(kind) || (kind === "diff" && path !== undefined)) {
@@ -1966,8 +1976,19 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
             fail(400, "Invalid Git selection.");
           }
           Object.assign(input, { locationId, rangeId });
+        } else if (kind === "search") {
+          if (!canSearchFiles(v) || typeof query !== "string" || query.length > 256) fail(400, "Invalid file search.");
+          input.query = query;
         } else if (!["file", "download", "changes"].includes(kind)) fail(400, "Unknown request.");
-        const signal = transfer?.signal ? AbortSignal.any([transfer.signal, read.signal]) : read.signal;
+        const signals = [read.signal];
+        if (transfer?.signal) signals.push(transfer.signal);
+        if (kind === "search") {
+          // Only the last key matters, and the host should stop working for the others.
+          v.fileSearch?.abort();
+          v.fileSearch = new AbortController();
+          signals.push(v.fileSearch.signal);
+        }
+        const signal = AbortSignal.any(signals);
         let value = await read.host.readThreadResource(input, signal);
         signal.throwIfAborted();
         if (value.kind === "download") {
@@ -2313,6 +2334,26 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
           v.stream.focus(messageId);
         }
         return;
+      }
+      case "skills": {
+        if (!state(v).commands) fail(403, "Skills are unavailable here.");
+        const host = online(hosts, v.environmentId);
+        const instanceId = (choiceFor(v, host).selection ?? v.live.modelSelection)?.instanceId;
+        const scope = v.ref ? { threadId: v.ref.threadId } : v.projectId ? { projectId: v.projectId } : {};
+        const { skills } = await host.client.rpc(WS_METHODS.toolsList, scope, signal);
+        ensure(v);
+        // The list says which skills this thread has on. Only the provider's own scan says which are for agents alone.
+        const provider = host.config?.providers.find(p => p.instanceId === instanceId);
+        const agentOnly = new Set([provider, ...provider?.workspaceSnapshots ?? []].flatMap(row => row?.skills ?? [])
+          .filter(skill => skill.userInvocable === false).map(skill => skill.name));
+        return skills.filter(skill => skill.enabled && skill.providers.includes(instanceId) && !agentOnly.has(skill.name))
+          .map(({ name, description }) => ({ name, description: description?.slice(0, 300) }));
+      }
+      case "backgroundCommand": {
+        const host = online(hosts, v.environmentId);
+        if (v.mode !== "thread" || !ownsConversation(v, host) || params.threadId !== v.ref.threadId)
+          fail(403, "Conversation unavailable.");
+        return controlCommand(host, host.threads.get(v.ref.threadId), params, signal);
       }
       case "threadCommand": {
         const { goal, commands } = state(v);

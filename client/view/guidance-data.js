@@ -122,3 +122,12 @@ export function withGuidance(messages, writes) {
   }
   return result;
 }
+
+// A message names a skill as $name, so one whose name has other characters cannot be offered.
+export function mergeSkills(...lists) {
+  const skills = new Map();
+  for (const { name, purpose, description = purpose } of lists.flat()) {
+    if (/^[a-z0-9][\w-]*(?::[\w-]+)*$/i.test(name) && /[a-z]/i.test(name) && !skills.has(name)) skills.set(name, { name, description });
+  }
+  return [...skills.values()].sort((a, b) => a.name.localeCompare(b.name));
+}

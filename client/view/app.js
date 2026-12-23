@@ -9,11 +9,13 @@ import { clearAnswers } from "./requests.jsx";
 import { conversation } from "./conversation.jsx";
 import { clearFileTabs, tabTitle } from "./thread-tabs.jsx";
 import { clearTimelinePositions } from "../t3/timelineScrollAnchoring";
+import { limits } from "./usage.js";
+import { tetModel } from "./tet-model.js";
 import { spacesView } from "./spaces.js";
 import { projectView } from "./project.js";
 import { documentView } from "./document.jsx";
 import { forgetFileDrafts, warnBeforeLeaving } from "./space-edit-session.js";
-import { button, el, report, request, reset, t } from "./ui.js";
+import { button, dialog, el, report, request, reset, t } from "./ui.js";
 
 // The web app draws Tet in its own navigation.
 export { Tet } from "../../overlay/src/zen/urlbar/NostrekaTetAvatar.sys.mjs";
@@ -175,6 +177,22 @@ subscribe(event => {
     if (event.type === "threadTabComment") pendingComment = event;
   } else if (event.type === "state") receive(event.state);
   else if (event.type === "helperUnavailable") report(new Error(t("Couldn’t open this conversation.", "Nie udało się otworzyć rozmowy.")));
+  else if (event.type === "usageSettings") {
+    const root = el("div");
+    const box = dialog(t("Limits & usage", "Limity i zużycie"), root);
+    box.className = "usage-dialog";
+    const controller = new AbortController();
+    box.addEventListener("close", () => controller.abort(), { once: true });
+    limits(root, () => request("usageLimits"), controller.signal, event.home && (() => request("openTetUsage")));
+  }
+  else if (event.type === "tetUsage") {
+    const call = params => request("tetModel", params);
+    call({}).then(settings => {
+      const section = tetModel(settings, call);
+      dialog(t("Tet’s model and tokens", "Model i tokeny Teta"), section);
+      section.querySelector("details").open = true;
+    }).catch(report);
+  }
   else if (event.type === "integrationSettings") integrationDialog(previous.spaces, event.id);
   else if (event.type === "scheduledTasks") scheduledTasksDialog(event);
   else if (event.type === "guidanceSettings") {

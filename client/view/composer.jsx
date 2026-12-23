@@ -6,6 +6,8 @@ import { ComposerPrimaryActions } from "../t3/ComposerPrimaryActions.jsx";
 import { fileLabel } from "./content.js";
 import { flash, report, request, run, t } from "./ui.js";
 import { guidanceAction } from "./guidance.js";
+import { useFiles } from "./files.js";
+import { useSkills } from "./skills.js";
 import { Tool } from "./controls.jsx";
 import { imageType, Thumbnail } from "./artifacts.jsx";
 import { Models } from "./models.jsx";
@@ -346,6 +348,8 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
   const showModels = !tet && !!state.modelOptions && !state.modelLocked;
   const guidance = !tet && guidanceAction(state);
   const commands = [];
+  const [skills, loadSkills] = useSkills(state, blocked);
+  const [found, findFiles] = useFiles(state, blocked);
   if (showModels && !blocked && !choosing && state.modelOptions.length) {
     commands.push({ command: "model", description: t("Switch response model for this thread", "Zmień model odpowiedzi w tym wątku"),
       run: () => models.current.open() });
@@ -365,6 +369,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       run: () => setFresh(true) });
     if (state.commands.goal) commands.push({ command: "goal", description: t("Set a goal to work toward", "Ustaw cel do osiągnięcia"),
       run: () => prompt.current.prefix("/goal ") });
+    for (const { name, description } of skills) commands.push({ skill: true, command: name, description });
   }
   return <ComposerFrame running={busy} onBlur={flushDraft}
     error={problem || error || (adding > 0 && t("Preparing…", "Przygotowuję…"))}
@@ -399,7 +404,11 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       </div>
     }
     version={version} editor={{
-      ref: prompt, text: draft.text, cursor: state.draftCursor, placeholder, commands: commands.length ? commands : null,
+      ref: prompt, text: draft.text, cursor: state.draftCursor, placeholder, commands: commands.length || state.fileSearch ? commands.concat(found) : null,
+      onCommands(trigger, opened) {
+        if (opened && trigger && trigger.kind !== "@") loadSkills();
+        findFiles(trigger?.kind === "@" ? trigger.query : null);
+      },
       ariaLabel: state.title ? t("Message ", "Wiadomość · ") + state.title : placeholder,
       readOnly: sending, suggestion, edit: text => change({ text }), submit, add, files, offline: state.offline,
       history: !tet && !hasContext && !point && !draft.source && !state.requests.length ? history : null,

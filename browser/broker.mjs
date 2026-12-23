@@ -34,8 +34,13 @@ export function browserBroker(worker, manage) {
       if (row.private && (!owner || row.owner !== peer)) {
         row.title = null;
         row.origin = null;
+        delete row.edited;
       }
-      if (!owner) row.owner = null;
+      if (!owner) {
+        row.owner = null;
+        delete row.edited;
+        delete row.idle;
+      }
       return row;
     }
     async function handle(body, id) {
@@ -94,6 +99,9 @@ export function browserBroker(worker, manage) {
           ...(body.scope !== undefined && { scope: body.scope }),
           ...(body.languages !== undefined && { languages: body.languages }),
           ...(body.timeZone !== undefined && { timeZone: body.timeZone }) };
+      } else if (op === "reopen" && owner && name(tab)) {
+        // A lost tab can belong to an earlier worker.
+        request = { op, tab, as, ref };
       } else {
         if (body.worker !== worker.id || !name(tab)) return refused("expired");
         if (!Number.isSafeInteger(generation)) return refused("controller");
@@ -124,7 +132,7 @@ export function browserBroker(worker, manage) {
         meta.record = describe(record);
       }
       if (meta.closed) generations.delete(tab);
-      if (["control", "close", "settings", "open"].includes(op) || op === "command" && !meta.refused &&
+      if (["control", "close", "settings", "open", "reopen"].includes(op) || op === "command" && !meta.refused &&
           ["go", "point", "key", "insert", "select", "dialog"].includes(request.command.op)) changed();
       const usable = () => valid() && (!meta.record ||
         generations.get(meta.record.tab) === meta.record.generation);

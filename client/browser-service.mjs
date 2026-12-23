@@ -40,6 +40,15 @@ export async function closeRemoteTab(service, descriptor, environment) {
   if (!meta.closed) fail(409, "Could not close the remote tab.");
 }
 
+// Load a lost tab's address in a new tab. The Browser keeps that address and
+// returns the same new tab when asked again.
+export async function reopenRemoteTab(service, { tab }) {
+  if (!service) fail(503, "Reconnect to the remote browser.");
+  const { meta } = await service.client.call({ op: "reopen", tab });
+  if (!meta.record) fail(["busy", "updating"].includes(meta.refused) ? 503 : 404, "Could not open this page again.");
+  return meta.record.tab;
+}
+
 // Two of these can wait on the host for the page to change.
 const maxOutstanding = 6;
 const backlog = 8 * 1024 * 1024;

@@ -126,7 +126,7 @@ export function browserBroker(worker, manage) {
           const allowed = owner
             ? ["go", "point", "key", "sync", "attach", "strip", "inspect", "snapshot", "back",
               "forward", "reload", "hover", "leave", "drag", "range", "find", "escape", "edit", "paste", "insert", "wheel",
-              "select", "dialog", "upload", "login", "passkey", "popups"]
+              "select", "dialog", "upload", "login", "passkey", "popups", "menu", "image"]
             : ["go", "point", "hover", "edit", "insert", "key", "sync", "inspect", "snapshot", "select", "dialog", "wheel", "download", "upload",
               "resize"];
           if (!command || !allowed.includes(command.op)) return refused("request");

@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ArrowLeft, ArrowRight, Copy, Crosshair, House, Keyboard, KeyRound, LockKeyhole, Minus, MousePointer2, PanelsTopLeft, Plus, Power, RotateCw, Trash, X } from "lucide-react";
 import { Tool } from "./controls.jsx";
-import { flash, request, run, t } from "./ui.js";
+import { flash, report, request, run, t } from "./ui.js";
 import { bindInput, screenPoint } from "./thread-media-input.js";
 import { geckoViewer } from "./gecko-viewer.js";
 import { stream } from "./thread-media-stream.js";
@@ -138,6 +138,21 @@ function ownerLabel(control, device) {
   return t("Watching", "Podgląd");
 }
 
+// The page in the viewer names the link and the file. Open only web links and
+// let the browser treat the file like any other download.
+function menuItem({ type, url, name, kind, bytes }) {
+  if (type === "openLink") {
+    if (typeof url === "string" && url.startsWith("https://")) request("openLink", { url }).catch(report);
+    return;
+  }
+  if (!(bytes instanceof ArrayBuffer) || typeof name !== "string" || !/^image\/[a-z0-9.+-]+$/i.test(kind)) return;
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([bytes], { type: kind }));
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
 function GeckoFrame({ session, epoch, interactive, uploads, title, inert }) {
   const bound = useRef(false);
   useLayoutEffect(() => session.viewer.detach, [session]);
@@ -218,7 +233,7 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
     let hide;
     const cursor = pointer.current;
     session.current = stream(threadId, tab, canvas.current, {
-      viewer: device ? undefined : send => geckoViewer(send, setPickerEpoch, setAsked), expired, desktop,
+      viewer: device ? undefined : send => geckoViewer(send, setPickerEpoch, setAsked, menuItem), expired, desktop,
       stage: stage.current, viewport, ready: setPainted, waiting: () => setDelayed(true), retry, menu: setMenu, reply: setReply,
       // Paint the address and canvas together, including redirects during sign-in.
       origin: value => flushSync(() => setOrigin(value)),

@@ -5,6 +5,7 @@ import { details } from "./project.js";
 import { spaceFiles } from "./space-files.js";
 import { currentSpace } from "./spaces.js";
 import { storageView } from "./storage.js";
+import { threadKey, threadLines } from "./thread-lines.js";
 import { button, el, icon, locale, notice, report, request, reset, run, t, tool } from "./ui.js";
 
 const tabs = [
@@ -18,7 +19,6 @@ const statuses = {
 };
 const plural = new Intl.PluralRules(locale);
 const openCount = n => t(n + " open", n + (["one", "few"].includes(plural.select(n)) ? " otwarte" : " otwartych"));
-const loadingLine = () => el("p", "muted", t("Loading…", "Wczytywanie…"));
 const updateHome = t("Update Nostreka AI on the computer with Tet to see tasks and recent documents here.",
   "Zaktualizuj Nostreka AI na komputerze z Tetem, żeby zobaczyć tu zadania i ostatnie dokumenty.");
 // Only one choice among ready answers fits here. Everything else is answered in the thread.
@@ -76,7 +76,9 @@ export function spacePage(main) {
   // `isProject` has a ledger of its own. Usually a Space holds it and `parentId` names that Space.
   let state, space, revision, isProject, selection = 0, generation = 0, refreshing = false;
   let tab = "inProgress", filter = "", limit = 5, tasks, taskError, documents, files, showing = false;
-  const peeked = new Map(), done = new Set();
+  const done = new Set();
+  // A computer from before this page does not know the request. Its rows show the status alone.
+  const lines = threadLines((environmentId, threadIds) => request("peekThreads", { environmentId, threadIds }), () => threads());
 
   // Starting a thread. The text stays until the shell shows the new thread.
   const input = el("textarea");
@@ -130,7 +132,6 @@ export function spacePage(main) {
   work.node.append(workRows.list);
 
   // Threads
-  const threadKey = ({ environmentId, threadId }) => environmentId + "/" + threadId;
   function threadRow({ thread, line, question, busy }) {
     const { environmentId, threadId, hidden, status } = thread;
     const ref = { environmentId, threadId };
@@ -168,10 +169,9 @@ export function spacePage(main) {
   }
 
   async function answer(ref, question, first, option) {
-    const key = threadKey(ref);
     const answers = buildPendingUserInputAnswers([first], { [first.id]: togglePendingUserInputOptionSelection(first, {}, option.value ?? option.label) });
     if (!answers) return request("openListedThread", ref);
-    const entry = peeked.get(key);
+    const entry = lines.get(ref);
     entry.busy = true;
     threads();
     try {
@@ -179,7 +179,7 @@ export function spacePage(main) {
       notice(t("Answer sent: ", "Odpowiedź wysłana: ") + option.label);
     } catch (error) {
       // The question may have changed or been answered elsewhere. Read it again.
-      if (peeked.get(key) === entry) peeked.delete(key);
+      if (lines.get(ref) === entry) lines.forget(ref);
       threads();
       throw error;
     }
@@ -200,39 +200,18 @@ export function spacePage(main) {
     undo.focus({ preventScroll: true });
   }
 
-  // The list names a thread and its status. What it does or asks is read once for each change, and again while it works.
-  async function peek(rows, again) {
-    const wanted = rows.filter(row => !row.hidden).filter(row => {
-      const { version } = peeked.get(threadKey(row)) ?? {};
-      return version !== versionOf(row) || (again && row.status === "running");
-    });
-    await Promise.all([...Map.groupBy(wanted, row => row.environmentId)].map(async ([environmentId, group]) => {
-      const before = new Map(group.map(row => [row.threadId, { ...peeked.get(threadKey(row)), version: versionOf(row), busy: undefined }]));
-      for (const [threadId, entry] of before) peeked.set(environmentId + "/" + threadId, entry);
-      // A computer from before this page does not know the request. Its rows show the status alone.
-      const answers = await request("peekThreads", { environmentId, threadIds: group.map(row => row.threadId) }).catch(() => []);
-      for (const { threadId, line, question } of answers) {
-        const entry = before.get(threadId);
-        if (peeked.get(environmentId + "/" + threadId) === entry && !entry.busy) Object.assign(entry, { line, question });
-      }
-      if (answers.length && state) threads();
-    }));
-  }
-  const versionOf = ({ status, ask, time }) => [status, ask, time].join();
-
   function threads() {
     const { threads: rows = [], decisions = [], waiting = [], loading } = (!space.parentId && state.activity) || {};
     const listed = new Set(rows.map(threadKey));
     // Closed here a moment ago. The list may still name it until the computer reports back.
     for (const key of done) if (!listed.has(key)) done.delete(key);
-    for (const key of peeked.keys()) if (!listed.has(key)) peeked.delete(key);
     for (const row of rows) if (!row.closable) done.delete(threadKey(row));
     const shown = rows.filter(row => !done.has(threadKey(row)));
+    lines.sync(shown);
     const describe = ({ time: _time, line, ...thread }) => {
-      const entry = peeked.get(threadKey(thread));
+      const entry = lines.get(thread);
       return { key: threadKey(thread), thread, line: line ?? entry?.line, question: thread.status === "waiting" ? entry?.question : undefined, busy: entry?.busy };
     };
-    void peek(shown);
     const busy = shown.filter(row => row.status === "running" || row.status === "background");
     const mine = shown.filter(row => !busy.includes(row));
     const questions = mine.filter(row => row.status === "waiting");
@@ -426,7 +405,7 @@ export function spacePage(main) {
   document.addEventListener("visibilitychange", resume);
   const timers = [
     setInterval(() => { if (!document.hidden && !document.querySelector("dialog[open]")) void load(); }, 60_000),
-    setInterval(() => { if (!document.hidden && space && !state.offline) void peek((!space.parentId && state.activity?.threads) || [], true); }, 15_000),
+    setInterval(() => { if (!document.hidden) lines.refresh(); }, 15_000),
   ];
   crumb.append("");
   update.hidden = true;
@@ -434,6 +413,7 @@ export function spacePage(main) {
   return {
     dispose() {
       generation++;
+      lines.clear();
       timers.forEach(clearInterval);
       storage.dispose();
       document.removeEventListener("visibilitychange", resume);
@@ -466,7 +446,7 @@ export function spacePage(main) {
         selection++;
         refreshing = false;
         tasks = taskError = documents = files = undefined;
-        peeked.clear();
+        lines.clear();
         fileArea.replaceChildren();
         reset();
         input.placeholder = input.ariaLabel = t("Start a thread in ", "Zacznij wątek w Space ") + space.name;

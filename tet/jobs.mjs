@@ -98,6 +98,7 @@ export function workBrief(text, messageId, files, consultation = false) {
     "For browser work use preview_open with open=true and no profileId on this work host. Keep the shared tab open. " +
     "When a page needs the person, for example to sign in, enter a one-time code or pass a captcha, ask through a pending request whose question starts with the " +
     "line Takeover, followed by what they should do there in plain words, such as signing in to the operator's site. " +
+    "When they want to stay signed in to a site, bring them to that page the same way: the choice is there. " +
     "Never ask for credentials. Pause until they hand the page back, then check preview_status and get a fresh snapshot. " +
     "Never press a button that pays, places a paid order, starts a paid subscription or begins a trial that later charges. " +
     "This holds even with a budget, “decide for me”, a previous payment or consent given earlier or in chat. " +

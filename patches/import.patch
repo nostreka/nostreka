@@ -36,6 +36,7 @@ index f372af1..ad7d71d 100644
 +        content/browser/nostreka/tet-model.js                                    (../../zen/migration/tet-model.js)
 +        content/browser/nostreka/scheduled-tasks.js                              (../../zen/migration/scheduled-tasks.js)
 +        content/browser/nostreka/scheduled-tasks.css                             (../../zen/migration/scheduled-tasks.css)
++        content/browser/nostreka/sign-ins.js                                     (../../zen/migration/sign-ins.js)
 +        content/browser/nostreka/threads-storage.js                              (../../zen/migration/threads-storage.js)
 +        content/browser/nostreka/threads-storage.css                             (../../zen/migration/threads-storage.css)
 +        content/browser/nostreka/dictation-setup.js                              (../../zen/migration/dictation-setup.js)

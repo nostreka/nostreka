@@ -1098,6 +1098,10 @@ function update(data, opening) {
       draftHosts: data.state.mode === "thread" && !data.state.threadId && !view.route.originRef && !view.pending ? environments : undefined });
     rememberThread(current);
     current.draftScope = view.draft;
+    if (current.mode === "thread") {
+      const chosen = current.threadId ? localStorage.getItem(view.draft + ".timelineDetails") : null;
+      current.timelineDetails = (chosen ?? localStorage.getItem(slot + ".timelineDetails")) === "true";
+    }
     current.fileDraftGrant = view.route.grant;
     current.answerDrafts = view.answers;
     current.draftCursor = view.cursor;
@@ -1531,6 +1535,10 @@ bind(async (method, params) => {
     }
     case "newOnComputer": return chooseComputer();
     case "draft": if (active) edit(params); return;
+    case "timelineDetails":
+      if (!params.threadOnly) localStorage.setItem(slot + ".timelineDetails", params.details);
+      if (current.threadId) localStorage.setItem(active.draft + ".timelineDetails", params.details);
+      return;
     case "modelFavorites": {
       const name = slot + ".modelFavorites." + current.environmentId;
       const ids = new Set(JSON.parse(localStorage.getItem(name) || "[]"));
@@ -1542,7 +1550,6 @@ bind(async (method, params) => {
       return [...ids];
     }
     case "chooseModel": {
-      if (params.preview) return call(method, params);
       if (params.autoTier) {
         const result = await call(method, params);
         localStorage.setItem(autoTiersKey(current.environmentId), JSON.stringify(result.autoTiers || {}));

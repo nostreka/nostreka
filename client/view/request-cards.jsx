@@ -157,10 +157,11 @@ function HandoffCard({ item, disabled, send }) {
   const adding = machine?.addProject && (project === "+" || !machine.projects.length);
   const projectId = project || suggested?.id;
   return <div className="approval-body">
-    {machines.length > 0 && <small>{t("The conversation and code move together, including uncommitted changes. This copy becomes read-only.",
-      "Przeniesiesz rozmowę i kod, także lokalne zmiany. Ta kopia będzie tylko do odczytu.")}</small>}
-    <small>{t("Computers need a direct link. Connect alone isn’t enough.",
-      "Komputery muszą być połączone bezpośrednio. Sam Connect nie wystarczy.")}</small>
+    <small>{machines.length
+      ? t("The conversation and code move together, including uncommitted changes. This copy becomes read-only.",
+        "Przeniesiesz rozmowę i kod, także lokalne zmiany. Ta kopia będzie tylko do odczytu.")
+      : t("Computers need a direct link. Connect alone isn’t enough.",
+        "Komputery muszą być połączone bezpośrednio. Sam Connect nie wystarczy.")}</small>
     {machines.length ? <Choices label={t("Computer", "Komputer")} value={machine?.environmentId} disabled={disabled}
       rows={machines.map(row => ({ id: row.environmentId, label: row.label,
         reason: row.reason && (reasons[row.reasonCode] ?? cardError(row.reason)),

@@ -257,7 +257,19 @@ else
   }
   rm -rf "$stage"/{browser,client,connect,defaults,overlay,shared,storage,tet,web}
   mkdir -p "$stage"/{browser,client,connect,overlay/src/zen/urlbar,shared,storage,tet,web/page}
-  cp "$host_bin_dir/nostreka-ai" "$stage/nostreka-ai"
+  if [[ $key == darwin-arm64 ]]; then
+    # macOS remembers privacy permissions of a bare binary by path, which changes
+    # with every release, but those of an app by its identifier and signature.
+    app="Nostreka AI.app/Contents"
+    rm -rf "$stage/Nostreka AI.app"
+    mkdir -p "$stage/$app"/{MacOS,Resources}
+    cp "$host_bin_dir/nostreka-ai" "$stage/$app/MacOS/nostreka-ai"
+    cp host/macos/Info.plist "$stage/$app/"
+    cp host/macos/AppIcon.icns "$stage/$app/Resources/"
+    ln -sfn "$app/MacOS/nostreka-ai" "$stage/nostreka-ai"
+  else
+    cp "$host_bin_dir/nostreka-ai" "$stage/nostreka-ai"
+  fi
   cp ai-release.mjs HOST.md seszat/{COPYING,COPYING.LESSER} "$stage/"
   node ai-release.mjs stage "$stage"
   cp web/*.mjs "$stage/web/"

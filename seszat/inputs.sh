@@ -21,7 +21,7 @@ if [[ ${1-} != --engine ]]; then
     done < <(find defaults -type f | LC_ALL=C sort)
   fi
   "${sha[@]}" LICENSE TRADEMARK.md seszat/{T3-LICENSE,werift-LICENSE,COPYING,COPYING.LESSER} \
-    host/notices.py host/licenses/*/* host/Cargo.{toml,lock} host/src/*.rs host/src/*/*.rs ai-release.mjs HOST.md \
+    host/notices.py host/licenses/*/* host/macos/* host/Cargo.{toml,lock} host/src/*.rs host/src/*/*.rs ai-release.mjs HOST.md \
     client/*.mjs client/build-view.js client/remote-tabs.sha256 client/package{,-lock}.json client/t3/* client/view/* \
     web/*.mjs web/page/* overlay/nostreka/nostreka.svg overlay/src/zen/images/tet*.svg \
     browser/{broker,main,runtime,worker}.mjs connect/{*.mjs,OWNER.md,README.md} \

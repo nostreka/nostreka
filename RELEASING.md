@@ -79,8 +79,9 @@ changing the host archive.
    checks that the commit is on remote `main` and that the latest `push` CI run
    for that exact SHA completed with `success`, downloads `nostreka-ai-darwin` via
    `gh run download`, runs [`updates/sign-ai-macos.py`](updates/sign-ai-macos.py)
-   in a throwaway keychain to sign every Mach-O binary (`nostreka-ai`, `node`,
-   `spawn-helper`, `.node`, `.dylib`) with Developer ID Application, hardened
+   in a throwaway keychain to sign `Nostreka AI.app` (the `nostreka-ai` host) and
+   every other Mach-O binary (`node`, `spawn-helper`, `.node`, `.dylib`) with
+   Developer ID Application, hardened
    runtime and secure timestamps, notarizes them via Apple `notarytool`,
    repacks `nostreka-ai-darwin-arm64.tar.gz` deterministically, and smoke-tests
    the repacked binaries and native addons under `com.apple.quarantine`.

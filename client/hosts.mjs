@@ -138,6 +138,7 @@ function summary(thread, host, workState) {
     canSnooze: !approval && !thread.pendingGuestMessageCount && !["queued", "preparing", "starting"].includes(thread.status),
     ...(child && { parentId: thread.lineage.parentThreadId, providerNative: isProviderNativeSubagentThread(thread),
       live: isLiveSubagentShell(thread),
+      ...(approval && { approval: pendingRuntimeRequest.id + ":" + time(updatedAt) }),
       status: thread.activityRunStatus || thread.latestRunStatus || thread.status }),
     runningSubagentCount, unread: reply > time(personal?.lastVisitedAt),
     pendingRuntimeRequest: !!pendingRuntimeRequest,

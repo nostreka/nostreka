@@ -640,6 +640,8 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
     let existing = if external {
         let existing = Existing::new(lock.clone(), saved.clone(), root, home.to_owned()).map_err(|e| AppError::msg(e.0))?;
         let _ = existing.online();
+        // After a crash no channel survived. Retire orphaned engine sessions even if Connect is offline.
+        existing.reconcile(&[]).await;
         Some(existing)
     } else {
         None

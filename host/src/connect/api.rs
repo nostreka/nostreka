@@ -370,7 +370,7 @@ impl ConnectClient {
     /// server sends no directory. The display-only device `name` and `phrase`
     /// are not rewritten.
     pub async fn status(&self) -> Result<Value, ApiError> {
-        let mut result = self.request("status", &json!({ "sync": 2 })).await?;
+        let mut result = self.request("status", &json!({ "sync": 2, "sessionManage": 1 })).await?;
         if !truthy(Some(&result)) {
             return Ok(Value::Null);
         }
@@ -527,7 +527,11 @@ impl ConnectClient {
                 403,
             )?;
             let (id, host, device) = (id.unwrap_or_default(), host.unwrap_or_default(), device.unwrap_or_default());
-            let grant = self.unwrap_envelope(route, &format!("fleet/1/route/{id}/{host}/{device}/{service}/{side}"))?;
+            let session_manage = is_number(route.get("sessionManage"), 1.0);
+            require(route.get("sessionManage").is_none() || (session_manage && service == "manage"), 403)?;
+            // Stripping the marker must never turn a session grant into a desktop grant.
+            let prefix = if session_manage { "extension/fleet/1/session-manage" } else { "fleet/1/route" };
+            let grant = self.unwrap_envelope(route, &format!("{prefix}/{id}/{host}/{device}/{service}/{side}"))?;
             if grant.is_null() {
                 return Err(ApiError::malformed());
             }
@@ -537,11 +541,15 @@ impl ConnectClient {
                 id_value(secret) && id_value(token) && (expires.is_none() || safe_integer(expires).is_some()),
                 403,
             )?;
-            require(web.is_none() || (web == Some(&Value::Bool(true)) && service != "tools"), 403)?;
+            if session_manage {
+                require(web.is_some_and(Value::is_boolean), 403)?;
+            } else {
+                require(web.is_none() || (web == Some(&Value::Bool(true)) && service != "tools"), 403)?;
+            }
             if service == "manage" {
                 require(
-                    side == "host" && web.is_none() && expires.is_none() && field("tetRouteId").is_none()
-                        && !truthy(route.get("web")) && route.get("expires").is_none() && route.get("tetRouteId").is_none()
+                    side == "host" && (session_manage || web.is_none()) && expires.is_none() && field("tetRouteId").is_none()
+                        && route.get("web").is_none() && route.get("expires").is_none() && route.get("tetRouteId").is_none()
                         && own.get("services").and_then(Value::as_array).is_some_and(|services|
                             services.iter().any(|s| s == "host" || s == "tet")),
                     403,
@@ -598,7 +606,8 @@ impl ConnectClient {
                     device: device.into(),
                     service: service.into(),
                     side: side.into(),
-                    web: web.map(|_| true),
+                    web: web.and_then(Value::as_bool),
+                    session_manager: text("sender").filter(|_| session_manage).map(String::from),
                     guidance,
                     browser,
                     tet_route_id: tet.and_then(Value::as_str).filter(|t| !t.is_empty()).map(String::from),
@@ -678,15 +687,18 @@ mod tests {
         Hkdf::<Sha256>::new(Some(b"https://salt.example"), shared.raw_secret_bytes())
             .expand(format!("nostreka/connect/1/{owner_id}/{operator_id}").as_bytes(), &mut wrapping)
             .unwrap();
-        let grant = json!({ "secret": "s".repeat(43), "token": "t".repeat(43) }).to_string();
-        let iv = [7u8; 12];
-        let mut sealed = iv.to_vec();
-        sealed.extend(
-            Aes256Gcm::new_from_slice(&wrapping)
-                .unwrap()
-                .encrypt(Nonce::from_slice(&iv), Payload { msg: grant.as_bytes(), aad: purpose.as_bytes() })
-                .unwrap(),
-        );
+        let seal = |purpose: &str, grant: &Value, iv: [u8; 12]| {
+            let mut sealed = iv.to_vec();
+            sealed.extend(
+                Aes256Gcm::new_from_slice(&wrapping)
+                    .unwrap()
+                    .encrypt(Nonce::from_slice(&iv), Payload { msg: grant.to_string().as_bytes(), aad: purpose.as_bytes() })
+                    .unwrap(),
+            );
+            sealed
+        };
+        let mut grant = json!({ "secret": "s".repeat(43), "token": "t".repeat(43) });
+        let mut sealed = seal(&purpose, &grant, [7; 12]);
         let status = |sealed: &[u8]| {
             json!({
                 "fleet": 1, "wire": 2,
@@ -698,6 +710,20 @@ mod tests {
         let routes = client.routes(&status(&sealed), &owner_id).await.unwrap();
         assert_eq!(routes.len(), 1);
         assert_eq!((routes[0].side.as_str(), routes[0].token.as_str()), ("host", "t".repeat(43).as_str()));
+
+        // A forged directory marker must never turn a phone into a desktop or swap its recipient.
+        let purpose = format!("extension/fleet/1/session-manage/{id}/{operator_id}/{device}/manage/host");
+        grant["web"] = json!(false);
+        let mut session = status(&seal(&purpose, &grant, [8; 12]));
+        session["devices"][0]["services"] = json!(["host"]);
+        session["routes"][0]["service"] = json!("manage");
+        assert!(client.routes(&session, &owner_id).await.is_err());
+        session["routes"][0]["sessionManage"] = json!(1);
+        let phone = client.routes(&session, &owner_id).await.unwrap();
+        assert_eq!(phone[0].web, Some(false));
+        assert_eq!(phone[0].session_manager.as_ref(), Some(&owner_public));
+        session["routes"][0]["device"] = json!("e".repeat(43));
+        assert!(client.routes(&session, &owner_id).await.is_err());
 
         // Catches an older operator crashing or retiring sync grants when the owner issues a newer service.
         let mut with_future = status(&sealed);

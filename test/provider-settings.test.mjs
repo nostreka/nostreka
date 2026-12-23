@@ -6,7 +6,8 @@ import { setImmediate } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 
 const settings = readFileSync(new URL("../overlay/src/zen/migration/settings.js", import.meta.url), "utf8");
-const source = settings.slice(settings.indexOf('  const providerDetails = get("providerDetails")'), settings.indexOf("  function renderLocalHost()"));
+const source = readFileSync(new URL("../client/view/computer-settings.js", import.meta.url), "utf8");
+const desktop = settings.slice(settings.indexOf("  function managementRevocationHint()"), settings.indexOf("  const { computerSettings }"));
 
 function element(tag, textContent) {
   return {
@@ -57,7 +58,10 @@ async function providers(legacy = false, request) {
     notify = state => listener({ instanceId: "test", ...state });
     return { ...panel };
   } };
-  const { render, pages } = runInNewContext(source + '\nselectedComputer = "a"; ({ render: renderManagement, pages: managedPages })', {
+  const { renderManagement: render, managedPages: pages } = runInNewContext(desktop + source.replace("export ", "") + `
+    selectedComputer = "a";
+    computerSettings({ get, element, message, button, selection, t,
+      select(id) { selectedComputer = id; }, openPanel: (...args) => Hosts.providerPanel(...args) })`, {
     get, element, pairFleet, sync, Hosts, URL, setTimeout, clearTimeout, signedIn: () => true, offline: () => false, t: en => en,
     message: (id, value) => { get(id).textContent = value; },
     button: (label, click) => Object.assign(element("button", label), { click }),

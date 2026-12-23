@@ -677,6 +677,9 @@ export async function installLocalHost() {
     });
     while (await installer.stdout.readString()) {}
     const { exitCode } = await installer.wait();
+    if (exitCode === 3) {
+      throw Object.assign(new Error("Nostreka AI needs the system library libatomic.so.1."), { needsLibatomic: true });
+    }
     if (exitCode !== 0 || !(await refreshLocalHost())) {
       throw new Error("Couldn’t download or install Nostreka AI. Check your connection and try again.");
     }

@@ -28,7 +28,12 @@ fn main() -> ExitCode {
         Err(AppError::ExitCode(code)) => ExitCode::from(code as u8),
         Err(AppError::Message(msg)) => {
             eprintln!("{msg}");
-            ExitCode::FAILURE
+            // The browser explains a missing library in the user's language.
+            if msg == install::NEEDS_LIBATOMIC {
+                ExitCode::from(3)
+            } else {
+                ExitCode::FAILURE
+            }
         }
         Err(AppError::Internal(_)) => {
             eprintln!("Could not install Nostreka AI.");

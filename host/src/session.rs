@@ -360,7 +360,6 @@ impl LocalHost {
         if let Some(mut stdin) = child.stdin.take() {
             let bootstrap = json!({
                 "mode": "desktop",
-                "shellEnvironmentPrepared": true,
                 "host": HOST,
                 "port": self.port,
                 "desktopBootstrapToken": "",
@@ -377,11 +376,12 @@ impl LocalHost {
         self.process = Some(child);
 
         // A registered service waits as long as its engine lives, so a long
-        // migration can finish. Other launches keep a startup limit.
+        // migration can finish. Other launches keep a startup limit, which leaves
+        // room for the engine to read PATH from a slow login shell.
         let deadline = self
             .managed
             .is_none()
-            .then(|| Instant::now() + Duration::from_secs(30));
+            .then(|| Instant::now() + Duration::from_secs(45));
         while !sys::is_stopping() && deadline.is_none_or(|d| Instant::now() < d) {
             if let Some(proc) = self.process.as_mut()
                 && proc.try_wait()?.is_some()

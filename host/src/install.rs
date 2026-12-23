@@ -274,6 +274,25 @@ pub fn validate(source: &Path) -> AppResult<()> {
     Ok(())
 }
 
+pub const NEEDS_LIBATOMIC: &str = "Nostreka AI needs the system library libatomic.so.1. Install it and try again. Debian and Ubuntu: sudo apt install libatomic1. Fedora: sudo dnf install libatomic.";
+
+/// Start the release's Node once. Every other step hides or misreads the
+/// loader error of a computer without the libraries Node needs.
+pub fn check_node(root: &Path) -> AppResult<()> {
+    let output = Command::new(root.join("node")).arg("--version").output()?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let reason = String::from_utf8_lossy(&output.stderr);
+    if reason.contains("libatomic.so.1") {
+        return Err(AppError::msg(NEEDS_LIBATOMIC));
+    }
+    Err(AppError::msg(format!(
+        "The bundled Node.js does not start on this computer. {}",
+        reason.trim()
+    )))
+}
+
 enum FetchResult {
     UpToDate,
     Ready(PathBuf),
@@ -641,6 +660,7 @@ pub fn link_user_bins(base: &Path) -> AppResult<()> {
 }
 
 pub fn run_install_command(exe_dir: &Path) -> AppResult<()> {
+    check_node(exe_dir)?;
     let base = installation()?;
     if base.join("hosting.json").exists() && is_legacy_python_release(&base.join("ai")) {
         return Err(AppError::msg(
@@ -682,6 +702,7 @@ pub fn run_update_command(exe_dir: &Path, tag: Option<&str>) -> AppResult<()> {
 }
 
 pub fn run_browser_install(exe_dir: &Path, update_only: bool) -> AppResult<()> {
+    check_node(exe_dir)?;
     let base = installation()?;
     let outcome = install(&base, InstallSource::SignedLatest { update_only }, exe_dir)?;
     if update_only {

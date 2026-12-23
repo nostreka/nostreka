@@ -68,6 +68,32 @@ pub(crate) fn prompt_line(prompt: &str) -> AppResult<String> {
     Ok(line.trim().to_string())
 }
 
+const ROLES: [(&str, &str); 4] = [
+    ("agent", "Run coding agents and conversations here"),
+    ("tet", "Run Tet, your personal assistant, here"),
+    ("storage", "Keep Space files here"),
+    ("both", "Run agents and Tet here"),
+];
+
+fn choose_role() -> AppResult<String> {
+    if !sys::is_tty(0) {
+        return Err(AppError::msg("Choose a role with --role agent|tet|storage|both."));
+    }
+    for (i, (role, description)) in ROLES.iter().enumerate() {
+        println!("{}. {role:<8} {description}", i + 1);
+    }
+    let answer = prompt_line("Role [1]: ")?;
+    if answer.is_empty() {
+        return Ok(ROLES[0].0.to_string());
+    }
+    ROLES
+        .iter()
+        .enumerate()
+        .find(|(i, (role, _))| answer == *role || answer == (i + 1).to_string())
+        .map(|(_, (role, _))| (*role).to_string())
+        .ok_or_else(|| AppError::msg("Invalid role. Expected agent, tet, storage or both."))
+}
+
 fn choose<'a>(options: &[&'a str], prompt: &str) -> AppResult<String> {
     for (i, value) in options.iter().enumerate() {
         println!("{}. {value}", i + 1);
@@ -469,6 +495,55 @@ struct SetupArgs {
     origin: Option<String>,
 }
 
+const PROVIDER_ENV: [&str; 3] = ["PATH", "CODEX_HOME", "CLAUDE_CONFIG_DIR"];
+
+/// The variables among `keys` that are set where setup runs, saved for the service.
+fn shell_env(keys: &[&str]) -> AppResult<BTreeMap<String, String>> {
+    let mut env = BTreeMap::new();
+    for &key in keys {
+        if let Ok(val) = std::env::var(key)
+            && !val.is_empty()
+        {
+            if key != "PATH" && !Path::new(&val).is_absolute() {
+                return Err(AppError::msg("Use absolute provider and data paths."));
+            }
+            env.insert(key.to_string(), val);
+        }
+    }
+    Ok(env)
+}
+
+/// What would surprise someone right after setup: no agent to run, or a service
+/// that ends with their SSH session.
+fn setup_notices(role: &str) -> Vec<&'static str> {
+    let mut notices = vec![];
+    let found = |name: &str| {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&path)
+            .chain(sys::home_dir().map(|home| home.join(".local/bin")))
+            .any(|dir| dir.join(name).is_file() && sys::is_executable(&dir.join(name)))
+    };
+    // Without a terminal, such as over plain SSH, PATH misses what the login shell adds.
+    if role != "storage" && sys::is_tty(0) && !found("codex") && !found("claude") {
+        notices.push(
+            "No Codex or Claude Code CLI found in PATH. Install one here and sign in to run agents.",
+        );
+    }
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("SSH_CONNECTION").is_some() {
+        let lingering = Command::new("loginctl")
+            .args(["show-user", &sys::getuid().to_string(), "--property=Linger"])
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim() == "Linger=yes");
+        if matches!(lingering, Ok(false)) {
+            notices.push(
+                "The service stops when you log out. To keep it running: loginctl enable-linger",
+            );
+        }
+    }
+    notices
+}
+
 fn select_home(args: &SetupArgs, base: &Path) -> AppResult<ManagedConfig> {
     let operator = match std::env::var_os("NOSTREKA_HOME") {
         Some(v) if !v.is_empty() => session::resolve_path(Path::new(&v))?,
@@ -585,10 +660,7 @@ fn select_home(args: &SetupArgs, base: &Path) -> AppResult<ManagedConfig> {
     } else if let Some(p) = prior {
         p.to_string()
     } else {
-        choose(
-            &["agent", "tet", "storage", "both"],
-            "Run agents, Tet, storage or both (--role agent|tet|storage|both)",
-        )?
+        choose_role()?
     };
     if let Some(p) = prior {
         require(
@@ -701,24 +773,12 @@ fn select_home(args: &SetupArgs, base: &Path) -> AppResult<ManagedConfig> {
     };
     require(project.is_dir(), "Choose an existing startup directory.")?;
 
-    let mut env = BTreeMap::new();
-    for key in [
-        "PATH",
-        "CODEX_HOME",
-        "CLAUDE_CONFIG_DIR",
+    let mut env = shell_env(&PROVIDER_ENV)?;
+    env.extend(shell_env(&[
         "XDG_DATA_HOME",
         "XDG_CONFIG_HOME",
         "XDG_STATE_HOME",
-    ] {
-        if let Ok(val) = std::env::var(key)
-            && !val.is_empty()
-        {
-            if key != "PATH" && !Path::new(&val).is_absolute() {
-                return Err(AppError::msg("Use absolute provider and data paths."));
-            }
-            env.insert(key.to_string(), val);
-        }
-    }
+    ])?);
     if external
         && let Ok(pub_origin) = std::env::var("SESZAT_PUBLIC_ORIGIN")
         && !pub_origin.is_empty()
@@ -1268,6 +1328,41 @@ pub(crate) fn ready(base: &Path, config: &ManagedConfig) -> bool {
     true
 }
 
+/// launchd discards what a launch agent prints, so the service writes it to `path`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn keep_log(path: PathBuf) -> io::Result<()> {
+    let log = sys::open_no_follow(
+        &path,
+        libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND,
+        0o600,
+    )?;
+    for fd in [1, 2] {
+        if unsafe { libc::dup2(log.as_raw_fd(), fd) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    std::thread::spawn(move || {
+        loop {
+            let _ = rotate_log(&path, 1 << 20);
+            std::thread::sleep(Duration::from_secs(10 * 60));
+        }
+    });
+    Ok(())
+}
+
+/// Move a log longer than `limit` to `<path>.1`. Its writers append, so they
+/// continue at the start of the emptied file.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn rotate_log(path: &Path, limit: u64) -> io::Result<()> {
+    if fs::metadata(path)?.len() <= limit {
+        return Ok(());
+    }
+    let mut previous = path.as_os_str().to_owned();
+    previous.push(".1");
+    fs::copy(path, previous)?;
+    fs::OpenOptions::new().write(true).open(path)?.set_len(0)
+}
+
 pub fn run_from_unit(root: &Path) -> AppResult<()> {
     sys::umask_private();
     let base = root
@@ -1280,6 +1375,10 @@ pub fn run_from_unit(root: &Path) -> AppResult<()> {
         .mode(0o600)
         .open(base.join("supervisor.lock"))?;
     sys::flock_ex_nb(lock.as_raw_fd())?;
+    #[cfg(target_os = "macos")]
+    if let Err(err) = keep_log(base.join("supervisor.log")) {
+        sys::log_error(&format!("Could not write the service log: {err}"));
+    }
 
     let config = read_managed_config(&path)?
         .ok_or_else(|| AppError::msg("Missing hosting configuration."))?;
@@ -1451,6 +1550,9 @@ pub fn run_setup_or_pair(root: &Path, raw_args: &[String]) -> AppResult<()> {
         .open(base.join("setup.lock"))?;
     sys::flock_ex(lock.as_raw_fd())?;
 
+    if args.command == "setup" {
+        install::check_node(root)?;
+    }
     let mut config = read_managed_config(&path)?;
     if args.command == "pair" {
         require(
@@ -1503,7 +1605,8 @@ pub fn run_setup_or_pair(root: &Path, raw_args: &[String]) -> AppResult<()> {
                 )));
             }
             check_previous()?;
-            let cfg = if let Some(existing) = config {
+            let saved = config.as_ref().map(|existing| existing.env.clone());
+            let cfg = if let Some(mut existing) = config {
                 check_home(&existing)?;
                 let binding = if existing.external {
                     Path::new(&existing.operator).join("userdata/secrets/seszat.json.lock")
@@ -1518,13 +1621,14 @@ pub fn run_setup_or_pair(root: &Path, raw_args: &[String]) -> AppResult<()> {
                     &Path::new(&existing.home).join("userdata/secrets/tet/tet.sqlite.lock"),
                     "The previous Tet home is still running.",
                 )?;
+                existing.env.extend(shell_env(&PROVIDER_ENV)?);
                 existing
             } else {
                 select_home(&args, &base)?
             };
             check_unit_for_setup(&base)?;
             let _ = install::install(&base, install::InstallSource::SelfDir, root)?;
-            if !path.exists() {
+            if saved.as_ref() != Some(&cfg.env) {
                 sys::write_state_atomic(&path, &serde_json::to_value(&cfg)?)?;
             }
             drop(supervisor_lock);
@@ -1560,6 +1664,9 @@ pub fn run_setup_or_pair(root: &Path, raw_args: &[String]) -> AppResult<()> {
         }
         let _ = io::stdout().flush();
         println!("{}", base.join("ai/nostreka-ai").display());
+        for notice in setup_notices(&cfg.role) {
+            println!("{notice}");
+        }
         if args.origin.is_none() && sys::is_tty(0) {
             let entered = prompt_line("Connect HTTPS address (Enter for local use only): ")?;
             if !entered.is_empty() {
@@ -1606,7 +1713,9 @@ pub fn run_setup_or_pair(root: &Path, raw_args: &[String]) -> AppResult<()> {
             .env("SESZAT_HOME", &cfg.home);
         let status = cmd.status()?;
         if !status.success() {
-            return Err(AppError::internal("connect pair failed"));
+            return Err(AppError::msg(format!(
+                "Nostreka AI is running, but pairing did not finish. Try again with nostreka-ai pair --origin {validated_origin}"
+            )));
         }
     }
     Ok(())
@@ -1630,6 +1739,28 @@ mod tests {
         assert!(https_origin("https://user@connect.example.com").is_err());
         assert!(https_origin("https://connect.example.com/path").is_err());
         assert!(https_origin("https://connect.example.com?q=1").is_err());
+    }
+
+    /// Catches a macOS service log that grows forever or loses lines once it is rotated.
+    #[test]
+    fn rotates_the_log_under_its_open_writer() {
+        let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-log-").unwrap();
+        let path = tmp.path().join("supervisor.log");
+        let mut log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        log.write_all(b"old line\n").unwrap();
+        rotate_log(&path, 9).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"old line\n");
+        rotate_log(&path, 8).unwrap();
+        log.write_all(b"new\n").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new\n");
+        assert_eq!(
+            fs::read(tmp.path().join("supervisor.log.1")).unwrap(),
+            b"old line\n"
+        );
     }
 
     /// Catches regressions in matching known legacy service.py units versus current

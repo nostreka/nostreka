@@ -131,7 +131,7 @@ fn cli_help_and_signed_browser_install_update() {
 
     // Stub node script in client_dir that copies TEST_ARCHIVE and prints TEST_BUILD (or up-to-date).
     let node_stub = format!(
-        "#!/bin/sh\nset -eu\ncmd=\"$2\"\ndir=\"$3\"\nmin=\"${{4:-0}}\"\nif [ \"$cmd\" = fetch ]; then\n  if [ \"$min\" -gt 0 ] && [ \"$TEST_BUILD\" -le \"$min\" ]; then\n    echo up-to-date\n    exit 0\n  fi\n  cp \"$TEST_ARCHIVE\" \"$dir/nostreka-ai-{platform}.tar.gz\"\n  echo \"$TEST_BUILD\"\n  exit 0\nfi\nexit 1\n"
+        "#!/bin/sh\nset -eu\n[ \"$1\" != --version ] || exit 0\ncmd=\"$2\"\ndir=\"$3\"\nmin=\"${{4:-0}}\"\nif [ \"$cmd\" = fetch ]; then\n  if [ \"$min\" -gt 0 ] && [ \"$TEST_BUILD\" -le \"$min\" ]; then\n    echo up-to-date\n    exit 0\n  fi\n  cp \"$TEST_ARCHIVE\" \"$dir/nostreka-ai-{platform}.tar.gz\"\n  echo \"$TEST_BUILD\"\n  exit 0\nfi\nexit 1\n"
     );
     write_executable(&client_dir.join("node"), node_stub, 0o755);
 
@@ -540,7 +540,7 @@ process.stdin.on("data", (chunk) => {{
       res.end(JSON.stringify({{ orchestrationProtocolVersion: 2, environmentId: "{env_id}" }}));
     }}
   }}).listen(port, "127.0.0.1", () => fs.writeFileSync(runtime, JSON.stringify(
-    {{ origin: `http://127.0.0.1:${{port}}`, pid: process.pid, port }}))), 31000);
+    {{ origin: `http://127.0.0.1:${{port}}`, pid: process.pid, port }}))), 46000);
 }});
 "#
         ),
@@ -585,11 +585,19 @@ process.stdin.on("data", (chunk) => {{
     let started = Instant::now();
     let mut running = service();
     let mut line = String::new();
-    BufReader::new(running.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    assert!(line.starts_with("Nostreka host ready at"), "{line:?}");
-    assert!(started.elapsed() > Duration::from_secs(30));
+    if cfg!(target_os = "macos") {
+        // launchd would discard the output, so the service writes its own log.
+        while !line.contains("ready at") && started.elapsed() < Duration::from_secs(90) {
+            thread::sleep(Duration::from_millis(200));
+            line = fs::read_to_string(base.join("supervisor.log")).unwrap_or_default();
+        }
+    } else {
+        BufReader::new(running.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+    }
+    assert!(line.contains("Nostreka host ready at"), "{line:?}");
+    assert!(started.elapsed() > Duration::from_secs(45));
     stop(&running);
     assert!(wait_exit(&mut running, Duration::from_secs(15)).success());
 }
@@ -1040,6 +1048,37 @@ printf '%s\n' "$GIT_SSH_COMMAND" "$NOSTREKA_AGENT_SESSION" "$NTSK_AUTHOR" > obse
     let (observed, log) = run();
     assert_eq!(observed, "inherited\n\n\n");
     assert!(log.contains("agent.env") && log.contains("writable"));
+}
+
+/// Catches an install that blames the network, or goes on to register a service that cannot
+/// start, on a computer without the library the bundled Node needs.
+#[test]
+fn missing_libatomic_is_named_before_anything_is_installed() {
+    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-libs-").unwrap();
+    let pkg = tmp.path().join("pkg");
+    stage_pkg(&pkg, "null", "i1\n", Some(bin_nostreka_ai()), false);
+    copy_executable(bin_nostreka_install(), &pkg.join("nostreka-install"), None);
+    write_executable(
+        &pkg.join("node"),
+        "#!/bin/sh\necho 'node: error while loading shared libraries: libatomic.so.1: cannot open shared object file' >&2\nexit 127\n",
+        0o755,
+    );
+    let xdg = tmp.path().join("xdg");
+    for (bin, args, code) in [
+        ("nostreka-ai", &["install"][..], 1),
+        ("nostreka-ai", &["setup", "--role", "agent"][..], 1),
+        ("nostreka-install", &[][..], 3),
+    ] {
+        let out = output(
+            Command::new(pkg.join(bin))
+                .args(args)
+                .env("XDG_DATA_HOME", &xdg)
+                .env("NOSTREKA_BIN_DIR", tmp.path().join("bin")),
+        );
+        assert_eq!(out.status.code(), Some(code), "{bin} {args:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("apt install libatomic1"));
+    }
+    assert!(!xdg.join("nostreka/ai").exists() && !xdg.join("nostreka/hosting.json").exists());
 }
 
 /// Catches a Connect listener (which fetches Rules & Skills Git sources) started without the

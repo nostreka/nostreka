@@ -12,6 +12,7 @@ import { BackgroundCommands } from "./background-commands.jsx";
 import { GuidanceRequests } from "./guidance-cards.jsx";
 import { BackgroundChecks, FollowUp, Helpers } from "./matters.jsx";
 import { PullRequests } from "./pull-requests.jsx";
+import { HandoffNotice } from "./request-cards.jsx";
 import { Requests } from "./requests.jsx";
 import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
@@ -155,6 +156,7 @@ function Status({ state, isDocument, focus, live }) {
   return <div className="status" role="status">
     {error && <p className="warning">{error}</p>}
     {offline ? <p className="warning">{homeOffline ? "Tet" : host}{t(" is offline.", " jest offline.")}{!readOnly && t(" Your draft stays here.", " Szkic zostaje tutaj.")}</p> :
+      state.handoff ? <HandoffNotice state={state} /> :
       readOnly ? !error && !state.loading && <p className="muted">{state.providerNative ?
         t("This subagent is read-only. Message the parent thread.", "Ten subagent jest tylko do odczytu. Napisz w wątku głównym.") :
         isDocument ? t("Read-only document", "Dokument tylko do odczytu") : t("Read-only history", "Historia tylko do odczytu")}</p> :

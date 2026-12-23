@@ -33,6 +33,7 @@ export async function listThreads(host) {
     }
   }
   host.lineage = { config, parents };
+  host.observeHandoffs?.(host, owned);
   return owned;
 }
 

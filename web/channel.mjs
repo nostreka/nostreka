@@ -57,6 +57,11 @@ function servePage(channel, device, host, tet, current, hostClient) {
     }
     if (tet && ["navigation", "open", "search", "resolve"].includes(action)) await app.ensureHome();
     if (!authorized(client)) return channel.close();
+    if (action === "finishHandoff" && home) {
+      const { status, data: reply } = await home.request({ method: action, spaceId: "personal", params: data }, signal);
+      if (status !== 200) fail(status, reply.error);
+      return reply.value;
+    }
     if (action === "reserve" && home) {
       const ask = async (method, params) => {
         const { status, data: reply } = await home.request({ method, spaceId: data.spaceId, params }, signal);
@@ -64,7 +69,7 @@ function servePage(channel, device, host, tet, current, hostClient) {
         return reply.value;
       };
       const { archive } = data;
-      const ref = await ask("reserve", { environmentId: data.environmentId, archive });
+      const ref = await ask("reserve", { environmentId: data.environmentId, archive, handoffFrom: data.handoffFrom });
       if (!archive) return ref;
       const { context, contextFiles } = await ask("history", { ref: archive });
       return { ...ref, context, contextFiles };

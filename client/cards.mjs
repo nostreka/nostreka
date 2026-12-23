@@ -23,11 +23,14 @@ export const cardReads = {
 export function cardChoices(card, read, hosts, host) {
   if (!read || read.error) return { ...card, unavailable: read?.error };
   if (card.kind === "handoff") return { ...card, machines: read.map(option => {
-    const { environmentId, label, reason, projectSelectionRequired } = option;
-    if (!projectSelectionRequired) return { environmentId, label, reason };
+    const { environmentId, label, reason, reasonCode, projectSelectionRequired } = option;
+    if (!projectSelectionRequired) return { environmentId, label, reason, reasonCode };
     const projects = new Map((option.projectChoices ?? []).map(project => [project.id, project]));
     for (const project of hosts.get(environmentId)?.projects ?? []) if (!project.archivedAt) projects.set(project.id, project);
-    return { environmentId, label, projects: [...projects.values()].map(({ id, title, workspaceRoot }) => ({ id, title, workspaceRoot })) };
+    const addProject = option.addProject;
+    const detail = addProject ? undefined : reason;
+    return { environmentId, label, addProject, detail, reasonCode,
+      reason: !projects.size && !addProject ? reason || "Update Nostreka AI on this computer." : undefined, projects: [...projects.values()].map(({ id, title, workspaceRoot }) => ({ id, title, workspaceRoot })) };
   }) };
   const linked = new Set(read.map(link => link.environmentId));
   const machines = read.map(({ environmentId, label }) =>
@@ -57,18 +60,27 @@ async function linkAnswer(card, { environmentId, url, access, pairingCode }, hos
 const known = new Set(["SecretRequestError", "PeerLinkRequestError", "ThreadHandoffError", "EnvironmentAuthorizationError"]);
 
 export async function answerCard(card, threadId, params, hosts, host) {
-  const target = { threadId, turnItemId: card.id };
+  const target = { threadId, ...(card.id && { turnItemId: card.id }) };
   const { dismiss, values, environmentId, projectId } = params;
   const decline = { type: "decline" };
   try {
-    if (card.kind === "handoff") await (dismiss ? host.client.rpc(WS_METHODS.threadHandoffCancel, target) :
-      host.client.rpc(WS_METHODS.threadHandoffStart, { ...target, environmentId, ...(projectId && { projectId }) }));
-    else if (card.kind === "secret") await host.client.rpc(WS_METHODS.secretsAnswerRequest, { ...target,
+    if (card.kind === "handoff") {
+      if (dismiss) return await host.client.rpc(WS_METHODS.threadHandoffCancel, target);
+      const { addProject, handoffId, excludePersonalGuidance } = params;
+      return await host.client.rpc(WS_METHODS.threadHandoffStart, { ...target, environmentId,
+        ...(addProject ? { addProject } : projectId && { projectId }), ...(handoffId && { handoffId }),
+        ...(excludePersonalGuidance && { excludePersonalGuidance: true }) });
+    }
+    if (card.kind === "secret") await host.client.rpc(WS_METHODS.secretsAnswerRequest, { ...target,
       answer: dismiss ? decline : { type: "save", ...(card.fields ? { values } : { secret: values[""] }) } });
     else await host.client.rpc(WS_METHODS.peerLinksAnswerRequest, { ...target,
       answer: dismiss ? decline : await linkAnswer(card, params, hosts) });
   } catch (error) {
     if (error.status || error.name === "AbortError") throw error;
+    if (card.kind === "handoff" && error._tag === "ThreadHandoffError") {
+      throw Object.assign(new Error(error.message), { status: 409,
+        notStarted: error.reason === "refused" || error.reason === "project_required" });
+    }
     // An encoding or transport error can quote the typed secret or the pairing code.
     fail(409, known.has(error._tag) ? error.message : "Couldn’t send the answer. Try again.");
   }

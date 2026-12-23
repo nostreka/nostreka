@@ -105,6 +105,9 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       key TEXT PRIMARY KEY, spaceId TEXT REFERENCES lib_spaces, info TEXT, continuation TEXT);
     CREATE INDEX IF NOT EXISTS lib_thread_space ON lib_threads(spaceId);
     CREATE INDEX IF NOT EXISTS lib_continuations ON lib_threads(continuation) WHERE continuation IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS lib_handoffs(
+      id TEXT PRIMARY KEY, source TEXT NOT NULL, target TEXT UNIQUE NOT NULL REFERENCES lib_threads(key) ON DELETE CASCADE,
+      expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS lib_removed(key TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS lib_messages(
       seq INTEGER PRIMARY KEY, thread TEXT REFERENCES lib_threads ON DELETE CASCADE,
@@ -345,6 +348,43 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     sql.run`INSERT OR IGNORE INTO lib_threads(key,spaceId) VALUES (${json(thread)},${s})`;
     conflict(spaceOf(thread) === s, 'Thread already assigned');
     return s;
+  }
+
+  // Reserve the same ID as Seszat's ThreadImportService. The caller cannot bind an
+  // arbitrary existing thread. The home owns this database and issues each nonce once.
+  function reserveHandoff(s, from, environmentId) {
+    const source = threadRef({ ...from, source: 'seszat' });
+    check(valid(environmentId) && source.environmentId !== environmentId);
+    return atomic(() => {
+      const current = space(s);
+      conflict(!current.archived && spaceOf(source, { requireAssignment: true }) === s, 'The thread changed Space.');
+      const handoffId = randomUUID().replaceAll('-', '');
+      const hash = createHash('sha256').update([source.environmentId, source.threadId, handoffId].join('\n')).digest('hex');
+      const ref = threadRef({ source: 'seszat', environmentId, threadId: 'thread:import:' + hash.slice(0, 32) });
+      sql.run`INSERT INTO lib_threads(key,spaceId) VALUES (${json(ref)},${s})`;
+      sql.run`INSERT INTO lib_handoffs VALUES (${handoffId},${json(source)},${json(ref)},${Date.now() + 7 * 86400000})`;
+      return { ...ref, handoffId, ...(!current.seesOthers && { excludePersonalGuidance: true }) };
+    });
+  }
+
+  function finishHandoff({ handoffId, handoffFrom, environmentId, threadId, arrived }) {
+    const source = threadRef({ ...handoffFrom, source: 'seszat' });
+    const target = threadRef({ source: 'seszat', environmentId, threadId });
+    check(valid(handoffId) && typeof arrived === 'boolean');
+    return atomic(() => {
+      const result = sql.run`DELETE FROM lib_handoffs WHERE id=${handoffId} AND source=${json(source)} AND target=${json(target)}`;
+      if (!result.changes) return false;
+      if (!arrived) sql.run`DELETE FROM lib_threads WHERE key=${json(target)} AND info IS NULL`;
+      return true;
+    });
+  }
+
+  function handoffs() {
+    // Expiry alone cannot distinguish an abandoned move from one which arrived
+    // while all clients were away. Reconcile against a live shell before releasing.
+    return sql.all`SELECT id,source,target,expires FROM lib_handoffs`.map(({ id, source, target, expires }) => ({
+      handoffFrom: JSON.parse(source), handoffId: id, ...JSON.parse(target), expires,
+    }));
   }
 
   function continuation(ref) {
@@ -1150,7 +1190,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return { space: space(id), status: storageStatus(id, { all: true }) };
   }
 
-  return { spaces, space, allSpaces, assignments, linkProjects, renameProject, createSpace, updateSpace, deleteSpace, move, assign, spaceOf, canRead, page,
+  return { spaces, space, allSpaces, assignments, reserveHandoff, finishHandoff, handoffs, linkProjects, renameProject, createSpace, updateSpace, deleteSpace, move, assign, spaceOf, canRead, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file, fileSize,
     search, readHit, items, item, documents, versions, versionHistory, note, save, undo,
     spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage, recreateSpaceFolder, uncreatedSpaces, markSpaceFolderCreated };

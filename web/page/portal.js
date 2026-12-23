@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { device, leaveDevice } from "./device.js";
 import { browserSlot, defaultHost, forgetDevice, saveDefaultHost, signInSlot } from "./profile.js";
-import { connectRoute, readHosts, storageRoute } from "./transport.mjs";
+import { connectRoute, readHosts, reconcileHandoffs, storageRoute } from "./transport.mjs";
 import { attachControl } from "./control.mjs";
 import { binaryExchange, excludesPersonalGuidance, guidanceSpace, portalNavigation, searchResults, storageExchange } from "./exchange.js";
 import { guidanceSession } from "./channel.mjs";
@@ -198,6 +198,37 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const ref = await request("reserve", { environmentId, spaceId }, signal);
     if (home.request !== request || ref?.environmentId !== environmentId || !ref.threadId) throw ended();
     return ref.threadId;
+  }
+
+  const pendingMoves = new Set();
+  function reconcileMoves() {
+    const [home, other] = grants("tet");
+    if (other || !home?.request || !home.nav?.handoffs?.length) return;
+    reconcileHandoffs(home.nav.handoffs, ({ environmentId, threadId }) => {
+      const host = grants("host").find(h => h.request && !h.stale && h.nav?.environments.some(e => e.environmentId === environmentId && e.ready));
+      return host?.nav.threads.find(t => t.environmentId === environmentId && t.threadId === threadId);
+    }, params => home.request("finishHandoff", params, signal), pendingMoves);
+  }
+
+  async function reserveMove(view, environmentId, signal) {
+    const [home, other] = grants("tet");
+    if (!home) return;
+    const request = home.request;
+    const nav = navigation();
+    const from = row => row.environmentId === view.environmentId && row.threadId === view.threadId;
+    const row = nav.threads.find(from);
+    if (other || !request || !nav.home || !row?.spaceId) throw failure(503, t("Tet must be online to keep this thread in its Space.",
+      "Tet musi być online, żeby wątek pozostał w swoim Space."));
+    if (row.originRef || view.archive || nav.assignments.some(a => a.helper && from(a.ref))) throw ended();
+    if (row.spaceId === "personal") return;
+    if (!view.moveAction?.reservation || !home.nav.handoffs) throw failure(409, t("Update Nostreka AI on this computer and Tet’s computer.",
+      "Zaktualizuj Nostreka AI na tym komputerze i komputerze Teta."));
+    const handoffFrom = { environmentId: view.environmentId, threadId: view.threadId };
+    const reservation = await request("reserve", { environmentId, spaceId: row.spaceId, handoffFrom }, signal);
+    if (home.request !== request || !reservation?.handoffId || reservation.environmentId !== environmentId ||
+        navigation().threads.find(from)?.spaceId !== row.spaceId) throw ended();
+    readNavigation(home);
+    return reservation;
   }
 
   const draftStays = () => t(" Your draft stays here.", " Szkic zostaje tutaj.");
@@ -603,6 +634,12 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (view.reply) closeReply(view);
     }
     const request = host.request;
+    if (action === "call" && body.method === "respond" && host.route.service === "host" && body.params.handoff && !body.params.dismiss) {
+      if (view.archive || !view.threadId || view.threadId !== body.params.threadId || view.readOnly) throw ended();
+      const reservation = await reserveMove(view, body.params.environmentId, signal);
+      if (request !== host.request || views.get(data.id) !== view) throw ended();
+      body.params = { ...body.params, reservation };
+    }
     const fork = body.method === "forkThread";
     if (action === "call" && host.route.service === "host" &&
         (fork || body.method === "prepareSend" && !view.reserved && !active()?.route.threadId)) {
@@ -633,6 +670,12 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (error.status === 401 || (action === "poll" && error.status === 403)) revoke(host);
       if (!link || error.status !== 404) throw error;
     }
+    if (action === "call" && body.method === "respond" && body.params.reservation && value?.refused) {
+      const [home] = grants("tet");
+      const handoffFrom = { environmentId: view.environmentId, threadId: view.threadId };
+      await home?.request?.("finishHandoff", { ...body.params.reservation, handoffFrom, arrived: false }, signal).catch(() => {});
+      throw failure(409, value.refused);
+    }
     if (link && !value) {
       if (views.get(data.id) !== view) throw ended();
       const owner = executor(ref.environmentId);
@@ -657,12 +700,16 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (action === "open" || action === "poll") {
       const fields = value.state ?? value.delta?.set;
       const current = action === "open" ? views.get(value.id) : view;
+      if (fields?.moveAction) current.moveAction = fields.moveAction;
       if (fields?.spaceId) current.spaceId = fields.spaceId;
       if (fields?.readOnly !== undefined) current.readOnly = fields.readOnly;
       if (fields?.threadId) current.threadId = fields.threadId;
       if (fields?.environmentId) current.environmentId = fields.environmentId;
       if (fields?.host !== undefined) fields.host = names.get(host.route.host) ?? fields.host;
-      if (value.navigation) host.nav = { ...value.navigation, revision: value.revision };
+      if (value.navigation) {
+        host.nav = { ...value.navigation, revision: value.revision };
+        reconcileMoves();
+      }
       if (action === "open" || value.navigation) value.navigation = navigation();
     }
     return { value };
@@ -777,6 +824,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const nav = await request("navigation", {}, AbortSignal.timeout(20000));
       if (request !== host.request) return;
       host.nav = nav;
+      reconcileMoves();
       host.delay = 500;
       refresh();
     }).catch(error => {

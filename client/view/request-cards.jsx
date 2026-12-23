@@ -1,11 +1,20 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { createRoot } from "react-dom/client";
 import { ArrowUpRight, Eye, EyeOff, KeyRound, Link2, LockKeyhole, MonitorUp } from "lucide-react";
 import { Markdown } from "./markdown.jsx";
 import { Tool } from "./controls.jsx";
-import { request, run, t } from "./ui.js";
+import { dialog, el, request, run, t } from "./ui.js";
 
 const errors = new Map([
+  ["Update Nostreka AI on this computer.", "Zaktualizuj Nostreka AI na tym komputerze."],
+  ["Update Nostreka AI on this computer and Tet’s computer.", "Zaktualizuj Nostreka AI na tym komputerze i komputerze Teta."],
+  ["Tet must be online to keep this thread in its Space.", "Tet musi być online, żeby wątek pozostał w swoim Space."],
+  ["This thread cannot move now.", "Teraz nie można przenieść tego wątku."],
+  ["That environment is not linked.", "Te komputery nie są połączone."],
+  ["The link expired.", "Połączenie wygasło."],
+  ["Not answering right now.", "Komputer nie odpowiada."],
+  ["This link is read-only, so nothing can be moved over it.", "Połączenie tylko do odczytu."],
   ["This secret request was already answered.", "Na tę prośbę już odpowiedziano."],
   ["This secret request no longer exists.", "Tej prośby już nie ma."],
   ["The agent that asked has stopped, so this secret can't be used.", "Agent, który o to prosił, już nie pracuje."],
@@ -119,36 +128,112 @@ function LinkCard({ item, host, disabled, send, links }) {
   </div>;
 }
 
+const reasons = {
+  link_expired: t("Link expired.", "Połączenie wygasło."),
+  not_answering: t("Not answering right now.", "Komputer nie odpowiada."),
+  read_only: t("Read-only link.", "Połączenie tylko do odczytu."),
+  no_commit: t("The thread needs a Git repository with a commit.", "Wątek wymaga repozytorium Git z co najmniej jednym commitem."),
+  project_missing: t("This repository is missing.", "Brakuje tego repozytorium."),
+  several_projects: t("Several projects use this repository.", "Kilka projektów używa tego repozytorium."),
+  full_access_required: t("Adding a project requires a full-access link.", "Dodanie projektu wymaga połączenia z pełnym dostępem."),
+  choose_project: t("Choose a project.", "Wybierz projekt."),
+};
+export const moveTitle = t("Move to another computer", "Przenieś na inny komputer");
+export function moveBlock(state) {
+  if (state.moveAction?.blocked === "agents") return t("Subagents are working", "Podagenci pracują");
+  if (state.moveAction?.blocked === "working") return t("Thread is busy", "Wątek pracuje");
+  if (state.moveAction?.blocked === "home") return cardError("Tet must be online to keep this thread in its Space.");
+  if (state.moveAction?.blocked === "update" || (state.spaceId && state.spaceId !== "personal" && !state.moveAction?.reservation))
+    return cardError("Update Nostreka AI on this computer.");
+}
+
 function HandoffCard({ item, disabled, send }) {
   const { machines } = item;
   const [picked, setPicked] = useState();
   const [project, setProject] = useState("");
   if (!machines) return <Unavailable {...{ item, disabled, send }} />;
-  const usable = machines.filter(row => !row.reason);
-  const machine = usable.find(row => row.environmentId === (picked ?? item.environmentId));
-  const suggested = machine?.environmentId === item.environmentId ? item.projectId : undefined;
-  const projectId = project || suggested;
+  const machine = machines.find(row => !row.reason && row.environmentId === (picked ?? item.environmentId));
+  const suggested = machine?.environmentId === item.environmentId && machine?.projects?.find(p => p.id === item.projectId);
+  const adding = machine?.addProject && (project === "+" || !machine.projects.length);
+  const projectId = project || suggested?.id;
   return <div className="approval-body">
-    <small>{machines.length ? t("The conversation and its code move, including uncommitted changes. This copy becomes read-only.",
-      "Przeniesie się rozmowa i kod, także niezacommitowane zmiany. Ta kopia będzie tylko do odczytu.") :
-      t("This computer has no linked computers.", "Ten komputer nie ma połączonych komputerów.")}</small>
-    {machines.length > 0 && <Choices label={t("Computer", "Komputer")} value={machine?.environmentId} disabled={disabled}
-      rows={machines.map(row => ({ id: row.environmentId, label: row.label, reason: row.reason }))}
-      onChange={id => { setPicked(id); setProject(""); }} />}
-    {machine?.projects && !suggested && <label className="secret-field"><span>{t("Project", "Projekt")}</span>
-      <select value={project} disabled={disabled} onChange={e => setProject(e.target.value)}>
-        <option value="">{t("Choose a project", "Wybierz projekt")}</option>
+    <small>{machines.length
+      ? t("The conversation and code move together, including uncommitted changes. This copy becomes read-only.",
+        "Przeniesiesz rozmowę i kod, także lokalne zmiany. Ta kopia będzie tylko do odczytu.")
+      : t("Computers need a direct link. Connect alone isn’t enough.",
+        "Komputery muszą być połączone bezpośrednio. Sam Connect nie wystarczy.")}</small>
+    {machines.length ? <Choices label={t("Computer", "Komputer")} value={machine?.environmentId} disabled={disabled}
+      rows={machines.map(row => ({ id: row.environmentId, label: row.label,
+        reason: row.reason && (reasons[row.reasonCode] ?? cardError(row.reason)),
+        detail: row.addProject ? reasons.project_missing : row.detail && (reasons[row.reasonCode] ?? row.detail) }))}
+      onChange={id => { setPicked(id); setProject(""); }} /> : <p>{t("No linked computers.", "Brak połączonych komputerów.")}</p>}
+    {!!machine?.projects?.length && <label className="secret-field"><span>{t("Project", "Projekt")}</span>
+      <select value={projectId ?? ""} disabled={disabled} onChange={e => setProject(e.target.value)}>
+        <option value="" disabled>{t("Choose a project", "Wybierz projekt")}</option>
+        {machine.addProject && <option value="+">{t("Add project", "Dodaj projekt")} · {machine.addProject.title}</option>}
         {machine.projects.map(row => <option key={row.id} value={row.id}>{row.title} · {row.workspaceRoot}</option>)}</select></label>}
-    <Actions label={t("Move", "Przenieś")} decline={t("Not now", "Nie teraz")} ready={!!machine && (!machine.projects || !!projectId)}
-      {...{ disabled, send }} submit={() => send({ environmentId: machine.environmentId, projectId })} />
+    {adding && <p>{t("Add ", "Dodaj ")}<bdi>{machine.addProject.repository || machine.addProject.title}</bdi>
+      {t(" on ", " na komputerze ")}<bdi>{machine.label}</bdi></p>}
+    <Actions label={adding ? t("Add and move", "Dodaj i przenieś") : t("Move", "Przenieś")}
+      decline={item.manual ? t("Cancel", "Anuluj") : t("Not now", "Nie teraz")}
+      ready={!!machine && (!machine.projects || !!projectId || adding)} {...{ disabled, send }}
+      submit={() => send({ handoff: true, environmentId: machine.environmentId, ...(adding ? { addProject: machine.addProject } : { projectId }) })} />
   </div>;
+}
+
+function MoveDialog({ state, close }) {
+  const [item, setItem] = useState({ manual: true });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(moveBlock(state));
+  const { threadId } = state;
+  useEffect(() => {
+    if (!moveBlock(state)) request("handoffOptions", { threadId }).then(setItem, e => setError(cardError(e.message)));
+  }, [state, threadId]);
+  async function send(params) {
+    if (params.dismiss) return close();
+    setBusy(true);
+    setError("");
+    try { await request("respond", { threadId, ...params }); close(); }
+    catch (e) { setError(cardError(e.message)); setBusy(false); }
+  }
+  return <>
+    {(item.machines || !error) && <HandoffCard item={item} disabled={busy} send={send} />}
+    {error && <p className="warning" role="alert">{error}</p>}
+  </>;
+}
+
+export function openHandoff(state) {
+  const body = el("div", "move-thread");
+  const box = dialog(moveTitle, body);
+  const root = createRoot(body);
+  box.addEventListener("close", () => root.unmount(), { once: true });
+  root.render(<MoveDialog state={state} close={() => box.close()} />);
+}
+
+export function HandoffNotice({ state }) {
+  const { label, state: phase, lastError } = state.handoff;
+  if (phase === "failed") return <p className="warning">{t(`Couldn’t move to ${label}. `, `Nie udało się przenieść wątku na ${label}. `)}
+    {cardError(lastError)}{" "}{state.moveAction && <button className="accent" disabled={!!moveBlock(state)}
+      onClick={() => openHandoff(state)}>{t("Try again", "Spróbuj ponownie")}</button>}</p>;
+  const draft = state.draft;
+  if (phase === "departed") return <><p>{t(`This thread continues on ${label}. This copy is read-only.`,
+    `Wątek jest teraz na komputerze ${label}. Ta kopia jest tylko do odczytu.`)}{" "}
+    <button className="accent" onClick={e => run(e.currentTarget, () => request("openHandoff"))}>{t("Open thread", "Otwórz wątek")}</button></p>
+    {(draft?.text || draft?.files?.length > 0 || draft?.quote) && <details>
+      <summary>{t("Saved draft", "Zapisany szkic")}</summary>
+      <p className="saved-draft">{[draft.quote, draft.text, ...draft.files?.map(f => f.name) ?? []].filter(Boolean).join("\n")}</p>
+    </details>}</>;
+  return <p className="working">{phase === "pending" ?
+    t(`Moving to ${label} after this turn. Send a message to keep the thread here.`,
+      `Wątek trafi na ${label} po tej odpowiedzi. Wyślij wiadomość, żeby został tutaj.`) :
+    t(`Moving to ${label}…`, `Przenoszę na ${label}…`)}</p>;
 }
 
 function Unavailable({ item, disabled, send }) {
   return <div className="approval-body">
     <small role="status">{item.unavailable ? cardError(item.unavailable) : t("Checking your computers…", "Sprawdzam Twoje komputery…")}</small>
     <div className="approval-actions row wrap"><button type="button" className="secondary" disabled={disabled}
-      onClick={() => send({ dismiss: true })}>{t("Decline", "Odrzuć")}</button></div>
+      onClick={() => send({ dismiss: true })}>{item.manual ? t("Cancel", "Anuluj") : t("Decline", "Odrzuć")}</button></div>
   </div>;
 }
 

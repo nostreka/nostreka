@@ -130,6 +130,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
       add({ environmentId, threadId: row.id, spaceId, hiddenHelper: catalog?.hiddenHelpers?.[key], title: row.title, date: row.lastMessageAt,
         agents: row.tabs?.filter(tab => tab.kind === "agent").map(tab => ({ threadId: tab.childId, title: tab.title })),
         ...activity(row, spaceId),
+        ...(row.handoff && { handoff: { ...row.handoff, lastError: undefined } }), ...(row.arrived && { arrived: true }),
         unread: row.unread, archived: !!row.archivedAt });
     }
   }
@@ -226,7 +227,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       taskLinks: catalog?.taskLinks, decisions: catalog?.decisions, decisionsPartial: catalog?.decisionsPartial,
       contactWaiting: waiting ?? catalog?.contactWaiting, contactPresence: catalog?.contactPresence };
     if (homeOnly) return { environments: [], threads: [], home: !!catalog, homeId: catalog?.homeEnvironmentId, ...inbox,
-      contact: catalog?.contact, spaces: catalog?.spaces, assignments: catalog?.assignments, hiddenHelpers: catalog?.hiddenHelpers,
+      contact: catalog?.contact, spaces: catalog?.spaces, handoffs: catalog?.handoffs, assignments: catalog?.assignments, hiddenHelpers: catalog?.hiddenHelpers,
       history: catalog?.history, files: catalog?.files, feeds: catalog?.feeds };
     return { ...threadNavigation(pool.hosts, primary, catalog, !!tet), ...inbox };
   }
@@ -471,7 +472,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
           fail(403, "Git repository sources are unavailable.");
         }
         return call(method, params);
-      case "respond": case "reference": case "stop": case "cancelQueued": case "focusMessage": case "forkThread":
+      case "handoffOptions": case "respond": case "reference": case "stop": case "cancelQueued": case "focusMessage": case "forkThread":
       case "backgroundCommand": case "threadCommand": case "limitRecovery": case "skills":
       case "visit": case "older": case "inspectThread": case "changePermissions": case "editQueued": case "refreshPullRequests": case "workDetail": case "previewFile":
       case "checkProviders": case "chooseModel": case "curateModels": case "react": case "search": case "library": case "startWork":

@@ -109,6 +109,13 @@ export function threadStates(threads) {
   return states;
 }
 
+// Do not forward the agent’s continuation prompt or any upload references to the page.
+export function handoffStatus(handoff) {
+  if (!handoff) return;
+  const { state, environmentId, threadId, handoffId, label, lastError } = handoff;
+  return { state, environmentId, threadId, handoffId, label, lastError };
+}
+
 function summary(thread, host, workState) {
   const { id, title, createdBy, updatedAt, createdAt, projectId, worktreePath, latestRunId,
     activeRunId, pendingRuntimeRequest, settledAt, archivedAt, latestVisibleMessage, runningSubagentCount } = thread;
@@ -135,6 +142,9 @@ function summary(thread, host, workState) {
     recipient: !threadDrivenBy(thread, viewer(host)),
     readOnly: (projectId != null && thread.workspaceRoot == null) ||
       !!(thread.handoff && thread.handoff.state !== "failed"),
+    handoff: handoffStatus(thread.handoff), arrived: !!thread.linkOrigin && id.startsWith("thread:import:"),
+    handoffBlocked: !!thread.handoffBlocked,
+    subagentsWorking: !!runningSubagentCount || tasks.some(t => t.kind === "subagent"),
     fenced: !!thread.linkOrigin && linkOriginIsFenced(thread.linkOrigin),
     pinned: !!personal?.pinnedAt, snoozedUntil: woke ? null : personal?.snoozedUntil,
     regenerating: !!thread.titleRegeneration,
@@ -195,7 +205,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
         emit("threadMenu", { environmentId: host.environmentId, routeId: host.routeId, options: {
           operate: !!session && sessionGrantsScope(session, AuthOrchestrationOperateScope),
           move: !viewer(host) && !!capabilities.threadWorkspaceMoves,
-          handoff: !viewer(host) && !!capabilities.peerLinks && !managedCapabilityDenial(config.managedPolicy, "linkedEnvironments"),
+          handoff: !viewer(host) && !managedCapabilityDenial(config.managedPolicy, "linkedEnvironments"),
           presets: config.settings.snoozePresets,
         } });
       }
@@ -319,6 +329,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
           host.tabs?.refresh();
           if (!early) emit("snapshot", { environmentId, threads: [...merged.values()], projects: host.projects });
           else if (added.length) emit("delta", { environmentId, threads: added, removed: [], projects: host.projects });
+          host.shellCurrent = true;
           synced.resolve(true);
           host.onSnapshot?.();
           host.onSnapshot = null;
@@ -459,7 +470,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
           const synced = Promise.withResolvers();
           host.catalogSynced = synced.promise;
           const reset = () => {
-            if (host.catalogSynced === synced.promise) host.catalogSynced = null;
+            if (host.catalogSynced === synced.promise) { host.catalogSynced = null; host.shellCurrent = false; }
             synced.resolve(false);
           };
           signal.addEventListener("abort", reset, { once: true });
@@ -546,11 +557,6 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
     if (command.type === "threads.moveWorkspace") {
       const { threadId, target } = command;
       return client.rpc("threads.moveWorkspace", { threadId, target });
-    }
-    if (command.type === WS_METHODS.threadHandoffOptions) return client.rpc(command.type, { threadId: command.threadId });
-    if (command.type === WS_METHODS.threadHandoffStart) {
-      const { threadId, environmentId, projectId } = command;
-      return client.rpc(command.type, { threadId, environmentId, projectId });
     }
     if (!["thread.pin", "thread.unpin", "thread.settle", "thread.unsettle", "thread.snooze", "thread.unsnooze",
       "thread.metadata.update", "thread.mark-unread", "thread.archive", "thread.unarchive", "thread.delete"].includes(command.type)) {

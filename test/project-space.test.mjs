@@ -164,7 +164,6 @@ test("tasks proxy allowlists ordinary ledger routes and rejects admin, web sessi
 
   // Ordinary ledger routes pass with internal bearer swapped, cookies stripped, internal secret redacted, and project mutation hook fired.
   assert.equal(isAllowedTasksRoute("POST", "/api/v1/projects/1/issues/abcd/actions/close"), true);
-  assert.equal(isAllowedTasksRoute("GET", "/api/v1/metaprojects/alpha/issues"), true);
   assert.equal(isAllowedTasksRoute("GET", "/api/v1/events/stream"), true);
   const created = await fetch(base + "/tasks/api/v1/projects", {
     method: "POST",

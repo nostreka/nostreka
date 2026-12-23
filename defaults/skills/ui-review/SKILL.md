@@ -29,18 +29,11 @@ where relevant, and report a conflict instead of silently deciding new policy.
 
 ## Inspect the actual surface
 
-For a running interface, follow the runtime's interaction policy: Seszat's shared
-browser for web UI, Devices for simulators/emulators, and native desktop
-automation where available for other native applications. Observe the current
-state, inspect screenshots, and exercise the main requested flow plus an
-alternative state that matters. Check relevant console errors, asset loading
-and whether the visible behavior matches its labels. Use `preview_resize` and
-`preview_set_appearance` for relevant responsive/theme checks, and
-`preview_recording_start` and `preview_recording_stop` when motion is useful
-evidence. Keep the view available for discussion.
-
-For self-contained HTML artifacts, including interactive controls, use
-`html_preview` to inspect them and `html_render` to publish the result.
+Follow the runtime's interaction and presentation policy. For a running
+interface, inspect the rendered result and exercise the main flow plus an
+alternative state that matters. Check relevant widths, themes, console
+errors, asset loading and whether behavior matches labels. Record motion
+when a still image cannot show the problem.
 
 For a supplied screenshot or static mockup, assess only what it shows. For a
 source-only review, distinguish code evidence from unobserved appearance.
@@ -69,9 +62,12 @@ successful interactions or measured contrast from a single image.
   features. Mark static interactions or simulated data honestly.
 - **Responsive and accessible use:** inspect relevant narrow or expanded layouts,
   content growth, readable contrast, focus, keyboard use, touch targets and motion
-  where evidence permits. Normal text typically needs 4.5:1 contrast, large text
-  3:1; measure when asserting a violation. For touch web UI, 44 CSS px is a useful
-  target area benchmark, with the actual platform's conventions governing.
+  where evidence permits. For a live form or dialog, try recovering from an
+  error by keyboard and check where focus lands after dismissal. Verify
+  accessible names and error announcements only with evidence from the
+  relevant accessibility tools. Normal text typically needs 4.5:1 contrast
+  and large text 3:1. Measure when asserting a violation. For touch web UI,
+  44 CSS px is a useful target size. Follow the platform's conventions.
 - **Identity and consistency:** distinguish compliance with settled tokens and
   assets from design quality. A compliant screen can still have poor hierarchy
   or readability; a promising exploration is not automatically a brand violation.
@@ -92,5 +88,5 @@ using stable option identifiers, without changing the artifact unasked.
 
 For a review-only request, finish with findings and relevant evidence limits.
 When fixes are authorized, correct accepted in-scope defects and inspect the
-affected result once. Follow the existing implementation and delivery workflow;
-this skill introduces no extra approval stage or mandatory verifier agent.
+affected states again. Follow the existing implementation and delivery workflow.
+This skill introduces no extra approval stage or mandatory verifier agent.

@@ -16,12 +16,8 @@ state in memory when persistence is incidental. Add only handling needed for
 safe execution and useful observation. Do not impose a framework, variant
 count, route shape, or production architecture unrelated to the question.
 
-For a self-contained HTML experiment, including interactive controls, use
-Seszat's `html_preview`, then `html_render`. Use `preview_*` for live web apps,
-dev servers and browser workflows, Devices for simulators/emulators, and
-native desktop automation where available for other native UI; keep the same
-view for feedback. An unavailable shared surface is a reported blocker. Apply
-brand and domain skills when their constraints affect the question.
+Follow the runtime's presentation policy. Apply brand and domain skills
+when their constraints affect the question.
 
 ## Observe the decision
 
@@ -32,9 +28,11 @@ For UI, make alternatives structurally different when comparison is useful;
 a single proposal is enough for a narrow question. A query parameter or
 switcher is a convenience, not a contract.
 
-Exercise the question once and record the observed answer, assumptions, and
-remaining uncertainty. Tests are optional and follow runtime and repository
-rules; a prototype is not production readiness evidence.
+Exercise the prototype enough to answer the question. A single interaction
+may settle a navigation choice. For timing or intermittent behavior, compare
+repeated observations under comparable conditions. Report the observed
+answer, assumptions and remaining uncertainty. Production readiness needs
+its own verification.
 
 ## Boundary
 
@@ -42,4 +40,5 @@ A prototype-only request ends with the runnable artifact and findings. Keep it
 available unless deletion was requested. When production implementation is
 already authorized, carry the validated decision into the real code, remove
 experimental controls you own, and verify the production result. Record a
-substantial decision through `nostreka-work` when that falls within scope.
+substantial decision in the project's documentation when that falls within
+scope (`nostreka-work` for Space documents).

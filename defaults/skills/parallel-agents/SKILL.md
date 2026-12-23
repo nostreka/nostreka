@@ -29,18 +29,19 @@ constraints and expected result. Identify the work with a short title and
 the appropriate role. For read-only work, say so explicitly in the brief.
 Point to artifacts by path to keep unrelated history out of the conversation.
 
-For independent review, use a fresh agent that did not produce the change.
-Provide the original request, the exact range and a single file containing
-the diff. When reviewing delegated work, pass the authors' task IDs in
-`differentFromTaskIds` to exclude their model families. Report an unmet
-independence requirement if no eligible reviewer is available.
+For independent review, give a fresh agent outside the authoring session
+the original request and access to the exact revision range, diff or
+artifact under review. A fresh reviewer can use the same model family.
+When a different family is required for delegated work, pass the authors'
+task IDs in `differentFromTaskIds`. These exclusions are hard constraints.
+If a requirement cannot be met, report it. Label any self-review as such.
 
 ## Coordinate and integrate
 
 Resolve ordinary ambiguities within the brief. Surface decisions that
 change scope or require additional authority. Before yielding with work
 outstanding, make sure someone owns the next action and can resume it.
-Keep any task claims and remaining obligations current in Tasks.
+Keep claims and remaining obligations current in the owning tracker.
 
 Inspect the changes and supporting evidence yourself. Reconcile conflicting
 findings against the original request and verify the combined behavior
@@ -49,7 +50,7 @@ with `verifying`. Report material decisions and any remaining uncertainty.
 ## Hand off between sessions
 
 Continue in the same session when the next step depends on its context.
-Start fresh for unrelated work. When work moves to another session, leave
-the current state, remaining work, binding decisions and relevant skills
-on the ticket or in the project's Space. Link supporting artifacts and
-keep secrets out of the handoff.
+Start fresh for unrelated work. Leave execution state, remaining obligations
+and links to evidence in the existing task or conversation. Link durable
+decisions in the project's documentation. Keep secrets out of the handoff.
+On resumption, check the current state and ownership before repeating work.

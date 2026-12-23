@@ -19,6 +19,9 @@ actual system rather than an idealized one.
 Use concrete scenarios, not generic architecture talk:
 
 - Trace a request through the proposed design end to end
+- For a staged rollout, trace the intermediate states too. Which clients,
+  workers and data formats can coexist? What happens if the rollout stops
+  there, and what observation makes the next step safe?
 - Change a requirement and see what ripples through
 - Inject failures at the important points; check what breaks and what
   recovers

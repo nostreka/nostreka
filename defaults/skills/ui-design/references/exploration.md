@@ -28,10 +28,6 @@ there are several rounds, link references such as "the layout from 1b with the
 type from 2a" back to those options. End the current round with a few concrete
 follow-ups that help the user refine or combine directions.
 
-For a self-contained HTML board or prototype, including interactive controls,
-use `html_preview`, then `html_render`. Use `preview_*` when the experiment
-needs a live app, dev server or browser workflow.
-
 ## Interactive comparison
 
 Prefer one full-size prototype with a small switcher when interaction matters

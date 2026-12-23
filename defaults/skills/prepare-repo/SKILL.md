@@ -59,12 +59,12 @@ to operation-owned disposable resources and connected to their lifecycle.
 
 ## 3. Minimize local agent instructions
 
-Use `writing-for-agents`. **The default is no local `AGENTS.md`.** Keep a local
-instruction only when it prevents a concrete, non-obvious mistake specific to
-this repository or subtree. Check existing files against the global and
-ancestor instructions, actual scripts and current source:
+Use `writing-for-agents`. Respect the team's existing instruction policy
+and intentional tool-specific differences. A rule in this agent's personal
+setup may be absent for other contributors. Check what actually applies
+to the repository's users before removing or consolidating guidance.
 
-- Remove duplicated global/ancestor rules and stale claims. Use executable
+- Remove stale claims and duplicates of shared ancestor rules. Use executable
   configuration for behavior and ordinary project documentation for material
   humans also need; avoid copying their contents into agent instructions.
 - A useful pointer earns its place when agents would otherwise miss relevant
@@ -72,12 +72,10 @@ ancestor instructions, actual scripts and current source:
 - Keep justified instructions concise. Remove files with no remaining purpose.
   Apply this to nested files too, preserving only actual subtree differences.
 
-`AGENTS.md` is the sole source of local agent guidance. Where that guidance is
-needed and a repository also supports Claude Code directly, `CLAUDE.md`
-contains only an import of the corresponding `AGENTS.md` (e.g. `@AGENTS.md`
-beside it), with no independent instructions. Where no local guidance is
-needed, neither file is required. Explain retained local guidance briefly in
-the report; do not add justification boilerplate to the files.
+For a new setup, add local guidance only to prevent a concrete, non-obvious
+mistake. Prefer one shared `AGENTS.md` for common instructions. Where the
+repository also uses Claude Code, `CLAUDE.md` can import it with `@AGENTS.md`.
+Explain retained guidance briefly in the report.
 
 ## 4. Connect setup to Seszat
 
@@ -87,9 +85,10 @@ Where setup is required, connect its command to automatic worktree creation
 `t3.json` for portability, and verify that Seszat actually consumes it;
 file presence alone is not proof of registration or synchronization.
 
-Confirm that required setup finishes successfully before ordinary agent work
-starts. A terminal reporting that a command was started is not completion.
-When no setup is needed, do not add an empty script to satisfy a template.
+Confirm that the first command needing setup can run when the agent starts.
+Worktree scripts run asynchronously by default. Where the launch path does
+not already wait for required setup, use `async: false` for prerequisites.
+Skip setup scripts when there is nothing to prepare.
 
 ## 5. Verify and deliver
 
@@ -97,8 +96,8 @@ Prove the resulting workflow in a fresh disposable worktree:
 
 - Setup runs through the intended automatic path, completes successfully and
   can be repeated without damaging the environment. State when none is needed.
-- The applicable verification command works as expected against the prepared
-  changes.
+- Where applicable, a quick check exercises a real behavior in the repository.
+  Reuse the CI command where practical and identify what only CI covers.
 - Generated resources have working cleanup coverage. Exercise new or changed
   cleanup on resources from this verification, protecting other work.
 

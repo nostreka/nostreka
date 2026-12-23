@@ -72,7 +72,7 @@
 :root:not([zen-sidebar-expanded=true]) .tabbrowser-tab .nostreka-commands { display: none; }
 
 .tabbrowser-tab[nostreka-status] {
-  &:not([nostreka-thread-tab],[nostreka-helper]) .tab-close-button {
+  &:not([nostreka-thread-tab],[nostreka-helper],[nostreka-status="failed"],[nostreka-status="limit"]) .tab-close-button {
     visibility: hidden;
   }
 
@@ -96,6 +96,16 @@
   &[nostreka-status="background"] .tab-icon-stack::after {
     background: var(--dim, currentColor);
     mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='none' stroke='black' stroke-width='2.1' stroke-linecap='round' d='M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3.2 2'/></svg>") center / contain no-repeat;
+  }
+
+  &[nostreka-status="failed"] .tab-icon-stack::after {
+    background: light-dark(#ad253d, #ff94a0);
+    mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' d='M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M15 9l-6 6m0-6 6 6'/></svg>") center / contain no-repeat;
+  }
+
+  &[nostreka-status="limit"] .tab-icon-stack::after {
+    background: light-dark(#8b4c00, #ffca88);
+    mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' d='M5 19a10 10 0 1 1 14 0M12 13l4-5'/></svg>") center / contain no-repeat;
   }
 
   &[nostreka-status="waiting"] .tab-icon-stack::after {
@@ -499,7 +509,7 @@
     &[nostreka-status=background] .tab-icon-stack::before {
       inset: -2px -2px auto auto; translate: none; width: 7px; height: 7px; box-shadow: 0 0 0 2px var(--floor);
     }
-    &[nostreka-status=waiting] .tab-icon-stack::before { display: none; }
+    &:is([nostreka-status=waiting],[nostreka-status=failed],[nostreka-status=limit]) .tab-icon-stack::before { display: none; }
     &[nostreka-status=waiting] .tab-icon-stack::after {
       content: "?"; background: #ffd98a; color: #4a2f06; text-align: center;
       font: 760 11px/16px NostrekaInter, system-ui; border-radius: 50%; corner-shape: round;
@@ -1194,6 +1204,7 @@ nostreka-files {
   --ink: light-dark(#202630,#edf0f5); --dim: light-dark(#616b7c,#a6b0c1);
   --line: light-dark(#e4e6ec,#303744); --pale: light-dark(#f6f7fa,#20252f);
   --tint: light-dark(#eef3fe,#253755); --blue: light-dark(#245aea,#90b3ff); --note: light-dark(#8b4c00,#ffca88);
+  --danger: light-dark(#ad253d,#ff94a0);
   position: absolute; inset: 0; z-index: 6; background: #111b3236; overflow: hidden;
   border-radius: var(--zen-native-inner-radius, 12px); isolation: isolate; display: flex;
   color: var(--ink);
@@ -1270,6 +1281,8 @@ nostreka-files {
 #nostreka-recent .sheet-title.unread-title { font-weight: 700; }
 #nostreka-recent .prefix.background { color: var(--dim); }
 #nostreka-recent .glyph.waiting { color: var(--note); background: light-dark(#fff5e3,#3a3024); }
+#nostreka-recent .glyph.limit { color: var(--note); }
+#nostreka-recent .glyph.failed { color: var(--danger); background: light-dark(#fdeff1,#3b272d); }
 #nostreka-recent .glyph.tet { background: transparent center / contain no-repeat url("chrome://browser/content/zen-images/tet.svg"); }
 #nostreka-recent .words { flex: 1; display: grid; gap: 5px; }
 #nostreka-recent .sheet-title { flex: 1; font-size: 14.5px; letter-spacing: -.018em; font-weight: 595; }
@@ -1282,7 +1295,8 @@ nostreka-files {
 }
 #nostreka-recent .announcement { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
 #nostreka-recent .prefix { flex: none; color: var(--blue); font-weight: 550; white-space: nowrap; font-size: 12px; }
-#nostreka-recent .prefix.waiting { color: var(--note); }
+#nostreka-recent .prefix:is(.waiting,.limit) { color: var(--note); }
+#nostreka-recent .prefix.failed { color: var(--danger); }
 #nostreka-recent mark { background: var(--tint); color: var(--blue); }
 #nostreka-recent .unread { background: var(--blue); width: 7px; height: 7px; border-radius: 50%; }
 #nostreka-recent .sheet-note { margin: 18px 10px; color: var(--dim); text-align: center; font-size: 13px; }

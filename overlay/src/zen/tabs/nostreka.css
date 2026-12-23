@@ -407,7 +407,7 @@
     &:is(:hover, :focus-within) :is(.tab-close-button, .tab-reset-button) {
       opacity: 1;
       &:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 10%, transparent) !important; }
-      &[aria-disabled] { opacity: .28; cursor: default; background: transparent !important; }
+      &[aria-disabled=true] { opacity: .28; cursor: default; background: transparent !important; }
     }
     &:not([pinned], [nostreka-unloading]) .tab-reset-button,
     &[pinned][pending]:not([folder-active], [nostreka-unloading]) .tab-reset-button,

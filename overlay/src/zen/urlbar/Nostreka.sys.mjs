@@ -2966,7 +2966,7 @@ function setCloseHeld(tab, held, state, thread, personal) {
   if (held) {
     // Fluent translates newly inserted tabs asynchronously and would overwrite this tooltip.
     button.removeAttribute("data-l10n-id");
-    button.setAttribute("aria-disabled", "true");
+    button.setAttribute("aria-disabled", thread?.backgroundCommands?.length ? "false" : "true");
     const pl = /^pl\b/i.test(Services.locale.requestedLocale);
     if (thread?.backgroundCommands?.length) {
       button.setAttribute("tooltiptext", pl ? "Pokaż polecenia w tle" : "Show background commands");
@@ -3001,8 +3001,8 @@ export function holdClose(tab, options, onSettled) {
   }
   if (thread && hasWork(thread)) return true;
   if (!canSettle(owner, thread)) return false;
-  if (view.inspecting && !busy(thread)) return false;
-  if (view.resuming || busy(thread) || closing.has(view)) return true;
+  if (view.inspecting) return false;
+  if (view.resuming || closing.has(view)) return true;
   // The command can be acknowledged before the shell reports the settlement.
   // Wait for that event so even an immediate Undo sees the correct state.
   closing.set(view, { tab, options, onSettled });

@@ -14,8 +14,8 @@ function Command({ threadId, item, index, available, refresh }) {
     setResult(previous => ({ ...previous, status: action === "inspect" ? "checking" : "stopping" }));
     try {
       const next = await request("backgroundCommand", { threadId, taskId, runId, action });
-      setResult(previous => ({ ...previous, ...next }));
-    } catch { setResult({ status: "failed" }); }
+      setResult({ ...next, action });
+    } catch { setResult({ status: "failed", action }); }
     finally { pending.current = false; }
   };
   useEffect(() => { void control("inspect"); }, [refresh, available, awaited]);
@@ -24,7 +24,9 @@ function Command({ threadId, item, index, available, refresh }) {
     stopping: t("Stopping…", "Zatrzymuję…"),
     stopped: t("Stopped", "Zatrzymano"),
     finished: t("Already finished", "Już zakończone"),
-    failed: t("Command unavailable. Refresh to retry.", "Polecenie niedostępne. Odśwież, aby ponowić próbę."),
+    failed: result.action === "stop"
+      ? t("Stop wasn’t confirmed. Refresh to check.", "Nie potwierdzono zatrzymania. Odśwież, żeby sprawdzić.")
+      : t("Command unavailable. Refresh to retry.", "Polecenie niedostępne. Odśwież, aby ponowić próbę."),
     unsupported: t("Can’t stop separately", "Nie można zatrzymać osobno"),
     update: t("Update Nostreka AI on this computer to stop commands.", "Aby zatrzymać polecenia, zaktualizuj Nostreka AI na tym komputerze."),
   }[result.status];

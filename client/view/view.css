@@ -365,7 +365,7 @@ dialog.computer-settings {
 .tet-link > button { margin-left: -9px; }
 .tet-group > h2 { font-size: 15px; }
 .tet-rows { font-size: 14px; }
-.tet-rows > * { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.tet-settings .tet-rows > * { padding: 12px 0; border-bottom: 1px solid var(--line); }
 .tet-rows .role-switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .tet-rows small, .tet-problem p { color: var(--muted); }
 .tet-rows .role-switch small, .tet-rows .grow small { display: block; margin-top: 2px; font-weight: 400; }

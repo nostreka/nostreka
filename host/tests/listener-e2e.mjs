@@ -237,6 +237,8 @@ try {
   assert.equal(hello.host.environmentId, environmentId);
   assert.equal(hello.host.name, "Test host");
   assert.equal(hello.host.media, true);
+  assert.equal(hello.host.dictation, true);
+  assert.deepEqual((await call(channel, { id: 4, dictation: true })).value, { engine: null, ready: false });
   const session = await call(channel, { id: 2, fetch: { method: "GET", path: "/api/auth/session", headers: {} } });
   assert.equal(session.status, 200);
   assert.equal(JSON.parse(session.body).authenticated, true);
@@ -396,6 +398,15 @@ try {
   assert.equal((await ask(second, "provider.auth.subscribe")).code, "passphrase");
   first.close();
   assert.ok((await ask(second, "getHostSettings")).value);
+  // Choosing how to dictate is an ordinary setting: no passphrase, and the key never comes back.
+  const dictation = (method, input = {}) => call(second, { id: ++sequence, method: "dictation." + method, input });
+  assert.equal((await dictation("setKey", { provider: "openai", key })).value, true);
+  const speech = await dictation("choose", { engine: "openai" });
+  assert.equal(speech.value.engine, "openai");
+  assert.equal(speech.value.keys.openai, true);
+  assert.ok(!JSON.stringify(speech).includes(key));
+  assert.equal((await dictation("setKey", { provider: "openai", key: null })).value, true);
+  assert.equal((await dictation("state")).value.engine, null);
   await post("revoke", ownerCredentials.access, { id: admin.id });
   await waitFor(async () => !second.active && !(await sessions()).some(s => s.scopes.includes("providers:manage")),
     "last management tab and engine session to close");

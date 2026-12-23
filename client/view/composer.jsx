@@ -6,6 +6,7 @@ import { ComposerPrimaryActions } from "../t3/ComposerPrimaryActions.jsx";
 import { fileLabel } from "./content.js";
 import { flash, report, request, run, t } from "./ui.js";
 import { guidanceAction } from "./guidance.js";
+import { useDictation } from "./dictation.jsx";
 import { useFiles } from "./files.js";
 import { useSkills } from "./skills.js";
 import { Tool } from "./controls.jsx";
@@ -366,6 +367,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
     t("Ask anything…", "Zapytaj o cokolwiek…");
   const showModels = !tet && !!state.modelOptions && !state.modelLocked;
   const guidance = !tet && guidanceAction(state);
+  const dictation = useDictation({ state, disabled: blocked, focus, insert: text => prompt.current?.insert(text) });
   const commands = [];
   const [skills, loadSkills] = useSkills(state, blocked);
   const [found, findFiles] = useFiles(state, blocked);
@@ -401,6 +403,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
             {t("Undo", "Cofnij")}</button>
           <Tool icon={X} label={t("Dismiss", "Zamknij")} action={() => { setWithdrawn(null); focus(); }} />
         </div>}
+        {dictation.strip}
         {fresh && <div className="row">
           <small className="grow">{t("New session. The model won’t see earlier messages.", "Nowa sesja. Model nie zobaczy wcześniejszych wiadomości.")}</small>
           <Tool icon={X} label={t("Keep the current session", "Zostań w obecnej sesji")} action={() => { setFresh(false); focus(); }} />
@@ -455,11 +458,12 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       <ContextUsage context={state.context} pro={pro} />
       {(showModels || state.modelLocked) && <Models ref={models} state={state} disabled={blocked} choosing={setChoosing} focus={focus} />}
     </>}
-    actions={<ComposerPrimaryActions isRunning={busy} canInterrupt={busy ? !state.contactOnly || !!state.steerRunId :
+    actions={<>{dictation.button}<ComposerPrimaryActions isRunning={busy} canInterrupt={busy ? !state.contactOnly || !!state.steerRunId :
         !!state.backgroundWork && !state.contactOnly && !state.readOnly}
       runId={state.steerRunId ?? null} canOperateThread={!state.offline} canSteer={!!steer} canQueue={canQueue}
       hasSendableContent={!empty} isSendBusy={sending} disabled={!!(disabled || problem)} unavailable={unavailable}
-      onSubmitMessage={queue => submit(draft.text, queue)} onInterrupt={() => request("stop", { targetRunId: state.steerRunId })} />}>
+      onSubmitMessage={queue => submit(draft.text, queue)} onInterrupt={() => request("stop", { targetRunId: state.steerRunId })} /></>}>
+    {dictation.panel}
     {index >= 0 && <DraftPreview images={images} index={index} select={setPreviewId} remove={removeFile} />}
   </ComposerFrame>;
 }

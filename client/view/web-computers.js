@@ -78,6 +78,7 @@ export function webComputers({ computers, operator, section, openIntegrations })
     providers: t("Providers", "Dostawcy"),
     usage: t("Limits & usage", "Limity i zużycie"),
     mcp: t("MCP & Tools", "MCP i narzędzia"),
+    dictation: t("Dictation", "Dyktowanie"),
     storage: t("Threads & storage", "Wątki i dysk"),
   };
   const tabs = el("nav", "actions");
@@ -104,8 +105,9 @@ export function webComputers({ computers, operator, section, openIntegrations })
     node("providerList", "ul"), node("providerModel", "p")), footer);
   get("panel-usage").append(node("usageLimits"), el("h3", "", t("By computer", "Na komputerze")), node("usageDetails"));
   get("panel-mcp").append(node("mcpDetails"));
+  get("panel-dictation").append(node("dictationDetails"));
   get("panel-storage").append(node("storageDetails"));
-  for (const id of ["providerTools", "providerDetails", "usageDetails", "mcpDetails", "storageDetails"]) get(id).hidden = true;
+  for (const id of ["providerTools", "providerDetails", "usageDetails", "mcpDetails", "dictationDetails", "storageDetails"]) get(id).hidden = true;
 
   let selectedComputer = operator, refreshLimits;
   function selection(section) {

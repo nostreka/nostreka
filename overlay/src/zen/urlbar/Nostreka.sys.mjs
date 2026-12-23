@@ -27,6 +27,7 @@ import {
   startHost,
   protectLocal,
   readLocal,
+  sharedPanel,
 } from "./NostrekaHost.sys.mjs";
 
 import { createTetBrowser, installTet } from "./NostrekaTet.sys.mjs";
@@ -712,6 +713,7 @@ function release(view) {
   if (!view?.id) return;
   if (view.helperBrowser) closeHelper(view);
   view.draftCheck?.reject(new Error("View closed"));
+  view.management?.close();
   if (sessions.delete(view.id)) broker("close", { id: view.id }).catch(() => {});
 }
 
@@ -1058,6 +1060,14 @@ function timelinePref(view, threadId) {
     "nostreka.timelineDetails." + encodeURIComponent(view.account || "local");
 }
 
+function managementPanel(owner, view) {
+  const id = sync.services.find(r => r.id === owner.routeId && !r.pending)?.host;
+  const route = id && sync.services.find(r => r.service === "manage" && r.host === id && r.device === sync.fleet?.recipient && !r.pending);
+  if (owner.routeId ? !route : owner !== host) throw new Error("Management unavailable");
+  const panel = sharedPanel(route?.id, () => { if (view.management === panel) delete view.management; });
+  return panel;
+}
+
 function modelPref(view, name) {
   return "nostreka." + name + "." + encodeURIComponent(view.account || "local") + "." +
     encodeURIComponent(view.environmentId);
@@ -1314,6 +1324,30 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return openSettings(win, "integrations", { integrationId: params.id });
     case "openGuidanceSettings":
       return openSettings(win, "guidance", { spaceId: spaceOf(view), work: entry.work });
+    case "openDictationSettings":
+      if (!owner || (!tab && !view.tetParent)) break;
+      return openSettings(win, "dictation", { providerEnvironmentId: owner.environmentId });
+    // The first choice of an engine, made where the person wants to speak. The computer checks every method again.
+    case "dictationManage": {
+      if (!owner || !inFront(entry)) break;
+      if (params.close) {
+        view.management?.close();
+        delete view.management;
+        return;
+      }
+      if (typeof params.method !== "string" || !params.method.startsWith("dictation.")) break;
+      view.management ??= managementPanel(owner, view);
+      return view.management.request(params.method, params.input);
+    }
+    case "dictation": {
+      const state = await call(method, params);
+      if (!valid(entry) || !inFront(entry)) break;
+      // This page is part of the browser and the person has just pressed its microphone, so asking again would only
+      // name a local address. The permission lasts long enough to open the microphone, and the browser shows it's on.
+      if (state.ready) Services.perms.addFromPrincipal(entry.context.principal, "microphone", Services.perms.ALLOW_ACTION,
+        Services.perms.EXPIRE_TIME, Date.now() + 15000);
+      return { ...state, microphone: Services.prefs.getStringPref("nostreka.microphone", "") };
+    }
     case "openProviderSettings":
       if (!owner || (!tab && !view.tetParent)) break;
       return openSettings(win, "providers", { providerEnvironmentId: owner.environmentId });
@@ -1546,7 +1580,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
     case "resolveIntegrationAction":
     case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "watches": case "changeReminder": case "quietHours": case "backgroundSettings": case "tetModel":
-    case "backgroundCommand": case "threadCommand": case "retryMessage": case "rewindMessage": case "limitRecovery": case "skills":
+    case "backgroundCommand": case "threadCommand": case "retryMessage": case "rewindMessage": case "limitRecovery": case "skills": case "dictate":
     case "stop": case "cancelQueued": case "focusMessage": case "react": case "older": case "watch": case "pause":
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
     case "steerWork": case "stopWork": case "editSpace": case "deleteSpace": case "createSpace":
@@ -3481,7 +3515,7 @@ async function openSettings(win, section = "fleet", context) {
   const browser = win.gBrowser;
   const existing = Array.from(browser.tabs).find(tab => !tab.closing && tab.linkedBrowser.currentURI.specIgnoringRef === settingsURL);
   const tab = existing ?? browser.addTrustedTab(url, { skipAnimation: true, inBackground: false });
-  if (section === "guidance" || section === "providers" || section === "integrations") {
+  if (["guidance", "providers", "integrations", "dictation"].includes(section)) {
     settingsContexts.set(tab.linkedBrowser.permanentKey, context);
   }
   await focusTab(win, tab);
@@ -3489,7 +3523,7 @@ async function openSettings(win, section = "fleet", context) {
     if (tab.linkedBrowser.currentURI.spec !== url) tab.linkedBrowser.loadURI(Services.io.newURI(url), {
       triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
     });
-    else if (section === "guidance" || section === "providers" || section === "integrations") {
+    else if (["guidance", "providers", "integrations", "dictation"].includes(section)) {
       const page = tab.linkedBrowser.contentWindow;
       page?.dispatchEvent(new page.Event("nostreka-settings-context"));
     }

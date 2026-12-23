@@ -215,6 +215,15 @@ export function ComposerPromptEditorTiptap({ ref, text, cursor, placeholder, rea
       replacePrompt(editor, text + value(editor));
       editor.commands.focus("end");
     },
+    // Dictated words are text, never Markdown, and get the spaces a person would type.
+    insert(text) {
+      if (!editor.isEditable || editor.view.composing || value(editor).length + text.length + 2 > 120000) return false;
+      const { $from, $to } = editor.state.selection;
+      const before = $from.parent.textBetween(0, $from.parentOffset, undefined, " ").at(-1);
+      const after = $to.parent.textBetween($to.parentOffset, $to.parent.content.size, undefined, " ")[0];
+      insertClipboardText(editor, (before && !/[\s([{"„«]/.test(before) ? " " : "") + text + (after && /[\p{L}\p{N}]/u.test(after) ? " " : ""), true);
+      return editor.commands.focus();
+    },
     append(text) {
       if (!editor.isEditable || editor.view.composing) return false;
       const before = value(editor);

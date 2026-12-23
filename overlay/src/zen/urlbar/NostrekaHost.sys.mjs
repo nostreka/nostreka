@@ -527,12 +527,15 @@ export async function usageSummary(routeId, input, signal) {
   }
 }
 
+// For work outside Settings. A second panel on a route would interrupt provider sign-in in another tab.
+export function sharedPanel(routeId, onClose) {
+  if (routeId && Array.from(providerPanels.values()).some(p => p.routeId === routeId)) throw new Error("Management unavailable.");
+  return providerPanel(routeId, () => {}, onClose);
+}
+
 export async function hostUpdate(routeId, operation) {
-  // Opening a second panel on a route would interrupt provider sign-in in another tab.
-  if (!routeId || Array.from(providerPanels.values()).some(p => p.routeId === routeId)) {
-    throw new Error("Management unavailable.");
-  }
-  const panel = providerPanel(routeId, () => {}, () => {});
+  if (!routeId) throw new Error("Management unavailable.");
+  const panel = sharedPanel(routeId, () => {});
   try {
     return await panel.request("hostUpdate." + operation, {});
   } finally {

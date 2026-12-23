@@ -1,0 +1,22 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.dictation-option { padding-block: 10px; }
+.dictation-option + .dictation-option { border-top: 1px solid var(--line); }
+.dictation-option > label { display: flex; align-items: flex-start; gap: 9px; margin: 0; cursor: pointer; }
+.dictation-option > label > input { flex: none; width: auto; margin: 3px 0 0; }
+.dictation-option > label > span { display: grid; gap: 2px; min-width: 0; }
+.dictation-body { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 0 24px; }
+.dictation-body > :is(p, progress, small) { flex-basis: 100%; margin: 0; }
+.dictation-body > input { flex: 1 1 190px; min-width: 0; width: auto; }
+.dictation-body > select { flex: none; width: auto; }
+.dictation-body > progress { height: 6px; accent-color: var(--blue); }
+.dictation-setup > [role=status]:empty { display: none; }
+.dictation-settings label > select { display: block; width: 100%; max-width: 340px; margin-top: 5px; }
+.dictation-settings label > select[hidden] { display: none; }
+.dictation-settings .row { justify-content: start; gap: 12px; margin-top: 5px; }
+.dictation-settings .row:has(> button[hidden]) { display: none; }
+.dictation-settings { margin-top: 16px; }
+.dictation-settings .dictation-option { margin: 0; }
+.dictation-body > a { color: var(--blue); }
+.dictation-settings > section { margin-top: 20px; }
+.dictation-settings > section > small { display: block; margin-top: 5px; }
+.dictation-settings > p { margin-top: 20px; color: var(--sub); font-size: 13px; }

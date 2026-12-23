@@ -4,7 +4,7 @@ import test from "node:test";
 import { readLimits } from "../build/seszat/client/usage.mjs";
 import { collectLimits, usageRange, usageTotals } from "../client/view/usage-data.js";
 
-// A web reply per computer must still produce one subscription, without reviving stale windows or burying an exhausted one.
+// Only owners can see subscriptions, which must merge across hosts without reviving stale windows or burying an exhausted one.
 test("conversation limits merge logins and hub readings across hosts without management", async () => {
   const now = Date.parse("2026-12-01T10:00:00Z");
   const checkedAt = new Date(now).toISOString();
@@ -21,7 +21,9 @@ test("conversation limits merge logins and hub readings across hosts without man
     { windowId: "session", state: "exhausted", exhausted: true, remainingPercent: null },
   ] }];
   const hosts = await Promise.all(["Studio", "Laptop", "Atlas"].map(async (name, index) => {
+    let subscriptions = 0;
     const host = { name, environmentId: name, ready: true, controller: new AbortController(),
+      environmentOwnerSubject: "owner", person: { subject: "guest", expiresAt: new Date(Date.now() + 60_000).toISOString() },
       config: { environment: { capabilities: { threadModelRouting: true } }, providers: index ? [] : [provider] },
       client: {
         async rpc(method) {
@@ -29,12 +31,19 @@ test("conversation limits merge logins and hub readings across hosts without man
           return { poolBudgetFresh: true, pools };
         },
         async *subscribe(method, options) {
+          subscriptions++;
           assert.equal(method, "subscribeServerConfig");
           assert.equal(options.usageLimitSources, true);
           yield { type: "usageLimitSourcesUpdated", payload: { sources: index ? [hub] : [] } };
         },
       } };
-    return (await readLimits(new Map([[name, host]])))[0];
+    const connections = new Map([[name, host]]);
+    const [guest] = await readLimits(connections);
+    assert.equal(subscriptions, 0);
+    host.person = { ...host.person, subject: "owner" };
+    const [owner] = await readLimits(connections);
+    assert.deepEqual(guest, { name, environmentId: name, pools: owner.pools, update: false });
+    return owner;
   }));
   assert.ok(!JSON.stringify(hosts).includes("private"));
   const result = collectLimits(hosts, now);

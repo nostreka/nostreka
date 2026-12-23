@@ -2689,7 +2689,11 @@ window.addEventListener("DOMContentLoaded", () => {
       const remaining = w => w.exhausted ? 0 : 100 - w.usedPercent;
       const windows = readings.flatMap(r => r.unavailable || Date.now() - Date.parse(r.checkedAt) > 15 * 60_000
         ? [] : r.windows.filter(w => !w.resetsAt || Date.parse(w.resetsAt) > Date.now()));
-      if (!windows.length && !usage?.needsUsageAccess) limits.append(element("small", t("No current reading", "Brak aktualnego odczytu")));
+      if (!windows.length && !usage?.needsUsageAccess) {
+        limits.append(element("small", !fromHub && usage?.unavailable?.reason === "unsupported"
+          ? t("This provider doesn’t report usage limits.", "Ten dostawca nie udostępnia limitów zużycia.")
+          : t("No current reading", "Brak aktualnego odczytu")));
+      }
       windows.sort((a, b) => remaining(a) - remaining(b));
       for (const w of windows.slice(0, fromHub ? 1 : 2)) {
         const left = Math.round(remaining(w));

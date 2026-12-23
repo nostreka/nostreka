@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash } from "node:crypto";
 import { granted } from "../shared/seszat.mjs";
+import { viewer } from "./hosts.mjs";
 import { PROVIDER_DISPLAY_NAMES, WS_METHODS } from "@seszat/contracts";
 
 // Take one snapshot only while the page is open. The ordinary SDK subscription
@@ -30,13 +31,17 @@ export async function readLimits(hosts, signal) {
     const { client, name, environmentId, config, controller } = host;
     const info = { name, environmentId };
     if (!host.ready || !config) return { ...info, offline: true };
+    const guest = viewer(host);
     const scope = AbortSignal.any([controller.signal, AbortSignal.timeout(8000), ...(signal ? [signal] : [])]);
     const [state, reports] = await Promise.all([
       config.environment.capabilities.threadModelRouting
         ? client.rpc(WS_METHODS.serverGetModelRoutingState, {}, scope).catch(() => null) : null,
-      snapshot(client, scope).catch(() => null),
+      guest ? null : snapshot(client, scope).catch(() => null),
     ]);
     if (!granted(host) || controller.signal.aborted || !host.ready || hosts.get(environmentId) !== host) return { ...info, offline: true };
+    const pools = (state?.pools ?? []).filter(p => p.published).map(({ poolId, known, windows }) =>
+      ({ poolId, known, windows, stale: state.poolBudgetFresh === false }));
+    if (guest || viewer(host)) return { ...info, pools, update: !state };
     const accounts = [], missing = [];
     function add(driver, label, email, workspaceId, limits, fallback, source, plan) {
       const login = email?.trim().toLowerCase();
@@ -70,8 +75,6 @@ export async function readLimits(hosts, signal) {
           [hubKey(s, environmentId), a.id], s.label);
       }
     }
-    const pools = (state?.pools ?? []).filter(p => p.published).map(({ poolId, known, windows }) =>
-      ({ poolId, known, windows, stale: state.poolBudgetFresh === false }));
     return { ...info, pools, accounts, missing, update: !state || !reports };
   }));
 }

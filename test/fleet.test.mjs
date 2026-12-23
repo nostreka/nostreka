@@ -436,7 +436,7 @@ test("a new host reaches other desktops while resuming a session keeps its origi
   const desktop = await Connect.begin(origin, "Desktop");
   let remembered;
   const opened = await desktop.unlockFleet(phrase, undefined, { installed: true, remember: key => { remembered = key; } });
-  assert.deepEqual(opened.devices[browser.id], { name: "Safari · iPhone", kind: "browser" });
+  assert.deepEqual(opened.devices[browser.id], { name: "Safari · iPhone", kind: "browser", browserAccess: true });
   const first = await desktop.routes(await desktop.allowFleet({ recipient: desktop.id }));
   assert.deepEqual(first.map(r => r.service), ["host", "tet", "manage"]);
   assert.equal(devices.find(d => d.id === desktop.id).session, undefined);
@@ -896,6 +896,37 @@ test("web and phone sessions get their own sealed Browser route and one switch e
   await owner.saveBrowserAccess({ peer: web.id, enabled: true });
   assert.notEqual((await tabs(web))[0].id, tab.id);
   await assert.rejects(web.saveBrowserAccess({ peer: web.id, enabled: true }), { status: 403 });
+});
+
+// Connect says which device is a session. Only the passphrase entered in one, or the owner's switch, may give it Browser.
+test("a device that Connect calls a session gets no Browser route from its name alone", async t => {
+  const { owner, host, origin, phrase, routes, info, devices } = await fleet(t);
+  info.browserSessions = 1;
+  await owner.unlockFleet(phrase, undefined, { installed: true });
+  await owner.allowFleet({ recipient: owner.id });
+  const browser = await Connect.begin(origin, "Browser", undefined, { operator: true, services: ["browser"] });
+  await owner.addFleetHost({ id: browser.id, services: ["browser"], name: "Browser" });
+  const live = id => routes.filter(r => r.device === id && r.service === "browser" && !r.pending);
+  const claim = (id, changes) => Object.assign(devices.find(d => d.id === id),
+    { pending: false, approvedBy: owner.id, session: true, ...changes });
+  const stranger = await Connect.begin(origin, "Stranger");
+  claim(stranger.id);
+  await owner.setFleetDevice(stranger.id, { name: "Old laptop", kind: "browser" });
+  await owner.reconcileFleetRoles();
+  assert.deepEqual(live(stranger.id), []);
+  // A work host with another label, shown as a session, must not turn into an owner.
+  await owner.setFleetDevice(host.id, { name: "Work", kind: "mobile" });
+  for (const route of live(host.id)) route.pending = true;
+  const real = { ...devices.find(d => d.id === host.id) };
+  claim(host.id, { operator: false, services: undefined });
+  await owner.reconcileFleetRoles().catch(() => {});
+  assert.deepEqual(live(host.id), []);
+  Object.assign(devices.find(d => d.id === host.id), real, { session: undefined });
+  // The owner's own decision counts, and removing the device ends it.
+  await owner.saveBrowserAccess({ peer: stranger.id, enabled: true });
+  assert.equal(live(stranger.id).length, 1);
+  await owner.removeFleetDevice(stranger.id);
+  assert.deepEqual(live(stranger.id), []);
 });
 
 // Catches regressions where a storage host must find its backup writer in a directory that never lists its peers.

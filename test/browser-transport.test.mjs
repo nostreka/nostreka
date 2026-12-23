@@ -299,11 +299,14 @@ test("a web page reopens an expired tab but cannot close a live one through its 
     followThread: (_, threadId) => ({ threadId, stop() {}, projection: () => ({ thread: row }) }) });
   t.after(() => app.dispose());
   await app.open({ id: "view", environmentId: "work", threadId: "thread" });
-  const reopen = () => app.call("view", "threadSessionReopen", { threadId: "thread", tab, reopened: "again" });
+  const reopen = (reopened = "again") => app.call("view", "threadSessionReopen", { threadId: "thread", tab, reopened });
   assert.deepEqual(await reopen(), { tab: again });
   assert.ok(!calls.includes("preview.close"));
   await assert.rejects(app.call("view", "threadSessionClose", { threadId: "thread", tab }), { status: 403 });
   row.tabs = [{ ...tab, remoteBrowserState: "expired" }, again];
+  // Without a new tab the expired one stays, with its offer to open it again.
+  await reopen("one");
+  assert.ok(!calls.includes("preview.close"));
   await reopen();
   assert.equal(calls.at(-1), "preview.close");
 });

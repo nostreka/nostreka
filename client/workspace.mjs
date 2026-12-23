@@ -2038,14 +2038,21 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (method === "threadSessionReopen") {
       if (!remote) fail(400, "Invalid remote tab.");
       const tabId = native ? await reopenRemoteTab(await browserHost(remote.browser, v.cancel.signal), remote) : params.reopened;
-      // The new tab is confirmed. Closing the expired one makes its host look
-      // for the thread's current tabs. An older host finds them later.
       const signal = AbortSignal.any(signals);
-      // This host cannot check what a web page says about Browser, so it closes only a tab it knows to be gone.
-      const list = !native && tab.remoteBrowserState !== "expired";
-      await (list ? host.client.rpc(WS_METHODS.previewList, { threadId }, signal) : host.client.rpc(WS_METHODS.previewClose,
-        { threadId: tab.sessionThreadId ?? threadId, tabId: tab.tabId, source: "tab-button" }, signal)).catch(() => {});
-      return arrival(tabId, signal);
+      const close = () => host.client.rpc(WS_METHODS.previewClose,
+        { threadId: tab.sessionThreadId ?? threadId, tabId: tab.tabId, source: "tab-button" }, signal).catch(() => {});
+      if (native) {
+        // The new tab is confirmed. Closing the expired one makes its host look
+        // for the thread's current tabs. An older host finds them later.
+        await close();
+        return arrival(tabId, signal);
+      }
+      // This host cannot check what a web page says about Browser. It waits for the new
+      // tab and closes the old one only if it knows that it is gone.
+      await host.client.rpc(WS_METHODS.previewList, { threadId }, signal).catch(() => {});
+      const opened = await arrival(tabId, signal);
+      if (opened.tab && opened.tab.tabId !== tab.tabId && matchMediaTab(current(), tab)?.remoteBrowserState === "expired") await close();
+      return opened;
     }
     if (remote && tab.remoteBrowserState === "expired") fail(410, "This remote tab has expired.");
     if (method === "threadSessionClose") {

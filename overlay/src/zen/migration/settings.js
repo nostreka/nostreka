@@ -1765,7 +1765,7 @@ export function start(mark) {
       const meta = pairFleet.devices[session.id];
       if (sync.browserSessions && !session.blocked && ["browser", "mobile"].includes(meta?.kind) &&
           pairFleet.hosts.some(h => h.services.includes("browser"))) {
-        browserSwitch(body, pairFleet, session.id, meta.browserAccess !== false, viewTabs);
+        browserSwitch(body, pairFleet, session.id, meta.browserAccess === true, viewTabs);
       }
       tech.append(deviceDetails(session, routes, editors));
     }

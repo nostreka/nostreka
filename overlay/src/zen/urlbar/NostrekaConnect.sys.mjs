@@ -1041,8 +1041,12 @@ export class Connect {
     check();
     // Record a session's private label before approval drops manager access.
     const name = this.name?.trim().slice(0, 60) || (mobile ? "Nostreka Mobile" : "Web");
-    if (!Object.hasOwn(fleet.devices, this.id) && (scoped || this.name?.trim())) {
-      const devices = { ...fleet.devices, [this.id]: { name, kind: mobile ? "mobile" : "browser" } };
+    const known = fleet.devices[this.id];
+    // Somebody entered the passphrase in this session. Browser access follows this mark, never Connect's
+    // word that a device is a session. An owner's earlier choice stays.
+    if (scoped ? known?.browserAccess === undefined : !known && this.name?.trim()) {
+      const devices = { ...fleet.devices, [this.id]: { name, ...known, kind: mobile ? "mobile" : "browser",
+        ...(scoped && { browserAccess: true }) } };
       const next = await manager.#writeVault(fleet.key, fleet.salt, hosts, devices, fleet.previous, check)
         .catch(error => { if (scoped) throw error; });
       check();
@@ -1350,10 +1354,11 @@ export class Connect {
         const meta = devices[target.id];
         const previousRoute = active.find(r => r.host === host.id && r.device === target.id);
         // This session paired after the vault was opened here. Its own manager already decided.
-        if (target.session && !meta && previousRoute) active.splice(active.indexOf(previousRoute), 1);
+        if (target.session && !meta && !fleet.devices[target.id] && previousRoute) active.splice(active.indexOf(previousRoute), 1);
         if (!meta || meta.browserAccess === false || (meta.household && !(target.operator && meta.browserAccess))) continue;
         if (target.operator ? !executors.has(target.id) || !target.services.includes("host")
-          : target.session ? !sessionKinds[meta.kind] : !meta.native) continue;
+          : target.session ? !sessionKinds[meta.kind] || meta.browserAccess !== true || hosts.some(h => h.id === target.id)
+          : !meta.native) continue;
         if (session && previousRoute) continue;
         const assignment = {
           scope: target.operator ? "executor" : "owner",

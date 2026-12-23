@@ -2,7 +2,7 @@
 import { unzipSync } from "fflate";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowUpRight, Bookmark, ChevronDown, ChevronLeft, Crosshair, Download, Eye, FileCode2, FileText, Image, MapPin, Maximize2, Pin, RefreshCw, X } from "lucide-react";
-import { confirm, el, request, run, t } from "./ui.js";
+import { confirm, el, locale, request, run, t } from "./ui.js";
 import { CopyText, Tool } from "./controls.jsx";
 import { documentLink } from "./space-path.js";
 import { attachmentPosition, Markdown, taskLink } from "./markdown.jsx";
@@ -306,7 +306,7 @@ export function HostPreview({ position, revision, threadId, links, original, clo
       const data = await (imageType(mime) ? readImage(read, false) :
         read({ kind: mime === "text/plain" && !word(file) ? "file" : "download" }));
       if (!active) return;
-      const readAt = new Date().toLocaleTimeString(navigator.language, { timeStyle: "short" });
+      const readAt = new Date().toLocaleTimeString(locale, { timeStyle: "short" });
       const shown = current.current;
       // Every turn reads the file again. An unchanged PDF stays on the same page.
       if (data.kind === "download" && shown?.kind === "download" && sameBytes(shown, data)) return setResult({ ...shown, readAt });

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 globalThis.window = { addEventListener() {} };
+globalThis.document = { documentElement: { dataset: {} } };
 const { previewGroups } = await import("../client/view/threads-storage.js");
 
 // An undecided worktree shown as kept or removed, or one the engine left out of a long list, would mislead the person confirming it.

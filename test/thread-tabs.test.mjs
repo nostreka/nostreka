@@ -30,13 +30,13 @@ function sidebar(restored = new Promise(() => {})) {
     spaces: [{ id: "personal", name: "Personal", visibleToOthers: true }] };
   // This computer's own local AI, which is not set up here.
   const context = { host: { environmentId: "" }, catalog, catalogPending: false, homeOffline: false, sees, tetOfflineMoveNote, hostFor: id => remotes.get(id), hostRoutes: new Set(["route"]),
-    viewOrigin: "local", sync: { computerNames: {} }, updateNotifications() {}, browserStopped() {}, browserParent() {}, detachBrowserTabs() {}, Services: { locale: { requestedLocale: "en" },
-      obs: { addObserver() {}, notifyObservers() {} }, prefs: { deleteBranch() {} } }, PathUtils: { join() {} },
+    viewOrigin: "local", sync: { computerNames: {} }, updateNotifications() {}, browserStopped() {}, browserParent() {}, detachBrowserTabs() {}, locale: "en", pl: false, t: en => en,
+    Services: { locale: { acceptLanguages: "en-US, en" }, obs: { addObserver() {}, notifyObservers() {} }, prefs: { deleteBranch() {} } }, PathUtils: { join() {} },
     catalogTopic: "", hostsTopic: "", statusTopic: "", guidanceRevokedTopic: "", SessionStore: { promiseAllWindowsRestored: restored,
       setCustomTabValue(tab, key, value) { tab.saved = value; }, getCustomTabValue: tab => tab.saved,
       deleteCustomTabValue(tab) { delete tab.saved; } } };
   context.allHosts = () => [...remotes.values()];
-  context.createTetBrowser = runInNewContext(chrome("Tet") + "\ncreateTetBrowser");
+  context.createTetBrowser = runInNewContext(chrome("Tet") + "\ncreateTetBrowser", { pl: false });
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, forget, viewFor, mark, tabSpaceId, topLevelSpaces, moveTabToSpace, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
     " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, canStopOnSettle, canClearThread, clearThread, closeSettled, showWork, refreshWork, tetView, persist, sessions," +
     " handle, bound, page, release, threadTabDescriptor, decorateState," +

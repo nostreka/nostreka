@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 globalThis.window = new EventTarget();
+globalThis.document = { documentElement: { dataset: {} } };
 const { exposesSecret, readPasted } = await import("../client/view/mcp-servers.js");
 
 // Documentation snippets come in several shapes, and a value read as plain would be stored readable.

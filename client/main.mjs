@@ -25,7 +25,7 @@ if (![0, 1].every(fd => fstatSync(fd).isFIFO() || fstatSync(fd).isSocket())) {
 }
 process.umask(0o077);
 const waiting = new Map();
-const listener = await pages();
+const listener = await pages(process.argv[2]);
 let managed = false;
 let localHome;
 let localService;

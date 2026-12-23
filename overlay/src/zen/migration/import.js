@@ -5,15 +5,14 @@ const { savedProfiles, otherBrowsers, openBrowserImport, inspectProfile, importP
   "resource:///modules/zen/NostrekaImport.sys.mjs"
 );
 
-const pl = /^pl\b/i.test(Services.locale.requestedLocale);
-const t = (english, polish) => (pl ? polish : english);
+const { locale, polish: pl, t } = ChromeUtils.importESModule("resource:///modules/NostrekaLanguage.sys.mjs");
 const count = (number, one, few, many) => {
   const form = new Intl.PluralRules(pl ? "pl" : "en").select(number);
   return number + " " + (form === "one" ? one : form === "few" ? few : many);
 };
 const warnings = {
   locked: t("This sidebar contains locked Zen Spaces and cannot be imported.",
-    "Ten pasek boczny zawiera zablokowane przestrzenie Zena i nie można go zaimportować."),
+    "Ten pasek boczny zawiera zablokowane Spaces Zena i nie można go zaimportować."),
   containers: t("Container tabs will use new, separate containers in this profile.",
     "Karty z kontenerów trafią do nowych, osobnych kontenerów w tym profilu."),
   sidebar: t("The saved Zen sidebar could not be read.", "Nie udało się odczytać zapisanego paska bocznego Zena."),
@@ -86,7 +85,7 @@ window.addEventListener(
           ? [
               ...(sidebar.spaces > 1
                 ? [count(sidebar.spaces, t("tab set", "zestaw kart"), "zestawy kart", t("tab sets", "zestawów kart"))] : []),
-              count(sidebar.favorites, "Essential", "Essentials", "Essentials"),
+              count(sidebar.favorites, t("Essential", "niezbędna"), "niezbędne", t("Essentials", "niezbędnych")),
               count(sidebar.pinned, t("pinned", "przypięta"), "przypięte", t("pinned", "przypiętych")),
               count(sidebar.ordinary, t("tab", "karta"), "karty", t("tabs", "kart")),
               ...(sidebar.folders ? [count(sidebar.folders, "folder", "foldery", t("folders", "folderów"))] : []),
@@ -95,8 +94,8 @@ window.addEventListener(
             ].join(" · ")
           : "";
         get("sidebar").closest("label").hidden = !sidebar;
-        get("links").textContent = links.toLocaleString();
-        get("pages").textContent = pages.toLocaleString();
+        get("links").textContent = links.toLocaleString(locale);
+        get("pages").textContent = pages.toLocaleString(locale);
         const available = {
           sidebar: sidebar?.spaces || sidebar?.favorites,
           bookmarks: links,

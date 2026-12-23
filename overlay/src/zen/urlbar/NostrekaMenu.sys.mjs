@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
+import { polish as pl } from "./NostrekaLanguage.sys.mjs";
 
 const icon = name => "chrome://browser/skin/zen-icons/" + name + ".svg";
-const polish = () => /^pl\b/i.test(Services.locale.requestedLocale || Services.locale.appLocaleAsBCP47);
 
 // Use the same subview as the hamburger, including Gecko's live DevTools list.
 export function menuAction(query, win, closeBar) {
-  const pl = polish();
   const term = query.normalize("NFD").replace(/\p{M}/gu, "").replaceAll("ł", "l");
   if (["tools", "narzedzia", "devtools", "konsola"].includes(term)) {
     return {
@@ -37,7 +36,6 @@ export function installMenu(win, setup) {
   if (!cache) return;
   const main = ui.mainView;
   const find = id => main.querySelector("#" + id);
-  const pl = polish();
   const separator = () => doc.createXULElement("toolbarseparator");
   function button(label, image, command, key) {
     const item = doc.createXULElement("toolbarbutton");

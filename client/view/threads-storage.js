@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { permissionModes as modes } from "./permission-modes.js";
-import { date, el, size, t } from "./ui.js";
+import { date, el, locale, size, t } from "./ui.js";
 
 const pl = t(false, true);
 const kinds = [
@@ -66,7 +66,7 @@ function button(label, action, className = "") {
 
 function entryRow({ kind, reason, path, threadTitle, bytes, bytesComplete, files }) {
   const name = kind === "worktree" ? threadTitle || path?.split("/").pop() || kinds[0].label :
-    kinds.find(k => k.kind === kind).label + (files ? t(" · files: ", " · pliki: ") + files.toLocaleString(t("en", "pl")) : "");
+    kinds.find(k => k.kind === kind).label + (files ? t(" · files: ", " · pliki: ") + files.toLocaleString(locale) : "");
   return el("li", "", el("div", "row", el("strong", "", name), bytes !== null && el("small", "", space({ bytes, bytesComplete }))),
     path && el("code", "", path), el("small", "", why(reason)));
 }

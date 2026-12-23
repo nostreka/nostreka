@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 export function computerSettings({
-  get, element, button, option, message, t, show, selection, select, otherComputers,
+  get, element, button, option, message, t, locale, show, selection, select, otherComputers,
   openPanel, refreshLimits, openSignIn, copy, authorize, openIntegrations, microphone,
   isShown = id => !get("panel-" + id).hidden,
 }) {
@@ -724,7 +724,7 @@ export function computerSettings({
         bar.max = 100;
         bar.value = left;
         bar.setAttribute("aria-label", label);
-        const reset = w.resetsAt && new Date(w.resetsAt).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
+        const reset = w.resetsAt && new Date(w.resetsAt).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" });
         line.append(element("small", label), bar, element("small", t(left + "% left", "Pozostało " + left + "%")));
         if (reset) line.append(element("small", t("Resets ", "Odnowienie ") + reset));
         limits.append(line);

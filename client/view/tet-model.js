@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { el, t } from "./ui.js";
+import { el, locale, t } from "./ui.js";
 
 const key = choice => choice ? JSON.stringify([choice.instanceId, choice.model]) : "";
 const option = (label, value) => Object.assign(el("option", "", label), { value });
@@ -11,7 +11,7 @@ const purposes = {
   people: t("Answers to other people’s Tets", "Odpowiedzi Tetom innych osób"), skill: t("Microagents", "Mikroagenci"),
   helper: t("Release helpers", "Pomocnicy wydań"),
 };
-const compact = new Intl.NumberFormat(t("en", "pl"), { notation: "compact", maximumFractionDigits: 1 });
+const compact = new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 1 });
 const count = n => compact.format(n);
 
 // Tokens by what Tet used them for. The home adds them up when the person opens this.

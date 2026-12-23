@@ -13,9 +13,7 @@ const Hosts = ChromeUtils.importESModule("resource:///modules/NostrekaHost.sys.m
 const { sync, statusTopic, guidanceRevokedTopic } = ChromeUtils.importESModule("resource:///modules/NostrekaSync.sys.mjs");
 
 const get = id => document.getElementById(id);
-const pl = /^pl\b|-PL$/i.test(navigator.language);
-const locale = pl ? "pl" : "en";
-const t = (english, polish) => pl ? polish : english;
+const { locale, t } = ChromeUtils.importESModule("resource:///modules/NostrekaLanguage.sys.mjs");
 const collections = { bookmarks: t("Bookmarks", "Zakładki"), history: t("Browsing history", "Historia przeglądania") };
 const serviceNames = {
   host: t("Threads and agents", "Wątki i agenci"), tet: "Tet",
@@ -367,7 +365,7 @@ export function start(mark) {
     for (const [environmentId, note] of syncNotes) {
       const { at, refused } = synced.find(row => row.environmentId === environmentId) ?? {};
       const last = at && t("Last synced: ", "Ostatnia synchronizacja: ") +
-        new Date(at).toLocaleString(t("en", "pl"), { dateStyle: "short", timeStyle: "short" });
+        new Date(at).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" });
       const kept = refused && t("This computer has newer rules than Tet and keeps them. To take Tet’s rules, stop syncing and start it again.",
         "Ten komputer ma nowsze zasady niż Tet i przy nich zostaje. Żeby przyjął zasady Teta, zatrzymaj synchronizację i włącz ją ponownie.");
       note.className = refused ? "warning" : "";
@@ -1136,7 +1134,7 @@ export function start(mark) {
       return;
     }
     const { sampledAt, cpuUtilization, totalMemoryBytes, availableMemoryBytes } = sample;
-    const time = new Date(sampledAt).toLocaleTimeString(navigator.language);
+    const time = new Date(sampledAt).toLocaleTimeString(locale);
     // A cached sample or a skewed host clock must not suggest live utilization.
     if (Math.abs(Date.now() - sampledAt) > 30_000) {
       meters.textContent = t("Outdated reading", "Pomiar nieaktualny");
@@ -1287,7 +1285,7 @@ export function start(mark) {
         const status = await sync.browserAdmin(fleet, device.id, "status");
         if (!available()) return;
         const { ai, runtime, tabs, liveTabs, managedImage } = status;
-        const since = seconds => new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
+        const since = seconds => new Date(seconds * 1000).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" });
         const availability = !status.ready || status.offline ? t("Unavailable", "Niedostępna")
           : status.draining ? t("New tabs paused", "Wstrzymano otwieranie kart") : t("Ready", "Gotowa");
         const parts = [availability,
@@ -1497,7 +1495,7 @@ export function start(mark) {
   const deviceKinds = {
     browser: t("Browser", "Przeglądarka"),
     mobile: t("Mobile app", "Aplikacja mobilna"),
-    host: "Host",
+    host: t("Computer", "Komputer"),
     "browser-host": serviceNames.browser,
     storage: t("Storage", "Magazyn plików"),
   };
@@ -1728,7 +1726,7 @@ export function start(mark) {
   function lastUse(time, showTime = false) {
     const date = new Date(time);
     if (!Number.isFinite(time) || !Number.isFinite(date.getTime())) return t("Last use unknown", "Brak daty użycia");
-    const clock = showTime ? date.toLocaleTimeString(navigator.language, { hour: "2-digit", minute: "2-digit" }) : "";
+    const clock = showTime ? date.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" }) : "";
     const days = Math.max(0, Math.round((new Date().setHours(0, 0, 0, 0) - date.setHours(0, 0, 0, 0)) / 86400000));
     const when = new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(-days, "day");
     return t("Last used ", "Ostatnio używano ") + when + (clock ? " · " + clock : "");
@@ -1858,7 +1856,7 @@ export function start(mark) {
       const names = new Map(sessions.map(d => [d.id, privateName(d) || t("Session", "Sesja")]));
       for (const [id, group] of groups) {
         const name = fleet.devices[id]?.name || group.map(privateName).find(Boolean) ||
-          (group.some(d => d.operator) ? "Host" : browserLabel + " · " + id.slice(0, 6));
+          (group.some(d => d.operator) ? t("Computer", "Komputer") : browserLabel + " · " + id.slice(0, 6));
         for (const d of group) names.set(d.id, name);
       }
       const routes = sync.services
@@ -1981,7 +1979,7 @@ export function start(mark) {
 
   function lastSync(kind) {
     const at = sync.synced[kind];
-    return at ? t("Last synced: ", "Ostatnia synchronizacja: ") + new Date(at).toLocaleString(t("en", "pl"), { dateStyle: "short", timeStyle: "short" })
+    return at ? t("Last synced: ", "Ostatnia synchronizacja: ") + new Date(at).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" })
       : t("No sync recorded yet", "Brak zapisanej synchronizacji");
   }
 
@@ -2175,7 +2173,7 @@ export function start(mark) {
   }
 
   const { managedPages, renderManagement, closeManagement } = computerSettings({
-    get, element, button, option, message, t, show, selection, otherComputers,
+    get, element, button, option, message, t, locale, show, selection, otherComputers,
     isShown: id => id === shown,
     select(id) { requestedComputer = null; selectedComputer = id; },
     openPanel: (...args) => Hosts.providerPanel(...args),

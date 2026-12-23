@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // System notifications for what needs the person. One module serves every window, so one event shows once.
 
-import { freshNotices, noticeDefault, noticeKinds } from "./NostrekaIntegration.sys.mjs";
+import { freshNotices, noticeDefault, noticeKinds, noticeText } from "./NostrekaIntegration.sys.mjs";
+import { t } from "./NostrekaLanguage.sys.mjs";
 
 const AlertNotification = Components.Constructor(
   "@mozilla.org/alert-notification;1", "nsIAlertNotification", "initWithObject");
@@ -26,7 +27,7 @@ export function updateNotifications(rows, { onScreen, open }) {
   }
   for (const row of freshNotices(rows, seen, started)) {
     if (!notificationEnabled(row.kind) || onScreen(row)) continue;
-    const alert = new AlertNotification({ name: "nostreka:" + row.id, title: row.title, text: row.body, textClickable: true });
+    const alert = new AlertNotification({ name: "nostreka:" + row.id, title: row.title, text: noticeText(row.body, t), textClickable: true });
     shown.set(row.id, row.kind);
     try {
       service().showAlert(alert, (_subject, topic) => {

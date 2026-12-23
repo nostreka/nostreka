@@ -668,7 +668,7 @@ index ed797d1b1d..1cf0bd847c 100644
  import * as Predicate from "effect/Predicate";
  import * as Schema from "effect/Schema";
  import * as Semaphore from "effect/Semaphore";
-@@ -1709,6 +1710,33 @@ export const layer: Layer.Layer<
+@@ -1709,6 +1710,41 @@ export const layer: Layer.Layer<
          return;
        }
        let baseRuntimePolicy = resolvedPolicy.success;
@@ -678,7 +678,15 @@ index ed797d1b1d..1cf0bd847c 100644
 +      const ownerTasksEligible =
 +        !application &&
 +        !work &&
-+        !LocalGuidance.messageExcludesOwnerLibrary(projection.thread, message) &&
++        !LocalGuidance.messageExcludesOwnerLibrary(projection.thread, {
++          ...message,
++          // An isolated Space withholds the library even on the owner's own messages.
++          // Keep the flag on legacy relays whose originating sender is unknown.
++          context: message.context && ((!message.senderThreadId && !message.delegatedCompletion) ||
++            ("sourceSender" in message.context && message.context.sourceSender === "owner"))
++            ? { ...message.context, excludePersonalGuidance: undefined }
++            : message.context,
++        }) &&
 +        (yield* LocalGuidance.eligibleNostrekaThread(projection.thread, getThread)) &&
 +        (message.senderThreadId === undefined ||
 +          (yield* LocalGuidance.eligibleTasksSenderThread({

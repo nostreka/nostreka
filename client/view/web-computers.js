@@ -35,16 +35,14 @@ function unlockFleet(computers, parent, signal) {
     submit.disabled = true;
     error.textContent = "";
     try {
-      const confirming = computers.confirm(input.value, stop);
-      input.value = "";
-      await confirming;
+      await computers.confirm(input.value, stop);
       result.resolve();
       box.close();
     } catch (e) {
       error.textContent = e.status === 403 ? t("Check the passphrase and try again.", "Sprawdź hasło i spróbuj ponownie.")
         : t("Couldn’t refresh access. Try again.", "Nie udało się odświeżyć dostępu. Spróbuj ponownie.");
       submit.disabled = false;
-      input.focus();
+      input.select();
     }
   };
   parent.append(box);

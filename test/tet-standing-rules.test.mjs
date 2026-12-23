@@ -107,9 +107,9 @@ function conversation(t, entry = managed()) {
     await new Promise(setImmediate);
     return (name, args) => invoke({ threadId: "tet", runId: eventId, event: { eventId, kind: "matter" }, name, arguments: args, signal });
   };
-  h.send = async (use, id, preview) => {
+  h.send = async (use, id, send = true) => {
     const { structuredContent } = await agent.integrations.read("personal", "poczta", "read_mail", { id });
-    return use("act_integration", { integration: "poczta", tool: "send_mail", ...(preview && { preview }),
+    return use("act_integration", { integration: "poczta", tool: "send_mail", ...(send && { send }),
       args: { id, draftVersion: structuredContent.message.draftVersion } });
   };
   h.write = async (use, args) => (await use("act_integration", { integration: "poczta", tool: "draft_mail",
@@ -182,7 +182,7 @@ test("only the owner's own words about an unchanged draft replace the card", asy
 });
 
 // Catches a bare "yes" sending a draft that was not the one card in front of the person when they wrote, an old version
-// kept as a second card, or a preview that a rule sends unseen.
+// kept as a second card, or a rule sending one that Tet did not mark as meant to go out.
 test("a plain yes sends the one draft that waits on a card", async t => {
   const h = conversation(t);
   // Nobody is named, so only the card can carry the request.
@@ -193,7 +193,7 @@ test("a plain yes sends the one draft that waits on a card", async t => {
   const edit = await h.say("Zmień na 18");
   const second = await h.write(edit, { id: first, body: "Będę o 18." });
   assert.equal(h.actions().length, 0, "the replaced draft left its card behind");
-  await h.send(edit, second, true);
+  await h.send(edit, second, false);
   // A message written in the same moment as the card, or before it, answers something else.
   assert.equal((await h.send(await h.say("Tak, wyślij"), second)).status, "pending");
   assert.equal(await yes(second), "done");
@@ -201,7 +201,7 @@ test("a plain yes sends the one draft that waits on a card", async t => {
 
   await h.approve((await h.send(await h.wake("matter/1"), h.mail.draft())).actionId, ANIA);
   const third = await h.write(await h.say("Napisz do Ani i pokaż mi"));
-  assert.equal((await h.send(await h.say("Pokaż"), third, true)).status, "pending", "a rule sent a preview");
+  assert.equal((await h.send(await h.say("Pokaż"), third, false)).status, "pending", "a rule sent an unmarked draft");
   await h.send(await h.say("Pokaż też ten do Bartka"), h.mail.draft({ to: [BARTEK] }));
   h.clock.at += 1000;
   h.db.exec("DELETE FROM tet_integration_rules");
@@ -261,7 +261,7 @@ test("a repeated event sends without a card only once to the same person", async
   const h = conversation(t);
   await h.approve((await h.send(await h.wake("matter/1"), h.mail.draft())).actionId, ANIA);
   const first = await h.wake("matter/2"), again = await h.wake("matter/3", "matter/2"), other = await h.wake("matter/4");
-  assert.equal((await h.send(first, await h.write(first, { body: "Raport gotowy." }))).status, "done");
+  assert.equal((await h.send(first, await h.write(first, { body: "Raport gotowy." }), false)).status, "done", "nobody is there to look");
   assert.equal((await h.send(again, await h.write(again, { body: "Raport jest gotowy." }))).status, "pending");
   assert.equal((await h.send(other, await h.write(other, { body: "Nowy raport." }))).status, "done");
 });

@@ -251,14 +251,14 @@ test("dissolving a folded split clears hidden pages and TabSelect skips unnecess
   assert.ok(invalidated >= 1, "TabSelect on folded tab invalidates visible tabs");
 });
 
-// Catches portal rows being draggable, dropping while Tet is offline missing the offline notice,
+// Catches portal rows not being draggable, dropping while Tet is offline or working missing its notice,
 // and folding one Space group resetting "Show more" paging in another group.
-test("web list disables drag on portal, refuses drops when Tet is offline, and preserves Show more across folds", async () => {
+test("web list drags rows on portal through the home, refuses drops when Tet is offline, and preserves Show more across folds", async () => {
   const src = readFileSync(new URL("../web/page/web.js", import.meta.url), "utf8");
   const slice = src.slice(src.indexOf("async function moveRowToSpace("), src.indexOf("\nlet release;"));
   assert.ok(slice.includes("function recent(") && slice.includes("function appendThreads("));
 
-  function makeHarness(isPortal) {
+  function makeHarness(isPortal, previewReply = { readers: [], unavailable: [], preview: "tok" }) {
     function mkEl(tag, cls = "", ...kids) {
       const listeners = new Map(), classes = new Set(cls ? cls.split(/\s+/) : []);
       const node = {
@@ -288,7 +288,7 @@ test("web list disables drag on portal, refuses drops when Tet is offline, and p
     }
     const h2 = mkEl("h2"), desk = mkEl("div"), recentEl = mkEl("div"), filterEl = Object.assign(mkEl("input"), { value: "" });
     const head = mkEl("div", "", h2), spaceFilter = mkEl("button"), waitingFilter = mkEl("button");
-    const reported = [], posted = [];
+    const reported = [], posted = [], homeCalls = [], confirms = [];
     const spaces = [{ id: "nostreka", name: "Nostreka" }, { id: "personal", name: "Personal" }];
     const rows = [
       ...Array.from({ length: 45 }, (_, i) => ({ environmentId: "h1", threadId: "n" + i, spaceId: "nostreka", space: spaces[0], title: "N" + i })),
@@ -296,7 +296,12 @@ test("web list disables drag on portal, refuses drops when Tet is offline, and p
       { environmentId: "h1", threadId: "p2", spaceId: "personal", space: spaces[1], title: "P2" },
     ];
     const ctx = {
-      isPortal, portal: isPortal ? { threadSources: () => ({ loading: false, offline: [] }) } : null,
+      isPortal, portal: isPortal ? {
+        threadSources: () => ({ loading: false, offline: [] }),
+        target() {},
+        async previewMove(row, to) { homeCalls.push(["previewMove", row.threadId, to]); return previewReply; },
+        async move(row, to, preview) { homeCalls.push(["move", row.threadId, to, preview]); },
+      } : null,
       get: id => ({ desk, recent: recentEl, filter: filterEl, "thread-head": head }[id]),
       narrow: { matches: false }, listSignature: undefined, spaceFilter, waitingFilter,
       nav: { home: true, spaces, environments: [{ environmentId: "h1", name: "Studio", ready: true }], threads: rows, waiting: [] },
@@ -311,23 +316,43 @@ test("web list disables drag on portal, refuses drops when Tet is offline, and p
       tool: (title, _ic, fn) => Object.assign(mkEl("button"), { title, onclick: fn }),
       t: en => en, spaceFoldSummary, open() {}, newConversation() {}, startRowDrag() {},
       post: async (...args) => { posted.push(args); return { value: {} }; },
-      report: err => reported.push(err.message), confirm() { return { addEventListener() {} }; },
+      report: err => reported.push(err.message),
+      confirm(title, body, label, fn) { confirms.push({ title, body: body.map(n => n.textContent), label, fn }); return { addEventListener() {} }; },
       tetOfflineMoveNote, workingMoveNote, isWorkingMoveError, moveReviewLines,
       CSS: { escape: s => s },
     };
     const api = runInNewContext(slice + "\n({ moveRowToSpace, recent })", ctx);
-    return { ctx, api, recentEl, reported, posted, rows };
+    return { ctx, api, recentEl, reported, posted, homeCalls, confirms, rows };
   }
 
-  // Portal: rows are not draggable and moveRowToSpace is a no-op.
+  // Portal: rows are draggable; no-change move commits through the home without confirmation or opening a work view.
   const p = makeHarness(true);
   p.api.recent();
   const portalGroups = p.recentEl.children.filter(c => c.className === "space-group");
-  const portalRowButtons = portalGroups.flatMap(g => g.children.filter(c => c.tagName === "BUTTON"));
+  const portalRowButtons = portalGroups.flatMap(g => g.children.filter(c => c.tagName === "BUTTON" && c.textContent !== "Show more"));
   assert.ok(portalRowButtons.length > 0);
-  assert.equal(portalRowButtons.some(b => b.draggable), false, "portal rows must not be draggable");
+  assert.equal(portalRowButtons.every(b => b.draggable), true, "portal rows must be draggable");
   await p.api.moveRowToSpace(p.rows[0], "personal");
-  assert.equal(p.posted.length, 0, "portal moveRowToSpace must not post");
+  assert.equal(p.posted.length, 0, "portal live move must not open a work-host view");
+  assert.equal(p.confirms.length, 0, "no confirmation when nothing changes");
+  assert.deepEqual(p.homeCalls, [["previewMove", "n0", "personal"], ["move", "n0", "personal", "tok"]]);
+
+  // Portal: when access changes, confirm with moveReviewLines; working rows and offline home are refused.
+  const pConfirm = makeHarness(true, { readers: ["Work"], unavailable: [], preview: "tok2" });
+  pConfirm.api.recent();
+  await pConfirm.api.moveRowToSpace(pConfirm.rows[0], "personal");
+  assert.equal(pConfirm.confirms.length, 1);
+  assert.equal(pConfirm.confirms[0].title, "Move to Personal?");
+  assert.deepEqual(pConfirm.confirms[0].body, ["Work will be able to find the full history, including quotes."]);
+  assert.deepEqual(pConfirm.homeCalls, [["previewMove", "n0", "personal"]]);
+  await pConfirm.confirms[0].fn();
+  assert.deepEqual(pConfirm.homeCalls, [["previewMove", "n0", "personal"], ["move", "n0", "personal", "tok2"]]);
+
+  await pConfirm.api.moveRowToSpace({ ...pConfirm.rows[1], running: true }, "personal");
+  assert.deepEqual(pConfirm.reported.splice(0), ["Wait for the thread to finish before moving it."]);
+  pConfirm.ctx.nav.home = false;
+  await pConfirm.api.moveRowToSpace(pConfirm.rows[1], "personal");
+  assert.deepEqual(pConfirm.reported.splice(0), ["Tet must be online to move a thread."]);
 
   // Standalone: rows are draggable, Show more persists across folding another Space, and offline Tet refuses drops.
   const w = makeHarness(false);

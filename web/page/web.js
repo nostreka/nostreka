@@ -456,26 +456,29 @@ function startRowDrag(event, row) {
 }
 
 async function moveRowToSpace(row, targetSpaceId) {
-  if (isPortal) return;
   const target = currentTopSpaces.find(s => s.id === targetSpaceId && !s.archived);
   if (!target || row.spaceId === targetSpaceId) return;
   if (!nav?.home) return report(new Error(tetOfflineMoveNote(t)));
   const workingNote = workingMoveNote(t);
   if (row.running || row.waiting || row.stoppable) return report(new Error(workingNote));
-  const isCurrent = current?.mode === "thread" &&
+  const portalLive = !!portal && !!row.threadId;
+  const isCurrent = !portalLive && current?.mode === "thread" &&
     ((row.threadId && row.threadId === (current.parentThreadId || current.threadId) && row.environmentId === current.environmentId) ||
      (row.originRef && row.originRef.threadId === view?.route.originRef?.threadId));
   let moveViewId = isCurrent ? view.id : null, tempId = null, keepTemp = false;
   const closeTemp = () => { if (tempId) { const id = tempId; tempId = null; post("close", { id }).catch(() => {}); } };
   try {
-    if (!moveViewId) {
+    if (!portalLive && !moveViewId) {
       const route = rowRoute(row);
+      portal?.target(route);
       tempId = moveViewId = (await post("open", route)).value.id;
     }
-    const { value: preview } = await post("call", { id: moveViewId, method: "previewMove", params: { spaceId: targetSpaceId } });
+    const preview = portalLive ? await portal.previewMove(row, targetSpaceId) :
+      (await post("call", { id: moveViewId, method: "previewMove", params: { spaceId: targetSpaceId } })).value;
     const move = async () => {
       try {
-        await post("call", { id: moveViewId, method: "move", params: { spaceId: targetSpaceId } });
+        if (portalLive) await portal.move(row, targetSpaceId, preview.preview);
+        else await post("call", { id: moveViewId, method: "move", params: { spaceId: targetSpaceId } });
         foldedSpaces.delete(targetSpaceId);
         listSignature = undefined;
         recent();
@@ -623,7 +626,7 @@ function appendThreads(list, rows, { grouped = false, inlineSpace = false, space
         row.issue ? { mode: "space", spaceId, section: { issue: row.issue } } : rowRoute(row)));
       if ((threadId && threadId === (current.parentThreadId || current.threadId) && environmentId === current.environmentId) ||
           (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
-      if (!isPortal && currentTopSpaces.length > 1 && !waiting && !row.tet && !row.issue && !row.integration && (threadId || originRef)) {
+      if (currentTopSpaces.length > 1 && !waiting && !row.tet && !row.issue && !row.integration && (threadId || originRef)) {
         b.draggable = true;
         b.addEventListener("dragstart", event => startRowDrag(event, row));
       }
@@ -1078,8 +1081,10 @@ function renderNav(data) {
   } else nav = { ...data, threads: nav.threads, waiting: nav.waiting };
   if (portal && current.mode === "thread") {
     const helper = threadHelper(data, current);
-    if (JSON.stringify(helper) !== JSON.stringify(current.helper)) {
-      current = { ...current, helper };
+    const spaceMove = threadSpaceMove(data, current);
+    if (JSON.stringify(helper) !== JSON.stringify(current.helper) ||
+        JSON.stringify(spaceMove) !== JSON.stringify(current.spaceMove)) {
+      current = { ...current, helper, spaceMove };
       if (opened) publish({ type: "state", state: current });
     }
   }
@@ -1290,6 +1295,15 @@ function threadHelper(data, state) {
     ref.environmentId === state.environmentId && ref.threadId === state.threadId)?.helper : undefined;
 }
 
+function threadSpaceMove(data, state) {
+  if (!portal || !data?.home || state.libraryAvailable || state.mode !== "thread" || !state.threadId || state.recordKind) return undefined;
+  const rootId = state.parentThreadId || state.threadId;
+  const assigned = data.assignments?.find(({ ref }) => ref.environmentId === state.environmentId && ref.threadId === rootId)?.spaceId;
+  const rawId = assigned ?? data.threads?.find(row => row.environmentId === state.environmentId && row.threadId === rootId)?.spaceId ?? "personal";
+  const space = data.spaces.find(s => s.id === rawId);
+  return { spaceId: space?.parentId ?? rawId, spaces: data.spaces };
+}
+
 function guidanceState(state) {
   if (!portal) return state;
   const access = portal.guidanceAccess(state);
@@ -1352,6 +1366,7 @@ function update(data, opening) {
     current = guidanceState({ ...data.state, ...withArchive(view.archive?.state, data.state), platform: "web", unconfirmed: view.pending?.unconfirmed, multipleHosts: environments?.length > 1,
       backToTet: view.fromTet && !data.state.parentThreadId,
       ...(portal && { computerSettings: true, helper: threadHelper(data.navigation || nav, data.state),
+        spaceMove: threadSpaceMove(data.navigation || nav, data.state),
         guidanceAccess: opening ? undefined : current?.guidanceAccess }),
       draftHosts: data.state.mode === "thread" && !data.state.threadId && !view.route.originRef && !view.pending ? environments : undefined });
     rememberThread(current);

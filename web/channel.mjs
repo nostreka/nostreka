@@ -62,6 +62,12 @@ function servePage(channel, device, host, tet, current, hostClient) {
       if (status !== 200) fail(status, reply.error);
       return reply.value;
     }
+    if ((action === "previewMove" || action === "move") && home) {
+      const { spaceId, ref, to, preview } = data;
+      const { status, data: reply } = await home.request({ method: action, spaceId, params: { ref, to, preview } }, signal);
+      if (status !== 200) fail(status, reply.error);
+      return reply.value;
+    }
     if (action === "reserve" && home) {
       const ask = async (method, params) => {
         const { status, data: reply } = await home.request({ method, spaceId: data.spaceId, params }, signal);

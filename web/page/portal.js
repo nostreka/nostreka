@@ -46,6 +46,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     hosts.clear();
     revokedStorage.clear();
     views.clear();
+    movePreviews.clear();
     resetView();
     for (const host of previous) {
       host.request = null;
@@ -249,6 +250,64 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
 
   const pendingMoves = new Set();
+  const movePreviews = new Map();
+  const tetOfflineMove = () => failure(503, t("Tet must be online to move a thread.",
+    "Tet musi być online, żeby przenieść wątek."));
+
+  async function moveLiveThread(method, { environmentId, threadId, parentThreadId }, to, preview, signal) {
+    if (!environmentId || !threadId || parentThreadId) throw failure(409, "This thread is not ready to move.");
+    const [home, other] = grants("tet");
+    if (other || !home?.request || !home.nav?.home) throw tetOfflineMove();
+    const key = threadKey({ environmentId, threadId });
+    const spaceId = lastSpace({ environmentId, threadId })?.id ?? "personal";
+    const ref = { source: "seszat", environmentId, threadId };
+    const request = home.request;
+    let value;
+    try {
+      value = await request(method, {
+        spaceId, ref, to,
+        ...(method === "move" && { preview: preview ?? movePreviews.get(key) }),
+      }, signal);
+    } catch (error) {
+      if (error.status === 503 || request !== home.request) throw tetOfflineMove();
+      if (error.status === 410 || error.status === 404 ||
+          (error.status === 403 && /Unavailable through the Tet home/i.test(error.message))) {
+        throw failure(426, t("Update Nostreka AI on Tet’s computer to move threads.",
+          "Zaktualizuj Nostreka AI na komputerze Teta, żeby przenosić wątki."));
+      }
+      if (error.status === 409 && /finish before moving|not ready to move/i.test(error.message)) {
+        throw failure(409, t("Wait for the thread to finish before moving it.",
+          "Poczekaj, aż wątek skończy pracę, zanim go przeniesiesz."));
+      }
+      throw error;
+    }
+    if (request !== home.request) throw tetOfflineMove();
+    if (method === "previewMove") {
+      movePreviews.set(key, value.preview);
+      return value;
+    }
+    movePreviews.delete(key);
+    (home.placed ??= new Map()).set(key, to);
+    if (home.nav) {
+      const assignments = [...(home.nav.assignments ?? [])];
+      const index = assignments.findIndex(entry => threadKey(entry.ref) === key);
+      if (index >= 0) assignments[index] = { ...assignments[index], spaceId: to };
+      else assignments.push({ ref: { environmentId, threadId }, spaceId: to });
+      const history = home.nav.history?.map(row =>
+        row.live && threadKey(row.live) === key ? { ...row, spaceId: to } : row);
+      home.nav = { ...home.nav, assignments, ...(history && { history }) };
+    }
+    const targetSpace = home.nav?.spaces?.find(space => space.id === to);
+    for (const openView of views.values()) {
+      if (openView.environmentId === environmentId && (openView.parentThreadId || openView.threadId) === threadId) {
+        openView.spaceId = to;
+        if (openView.space && targetSpace) openView.space = targetSpace;
+      }
+    }
+    refresh();
+    readNavigation(home);
+    return value;
+  }
   function reconcileMoves() {
     const [home, other] = grants("tet");
     if (other || !home?.request || !home.nav?.handoffs?.length) return;
@@ -601,6 +660,12 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (!space || view.readOnly || !threadId || body.params.threadId !== threadId) throw ended();
       const value = await callHome(home, view, space.id, "addToChats", { environmentId, threadId, matterId, commandId }, signal);
       readNavigation(home);
+      if (views.get(data.id) !== view) throw ended();
+      return { value };
+    }
+    if (action === "call" && ["previewMove", "move"].includes(body.method) && view?.host.route.service === "host") {
+      if (body.params.id !== undefined || view.readOnly) throw ended();
+      const value = await moveLiveThread(body.method, view, body.params.spaceId, body.params.preview, signal);
       if (views.get(data.id) !== view) throw ended();
       return { value };
     }
@@ -1382,5 +1447,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     },
     readSpaceFileStream: (id, params, signal) => spaceFiles(id, "spaceFilesReadStream", params, signal),
     uploadSpaceFileChunk: (id, params, signal) => spaceFiles(id, "spaceFilesUploadChunk", params, signal),
+    previewMove: (ref, to, signal) => moveLiveThread("previewMove", ref, to, undefined, signal),
+    move: (ref, to, preview, signal) => moveLiveThread("move", ref, to, preview, signal),
     guidanceAccess, changeGuidance, contactGuidance };
 }

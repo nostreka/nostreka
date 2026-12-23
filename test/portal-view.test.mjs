@@ -1073,3 +1073,30 @@ test("another client confirms a moved thread in its original Space", async t => 
   assert.deepEqual(lib.handoffs(), []);
   assert.equal(lib.spaceOf(move), space.id);
 });
+
+// Catches web/channel.mjs failing to forward live-thread previewMove and move to the Tet home.
+test("web channel forwards live-thread previewMove and move to the Tet home", async t => {
+  using db = new DatabaseSync(":memory:");
+  const { createCatalog } = await import("../build/seszat/tet/catalog.mjs");
+  const lib = createLibrary(db);
+  const catalog = createCatalog(lib, new Map([["home", {}]]), new Map());
+  const work = lib.createSpace({ name: "Work", seesOthers: false, visibleToOthers: false });
+  const request = webContact(t, {
+    homeEnvironmentId: "home",
+    async request({ method, spaceId, params }) {
+      if (method === "changes") return new Promise(() => {});
+      if (method === "catalog") return { status: 200, data: { value: { homeEnvironmentId: "home", assignments: [], spaces: lib.spaces() } } };
+      if (method === "previewMove" || method === "move") {
+        return { status: 200, data: { value: await catalog.move(spaceId, params, method === "move") } };
+      }
+      throw new Error(method);
+    },
+  });
+  const ref = { source: "seszat", environmentId: "work-mac", threadId: "t1" };
+  const preview = await request("previewMove", { spaceId: "personal", ref, to: work.id });
+  assert.ok(preview.preview);
+  assert.deepEqual(preview.readers, ["Work"]);
+  await assert.rejects(request("move", { spaceId: "personal", ref, to: work.id, preview: "stale" }), { status: 409 });
+  await request("move", { spaceId: "personal", ref, to: work.id, preview: preview.preview });
+  assert.equal(lib.spaceOf(ref), work.id);
+});

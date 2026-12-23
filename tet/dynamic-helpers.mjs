@@ -82,12 +82,21 @@ async function run(d, input, now) {
   }
 }
 
+function excerpt(value) {
+  const text = JSON.stringify(value) ?? "nothing";
+  return text.length > 300 ? text.slice(0, 300) + "…" : text;
+}
+
 async function samples(d) {
   for (const [i, test] of d.tests.entries()) {
     const { value, write } = await run(d, test.input, test.now ?? "2000-01-01T00:00:00.000Z");
     const doc = test.document;
-    if (!isDeepStrictEqual(value, test.expected) || (doc ? !write || doc.before + write.text !== doc.after : write))
-      fail(400, `Helper sample ${i + 1} failed.`);
+    const differs = (what, expected, actual) => fail(400,
+      `Helper sample ${i + 1}: ${what} differs. Expected ${excerpt(expected)}, got ${excerpt(actual)}.`);
+    if (!isDeepStrictEqual(value, test.expected)) differs("the returned value", test.expected, value);
+    if (doc && !write) fail(400, `Helper sample ${i + 1}: document is set, but the code appended nothing. Leave document out of a sample that writes nothing.`);
+    if (!doc && write) fail(400, `Helper sample ${i + 1}: the code appended ${excerpt(write.text)}. Add document with before and after to this sample.`);
+    if (doc && doc.before + write.text !== doc.after) differs("the document after the append", doc.after, doc.before + write.text);
   }
   return { passed: d.tests.length };
 }

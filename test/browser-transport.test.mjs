@@ -31,8 +31,9 @@ function browser() {
   const settings = { scope: "thread", revision: 0 };
   const tabs = ["one", "two"].map(tab => ({ tab, environment: "work", thread: "thread", peer: "agent", version: 1,
     generation: 1, partition: "thread", controller: "executor", owner: null, private: false }));
-  const jobs = [];
+  const jobs = [], saved = new Set();
   const connect = browserBroker({ id: "boot", hello: { settings }, async call(q) {
+    if (q.op === "reopen") return { meta: saved.has(q.tab) ? { record: { ...tabs[0], tab: "again" } } : { refused: "expired" } };
     if (q.op === "catalog") return { meta: { catalog: { revision: 1, tabs: structuredClone(tabs) } } };
     const record = tabs.find(row => row.tab === q.tab);
     if (q.op === "control") {
@@ -47,7 +48,7 @@ function browser() {
     jobs.push(job);
     return job.promise;
   } });
-  return { connect, jobs, tabs };
+  return { connect, jobs, tabs, saved };
 }
 
 // Real AES-GCM endpoints over in-memory links. Every connection is one owner device.
@@ -189,7 +190,7 @@ test("a control change withdraws one reply and keeps both devices connected", { 
 
 // A dropped channel must reopen the page by itself and never repeat a click whose result was lost.
 test("a viewer reopens on the next channel without replaying input", { timeout: 10000 }, async t => {
-  const { connect, jobs } = browser();
+  const { connect, jobs, saved } = browser();
   const tab = { kind: "preview", tabId: "one", remoteBrowser: descriptor("one") };
   const row = { id: "thread", tabs: [tab] };
   const host = { environmentId: "work", ready: true, generation: 1, controller: new AbortController(), projects: [],
@@ -261,6 +262,17 @@ test("a viewer reopens on the next channel without replaying input", { timeout: 
   visible();
   await delay(20);
   assert.equal(jobs.length, 2);
+  // An expired page comes back as a new tab. The old row stays until that tab is confirmed.
+  const again = { ...tab, tabId: "again", remoteBrowser: descriptor("again") }, closed = [];
+  host.client = { async rpc(method, { tabId }) { closed.push([method, tabId]); row.tabs = [again]; } };
+  row.tabs = [{ ...tab, remoteBrowserState: "expired" }];
+  const reopen = () => call("threadSessionReopen", { threadId: "thread", tab });
+  await assert.rejects(reopen(), { status: 404 });
+  assert.deepEqual(closed, []);
+  saved.add("one");
+  assert.deepEqual(await reopen(), { tab: again });
+  assert.deepEqual(closed, [["preview.close", "one"]]);
+  row.tabs = [tab];
   // Withdrawal ends a pending redial only for the matching route.
   app.setBrowserHost(operator, null, replacement.route.id);
   const withdrawn = assert.rejects(call("threadMediaOpen", { threadId: "thread", tab }), { status: 403 });

@@ -18,7 +18,7 @@ import { follow } from "./thread.mjs";
 import { controlCommand } from "./background-commands.mjs";
 import { goalControls, threadCommands } from "./thread-status.mjs";
 import { matchMediaTab, openDevice } from "./thread-tabs.mjs";
-import { closeRemoteTab, remoteViewer } from "./browser-service.mjs";
+import { closeRemoteTab, remoteViewer, reopenRemoteTab } from "./browser-service.mjs";
 import { mediaSession } from "./thread-media.mjs";
 import { excerpt, searchQuery, searchThreads, threadsFirst } from "./search.mjs";
 import { AUTO_TIERS, availableMode, modeChoice, picker } from "./models.mjs";
@@ -1901,6 +1901,20 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (remote && (!native || remote.tab !== tab.tabId || remote.peer !== host.browserOperator ||
         (!reopening && remote.thread !== threadId && host.threads.get(remote.thread)?.parentId !== threadId)))
       fail(403, "Browser tab does not belong to this conversation.");
+    if (method === "threadSessionReopen") {
+      if (!remote) fail(400, "Invalid remote tab.");
+      const tabId = await reopenRemoteTab(await browserHost(remote.browser, v.cancel.signal), remote);
+      // The new tab is confirmed. Closing the expired one makes its host look
+      // for the thread's current tabs. An older host finds them later.
+      const signal = AbortSignal.any(signals);
+      await host.client.rpc(WS_METHODS.previewClose,
+        { threadId: tab.sessionThreadId ?? threadId, tabId: tab.tabId, source: "tab-button" }, signal).catch(() => {});
+      for (const deadline = Date.now() + 20000; Date.now() < deadline; await delay(100, undefined, { signal })) {
+        const opened = matchMediaTab(current(), { kind: "preview", tabId });
+        if (opened) return { tab: opened };
+      }
+      return {};
+    }
     if (remote && tab.remoteBrowserState === "expired") fail(410, "This remote tab has expired.");
     if (method === "threadSessionClose") {
       if (remote) {
@@ -2000,7 +2014,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (v.threadTab && method === "reference" && params.ref?.fileId)
       return { ref: visibleFile(v, params.ref).ref, spaceId: currentSpace(v) };
     if (v.threadTab && !["inspectThread", "readThreadResource", "previewFile", "workDetail", "resolveTask", "threadMediaOpen",
-      "threadMediaSend", "threadMediaRead", "threadMediaClose", "threadSessionClose", "separateThreadTab"].includes(method))
+      "threadMediaSend", "threadMediaRead", "threadMediaClose", "threadSessionClose", "threadSessionReopen", "separateThreadTab"].includes(method))
       fail(403, "Use the conversation to perform this action.");
     const { signal } = v.cancel;
     const space = currentSpace(v);
@@ -2022,7 +2036,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     let result;
     switch (method) {
       case "threadMediaOpen": case "threadMediaSend": case "threadMediaRead": case "threadMediaClose":
-      case "threadDeviceOpen": case "threadSessionClose": case "separateThreadTab":
+      case "threadDeviceOpen": case "threadSessionClose": case "threadSessionReopen": case "separateThreadTab":
         return media(v, method, params, transfer);
       case "visit": {
         // Never accept a client-selected thread or an arbitrary timestamp.

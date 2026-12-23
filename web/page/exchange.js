@@ -315,6 +315,23 @@ export function waitingRows({ threads, decisions = [], contactWaiting, waitingJo
   return rows;
 }
 
+// The words of a typed query, without a final Polish case vowel. Matches client/search.mjs.
+export const normalize = text => text.normalize("NFD").toLowerCase().replace(/\p{M}/gu, "").replaceAll("ł", "l");
+export const searchTerms = query => normalize(query).split(/\s+/u).filter(Boolean)
+  .map(word => word.replace(/^(\p{L}{5,})[auiey]$/u, "$1"));
+
+// Show every conversation once before any repeats, so a long one such as Tet cannot bury the rest.
+function threadsFirst(hits) {
+  const seen = new Set(), first = [], more = [];
+  for (const hit of hits) {
+    const { source, environmentId, threadId } = hit.ref;
+    const key = hit.contact ? "tet" : JSON.stringify([source, environmentId, threadId]);
+    (seen.has(key) ? more : first).push(hit);
+    seen.add(key);
+  }
+  return [...first, ...more];
+}
+
 export function searchResults(results, current, hasHome, spaceId = "personal") {
   const readable = new Set([spaceId]);
   if (current.spaces?.find(space => space.id === spaceId)?.seesOthers) {
@@ -359,7 +376,7 @@ export function searchResults(results, current, hasHome, spaceId = "personal") {
       if (!answeredEnvs.has(env.environmentId)) miss(env.name);
     }
   }
-  return { hits, partial, ...(truncated && { truncated: true }), ...(missed.size && { missed: [...missed] }) };
+  return { hits: threadsFirst(hits), partial, ...(truncated && { truncated: true }), ...(missed.size && { missed: [...missed] }) };
 }
 
 // The Tet channel only identifies jobs. Subscribe to page descriptors through

@@ -20,6 +20,8 @@ const icons = {
 };
 
 const normalized = s => s.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replaceAll("ł", "l");
+// Words match in any order and without a final Polish case vowel, like message search in client/search.mjs.
+const searchTerms = query => query.split(/\s+/u).filter(Boolean).map(word => word.replace(/^(\p{L}{5,})[auiey]$/u, "$1"));
 const keyOf = (ref, messageId) => JSON.stringify([ref.source, ref.environmentId, ref.threadId, messageId]);
 
 function calendar({ clock, date, month }, polish) {
@@ -675,6 +677,8 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
   function* matches(query) {
     const seen = new Set();
     const matched = new Set();
+    const messages = [];
+    const terms = searchTerms(query);
     for (const hit of results?.hits || []) {
       const { ref } = hit;
       const key = keyOf(ref, ref.messageId);
@@ -684,7 +688,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
       if (!row || (hit.contact && !row.tet)) continue;
       seen.add(key);
       matched.add(row);
-      yield { row, hit, key };
+      messages.push({ row, hit, key });
     }
     const seesOthers = spaces().find(s => s.id === select.value)?.seesOthers !== false;
     for (const row of index) {
@@ -694,11 +698,12 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
         if (!query) yield { row };
         continue;
       }
-      const byTitle = query && (row.searchTitle.includes(query) || row.searchSource?.includes(query));
+      const byTitle = query && terms.every(term => row.searchTitle.includes(term) || row.searchSource?.includes(term));
       const draft = (!query || byTitle || row.searchDraft.includes(query)) && row.draft;
       if (query && !byTitle && !draft && (matched.has(row) || !row.searchPreview.includes(query))) continue;
       yield { row, draft };
     }
+    yield* messages;
   }
 
   function draw() {

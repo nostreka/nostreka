@@ -14,7 +14,7 @@ import { follow } from "./thread.mjs";
 import { matchMediaTab, openDevice } from "./thread-tabs.mjs";
 import { closeRemoteTab, remoteViewer } from "./browser-service.mjs";
 import { mediaSession } from "./thread-media.mjs";
-import { excerpt, searchQuery, searchThreads } from "./search.mjs";
+import { excerpt, searchQuery, searchThreads, threadsFirst } from "./search.mjs";
 import { AUTO_TIERS, availableMode, modeChoice, picker } from "./models.mjs";
 
 const personal = { id: "personal", name: "Personal", seesOthers: true, visibleToOthers: true, archived: false };
@@ -277,7 +277,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     }
     if (connected && !homeConfig.remote && !catalog.tetOnly) {
       const { partial, missed, hits } = await searchHome(signal);
-      return { partial, ...(missed.length && { missed }), hits };
+      return { partial, ...(missed.length && { missed }), hits: threadsFirst(hits) };
     }
     // Independent home and host grants never borrow one another's access.
     const missed = new Set();
@@ -337,7 +337,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       return hits.map(hit => ({ ...hit, title: host.threads.get(hit.ref.threadId)?.title }));
     });
     return { partial: partial || groups.partial, ...(truncated && { truncated: true }), ...(missed.size && { missed: [...missed] }),
-      hits: hits.filter(hit => hit.contact ? hit.ref.source === "tet" || contactRef(hit.ref) : visible(hit)) };
+      hits: threadsFirst(hits.filter(hit => hit.contact ? hit.ref.source === "tet" || contactRef(hit.ref) : visible(hit))) };
   }
   async function resolveConversation({ ref, spaceId = "personal", contact }) {
     if (!ref?.messageId || ref.fileId !== undefined) fail(400, "Invalid message.");

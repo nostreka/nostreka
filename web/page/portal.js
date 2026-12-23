@@ -16,14 +16,14 @@ const loadLimit = 20_000;
 const storageEnded = () => failure(401, "Storage access ended.");
 const serviceFor = route => ["tet", "spaces", "space"].includes(route.mode) || route.originRef ? "tet" : "host";
 
-export function connectPortal({ gate, resetView, renderNav, open, active, restore, forget, pause, guidanceChanged, modes, notifying }) {
+export function connectPortal({ gate, resetView, renderNav, open, active, restore, forget, pause, guidanceChanged, browsersChanged, modes, notifying }) {
   const hosts = new Map();
   const management = new Map();
   const panels = new Map();
   const settings = new Set();
   let sessionManage;
   // Browser routes by Browser, and the module that shows their tabs once somebody opens one.
-  let browsers = new Map(), browserSessions, browser, browserModule;
+  let browsers = new Map(), browserSessions, shownAccess, browser, browserModule;
   const views = new Map();
   const revokedStorage = new Map();
   const controller = new AbortController();
@@ -1167,9 +1167,14 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     },
   };
 
+  const browserAccess = () => JSON.stringify([browserSessions, ...[...browsers.values()].map(r => r.id).sort()]);
+
   function sync(routes, refreshAll) {
     syncManagement(routes);
     browsers = new Map(routes.filter(r => r.service === "browser").map(r => [r.host, r]));
+    const access = browserAccess();
+    if (shownAccess && access !== shownAccess) browsersChanged();
+    shownAccess = access;
     browser?.sync(routes);
     const granted = routes.filter(r => navigable(r) || (r.service === "storage" && !revokedStorage.has(r.id)) ||
       (r.service === "guidance" && r.guidance?.access === "edit"))
@@ -1419,7 +1424,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (status !== 200) throw failure(status, data.error);
     return data.value;
   }
-  return { start, post, wake, target, leave, lockLabel, unavailable, navigation, hostLoad, guidance, computers,
+  return { start, post, wake, target, browserAccess, leave, lockLabel, unavailable, navigation, hostLoad, guidance, computers,
     replyHost, homeGrant: () => grants("tet")[0]?.route.grant, spaceOf: archive => historyRow(archive)?.spaceId,
     defaultHost: () => defaultHost(client.id, trusted),
     saveDefaultHost: environmentId => saveDefaultHost(client.id, trusted, environmentId),

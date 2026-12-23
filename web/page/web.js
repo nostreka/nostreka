@@ -1351,7 +1351,7 @@ function update(data, opening) {
     const environments = (data.navigation || nav)?.environments;
     current = guidanceState({ ...data.state, ...withArchive(view.archive?.state, data.state), platform: "web", unconfirmed: view.pending?.unconfirmed, multipleHosts: environments?.length > 1,
       backToTet: view.fromTet && !data.state.parentThreadId,
-      ...(portal && { computerSettings: true, helper: threadHelper(data.navigation || nav, data.state),
+      ...(portal && { computerSettings: true, browserAccess: portal.browserAccess(), helper: threadHelper(data.navigation || nav, data.state),
         guidanceAccess: opening ? undefined : current?.guidanceAccess }),
       draftHosts: data.state.mode === "thread" && !data.state.threadId && !view.route.originRef && !view.pending ? environments : undefined });
     rememberThread(current);
@@ -2117,6 +2117,11 @@ if (callback) {
 } else if (isPortal) {
   const { connectPortal } = await import("./portal.js");
   portal = connectPortal({ gate, resetView, renderNav, open, active: () => view, guidanceChanged, modes, notifying,
+    browsersChanged() {
+      if (!current) return;
+      current = { ...current, browserAccess: portal.browserAccess() };
+      if (opened) publish({ type: "state", state: current });
+    },
     pause() { sessionStorage.removeItem(slot + ".route"); },
     forget(grant) {
       publish({ type: "forgetFileDrafts", grant });

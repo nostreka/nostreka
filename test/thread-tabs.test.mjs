@@ -1112,6 +1112,23 @@ test("subagent previews use the original thread for watch, navigation, zoom and 
   ]);
 });
 
+// A sign-in window that never comes to the front, or a view left on a closed one, strands the person.
+test("the web panel follows a window and returns, whichever of list and view changes first", async () => {
+  const { followTab } = await import("../client/view/details.js");
+  const row = (tabId, more) => ({ kind: "preview", tabId, ...more });
+  const job = { environmentId: "work", threadId: "job" };
+  const page = row("page", { job }), popup = row("popup", { job }), other = row("other");
+  const waiting = { ...page, next: "popup" };
+  assert.equal(followTab(waiting, [page]), waiting);
+  const shown = followTab(waiting, [page, popup]);
+  assert.deepEqual(shown, { ...popup, opener: "page" });
+  assert.equal(followTab(shown, [page, popup]), shown);
+  assert.equal(followTab({ ...shown, next: "page" }, [page, popup]).tabId, "page");
+  assert.equal(followTab(shown, [other, page]), page);
+  assert.equal(followTab(shown, [other]), shown);
+  assert.equal(followTab({ ...page, next: "again" }, [other, row("again")]).tabId, "again");
+});
+
 function mediaStream(overrides) {
   const source = readFileSync(new URL("../client/view/thread-media-stream.js", import.meta.url), "utf8");
   return runInNewContext(source.replace(/^import .*$/gm, "").replace("export ", "") + "\nstream", {

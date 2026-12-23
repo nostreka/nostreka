@@ -1475,6 +1475,11 @@ bind(async (method, params) => {
   };
   switch (method) {
     case "ready": return current;
+    case "openTetUsage":
+      if (current.mode !== "tet" || current.spaceId !== "personal") {
+        if (!await open({ mode: "tet", spaceId: "personal" })) return;
+      }
+      return publish({ type: "tetUsage" });
     case "openIntegrationSettings": return openIntegrations(params.id);
     case "spaceFileDraft": {
       const path = current.document.name;
@@ -1698,6 +1703,10 @@ function openScheduledTasks() {
 
 const profile = button("", () => dialog(account,
   nav.home && button(t("Integrations", "Integracje"), () => openIntegrations(), "secondary", "spaces"),
+  nav.environments.length > 0 && button(t("Limits & usage", "Limity i zużycie"), () => {
+    browse(false);
+    publish({ type: "usageSettings", home: !!nav.home });
+  }, "secondary", "filter"),
   (nav.home || current?.guidanceTargets) && button(t("Rules & Skills", "Zasady i umiejętności"), async () => {
     if (nav.home && (!current?.guidanceTargets && !current?.guidanceHome || current?.readOnly))
       await open({ mode: "tet" });

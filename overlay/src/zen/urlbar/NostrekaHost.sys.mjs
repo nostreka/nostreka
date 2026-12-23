@@ -511,6 +511,20 @@ export function providerPanel(routeId, onState, onClose) {
   };
 }
 
+export async function usageSummary(routeId, input, signal) {
+  // A second channel to the same host would interrupt a sign-in in another tab.
+  if (Array.from(providerPanels.values()).some(p => p.routeId === routeId)) throw new Error("Management busy.");
+  signal.throwIfAborted();
+  const panel = providerPanel(routeId, () => {}, () => {});
+  signal.addEventListener("abort", panel.close, { once: true });
+  try {
+    return await panel.request("server.getUsageSummary", input);
+  } finally {
+    signal.removeEventListener("abort", panel.close);
+    panel.close();
+  }
+}
+
 export async function hostUpdate(routeId, operation) {
   // Opening a second panel on a route would interrupt provider sign-in in another tab.
   if (!routeId || Array.from(providerPanels.values()).some(p => p.routeId === routeId)) {

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-import { CLIENT_CAPABILITIES_QUERY_PARAM, HTTP_USAGE_LIMIT_SOURCES_CAPABILITY, PROVIDER_DISPLAY_NAMES } from "@seszat/contracts";
+import { PROVIDER_DISPLAY_NAMES } from "@seszat/contracts";
 import { createSeszatClient } from "@seszat/sdk";
 import { hostManagement } from "./management.mjs";
-import { requireManagement } from "./seszat.mjs";
+import { requireManagement, usageSocket } from "./seszat.mjs";
 
 function check(valid) {
   if (!valid) throw new Error("Invalid provider request.");
@@ -136,13 +136,7 @@ export function providerManager(client, notify, local = false, legacy = false) {
 export async function openProviders(host, notify, signal, local = false, legacy = false) {
   const client = createSeszatClient({
     url: host.url, auth: host.auth, expectedEnvironmentId: host.environmentId,
-    // The pinned SDK advertises secret references but omits HTTP sources by default.
-    webSocketConstructor(address) {
-      const url = new URL(address);
-      const capabilities = url.searchParams.get(CLIENT_CAPABILITIES_QUERY_PARAM)?.split(",") ?? [];
-      url.searchParams.set(CLIENT_CAPABILITIES_QUERY_PARAM, [...capabilities, HTTP_USAGE_LIMIT_SOURCES_CAPABILITY].join(","));
-      return new WebSocket(url);
-    },
+    webSocketConstructor: usageSocket(),
     reconnect: { enabled: false },
   });
   try {

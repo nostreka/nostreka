@@ -87,6 +87,8 @@ class Shadow {
     const { loadInfo } = channel;
     const context = loadInfo.targetBrowsingContext ?? loadInfo.browsingContext;
     if (context?.top.browserId !== this.browserId) return;
+    // An extension's own requests, such as icons for its menu, are its business.
+    if (loadInfo.triggeringPrincipal?.isAddonOrExpandedAddonPrincipal) return;
     const { html } = this;
     this.html = null;
     if (html === null || loadInfo.externalContentPolicyType !== Ci.nsIContentPolicy.TYPE_DOCUMENT)

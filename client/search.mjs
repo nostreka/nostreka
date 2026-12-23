@@ -60,6 +60,18 @@ export function excerpt(text, query) {
   return matches(cleaned, query) ? cleaned : raw;
 }
 
+// Show every conversation once before any repeats, so a long one such as Tet cannot bury the rest.
+export function threadsFirst(hits) {
+  const seen = new Set(), first = [], more = [];
+  for (const hit of hits) {
+    const { source, environmentId, threadId } = hit.ref;
+    const key = hit.contact ? "tet" : JSON.stringify([source, environmentId, threadId]);
+    (seen.has(key) ? more : first).push(hit);
+    seen.add(key);
+  }
+  return [...first, ...more];
+}
+
 export async function searchThreads(host, threadIds, query) {
   if (!threadIds.length) return [];
   if (!host.ready || !host.config?.environment.capabilities.scopedThreadSearch) {

@@ -2,7 +2,7 @@
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
 import { waitingAction, waitingCount } from "./integration.js";
-import { jobPages, waitingRows } from "./exchange.js";
+import { jobPages, normalize, searchTerms, waitingRows } from "./exchange.js";
 import { button, confirm, dialog, el, icon, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
 const query = new URLSearchParams(location.search);
@@ -553,7 +553,6 @@ function resultKey({ source = "seszat", environmentId, threadId, messageId }) {
   return JSON.stringify([source, environmentId, threadId, messageId]);
 }
 
-const normalize = text => text.normalize("NFD").toLowerCase().replace(/\p{M}/gu, "").replaceAll("ł", "l");
 function excerpt(text, query) {
   const line = text.replace(/\s+/g, " ").trim();
   const phrase = query.replace(/\s+/g, " ");
@@ -587,7 +586,7 @@ function showSearch(query) {
   const rows = new Map();
   const titles = [];
   const untitled = t("Untitled", "Bez tytułu");
-  const term = normalize(query);
+  const terms = searchTerms(query);
   const seesOthers = nav.spaces.find(s => s.id === spaceId)?.seesOthers !== false;
   for (const row of nav.threads) {
     const key = resultKey(row.originRef || row);
@@ -596,7 +595,7 @@ function showSearch(query) {
     const live = row.liveThreadId || (row.originRef && row.threadId);
     if (live) rows.set(resultKey({ environmentId: row.environmentId, threadId: live }), row);
     if (included(row) && (row.spaceId === spaceId || seesOthers) &&
-        row.space?.visibleToOthers !== false && row.searchTitle.includes(term)) titles.push(row);
+        row.space?.visibleToOthers !== false && terms.every(term => row.searchTitle.includes(term))) titles.push(row);
   }
   function result(ref, title, action, row, contact) {
     const tet = contact || ref.source === "tet";

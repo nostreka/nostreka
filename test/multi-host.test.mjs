@@ -10,7 +10,7 @@ import { serveWork, workClient } from "../build/seszat/connect/work.mjs";
 import { createContactReader } from "../build/seszat/tet/contact.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { createMemory } from "../build/seszat/tet/memory.mjs";
-import { searchResults } from "../build/seszat/web/page/exchange.js";
+import { normalize, searchResults, searchTerms } from "../build/seszat/web/page/exchange.js";
 
 // A sleeping machine must not hold back a healthy search or let a replaced session contribute hits.
 test("search returns partial results from the current hosts while others wake", async t => {
@@ -37,6 +37,40 @@ test("search returns partial results from the current hosts while others wake", 
   const complete = await app.searchConversations({ query: "here" });
   assert.equal(complete.partial, false);
   assert.equal(complete.hits.length, 2);
+});
+
+// Catches a long conversation such as Tet filling the top of the results and hiding every other thread.
+test("search shows each conversation once before repeating any", async t => {
+  const hit = (threadId, messageId) => ({ threadId, messageId, snippet: "wydanie Nostreki" });
+  const host = { environmentId: "work", generation: 1, catalogSynced: Promise.resolve(true), ready: true,
+    threads: new Map(["release", "other"].map(id => [id, { id, title: id }])),
+    config: { environment: { capabilities: { scopedThreadSearch: true } } },
+    client: { threads: { search: async () => ({ matches: [hit("release", "r1"), hit("release", "r2"), hit("other", "o1")] }) } } };
+  const app = workspace({ hosts: new Map([["work", host]]), emit() {} });
+  t.after(() => app.dispose());
+  const contact = messageId => ({ ref: { source: "tet", environmentId: "home", threadId: "tet", messageId }, text: "wydanie Nostreki" });
+  app.setHome({ remote: true, homeEnvironmentId: "home", async request({ method }) {
+    const ok = value => ({ status: 200, data: { value } });
+    if (method === "changes") return new Promise(() => {});
+    if (method === "catalog") return ok({ owner: "me", homeEnvironmentId: "home", tetOnly: true, available: true,
+      spaces: [{ id: "personal", name: "Personal" }], assignments: [] });
+    if (method === "search") return ok({ hits: [], partial: false });
+    if (method === "contactSearch") return ok({ hits: [contact("t1"), contact("t2")], partial: false });
+    throw new Error(method);
+  } });
+  await app.refresh();
+  const { hits } = await app.searchConversations({ query: "wydania nostreka" });
+  assert.deepEqual(hits.map(hit => hit.ref.messageId), ["t1", "r1", "o1", "t2", "r2"]);
+
+  // The web portal merges Tet and each computer itself.
+  const source = (service, hits) => ({ host: { route: { service, host: "h" },
+    nav: { environments: [], threads: [...host.threads.keys()].map(threadId => ({ environmentId: "work", threadId })) } }, value: { hits } });
+  const merged = searchResults({ values: [source("tet", hits.filter(hit => hit.contact)), source("host", hits.filter(hit => !hit.contact))] },
+    { home: true, split: "h", spaces: [], threads: [...host.threads.keys()].map(threadId => ({ environmentId: "work", threadId, spaceId: "personal" })) }, true);
+  assert.deepEqual(merged.hits.map(hit => hit.ref.messageId), ["t1", "r1", "o1", "t2", "r2"]);
+  // A half-remembered title matches in another case.
+  const title = normalize("Przygotowanie i wydanie nowych wersji Nostreka");
+  assert.ok(searchTerms("wydania nostreka").every(term => title.includes(term)));
 });
 
 // Repeated panels may skip a settled run's snapshot only within its original grant and access generation.

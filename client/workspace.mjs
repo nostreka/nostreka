@@ -975,7 +975,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   }
   async function loadCatalog(current) {
     const threads = visibleThreads();
-    const next = await library("catalog", "personal", homeConfig.remote ? {} : { threads });
+    const next = await library("catalog", "personal", { notices: true, ...(!homeConfig.remote && { threads }) });
     // A cold web channel can open History while navigation or a change
     // notification refreshes the same catalog. Wait for the winning read.
     if (current !== latestRefresh) return latestRefresh?.done;

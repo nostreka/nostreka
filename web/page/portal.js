@@ -16,7 +16,7 @@ const loadLimit = 20_000;
 const storageEnded = () => failure(401, "Storage access ended.");
 const serviceFor = route => ["tet", "spaces", "space"].includes(route.mode) || route.originRef ? "tet" : "host";
 
-export function connectPortal({ gate, resetView, renderNav, open, active, restore, forget, pause, guidanceChanged, modes }) {
+export function connectPortal({ gate, resetView, renderNav, open, active, restore, forget, pause, guidanceChanged, modes, notifying }) {
   const hosts = new Map();
   const views = new Map();
   const revokedStorage = new Map();
@@ -841,7 +841,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (host.retry || !host.request || signal.aborted || host.route.mode === "offline" || host.blockedUntil === Infinity) return;
     host.retry = setTimeout(() => {
       host.retry = null;
-      if (document.hidden) host.stale = true;
+      if (document.hidden && !notifying()) host.stale = true;
       else readNavigation(host);
     }, Math.max((host.blockedUntil || 0) - Date.now(), host.delay * (0.8 + Math.random() * 0.4)));
     host.delay = Math.min(30000, host.delay * 2);
@@ -1038,8 +1038,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
           onhint(id, source) {
             const host = hosts.get(id);
             if (source !== control || !host || !navigable(host.route) || selected(host)) return;
-            // Read a hidden tab's changes once, when someone looks at it again.
-            if (document.hidden) host.stale = true;
+            // Read a hidden tab's changes once, when someone looks at it again, unless it sends notifications.
+            if (document.hidden && !notifying()) host.stale = true;
             else readNavigation(host);
           },
           onlost(code, source) {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import { BrowserWindowTracker } from "resource:///modules/BrowserWindowTracker.sys.mjs";
 import { PrivateBrowsingUtils } from "resource://gre/modules/PrivateBrowsingUtils.sys.mjs";
 import { WebChannel } from "resource://gre/modules/WebChannel.sys.mjs";
 import { SessionHistory } from "resource://gre/modules/sessionstore/SessionHistory.sys.mjs";
@@ -33,6 +34,7 @@ import { installConversations, keepSectionOrder, showUndo } from "./NostrekaConv
 export { sortSidebarRows, sidebarInsertionPoint } from "./NostrekaConversations.sys.mjs";
 import { installScreenshots } from "./NostrekaScreenshots.sys.mjs";
 import { installMenu, menuAction } from "./NostrekaMenu.sys.mjs";
+import { updateNotifications } from "./NostrekaNotifications.sys.mjs";
 import { guidanceRevokedTopic, statusTopic, sync } from "./NostrekaSync.sys.mjs";
 import { guidanceAccess } from "./NostrekaGuidance.sys.mjs";
 import {
@@ -1628,6 +1630,49 @@ function catalogChanged() {
       waiting: thread ? status(thread) === "waiting" : catalog?.contactWaiting, unread: catalog?.unread || 0, running, topic, job, failed });
     win.dispatchEvent(new win.CustomEvent("NostrekaFilesChanged"));
   }
+  updateNotifications(notices(), { onScreen, open: row => openNotice(row).catch(unavailable) });
+}
+
+// What waits for the person now, in the words of the phone. A thread Tet started speaks through Tet's card.
+function notices() {
+  const rows = (catalog?.notices ?? []).map(notice => ({ ...notice, tet: true }));
+  for (const { environmentId, threads } of allHosts()) {
+    for (const thread of threads.values()) {
+      if (!thread.notices) continue;
+      const key = JSON.stringify([environmentId, thread.id]);
+      if (catalog?.hiddenHelpers?.[key] !== undefined) continue;
+      const placement = catalog?.threadSpaces?.[key];
+      const space = catalog?.spaces.find(s => s.id === placement);
+      const open = catalog ? space && space.visibleToOthers !== false : !selectedHome;
+      // Tet places a new thread within a moment. Wait for it, so a hidden Space never shows its title.
+      const later = catalogPending || (catalog?.available && placement === undefined);
+      for (const { plain, ...notice } of thread.notices) {
+        rows.push({ ...notice, later, environmentId, threadId: thread.id,
+          ...(open ? { title: thread.title } : { title: "Nostreka", body: plain }) });
+      }
+    }
+  }
+  return rows;
+}
+
+function onScreen({ tet, environmentId, threadId }) {
+  const win = Services.focus.activeWindow;
+  return [...sessions.values()].some(({ win: owner, browser, view }) => owner === win && browser.docShellIsActive &&
+    (tet ? view.mode === "tet" && !view.helperBrowser : view.environmentId === environmentId && view.threadId === threadId));
+}
+
+async function openNotice({ tet, environmentId, threadId, requestId }) {
+  let win = BrowserWindowTracker.orderedWindows.find(w => windows.has(w));
+  if (!win) {
+    win = await BrowserWindowTracker.promiseOpenWindow();
+    await win.gZenWorkspaces.promiseInitialized;
+  }
+  if (win.windowState === win.STATE_MINIMIZED) win.restore();
+  win.focus();
+  if (!tet) return openHostThread(win, environmentId, threadId);
+  // An integration's request can come from another thread.
+  const request = requestId && conversationRows(win, undefined, "personal", true).find(row => row.action?.id === requestId);
+  return request?.open ? request.open() : openTet(win);
 }
 
 function tetView(owner, spaceId = "personal", originRef, focusId) {

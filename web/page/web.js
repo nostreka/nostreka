@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
-import { waitingAction, waitingCount } from "./integration.js";
+import { freshNotices, noticeDefault, noticeKinds, waitingAction, waitingCount } from "./integration.js";
 import { jobPages, normalize, searchTerms, waitingRows } from "./exchange.js";
 import { button, confirm, dialog, el, icon, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
@@ -824,8 +824,79 @@ function syncJobPages() {
   }
 }
 
+// The choice stays in this browser. Nothing shows until the person turns it on and the browser agrees.
+const noticeSlot = "nostreka.notifications";
+const seenNotices = new Set(), onScreen = new Set();
+const pageOpened = Date.now();
+// Another tab can be the one the person is looking at.
+const noticeTabs = new BroadcastChannel("nostreka-notices");
+noticeTabs.onmessage = ({ data }) => onScreen.add(data);
+
+function noticeChoices() {
+  try { return JSON.parse(window.localStorage.getItem(noticeSlot)) ?? {}; } catch { return {}; }
+}
+const notifying = () => noticeChoices().on === true && window.Notification?.permission === "granted";
+
+function announce(data) {
+  const rows = (data.notices ?? []).map(notice => ({ ...notice, route: { mode: "tet" } }));
+  for (const { environmentId, threadId, liveThreadId, spaceId, title, notices, hiddenHelper } of data.threads) {
+    // A thread Tet started speaks through Tet's card.
+    if (!notices || hiddenHelper !== undefined) continue;
+    const route = { environmentId, threadId: threadId || liveThreadId, spaceId };
+    for (const notice of notices) rows.push({ ...notice, title: title || "Nostreka", route });
+  }
+  const choices = noticeChoices();
+  for (const { id, kind, title, body, route } of freshNotices(rows, seenNotices, pageOpened)) {
+    if (document.hasFocus() && (route.mode ? current.mode === "tet" :
+        current.threadId === route.threadId && current.environmentId === route.environmentId)) {
+      noticeTabs.postMessage(id);
+      continue;
+    }
+    if (!notifying() || !(choices[kind] ?? noticeDefault(kind))) continue;
+    setTimeout(() => {
+      if (onScreen.has(id)) return;
+      // Tabs share the tag, so the browser keeps one notification.
+      const notification = new Notification(title, { body, tag: id });
+      notification.onclick = () => {
+        window.focus();
+        notification.close();
+        open(route).catch(report);
+      };
+    }, 500);
+  }
+}
+
+function openNotifications() {
+  const save = next => window.localStorage.setItem(noticeSlot, JSON.stringify({ ...noticeChoices(), ...next }));
+  const choice = (name, checked, change) => {
+    const input = Object.assign(el("input"), { type: "checkbox", checked });
+    input.onchange = () => change(input);
+    return el("label", "row choice", input, name);
+  };
+  const hint = el("p", "muted"), kinds = el("div", "choices");
+  function render() {
+    hint.textContent = Notification.permission === "denied"
+      ? t("This browser blocks notifications from this page. Allow them in its site settings.",
+        "Ta przeglądarka blokuje powiadomienia z tej strony. Zezwól na nie w ustawieniach witryny.")
+      : t("Shown while this page is open.", "Pojawiają się, gdy ta strona jest otwarta.");
+    const saved = noticeChoices();
+    kinds.replaceChildren(...notifying() ? noticeKinds(t).map(([kind, name]) =>
+      choice(name, saved[kind] ?? noticeDefault(kind), input => save({ [kind]: input.checked }))) : []);
+  }
+  render();
+  dialog(t("Notifications", "Powiadomienia"),
+    choice(t("Notify me in this browser", "Powiadamiaj w tej przeglądarce"), notifying(), async input => {
+      const { checked } = input;
+      if (checked) await Notification.requestPermission();
+      save({ on: checked && Notification.permission === "granted" });
+      input.checked = notifying();
+      render();
+    }), hint, kinds);
+}
+
 function renderNav(data) {
   syncJobPages();
+  announce(data);
   // A partial set of live channels is not a list of revoked grants.
   if (!portal) pruneDrafts(data);
   const hosts = data.environments.map(host => [host.environmentId, host.name]);
@@ -1743,6 +1814,9 @@ const profile = button("", () => dialog(account,
     publish({ type: "guidanceSettings" });
   }, "secondary", "file"),
   nav.environments.length > 0 && button(t("Scheduled tasks", "Zaplanowane zadania"), openScheduledTasks, "secondary", "background"),
+  // Chrome on Android refuses notifications from a page. The app covers phones.
+  window.Notification && !/Android/.test(navigator.userAgent) &&
+    button(t("Notifications", "Powiadomienia"), openNotifications, "secondary", "watch"),
   nav.home && button(t("Storage", "Dysk"), () => open({ mode: "spaces", section: "storage" }), "secondary", "folder"),
   ...nav.environments.map(host => el("p", "", host.name + (host.ready ? " · Online" : " · Offline"))),
   portal && Object.assign(el("a", "devices", t("Manage devices", "Zarządzaj urządzeniami")),
@@ -1807,7 +1881,7 @@ if (callback) {
   get("heading").textContent = t("Return to Nostreka", "Wróć do Nostreki");
 } else if (isPortal) {
   const { connectPortal } = await import("./portal.js");
-  portal = connectPortal({ gate, resetView, renderNav, open, active: () => view, guidanceChanged, modes,
+  portal = connectPortal({ gate, resetView, renderNav, open, active: () => view, guidanceChanged, modes, notifying,
     pause() { sessionStorage.removeItem(slot + ".route"); },
     forget(grant) {
       publish({ type: "forgetFileDrafts", grant });

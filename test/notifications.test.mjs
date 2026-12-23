@@ -7,7 +7,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { hostNotifier, threadEvent } from "../build/seszat/connect/notifier.mjs";
+import { threadEvent, threadNotices } from "../build/seszat/client/notices.mjs";
+import { freshNotices } from "../build/seszat/client/view/integration.js";
+import { hostNotifier } from "../build/seszat/connect/notifier.mjs";
 import { notificationPlaintext, notificationWindow, notifyMessage, openBox, sealBox } from "../build/seszat/shared/notify.mjs";
 import { serveRemote } from "../build/seszat/shared/remote.mjs";
 import { createMatters } from "../build/seszat/tet/matters.mjs";
@@ -850,8 +852,43 @@ test("quiet hours hold phone notifications except reminders and what the person 
   await until(() => sent.length === 2);
   await delay(100);
   assert.deepEqual(sent.sort(), ["tet-message", "tet-reminder"], "the reply and the reminder only");
+  const waiting = () => notifier.notices().filter(row => row.later).map(row => row.kind).sort();
+  assert.deepEqual(waiting(), ["tet-card", "tet-message"], "the computer waits for the morning too");
   quiet = false;
   await until(() => sent.length === 4);
   await delay(60);
   assert.deepEqual(sent.slice(2).sort(), ["tet-card", "tet-message"]);
+  assert.deepEqual(waiting(), []);
+});
+
+// Catches a computer that repeats an event, shows one from before it started, or keeps one settled on another device.
+test("a computer announces each current event once and drops what was handled elsewhere", async t => {
+  const controller = new AbortController(), seen = new Set(), started = Date.now();
+  t.after(() => controller.abort());
+  const later = new Date(started + 1000).toISOString(), earlier = new Date(started - 600_000).toISOString();
+  const client = fakeClient({ asks: { thread: { id: "asks" }, runtimeRequests: [{ id: "r1", kind: "user_input", status: "pending" }], turnItems: [] } });
+  const host = { client, controller, threads: new Map() };
+  let published = 0;
+  const notices = threadNotices(host, () => { published++; });
+  const show = threads => {
+    for (const { id, unread = true } of threads) host.threads.set(id, { id, unread });
+    notices.refresh(threads, []);
+    return fresh();
+  };
+  const fresh = () => freshNotices([...host.threads.values()].flatMap(row => row.notices ?? []), seen, started)
+    .map(row => row.kind + ": " + row.body);
+  const asks = shell({ id: "asks", status: "running", pendingRuntimeRequest: { id: "r1", kind: "user_input", createdAt: later } });
+  const failed = shell({ id: "failed", status: "failed", lastError: "Out of disk.", latestRunCompletedAt: later });
+  const old = shell({ id: "old", status: "failed", lastError: "Old.", latestRunCompletedAt: earlier });
+  const guest = shell({ id: "guest", ownerSubject: "someone", status: "failed", latestRunCompletedAt: later });
+  show([asks, failed, old, guest]);
+  await until(() => published === 2);
+  assert.deepEqual(fresh().sort(), ["failed: Out of disk.", "question: Waiting for your answer."]);
+  // The same snapshot after a reconnect adds nothing.
+  assert.deepEqual(show([asks, failed, old]), []);
+  assert.equal(client.reads, 1);
+  // Answered on the phone and opened on the phone.
+  show([{ ...asks, pendingRuntimeRequest: null }, { ...failed, unread: false }, old]);
+  assert.equal(host.threads.get("asks").notices, undefined);
+  assert.equal(host.threads.get("failed").notices, undefined);
 });

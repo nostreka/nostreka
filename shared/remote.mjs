@@ -166,7 +166,7 @@ export function receiveFiles(metadata, signal) {
 const homeMethods = new Set([
   ...spaceFileMethods,
   "identity", "changes", "catalog", "panel", "projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask",
-  "history", "search", "reference", "library", "openFile", "openSaved",
+  "history", "search", "similarThreads", "reference", "library", "openFile", "openSaved",
   "createSpace", "editSpace", "deleteSpace", "previewMove", "move", "moveSaved", "saveFile", "saveNote", "undoSave",
   "spaceStorageBindings", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder",
   "contact", "contactReference", "contactSearch", "contactFile", "searchSettings", "memoryPages", "contactMemory", "resolveGuidanceProposal", "contactWork", "writeMatter",

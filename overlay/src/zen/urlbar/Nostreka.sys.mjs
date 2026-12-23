@@ -3965,6 +3965,7 @@ export function initWindow(win) {
       },
       stop: (ref, spaceId) => broker("stopListedThread", { ...ref, spaceId }),
       search: (spaceId, query) => broker("searchConversations", { spaceId, query }),
+      similar: (spaceId, query) => broker("similarThreads", { spaceId, query }),
       create: id => openDraft(win, "", {}, id),
       onError: unavailable,
     });

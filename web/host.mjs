@@ -345,8 +345,8 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
         if (!v || v.client.id !== client.id) fail(410, "Reopen this conversation.");
         check(v);
       }
-      const result = action === "search" ? await app.searchConversations(data, signal) :
-        await app.resolveConversation(data);
+      const result = action === "resolve" ? await app.resolveConversation(data) :
+        data.similar ? await app.similarThreads(data, signal) : await app.searchConversations(data, signal);
       signal.throwIfAborted();
       if (v) check(v);
       if (!authorized(client)) fail(401, "Access ended.");

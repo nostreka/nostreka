@@ -576,7 +576,7 @@ function showSearch(query) {
   search?.abort();
   const controller = new AbortController();
   const { signal } = controller;
-  const timer = query.length >= 2 ? setTimeout(messages, 180) : undefined;
+  const timer = query.length >= 2 ? setTimeout(() => { const found = messages(); if (query.length > 2) alike(found); }, 180) : undefined;
   search = { query, scope, abort() { clearTimeout(timer); controller.abort(); } };
   const list = get("recent");
   list.ariaLabel = get("thread-head").querySelector("h2").textContent = t("Search results", "Wyniki wyszukiwania");
@@ -585,6 +585,7 @@ function showSearch(query) {
   const hosts = new Map(nav.environments.map(host => [host.environmentId, host.name]));
   const rows = new Map();
   const titles = [];
+  const shown = new Set();
   const untitled = t("Untitled", "Bez tytułu");
   const terms = searchTerms(query);
   const seesOthers = nav.spaces.find(s => s.id === spaceId)?.seesOthers !== false;
@@ -595,7 +596,10 @@ function showSearch(query) {
     const live = row.liveThreadId || (row.originRef && row.threadId);
     if (live) rows.set(resultKey({ environmentId: row.environmentId, threadId: live }), row);
     if (included(row) && (row.spaceId === spaceId || seesOthers) &&
-        row.space?.visibleToOthers !== false && terms.every(term => row.searchTitle.includes(term))) titles.push(row);
+        row.space?.visibleToOthers !== false && terms.every(term => row.searchTitle.includes(term))) {
+      titles.push(row);
+      shown.add(row);
+    }
   }
   function result(ref, title, action, row, contact) {
     const tet = contact || ref.source === "tet";
@@ -649,6 +653,7 @@ function showSearch(query) {
         const row = rows.get(resultKey({ ...hit.ref, messageId: undefined }));
         if ((!row && !hit.contact) || row?.space?.visibleToOthers === false || !included(row ?? { spaceId })) continue;
         seen.add(key);
+        shown.add(row);
         const b = result(hit.ref, hit.title, () => resolve(hit), row, hit.contact);
         b.append(excerpt(hit.text, query));
         list.append(b);
@@ -665,6 +670,25 @@ function showSearch(query) {
     } catch {
       if (!signal.aborted) status.textContent = t("Message search unavailable.", "Wyszukiwanie wiadomości jest niedostępne.");
     }
+  }
+  // Tet's closest threads by meaning, once typing pauses. Without them the word matches stand on their own.
+  async function alike(found) {
+    try {
+      await pause(500);
+      if (signal.aborted) return;
+      const { value } = await post("search", { id, spaceId, query, similar: true }, signal);
+      await found;
+      if (signal.aborted) return;
+      const group = el("div", "", el("h3", "", t("Similar in meaning", "Podobne tematycznie")));
+      for (const ref of value.refs ?? []) {
+        const row = rows.get(resultKey({ ...ref, messageId: undefined }));
+        if (!row || row.hiddenHelper || shown.has(row) || row.space?.visibleToOthers === false || !included(row)) continue;
+        shown.add(row);
+        group.append(result(ref, row.title || untitled, () => resolve({ ref }), row));
+        if (group.childElementCount > 5) break;
+      }
+      if (group.childElementCount > 1) list.append(group);
+    } catch { /* Tet is offline, older or still indexing. */ }
   }
   let selected;
   async function resolve(hit) {

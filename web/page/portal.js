@@ -159,8 +159,15 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
 
   // The host and the home can live on different computers. Ask each
   // current grant directly and discard replies from any replaced channel.
-  async function search({ query, spaceId }, signal) {
+  async function search({ query, spaceId, similar }, signal) {
     const nav = navigation();
+    if (similar) {
+      const home = nav.home && grants("tet").find(h => h.route.host === nav.split);
+      if (!home?.request) return { refs: [] };
+      // An older home ignores `similar` and answers with word matches, which carry no refs.
+      const { value } = await limited(() => home.request("search", { query, spaceId, similar }, signal));
+      return { refs: value.refs ?? [] };
+    }
     const sources = [...grants("host"), ...(nav.home ? grants("tet") : [])];
     const results = await readHosts(sources, async (host, deadline) => {
       const request = host.request;

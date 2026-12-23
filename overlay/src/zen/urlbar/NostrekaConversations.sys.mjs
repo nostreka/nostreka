@@ -196,7 +196,7 @@ export function showUndo(win, undo) {
 }
 
 
-export function installConversations(win, { locale, parentOf, expand, canClearThread, clearThread, hasHome, openSpaces, space, shortcutSpace, spaces, entries, waitingRows, decide, search, create, stop, onError }) {
+export function installConversations(win, { locale, parentOf, expand, canClearThread, clearThread, hasHome, openSpaces, space, shortcutSpace, spaces, entries, waitingRows, decide, search, similar, create, stop, onError }) {
   const doc = win.document;
   const workspaces = win.gZenWorkspaces;
   const area = doc.getElementById("zen-tabbox-wrapper");
@@ -490,13 +490,14 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
   toggle.setAttribute("aria-controls", shade.id);
   toggle.setAttribute("aria-expanded", "false");
   let picking, sharing;
-  let generation = 0, timer, update, results, index, active, limit;
+  let generation = 0, timer, meaningTimer, update, results, alike, index, active, limit;
   let previous, byThread, formats;
 
   function hide(restore = true) {
     if (shade.hidden) return;
     generation++;
     win.clearTimeout(timer);
+    win.clearTimeout(meaningTimer);
     win.clearTimeout(update);
     update = null;
     shade.hidden = true;
@@ -511,7 +512,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     input.value = "";
     list.replaceChildren();
     announcement.textContent = "";
-    results = index = byThread = active = undefined;
+    results = alike = index = byThread = active = undefined;
     if (restore) (previous?.isConnected ? previous : toggle).focus({ preventScroll: true });
     previous = null;
   }
@@ -645,11 +646,12 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
 
   function filter() {
     win.clearTimeout(timer);
+    win.clearTimeout(meaningTimer);
     const query = input.value.trim();
     const current = ++generation;
     active = -1;
     limit = 80;
-    results = null;
+    results = alike = null;
     list.scrollTop = 0;
     draw();
     if (query.length < 2) return;
@@ -664,6 +666,15 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
       }
       draw();
     }, 240);
+    if (query.length < 3) return;
+    meaningTimer = win.setTimeout(async () => {
+      try {
+        const { refs } = await similar(select.value || "personal", query);
+        if (generation !== current) return;
+        alike = refs;
+        draw();
+      } catch { /* Tet is offline, older or still indexing. Word matches stand on their own. */ }
+    }, 700);
   }
 
   function highlight(node, text, query, searchText) {
@@ -701,9 +712,18 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
       const byTitle = query && terms.every(term => row.searchTitle.includes(term) || row.searchSource?.includes(term));
       const draft = (!query || byTitle || row.searchDraft.includes(query)) && row.draft;
       if (query && !byTitle && !draft && (matched.has(row) || !row.searchPreview.includes(query))) continue;
+      matched.add(row);
       yield { row, draft };
     }
     yield* messages;
+    let left = 5;
+    for (const ref of alike || []) {
+      const row = byThread.get(keyOf(ref));
+      if (!row || row.tet || row.hiddenHelper || matched.has(row)) continue;
+      matched.add(row);
+      yield { row, ref };
+      if (!--left) return;
+    }
   }
 
   function draw() {
@@ -718,7 +738,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     const pointed = list.querySelector(".pointed")?.dataset.key;
     const focused = list.contains(doc.activeElement) && doc.activeElement.dataset.key;
     let day, count = 0;
-    for (const { row, hit, key, draft } of matches(query)) {
+    for (const { row, hit, key, draft, ref } of matches(query)) {
       if (++count > limit) {
         const more = element("button", "sheet-more", pl ? "Pokaż więcej" : "Show more");
         more.onclick = () => { limit += 80; draw(); list.querySelectorAll(".sheet-row")[limit - 80]?.focus(); };
@@ -726,6 +746,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
         break;
       }
       const [group, time] = hit ? [pl ? "Wiadomości" : "Messages", ""] :
+        ref ? [pl ? "Podobne tematycznie" : "Similar in meaning", when(row.time)[1]] :
         query ? [title, when(row.time)[1]] : !row.time && !row.draft ? [pl ? "Pozostałe" : "Other", ""] : when(row.time);
       if (!(picking && row.tet) && day !== group) items.append(element("h2", "", day = group));
       if (row.private) {
@@ -791,7 +812,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
         if (b.disabled || !list.contains(b)) return;
         if (picking) return choose(row);
         hide(false);
-        try { await row.open(hit?.ref); } catch { onError(); }
+        try { await row.open(hit?.ref ?? ref); } catch { onError(); }
       };
       items.append(b);
     }

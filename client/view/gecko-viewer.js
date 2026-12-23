@@ -73,7 +73,6 @@ export function geckoViewer(send, ready, signIn) {
       port?.postMessage({ type: "pick", token: finish ? ++token : null });
     },
     refresh: () => port?.postMessage({ type: "refresh" }),
-    profile: (epoch, scope) => request(epoch, { op: "profile", scope }),
     refusePasskey: (epoch, id) => request(epoch, { op: "passkey", id, error: "NotAllowedError" }),
   };
 }

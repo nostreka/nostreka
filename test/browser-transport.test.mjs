@@ -51,10 +51,10 @@ function browser() {
   return { connect, jobs, tabs, saved };
 }
 
-// Real AES-GCM endpoints over in-memory links. Every connection is one owner device.
-async function attach(t, connect, device = random()) {
+// Real AES-GCM endpoints over in-memory links. Every connection is one device.
+async function attach(t, connect, device = random(), scope = "owner") {
   const grant = { id: random(), host: operator, device, service: "browser", secret: random(), mode: "control",
-    browser: { host: operator, device, scope: "owner", placement: "open", generation: 1 } };
+    browser: { host: operator, device, scope, placement: "open", generation: 1 } };
   grant.browser.route = grant.id;
   const host = {}, viewer = {};
   function start(link, peer, side) {
@@ -407,4 +407,67 @@ test("owner locale sync seeds once, updates on viewer open and skips old workers
   const legacy = await attach(t, legacyConnect, "desktop-a");
   assert.equal(await syncBrowserLocale(legacy, ["pl", "en-US", "en"], true), null);
   assert.equal(legacyCalls, 0);
+});
+
+// An agent must never keep, list or clear sign-ins, an older worker must not be asked, and the person's choice must keep the tab private and in their hands.
+test("kept sign-ins belong to the owner and need a worker that offers them", { timeout: 10000 }, async t => {
+  function fixture(keptSignIns) {
+    const sent = [], settings = { scope: "thread", revision: 0 };
+    const tab = { tab: "one", environment: "work", thread: "thread", peer: "agent", version: 1, generation: 1,
+      partition: "thread", controller: "executor", owner: null, private: false };
+    const connect = browserBroker({ id: "boot", hello: { settings, ...(keptSignIns && { keptSignIns }) }, async call(q) {
+      sent.push(q.op);
+      if (q.op === "catalog") return { meta: { catalog: { revision: 1, tabs: [{ ...tab }] } } };
+      if (q.op === "control") Object.assign(tab, { controller: "owner", owner: q.as.peer, private: q.private, generation: 2, version: 2 });
+      if (q.op === "settings") {
+        settings.scope = q.scope;
+        return { meta: { settings: { ...settings, revision: ++settings.revision } } };
+      }
+      if (q.op === "stay") {
+        Object.assign(tab, { partition: "shared", generation: 3, version: 3 });
+        return { meta: { record: { ...tab }, settings: { scope: "shared", revision: 1 } } };
+      }
+      return { meta: q.op === "control" ? { record: { ...tab } } : { sites: ["example.org"] } };
+    } });
+    return { connect, sent, settings };
+  }
+  const ops = ["stay", "signins", "signout", "signoutall"];
+  const admin = (service, method, args) => {
+    const app = workspace({ hosts: new Map(), native: true, emit() {} });
+    app.setBrowserHost(operator, service);
+    return app.browserAdmin(method, { host: operator, routeId: service.route.id, ...args });
+  };
+  for (const [offered, scope] of [[false, "owner"], [true, "executor"]]) {
+    const { connect, sent, settings } = fixture(offered);
+    const service = await attach(t, connect, random(), scope);
+    assert.equal(service.info.keptSignIns, undefined);
+    for (const op of ops) {
+      const { meta } = await service.client.call({ op, environment: "work", thread: "thread", tab: "one", worker: "boot", generation: 1, site: "example.org" });
+      assert.equal(meta.refused, "request");
+    }
+    if (scope === "owner") {
+      assert.deepEqual(await admin(service, "browserSignIns"), { available: false, kept: false });
+      // Logins shared before the update must not become impossible to stop sharing.
+      settings.scope = "shared";
+      assert.deepEqual(await admin(service, "browserSignIns"), { available: true, kept: true });
+      assert.deepEqual(await admin(service, "browserKeepSignIns", { keep: false }), { available: false, kept: false });
+      const { viewer } = await watch(t, service, "one");
+      await viewer.send({ type: "takeControl", private: true });
+      assert.equal((await viewer.read()).canStay, false);
+      await assert.rejects(viewer.send({ type: "stay" }), { status: 403 });
+    }
+    assert.ok(!sent.some(op => ops.includes(op)));
+  }
+
+  const { connect, sent } = fixture(true);
+  const service = await attach(t, connect);
+  const { viewer } = await watch(t, service, "one");
+  await assert.rejects(viewer.send({ type: "stay" }), { status: 403 });
+  await viewer.send({ type: "takeControl", private: true });
+  assert.equal((await viewer.read()).loginScope, "thread");
+  await viewer.send({ type: "stay" });
+  const { loginScope, newTabScope, controller, private: hidden } = await viewer.read();
+  assert.deepEqual([loginScope, newTabScope, controller, hidden], ["shared", "shared", "you", true]);
+  assert.deepEqual(await admin(service, "browserSignOut", { site: "example.org" }), { available: true, sites: ["example.org"], kept: true });
+  assert.ok(sent.includes("signout"));
 });

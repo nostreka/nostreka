@@ -112,7 +112,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     return browserHosts.get(id);
   }
   // Native Fleet settings only. This never goes through a conversation's call API.
-  async function browserAdmin(method, { host, routeId, tab, worker, generation, tabSet, liveTabs }) {
+  async function browserAdmin(method, { host, routeId, tab, worker, generation, tabSet, liveTabs, site, keep }) {
     const service = browserHosts.get(host);
     if (!service || service.route.id !== routeId || service.info.scope !== "owner")
       fail(403, "Browser access unavailable.");
@@ -122,6 +122,24 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       service.signal.throwIfAborted();
       if (meta.refused) fail(503, "Browser unavailable.");
       return meta;
+    }
+    if (["browserSignIns", "browserSignOut", "browserSignOutAll", "browserKeepSignIns"].includes(method)) {
+      const { keptSignIns } = service.info;
+      if (method === "browserKeepSignIns" && (keptSignIns || !keep)) {
+        const { settings } = await request({ op: "catalog" });
+        await request({ op: "settings", scope: keep ? "shared" : "thread", revision: settings.revision });
+      }
+      if (!keptSignIns) {
+        // An older Browser cannot list sites or sign out. Somebody who shares
+        // logins there must still be able to stop.
+        const { settings } = await request({ op: "catalog" });
+        const kept = settings.scope === "shared";
+        return { available: kept, kept };
+      }
+      const { sites } = await request(method === "browserSignOut" ? { op: "signout", site } :
+        { op: method === "browserSignOutAll" ? "signoutall" : "signins" });
+      const { settings } = await request({ op: "catalog" });
+      return { available: true, sites, kept: settings.scope === "shared" };
     }
     if (method === "browserCloseTab") {
       if (worker !== service.info.worker || !tab || !Number.isSafeInteger(generation))

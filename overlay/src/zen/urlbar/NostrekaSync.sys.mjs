@@ -1109,6 +1109,10 @@ class SidebarSync {
       case "restart": result = await broker("browserRestart", { ...args, tabSet: target.tabSet, liveTabs: target.liveTabs }); break;
       case "close": result = await broker("browserCloseTab", { ...args, tab: target.tab, worker: target.worker,
         generation: target.generation }); break;
+      case "signIns": result = await broker("browserSignIns", args); break;
+      case "signOut": result = await broker("browserSignOut", { ...args, site: target.site }); break;
+      case "signOutAll": result = await broker("browserSignOutAll", args); break;
+      case "keepSignIns": result = await broker("browserKeepSignIns", { ...args, keep: target.keep }); break;
       default: throw new Error("Invalid Browser action.");
     }
     if (!valid()) throw new Error("Browser access changed.");

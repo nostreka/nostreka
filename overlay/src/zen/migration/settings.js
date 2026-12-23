@@ -2372,6 +2372,25 @@ export function start() {
       } });
   }
 
+  let signInsKey, signInsSession;
+  async function renderSignIns() {
+    const fleet = signedIn() && !offline() && !Hosts.managed ? sync.fleet : null;
+    const browsers = shown !== "integrations" || !fleet ? [] : fleet.hosts
+      .filter(h => h.services.includes("browser")).map(({ id, name }) => ({ id, name }));
+    const key = JSON.stringify(browsers);
+    if (key === signInsKey) return;
+    signInsKey = key;
+    signInsSession?.abort();
+    signInsSession = new AbortController();
+    const signal = AbortSignal.any([controller.signal, signInsSession.signal]);
+    const root = get("signInList");
+    root.replaceChildren();
+    if (!browsers.length) return;
+    const { signIns } = await import("./sign-ins.js");
+    if (!signal.aborted) signIns(root, { browsers, signal,
+      call: (id, action, target) => sync.browserAdmin(sync.fleet, id, action, target) });
+  }
+
   let scheduledSession, scheduledKey;
   async function renderScheduledTasks() {
     if (shown !== "scheduled") {
@@ -2929,6 +2948,7 @@ export function start() {
     renderHomes();
     renderModels();
     renderIntegrations();
+    renderSignIns();
     renderLibrary();
     renderScheduledTasks();
     const warning = error || pollError || (sync.pairingError || sync.routeError
@@ -2953,7 +2973,7 @@ export function start() {
     get("account").open = false;
     if (!busy) error = "";
     clearSecrets();
-    if (panel === "integrations") integrationKey = undefined;
+    if (panel === "integrations") integrationKey = signInsKey = undefined;
     if (panel === "guidance") libraryTab(false);
     if (panel === "computer" || Object.hasOwn(managedPages, panel)) refreshLocal();
     update();

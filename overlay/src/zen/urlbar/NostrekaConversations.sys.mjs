@@ -656,15 +656,18 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     draw();
     if (query.length < 2) return;
     timer = win.setTimeout(async () => {
-      try {
-        const { hits, partial, truncated, missed } = await search(select.value || "personal", query);
-        if (generation !== current) return;
-        results = { hits, partial, truncated, missed };
-      } catch {
-        if (generation !== current) return;
-        results = { partial: true };
+      for (const wait of [false, true]) {
+        try {
+          const { hits, partial, truncated, missed } = await search(select.value || "personal", query, wait);
+          if (generation !== current) return;
+          results = { hits, partial, truncated, missed, waiting: !wait && partial };
+        } catch {
+          if (generation !== current) return;
+          results = { ...results, partial: true, waiting: false };
+        }
+        draw();
+        if (!results.waiting) return;
       }
-      draw();
     }, 240);
     if (query.length < 3) return;
     meaningTimer = win.setTimeout(async () => {
@@ -818,6 +821,9 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     }
     const pending = query.length >= 2 && !results;
     const note = pending ? (pl ? "Szukam w wiadomościach…" : "Searching messages…") :
+      results?.waiting ? (results.missed?.length
+        ? (pl ? `Czekam na: ${results.missed.join(", ")}…` : `Waiting for ${results.missed.join(", ")}…`)
+        : (pl ? "Szukam dalej…" : "Still searching…")) :
       results?.partial ? (results.missed?.length
         ? (pl ? `Nie udało się przeszukać: ${results.missed.join(", ")}.` : `Couldn’t search ${results.missed.join(", ")}.`)
         : (pl ? "Część historii jest niedostępna." : "Some history is unavailable.")) :

@@ -21,7 +21,7 @@ export async function storageRoute(snapshot, hostId, name, client, signal) {
 
 // Only for independent reads. Give slower hosts a short grace period after
 // the first reply. A failed host is never evidence of an empty result.
-export async function readHosts(hosts, read, signal, timeout = 9000) {
+export async function readHosts(hosts, read, signal, timeout = 9000, grace = 1500) {
   signal?.throwIfAborted();
   const stop = new AbortController();
   const done = Promise.withResolvers();
@@ -29,7 +29,7 @@ export async function readHosts(hosts, read, signal, timeout = 9000) {
   signal?.addEventListener("abort", done.resolve, { once: true });
   const pending = hosts.entries();
   const replies = [];
-  let grace;
+  let late;
   async function worker() {
     for (const [index, host] of pending) {
       if (stop.signal.aborted) return;
@@ -37,7 +37,7 @@ export async function readHosts(hosts, read, signal, timeout = 9000) {
         const reply = await read(host, stop.signal);
         if (stop.signal.aborted) return;
         replies[index] = reply;
-        grace ??= setTimeout(done.resolve, 1500);
+        late ??= setTimeout(done.resolve, grace);
       } catch { /* Missing replies are reported below. */ }
     }
   }
@@ -46,7 +46,7 @@ export async function readHosts(hosts, read, signal, timeout = 9000) {
   finally {
     stop.abort();
     clearTimeout(deadline);
-    clearTimeout(grace);
+    clearTimeout(late);
     signal?.removeEventListener("abort", done.resolve);
   }
   signal?.throwIfAborted();

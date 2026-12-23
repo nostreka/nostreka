@@ -159,7 +159,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
 
   // The host and the home can live on different computers. Ask each
   // current grant directly and discard replies from any replaced channel.
-  async function search({ query, spaceId, similar }, signal) {
+  async function search({ query, spaceId, similar, wait }, signal) {
     const nav = navigation();
     if (similar) {
       const home = nav.home && grants("tet").find(h => h.route.host === nav.split);
@@ -180,7 +180,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         if (error.status === 401 && host.request === request) revoke(host);
         throw error;
       }
-    }, signal);
+    }, signal, 9000, wait ? 9000 : 1500);
     signal?.throwIfAborted();
     const current = navigation();
     return searchResults(results, current, !!grants("tet").length, spaceId);

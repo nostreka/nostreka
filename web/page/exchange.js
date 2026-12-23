@@ -261,11 +261,15 @@ export function portalNavigation(executors, homes, names) {
     if (!a.open) return from;
     return to;
   };
+  // Until the home says where the thread is, a hidden Space it may be in keeps its title.
+  const hidden = move => !!move && !move.confirmed && (move.elsewhere ||
+    byId.get(move.from)?.visibleToOthers === false || byId.get(move.to)?.visibleToOthers === false);
   let assignments = rawAssignments;
   let history = rawHistory;
   if (moves?.size) {
     assignments = [...rawAssignments];
     for (const [id, move] of moves) {
+      if (move.elsewhere) continue;
       const spaceId = move.confirmed ? move.to : stricterId(move.from, move.to);
       const index = assignments.findIndex(entry => key(entry.ref) === id);
       if (index >= 0) assignments[index] = { ...assignments[index], spaceId };
@@ -276,7 +280,7 @@ export function portalNavigation(executors, homes, names) {
     }
     history = rawHistory.map(row => {
       const move = row.live && moves.get(key(row.live));
-      if (!move) return row;
+      if (!move || move.elsewhere) return row;
       return { ...row, spaceId: move.confirmed ? move.to : stricterId(move.from, move.to) };
     });
   }
@@ -313,8 +317,7 @@ export function portalNavigation(executors, homes, names) {
       const archive = imported.get(id);
       if (archive) continued.add(archive);
       const move = moves?.get(id);
-      const hide = !!move && !move.confirmed &&
-        (byId.get(move.from)?.visibleToOthers === false || byId.get(move.to)?.visibleToOthers === false);
+      const hide = hidden(move);
       add({ ...row, ...(archive && { originRef: archive.ref, title: archive.title }),
         hiddenHelper: home.nav.hiddenHelpers?.[id], spaceId: placement.has(id) ? placement.get(id) : "personal" }, hide);
     }
@@ -322,7 +325,8 @@ export function portalNavigation(executors, homes, names) {
   // Imported history is opened through the home, independently of live host grants.
   for (const row of history) {
     if (!["chatgpt", "backup"].includes(row.ref?.source) || row.isDocument || continued.has(row)) continue;
-    add({ environmentId: homeId, originRef: row.ref, title: row.title, date: row.createdAt, spaceId: row.spaceId, archived: true });
+    add({ environmentId: homeId, originRef: row.ref, title: row.title, date: row.createdAt, spaceId: row.spaceId, archived: true },
+      !!row.live && hidden(moves?.get(key(row.live))));
   }
   return { environments, threads, home: !!home, homeId, contact, split: home?.route.host, unread, notices,
     spaces, assignments, history, files, feeds, taskLinks, decisions, decisionsPartial, contactWaiting, contactPresence, waitingJobs, integrationActions, integrationSignIns,

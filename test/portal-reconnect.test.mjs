@@ -379,8 +379,9 @@ test("a pending navigation read does not restore the old Space after a move", { 
 
 // Catches an uncertain move (lost reply / 5xx) or a closed view aborting move and keeping the old placement.
 test("an uncertain or view-aborted move keeps stricter Space rules and does not abort in-flight move", { timeout: 10_000 }, async t => {
-  let moveHandler = null;
-  const { portal, tet, sent, open, call, refresh, known } = await placedPage(t, {
+  let moveHandler = null, holdNav = false;
+  const { portal, tet, nav, sent, open, call, refresh, known } = await placedPage(t, {
+    home: () => holdNav ? new Promise(() => {}) : nav,
     move(action, data) { return moveHandler ? moveHandler(action, data) : { readers: [], unavailable: [], preview: "p-" + data.to }; },
   });
   await known(true);
@@ -394,6 +395,7 @@ test("an uncertain or view-aborted move keeps stricter Space rules and does not 
   assert.equal(portal.navigation().threads.find(r => r.threadId === "open").title, "Title open");
 
   // 2) Lost reply (503 / 5xx): treated as the stricter of "open" and "secret".
+  holdNav = true;
   moveHandler = (action, data) => {
     if (action === "move") throw Object.assign(new Error("Gateway error"), { status: 502 });
     return { readers: [], unavailable: [], preview: "p-" + data.to };
@@ -409,6 +411,7 @@ test("an uncertain or view-aborted move keeps stricter Space rules and does not 
   assert.deepEqual(sent, []);
 
   // Bring Tet back online; fresh navigation clears the uncertain entry.
+  holdNav = false;
   tet.mode = "control";
   refresh();
   await known(true);
@@ -438,8 +441,7 @@ test("an uncertain or view-aborted move keeps stricter Space rules and does not 
 
 // Catches a refused retry erasing what an earlier move already changed, so the page trusts the old Space again.
 test("a refused retry keeps the outcome of the earlier move", { timeout: 10_000 }, async t => {
-  let answer = null;
-  let holdNav = false;
+  let answer = null, holdNav = false;
   const { portal, tet, nav, sent, open, call, refresh, known } = await placedPage(t, {
     home: () => holdNav ? new Promise(() => {}) : nav,
     move(action, data) {
@@ -448,40 +450,107 @@ test("a refused retry keeps the outcome of the earlier move", { timeout: 10_000 
     },
   });
   await known(true);
-  const row = id => portal.navigation().threads.find(r => r.threadId === id);
-  const retry = async (viewId, to, status) => {
-    await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: to } });
-    answer = status;
-    await assert.rejects(portal.post("call", { id: viewId, method: "move", params: { spaceId: to } }), { status });
-    answer = null;
-  };
-
-  // The first reply is lost, though the home may have moved the thread. The retry then finds it elsewhere.
-  const lost = await open("open");
-  await retry(lost, "secret", 502);
-  await retry(lost, "secret", 404);
-  assert.equal(row("open").title, undefined);
-
-  // The first move succeeds, but no new navigation has arrived when the next one is refused.
   holdNav = true;
-  const moved = await open("thread");
-  await portal.post("call", { id: moved, method: "previewMove", params: { spaceId: "secret" } });
-  await portal.post("call", { id: moved, method: "move", params: { spaceId: "secret" } });
-  await retry(moved, "open", 409);
-  assert.equal(row("thread").spaceId, "secret");
-
+  const viewId = await open("thread");
+  await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "secret" } });
+  await portal.post("call", { id: viewId, method: "move", params: { spaceId: "secret" } });
+  await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "open" } });
+  answer = 409;
+  await assert.rejects(portal.post("call", { id: viewId, method: "move", params: { spaceId: "open" } }), { status: 409 });
+  assert.equal(portal.navigation().threads.find(r => r.threadId === "thread").spaceId, "secret");
   tet.mode = "offline";
   refresh();
   await known(false);
-  await assert.rejects(call(lost), { status: 503 });
-  await assert.rejects(call(moved), { status: 503 });
+  await assert.rejects(call(viewId), { status: 503 });
   assert.deepEqual(sent, []);
+});
+
+// Catches the page trusting its old Space after the home said the thread is no longer there.
+test("a thread the home does not find where the page expects it stays closed until the home says where it is", { timeout: 10_000 }, async t => {
+  for (const refusedAction of ["previewMove", "move"]) {
+    let holdNav = false;
+    const { portal, tet, nav, sent, open, call, refresh, known } = await placedPage(t, {
+      home: () => holdNav ? new Promise(() => {}) : nav,
+      move(action, data) {
+        if (action === refusedAction) throw Object.assign(new Error("This source is unavailable here."), { status: 404 });
+        return { readers: [], unavailable: [], preview: "p-" + data.to };
+      },
+    });
+    await known(true);
+    const viewId = await open("open");
+    const row = () => portal.navigation().threads.find(r => r.threadId === "open");
+    // Another device moved it into a hidden Space. This page still believes in "open" and moves it on.
+    holdNav = true;
+    if (refusedAction === "move") await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "personal" } });
+    await assert.rejects(portal.post("call", { id: viewId, method: refusedAction, params: { spaceId: "personal" } }), { status: 404 });
+    assert.equal(row().title, undefined);
+    await call(viewId);
+    assert.deepEqual(sent.splice(0), [["send", "open", true]]);
+    tet.mode = "offline";
+    refresh();
+    await known(false);
+    await assert.rejects(call(viewId), { status: 503 });
+    assert.deepEqual(sent, []);
+
+    nav.assignments = nav.assignments.map(a => a.ref.threadId === "open" ? { ...a, spaceId: "closed" } : a);
+    holdNav = false;
+    tet.mode = "control";
+    refresh();
+    await known(true);
+    assert.equal(row().spaceId, "closed");
+    assert.equal(row().title, "Title open");
+  }
+});
+
+// Catches the late failure of one move hiding the result of a newer move of the same thread.
+test("a newer move of a thread wins over an older one that fails later", { timeout: 10_000 }, async t => {
+  const first = Promise.withResolvers();
+  let moving = false;
+  const { portal, nav, open, known } = await placedPage(t, {
+    home: () => moving ? new Promise(() => {}) : nav,
+    move(action, data) {
+      if (action === "move" && data.to === "closed") return first.promise;
+      return { readers: [], unavailable: [], preview: "p-" + data.to };
+    },
+  });
+  await known(true);
+  moving = true;
+  const one = await open("open"), two = await open("open");
+  const older = portal.post("call", { id: one, method: "move", params: { spaceId: "closed", preview: "p" } });
+  await delay(5);
+  await portal.post("call", { id: two, method: "move", params: { spaceId: "secret", preview: "p" } });
+  first.reject(Object.assign(new Error("Gateway error"), { status: 502 }));
+  await assert.rejects(older, { status: 502 });
+  assert.equal(portal.navigation().threads.find(r => r.threadId === "open").spaceId, "secret");
+});
+
+// Catches a failed move leaving the thread restricted although the home is online and can say where it is.
+test("after a failed move the page asks the home where the thread is", { timeout: 10_000 }, async t => {
+  const { portal, open, known } = await placedPage(t, {
+    move(action, data) {
+      if (action === "move") throw Object.assign(new Error("Gateway error"), { status: 502 });
+      return { readers: [], unavailable: [], preview: "p-" + data.to };
+    },
+  });
+  await known(true);
+  const viewId = await open("open");
+  const title = () => portal.navigation().threads.find(r => r.threadId === "open").title;
+  await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "secret" } });
+  await assert.rejects(portal.post("call", { id: viewId, method: "move", params: { spaceId: "secret" } }), { status: 502 });
+  assert.equal(title(), undefined);
+  while (!title()) await delay(5);
 });
 
 // Catches a second Tet grant appearing during a move stopping known from updating and letting the old assignment win.
 test("a second Tet grant appearing during a move does not let the old known assignment win", { timeout: 10_000 }, async t => {
-  const gate = Promise.withResolvers();
-  const { portal, routes, tet, sent, open, call, refresh, known } = await placedPage(t, {
+  const gate = Promise.withResolvers(), reads = [];
+  let holdNav = false;
+  const { portal, routes, nav, sent, open, call, refresh, known } = await placedPage(t, {
+    home() {
+      if (!holdNav) return nav;
+      reads.push(Promise.withResolvers());
+      return reads.at(-1).promise;
+    },
     async move(action, data) {
       if (action === "move") await gate.promise;
       return { readers: [], unavailable: [], preview: "p-" + data.to };
@@ -493,12 +562,21 @@ test("a second Tet grant appearing during a move does not let the old known assi
   const moving = portal.post("call", { id: viewId, method: "move", params: { spaceId: "secret" } });
   await delay(10);
   // A second Tet grant appears while move is in flight.
+  holdNav = true;
   routes.push({ id: "grant-home-2", host: "home2", service: "tet", web: true, mode: "offline", expires: Date.now() + 60_000 });
   refresh();
   await delay(10);
   gate.resolve();
   await moving.catch(() => {});
   // Even with two Tet grants, the move into "secret" must exclude personal guidance and block sends.
+  await assert.rejects(call(viewId), { status: 503 });
+  assert.deepEqual(sent, []);
+
+  // The home confirms the move. Its answer must replace the old assignment although two homes are never listed together.
+  while (!reads.length) await delay(5);
+  nav.assignments = nav.assignments.map(a => a.ref.threadId === "open" ? { ...a, spaceId: "secret" } : a);
+  for (const read of reads) read.resolve(nav);
+  await delay(20);
   await assert.rejects(call(viewId), { status: 503 });
   assert.deepEqual(sent, []);
 });

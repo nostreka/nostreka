@@ -132,8 +132,12 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
 
   // Each home keeps what it last said about Spaces. That still decides which threads take messages while it is away.
   function navigation() {
-    const nav = portalNavigation(grants("host"), grants("tet"), names);
-    if (nav.home) grants("tet")[0].known = nav;
+    const executors = grants("host"), homes = grants("tet");
+    const nav = portalNavigation(executors, homes, names);
+    // Two homes are never listed together, but each still decides about the threads it placed.
+    for (const home of homes) {
+      if (home.nav?.home) home.known = homes.length === 1 ? nav : portalNavigation(executors, [home], names);
+    }
     return nav;
   }
 
@@ -155,7 +159,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       archived: !!(a.archived || b.archived),
     };
   }
+  // null: the thread is not where the page believed, and only the home can say where it is.
   function moveSpace(home, entry) {
+    if (entry.elsewhere) return null;
     const to = spaceFrom(home, entry.to);
     return entry.confirmed ? to : stricterSpace(spaceFrom(home, entry.from), to);
   }
@@ -168,8 +174,11 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const entry = home.moves?.get(key);
       if (entry) return moveSpace(home, entry);
     }
-    for (const { known, placed } of grants("tet")) {
-      const assigned = known?.assignments.find(({ ref }) => threadKey(ref) === key);
+    const assignment = home => home.known?.assignments.find(({ ref }) => threadKey(ref) === key);
+    // A home that placed the thread knows more than one that merely lists it.
+    const placing = home => !!assignment(home) || !!home.placed?.has(key);
+    for (const home of grants("tet").sort((a, b) => placing(b) - placing(a))) {
+      const { known, placed } = home, assigned = assignment(home);
       const id = assigned ? assigned.spaceId : placed?.get(key) ?? known?.threads.find(row => threadKey(row) === key)?.spaceId;
       const space = id && (known?.spaces.find(space => space.id === id) ?? (id === "personal" && { id }));
       if (space) return space;
@@ -182,7 +191,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     function blocked() {
       const [home, other] = grants("tet");
       if (!home || (!other && home.request && home.nav?.home)) return false;
-      const space = lastSpace(view) ?? view.space;
+      const last = lastSpace(view);
+      const space = last === undefined ? view.space : last;
       return !space || (space.id !== "personal" && (fork || !space.open));
     }
     for (const until = Date.now() + 5000; blocked() && Date.now() < until &&
@@ -300,18 +310,22 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         ...(method === "move" && { preview: preview ?? saved?.preview }),
       }, method === "move" ? signal : requestSignal);
     } catch (error) {
-      const refused = error.status >= 400 && error.status < 500 && request === home.request;
-      if (entry) {
-        if (refused) {
-          // This move changed nothing, but an earlier one may have.
-          if (home.moves.get(key) === entry) {
-            if (earlier) home.moves.set(key, earlier);
-            else home.moves.delete(key);
-          }
-        } else {
-          entry.settled = ++moveEpoch;
-        }
+      const answered = request === home.request;
+      const elsewhere = answered && error.status === 404;
+      if (elsewhere || (entry && !(answered && error.status >= 400 && error.status < 500))) {
+        // A lost reply may hide a finished move, and after a 404 the old Space is known to be wrong. Ask the home.
+        // A newer move of the same thread keeps its own entry.
+        const unsure = Object.assign(entry ?? { from: spaceId, to, confirmed: false }, { elsewhere, settled: ++moveEpoch });
+        if (!entry && home.moves?.get(key)?.settled !== null) (home.moves ??= new Map()).set(key, unsure);
+        movePreviews.delete(key);
         refresh();
+        if (answered) readNavigation(home);
+      } else if (entry && home.moves.get(key) === entry) {
+        // This move changed nothing, but an earlier one may have.
+        if (earlier) home.moves.set(key, earlier);
+        else home.moves.delete(key);
+        refresh();
+        if (earlier) readNavigation(home);
       }
       if (error.status === 503 || request !== home.request) throw tetOfflineMove();
       if (error.status === 410 || (error.status === 403 && /Unavailable through the Tet home/i.test(error.message))) {
@@ -332,7 +346,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     movePreviews.delete(key);
     entry.confirmed = true;
     entry.settled = ++moveEpoch;
-    (home.placed ??= new Map()).set(key, to);
+    home.placed?.delete(key);
     const targetSpace = spaceFrom(home, to);
     for (const openView of views.values()) {
       if (openView.environmentId === environmentId && (openView.parentThreadId || openView.threadId) === threadId) {
@@ -1019,6 +1033,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         for (const [key, entry] of host.moves) {
           if (entry.settled !== null && entry.settled <= startedAt) host.moves.delete(key);
         }
+        // Remember the answer now. The home can go away before the page lists it.
+        navigation();
       }
       reconcileMoves();
       host.delay = 500;

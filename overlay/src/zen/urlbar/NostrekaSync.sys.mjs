@@ -46,6 +46,7 @@ class SidebarSync {
   #instance;
   #changesPending = false;
   #collecting = false;
+  #deferredThreads = [];
   #stopping = false;
   #roster = [];
   #routes = [];
@@ -1158,6 +1159,13 @@ class SidebarSync {
     });
   }
 
+  // An idle thread may get its placement after the sidebar arrives, with no further sync changes.
+  refreshThreads(canOpen) {
+    if (!this.sharing || !this.#deferredThreads.some(canOpen)) return;
+    this.#dirty = true;
+    this.changed();
+  }
+
   changed() {
     if (!this.connected || this.#stopping || this.#collecting || this.status === "denied") return;
     this.#dirty = true;
@@ -1336,7 +1344,8 @@ class SidebarSync {
         for (const name of collections) this.#changes.add(name);
         return;
       }
-      const baseline = await apply(items, current, fresh);
+      this.#deferredThreads = [];
+      const baseline = await apply(items, current, fresh, this.#deferredThreads);
       for (const change of changes) await change();
       const local = { ...this.#local, items: baseline, revision: this.#latest.revision, places };
       if (local.revision !== this.#local.revision || !same(baseline, this.#local.items) ||

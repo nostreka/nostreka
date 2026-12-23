@@ -313,7 +313,7 @@ async function hasLocalEdit(id) {
   return false;
 }
 
-export async function apply(items, local, firstJoin = false) {
+export async function apply(items, local, firstJoin = false, deferred = []) {
   checkSidebar();
   const win = ZenWindowSync.firstSyncedWindow;
   if (!win) throw new Error("No normal window");
@@ -338,6 +338,11 @@ export async function apply(items, local, firstJoin = false) {
       const old = local[id]?.data;
       if (target) {
         if (old && !same(old.thread || old.file, target)) continue;
+        // Defer only new tabs here. Keep the shared record and any existing local editor intact.
+        if (data.thread && !old && !win.Nostreka.canAutoOpenThread(data.thread)) {
+          deferred.push(data.thread);
+          continue;
+        }
         if (data.thread) win.Nostreka.adoptThread(id, data.thread);
         data.url = win.Nostreka.sharedDestination(target);
         data.title = data.thread ? "Conversation" : "File";

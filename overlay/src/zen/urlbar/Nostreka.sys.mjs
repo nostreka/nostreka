@@ -1858,6 +1858,14 @@ function refreshWork(previous) {
   }
 }
 
+// Connect can send a tab from a browser that saw the worker but had no Tet catalog.
+// Use the receiving browser's placement for both ways a tab can appear on its own.
+export function canAutoOpenThread({ environmentId, threadId }) {
+  if (catalogPending || (!catalog && (selectedHome || sync.tetRouteId || sync.hasHomePin))) return false;
+  const key = JSON.stringify([environmentId, threadId]);
+  return !catalog?.hiddenHelpers?.[key] && (!catalog?.threadSpaces || !!catalog.threadSpaces[key]);
+}
+
 // A host can keep working through a browser restart or navigation away from the thread.
 function showWork(owner, thread) {
   if (
@@ -1878,9 +1886,7 @@ function showWork(owner, thread) {
       if (ownerOf(view) === owner && (view.threadId === thread.id || view.sending === thread.id)) return;
     }
   }
-  const key = JSON.stringify([owner.environmentId, thread.id]);
-  if (catalogPending || (!catalog && selectedHome) || catalog?.hiddenHelpers?.[key] ||
-      (catalog?.threadSpaces && !catalog.threadSpaces[key])) return;
+  if (!canAutoOpenThread({ environmentId: owner.environmentId, threadId: thread.id })) return;
   const win = Array.from(windows).find((w) => !w.closed);
   if (win) {
     const tab = win.gBrowser.addTrustedTab(placeholder, {
@@ -3859,6 +3865,7 @@ export function initWindow(win) {
         }
         catalogChanged();
         refreshWork(previous);
+        sync.refreshThreads(canAutoOpenThread);
       },
       homeRemoved,
       files: refreshFiles,

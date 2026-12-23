@@ -933,6 +933,34 @@ function shapeOf(item, size) {
   return item.shape.count;
 }
 
+// Linux keeps the words somebody selected last for the middle mouse button. An agent that selects
+// text must not replace the person's.
+const { clipboard } = Services;
+function selectedWords() {
+  if (!clipboard.isClipboardTypeSupported(clipboard.kSelectionClipboard)) return null;
+  const data = Cc["@mozilla.org/widget/transferable;1"].createInstance(Ci.nsITransferable);
+  data.init(null);
+  data.addDataFlavor("text/plain");
+  try {
+    clipboard.getData(data, clipboard.kSelectionClipboard);
+    const words = {};
+    data.getTransferData("text/plain", words);
+    return words.value.QueryInterface(Ci.nsISupportsString).data;
+  } catch {
+    return null;
+  }
+}
+async function keepSelectedWords(q, work) {
+  if (q.op !== "mouseDrag" && !(q.clickCount > 1) && !q.shift && q.key?.toLowerCase() !== "a") return work();
+  const words = selectedWords();
+  try {
+    return await work();
+  } finally {
+    if (words && selectedWords() !== words) Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper)
+      .copyStringToClipboard(words, clipboard.kSelectionClipboard);
+  }
+}
+
 async function operate(item, q) {
   const { page, actor: top } = item;
   if (page?.rev !== q.rev) return refused("changed");
@@ -1061,7 +1089,7 @@ async function pageCommand(item, q, deadline) {
     meta = q.rev === item.page?.rev
       ? await untilQuestion(browser, send(item, actor, { op: "scroll", rev: q.rev, y: q.y })) : refused("changed");
   } else if (["point", "mouseDrag", "hover", "wheel", "select", "key", "insert", "edit"].includes(q.op)) {
-    meta = await untilQuestion(browser, operate(item, q));
+    meta = await keepSelectedWords(q, () => untilQuestion(browser, operate(item, q)));
     // Part of a longer gesture has reached the page when its question stops the rest.
     if (meta.refused === "dialog" && (q.op === "mouseDrag" || q.clickCount > 1)) meta.outcome = "unknown";
   } else if (q.op === "resize") {

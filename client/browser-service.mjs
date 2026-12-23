@@ -10,8 +10,11 @@ async function lookup(service, descriptor, environment) {
   if (!meta.tabs) fail(503, "Remote browser unavailable.");
   const record = meta.tabs.find(row => row.browser === browser && row.worker === worker &&
     row.environment === environment && row.peer === peer && row.thread === thread && row.tab === tab);
-  if (!record) fail(410, "This remote tab is no longer available.");
-  return { record, settings: meta.settings };
+  const present = id => meta.tabs.some(row => row.worker === worker && row.tab === id);
+  if (!record) throw Object.assign(new Error("This remote tab is no longer available."),
+    { status: 410, finished: meta.closed?.includes(tab), present });
+  const children = meta.tabs.filter(row => row.worker === worker && row.opener === tab);
+  return { record, children, settings: meta.settings };
 }
 
 // Seed on connect only when unset; update on viewer open when this desktop differs.
@@ -57,7 +60,8 @@ const backlog = 8 * 1024 * 1024;
 // Adapt the direct Browser channel to the existing sandboxed Gecko viewer.
 // There is no capture timer. Only a mounted viewer requests a patch.
 export async function remoteViewer(service, descriptor, environment, signal, languages) {
-  let { record, settings } = await lookup(service, descriptor, environment);
+  let { record, children, settings } = await lookup(service, descriptor, environment);
+  const seen = new Set(children.map(row => row.tab));
   void syncBrowserLocale(service, languages, true).catch(() => {});
   const { client, route } = service;
   const { tab, worker } = descriptor;
@@ -107,18 +111,34 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
         dirty = repeat = false;
         const next = await lookup(service, descriptor, environment);
         apply(next.record, next.settings, answer);
+        announce(next.children);
       }
-    } catch (error) { end(error.status === 410 ? 4404 : lost()); }
+    } catch (error) {
+      // A sign-in window that closed itself leads back to the page behind it.
+      const { opener } = record;
+      if (error.finished && opener && error.present(opener)) end(4405, { opener });
+      else end(error.status === 410 ? 4404 : lost());
+    }
     finally { refreshing = false; }
   }
+  // Tell the view about tabs its page has opened since the view began.
+  function announce(rows) {
+    for (const { tab: tabId, front } of rows) {
+      if (seen.has(tabId)) continue;
+      seen.add(tabId);
+      if (terminal || !mine()) continue;
+      frames.push({ type: "opened", tabId, front: front === true });
+      waiting?.resolve();
+    }
+  }
   const unsubscribe = client.subscribe(() => void refresh(false));
-  function end(code) {
+  function end(code, details) {
     if (terminal) return;
     unsubscribe();
     signal.removeEventListener("abort", close);
     service.signal.removeEventListener("abort", drop);
     frames.length = bytes = 0;
-    terminal = { type: "closed", code };
+    terminal = { type: "closed", code, ...details };
     waiting?.resolve();
     release();
   }

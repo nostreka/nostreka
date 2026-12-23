@@ -1294,6 +1294,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
         break;
       case "threadMediaOpen": case "threadMediaSend": case "threadMediaRead":
       case "threadMediaClose": case "threadSessionClose": case "threadSessionReopen": case "remoteSignIn":
+      case "threadTabOpened":
         if (!["preview", "device"].includes(view.threadTab.kind)) throw new Error("Inactive media");
         break;
       default: throw new Error("Read-only thread tab");
@@ -1324,7 +1325,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return result;
     }
     case "threadMediaSend": case "threadMediaRead": case "threadMediaClose": case "threadSessionClose":
-    case "threadSessionReopen":
+    case "threadSessionReopen": case "threadTabOpened":
       return call(method, params);
     case "visit":
       // Rewinding the read marker also makes the visible transcript report a visit.

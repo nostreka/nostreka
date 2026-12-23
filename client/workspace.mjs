@@ -620,6 +620,11 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       return saved.tab;
   }
 
+  // A thread outside a project works in a scratch folder. Older hosts cannot search.
+  function canSearchFiles(v) {
+    return !!(threadRead(v) && v.live.projectId && hosts.get(v.environmentId)?.config?.environment.capabilities.threadFileSearch);
+  }
+
   // Tet's conversation keeps none of this. Only the thread's owner can change it.
   function statusView(v, host, owner, chosen) {
     const { limit, context, goal } = v.live;
@@ -684,7 +689,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       ...live, ...v.panel, inspectable: inspectable || connectedTab, workLog: inspectable ? live.workLog : undefined, canFork: owner,
       pullRequests: v.mode === "thread" && !v.threadTab ? current?.pullRequests : undefined,
       threadTabs, threadTab: v.threadTab, parentThreadId: v.parentThreadId, nativeTabs: !!native, jobThreads: jobThreads || undefined,
-      readRevision: threadRead(v)?.revision,
+      readRevision: threadRead(v)?.revision, fileSearch: canSearchFiles(v) || undefined,
       matters,
       helper: direct(v) && !homeOffline ? catalog?.assignments.find(a => a.spaceId === spaceId && same(a.ref, v.ref))?.helper : undefined,
       integrationActions: v.mode === "tet" && catalog?.contact && !homeOffline ?
@@ -1950,7 +1955,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       }
       case "readThreadResource": {
         const read = threadRead(v);
-        const { kind, revision, path, locationId, rangeId } = params;
+        const { kind, revision, path, locationId, rangeId, query } = params;
         if (!read || read.revision !== revision || read.threadId !== params.threadId) fail(403, "File access unavailable.");
         const input = { kind, threadId: read.threadId };
         if (["file", "image", "download"].includes(kind) || (kind === "diff" && path !== undefined)) {
@@ -1966,8 +1971,19 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
             fail(400, "Invalid Git selection.");
           }
           Object.assign(input, { locationId, rangeId });
+        } else if (kind === "search") {
+          if (!canSearchFiles(v) || typeof query !== "string" || query.length > 256) fail(400, "Invalid file search.");
+          input.query = query;
         } else if (!["file", "download", "changes"].includes(kind)) fail(400, "Unknown request.");
-        const signal = transfer?.signal ? AbortSignal.any([transfer.signal, read.signal]) : read.signal;
+        const signals = [read.signal];
+        if (transfer?.signal) signals.push(transfer.signal);
+        if (kind === "search") {
+          // Only the last key matters, and the host should stop working for the others.
+          v.fileSearch?.abort();
+          v.fileSearch = new AbortController();
+          signals.push(v.fileSearch.signal);
+        }
+        const signal = AbortSignal.any(signals);
         let value = await read.host.readThreadResource(input, signal);
         signal.throwIfAborted();
         if (value.kind === "download") {

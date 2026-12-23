@@ -15,11 +15,11 @@ function detectComposerTrigger(editor) {
   let start = cursor;
   while (start > 0 && !/\s/.test(text[start - 1])) start--;
   const kind = text[start];
-  if (!["/", "$"].includes(kind) || cursor === start || editor.isActive("code")) return null;
+  if (!["/", "$", "@"].includes(kind) || cursor === start || editor.isActive("code")) return null;
   // Look beyond the caret too, so editing the first segment of a path never opens the menu.
   let end = cursor;
   while (end < text.length && !/\s/.test(text[end])) end++;
-  if (/[/\\]/.test(text.slice(start + 1, end))) return null;
+  if (kind !== "@" && /[/\\]/.test(text.slice(start + 1, end))) return null;
   // $5 is a price and $HOME a shell variable.
   if (kind === "$" && /^[\dA-Z]/.test(text.slice(start + 1, end))) return null;
   return { kind, rangeStart: $from.start() + start, rangeEnd: $from.pos, query: text.slice(start + 1, cursor) };
@@ -27,7 +27,7 @@ function detectComposerTrigger(editor) {
 
 const sameTrigger = (a, b) => a && b && a.rangeStart === b.rangeStart;
 
-export function useComposerCommandMenu(editor, commands, onOpen) {
+export function useComposerCommandMenu(editor, commands, onTrigger) {
   const listId = useId();
   const [trigger, setTrigger] = useState(null);
   const [highlighted, highlight] = useState(null);
@@ -39,8 +39,11 @@ export function useComposerCommandMenu(editor, commands, onOpen) {
 
   function activate(next) {
     if (!next && !active.current) return;
-    if (next && !sameTrigger(active.current, next)) onOpen?.();
-    if (!sameTrigger(active.current, next) || active.current.query !== next.query) highlight(null);
+    const opened = !sameTrigger(active.current, next);
+    if (opened || active.current.query !== next.query) {
+      highlight(null);
+      onTrigger?.(next, opened);
+    }
     active.current = next;
     setTrigger(next);
   }
@@ -60,6 +63,10 @@ export function useComposerCommandMenu(editor, commands, onOpen) {
     if (!sameTrigger(active.current, current) || current.query !== active.current.query) return;
     activate(null);
     const range = { from: current.rangeStart, to: current.rangeEnd };
+    if (item.file) {
+      // As text, never as HTML or Markdown: a file name can hold either.
+      return editor.chain().focus().command(({ tr }) => !!tr.insertText(item.mention + " ", range.from, range.to)).run();
+    }
     if (item.skill) return editor.chain().focus().insertContentAt(range, item.key + " ").run();
     editor.commands.deleteRange(range);
     item.run();
@@ -96,12 +103,12 @@ export function useComposerCommandMenu(editor, commands, onOpen) {
   }, [editor, listId, selected?.key]);
 
   const menu = selected && <div data-composer-command-drawer="true" data-composer-banner-surface="attached">
-    <div id={listId} role="listbox" aria-label={t("Commands", "Polecenia")}>
+    <div id={listId} role="listbox" aria-label={trigger.kind === "@" ? t("Files", "Pliki") : t("Commands", "Polecenia")}>
       {items.map(item => <div key={item.key} role="option" id={optionId(item.key)}
         aria-selected={item === selected} data-composer-item-id={item.key}
         onMouseMove={() => highlight(item.key)} onMouseDown={event => event.preventDefault()}
         onClick={() => select(item)}>
-        <span className="truncate">{item.key}</span>
+        <span className="truncate">{item.label ?? item.key}</span>
         <span className="truncate" title={item.description}>{item.description}</span>
       </div>)}
     </div>

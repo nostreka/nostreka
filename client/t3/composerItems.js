@@ -5,8 +5,13 @@ import { normalizeSearchQuery, scoreQueryMatch } from "./searchRanking.ts";
 
 // A slash offers commands and then skills. A dollar, which is how a message names a skill, offers only those.
 export function searchComposerItems(items, { kind, query }) {
+  // The host matches and orders the files. Until it answers for this query, keep only what clearly still fits,
+  // so Enter never picks a file for text that names something else.
+  if (kind === "@") {
+    return items.filter(item => item.file && (item.query === query || item.key.toLowerCase().includes(query.toLowerCase())));
+  }
   const normalized = normalizeSearchQuery(query);
-  const offered = items.filter(item => item.skill || kind === "/")
+  const offered = items.filter(item => !item.file && (item.skill || kind === "/"))
     .map(item => ({ ...item, key: (item.skill ? "$" : "/") + item.command }));
   if (!normalized) return offered;
   // Dollars also start prices and variables, so there Enter must not pick a loose match.

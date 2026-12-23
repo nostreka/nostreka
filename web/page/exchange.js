@@ -242,6 +242,13 @@ export function excludesPersonalGuidance(nav, { environmentId, threadId, spaceId
   return !space || space.archived === true || space.seesOthers === false;
 }
 
+// The person's computers that can transcribe for Tet now. The one that did it last stays first.
+export function dictationHosts(executors, last) {
+  return executors.flatMap(host => (host.request && host.nav?.environments || []).filter(row => row.ready && row.dictation)
+    .map(row => ({ environmentId: row.environmentId, operator: host.route.host, name: row.name })))
+    .sort((a, b) => Number(b.environmentId === last) - Number(a.environmentId === last));
+}
+
 // Build from the current grants every time. Never attach home metadata to a cached host listing.
 export function portalNavigation(executors, homes, names) {
   const home = homes.length === 1 && homes[0].nav?.home ? homes[0] : null;

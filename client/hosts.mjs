@@ -18,6 +18,8 @@ import { answerText } from "./transcript.mjs";
 import { connectHost, fail, online } from "../shared/seszat.mjs";
 
 const time = value => Date.parse(value?.toJSON?.() ?? value) || 0;
+// Whether this computer transcribes for this person now: it is theirs, and they chose what it uses.
+const dictates = ({ dictation, config }) => !!(dictation && config?.environment.capabilities.dictationChoice && config.settings.dictationEngine);
 export const viewer = host => host.person?.subject === host.environmentOwnerSubject ? null : host.person?.subject;
 
 // Outlives individual connections() pools so per-channel web workspaces and desktop
@@ -223,6 +225,11 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
       if (signal.aborted) return;
       if (settings) host.operate = !!session && sessionGrantsScope(session, AuthOrchestrationOperateScope);
       host.config = config;
+      if (host.dictates !== dictates(host)) {
+        host.dictates = dictates(host);
+        // Other pages learn it from the web navigation.
+        if (!native) emit("delta", { environmentId: host.environmentId, threads: [], removed: [], projects: host.projects });
+      }
       changed(host, []);
       // Settings mark Providers while an agent the person turned on cannot start without them.
       const signIn = config.providers.filter(p => p.enabled && p.installed && !p.applicationOnly && p.auth.status === "unauthenticated")
@@ -444,6 +451,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
       host.pools = undefined;
       if (!current.ready) {
         host.projectModels = null;
+        host.dictates = false;
         if (current.denied) {
           dropShellCache(environmentId);
           current.threads.clear();
@@ -464,6 +472,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
       host.deviceScreenshot = spec.deviceScreenshot ?? ((input, signal) => deviceScreenshot(spec, input, signal));
       // A remote host says itself whether it takes dictation from this person.
       host.dictation = spec.fetch ? spec.dictation : viewer(host) ? undefined : hostDictation(spec, host.client);
+      host.dictates = dictates(host);
       host.mediaAllowed = spec.readAllowed;
       const update = threads => {
         emit("delta", { environmentId, threads, removed: [], projects: host.projects });
@@ -553,6 +562,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
     host.onSnapshot = spec.onSnapshot;
     host.projects = resuming ? existing.projects : [];
     host.projectModels = resuming ? existing.projectModels : null;
+    host.dictates = resuming && existing.dictates;
     hosts.set(environmentId, host);
     // Managed profiles have no local grant record. Keep their saved drafts
     // separate across people, even when they use the same host and thread.

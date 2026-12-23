@@ -77,6 +77,7 @@ export function useDictation({ state, disabled, insert, focus }) {
   const [phase, setPhase] = useState({ name: "idle" });
   const [seconds, setSeconds] = useState(0);
   const [setup, setSetup] = useState(false);
+  const [voice, setVoice] = useState(null);
   const session = useRef(null);
   const live = useRef(null);
   live.current = { insert, focus };
@@ -106,6 +107,12 @@ export function useDictation({ state, disabled, insert, focus }) {
     }, 500);
     return () => clearInterval(timer);
   }, [phase.name]);
+  // Long enough to read once the text is in the draft.
+  useEffect(() => {
+    if (!voice || phase.name !== "idle") return;
+    const timer = setTimeout(() => setVoice(null), 10_000);
+    return () => clearTimeout(timer);
+  }, [voice, phase.name]);
   const active = ["starting", "listening", "transcribing"].includes(phase.name);
   useEffect(() => {
     if (!active) return;
@@ -124,25 +131,27 @@ export function useDictation({ state, disabled, insert, focus }) {
     const current = () => session.current === mine;
     setPhase({ name: "starting" });
     setSeconds(0);
+    setVoice(null);
     try {
-      const { engine, ready, downloaded, size, microphone } = await request("dictation");
+      const { engine, ready, downloaded, size, microphone, computer, environmentId, told } = await request("dictation");
       if (!current()) return;
       mine.engine = engine;
       if (!ready) {
-        if (state.computerSettings) {
+        if (state.computerSettings && !computer) {
           end();
           return void request("openDictationSettings");
         }
-        if (!web) {
+        if (!web && !computer) {
           end();
           return setSetup(true);
         }
         return end({ name: "notice", text: downloaded !== undefined ?
           t("The dictation model is still downloading: ", "Model do dyktowania jeszcze się pobiera: ") + Math.floor(downloaded / size * 100) + "%" :
-          t("Dictation isn’t set up on ", "Dyktowanie nie jest skonfigurowane na ") + state.host +
+          t("Dictation isn’t set up on ", "Dyktowanie nie jest skonfigurowane na ") + (computer ?? state.host) +
           t(". Choose how it works in Nostreka on a computer, under Settings → Dictation.",
             ". Wybierz sposób działania w Nostrece na komputerze: Ustawienia → Dyktowanie.") });
       }
+      if (computer && !told) setVoice(mine.voice = { computer, environmentId, engine });
       const samples = await record(microphone, mine.stop.signal, () => { if (current()) finish(); });
       if (!current()) return;
       mine.samples = samples;
@@ -155,6 +164,7 @@ export function useDictation({ state, disabled, insert, focus }) {
     const mine = session.current;
     if (!mine?.samples || mine.busy) return;
     mine.busy = true;
+    if (mine.voice) request("dictationTold", mine.voice).catch(() => {});
     setPhase({ name: "transcribing" });
     try {
       mine.audio ??= await mine.samples();
@@ -183,7 +193,7 @@ export function useDictation({ state, disabled, insert, focus }) {
       // Starting again while a failed recording waits would lose it.
       return phase.name === "failed" ? finish() : start();
     }}>{listening ? <Square aria-hidden="true" /> : <Mic aria-hidden="true" />}</button>;
-  const strip = phase.name !== "idle" && <div className={"row dictation-strip " + phase.name}>
+  const strip = <>{phase.name !== "idle" && <div className={"row dictation-strip " + phase.name}>
     {listening ? <i aria-hidden="true" /> : active && <LoaderCircle aria-hidden="true" />}
     <span className="grow" role={phase.name === "failed" || phase.name === "notice" ? "alert" : "status"}>{
       phase.name === "starting" ? t("Starting…", "Uruchamiam…") : listening ? t("Listening…", "Słucham…") :
@@ -192,7 +202,14 @@ export function useDictation({ state, disabled, insert, focus }) {
     {phase.name === "failed" && <Tool icon={RotateCcw} label={t("Try again", "Spróbuj ponownie")} action={finish}>{t("Try again", "Spróbuj ponownie")}</Tool>}
     <Tool icon={X} label={phase.name === "notice" ? t("Dismiss", "Zamknij") : phase.name === "failed" ? t("Discard the recording", "Odrzuć nagranie") :
       t("Cancel dictation (Esc)", "Anuluj dyktowanie (Esc)")} action={cancel} />
-  </div>;
+  </div>}
+    {voice && <div className="row dictation-strip" role="status">
+      <span className="grow">{voice.computer + (serviceName(voice.engine) ?
+        t(" transcribes this with ", " zamienia to na tekst przez ") + serviceName(voice.engine) :
+        t(" transcribes this with its local model", " zamienia to na tekst lokalnym modelem")) +
+        t(". Change it in Settings → Dictation.", ". Zmienisz to w Ustawieniach → Dyktowanie.")}</span>
+      <Tool icon={X} label={t("Dismiss", "Zamknij")} action={() => setVoice(null)} />
+    </div>}</>;
   const panel = setup && <Setup close={() => { setSetup(false); focus(); }}
     ready={() => { setSetup(false); setPhase({ name: "notice", text: t("Dictation is ready. Press the microphone and speak.",
       "Dyktowanie gotowe. Naciśnij mikrofon i mów.") }); }} />;

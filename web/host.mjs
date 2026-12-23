@@ -121,7 +121,8 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
     if (host.denied) continue;
     const { name, environmentId, ready } = host;
     const projects = host.projects.filter(p => !p.archivedAt).map(({ id, title }) => ({ id, title }));
-    environments.push({ name, environmentId, ready, projects, ...(host.peerStatus && { peerStatus: host.peerStatus }) });
+    environments.push({ name, environmentId, ready, projects, ...(host.peerStatus && { peerStatus: host.peerStatus }),
+      ...(host.dictates && { dictation: true }) });
     if (hasHome && !home) continue;
     const linked = new Set(history.filter(row => row.live?.environmentId === environmentId).map(row => row.live.threadId));
     if (catalog?.contact?.environmentId === environmentId) linked.add(catalog.contact.threadId);
@@ -464,7 +465,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       case "threadDeviceOpen": case "threadSessionClose": case "threadSessionReopen": case "threadTabOpened":
         return call(method, params);
       case "dictation": case "dictate":
-        if (!host?.dictation) fail(403, "Dictation is unavailable.");
+        if (!v.state.dictation) fail(403, "Dictation is unavailable.");
         return call(method, params);
       case "readThreadResource":
         if (!host?.readThreadResource) fail(403, "File access unavailable.");

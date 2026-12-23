@@ -11,23 +11,132 @@
   src: url("SchibstedGrotesk-Latin.woff2") format("woff2");
   font-weight: 400 900;
 }
-/* One width for every section, wide enough for the Fleet list. */
+/* Firefox's design tokens carry the look, so its own components and ours share it. Zen's theme sets
+   some of them with !important, so those need it here too. */
+#preferences-root {
+  --font-size-root: 14px;
+  --font-size-small: .9rem;
+  --font-size-heading-large: 1.12rem;
+  --font-weight-heading: 650;
+  --button-padding-inline: 14px;
+  --nostreka-heading: Schibsted, system-ui;
+  --nostreka-tint: color-mix(in srgb, var(--color-accent-primary) 11%, transparent);
+  /* A switch that is off stays 3:1 or more from every surface it sits on, in both themes. */
+  --nostreka-switch-off: #7b8498;
+  --nostreka-switch-on: light-dark(#245aea, #3f73f2);
+}
+/* High contrast keeps Firefox's own colors. */
+@media (forced-colors: none) and (prefers-contrast: no-preference) {
+  #preferences-root {
+    --color-accent-primary: light-dark(#245aea, #90b3ff) !important;
+    --color-accent-primary-hover: light-dark(#1d46a9, #b1caff) !important;
+    --color-accent-primary-active: light-dark(#163782, #cbdbff) !important;
+    --background-color-canvas: light-dark(#fff, #1c1e24);
+    --background-color-box: light-dark(#fff, #23262e);
+    --text-color: light-dark(#171b25, #f1f3f8);
+    --text-color-deemphasized: light-dark(#596276, #b0b7c5);
+    --border-color: light-dark(#d9dce3, #393c46);
+    --button-text-color: var(--text-color);
+    --button-border-color: light-dark(#c3c8d3, #4d515e) !important;
+    --button-background-color: var(--background-color-box) !important;
+    --button-background-color-hover: color-mix(in srgb, var(--text-color) 7%, var(--background-color-box)) !important;
+    --button-background-color-active: color-mix(in srgb, var(--text-color) 13%, var(--background-color-box)) !important;
+    --button-background-color-ghost-hover: color-mix(in srgb, currentColor 7%, transparent);
+    --button-background-color-ghost-active: color-mix(in srgb, currentColor 13%, transparent);
+    --button-text-color-primary: #fff !important;
+    --button-background-color-primary: #245aea !important;
+    --link-color: var(--color-accent-primary) !important;
+    --link-color-hover: var(--color-accent-primary-hover) !important;
+    --input-background-color: var(--background-color-box) !important;
+    --input-border-color: #8f8f9d !important;
+    --button-background-color-primary-hover: #1d46a9;
+    --button-background-color-primary-active: #163782;
+  }
+  moz-toggle {
+    --toggle-width: 36px;
+    --toggle-height: 21px;
+    --toggle-border-width: 0px;
+    --toggle-dot-margin: 3px;
+    --toggle-dot-transform-x: 15px;
+    --toggle-background-color: var(--nostreka-switch-off);
+    --toggle-background-color-hover: color-mix(in srgb, var(--nostreka-switch-off), black 12%);
+    --toggle-background-color-active: var(--toggle-background-color-hover);
+    --toggle-background-color-pressed: var(--nostreka-switch-on);
+    --toggle-background-color-pressed-hover: color-mix(in srgb, var(--nostreka-switch-on), black 12%);
+    --toggle-background-color-pressed-active: var(--toggle-background-color-pressed-hover);
+    --toggle-dot-background-color: #fff;
+    --toggle-dot-background-color-on-pressed: #fff;
+  }
+}
+
+/* The page: one width, titles, and what a section applies to */
 .pane-container { width: min(100%, 720px); }
-.nostreka-nav-heading { margin: var(--space-medium) var(--space-medium) var(--space-xxsmall); font-size: var(--font-size-small); color: var(--text-color-deemphasized); }
+moz-page-header, moz-fieldset.nostreka-rows::part(label) { font-family: var(--nostreka-heading); letter-spacing: -.02em; }
+setting-pane > section > moz-page-header { --font-size-heading-large: 1.8rem; }
+setting-pane:not([data-subpanel]) > section > moz-page-header::after {
+  content: var(--nostreka-scope-browser);
+  display: block;
+  margin-top: 4px;
+  font: var(--font-size-small)/1.5 system-ui;
+  letter-spacing: normal;
+  color: var(--text-color-deemphasized);
+}
+.scope p { margin: 4px 0 0; font-size: var(--font-size-small); color: var(--text-color-deemphasized); }
+
+/* Firefox's groups: a heading above one card of rows */
+moz-fieldset.nostreka-rows::part(inputs) {
+  gap: 0;
+  margin-top: 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--background-color-box);
+}
+moz-fieldset.nostreka-rows > setting-control:not([hidden]) { padding: 11px 14px; }
+moz-fieldset.nostreka-rows > setting-control:not([hidden]):not(:nth-child(1 of setting-control:not([hidden]))) { border-top: 1px solid var(--border-color); }
+/* A hidden message bar keeps its place in the page for screen readers. */
+moz-fieldset.nostreka-rows > setting-control[hidden] { margin: 0 !important; }
+/* A row that opens something is as wide as the card. */
+moz-fieldset.nostreka-rows > setting-control:not([hidden]):has(> :is(moz-box-button, moz-box-link, moz-box-item, moz-box-group)) { padding: 0; }
+moz-fieldset.nostreka-rows > setting-control > :is(moz-box-button, moz-box-link, moz-box-item) { --box-border: none; --box-padding: 11px 14px; }
+moz-fieldset.nostreka-rows > setting-control:first-child > :is(moz-box-button, moz-box-link) { --box-border-radius-start: 9px; }
+moz-fieldset.nostreka-rows > setting-control:last-child > :is(moz-box-button, moz-box-link) { --box-border-radius-end: 9px; }
+
+/* The list of sections */
+#categories {
+  --page-nav-button-background-color-selected: var(--nostreka-tint);
+  --page-nav-button-indicator-width: 0;
+  --page-nav-button-padding: 7px 10px;
+  --page-nav-button-gap: 2px;
+}
+.nostreka-nav-heading { margin: 12px 10px 3px; font-size: var(--font-size-small); font-weight: 600; color: var(--text-color-deemphasized); }
+/* Something in this section waits for the person. The button's title says what. */
+#categories > [data-attention] { position: relative; }
+#categories > [data-attention]::after {
+  content: "";
+  position: absolute;
+  inset: calc(50% - 4px) 10px auto auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: light-dark(#99600c, #f2bd6d);
+  pointer-events: none;
+}
+#categories > [data-attention]:dir(rtl)::after { inset-inline: 10px auto; }
+.nostreka-attention { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 @media (max-width: 950px) {
-  .nostreka-nav-heading { height: 1px; margin: var(--space-small) 0; background: var(--border-color); font-size: 0; }
+  .nostreka-nav-heading { height: 1px; margin: 8px 0; background: var(--border-color); font-size: 0; }
+  #categories > [data-attention]::after { inset: 4px 4px auto auto; }
 }
 @scope (.nostreka, #preferences-body > dialog) {
 :scope {
-  --blue: light-dark(#245aea, #90b3ff);
-  --line: light-dark(#d9dce3, #393c46);
-  --sub: light-dark(#596276, #b0b7c5);
+  --blue: var(--color-accent-primary);
+  --line: var(--border-color);
+  --sub: var(--text-color-deemphasized);
   --danger: light-dark(#b5283b, #ff96a2);
-  --tint: color-mix(in srgb, var(--blue) 10%, transparent);
+  --tint: var(--nostreka-tint);
   --hover: color-mix(in srgb, currentColor 6%, transparent);
-  color: light-dark(#171b25, #f1f3f8);
-  font: 14px/1.5 system-ui, sans-serif;
-  accent-color: #245aea;
+  color: var(--text-color);
+  font: 1rem/1.5 system-ui, sans-serif;
   overflow-wrap: anywhere;
 }
 :scope:not(dialog) { container-type: inline-size; margin-bottom: 40px; }
@@ -42,10 +151,10 @@ svg { flex: none; width: 18px; stroke: currentColor; fill: none; stroke-width: 1
 .chip[aria-pressed="true"] { background: var(--tint); color: var(--blue); font-weight: 650; }
 .chip { border-radius: 24px; font-size: 13px; }
 .chip[aria-pressed="true"] { border-color: color-mix(in srgb, var(--blue) 45%, transparent); }
-h1, h2, h3 { margin: 0; font: 650 18px/1.25 Schibsted, system-ui; letter-spacing: -.025em; }
-h1 { font-size: 27px; }
-:scope > h1 + .actions, :scope > h1 + p, header + section, #library, section { margin-top: 24px; }
-h3 { font-size: 16px; }
+h1, h2, h3 { margin: 0; font: var(--font-weight-heading) var(--font-size-heading-large)/1.25 var(--nostreka-heading); letter-spacing: -.02em; }
+h1 { font-size: 1.8rem; }
+:scope > .scope + *, header + .scope + section, #library, section { margin-top: 24px; }
+h3 { font-size: 1.05rem; }
 h2 + h3 { margin-top: 15px; }
 p, small, .muted, .load, .guidance-label { color: var(--sub); }
 p { margin: 6px 0 12px; }
@@ -53,37 +162,42 @@ small, .guidance-label { font-size: 12.5px; }
 small { display: block; }
 code, .phrase { display: block; font: 13px/1.6 ui-monospace, monospace; white-space: pre-wrap; margin: 6px 0; }
 p code { display: inline; }
-/* The page has its own spacing for controls and sections. */
+/* Buttons and fields are Firefox's. Only their place in a row is ours. */
 section { display: block; }
-button, input, select, textarea {
-  margin: 0;
-  min-width: 0;
-  min-height: 0;
-  max-width: 100%;
-  background: light-dark(white, #23262e);
-  font: inherit;
-  color: inherit;
-  border: 1px solid var(--line);
-  padding: 7px 12px;
-  border-radius: 8px;
-}
-select:not([size], [multiple]) { appearance: auto; background: light-dark(white, #23262e); font-weight: inherit; padding: 7px 12px; }
+button, input, select, textarea { margin: 0; min-width: 0; max-width: 100%; }
+button { padding: var(--button-padding-block) var(--button-padding-inline); }
+input, select, textarea { border: 1px solid var(--border-color-interactive); }
 button, select, summary, .choice, #servers label { cursor: pointer; }
-button { line-height: 1.4; font-weight: 500; }
-button:enabled:hover, summary:hover { background-color: var(--hover); }
+summary:hover { background-color: var(--hover); }
 button:disabled, input:disabled, button[aria-busy="true"] { opacity: .58; cursor: default; }
-button.primary { color: white; background: #245aea; border-color: transparent; }
-button.primary:enabled:hover { background: #1d46a9; }
 button.plain, button.accent, .tool { background: transparent; border-color: transparent; }
 .plain, .accent, .tool { color: var(--blue); }
 .tool { display: inline-flex; padding: 7px; }
 button svg { vertical-align: middle; }
 button svg + span { margin-left: 4px; }
 .danger, .error, .warning, #notice { color: var(--danger); }
-:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+:focus-visible { outline: var(--focus-outline); outline-offset: var(--focus-outline-offset); }
 label { display: block; margin: 13px 0 5px; }
 input:not([type="checkbox"], [type="radio"]), textarea { width: 100%; display: block; }
 input[type="radio"], input[type="checkbox"] { width: 17px; height: 17px; flex: none; margin: 0; padding: 0; }
+input[role="switch"] {
+  appearance: none;
+  width: 36px;
+  height: 21px;
+  padding: 3px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--nostreka-switch-off);
+  cursor: pointer;
+}
+input[role="switch"]::before { content: ""; display: block; width: 15px; height: 15px; border-radius: 50%; background: #fff; }
+input[role="switch"]:checked { background: var(--nostreka-switch-on); }
+input[role="switch"]:checked::before { margin-inline-start: auto; }
+@media (prefers-reduced-motion: no-preference) { input[role="switch"] { transition: background-color .1s; } }
+@media (forced-colors: active) {
+  input[role="switch"] { appearance: auto; }
+  input[role="switch"]::before { display: none; }
+}
 input + button, label + button, details + button, #custom, #direct, #localPair, #linkHost { margin-top: 14px; }
 .actions, .row, #servers li, #providerList li { flex-wrap: wrap; }
 .row, #servers li, #providerList li { justify-content: space-between; }
@@ -91,15 +205,19 @@ input + button, label + button, details + button, #custom, #direct, #localPair, 
 .actions > *, #servers label, #homeChoice label { margin: 0; }
 .actions + p, p + .actions, #computerPair .row, #managementHosts, #providerList + p { margin-top: 12px; }
 .grow, #servers li > div { flex: 1 1 180px; }
-.box, .note { border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
-.note { background: var(--tint); border-color: color-mix(in srgb, var(--blue) 25%, transparent); }
+.box, .note { border: 1px solid var(--line); border-radius: 10px; padding: 16px; background: var(--background-color-box); }
+.note { background: linear-gradient(var(--tint), var(--tint)), var(--background-color-box); border-color: color-mix(in srgb, var(--blue) 25%, transparent); }
 .note + .note, #roster > p { margin-top: 15px; }
-dialog, dialog:scope { width: min(420px, calc(100vw - 32px)); padding: 22px; border: 1px solid var(--line); border-radius: 12px; background: light-dark(#fff, #1c1e24); color: light-dark(#171b25, #f1f3f8); }
+dialog, dialog:scope { width: min(420px, calc(100vw - 32px)); padding: 22px; border: 1px solid var(--line); border-radius: 12px; background: var(--background-color-box); color: var(--text-color); }
 dialog::backdrop, dialog:scope::backdrop { background: rgb(0 0 0 / .4); }
 dialog .actions, dialog:scope .actions { justify-content: flex-end; margin-top: 16px; }
-#status:not(:empty) { position: sticky; top: 6px; padding: 10px; background: light-dark(#f2f6ff, #252b3a); border-radius: 8px; z-index: 1; }
-ul { padding: 0; list-style: none; margin: 12px 0 0; border-top: 1px solid var(--line); }
-li, #guidanceSync > *, .guidance-source { padding: 14px 0; border-bottom: 1px solid var(--line); }
+/* Below the search bar, which stays on top while the page scrolls. A failed change must be visible anywhere. */
+#status:not(:empty) { position: sticky; top: calc(var(--page-space-block-start) + var(--button-min-height) + 16px); padding: 10px 14px; background: linear-gradient(var(--tint), var(--tint)), var(--background-color-box); border-radius: 8px; z-index: 1; }
+/* The same card of rows as in Firefox's groups */
+ul, .rows { padding: 0; list-style: none; margin: 8px 0 0; border: 1px solid var(--line); border-radius: 10px; background: var(--background-color-box); }
+li, .rows > * { padding: 11px 14px; }
+li + li, .rows > * + *:not(:empty) { border-top: 1px solid var(--line); }
+#guidanceSync > *, .guidance-source { padding: 14px 0; border-bottom: 1px solid var(--line); }
 summary { display: flex; align-items: center; gap: 9px; list-style: none; padding: 5px 0; border-radius: 5px; }
 summary::-webkit-details-marker { display: none; }
 summary::before {
@@ -137,10 +255,11 @@ details[open] > summary::before { transform: rotate(45deg); }
   grid-template-columns: 1fr 1fr 1.65fr;
   border: 1px solid var(--line);
   border-radius: 10px;
-  margin-top: 12px;
-  padding: 15px 0;
+  margin-top: 8px;
+  padding: 14px 0;
+  background: var(--background-color-box);
 }
-#serviceStatus > div { padding: 0 18px; }
+#serviceStatus > div { padding: 0 14px; }
 #serviceStatus > div + div { border-left: 1px solid var(--line); }
 #serviceStatus small { margin-top: 2px; }
 #serviceStatus small:last-child { display: flex; align-items: center; gap: 5px; font-weight: 550; margin-top: 6px; }
@@ -148,8 +267,8 @@ details[open] > summary::before { transform: rotate(45deg); }
 .working { color: light-dark(#128257, #64d9a8); }
 .unavailable, #missingHosts svg { color: light-dark(#99600c, #f2bd6d); }
 #devices li:has(details) { padding: 0; }
-#sessionList > details { margin-top: 12px; border-block: 1px solid var(--line); }
-#roster details[data-key] > summary { gap: 13px; padding: 13px 6px 13px 4px; }
+#sessionList > details { margin-top: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--background-color-box); }
+#roster details[data-key] > summary { gap: 13px; padding: 13px 14px; }
 #roster details[data-key] > summary::before { order: 1; margin-left: 4px; }
 #roster summary svg, #sessionList .row svg { color: var(--sub); }
 #roster .grow { flex: 1; }
@@ -173,7 +292,7 @@ details[open] > summary::before { transform: rotate(45deg); }
 .load progress::-webkit-progress-value { background: var(--blue); }
 .load progress::-moz-progress-bar { background: var(--blue); }
 .detail, #hostRoles { background: light-dark(#f6f7fa, #242730); }
-.detail { padding: 10px 18px; margin: 0 0 14px 34px; border-radius: 9px; }
+.detail { padding: 10px 18px; margin: 0 14px 14px 46px; border-radius: 9px; }
 .detail .row, #hostRoles .role-switch { padding: 9px 0; }
 .role-switch small:not([hidden]) { display: block; margin-top: 3px; font-weight: normal; }
 .detail .row > bdi, .detail .row > small { flex: 1 1 180px; }
@@ -188,26 +307,9 @@ details[open] > summary::before { transform: rotate(45deg); }
 #hostRoles > button { margin-top: 16px; }
 #homeChoice h2 { font: 600 14px/1.5 system-ui, sans-serif; letter-spacing: normal; }
 #chooseHome:disabled { display: none; }
-#devices li.row { padding: 8px 0; }
+#devices li.row { padding: 8px 14px; }
 #hostRoles .role-switch { border-bottom: 1px solid var(--line); }
 .role-switch { justify-content: space-between; margin: 0; padding: 12px 0; font-weight: 550; }
-.role-switch input[type=checkbox] {
-  appearance: none;
-  width: 35px;
-  height: 20px;
-  padding: 3px;
-  border: 0;
-  border-radius: 12px;
-  background: var(--sub);
-  cursor: pointer;
-}
-.role-switch input::before { content: ""; display: block; width: 14px; height: 14px; border-radius: 50%; background: white; }
-.role-switch input[type=checkbox]:checked { background: #245aea; }
-.role-switch input:checked::before { margin-left: auto; }
-@media (forced-colors: active) {
-  .role-switch input[type=checkbox] { appearance: auto; }
-  .role-switch input::before { display: none; }
-}
 .device-editor { align-items: flex-end; margin-top: 10px; }
 .device-editor select { display: block; }
 .device-editor input, .device-editor select { margin-top: 5px; }
@@ -252,7 +354,7 @@ fieldset { margin: 0; padding: 0; border: 0; }
   header { position: relative; }
   #account { position: static; }
   .popup { width: 100%; }
-  .detail { margin-left: 0; }
+  .detail { margin-left: 14px; }
   .load, #devices small { font-size: 12px; }
 }
 @container (max-width: 560px) {

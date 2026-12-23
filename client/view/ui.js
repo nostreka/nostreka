@@ -130,6 +130,7 @@ const hostErrors = {
   "No confirmation received. Check the thread before repeating this action.": unconfirmed,
   "No confirmation received. Check the conversation before repeating this action.": unconfirmed,
   "The action is unavailable. Try again.": "Nie udało się. Spróbuj ponownie.",
+  "Move this project's threads to another Space first.": "Najpierw przenieś wątki tego projektu do innego Space.",
   "Tet must be online to keep this thread in its Space.": "Tet musi być online, żeby wątek pozostał w swoim Space.",
 };
 export function hostError(message) {

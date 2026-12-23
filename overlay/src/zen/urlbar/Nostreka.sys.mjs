@@ -1263,7 +1263,9 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     }
     if (method.startsWith("spaceFiles") || ["projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method))
       return call(method, params);
-    if (method === "openSpace") return openSpace(win, spaceId, params.document);
+    // The page of a Space links to its projects.
+    if (method === "openSpace") return openSpace(win, view.threadTab ? spaceId : params.spaceId, params.document);
+    if (method === "newThread" && view.mode === "space") { await openDraft(win, "", {}, spaceId); return; }
     if (method !== "openLink" && method !== "openTask") throw new Error("Unavailable in project view");
   }
   if (view.attachmentId) throw new Error("Inactive file view");
@@ -2125,6 +2127,8 @@ const spaceAddress = id => "nostreka://space/" + id;
 // A host that just dropped keeps its last known state for a moment. See deferOffline.
 const away = owner => !owner?.ready && !owner?.offlineTimer;
 const listedSpace = id => catalog?.spaces.find(s => s.id === id);
+// Threads belong to Spaces, so one started from a project goes to the Space that holds it.
+const holder = id => listedSpace(id)?.parentId ?? id;
 
 function openSpace(win, spaceId, position) {
   const owner = homeHost();
@@ -2924,7 +2928,7 @@ async function openDraft(win, text = "", selection = {}, spaceId = "personal") {
   }
   if (!owner || owner.denied) return openSettings(win, "computer");
   const projectId = projectFor(owner)?.id ?? null;
-  return openView(win, { environmentId: owner.environmentId, projectId, spaceId,
+  return openView(win, { environmentId: owner.environmentId, projectId, spaceId: holder(spaceId),
     sourceId: selection.quote ? source.id : undefined, sealedDraft: protectLocal({ text, ...selection }) });
 }
 
@@ -3300,7 +3304,7 @@ function screenshotTargets(win, browser) {
   let destination = ownerOf(source);
   const allowed = owner => canDraft(owner) && accounts.has(owner) && accounts.get(owner) === owner.account &&
     (!destination || destination === owner) && (!source || ownerOf(source) === owner);
-  const spaces = () => catalog?.spaces.filter(s => !s.archived) || [{ id: "personal", name: "Personal" }];
+  const spaces = () => catalog?.spaces.filter(s => !s.archived && !s.parentId) || [{ id: "personal", name: "Personal" }];
 
   function list(spaceId) {
     const rows = [];
@@ -3414,7 +3418,7 @@ function screenshotTargets(win, browser) {
       },
     };
   }
-  return { list, attach, spaces, space: spaceOf(source || {}), page: !source };
+  return { list, attach, spaces, space: holder(spaceOf(source || {})), page: !source };
 }
 
 function addToDraft(tab, view, quote, source) {
@@ -4208,11 +4212,11 @@ export function initWindow(win) {
       clearThread: tab => clearThread(win, tab),
       hasHome: () => !!homeHost(),
       openSpaces: () => openSpaces(win, "personal", "spaces"),
-      space: () => spaceOf(viewFor(win.gBrowser.selectedTab) || {}),
+      space: () => holder(spaceOf(viewFor(win.gBrowser.selectedTab) || {})),
       shortcutSpace(browser) {
         if (browser !== win.gBrowser.selectedBrowser && browser !== panels.get(win)?.browser) return;
         const view = bound(browser)?.view;
-        if (view && !view.attachmentId && view.mode !== "spaces" && valid(sessions.get(view.id))) return spaceOf(view);
+        if (view && !view.attachmentId && view.mode !== "spaces" && valid(sessions.get(view.id))) return holder(spaceOf(view));
       },
       spaces: () => catalog?.spaces ?? [],
       decide: params => broker("resolveIntegrationAction", params),

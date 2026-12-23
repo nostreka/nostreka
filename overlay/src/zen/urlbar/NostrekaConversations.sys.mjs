@@ -550,7 +550,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
       showChoices(false);
       filterToggle.focus();
     };
-    choicesBox.replaceChildren(all, ...spaces().map(space => {
+    choicesBox.replaceChildren(all, ...spaces().filter(s => !s.parentId).map(space => {
       const check = element("input");
       check.type = "checkbox";
       check.checked = selected.has(space.id);
@@ -631,7 +631,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
   function refresh(id = select.value, preserve = false) {
     const pending = updateCount();
     const all = spaces();
-    const choices = all.length ? all.filter(s => !s.archived) : [{ id: "personal", name: "Personal" }];
+    const choices = all.length ? all.filter(s => !s.archived && !s.parentId) : [{ id: "personal", name: "Personal" }];
     if (sharing && choices.length > 1) choices.unshift({ id: "", name: pl ? "Wszystkie Spaces" : "All Spaces" });
     const byId = new Map(all.map(space => [space.id, space]));
     for (const id of selected) if (!byId.has(id)) selected.delete(id);
@@ -641,7 +641,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     filterToggle.setAttribute("aria-label", label);
     filterToggle.setAttribute("tooltiptext", label);
     filterToggle.setAttribute("aria-pressed", !!filtered);
-    filterToggle.hidden = !!picking || all.length < 2;
+    filterToggle.hidden = !!picking || all.filter(s => !s.parentId).length < 2;
     if (filterToggle.hidden) showChoices(false);
     if (select.length !== choices.length || choices.some((s, i) =>
         select.options[i].value !== s.id || select.options[i].textContent !== s.name)) {

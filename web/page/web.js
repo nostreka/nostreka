@@ -355,7 +355,7 @@ function marker(space) {
 }
 
 function chooseSpaces() {
-  const choices = nav.spaces.map(space => {
+  const choices = nav.spaces.filter(s => !s.parentId).map(space => {
     const check = Object.assign(el("input"), { type: "checkbox", checked: selectedSpaces.has(space.id) });
     check.onchange = () => {
       waiting = false;
@@ -399,7 +399,7 @@ function recent() {
     if (!listSignature) get("recent").replaceChildren();
     return;
   }
-  spaceFilter.hidden = nav.spaces.length < 2;
+  spaceFilter.hidden = nav.spaces.filter(s => !s.parentId).length < 2;
   if (!waiting) selectedActions.clear();
   clearTimeout(expiryTimer);
   const pending = waitingCount(nav.waiting, window, () => {
@@ -588,7 +588,7 @@ function showSearch(query) {
   const { id } = view;
   const thread = current.mode === "thread" && current.threadId && nav.threads.find(row =>
     row.environmentId === current.environmentId && row.threadId === (current.parentThreadId || current.threadId));
-  const spaceId = thread?.spaceId || current.spaceId || "personal";
+  const spaceId = thread?.spaceId || holder(current.spaceId) || "personal";
   // Navigation also refreshes on ordinary polls. Keep the results and keyboard focus then.
   const scope = JSON.stringify([id, view.route.grant, spaceId, current.accessRevision, nav.threads.length, waiting, [...selectedSpaces],
     nav.home, nav.homeId, nav.split, nav.contact?.threadId,
@@ -750,7 +750,11 @@ function saveDefaultHost(environmentId) {
   else localStorage.setItem(slot + ".defaultHost", environmentId);
 }
 
+// Threads belong to Spaces, so one started from a project goes to the Space that holds it.
+const holder = id => nav.spaces.find(s => s.id === id)?.parentId ?? id;
+
 function newConversation(spaceId) {
+  spaceId = holder(spaceId);
   if (!nav.environments.length) return dialog(t("Connect a computer", "Podłącz komputer"), el("p", "", executorHelp()));
   const id = defaultHost() || (nav.defaultEnvironmentId === undefined ?
     nav.environments.length === 1 && nav.environments[0].environmentId : nav.defaultEnvironmentId);
@@ -1724,7 +1728,7 @@ bind(async (method, params) => {
       window.open(url.href, "_blank", "noopener,noreferrer");
       return;
     }
-    case "newThread": return newConversation(nav.split ? undefined : params.spaceId);
+    case "newThread": return newConversation(params.spaceId);
     case "openHandoff": {
       if (current.handoff?.state !== "departed") throw uncertain();
       const { environmentId, threadId } = current.handoff;
@@ -1747,7 +1751,7 @@ bind(async (method, params) => {
       if (!nav.environments.some(h => h.environmentId === environmentId && h.ready))
         throw new Error(t("Computer offline.", "Komputer jest offline."));
       if (current.environmentId === environmentId) return;
-      const route = { environmentId, spaceId: nav.split ? undefined : current.spaceId };
+      const route = { environmentId, spaceId: nav.split ? active.route.spaceId : current.spaceId };
       portal?.target(route);
       const key = draftKey(route);
       publish({ type: "flushDraft" });

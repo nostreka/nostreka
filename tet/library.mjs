@@ -1029,7 +1029,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       found(from);
       if (ref) to = holder(to);
       check(!space(to).archived);
-      const gained = sql.all`SELECT id,name FROM lib_spaces WHERE id IN (
+      const gained = sql.all`SELECT id,name FROM lib_spaces WHERE parentId IS NULL AND id IN (
         SELECT reader FROM lib_access WHERE source=${to} EXCEPT SELECT reader FROM lib_access WHERE source=${from})`;
       const unavailable = new Map();
       if (isItem) {

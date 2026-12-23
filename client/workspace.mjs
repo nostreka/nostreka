@@ -635,6 +635,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       .toSorted((a, b) => a.closed - b.closed);
   }
 
+  // Projects with an open task that a thread took up, or one that waits for the person's decision.
+  function activeProjects() {
+    return [...new Set([...(catalog?.taskLinks ?? []).filter(task => !task.closed), ...(catalog?.decisions ?? [])].map(task => task.spaceId))];
+  }
+
   // An open native tab can outlive the work-host connection and its empty
   // first snapshot. Only reuse the descriptor already verified by Browser.
   function heldBrowser(v, host) {
@@ -703,7 +708,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (v.mode === "space") return {
       mode: v.mode, folder: v.section?.folder, fileList: v.section?.fileList, document: v.section?.name ? v.section : undefined, issue: v.section?.issue,
       threadTasks: Array.isArray(v.section?.threads) ? threadTasks(spaceId, v.section.threads) : undefined,
-      environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [],
+      environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [], activeProjects: activeProjects(),
       accessRevision, offline: !catalog || homeOffline, readOnly: readOnly(v), messages: [],
       canManageStorage: canManageStorage(v), storageTransport: homeOffline ? home?.transport() : undefined,
       localFiles: !!homeConfig?.socket && localOwner(hosts.get(catalog?.homeEnvironmentId), true) &&
@@ -777,6 +782,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       loading: v.contactOnly ? v.contactOffline === undefined : !!v.ref && (direct(v) || !!v.stream) && !modelSelection && !live.error,
       title: v.mode === "tet" ? "Tet" : host?.threads.get(v.ref?.threadId)?.title || v.prefix?.title || live.title || "New thread",
       host: host?.name || "Seszat", spaceId, spaces: catalog?.spaces ?? [personal],
+      activeProjects: v.mode === "spaces" ? activeProjects() : undefined,
       environmentId: v.environmentId, threadId: v.ref?.threadId ?? v.originRef?.threadId,
       projectId, project: host?.projects.find(p => p.id === projectId)?.title || (v.originRef?.source === "backup" ? "Nostreka" : archive ? "ChatGPT" : "No project"),
       contactOnly: v.contactOnly, guidanceTargets: guidanceTargets(v, host),

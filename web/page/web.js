@@ -1101,7 +1101,7 @@ function update(data, opening) {
     current.fileDraftGrant = view.route.grant;
     current.answerDrafts = view.answers;
     current.draftCursor = view.cursor;
-    if (opening) current.draft = draft();
+    if (opening || current.handoff?.state === "departed") current.draft = draft();
   }
   if (data.navigation) renderNav(data.navigation);
   else {

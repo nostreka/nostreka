@@ -164,7 +164,7 @@ function HandoffCard({ item, disabled, send }) {
     {machines.length ? <Choices label={t("Computer", "Komputer")} value={machine?.environmentId} disabled={disabled}
       rows={machines.map(row => ({ id: row.environmentId, label: row.label,
         reason: row.reason && (reasons[row.reasonCode] ?? cardError(row.reason)),
-        detail: row.detail && (reasons[row.reasonCode] ?? row.detail) }))}
+        detail: row.addProject ? reasons.project_missing : row.detail && (reasons[row.reasonCode] ?? row.detail) }))}
       onChange={id => { setPicked(id); setProject(""); }} /> : <p>{t("No linked computers.", "Brak połączonych komputerów.")}</p>}
     {!!machine?.projects?.length && <label className="secret-field"><span>{t("Project", "Projekt")}</span>
       <select value={projectId ?? ""} disabled={disabled} onChange={e => setProject(e.target.value)}>
@@ -214,9 +214,14 @@ export function HandoffNotice({ state }) {
   if (phase === "failed") return <p className="warning">{t(`Couldn’t move to ${label}. `, `Nie udało się przenieść wątku na ${label}. `)}
     {cardError(lastError)}{" "}{state.moveAction && <button className="accent" disabled={!!moveBlock(state)}
       onClick={() => openHandoff(state)}>{t("Try again", "Spróbuj ponownie")}</button>}</p>;
-  if (phase === "departed") return <p>{t(`This thread continues on ${label}. This copy is read-only.`,
+  const draft = state.draft;
+  if (phase === "departed") return <><p>{t(`This thread continues on ${label}. This copy is read-only.`,
     `Wątek jest teraz na komputerze ${label}. Ta kopia jest tylko do odczytu.`)}{" "}
-    <button className="accent" onClick={e => run(e.currentTarget, () => request("openHandoff"))}>{t("Open thread", "Otwórz wątek")}</button></p>;
+    <button className="accent" onClick={e => run(e.currentTarget, () => request("openHandoff"))}>{t("Open thread", "Otwórz wątek")}</button></p>
+    {(draft?.text || draft?.files?.length > 0 || draft?.quote) && <details>
+      <summary>{t("Saved draft", "Zapisany szkic")}</summary>
+      <p className="saved-draft">{[draft.quote, draft.text, ...draft.files?.map(f => f.name) ?? []].filter(Boolean).join("\n")}</p>
+    </details>}</>;
   return <p className="working">{phase === "pending" ?
     t(`Moving to ${label} after this turn. Send a message to keep the thread here.`,
       `Wątek trafi na ${label} po tej odpowiedzi. Wyślij wiadomość, żeby został tutaj.`) :

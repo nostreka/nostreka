@@ -180,6 +180,7 @@
 .secret-field { display: grid; gap: 4px; font-size: 13px; }
 .secret-field > .row { gap: 4px; }
 .masked { -webkit-text-security: disc; }
+.status .saved-draft { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .move-thread .approval-body { padding-inline: 0; overflow-wrap: anywhere; }
 .move-thread .approval-actions { margin-top: 6px; }
 .card-choices .row > span { display: grid; }

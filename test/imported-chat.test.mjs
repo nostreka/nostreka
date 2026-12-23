@@ -6,6 +6,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import { workspace } from "../build/seszat/client/workspace.mjs";
+import { reconcileHandoffs } from "../build/seszat/shared/transport.mjs";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
@@ -75,8 +76,8 @@ function workHost(t) {
     emit(type, { id, update }) { if (type === "view" && update.state) latest.set(id, update.state); },
     followThread(_, threadId, focus, update) {
       const messages = () => [...created.map(c => c.initialMessage), ...sent.map(([, m]) => m)].map(m => message(m, threadId));
-      setTimeout(() => update({ messages: messages(), requests: [], modelSelection: { instanceId: "codex", model: "example" } }), work.slow ? 15 : 0);
-      return { threadId, stop() {}, projection: () => null, older() {} };
+      setTimeout(() => update({ messages: messages(), requests: work.requests ?? [], modelSelection: { instanceId: "codex", model: "example" } }), work.slow ? 15 : 0);
+      return { threadId, stop() {}, projection: () => work.projection ?? null, older() {} };
     } });
   t.after(() => work.app.dispose());
   return work;
@@ -129,7 +130,7 @@ async function openPortal(t, { tet, work }) {
   }
   const source = readFileSync(new URL("../build/seszat/web/page/portal.js", import.meta.url), "utf8");
   const connectPortal = runInNewContext(source.replace(/^import .*$/gm, "").replace("export function", "function") + "\nconnectPortal",
-    { ...exchanges, binaryExchange: channel => channel.invoke, connectRoute, attachControl: async () => ({ close() {}, subscribe() {} }),
+    { ...exchanges, reconcileHandoffs, binaryExchange: channel => channel.invoke, connectRoute, attachControl: async () => ({ close() {}, subscribe() {} }),
       document: Object.assign(new EventTarget(), { hidden: false }), window, crypto, AbortController, AbortSignal, Blob,
       BroadcastChannel: class { close() {} }, isSecureContext: true, location: {}, setTimeout, clearTimeout, setInterval, clearInterval,
       localStorage: { getItem() {} }, defaultHost: () => null, forgetDevice() {}, t: en => en, button() {},
@@ -144,6 +145,38 @@ async function openPortal(t, { tet, work }) {
   const rearchive = id => { portal.navigation().spaces.find(space => space.id === id).archived = true; };
   return { portal, state, sealed: new Map(), rearchive };
 }
+
+// A split browser must reserve even when it answers an agent’s card and release the assignment if the source refuses.
+test("an agent’s move over Connect uses the home and the work host", async t => {
+  const { tet, lib, space } = importedHome(t, { isolated: true });
+  const work = workHost(t);
+  const { host } = work;
+  const thread = { id: "thread", title: "Work", activeRunId: "run" };
+  host.generation = 1;
+  const route = { environmentId: host.environmentId, threadId: thread.id, operator: "host" };
+  lib.assign({ source: "seszat", ...route }, space);
+  host.threads.set(thread.id, thread);
+  host.config.environment.capabilities = { peerLinks: true, threadHandoffReservation: true };
+  work.projection = { thread };
+  work.requests = [{ id: "card", kind: "handoff" }];
+  const starts = [];
+  host.client.rpc = async (method, input) => {
+    if (method === "threadHandoff.options") return { options: [] };
+    starts.push({ method, input, move: lib.handoffs()[0] });
+    throw Object.assign(new Error("Link expired"), { _tag: "ThreadHandoffError", reason: "refused" });
+  };
+  const { portal } = await openPortal(t, { tet, work });
+  const { value: { id } } = await portal.post("open", route, t.signal);
+  const params = { handoff: true, threadId: thread.id, requestId: "card", environmentId: "office" };
+  await assert.rejects(portal.post("call", { id, method: "respond", params }, t.signal), /Link expired/);
+  assert.equal(starts.length, 1);
+  const [{ method, input, move }] = starts;
+  assert.equal(method, "threadHandoff.start");
+  assert.deepEqual(input, { threadId: thread.id, turnItemId: "card", environmentId: "office",
+    handoffId: move.handoffId, excludePersonalGuidance: true });
+  assert.deepEqual(lib.handoffs(), []);
+  assert.equal(lib.spaceOf(move, { requireAssignment: true }), null);
+});
 
 // One browser tab running the page's own code for opening, drafts and sending. A reload keeps only what was sealed.
 function tab({ portal, sealed, state }) {

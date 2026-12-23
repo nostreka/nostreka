@@ -3,12 +3,13 @@
 // Only a live owner shell can settle a move. An offline destination, or a stale
 // source without the newly accepted move, proves nothing about its outcome.
 export function reconcileHandoffs(reservations, lookup, finish, pending) {
-  for (const move of reservations ?? []) {
+  for (const id of pending) if (!reservations.some(move => move.handoffId === id)) pending.delete(id);
+  for (const move of reservations) {
     const { handoffId, handoffFrom, environmentId, threadId } = move;
     const source = lookup(handoffFrom);
     const state = source?.handoff;
     const matches = state?.handoffId === handoffId && state.environmentId === environmentId;
-    const arrived = matches && state.state === "departed" && state.threadId === threadId || !!lookup(move)?.arrived;
+    const arrived = matches ? state.state === "departed" && state.threadId === threadId : !!lookup(move)?.arrived;
     if (!arrived) {
       if (matches && state.state !== "failed") { pending.add(handoffId); continue; }
       if (!source || (!matches && !pending.has(handoffId) && Date.now() < move.expires)) continue;

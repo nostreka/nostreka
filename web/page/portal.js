@@ -655,6 +655,12 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (error.status === 401 || (action === "poll" && error.status === 403)) revoke(host);
       if (!link || error.status !== 404) throw error;
     }
+    if (action === "call" && body.method === "respond" && body.params.reservation && value?.refused) {
+      const [home] = grants("tet");
+      const handoffFrom = { environmentId: view.environmentId, threadId: view.threadId };
+      await home?.request?.("finishHandoff", { ...body.params.reservation, handoffFrom, arrived: false }, signal).catch(() => {});
+      throw failure(409, value.refused);
+    }
     if (link && !value) {
       if (views.get(data.id) !== view) throw ended();
       const owner = executor(ref.environmentId);

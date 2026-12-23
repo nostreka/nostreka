@@ -758,6 +758,7 @@ function decorateState(entry, state) {
     state.separateThreadTab = !!view.separateThreadTab;
     return;
   }
+  if (state.handoff?.state === "departed") state.draft = publicDraft(view);
   if (state.localFiles) state.canOpenLocally = localDocument.test(state.document?.name);
   if (state.mode === "thread") {
     if (view.showCommands && state.backgroundCommands?.length) {

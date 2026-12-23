@@ -502,8 +502,22 @@ test("sync guidance route enforces scope filtering, authorize gating, dated offl
   await worker.ensureSynced(controller.signal);
   assert.ok((await worker.snapshot({ driver: "codex", signal: controller.signal })).rules.includes("Home edit while offline"));
 
+  // Catches a home restored to older rules that a computer refuses without anybody seeing it, or for good.
+  const synced = agent.hostSyncs()[0];
+  assert.equal(synced.refused, false);
+  workerStore.touchSyncedSnapshot({ routeId: "sync-route-1", homeEnvironmentId: "home", revision: agent.guidance("personal").revision + 5 });
+  assert.equal(await worker.ensureSynced(controller.signal), false);
+  assert.equal(await worker.ensureSynced(controller.signal), false);
+  assert.equal(agent.hostSyncs()[0].refused, true);
+  assert.ok(agent.hostSyncs()[0].at <= synced.at);
+  worker.setSyncRoute("sync-route-1", null, { removed: true });
+  worker.setSyncRoute("sync-route-2", { guidance: syncScope, request: grant });
+  assert.equal(await worker.ensureSynced(controller.signal), true);
+  assert.equal(agent.hostSyncs()[0].refused, false);
+  assert.equal(workerStore.cacheState().highestRevision, agent.guidance("personal").revision);
+
   worker.reconcileActiveRoutes([]);
-  assert.equal(workerStore.isRouteRetired("sync-route-1"), true);
+  assert.equal(workerStore.isRouteRetired("sync-route-2"), true);
   assert.equal(workerStore.cacheState().valid, false);
   assert.equal(worker.shouldRegister(), false);
   const afterRevoke = await worker.snapshot({ driver: "codex", signal: controller.signal });

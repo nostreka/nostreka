@@ -165,6 +165,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   // Never send this key in context or to a device. Session tokens can rotate.
   sql.run`INSERT OR IGNORE INTO tet_installation VALUES (1,${randomBytes(32).toString("hex")})`;
   const { installationKey } = sql.get`SELECT installationKey FROM tet_installation`;
+  const hostSyncs = new Map();
 
   const backgroundWork = createBackgroundWork(db, config.allowBackgroundInference);
   const pages = createPages(db, { home, hosts, lib, conversation, timeZone, now, changed, invalidateSession,
@@ -1779,8 +1780,16 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       }
       return gitSources.detach(params?.sourceId, { signal });
     },
-    syncSnapshot(s, { afterRevision, environmentId, hostName } = {}) {
+    // When each computer last took the rules. One that refused them says so, first right after asking.
+    hostSyncs: () => Array.from(hostSyncs, ([environmentId, { at, refused }]) => ({ environmentId, at, refused })),
+    syncSnapshot(s, { afterRevision, environmentId, hostName, refused } = {}) {
       const currentRev = skills.revision(s);
+      if (environmentId && typeof refused === "boolean") {
+        const last = hostSyncs.get(environmentId);
+        hostSyncs.set(environmentId, refused ? { at: last?.refused ? last.at : last?.previous, refused }
+          : { at: Date.now(), previous: last?.at, refused });
+        if (refused !== last?.refused) changed?.();
+      }
       if (Number.isSafeInteger(afterRevision) && afterRevision === currentRev) {
         return { unchanged: true, revision: currentRev };
       }

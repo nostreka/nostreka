@@ -944,7 +944,8 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         };
         return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, spaces, assignments, history, files,
           defaultStorageHostId: lib.spaceFiles?.getDefaultBinding().storageHostId,
-          canManageStorage: ownerRequest, guidanceSync: ownerRequest ? work.syncOptions() : undefined,
+          canManageStorage: ownerRequest, guidanceSync: ownerRequest && work.syncOptions()
+            ? { ...work.syncOptions(), synced: assistant.hostSyncs() } : undefined,
           routingHostVersion: ownerRequest ? work.routingHostVersion : undefined,
           waitingJobs, taskLinks: links?.flatMap(projectTask), decisions: waiting.flatMap(projectTask),
           decisionsPartial: decisions?.partial, integrationActions: assistant.integrationActions(visibleMatter),

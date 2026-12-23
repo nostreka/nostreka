@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { serveWork, workClient } from "../build/seszat/connect/work.mjs";
 import { serveStorage, storageClient } from "../build/seszat/shared/storage-protocol.mjs";
+import { createLibraryStore } from "../build/seszat/shared/library-store.mjs";
 import { createStorageStore } from "../build/seszat/storage/store.mjs";
 import { createBackup } from "../build/seszat/tet/backup.mjs";
 import { createIntegrationStore } from "../build/seszat/tet/integration-store.mjs";
@@ -66,6 +67,8 @@ test("a paired home exports and restores visible history even when an attachment
   // Catches an export keeping the server's continuation state of an integration question.
   db.exec("CREATE TABLE tet_integration_actions(input)");
   db.prepare("INSERT INTO tet_integration_actions VALUES (?)").run(JSON.stringify({ requests: {}, requestState: secret, round: 1 }));
+  const rules = createLibraryStore(db, { defaultsDir: null });
+  rules.edit("personal", null, { action: "save", kind: "instruction", name: "language", instructions: "Reply in Polish." }, rules.revision());
   const createdAt = new Date().toISOString();
   const fileId = "old-" + randomUUID();
   const removedId = "pending-" + randomUUID();
@@ -140,6 +143,11 @@ test("a paired home exports and restores visible history even when an attachment
     "build/seszat/tet/restore.mjs", root, fresh], { encoding: "utf8" });
   assert.match(imported, /Imported 2 conversations/);
   using restored = new DatabaseSync(join(fresh, "tet.sqlite"));
+  // Catches a restored home whose rules paired computers refuse as older than the ones they saw after the backup.
+  const restoredRules = createLibraryStore(restored, { defaultsDir: null });
+  assert.ok(restoredRules.revision() > rules.revision() + 1000);
+  restoredRules.undo("personal", restoredRules.lastChange().revision);
+  assert.deepEqual(restoredRules.list("personal"), []);
   const history = createLibrary(restored);
   assert.equal(history.threads("personal").length, 1);
   const reminder = JSON.parse(restored.prepare("SELECT origin FROM tet_matters").get().origin);

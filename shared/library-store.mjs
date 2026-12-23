@@ -1615,6 +1615,13 @@ export function createLibraryStore(db, options = {}) {
     return { retired: [] };
   }
 
+  // A home never goes back on the same grant. When the owner starts sync again, whatever the home has now counts.
+  function knownRevision(routeId, homeEnvironmentId) {
+    const known = getCacheMeta("route_id") === routeId &&
+      (!homeEnvironmentId || getCacheMeta("home_environment_id") === homeEnvironmentId);
+    return known ? Number(getCacheMeta("highest_revision") ?? 0) : 0;
+  }
+
   function touchSyncedSnapshot({
     routeId,
     homeEnvironmentId,
@@ -1625,11 +1632,8 @@ export function createLibraryStore(db, options = {}) {
     if (!Number.isSafeInteger(remoteRevision) || remoteRevision < 0) {
       fail(400, "Invalid synced snapshot revision.");
     }
-    const highest = Number(getCacheMeta("highest_revision") ?? 0);
-    const prevHome = getCacheMeta("home_environment_id");
-    if (prevHome && homeEnvironmentId && prevHome === homeEnvironmentId && remoteRevision < highest) {
-      fail(409, "Rejected stale Rules & Skills snapshot.");
-    }
+    const highest = knownRevision(routeId, homeEnvironmentId);
+    if (remoteRevision < highest) fail(409, "Rejected stale Rules & Skills snapshot.");
     setCacheMeta("route_id", routeId);
     if (homeEnvironmentId) setCacheMeta("home_environment_id", homeEnvironmentId);
     setCacheMeta("highest_revision", Math.max(highest, remoteRevision));
@@ -1651,11 +1655,8 @@ export function createLibraryStore(db, options = {}) {
     if (!Number.isSafeInteger(remoteRevision) || remoteRevision < 0) {
       fail(400, "Invalid synced snapshot revision.");
     }
-    const highest = Number(getCacheMeta("highest_revision") ?? 0);
-    const prevHome = getCacheMeta("home_environment_id");
-    if (prevHome && homeEnvironmentId && prevHome === homeEnvironmentId && remoteRevision < highest) {
-      fail(409, "Rejected stale Rules & Skills snapshot.");
-    }
+    const highest = knownRevision(routeId, homeEnvironmentId);
+    if (remoteRevision < highest) fail(409, "Rejected stale Rules & Skills snapshot.");
     db.exec("SAVEPOINT apply_sync_snapshot");
     try {
       setCacheMeta("route_id", routeId);

@@ -399,7 +399,7 @@ pub(super) fn remove(root: &Path, base: &Path, delete: bool) -> AppResult<()> {
     let (bin, _) = launcher(base)?;
     let home = base.join("host");
     let _hold = if lock(base, "supervisor.lock").is_err() {
-        Some(worker::Reservation::acquire(&home, None)?)
+        Some(worker::Reservation::acquire(&home, worker::Tabs::None)?)
     } else {
         None
     };

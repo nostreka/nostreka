@@ -1173,7 +1173,7 @@ export function start() {
   const noRollbackTarget = "Nothing to roll back: no armed release and no previous release.";
   function updateReason(reason) {
     switch (reason) {
-      case "live-tabs": return t("Waiting for tabs to close", "Oczekiwanie na zamknięcie kart");
+      case "live-tabs": return t("Waiting until the open tabs are unused", "Oczekiwanie, aż nikt nie będzie używać otwartych kart");
       case "worker-unavailable": return t("Browser unavailable", "Przeglądarka niedostępna");
       case "incompatible-runtime": return t("Waiting for a compatible runtime", "Oczekiwanie na zgodne środowisko");
       case "No newer compatible release is available.": return t(reason, "Brak nowszej zgodnej wersji.");

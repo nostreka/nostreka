@@ -196,7 +196,7 @@ export function showUndo(win, undo) {
 }
 
 
-export function installConversations(win, { locale, parentOf, expand, canClearThread, clearThread, hasHome, openSpaces, space, shortcutSpace, spaces, entries, waitingRows, decide, search, similar, create, stop, onError }) {
+export function installConversations(win, { locale, parentOf, expand, canClearThread, clearThread, hasHome, openSpaces, space, shortcutSpace, spaces, entries, waitingRows, decide, wake, search, similar, create, stop, onError }) {
   const doc = win.document;
   const workspaces = win.gZenWorkspaces;
   const area = doc.getElementById("zen-tabbox-wrapper");
@@ -560,6 +560,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     shade.hidden = false;
     toggle.setAttribute("aria-expanded", "true");
     refresh(id);
+    wake().catch(() => {});
     input.focus({ preventScroll: true });
   }
 

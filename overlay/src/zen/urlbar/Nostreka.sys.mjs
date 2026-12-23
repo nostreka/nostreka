@@ -3964,6 +3964,7 @@ export function initWindow(win) {
         return catalogPending ? [] : conversationRows(win, scope, contactSpace);
       },
       stop: (ref, spaceId) => broker("stopListedThread", { ...ref, spaceId }),
+      wake: () => broker("wakeHosts"),
       search: (spaceId, query, wait) => broker("searchConversations", { spaceId, query, wait }),
       similar: (spaceId, query) => broker("similarThreads", { spaceId, query }),
       create: id => openDraft(win, "", {}, id),

@@ -48,7 +48,7 @@ function picker(history = []) {
   });
   const pending = { count: 0 };
   const install = runInNewContext(chrome("Conversations") + "\ninstallConversations", { waitingCount: () => pending });
-  const { pickThread } = install(win, { locale: "pl", space: () => "work", spaces: () => spaces, hasHome: () => true, waitingRows: () => ({ rows: [] }),
+  const { pickThread } = install(win, { locale: "pl", space: () => "work", spaces: () => spaces, hasHome: () => true, wake: async () => {}, waitingRows: () => ({ rows: [] }),
     entries: scope => api.conversationRows(win, scope), onError: assert.fail });
   const access = api.installBrowserAccess(win, "pl", pickThread);
   const input = nodes.find(n => n.type === "search");

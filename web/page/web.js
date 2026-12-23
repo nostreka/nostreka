@@ -540,8 +540,15 @@ function appendThreads(list, rows) {
   more();
 }
 
+let release;
+function wake(on) {
+  if (on) release ??= portal?.wake();
+  else { release?.(); release = undefined; }
+}
+
 function clearSearch() {
   if (!search) return;
+  wake(false);
   search.abort();
   search = null;
   get("filter").value = "";
@@ -1657,7 +1664,8 @@ bind(async (method, params) => {
 }, sessionStorage);
 
 get("filter").oninput = recent;
-get("filter").onfocus = recent;
+get("filter").onfocus = () => { wake(true); recent(); };
+get("filter").onblur = () => { if (!search) wake(false); };
 get("thread-head").append(waitingFilter, spaceFilter, tool(compose, "add", () => newConversation()));
 const account = t("Account", "Konto");
 async function openIntegrations(id) {

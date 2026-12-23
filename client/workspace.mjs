@@ -10,6 +10,7 @@ import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, 
 import { findFile, forkableRuns, rewindTargets, readAsset, readAttachment, outgoing, pendingRequests, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
 import { maxRecording } from "../shared/dictation.mjs";
+import { isOpen, sees } from "../shared/spaces.mjs";
 import { handoffStatus, viewer } from "./hosts.mjs";
 import { answerCard, cardChoices, cardReads } from "./cards.mjs";
 import { chunkSize } from "./space-download.mjs";
@@ -169,6 +170,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   const storageHosts = new Map();
   const storageMeta = new Map();
   const placement = new Map();
+  let knownSpaces = new Map();
   let listed = {};
   let home;
   let homeConfig;
@@ -199,12 +201,12 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (!catalog || (v.originRef && !hasThread(v)) || readOnly(v) || v.parentThreadId) return;
     if (v.mode === "tet" || v.mode === "guidance") {
       if (v.ref && !contactRef(v.ref)) return;
-    } else if (v.mode !== "thread" || currentSpace(v) !== "personal" || v.live.modelLocked) return;
+    } else if (v.mode !== "thread" || !openSpace(currentSpace(v)) || v.live.modelLocked) return;
     return { environmentId: catalog.homeEnvironmentId, threadId: catalog.contact?.threadId, remote: !!homeConfig?.remote };
   }
   function memoryRevision(v) {
     if (!guidanceHome(v)) return;
-    return catalog?.memoryRevisions?.[currentSpace(v)];
+    return catalog?.memoryRevisions?.[guidanceSpace(v)];
   }
   const visible = row => readable(row.ref);
   function agentParent(host, threadId) {
@@ -274,6 +276,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     return ref && placement.get(threadKey(ref)) || v.spaceId || "personal";
   }
 
+  const openSpace = id => id === "personal" || (knownSpaces.has(id) && isOpen(knownSpaces.get(id)));
+
+  // A thread follows the Rules & Skills of Personal, whichever open Space it is in.
+  const guidanceSpace = v => v.mode === "thread" ? "personal" : currentSpace(v);
+
   // A restored tab or a cross-thread link may name the live thread behind
   // the contact before the home has advertised it to the shell.
   function resolveContact(v) {
@@ -337,8 +344,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
           host.catalogSynced !== synced || !host.ready || !granted(host)) fail(503, "Computer unavailable.");
       const threadIds = [...host.threads.values()].filter(row => {
         const ref = liveRef(environmentId, row.id);
-        return !row.nested && !contactRef(ref) &&
-          (placement.get(threadKey(ref)) || "personal") === spaceId;
+        const source = placement.get(threadKey(ref)) || "personal";
+        // Only a home that answers now can say which other Spaces are visible.
+        return !row.nested && !contactRef(ref) && (source === spaceId || (home && catalog && !homeOffline &&
+          knownSpaces.has(spaceId) && knownSpaces.has(source) && sees(knownSpaces.get(spaceId), knownSpaces.get(source))));
       }).map(row => row.id);
       const matches = await searchThreads(host, threadIds, query);
       return { host, generation, synced, hits: matches };
@@ -402,8 +411,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     return host.client.threads.stop(threadId);
   }
   // A chat continued on a work host only gets its older messages from the home.
+  // Only the home can put a new thread in a Space other than Personal.
   function needsHome(v) {
-    return v.mode !== "thread" || currentSpace(v) !== "personal" || (v.originRef && !(v.ref && pairedArchive(v)));
+    const space = currentSpace(v);
+    return v.mode !== "thread" || !(v.ref ? openSpace(space) : space === "personal") || (v.originRef && !(v.ref && pairedArchive(v)));
   }
   function pairedArchive(v) {
     return imported(v) && (homeConfig?.remote || catalog?.tetOnly);
@@ -506,16 +517,16 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       if (!guidanceHome(v)?.remote) continue;
       if (old && v.guidance?.editor === old) delete v.guidance;
       if ([old, grant].some(row => row?.guidance.homeEnvironmentId === catalog.homeEnvironmentId &&
-          row.guidance.spaceId === currentSpace(v))) push(v);
+          row.guidance.spaceId === guidanceSpace(v))) push(v);
     }
   }
   function editorFor(v) {
     if (!home || homeOffline || !homeConfig?.remote || !catalog?.available ||
         !guidanceHome(v)?.remote || v.contactOffline || readOnly(v) ||
-        !catalog.spaces.some(s => s.id === currentSpace(v) && !s.archived)) return;
+        !catalog.spaces.some(s => s.id === guidanceSpace(v) && !s.archived)) return;
     if (homeConfig.guidance) return home;
     return [...editors.values()].find(({ guidance }) =>
-      guidance.homeEnvironmentId === catalog.homeEnvironmentId && guidance.spaceId === currentSpace(v));
+      guidance.homeEnvironmentId === catalog.homeEnvironmentId && guidance.spaceId === guidanceSpace(v));
   }
   async function remoteGuidance(v, method, params) {
     const { environmentId, spaceId, instanceId, ...fields } = params;
@@ -527,7 +538,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       const current = editorFor(v);
       if (homeOffline || editor?.offline || current?.offline) fail(503, "Tet is offline.");
       if (!editor || editor !== current || editorHome !== home || instanceId !== undefined ||
-          v.environmentId !== environmentId || currentSpace(v) !== spaceId) fail(403, "Guidance access unavailable.");
+          v.environmentId !== environmentId || guidanceSpace(v) !== spaceId) fail(403, "Guidance access unavailable.");
     }
     check();
     if (edit && (v.guidance?.editor !== editor || v.guidance.home !== home ||
@@ -559,7 +570,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   function guidanceTargets(v, host) {
     const tet = v.mode === "tet" || (v.mode === "guidance" && !!home);
     if (homeConfig?.remote) {
-      if (editorFor(v)) return [{ name: catalog.spaces.find(s => s.id === currentSpace(v)).name, unified: true }];
+      if (editorFor(v)) return [{ name: catalog.spaces.find(s => s.id === guidanceSpace(v)).name, unified: true }];
       return;
     }
     if ((!tet && v.mode !== "thread" && v.mode !== "guidance") || !granted(host) || (v.originRef && !hasThread(v)) || readOnly(v)) return;
@@ -569,7 +580,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       const space = !homeOffline && !homeConfig?.remote && catalog?.spaces.find(s => s.id === currentSpace(v));
       return space && !space.archived ? [{ name: space.name, unified: true }] : undefined;
     }
-    if (v.parentThreadId || v.live.modelLocked || currentSpace(v) !== "personal") return;
+    if (v.parentThreadId || v.live.modelLocked || !openSpace(currentSpace(v))) return;
     if (home && !homeOffline && catalog?.spaces.some(s => s.id === "personal" && !s.archived))
       return [{ name: host.name, unified: true }];
     if (!home && hasStandaloneLibrary(host)) return [{ name: host.name, unified: true, standalone: true }];
@@ -643,6 +654,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       .toSorted((a, b) => a.closed - b.closed);
   }
 
+  // Projects with an open task that a thread took up, or one that waits for the person's decision.
+  function activeProjects() {
+    return [...new Set([...(catalog?.taskLinks ?? []).filter(task => !task.closed), ...(catalog?.decisions ?? [])].map(task => task.spaceId))];
+  }
+
   // An open native tab can outlive the work-host connection and its empty
   // first snapshot. Only reuse the descriptor already verified by Browser.
   function heldBrowser(v, host) {
@@ -711,7 +727,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (v.mode === "space") return {
       mode: v.mode, folder: v.section?.folder, fileList: v.section?.fileList, document: v.section?.name ? v.section : undefined, issue: v.section?.issue,
       threadTasks: Array.isArray(v.section?.threads) ? threadTasks(spaceId, v.section.threads) : undefined,
-      environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [],
+      environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [], activeProjects: activeProjects(),
       accessRevision, offline: !catalog || homeOffline, readOnly: readOnly(v), messages: [],
       canManageStorage: canManageStorage(v), storageTransport: homeOffline ? home?.transport() : undefined,
       localFiles: !!homeConfig?.socket && localOwner(hosts.get(catalog?.homeEnvironmentId), true) &&
@@ -785,6 +801,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       loading: v.contactOnly ? v.contactOffline === undefined : !!v.ref && (direct(v) || !!v.stream) && !modelSelection && !live.error,
       title: v.mode === "tet" ? "Tet" : host?.threads.get(v.ref?.threadId)?.title || v.prefix?.title || live.title || "New thread",
       host: host?.name || "Seszat", spaceId, spaces: catalog?.spaces ?? [personal],
+      activeProjects: v.mode === "spaces" ? activeProjects() : undefined,
       environmentId: v.environmentId, threadId: v.ref?.threadId ?? v.originRef?.threadId,
       projectId, project: host?.projects.find(p => p.id === projectId)?.title || (v.originRef?.source === "backup" ? "Nostreka" : archive ? "ChatGPT" : "No project"),
       contactOnly: v.contactOnly, guidanceTargets: guidanceTargets(v, host),
@@ -1034,6 +1051,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const previous = catalog;
     const reconnected = !previous || homeOffline;
     catalog = next;
+    knownSpaces = new Map(next.spaces.map(space => [space.id, space]));
     // The catalog only lists the personal Space. Other Spaces use Tet's change notifications.
     personalFiles = hash(next.files ?? []);
     homeOffline = false;
@@ -1058,7 +1076,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const spaces = next.spaces.map(space => {
       let hue = 0;
       for (const c of space.id) hue = (hue * 31 + c.charCodeAt(0)) % 360;
-      return { ...space, hue: space.id === "personal" ? 215 : hue };
+      return { ...space, hue: space.id === "personal" ? 215 : hue, open: isOpen(space) };
     });
     emit("catalog", { catalog: { ...metadata, unread: unreadEvents.length, remote: homeConfig.remote, guidance: !!homeConfig.guidance, spaces,
       threadSpaces: listed, hiddenHelpers, account: hash([owner, next.homeEnvironmentId]) } });
@@ -1241,6 +1259,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     homeConfig = catalog = null;
     homeOffline = false;
     if (!spec || (previous && (spec.owner !== previous.owner || spec.homeEnvironmentId !== previous.homeEnvironmentId))) {
+      knownSpaces.clear();
       for (const v of views.values()) {
         if (v.originRef || needsHome(v)) close(v.id, true);
         else push(v);
@@ -1249,7 +1268,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       placement.clear();
       listed = {};
     }
-    // The same home keeps its placements until the next catalog, so a reconnect never moves an open thread.
+    // The same home keeps its Spaces and placements until the next catalog, so a reconnect never moves an open thread.
     if (!spec) return;
     homeConfig = spec;
     if (native) emit("catalogPending");
@@ -1504,9 +1523,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         fail(409, "Invalid thread reservation.");
       return { ref: liveRef(environmentId, reservedThreadId), create: true };
     }
-    const reserve = spaceId !== "personal" || (home && !homeOffline);
+    const connected = home && !homeOffline;
+    if (spaceId !== "personal" && !connected) fail(503, "Tet must be online to keep this thread in its Space.");
     const archive = !fork && pairedArchive(v) ? v.originRef : undefined;
-    const ref = reserve ? await library("reserve", spaceId, { environmentId, archive }, signal) : liveRef(environmentId);
+    const ref = connected ? await library("reserve", spaceId, { environmentId, archive }, signal) : liveRef(environmentId);
     return { ref, create: true };
   }
 
@@ -1731,7 +1751,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         }
         check();
         const message = contextMessage(text, context);
-        const space = spaceId !== "personal" ? catalog?.spaces.find(s => s.id === spaceId) : null;
+        const space = knownSpaces.get(spaceId);
         if (input.excludePersonalGuidance === true ||
             (spaceId !== "personal" && (!space || space.archived || space.seesOthers === false))) {
           message.context = { version: 1, records: [], ...message.context, excludePersonalGuidance: true };
@@ -2295,8 +2315,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         const targetThreadId = catalog?.contact?.threadId;
         if (memoryRevision(v) === undefined || readOnly(v) || params.targetThreadId !== targetThreadId ||
             (!targetThreadId && params.undoRevision !== undefined)) fail(403, "Use your own Tet conversation.");
-        return action(method, { targetThreadId, undoRevision: params.undoRevision,
-          messageIds: params.messageIds, workPreview: ownContext(params.workPreview) });
+        return library(method, guidanceSpace(v), { targetThreadId, undoRevision: params.undoRevision,
+          messageIds: params.messageIds, workPreview: ownContext(params.workPreview) }, signal);
       }
       case "undoGuidance": {
         if (homeConfig?.remote) return remoteGuidance(v, method, params);
@@ -2308,7 +2328,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
           return snapshot;
         }
         if (!home || homeOffline) fail(403, "Guidance access unavailable.");
-        const targetSpace = v.mode === "thread" ? "personal" : currentSpace(v);
+        const targetSpace = guidanceSpace(v);
         const snapshot = await library("undoGuidance", targetSpace, { expectedRevision: params.expectedRevision }, signal);
         v.guidance = { home, space: targetSpace, revision: snapshot.revision };
         return snapshot;
@@ -2326,7 +2346,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
           return snapshot;
         }
         if (!home || homeOffline) fail(403, "Guidance access unavailable.");
-        const targetSpace = v.mode === "thread" ? "personal" : currentSpace(v);
+        const targetSpace = guidanceSpace(v);
         const snapshot = await library("resolveGuidanceProposal", targetSpace, {
           workPreview: v.mode === "thread" ? { environmentId: v.environmentId, threadId: v.ref?.threadId } : params.workPreview,
           proposalId: params.proposalId,
@@ -2341,7 +2361,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       case "updateGitSourceScope":
       case "refreshGitSource":
       case "detachGitSource": {
-        if (currentSpace(v) !== "personal" || (params?.spaceId !== undefined && params.spaceId !== "personal")) {
+        if (guidanceSpace(v) !== "personal" || (params?.spaceId !== undefined && params.spaceId !== "personal")) {
           fail(403, "Git repository sources are only available in Personal.");
         }
         if (homeConfig?.remote) return remoteGuidance(v, method, params);
@@ -2376,14 +2396,14 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
           ensure(v);
           matchedTarget = guidanceTargets(v, host)?.find(target => !target.unavailable && target.instanceId === instanceId);
           if (v.environmentId !== environmentId || v.ref?.threadId !== threadId || host.generation !== generation ||
-              currentSpace(v) !== spaceId || (!matchedTarget?.standalone && editorHome !== home) ||
+              guidanceSpace(v) !== spaceId || (!matchedTarget?.standalone && editorHome !== home) ||
               !matchedTarget)
             fail(403, "Local recipient unavailable.");
         }
         check();
         const standalone = matchedTarget?.standalone === true;
         const edit = method === "editGuidance";
-        const targetSpace = v.mode === "thread" ? "personal" : space;
+        const targetSpace = guidanceSpace(v);
         const provider = v.mode === "thread"
           ? host.config?.providers?.find(p => p.instanceId === (v.live.activeModel ?? v.live.modelSelection)?.instanceId)
           : undefined;
@@ -2633,7 +2653,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         // Rewinding past a retry makes the original turn eligible for a new attempt.
         const id = hash([v.ref.threadId, runId, v.stream.projection().thread.rollbackRequestId]);
         const { text, files, quote, quoteSource: source, reply, point } = row;
-        return deliver(v, { text, files, quote, source, reply, point }, false, transfer?.signal,
+        return deliver(v, { text, files, quote, source, reply, point, excludePersonalGuidance: params.excludePersonalGuidance }, false, transfer?.signal,
           { method, ref: v.ref, commandId: "retry:" + id, messageId: "retried:" + id });
       }
       case "limitRecovery": {

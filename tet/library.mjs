@@ -1053,10 +1053,12 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       check(typeof commit === 'boolean');
       const isItem = typeof target === 'string';
       const ref = isItem ? null : threadRef(target);
-      if (ref) conflict(sourceThread(ref) === ref, 'Move the parent conversation instead.');
+      // A thread on a computer the home cannot reach now has no known parent.
+      const source = ref && sourceThread(ref);
+      if (ref) conflict(source === ref || source === undefined, 'Move the parent conversation instead.');
       const sfRow = isItem && spaceFiles?.enabled
         ? sql.get`SELECT spaceId FROM lib_space_files WHERE itemId=${target} AND deleted=0 LIMIT 1` : null;
-      const from = isItem ? (sfRow?.spaceId ?? sql.get`SELECT spaceId FROM lib_revisions WHERE id=${target}`?.spaceId) : spaceOf(ref);
+      const from = isItem ? (sfRow?.spaceId ?? sql.get`SELECT spaceId FROM lib_revisions WHERE id=${target}`?.spaceId) : spaceOf(ref) ?? (source === undefined && !removed(ref) ? 'personal' : null);
       found(from);
       if (ref) to = holder(to);
       check(!space(to).archived);
@@ -1083,7 +1085,9 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
         }
         if (commit && from !== to) {
           if (ref.source === 'seszat') assign(ref, from);
-          sql.run`UPDATE lib_threads SET spaceId=${to}, placedBy='person' WHERE key=${key} OR continuation=${key}`;
+          // A copy on its way to another computer goes along.
+          sql.run`UPDATE lib_threads SET spaceId=${to}, placedBy='person' WHERE key=${key} OR continuation=${key}
+            OR key IN (SELECT target FROM lib_handoffs WHERE source=${key})`;
         }
       }
       return { from, to, gained, unavailable: [...unavailable.values()], committed: commit };

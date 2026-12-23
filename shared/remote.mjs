@@ -193,13 +193,19 @@ export function homeGrant(tet, native = false, guidance) {
     const routing = native && ["routingSettings", "updateModelRouting", "resetModelRouting"].includes(method);
     // The editor refuses every method and parameter outside an `edit` grant.
     if (guidance && !homeMethods.has(method) && !routing) return guidance({ method, spaceId, params }, signal);
+    // The owner decides where a thread belongs from any device. Nothing else here may name a live thread.
+    const moving = ["previewMove", "move"].includes(method) && params.ref?.source === "seszat";
     if ((!homeMethods.has(method) && !routing) ||
-        (method !== "contactReference" && params.ref?.source === "seszat") ||
+        (method !== "contactReference" && !moving && params.ref?.source === "seszat") ||
         params.statement?.source === "seszat" || params.thread?.source === "seszat" ||
         (params.origin && params.origin.source !== "tet") ||
         (["preparePost", "postOutcome"].includes(method) && (params.kind !== "tet" || params.targetEnvironmentId !== undefined)) ||
         (method === "respondTet" && (params.decision !== undefined || params.feedback !== undefined))) {
       return { status: 403, data: { error: "Unavailable through the Tet home." } };
+    }
+    if (moving) {
+      const { ref: { environmentId, threadId }, to, preview } = params;
+      params = { ref: { source: "seszat", environmentId, threadId }, to, preview };
     }
     // A caller cannot nominate live threads for the home's own SDK sessions.
     if (method === "reserve") params = { environmentId: params.environmentId, archive: params.archive, handoffFrom: params.handoffFrom };

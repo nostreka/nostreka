@@ -256,7 +256,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       throw error;
     }
   }
-  const catalog = createCatalog(lib, hosts);
+  const catalog = createCatalog(lib, hosts, readers);
   embeddings = createEmbeddings(db, { lib, hosts: readers, home, config, directory: dirname(path),
     contact: () => conversation.contact() });
   const memory = createMemory({ lib, hosts: readers, home, embeddings });

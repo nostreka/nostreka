@@ -4,7 +4,10 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { workspace } from "../build/seszat/client/workspace.mjs";
 import { watchRepositories } from "../build/seszat/connect/thread-repositories.mjs";
+import { homeGrant } from "../build/seszat/shared/remote.mjs";
+import { createCatalog } from "../build/seszat/tet/catalog.mjs";
 import { createLibrary, sees } from "../build/seszat/tet/library.mjs";
+import { sourceThread } from "../build/seszat/tet/lineage.mjs";
 import { createMatters } from "../build/seszat/tet/matters.mjs";
 
 const thread = threadId => ({ source: "seszat", environmentId: "work", threadId });
@@ -187,6 +190,42 @@ test("placement never makes a thread easier to find", () => {
   assert.equal(lib.unplaced(thread("private")), true);
   for (const id of ["kata-shop", "kata-site"]) lib.updateSpace(id, { parentId: open.id });
   assert.deepEqual(["early", "private", "closed"].map(id => lib.spaceOf(thread(id))), ["personal", "personal", hidden.id]);
+});
+
+// Catches a person who cannot move a thread that runs on another computer than their Tet home, or a device that
+// reaches a live thread through that home in any other way.
+test("the owner moves a thread on another computer from any device", async () => {
+  using db = new DatabaseSync(":memory:");
+  const rows = [{ id: "plan", title: "Plan" }, { id: "busy", activeRunId: "run" }, { id: "child", lineage: { relationshipToParent: "subagent", parentThreadId: "plan" } }];
+  const work = { environmentId: "work", ready: true, config: {}, client: { threads: { list: async () => rows } } };
+  const readers = new Map([["work", work]]);
+  const lib = createLibrary(db, sourceThread.bind(null, readers)), catalog = createCatalog(lib, new Map([["home", {}]]), readers);
+  const [first, second] = ["First", "Second"].map(name => lib.createSpace({ name }).id);
+  const asked = [];
+  const device = homeGrant({ async request({ method, spaceId, params }) {
+    asked.push(params);
+    return { status: 200, data: { value: await catalog.move(spaceId, params, method === "move") } };
+  } });
+  const move = async (ref, from, to) => {
+    const { data } = await device.request({ method: "previewMove", spaceId: from, params: { ref, to } });
+    return device.request({ method: "move", spaceId: from, params: { ref, to, preview: data.value.preview } });
+  };
+  await move({ ...thread("plan"), messageId: "extra" }, "personal", first);
+  assert.equal(lib.spaceOf(thread("plan")), first);
+  assert.equal(lib.unplaced(thread("plan")), false);
+  assert.deepEqual(asked[0].ref, thread("plan"));
+  await assert.rejects(move(thread("busy"), "personal", first), { status: 409 });
+  await assert.rejects(move(thread("child"), first, second), { status: 409 });
+  await assert.rejects(move(thread("gone"), "personal", first), { status: 404 });
+  // A copy on its way to another computer goes along.
+  const { handoffId: _, ...copy } = lib.reserveHandoff(first, thread("plan"), "laptop");
+  // The computer sleeps. Its thread still belongs where the person says.
+  work.ready = false;
+  await move(thread("plan"), first, second);
+  await move(thread("never seen"), "personal", second);
+  assert.deepEqual([thread("plan"), copy, thread("never seen")].map(ref => lib.spaceOf(ref)), [second, second, second]);
+  for (const method of ["history", "openFile", "saveNote", "library"])
+    assert.equal((await device.request({ method, spaceId: second, params: { ref: thread("plan") } })).status, 403);
 });
 
 // Catches a watch that ends, or reads a thread again and again, because the thread closed or left its repository during a report.

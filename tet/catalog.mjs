@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { busy, fail, online } from "../shared/seszat.mjs";
 import { readAttachment } from "../client/transcript.mjs";
-import { listed, loadThreads, ownsThread } from "./lineage.mjs";
+import { listed, listThreads, loadThreads, ownsThread } from "./lineage.mjs";
 
 export function available(value) {
   if (!value) fail(404, "This source is unavailable here.");
@@ -33,7 +33,8 @@ function saved(row) {
     kind: kind === "note" ? "note" : "file" };
 }
 
-export function createCatalog(lib, hosts) {
+// `readers` also has the person's computers reached through Connect.
+export function createCatalog(lib, hosts, readers = hosts) {
   function requireAccess(spaceId, ref) {
     available(lib.canRead(spaceId, ref));
     return ref.source === "seszat" ? online(hosts, ref.environmentId) : null;
@@ -101,9 +102,18 @@ export function createCatalog(lib, hosts) {
   }
 
   async function move(spaceId, { ref, to, preview }, commit) {
+    const live = ref.source === "seszat" ? ref : lib.continuation(ref);
+    if (live && !hosts.has(live.environmentId)) {
+      // Only the home knows a thread's Space, so it moves one even while that computer is away.
+      const host = readers.get(live.environmentId);
+      if (host?.ready) {
+        const thread = (await listThreads(host)).find(row => row.id === live.threadId);
+        if (busy(available(thread))) fail(409, "Wait for the conversation to finish before moving it.");
+      }
+      return reviewMove(spaceId, ref, to, preview, commit);
+    }
     await checkSource(spaceId, ref);
     available(lib.spaceOf(ref) === spaceId);
-    const live = ref.source === "seszat" ? ref : lib.continuation(ref);
     if (live) {
       const host = requireAccess(spaceId, live);
       const { projection } = await host.client.threads.getSnapshot(live.threadId, { bounded: true });

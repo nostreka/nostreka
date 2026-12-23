@@ -7,14 +7,27 @@ export const tetSettingsTitle = t("Tet’s settings", "Ustawienia Teta");
 const saving = t("Saving…", "Zapisuję…"), saved = t("Saved", "Zapisano");
 const notSaved = t("Couldn’t save. Check the connection and try again.",
   "Nie udało się zapisać. Sprawdź połączenie i spróbuj ponownie.");
+const unconfirmed = t("Tet’s home didn’t confirm this. Check the connection and reopen this section.",
+  "Dom Teta tego nie potwierdził. Sprawdź połączenie i otwórz tę sekcję ponownie.");
+
+// The client waits minutes for an answer. A person looking at a setting should hear sooner that none is coming.
+function answer(promise) {
+  const late = Promise.withResolvers();
+  const timer = setTimeout(late.reject, 20_000);
+  return Promise.race([promise, late.promise]).finally(() => clearTimeout(timer));
+}
+
+// The desktop's errors come from another global, so the outcome is noted here and never read from an error's type.
 // The home answers an unknown request with 400, and a grant that doesn't know it with 403.
-const refused = error => error.status === 400 || error.status === 403;
+const read = (call, method) => answer(call(method, {})).then(value => ({ value }),
+  error => error?.status === 400 || error?.status === 403 ? { refused: true } : { lost: true });
 
 // A lost answer says nothing about what the home has, so ask before saying that a change failed.
 async function save(call, method, change, settings) {
-  try { return { settings: { ...settings, ...await call(method, change) } }; } catch {
-    const now = await call(method, {}).catch(() => null);
-    return { settings: { ...settings, ...now }, failed: !now || Object.keys(change).some(key => now[key] !== change[key]) };
+  try { return { settings: { ...settings, ...await answer(call(method, change)) } }; } catch {
+    const { value } = await read(call, method);
+    if (!value) return { settings, problem: unconfirmed };
+    return { settings: { ...settings, ...value }, problem: Object.keys(change).some(key => value[key] !== change[key]) && notSaved };
   }
 }
 
@@ -82,13 +95,13 @@ function initiative(settings, call, openMemory) {
     input.addEventListener("change", async () => {
       say(saving);
       for (const other of Object.values(rows)) other.input.disabled = true;
-      let failed;
-      ({ settings, failed } = await save(call, "backgroundSettings", { [name]: input.checked }, settings));
+      let problem;
+      ({ settings, problem } = await save(call, "backgroundSettings", { [name]: input.checked }, settings));
       show();
       // Disabling the switch took the focus away. Give it back unless the person moved on.
       if (document.activeElement === document.body) input.focus();
-      say(failed ? notSaved : settings.work ? saved :
-        saved + ". " + t("Memory and ideas need background work.", "Pamięć i pomysły potrzebują pracy w tle."), failed);
+      say(problem || (settings.work ? saved :
+        saved + ". " + t("Memory and ideas need background work.", "Pamięć i pomysły potrzebują pracy w tle.")), !!problem);
     });
   }
   show();
@@ -129,8 +142,8 @@ function quietHours(settings, call) {
     const result = await save(call, "quietHours", next, settings);
     if (id !== latest) return;
     settings = result.settings;
-    if (result.failed) show();
-    say(result.failed ? notSaved : saved, result.failed);
+    if (result.problem) show();
+    say(result.problem || saved, !!result.problem);
   }
   for (const input of [on, from, to]) input.addEventListener("change", change);
   show();
@@ -147,28 +160,29 @@ export function tetSettings({ call, openMemory, usage = false }) {
     const loading = el("p", "muted", t("Loading…", "Wczytuję…"));
     loading.setAttribute("role", "status");
     root.replaceChildren(loading);
-    const answers = await Promise.all(["tetModel", "backgroundSettings", "quietHours"].map(method =>
-      call(method, {}).catch(error => refused(error) ? null : error)));
-    if (answers.some(answer => answer instanceof Error)) return root.replaceChildren(tetUnreachable(load));
+    const answers = await Promise.all(["tetModel", "backgroundSettings", "quietHours"].map(method => read(call, method)));
+    if (answers.every(({ lost }) => lost)) return root.replaceChildren(tetUnreachable(load));
     // Refusing everything can also mean that access ended.
-    if (!answers.some(Boolean)) return root.replaceChildren(tetProblem(
+    if (answers.every(({ refused }) => refused)) return root.replaceChildren(tetProblem(
       t("Tet’s home didn’t share its settings", "Dom Teta nie udostępnił ustawień"),
       t("Lock Fleet and unlock it again. If that doesn’t help, update Nostreka AI on the computer where Tet runs.",
         "Zablokuj Flotę i odblokuj ją ponownie. Jeśli to nie pomoże, zaktualizuj Nostreka AI na komputerze, na którym działa Tet."), again(load)));
     const [model, background, hours] = answers;
-    const missing = [];
-    const sections = [];
-    if (model?.providers) {
-      const section = tetModel(model, params => call("tetModel", params));
+    const sections = [], missing = [], silent = [];
+    const absent = ({ lost }, name) => (lost ? silent : missing).push(name);
+    if (model.value?.providers) {
+      const section = tetModel(model.value, params => call("tetModel", params));
       if (usage) section.querySelector("details").open = true;
       sections.push(group(t("Conversation", "Rozmowa"), section).box);
-    } else missing.push(t("Tet’s model and token usage", "model Teta i zużycie tokenów"));
-    if (typeof background?.work === "boolean") {
-      sections.push(initiative(background, call, openMemory));
-      if (typeof background.ideas !== "boolean") missing.push(t("ideas", "pomysły"));
-    } else missing.push(t("memory, ideas and background work", "pamięć, pomysły i praca w tle"));
-    if (hours?.start) sections.push(quietHours(hours, call));
-    else missing.push(t("quiet hours", "godziny ciszy"));
+    } else absent(model, t("Tet’s model and token usage", "model Teta i zużycie tokenów"));
+    if (typeof background.value?.work === "boolean") {
+      sections.push(initiative(background.value, call, openMemory));
+      if (typeof background.value.ideas !== "boolean") missing.push(t("ideas", "pomysły"));
+    } else absent(background, t("memory, ideas and background work", "pamięć, pomysły i praca w tle"));
+    if (hours.value?.start) sections.push(quietHours(hours.value, call));
+    else absent(hours, t("quiet hours", "godziny ciszy"));
+    if (silent.length) sections.push(tetProblem(t("Tet’s home didn’t answer everything", "Dom Teta nie odpowiedział na wszystko"),
+      t("These couldn’t be loaded: ", "Nie udało się wczytać: ") + silent.join(", ") + ".", again(load)));
     if (missing.length) sections.push(tetProblem(t("Tet’s home runs an older version", "Dom Teta ma starszą wersję"),
       t("Update Nostreka AI on the computer where Tet runs. Until then these aren’t available here: ",
         "Zaktualizuj Nostreka AI na komputerze, na którym działa Tet. Do tego czasu nie są tu dostępne: ") + missing.join(", ") + "."));

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { History, X } from "lucide-react";
+import { Download, History, X } from "lucide-react";
 import { Tool } from "./controls.jsx";
-import { sizeLabel } from "./space-files.js";
+import { download, sizeLabel } from "./space-files.js";
 import { readDraft, saveShortcut, writeDraft } from "./space-edit-session.js";
-import { report, request, t } from "./ui.js";
+import { report, request, run, t } from "./ui.js";
 
 const CodeEditor = lazy(() => import("./code-editor.jsx"));
 const loading = <p className="empty">{t("Loading…", "Wczytywanie…")}</p>;
@@ -199,21 +199,29 @@ export function SpaceEditor({ doc, heading, preview, hold, onUpdated, onRestored
       {!versions && (editing || dirty) && <button className="primary" disabled={!dirty || saving}
         onClick={() => save().catch(report)}>
         {dirty && <span className="dirty-dot" aria-hidden="true" />}
-        {saving ? t("Saving…", "Zapisywanie…") : conflict ? t("Save merged", "Zapisz połączone") : t("Save", "Zapisz")}
+        {saving ? t("Saving…", "Zapisywanie…") : conflict ? t("Save left side", "Zapisz tekst z lewej") : t("Save", "Zapisz")}
       </button>}
       {!conflict && !versions && <Tool icon={History} label={versionsLabel} disabled={saving || draft === undefined}
         action={() => { setRestoreConflict(false); showVersions(true); }} />}
+      {(!dirty || versions) && <Tool icon={Download} label={t("Download saved version", "Pobierz zapisaną wersję")}
+        action={() => download(file, file.text)} />}
     </>, busy)}
     {storageError && <p className="draft-bar warning" role="alert">
       {t("Drafts stay in this tab only. Save before closing or reloading.",
         "Szkice są tylko w tej karcie. Zapisz plik przed jej zamknięciem lub odświeżeniem.")}
     </p>}
-    {conflict ? <div className="draft-bar row">
-      <strong className="grow">{t("Compare · File changed on disk", "Porównaj · Plik zmienił się na dysku")}</strong>
-      <button className="secondary" disabled={saving} onClick={discard}>{t("Take the latest", "Wczytaj najnowszą wersję")}</button>
-    </div> : dirty && !versions && <div className="draft-bar row">
-      <span>{restored ? t("Unsaved draft restored", "Przywrócono niezapisany szkic") : t("Unsaved draft", "Niezapisany szkic")}</span>
-      <button className="accent" disabled={saving} onClick={discard}>{t("Discard", "Odrzuć")}</button>
+    {dirty && !versions && <div className="draft-bar row">
+      <strong className="grow">{conflict ? t("File changed on disk", "Plik zmienił się na dysku") :
+        restored ? t("Unsaved draft restored", "Przywrócono niezapisany szkic") : t("Unsaved draft", "Niezapisany szkic")}</strong>
+      <button className="accent" onClick={event => run(event.currentTarget, () => download(file, text))}>
+        <Download />{t("Download draft", "Pobierz szkic")}
+      </button>
+      <button className="accent" onClick={event => run(event.currentTarget, () => download(file, file.text))}>
+        <Download />{t("Download saved version", "Pobierz zapisaną wersję")}
+      </button>
+      <button className="secondary" disabled={saving} onClick={discard}>
+        {conflict ? t("Take the latest", "Wczytaj najnowszą wersję") : t("Discard", "Odrzuć")}
+      </button>
     </div>}
     {versions && <>
       {restoreConflict && <p className="draft-bar warning" role="alert">

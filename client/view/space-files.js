@@ -17,16 +17,27 @@ export function sizeLabel(size) {
   return number.format(size) + " " + ["B", "KB", "MB", "GB", "TB"][unit];
 }
 
-export async function download(entry) {
+export async function download(entry, text) {
+  try {
+    await saveDownload(entry, text);
+  } catch (error) {
+    if (error.status === 409 || error.status === 416)
+      throw new Error(t("File changed. Refresh the view and try again.", "Plik się zmienił. Odśwież widok i spróbuj ponownie."));
+    throw error;
+  }
+}
+
+async function saveDownload(entry, text) {
   if (document.documentElement.hasAttribute("data-desktop"))
-    return request("downloadSpaceFile", { path: entry.path });
+    return text === undefined
+      ? request("downloadSpaceFile", { path: entry.path, revisionId: entry.revisionId })
+      : request("downloadSpaceText", { path: entry.path, text });
   const view = document.querySelector("main");
   const save = window.showSaveFilePicker && await window.showSaveFilePicker({ suggestedName: entry.name });
   if (!view.isConnected) return;
-  entry = await request("spaceFilesStat", { path: entry.path });
   document.querySelector("dialog[open]")?.close();
   const sink = await save?.createWritable();
-  const stream = downloadStream((method, params) => {
+  const stream = text !== undefined ? new Blob([text]).stream() : downloadStream((method, params) => {
     if (!view.isConnected) throw new DOMException("View changed", "AbortError");
     return request(method, params);
   }, entry, offset => notice(entry.name + " · " + sizeLabel(offset) + " / " + sizeLabel(entry.size)));
@@ -41,6 +52,35 @@ export async function download(entry) {
     setTimeout(() => URL.revokeObjectURL(link.href), 60000);
   }
   notice();
+}
+
+function chooseReplacements(collisions) {
+  const list = el("div", "stack upload-paths");
+  const all = Object.assign(el("input"), { type: "checkbox" });
+  const checks = collisions.map(({ path, entry }) => {
+    const check = Object.assign(el("input"), { type: "checkbox" });
+    list.append(el("label", "row", check, el("span", "", path, el("br"), details(entry))));
+    return check;
+  });
+  const skip = button(t("Skip all", "Pomiń wszystkie"), () => box.close());
+  const replace = button(t("Replace selected", "Zastąp zaznaczone"), () => box.close("replace"), "primary");
+  function update() {
+    const count = checks.filter(check => check.checked).length;
+    replace.disabled = count === 0;
+    all.checked = count === checks.length;
+    all.indeterminate = count > 0 && !all.checked;
+  }
+  list.onchange = update;
+  all.onchange = () => { for (const check of checks) check.checked = all.checked; update(); };
+  update();
+  const box = dialog(t("Files already exist", "Pliki już istnieją"),
+    el("p", "", t("Select the files to replace. The rest will be skipped.", "Zaznacz pliki do zastąpienia. Pozostałe zostaną pominięte.")),
+    checks.length > 1 && el("label", "row", all, t("Select all", "Zaznacz wszystkie")), list,
+    el("div", "row wrap end", skip, replace));
+  skip.focus();
+  return new Promise(resolve => box.addEventListener("close", () => {
+    resolve(collisions.filter((_, i) => box.returnValue === "replace" && checks[i].checked));
+  }));
 }
 
 async function* dropped(entry, folder) {
@@ -279,37 +319,48 @@ export function spaceFiles(container, space, initial, fileList, refreshStorage) 
         throw new DOMException("View changed", "AbortError");
       return request(method, params);
     };
-    let uploaded = 0, skipped = 0, failed = 0, firstError;
+    const collisions = [], skipped = [], changed = [], failed = [];
+    let uploaded = 0;
+    async function transfer({ path, file, entry }) {
+      status.textContent = t("Uploading ", "Przesyłanie ") + path;
+      try {
+        if (!file) return await call("spaceFilesMkdir", { path });
+        const existing = await uploadFile(call, path, file, offset => {
+          status.textContent = path + " · " + sizeLabel(offset) + " / " + sizeLabel(file.size);
+        }, entry?.revisionId);
+        if (existing?.dataless) skipped.push(path + " · " + cloud);
+        else if (existing) collisions.push({ path, file, entry: existing });
+        else uploaded++;
+      } catch (error) {
+        if (error.name === "AbortError") throw error;
+        if (file && error.status === 409) {
+          const now = await call("spaceFilesStat", { path }).catch(e => e.status === 404 ? null : undefined);
+          if (entry && now !== undefined && now?.revisionId !== entry.revisionId) return changed.push(path);
+          if (!entry && now?.kind === "file") return changed.push(path);
+        }
+        failed.push(path + " · " + error.message);
+      }
+    }
     try {
-      for await (const { path, file } of items) {
-        if (!area.isConnected) return;
-        status.textContent = t("Uploading ", "Przesyłanie ") + path;
-        try {
-          if (!file) {
-            await call("spaceFilesMkdir", { path });
-            continue;
-          }
-          await uploadFile(call, path, file, offset => {
-            status.textContent = path + " · " + sizeLabel(offset) + " / " + sizeLabel(file.size);
-          });
-          uploaded++;
-        } catch (error) {
-          if (error.name === "AbortError") throw error;
-          // Only count an existing file as skipped. An offset conflict is a failed upload.
-          if (file && error.status === 409 && (await call("spaceFilesStat", { path }).catch(() => null))?.kind === "file") {
-            skipped++;
-          } else {
-            failed++;
-            firstError ??= path + " · " + error.message;
-          }
+      for await (const item of items) await transfer(item);
+      if (collisions.length && area.isConnected) {
+        const selected = new Set(await chooseReplacements(collisions));
+        for (const item of collisions) {
+          if (selected.has(item)) await transfer(item);
+          else skipped.push(item.path);
         }
       }
-      if (area.isConnected) notice([
-        t("Uploaded ", "Przesłano ") + uploaded,
-        t("Skipped existing ", "Pominięto istniejące ") + skipped,
-        t("Failed ", "Nieudane ") + failed,
-        firstError,
-      ].filter(Boolean).join(" · "));
+      if (!area.isConnected) return;
+      const summary = t("Uploaded ", "Przesłano ") + uploaded;
+      const groups = [[t("Changed again", "Zmienione ponownie"), changed], [t("Failed", "Nieudane"), failed],
+        [t("Skipped", "Pominięte"), skipped]].filter(([, paths]) => paths.length);
+      const message = [summary, ...groups.map(([label, paths]) => label + " " + paths.length)].join(" · ");
+      if (!groups.length) return notice(message);
+      notice(message, button(t("Details", "Szczegóły"), () => {
+        const sections = groups.map(([label, paths]) =>
+          el("div", "stack upload-paths", el("strong", "", label), ...paths.map(path => el("div", "", path))));
+        dialog(summary, ...sections);
+      }));
     } catch (error) { report(error); } finally {
       uploading = false;
       status.textContent = "";

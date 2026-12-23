@@ -78,6 +78,7 @@ dialog.task-details { width: min(680px, 100% - 24px); padding: clamp(18px, 4vw, 
 .file-conflict { padding: 10px 12px; background: var(--fog); border-radius: 9px; font-size: 13px; }
 .file-conflict strong { color: var(--warning); }
 .file-conflict .grow { flex-basis: 130px; }
+.upload-paths { max-height: 40dvh; overflow: auto; overflow-wrap: anywhere; padding: 4px; }
 dialog.copy-dialog { width: min(920px, 100% - 24px); }
 .copy-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: 16px; }
 .copy-columns img { max-width: 100%; }
@@ -120,7 +121,7 @@ dialog.copy-dialog { width: min(920px, 100% - 24px); }
   border-bottom: 1px solid var(--line);
   font-size: 13px;
 }
-.draft-bar { background: var(--fog); color: var(--muted); }
+.draft-bar { flex-wrap: wrap; background: var(--fog); color: var(--muted); }
 .draft-bar.warning { color: var(--warning); }
 .draft-bar button { min-height: 28px; padding-block: 4px; }
 .diff-labels { display: grid; grid-template-columns: 1fr 1fr; color: var(--muted); padding-inline: 0; }
@@ -131,7 +132,7 @@ dialog.copy-dialog { width: min(920px, 100% - 24px); }
 .version-list button { width: 100%; display: block; text-align: start; padding: 10px 12px; }
 .version-list small { font-size: 12px; margin-top: 3px; }
 @container (max-width: 720px) {
-  .draft-bar, .file-history > .row { flex-wrap: wrap; }
+  .file-history > .row { flex-wrap: wrap; }
   .draft-bar .grow { flex-basis: 12em; }
   .version-body { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
   .version-list { display: flex; border: 0; border-bottom: 1px solid var(--line); }

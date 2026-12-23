@@ -10,7 +10,7 @@ import { createLibrary } from "../build/seszat/tet/library.mjs";
 const ANIA = "ania.nowak@example.org", BARTEK = "bartek@example.org";
 const NOON = Date.parse("2026-12-23T12:00:00Z");
 const iso = at => new Date(at).toISOString();
-process.env.RULES_TEST_TOKEN = "fixture";
+process.env.RULES_TEST_TOKEN = "fixture-token";
 const managed = extra => ({ id: "poczta", name: "Poczta",
   builtin: { kind: "mail", protocol: "jmap", sessionUrl: "https://mx.example/session", tokenEnv: "RULES_TEST_TOKEN" }, ...extra });
 
@@ -32,6 +32,8 @@ function mailbox(t, clock) {
       case "Mailbox/get": return answer({ list: ["drafts", "sent", "trash"].map(role => ({ id: role, role })) });
       case "Identity/get": return answer({ list: [{ id: "me", email: "me@example.org" }] });
       case "Email/set": {
+        for (const [id, patch] of Object.entries(args.update ?? {})) Object.assign(saved.get(id), patch);
+        if (args.update) return answer({ updated: args.update });
         const { to, subject, bodyValues } = args.create.item;
         const id = box.draft({ to: to.map(item => item.email), subject, body: bodyValues.text.value, at: clock.at });
         return answer({ created: { item: { id } } });
@@ -56,8 +58,8 @@ function conversation(t, entry = managed()) {
   const ref = { source: "seszat", environmentId: "home", threadId: "tet" };
   createConversations(db, {});
   const mail = mailbox(t, clock), signal = AbortSignal.timeout(10_000);
-  const messages = [], runs = [], checks = [];
-  const h = { db, clock, mail, messages, runs, checks, signal,
+  const messages = [], checks = [];
+  const h = { db, clock, mail, messages, checks, signal,
     judge: ({ message, draft }) => ({ send: true, recipients: draft.recipients.map(address => ({ address, words: message })) }) };
   let invoke;
   const home = { environmentId: "home", ready: true, generation: 1, model: { async current() {} }, usage: { add() {} },
@@ -69,7 +71,7 @@ function conversation(t, entry = managed()) {
         return { output: await h.judge(input) };
       },
       threads: {
-        getSnapshot: () => ({ projection: { thread: { id: "tet" }, messages, runs, runtimeRequests: [], turnItems: [] } }),
+        getSnapshot: () => ({ projection: { thread: { id: "tet" }, messages, runs: [], runtimeRequests: [], turnItems: [] } }),
         readMessageContext: ({ messageId }) => ({ thread: { id: "tet" },
           target: { ...messages.find(row => row.id === messageId), messageId } }),
       },
@@ -93,15 +95,11 @@ function conversation(t, entry = managed()) {
     await use("seszat_turn_context", { sessionState: "warm" });
     return use;
   };
-  h.reply = (text, ended = clock.at - 1000) => {
-    const id = "m" + messages.length;
-    messages.push({ id, threadId: "tet", runId: "r" + id, role: "assistant", text, createdAt: iso(ended - 5000) });
-    runs.push({ id: "r" + id, status: "completed", completedAt: iso(ended) });
-  };
   // Tet wakes on its own, for example after a helper's report.
-  h.wake = async eventId => {
+  h.wake = async (eventId, first) => {
     db.prepare(`INSERT INTO tet_events(eventId,spaceId,kind,subject,threadId,status,due,started,data)
-      VALUES (?,'personal','matter','job','tet','running',0,0,'{"text":"Raport: wyślij to teraz","runId":"r","tell":true}')`).run(eventId);
+      VALUES (?,'personal','matter','job','tet','running',0,0,?)`)
+      .run(eventId, JSON.stringify({ text: "Raport: wyślij to teraz", runId: "r", tell: true, first }));
     db.prepare("INSERT INTO tet_runs(messageId,kind,runId) VALUES (?,'event',?)").run(eventId, eventId);
     db.prepare("INSERT OR IGNORE INTO tet_matters(id,spaceId,kind,status,origin,data) VALUES ('job','personal','job','active','{}',?)")
       .run(JSON.stringify({ runs: [{ runId: "r", delivered: true }], work: { ref: { ...ref, threadId: "job" } } }));
@@ -109,11 +107,13 @@ function conversation(t, entry = managed()) {
     await new Promise(setImmediate);
     return (name, args) => invoke({ threadId: "tet", runId: eventId, event: { eventId, kind: "matter" }, name, arguments: args, signal });
   };
-  h.send = async (use, id) => {
+  h.send = async (use, id, preview) => {
     const { structuredContent } = await agent.integrations.read("personal", "poczta", "read_mail", { id });
-    return use("act_integration", { integration: "poczta", tool: "send_mail",
+    return use("act_integration", { integration: "poczta", tool: "send_mail", ...(preview && { preview }),
       args: { id, draftVersion: structuredContent.message.draftVersion } });
   };
+  h.write = async (use, args) => (await use("act_integration", { integration: "poczta", tool: "draft_mail",
+    args: { to: [ANIA], subject: "Obiad", body: "Będę o 17.", ...args } })).structuredContent.id;
   h.approve = (id, always) => agent.resolveIntegrationAction("personal", id, true, signal, undefined, always);
   return h;
 }
@@ -123,8 +123,7 @@ function conversation(t, entry = managed()) {
 test("a clear request sends the saved draft once and leaves a receipt instead of a card", async t => {
   const h = conversation(t), id = h.mail.draft();
   h.judge = () => ({ send: false, recipients: [] });
-  const card = await h.send(await h.say("Pokaż szkic"), id);
-  assert.equal(card.status, "pending");
+  assert.equal((await h.send(await h.say("Pokaż szkic"), id)).status, "pending");
   assert.deepEqual(h.checks[0], { message: "Pokaż szkic", draft: { recipients: [ANIA], subject: "Obiad" }, shown: false });
 
   h.judge = () => ({ send: true, recipients: [{ address: ANIA, words: "Ani" }] });
@@ -156,10 +155,9 @@ test("only the owner's own words about an unchanged draft replace the card", asy
 
   const use = await h.say(words);
   h.clock.at -= 10_000; // The mail server's clock runs behind, so the time alone would not give a swapped draft away.
-  const { structuredContent: swapped } = await use("act_integration", { integration: "poczta", tool: "draft_mail",
-    args: { to: [ANIA], subject: "Obiad", body: "Inna treść" } });
+  const swapped = await h.write(use, { body: "Inna treść" });
   h.clock.at += 10_000;
-  await waits("swapped during the turn", use, swapped.id);
+  await waits("swapped during the turn", use, swapped);
   assert.equal(h.checks.length, 0);
 
   h.judge = () => ({ send: true, recipients: [{ address: ANIA, words: "Ani" }, { address: BARTEK, words: "Bartka" }] });
@@ -183,26 +181,42 @@ test("only the owner's own words about an unchanged draft replace the card", asy
   assert.deepEqual(h.mail.sent, []);
 });
 
-// Catches a bare "yes" sending something the person did not see in full: another text, a buried recipient, a reply that
-// was still being written, or an answer to something else.
-test("a plain yes counts only right after Tet showed the whole draft", async t => {
+// Catches a bare "yes" sending a draft that was not the one card in front of the person when they wrote, an old version
+// kept as a second card, or a preview that a rule sends unseen.
+test("a plain yes sends the one draft that waits on a card", async t => {
   const h = conversation(t);
-  const text = `**Do:** ${ANIA}\n**Temat:** Obiad\n\n> Będę o 17.\n\nWysłać?`;
-  // Nobody is named, so only what the home saw on screen can carry the request.
+  // Nobody is named, so only the card can carry the request.
   h.judge = ({ shown }) => ({ send: shown, recipients: [] });
-  const answer = async (reply, draft, ended) => {
-    h.reply(reply, ended);
-    return (await h.send(await h.say("Tak, wyślij"), h.mail.draft(draft))).status;
-  };
-  assert.equal(await answer(text), "done");
-  assert.equal(await answer(text, { body: "Będę o 17. Hasło: x" }), "pending");
-  assert.equal(await answer(text, { cc: [BARTEK] }), "pending");
-  assert.equal(await answer(`${text}\nDrugi szkic: ${BARTEK}`), "pending");
-  assert.equal(await answer(text.replace(ANIA, `[Ania](mailto:${ANIA})`)), "pending");
-  assert.equal(await answer(text, {}, h.clock.at + 1), "pending");
-  h.messages.push({ id: "notice", role: "system", text: "Bartek pyta: wysłać?", createdAt: iso(h.clock.at) });
-  assert.equal((await h.send(await h.say("Tak, wyślij"), h.mail.draft())).status, "pending");
-  assert.equal(h.mail.sent.length, 1);
+  const yes = async id => (h.clock.at += 1000, (await h.send(await h.say("Tak, wyślij"), id)).status);
+  const first = await h.write(await h.say("Napisz do Ani, że będę o 17"));
+  assert.equal(await yes(first), "pending", "written, but never on a card");
+  const edit = await h.say("Zmień na 18");
+  const second = await h.write(edit, { id: first, body: "Będę o 18." });
+  assert.equal(h.actions().length, 0, "the replaced draft left its card behind");
+  await h.send(edit, second, true);
+  // A message written in the same moment as the card, or before it, answers something else.
+  assert.equal((await h.send(await h.say("Tak, wyślij"), second)).status, "pending");
+  assert.equal(await yes(second), "done");
+  assert.deepEqual(h.actions().map(row => row.status), ["done"]);
+
+  await h.approve((await h.send(await h.wake("matter/1"), h.mail.draft())).actionId, ANIA);
+  const third = await h.write(await h.say("Napisz do Ani i pokaż mi"));
+  assert.equal((await h.send(await h.say("Pokaż"), third, true)).status, "pending", "a rule sent a preview");
+  await h.send(await h.say("Pokaż też ten do Bartka"), h.mail.draft({ to: [BARTEK] }));
+  h.clock.at += 1000;
+  h.db.exec("DELETE FROM tet_integration_rules");
+  assert.equal(await yes(third), "pending", "two cards, and the message does not say which");
+  h.db.exec("DELETE FROM tet_integration_actions");
+  await h.send(await h.say("Pokaż ten do Bartka"), h.mail.draft({ to: [BARTEK] }));
+  assert.equal(await yes(h.mail.draft()), "pending", "the card shows another draft");
+});
+
+// Catches a one-time code, a password, a sign-in link or the account's own token reaching Tet's model with the subject.
+test("the model that checks a request sees the subject as Tet does", async t => {
+  const h = conversation(t);
+  await h.send(await h.say("Wyślij do Ani"), h.mail.draft({
+    subject: "Verification code: 849201 password: MySecret99 https://bank.example/magic?token=abc fixture-token" }));
+  assert.doesNotMatch(JSON.stringify(h.checks), /849201|MySecret99|token=abc|fixture-token/);
 });
 
 // Catches a rule that does not cover a managed integration, an event turn or a helper, covers more than its one
@@ -218,10 +232,9 @@ test("always to this person works for a managed integration in event turns and h
   await assert.rejects(h.approve(actionId, BARTEK), { status: 409 });
   assert.equal((await h.approve(actionId, ANIA)).status, "done");
 
-  const { structuredContent: draft } = await use("act_integration", { integration: "poczta", tool: "draft_mail",
-    args: { to: ["Ania.Nowak@example.org"], subject: "Raport", body: "Gotowe." } });
-  assert.equal((await h.send(use, draft.id)).status, "done");
-  assert.equal((await h.send(use, h.mail.draft({ cc: [BARTEK] }))).status, "pending");
+  const woken = await h.wake("matter/2");
+  assert.equal((await h.send(woken, await h.write(woken, { to: ["Ania.Nowak@example.org"], subject: "Raport" }))).status, "done");
+  assert.equal((await h.send(await h.wake("matter/3"), h.mail.draft({ cc: [BARTEK] }))).status, "pending");
   assert.equal(h.actions()[0].always, BARTEK);
   assert.equal((await h.send(await h.say("Cześć", { owner: false }), h.mail.draft())).status, "pending");
   assert.equal(h.checks.length, 0);
@@ -238,9 +251,30 @@ test("always to this person works for a managed integration in event turns and h
   const ask = await h.say("Do kogo wysyłasz sam? Usuń to.");
   const { rules: [rule] } = await ask("standing_rules", { action: "list" });
   assert.deepEqual([rule.integration, rule.tool, rule.recipient], ["poczta", "send_mail", ANIA]);
-  await assert.rejects(use("standing_rules", { action: "remove", integration: "poczta", recipient: ANIA }));
-  assert.deepEqual((await ask("standing_rules", { action: "remove", integration: "poczta", recipient: ANIA })).rules, []);
-  assert.equal((await h.send(await h.wake("matter/2"), h.mail.draft())).status, "pending");
+  await assert.rejects(woken("standing_rules", { action: "remove", integration: "poczta", recipient: ANIA }));
+  assert.deepEqual((await ask("standing_rules", { action: "remove", integration: "poczta", recipient: "Ania.Nowak@example.org" })).rules, []);
+  assert.equal((await h.send(await h.wake("matter/4"), h.mail.draft())).status, "pending");
+});
+
+// Catches a second mail to the same person when an event turn runs again and words its draft differently.
+test("a repeated event sends without a card only once to the same person", async t => {
+  const h = conversation(t);
+  await h.approve((await h.send(await h.wake("matter/1"), h.mail.draft())).actionId, ANIA);
+  const first = await h.wake("matter/2"), again = await h.wake("matter/3", "matter/2"), other = await h.wake("matter/4");
+  assert.equal((await h.send(first, await h.write(first, { body: "Raport gotowy." }))).status, "done");
+  assert.equal((await h.send(again, await h.write(again, { body: "Raport jest gotowy." }))).status, "pending");
+  assert.equal((await h.send(other, await h.write(other, { body: "Nowy raport." }))).status, "done");
+});
+
+// Catches a rule or a request that takes a lookalike or invisible character for somebody the person allowed.
+test("only a plain address can have a rule or go out without a card", async t => {
+  const h = conversation(t);
+  for (const address of [ANIA + "\u200b", "\u0430nia.nowak@example.org", "Łukasz@example.org", "an\u212aa@example.org"]) {
+    const { status, actionId } = await h.send(await h.say("Wyślij do Ani"), h.mail.draft({ to: [address] }));
+    assert.equal(status, "pending", address);
+    assert.equal(h.actions().find(row => row.id === actionId).always, undefined, address);
+  }
+  assert.equal(h.checks.length, 0);
 });
 
 // Catches a rule lost on restart, brought back by a saved form, or stronger than a removal, a refusal, a disconnected
@@ -307,7 +341,8 @@ test("rules survive a restart and stale forms, and every no wins over them", asy
   assert.deepEqual((await home.rpc({ op: "removeRule", id: "poczta", tool: "send_mail", recipient: ANIA })).rules, []);
 });
 
-// Catches a mail sent twice because the server's answer was lost or two callers sent the same draft at once.
+// Catches a mail sent twice because the server's answer was lost, two callers sent the same draft at once or it waited on
+// two cards.
 test("a lost answer is shown as unknown and never sent again", async t => {
   using db = new DatabaseSync(":memory:");
   const clock = { at: NOON }, mail = mailbox(t, clock);
@@ -325,9 +360,18 @@ test("a lost answer is shown as unknown and never sent again", async t => {
   mail.lose = true;
   const lost = mail.draft();
   assert.equal((await send(lost)).status, "unknown");
+  await assert.rejects(send(lost), { status: 409 });
+
+  // The same draft waits on a card in each of two Spaces, and a restored backup forgot what the mail account knew.
+  const home2 = createIntegrations([managed({ spaces: ["personal", "work"] })], { db, now: () => clock.at });
+  const shared = mail.draft({ to: [BARTEK] });
+  const [one, two] = await Promise.all(["personal", "work"].map(async space =>
+    home2.act(space, "poczta", "send_mail", await args(shared), {})));
+  assert.equal((await home2.resolve(one.actionId, true)).status, "unknown");
+  db.exec("DELETE FROM tet_integration_state");
   mail.lose = false;
-  const card = await send(lost);
-  assert.equal(card.status, "pending");
-  assert.equal((await home.resolve(card.actionId, true)).status, "failed");
-  assert.equal(mail.sent.filter(id => id === lost).length, 1);
+  await assert.rejects(home2.resolve(two.actionId, true), { status: 409 });
+  await assert.rejects(send(lost), { status: 409 });
+  assert.equal(home2.action(two.actionId).status, "expired");
+  assert.deepEqual([shared, lost].map(id => mail.sent.filter(sent => sent === id).length), [1, 1]);
 });

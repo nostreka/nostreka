@@ -1256,16 +1256,16 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       case "act_integration": {
         const result = await integrations.act(s, args.integration, args.tool, args.args,
           { environmentId: home.environmentId, threadId: ref.threadId, runId: turns.get(ref.messageId)?.runId ?? null,
-            messageId: ref.messageId }, signal,
+            messageId: sending.messageId }, signal,
           images => showImages(s, ref, args.integration, args.tool, images, signal),
-          { ...sending, check() { check(s, ref, signal); checkLatest(ref); } });
+          { event: sending.event, ...(!args.preview && sending), check() { check(s, ref, signal); checkLatest(ref); } });
         if (result.actionId) changed?.();
         const saved = args.tool === "draft_mail" && result.structuredContent?.id;
         if (saved && turns.has(ref.messageId)) (turns.get(ref.messageId).drafts ??= new Set()).add(saved);
         return result;
       }
       case "standing_rules": {
-        const removed = integrations.removeRule(s, args.integration, "send_mail", args.recipient.toLowerCase());
+        const removed = integrations.removeRule(s, args.integration, "send_mail", args.recipient);
         if (!removed) fail(404, "There is no such rule. List them first.");
         changed?.();
         return { removed: true, rules: integrations.rules(s) };
@@ -1274,30 +1274,13 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   }
 
   // Whether the person's own message in this turn asks to send this exact draft to everyone it goes to. Returns when
-  // they asked. Only a draft saved before the message can be the one they mean.
-  async function askedToSend(ref, { words, at }, draft, signal) {
-    if (turns.get(ref.messageId)?.drafts?.has(draft.id) || !(Date.parse(draft.receivedAt) <= at)) return;
-    const shown = await shownBefore(ref, at, draft);
-    signal.throwIfAborted();
+  // they asked. shownAt is when the draft's card appeared here, if it is the only mail card waiting. A draft without
+  // one has to be older than the message, and the message has to name its recipients.
+  async function askedToSend(s, ref, { words, at }, draft, shownAt, signal) {
+    // A card from a Space closed to Personal has no text in the conversation.
+    const shown = !!shownAt && shownAt < at && spaceOpen("personal", s);
+    if (!shown && (turns.get(ref.messageId)?.drafts?.has(draft.id) || !(Date.parse(draft.receivedAt) <= at))) return;
     if (await sendCheck(home, words, draft, shown, signal)) return at;
-  }
-
-  // Whether the message right before the person's was Tet's, already finished, and showed the whole draft: every
-  // address, the subject, the text and the attachment names, and nobody else's address. Without that a bare "yes"
-  // could mean anything.
-  async function shownBefore(ref, at, { from = [], recipients, subject, body, htmlText, attachments = [] }) {
-    const { projection: { messages, runs } } = await home.client.threads.getSnapshot(ref.threadId, { bounded: true });
-    const last = messages[messages.findIndex(row => row.id === ref.messageId) - 1];
-    const ended = runs.find(run => run.id === last?.runId)?.completedAt;
-    if (last?.role !== "assistant" || last.streaming || !(Date.parse(ended?.toJSON?.() ?? ended) <= at)) return false;
-    // Link targets and comments are not visible in the conversation.
-    const text = last.text.replace(/<!--[\s\S]*?(?:-->|$)/g, " ").replace(/\]\([^)]*\)/g, "] ");
-    const plain = value => value.replace(/[*_`~>#\\|-]+/g, " ").replace(/\s+/g, " ").trim();
-    const addresses = text.toLowerCase().replace(/[*`<>()[\],;:"|]+/g, " ").split(/\s+/)
-      .filter(word => word.includes("@")).map(word => word.replace(/\.+$/, ""));
-    const known = [...recipients, ...from.map(sender => sender.email?.toLowerCase())];
-    return recipients.every(address => addresses.includes(address)) && addresses.every(address => known.includes(address)) &&
-      [subject, body, htmlText, ...attachments.map(file => file.name)].every(part => plain(text).includes(plain(part ?? "")));
   }
 
   // A fresh session gets the whole state and a bounded replay of the conversation; a warm one only what
@@ -1479,8 +1462,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       // Rules cover the owner's turns and Tet's own. Only a message the person wrote themselves can ask for more: the
       // text of a choice comes from Tet's question.
       const at = Date.parse(target?.createdAt?.toJSON?.() ?? target?.createdAt);
-      const sending = { event: !!event, standing: !!event || ownerTurn, ...(ownerTurn && post.kind === "person" && post.digest !== null &&
-        { asked: (draft, signal) => askedToSend(ref, { words, at }, draft, signal) }) };
+      const sending = { event: !!event, messageId: firstEvent ?? ref.messageId, standing: !!event || ownerTurn,
+        ...(ownerTurn && post.kind === "person" && post.digest !== null &&
+          { asked: (draft, shownAt, signal) => askedToSend(s, ref, { words, at }, draft, shownAt, signal) }) };
       const action = perform(s, ref, words, name, args, id, signal, target?.attachments, event, adopted?.space, sending).then(result => {
         sql.run`INSERT INTO tet_receipts VALUES (${id},${JSON.stringify(result)})`;
         return result;

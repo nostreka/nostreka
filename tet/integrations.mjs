@@ -10,7 +10,7 @@ import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { builtins as registry } from "./integration-builtins.mjs";
-import { createIntegrationStore } from "./integration-store.mjs";
+import { addressOf, createIntegrationStore } from "./integration-store.mjs";
 import { createOAuth as defaultOAuth } from "./integration-oauth.mjs";
 import { integrationSettings } from "./integration-settings.mjs";
 import { plainText } from "./integration-catalog.mjs";
@@ -33,6 +33,7 @@ const MAX_ROUNDS = 3; // Questions from the server one call may chain.
 const MAX_CHOICES = 20;
 const MAX_MESSAGE = 2000; // Characters of the server's question a card shows.
 const SEND = "send_mail"; // The one tool a rule or a clear request can run without a card.
+const SPENT = "This draft was already sent or may have been. Check Sent mail.";
 const ACTION_MS = 60 * 60_000; // A pending action expires after an hour.
 const RECEIPT_MS = 24 * 60 * 60_000; // Resolved actions stay listed for a day.
 const KEEP_MS = 30 * 24 * 60 * 60_000;
@@ -58,11 +59,10 @@ const short = (value, max) => typeof value === "string" && value.length > 0 && v
 const distinct = value => Array.isArray(value) && value.length <= 100 && new Set(value).size === value.length;
 const envName = value => short(value, 128) && /^[A-Z_][A-Z0-9_]*$/.test(value);
 const plain = value => !!value && typeof value === "object" && !Array.isArray(value);
-// Everyone a draft goes to, each address once. Nothing when one of them cannot be compared as a plain address.
+// Everyone a draft goes to, each address once. Nothing when one of them has no plain address to compare.
 function recipientsOf({ to, cc, bcc }) {
-  const all = [to, cc, bcc].flatMap(group => group ?? [])
-    .map(({ email }) => String(email ?? "").trim().replace(/[A-Z]+/g, letters => letters.toLowerCase()));
-  return all.length && all.every(email => /^[^\s@<>()[\],;:"\\]+@[^\s@<>()[\],;:"\\]+$/.test(email)) ? [...new Set(all)] : null;
+  const all = [to, cc, bcc].flatMap(group => group ?? []).map(({ email }) => addressOf(email));
+  return all.length && all.every(Boolean) ? [...new Set(all)] : null;
 }
 const hex = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const iso = ms => new Date(ms).toISOString();
@@ -572,7 +572,7 @@ function shown(row) {
     summary: row.summary, status: row.status, createdAt: iso(row.createdAt), expiresAt: iso(row.expiresAt),
     ...(open && { input: { message: open.message, choices: open.choices, round: input.round } }),
     // Sent without a card: who got it and its subject. For the person only, because a subject can hold a code.
-    ...(input?.receipt && { receipt: input.receipt }),
+    ...(input?.subject !== undefined && { receipt: { recipients: input.to, subject: input.subject } }),
     ...(row.resolvedAt != null && { resolvedAt: iso(row.resolvedAt) }), ...(row.outcome && { outcome: JSON.parse(row.outcome) }),
     origin: { environmentId: row.environmentId, threadId: row.threadId, runId: row.runId, messageId: row.messageId } };
 }
@@ -703,10 +703,10 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
 
   // The recipient a card can add a rule for: the only one of its draft without a rule, unless sending always asks.
   function ruleOffer({ status, integration, input }) {
-    const card = status === "pending" && input && JSON.parse(input).card;
+    const { card, to } = (status === "pending" && JSON.parse(input)) || {};
     const bank = card && banks.find(bank => bank.id === integration);
     if (!bank || alwaysAsks(bank)) return;
-    const open = recipientsOf(card)?.filter(recipient => !store.rules.has(bank.id, SEND, recipient));
+    const open = to?.filter(recipient => !store.rules.has(bank.id, SEND, recipient));
     return open?.length === 1 ? open[0] : undefined;
   }
   function view(row) {
@@ -714,7 +714,12 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     return { ...shown(row), ...(always && { always }) };
   }
 
-  // input holds a question ({ requests, requestState, round }), private card details or the receipt of a sent draft.
+  // Whether this very draft was already sent, may have been or is being sent, from whichever card, Space or restored home.
+  const spent = digest => !!sql.get`SELECT 1 FROM tet_integration_actions
+    WHERE digest=${digest} AND status IN ('running','unknown','done')`;
+
+  // input holds a question ({ requests, requestState, round }) or a draft's recipients (to) with either its private
+  // card or, once sent without one, its subject.
   function insert(bank, spaceId, tool, json, origin, hide, input, status = "pending") {
     const at = now();
     // A title comes from the server, so it is redacted like a result.
@@ -754,40 +759,39 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
   // transfer() may run them. Any other caller gets their description, which names the command to run instead.
   const transfers = (bank, tool) => !!bank.module?.transfers?.includes(tool);
 
-  // Whether a draft may go out without a card: every recipient has a rule, or the person's own message asked for
-  // exactly this. Returns a check to repeat right before sending, so a removed rule, a changed class, a newer message
-  // or a refusal still wins. A draft that may already have been sent never goes out again.
-  async function consent(bank, json, draft, { standing, asked, check } = {}, signal) {
-    const recipients = recipientsOf(draft);
+  // Sends a saved draft without a card when every recipient has a rule or the person's own message asked for exactly
+  // this. Otherwise returns nothing. The conditions are checked again right before sending, so a removed rule, a changed
+  // class, a newer message or a refusal still wins. A card the draft already has becomes the receipt in the same step.
+  async function sendDraft(bank, spaceId, json, origin, draft, { standing, event, asked, check } = {}, signal) {
+    const { recipients, card } = draft;
+    if (!recipients || alwaysAsks(bank)) return;
     const digest = actionDigest(bank, SEND, json);
-    const free = (bank, since) => !alwaysAsks(bank) && !sql.get`SELECT 1 FROM tet_integration_actions
-      WHERE digest=${digest} AND (status IN ('running','unknown','done') OR (status='declined' AND resolvedAt>=${since}))`;
-    const ruled = bank => standing && free(bank, 0) &&
-      recipients.every(recipient => store.rules.has(bank.id, SEND, recipient));
-    let holds = recipients && ruled(bank) && ruled;
-    if (recipients && !holds && !alwaysAsks(bank)) {
-      const since = await asked?.({ ...draft, recipients }, signal);
-      if (since) holds = bank => free(bank, since);
+    // An event that is repeated may word its mail differently. Whoever already got one because of it needs a card.
+    const repeated = () => event && sql.get`SELECT 1 FROM tet_integration_actions, json_each(input,'$.to') recipient
+      WHERE messageId=${origin.messageId} AND tool=${SEND} AND status IN ('running','unknown','done')
+        AND recipient.value IN (SELECT value FROM json_each(${JSON.stringify(recipients)}))`;
+    const ruled = () => standing && !repeated() && recipients.every(recipient => store.rules.has(bank.id, SEND, recipient));
+    // requested is when the person asked for it in their own words, or 0 when only rules can allow it.
+    const allowed = requested => (requested || ruled()) && !spent(digest) && !sql.get`SELECT 1 FROM tet_integration_actions
+      WHERE digest=${digest} AND status='declined' AND resolvedAt>=${requested}`;
+    let requested = 0;
+    if (!allowed(0)) {
+      expire();
+      const cards = sql.all`SELECT * FROM tet_integration_actions WHERE status='pending' AND tool=${SEND}
+        AND environmentId=${origin?.environmentId ?? null} AND threadId=${origin?.threadId ?? null}`;
+      const shown = cards.length === 1 && cards[0].digest === digest && cards[0].spaceId === spaceId;
+      requested = await asked?.(draft, shown && cards[0].createdAt, signal);
+      if (!requested) return;
     }
-    return holds && (latest => {
+    const sent = await execute({ integration: bank.id, spaceId, tool: SEND, args: json, digest }, signal, "act", (latest, found, hide) => {
       try {
         check?.();
       } catch (error) {
         fail(error.status ?? 403, error.message);
       }
-      return holds(latest);
-    });
-  }
-
-  // Sends a saved draft without a card, or returns nothing when that is no longer allowed. The card it may already
-  // have disappears in the same step.
-  async function sendDraft(bank, spaceId, json, origin, draft, allowed, signal) {
-    const action = { integration: bank.id, spaceId, tool: SEND, args: json, digest: actionDigest(bank, SEND, json) };
-    const sent = await execute(action, signal, "act", (latest, found, hide) => {
-      if (!allowed(latest)) return;
-      sql.run`DELETE FROM tet_integration_actions WHERE digest=${action.digest} AND status='pending'`;
-      return insert(latest, spaceId, found, json, origin, hide,
-        { receipt: hide({ recipients: recipientsOf(draft), subject: draft.subject }) }, "running").id;
+      if (alwaysAsks(latest) || !allowed(requested)) return;
+      sql.run`DELETE FROM tet_integration_actions WHERE digest=${digest} AND status='pending'`;
+      return insert(latest, spaceId, found, json, origin, hide, { to: recipients, subject: card.subject ?? "" }, "running").id;
     });
     if (!sent) return;
     const { status, id, summary, outcome } = sent;
@@ -797,7 +801,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
 
   // use is "read", "act" or "any". A read or act tool runs now; a confirm tool only records a pending action for
   // the person. So does a server's question on a call from a conversation; a call without origin runs in the
-  // background, where a question fails. grant says what may send a draft without a card (see consent). In an event
+  // background, where a question fails. grant says what may send a draft without a card (see sendDraft). In an event
   // turn nobody asked, so even a tool set to run directly needs a rule or a card.
   async function run(spaceId, id, tool, args, origin, signal, show, use, grant) {
     const bank = find(spaceId, id);
@@ -822,8 +826,10 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
           if (!card.draft || result.structuredContent.message?.draftVersion !== draftVersion) {
             fail(409, "Read and confirm the complete saved draft again.");
           }
-          const { receivedAt } = result.structuredContent.message;
-          sending = { latest, found, hide, draft: { ...card.draft, id, receivedAt }, card: hide(card.draft) };
+          // Tet's model checks requests, so it gets the subject as read_mail masks it, never the card's.
+          const { receivedAt, subject } = result.structuredContent.message;
+          sending = { latest, found, hide,
+            draft: { id, receivedAt, subject, recipients: recipientsOf(card.draft), card: hide(card.draft) } };
           return;
         }
         return propose(latest, spaceId, found, json, origin, hide);
@@ -831,18 +837,23 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       const result = await call(tool, JSON.parse(json));
       // Only Nostreka's own servers may say what kind of failure it was.
       const status = latest.module && result._meta?.["nostreka/error"];
+      // A replaced or deleted draft takes its card along, so only the current text waits for the person.
+      if (latest.kind === "mail" && ["draft_mail", "delete_draft"].includes(tool) && !result.isError) {
+        sql.run`DELETE FROM tet_integration_actions WHERE integration=${id} AND tool=${SEND} AND status='pending'
+          AND args->>'id'=${JSON.parse(json).id ?? null}`;
+      }
       if (result.resultType !== "input_required" || !origin) return readResult(result, show, status || undefined);
       return propose(latest, spaceId, found, json, origin, hide, asked(result, 1));
     });
     if (!sending) return result;
     // Checking a request takes a model call, too long for the session that read the draft.
-    const { latest, found, hide, draft, card } = sending;
-    const allowed = await consent(latest, json, draft, grant, signal);
-    const sent = allowed && await sendDraft(latest, spaceId, json, origin, draft, allowed, signal);
+    const { latest, found, hide, draft } = sending;
+    if (spent(actionDigest(latest, SEND, json))) fail(409, SPENT);
+    const sent = await sendDraft(latest, spaceId, json, origin, draft, grant, signal);
     if (sent) return sent;
     signal?.throwIfAborted();
     if (!stillCurrent(latest, deps).spaces.includes(spaceId)) fail(403, "This integration is unavailable here.");
-    return propose(latest, spaceId, found, json, origin, hide, { card });
+    return propose(latest, spaceId, found, json, origin, hide, { to: draft.recipients, card: draft.card });
   }
 
   function settle(id, status, outcome) {
@@ -1061,15 +1072,23 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       if (always !== undefined && always !== ruleOffer(pending)) fail(409, "This card no longer offers that choice. Reload it.");
       const retry = input && { inputResponses: { [open.key]: { action: "accept", content: { [open.field]: choice } } },
         ...(input.requestState !== undefined && { requestState: input.requestState }) };
-      return await execute(pending, signal, use, () => {
+      const sent = await execute(pending, signal, use, ({ kind }) => {
         access();
+        if (kind === "mail" && pending.tool === SEND && spent(pending.digest)) {
+          sql.run`UPDATE tet_integration_actions SET status='expired', resolvedAt=${now()}, input=json_remove(input,'$.card')
+            WHERE id=${id} AND status='pending'`;
+          fail(409, SPENT);
+        }
         // Only the approval that moves the action out of pending runs it.
         // retry above still holds the requestState this run sends.
         if (!sql.run`UPDATE tet_integration_actions SET status='running', input=json_remove(input,'$.requestState','$.card')
             WHERE id=${id} AND status='pending' AND expiresAt>${now()}`.changes) return;
         if (always !== undefined) store.rules.add(pending.integration, SEND, always);
         return id;
-      }, retry, input?.round) ?? (expire(), view(row(id)));
+      }, retry, input?.round);
+      if (sent) return sent;
+      expire();
+      return view(row(id) ?? fail(404, "This action is unavailable."));
     },
 
     async changes(spaceId, id, previous, signal) {

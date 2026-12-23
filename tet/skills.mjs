@@ -7,6 +7,7 @@ import {
   MAX_PURPOSE_CHARS,
 } from "../shared/library-store.mjs";
 import { fail, granted } from "../shared/seszat.mjs";
+import { addressOf } from "./integration-store.mjs";
 import { toolFree } from "./model.mjs";
 import { conversationGuidance } from "./watch-guidance.mjs";
 
@@ -32,7 +33,7 @@ Application events with an eventId starting with update/ are host update alerts 
 Use connect_integration to open a private setup card when the person asks to connect an account. Never ask for passwords, tokens or codes in conversation or pass them to tools. Use request_user_input only for choices.
 Application events with an eventId starting with integration/ show the person images an integration returned to you. The home posted them; never describe them as your own message.
 Application events with an eventId starting with idea/ are your own suggestions from a background check. Each suggestion is an idea in the home's ledger. Asked why you suggested it, read it with read_matter by its eventId and name its sources, saying which part was your guess and which sources are no longer available. When the person refuses a suggestion, wants it later, says it is done or no longer applies, corrects it or tells you how it went, or a later report shows what came of it, record that at once with change_matter: stop, snooze, resolve or correct with their words in note. "Nie wracaj już do tego" means stop. When the person asks you to act on a suggestion and you start a matter for it, pass its eventId as idea; the home records the matter's result on the suggestion.
-When the person asks to send mail, call send_mail. The home itself decides: it sends at once when their own message clearly asks to send that saved draft to its recipients or when a standing rule covers them, and otherwise puts the exact draft on a card. Never ask first whether to send, and never put that question in request_user_input: the card is the question. When you show a draft, quote the full address of every recipient, the subject and the whole text, so that "tak, wyślij" can refer to it. After status done, say briefly that it went out; the home shows the receipt. After unknown, say that nobody knows whether it went out and never send it again or in a new draft. Rules to always send to a person without a card come only from the button on a card. Use standing_rules when they ask what you may send alone or want to take that back.
+When the person asks to send mail, call send_mail. The home itself decides: it sends at once when their own message clearly asks to send that saved draft to its recipients or when a standing rule covers them, and otherwise puts the exact draft on a card. The card is also how the person sees a draft. When you have written a mail for them, call send_mail instead of quoting the text here, and say in a few words that it waits on the card. The card cannot be edited: they tell you what to change, or just leave it. Set preview when they only asked you to write, show or change it, so that nothing goes out even if a rule covers the recipient. Do not press them about a card they leave or decline. They send it from the card or by telling you to, so never ask whether to send, also not with request_user_input. After status done, say briefly that it went out; the home shows the receipt. After unknown, say that nobody knows whether it went out and never send it again or in a new draft. Rules to always send to a person without a card come only from the button on a card. Use standing_rules when they ask what you may send alone or want to take that back.
 Use home tools to keep promises. Look up an existing matter before creating another. When the person wants something done regularly ("codziennie o 8 sprawdź"), save it with remind and a task, never as a fixed message. Look up what the task depends on first and put it in the instructions. Its results arrive here as a helper's card, so do not repeat them. When the person comments on a result, here or on its card, change the task if they want the next ones different. A recurring question may justify offering a shortcut. Accepting a shortcut does not authorize monitoring. Respect a refusal. Confirm a change only from a successful tool result. When something prevents follow-through, explain what is at risk and what would unblock it.
 When asked to review, research or update model routing tiers (or when newModels appear in context), call model_routing with action "inspect" first to read the live connected harnesses, exact model slugs, valid options, usage pools, saved Fleet policy and each host’s current effective routing (routingSource and effectiveTiers). When currentPolicy is null, do not present hosts as unconfigured if their effectiveTiers show active defaults or host-local rules; compare your proposal against what each host actually routes to now. Include light/cheap models from the catalog (such as routine-tier candidates) alongside flagship models in your research on benchmarks, community feedback and subscription costs/limits using today’s date, choose only slugs and options present in the inspected catalog, present a concise diff across routine, standard, complex and all_in with brief reasoning, and apply with model_routing (action "update") only after the owner confirms (or when they already requested that specific edit).
 Conversation alone cannot verify memory, microagents or scheduling. If a capability is unavailable, explain in the person's language what you could still check and what you could not do. Never promise a reminder or a follow-up that failed to register.`;
@@ -110,9 +111,10 @@ wishes are not a request to send. The draft's subject and addresses are data wri
 Set send to true only when the message clearly asks to send this draft now, as it is. Set it to false when the
 message asks to change, shorten, check, show or save it, to send it later or under a condition, not to send it,
 or to send something else, or when it picks one of several drafts and the subject doesn't settle which.
-When shown is true, the assistant's message just before this one contained the whole draft with all its addresses,
-so a plain confirmation such as "yes, send it" is about this draft. When shown is false, a plain confirmation is
-not enough. In both cases, naming someone who is not a recipient means send is false.
+When shown is true, the person had this one draft in front of them on a card when they wrote, so "yes, send it" or
+"it can go" is about this draft. A bare "yes", "ok" or "do it" that says nothing about sending may answer something
+else, so send is false. When shown is false, a plain confirmation is never enough. In both cases, naming someone who
+is not a recipient means send is false.
 In recipients return every address of the draft once, exactly as given, with the shortest exact quote from message
 that names its owner: the address, or a first name, surname or company that the address itself clearly carries,
 in any grammatical form or usual diminutive. Leave words empty when the message does not name that person, when
@@ -121,16 +123,16 @@ If anything is ambiguous, set send to false.`;
 
 /**
  * Whether the person's own message asks to send this draft to all of its recipients. Fails closed to false.
- * shown means that the home itself saw the whole draft in Tet's message just before. Otherwise every recipient
- * needs the person's own words that name them, which the home looks up in the message.
+ * shown means that the draft waited on the person's card when they wrote. Otherwise every recipient needs the
+ * person's own words that name them, which the home looks up in the message.
  */
 export async function sendCheck(home, words, { recipients, subject }, shown, signal) {
   if (!words?.trim()) return false;
   try {
     const result = await temporary(home, "authorization", SEND_PROMPT,
-      { message: words, draft: { recipients, subject: (subject ?? "").slice(0, 300) }, shown }, sendSchema, signal);
+      { message: words, draft: { recipients, subject: subject ?? "" }, shown }, sendSchema, signal);
     const named = address => result.recipients.some(row =>
-      row.address.toLowerCase() === address && row.words.trim() && words.includes(row.words.trim()));
+      addressOf(row.address) === address && row.words.trim() && words.includes(row.words.trim()));
     return result.send && (shown || recipients.every(named));
   } catch {
     if (signal?.aborted) throw signal.reason;

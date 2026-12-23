@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
+// The one form of an address that rules and sending without a card compare. Only plain ASCII addresses have one, so a
+// lookalike letter or an invisible character never passes for somebody the person allowed.
+export function addressOf(email) {
+  return typeof email === "string" && /^[\w.!#$%&'*+/=?^`{|}~-]+@[A-Za-z0-9.-]+$/.test(email) ? email.toLowerCase() : null;
+}
+
 // The home is the only writer. Changing a connection, its secrets and outstanding sign-ins is one SQLite write.
 export function createIntegrationStore(db, now = Date.now) {
   db.exec(`CREATE TABLE IF NOT EXISTS tet_integration_state (
@@ -54,7 +60,7 @@ export function createIntegrationStore(db, now = Date.now) {
       sql.run`INSERT OR IGNORE INTO tet_integration_rules VALUES (${id},${tool},${recipient},${now()})`;
     },
     remove: (id, tool, recipient) => sql.run`DELETE FROM tet_integration_rules
-      WHERE integration=${id} AND tool=${tool} AND recipient=${recipient}`.changes > 0,
+      WHERE integration=${id} AND tool=${tool} AND recipient=${addressOf(recipient)}`.changes > 0,
   };
 
   function write(id, row, { client, keepConnection, expireActions, clearState } = {}) {

@@ -62,9 +62,11 @@ export function browserBroker(worker, manage) {
       if (op === "catalog") {
         const { meta } = await worker.call({ op: "catalog" });
         if (!meta.catalog) return refused(meta.refused ?? "busy");
-        const tabs = meta.catalog.tabs.filter(t => owner ||
-          t.peer === peer && t.thread === thread && t.environment === environment).map(describe);
-        return { meta: { tabs, revision: meta.catalog.revision, ...(owner && { settings: preferences }) } };
+        const own = t => owner || t.peer === peer && t.thread === thread && t.environment === environment;
+        const tabs = meta.catalog.tabs.filter(own).map(describe);
+        // Tabs that closed on purpose. Any other missing tab is lost.
+        const closed = (meta.catalog.closed ?? []).filter(own).map(t => t.tab);
+        return { meta: { tabs, closed, revision: meta.catalog.revision, ...(owner && { settings: preferences }) } };
       }
       if (owner && ["status", "update", "restart"].includes(op)) {
         if (!manage || op === "restart" && !/^[a-f0-9]{64}$/.test(body.tabSet)) return refused("request");
@@ -124,7 +126,7 @@ export function browserBroker(worker, manage) {
           const allowed = owner
             ? ["go", "point", "key", "sync", "attach", "strip", "inspect", "snapshot", "back",
               "forward", "reload", "hover", "leave", "drag", "range", "find", "escape", "edit", "paste", "insert", "wheel",
-              "select", "dialog", "upload", "login", "passkey"]
+              "select", "dialog", "upload", "login", "passkey", "popups", "menu", "image"]
             : ["go", "point", "hover", "edit", "insert", "key", "sync", "inspect", "snapshot", "select", "dialog", "wheel", "download", "upload",
               "resize"];
           if (!command || !allowed.includes(command.op)) return refused("request");
@@ -146,6 +148,8 @@ export function browserBroker(worker, manage) {
         meta.record = describe(record);
       }
       if (meta.closed) generations.delete(tab);
+      // The page opened a tab. Every device of the owner looks for it now.
+      if (meta.opened) changed();
       if (["control", "close", "settings", "open", "reopen", "stay", "signout", "signoutall"].includes(op) || op === "command" && !meta.refused &&
           (["go", "point", "key", "insert", "select", "dialog", "login", "passkey"].includes(request.command.op) ||
             request.command.step === "attach")) changed();

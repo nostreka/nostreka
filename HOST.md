@@ -247,7 +247,7 @@ On a shared Seszat server, only the environment owner's pairing can use Browser.
 
 Run `nostreka-ai-browser status` for service and update state. A healthy service can briefly pause new tabs during an update. Wait for `ready: true` and `draining: false` before opening a page.
 
-`nostreka-ai-browser update` checks for verified updates. Normal restarts wait for live pages and pending opens, including pages with a disconnected viewer. A page closes by itself after four hours without a command or a viewer, so a forgotten one cannot hold back updates. In Fleet, check the affected tabs before requesting an immediate restart. This discards live pages and unsaved input. A managed image started with `serve --browser-only` uses its deployment system for updates.
+`nostreka-ai-browser update` checks for verified updates. Normal restarts wait for pending opens and until every page has gone 10 minutes without a command or a viewer. A page also holds the update while you control it, while an agent run that uses it is active, or while it has edited fields, waits for an answer, came from a submitted form, or is loading or transferring a file. After the update the pages load again at the same addresses, in the same threads and with the same storage. Their history, scroll position and unsaved state are lost. A page closes by itself after four hours without a command or a viewer, unless you control it or it has edited fields. In Fleet, check the affected tabs before requesting an immediate restart. This discards live pages and unsaved input. A managed image started with `serve --browser-only` uses its deployment system for updates.
 
 To let Browser update itself in a container, mount a private volume at `/data/nostreka-browser`, set `XDG_DATA_HOME=/data` and start `./nostreka-ai setup --role browser --foreground` with a restart policy that always restarts it. The first start installs the release and its signed runtime on the volume. The image then only supplies system libraries, `bwrap` and `bsdtar`. Pair it once from a shell in the container with `./nostreka-ai connect pair --browser --origin URL`.
 
@@ -257,7 +257,7 @@ For a user installation use `nostreka-ai-browser repair` to repair setup or `nos
 
 The Browser service keeps pages alive when you switch tabs or disconnect. Pages opened by the agent appear under the conversation without changing your current view. Select one to watch it. A page opened by a subagent carries its name. Each agent can access only its own thread's remote tabs.
 
-An open tab reconnects automatically when Browser comes back. If Firefox itself restarts, the page expires. Ask the agent to open a new page and check whether any pending action succeeded before repeating it. Browser never resubmits a form on reconnect.
+An open tab reconnects automatically when Browser comes back. After an update it loads its address again. If Firefox itself crashes or you restart it from Fleet, the page expires. Ask the agent to open a new page and check whether any pending action succeeded before repeating it. Browser never resubmits a form on reconnect.
 
 Choose **Take over** to use the page and **Hand back** to return control. Wait for confirmation before typing. The agent stays paused across turns and reconnects until you hand control back. A second owner device can watch or explicitly take over. Closing the remote tab ends the session for everyone.
 
@@ -274,6 +274,8 @@ To keep a login, take over the page and choose **Stay signed in here** before yo
 In the Nostreka browser a sign-in page opens over the remote tab once you have private control. It has the real address of the site and only its sign-in fields, so password manager extensions and saved passwords work as usual. The page itself is local and loads nothing from the site. What you submit goes to remote Firefox, which fills the form and sends it. Close the page to type in the remote tab instead. **Sign in from this computer** opens it again.
 
 When a site asks for a passkey or a security key, the same page opens while you control the tab, private or not. Check the address before you confirm. The key stays on your device and only the signed answer goes to the site. A USB key needs no setup. Passkeys work through an extension that provides them, such as a password manager. Nostreka cannot use the passkeys stored in macOS yet. The web app and the phone cannot answer such a request.
+
+Links to a new tab, middle clicks and Command- or Control-clicks open another remote tab of the same thread. A sign-in window keeps its connection to the page that opened it, and closing it leads back there. A window that a page opens without a click stays closed until you choose **Open**. The secondary mouse button opens a menu for the link, image, selection or page. From there you can open a link on this computer or save an image to it. Links and copies use this computer's browser and clipboard.
 
 For a site that needs private network access, use a local tab. Its sign-in stays local.
 

@@ -287,6 +287,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     home,
     contact: () => conversation.contact(),
     cards: since => assistant.background.cardStates(since),
+    actions: () => assistant.integrations.actions(),
     visible: spaceId => {
       if (spaceId === "personal") return true;
       const spaces = lib.spaces();

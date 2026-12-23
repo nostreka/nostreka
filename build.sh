@@ -93,8 +93,8 @@ sed -n '/<svg id="nostreka-horizon"/,/<\/svg>/ {
 grep -q '</svg>' "$horizon"
 # Package the same editor as the web client, with a chrome-only broker bridge.
 cp client/view/integration.js "$zen/src/zen/urlbar/NostrekaIntegration.sys.mjs"
-cp client/view/{integrations,scheduled-tasks}.css "$zen/src/zen/migration/"
-cp client/view/{ui,integrations,scheduled-tasks,tet-model,guidance,guidance-data,guidance-session,guidance-git}.js "$zen/src/zen/migration/"
+cp client/view/{integrations,mcp-servers,scheduled-tasks}.css "$zen/src/zen/migration/"
+cp client/view/{ui,integrations,mcp-servers,scheduled-tasks,tet-model,guidance,guidance-data,guidance-session,guidance-git}.js "$zen/src/zen/migration/"
 cp docs/assets/fonts/{SchibstedGrotesk-Latin.woff2,OFL.txt} "$zen/src/zen/migration/"
 echo "Prepared $zen"
 if [[ "${1-}" == --prepare ]]; then

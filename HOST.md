@@ -69,13 +69,13 @@ Run setup with the original `PATH`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and XDG di
 
 ### Use a local Claude Code installation
 
-The host includes the Claude driver for ordinary conversations and jobs. Install the unmodified Claude Code CLI separately and sign in through Claude Code. The driver also needs the Claude Agent SDK, whose license keeps it out of our release. Install it with npm on the computer that runs the host:
+The host includes the Claude driver for ordinary conversations and jobs. The driver requires the Claude Agent SDK, whose license keeps it out of our release. Run the following command on the computer that runs the host.
 
 ```sh
 ~/.local/share/nostreka/ai/nostreka-ai claude-sdk
 ```
 
-The command puts the version this release expects under `claude/` in the engine data directory, `~/.local/share/nostreka/host` by default. Set `NOSTREKA_HOME` if your host uses another one. Only use a private directory you control. Then restart the host when no agent is working: use the command it prints for a service registered by `setup`, or choose **Disable** and then **Use this computer as a host** in **Fleet → This computer & Sync**. Until then **Providers** in the same settings tab lists Claude Code as **Needs setup**.
+The command puts the version this release expects under `claude/` in the engine data directory, `~/.local/share/nostreka/host` by default. Set `NOSTREKA_HOME` if your host uses another one. Only use a private directory you control. Then restart the host when no agent is working: use the command it prints for a service registered by `setup`, or choose **Disable** and then **Use this computer as a host** in **Fleet → This computer & Sync**. Until then **Providers** in the same settings tab lists Claude Code as **Needs setup**. After the restart, use **Providers** to install the Claude Code CLI and sign in.
 
 Keep the same OS user and CLI to resume existing conversations. If you keep Claude Code's data outside `~/.claude`, set `CLAUDE_CONFIG_DIR` in [`agent.env`](#set-the-agent-environment): a host started from the desktop does not read the exports in your shell profile. The host's routing policy determines which jobs can use Claude. [Tet can talk on Claude Code too](#tet-as-a-personal-assistant).
 
@@ -83,21 +83,13 @@ To turn off the integration, move the `claude` directory created above outside t
 
 ### Turn on other agent harnesses
 
-Codex and Claude Code are on by default. Antigravity, fx, Kiro, Muse Code, OpenCode and Pi are off until you turn them on. Install the CLI on the host and sign in to it, then use its switch under **Providers** in the same settings tab as Fleet.
+In the installed browser, open **Settings → Providers** and choose the computer that runs your agents. Codex and Claude Code are on by default. Turn on the other providers you want to use. Choose **Install** if offered, or install the vendor’s CLI on that computer and make sure the host can find it on its `PATH`. Choose **Check again**, then **Sign in**.
 
-You can also set this in the engine's `userdata/settings.json`, by default `~/.local/share/nostreka/host/userdata/settings.json`, while the host is stopped. Agents from the [ACP registry](https://agentclientprotocol.com/) have no switch until you add them here with their registry ID:
+The list shows each installed CLI version the host reports. Choose **Update** to install an available release. You can leave the page during an update and return to check its progress. **Update CLIs automatically** applies to the selected computer and is off by default. The host waits until agents are idle before starting an automatic update.
 
-```json
-{
-  "providerInstances": {
-    "opencode": { "driver": "opencode", "enabled": true },
-    "antigravity": { "driver": "antigravity", "enabled": true },
-    "devin": { "driver": "acpRegistry", "enabled": true, "config": { "agentId": "devin" } }
-  }
-}
-```
+Use **Add account** to give a separate Codex or Claude Code sign-in a name. Under **Manage** you can rename or remove that account. Before removing it, check the list of threads that currently use it. Their history stays on the computer. Accounts reserved for applications such as Tet cannot be removed here.
 
-Keep the other settings in the file.
+Choose **Add another agent** to search the [ACP registry](https://agentclientprotocol.com/). Only add agents you trust to run commands on the selected computer. Sign in if the agent requires it.
 
 ## Start a conversation
 

@@ -217,7 +217,22 @@ details[open] > summary::before { transform: rotate(45deg); }
 .destination { display: block; width: 100%; text-align: left; padding: 14px; margin-bottom: 10px; }
 .destination span { display: block; color: var(--sub); font-weight: 400; }
 #managementFooter { margin-top: 16px; }
+#providerTools { border-top: 1px solid var(--line); }
+#providerTools small { font-weight: 400; }
+#providerDialog label > select { display: block; width: 100%; }
+#providerDialog ul { max-height: 38vh; overflow-y: auto; }
+#providerDialog li { padding: 10px 0; }
 #providerList .provider-name { flex: 1 1 145px; }
+#providerList details { font-size: 13px; }
+#providerList details[open] { order: 2; flex-basis: 100%; }
+#providerList details[open] .actions { margin-top: 6px; }
+#providerList .provider-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+#providerList :is(.provider-hint, .provider-failure, .limits, .auth) { flex-basis: 100%; order: 3; }
+#providerList .auth { order: 4; }
+@media (max-width: 560px), (min-width: 721px) and (max-width: 900px) {
+  #providerList li > :is(.actions, .provider-progress, details) { order: 1; }
+  #providerList .provider-name { flex-basis: calc(100% - 190px); }
+}
 #providerList .badge.online { display: inline-flex; margin-left: 0; gap: 5px; }
 #providerList .badge.online::before { flex: none; }
 #providerList .badge { display: inline-block; padding: 2px 8px; border-radius: 6px; background: var(--hover); }
@@ -226,6 +241,7 @@ details[open] > summary::before { transform: rotate(45deg); }
 #providerList .toggle::before { content: ""; display: block; margin: 2px; width: 15px; height: 15px; border-radius: 50%; background: white; }
 #providerList .toggle:checked::before { transform: translateX(15px); }
 #providerList .limits, #providerList .auth { flex: 1 0 100%; }
+#providerList .limits { display: flex; flex-wrap: wrap; gap: 5px 22px; }
 #providerList .limits > div { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
 #providerList progress { width: 105px; height: 8px; accent-color: var(--blue); }
 #providerList .auth { padding: 14px; background: var(--hover); border-radius: 8px; }

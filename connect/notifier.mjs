@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Tells the person's paired phones when one of their threads on this host asks
-// a question, waits for an approval, fails or finishes. It runs in the
+// a question, waits for an approval, fails or finishes. A subagent's approval
+// is announced for the thread that started it, which shows it. It runs in the
 // listener's worker on the local host session and sends through the
 // listener's control socket. Connect relays only the encrypted box.
 import { existsSync } from "node:fs";
@@ -17,18 +18,23 @@ import { ownsThread } from "../tet/lineage.mjs";
 const time = value => Date.parse(value?.toJSON?.() ?? value) || 0;
 const holdsCompletion = tasks => tasks.some(task => task.awaited === true || task.kind === "subagent" || task.kind === "background_task");
 
+const subagent = thread => thread.lineage?.relationshipToParent === "subagent";
+// Tet's own threads and work another environment delegated reach the phone through their source.
+const hidden = ({ id, deletedAt, lineage, delegatedFrom, applicationAgent }) => !!deletedAt || lineage?.sideChat === true ||
+  lineage?.workflowStep === true || id.startsWith("maintenance-work:") || delegatedFrom != null || applicationAgent != null;
+
 // The event a thread's shell announces, with the phase rules of projectThreadAwarenessV2
 // in Seszat's shared/agentAwareness.ts. `key` tells one wait or run from the next.
-export function threadEvent(thread) {
-  const { lineage, pendingRuntimeRequest: request } = thread;
-  if (thread.deletedAt || lineage?.relationshipToParent === "subagent" || lineage?.sideChat === true ||
-      lineage?.workflowStep === true || thread.id.startsWith("maintenance-work:")) return null;
-  // Tet's own threads and work another environment delegated reach the phone through their source.
-  if (thread.delegatedFrom != null || thread.applicationAgent != null) return null;
+// `parent` is the shell of the thread that started a subagent.
+export function threadEvent(thread, parent) {
+  const { pendingRuntimeRequest: request } = thread;
+  if (hidden(thread)) return null;
+  const approval = request && !["user_input", "auth_refresh"].includes(request.kind) ?
+    { kind: "approval", key: request.id, requestId: request.id, at: time(request.createdAt) } : null;
+  // The parent agent answers a subagent's questions and reads its result. Only an approval needs the person.
+  if (subagent(thread)) return parent && !parent.archivedAt && !hidden(parent) && !subagent(parent) ? approval : null;
   if (request?.kind === "user_input") return { kind: "question", key: request.id, requestId: request.id, at: time(request.createdAt) };
-  if (request && request.kind !== "auth_refresh") {
-    return { kind: "approval", key: request.id, requestId: request.id, at: time(request.createdAt) };
-  }
+  if (approval) return approval;
   const tasks = thread.pendingBackgroundTasks ?? [];
   // The newest mark wins, as subagentUserWait keys it, so a re-mark is a new wait.
   let mark = null;
@@ -92,11 +98,13 @@ export function hostNotifier({ file, work, environmentId, person, send, log = co
   // Retries go only through a released reservation, so they stay within its tries.
   // `retry` is that event's ID: a thread that has moved on to another event is left alone.
   // Any other failure is logged and waits for the thread to change.
-  async function consider(host, client, thread, signal, report, retry) {
-    const event = ownsThread(host, thread) ? threadEvent(thread) : null;
+  async function consider(host, client, thread, parent, signal, report, retry) {
+    // The phone opens a subagent's approval in the parent.
+    const shown = subagent(thread) ? parent : thread;
+    const event = shown && ownsThread(host, thread) && ownsThread(host, shown) ? threadEvent(thread, parent) : null;
     const since = store.since;
     if (!event || since === null || event.at < since || event.at < Date.now() - notificationWindow ||
-        delegated(thread.id)) return;
+        delegated(shown.id)) return;
     const eventId = notificationEventId(store.secret, environmentId, thread.id, event.kind, event.key ?? event.at);
     if (retry && eventId !== retry) return;
     // Reserved before the first await: another session, or this one after a restart, skips it.
@@ -118,12 +126,14 @@ export function hostNotifier({ file, work, environmentId, person, send, log = co
     // The session may have ended while the text loaded. The current session tries again.
     if (body === undefined || signal.aborted) return store.release(eventId);
     if (body === null) return;
-    const plaintext = notificationPlaintext({ kind: event.kind, title: thread.title, body, environmentId,
-      threadId: thread.id, ...(event.requestId && { requestId: event.requestId }), sentAt: new Date().toISOString() });
+    // Phones open a request only in the thread that made it, so a subagent's request ID stays out.
+    const own = shown === thread;
+    const plaintext = notificationPlaintext({ kind: event.kind, title: shown.title, body: own ? body : `${thread.title}\n${body}`,
+      environmentId, threadId: shown.id, ...(own && event.requestId && { requestId: event.requestId }), sentAt: new Date().toISOString() });
     if (!plaintext) return report("Skipped a phone notification that does not fit Connect's limit.");
     // Read the keys again: a phone may have rotated its key, dropped the kind or lost its route meanwhile.
     const message = notifyMessage({ eventId, kind: event.kind, conversation: notificationConversation(store.secret,
-      environmentId, thread.id), plaintext, keys: store.keys() });
+      environmentId, shown.id), plaintext, keys: store.keys() });
     if (message && !await send(message)) store.release(eventId);
   }
 
@@ -144,7 +154,7 @@ export function hostNotifier({ file, work, environmentId, person, send, log = co
         log(line);
       };
       let seen = new Map();
-      const check = (thread, retry) => consider(host, client, thread, signal, report, retry).catch(() => {
+      const check = (thread, retry) => consider(host, client, thread, seen.get(thread.lineage?.parentThreadId), signal, report, retry).catch(() => {
         if (retry) stuck.set(thread.id, retry);
         report("Could not prepare a phone notification. It was not sent.");
       });
@@ -165,12 +175,9 @@ export function hostNotifier({ file, work, environmentId, person, send, log = co
           const threads = state.snapshot?.threads ?? [];
           if (!store.keys().length) continue;
           // The SDK replaces only the shells that changed. Threads that left the snapshot are forgotten.
-          const current = new Map();
-          for (const thread of threads) {
-            current.set(thread.id, thread);
-            if (seen.get(thread.id) !== thread) void check(thread);
-          }
-          seen = current;
+          const previous = seen;
+          seen = new Map(threads.map(thread => [thread.id, thread]));
+          for (const thread of threads) if (previous.get(thread.id) !== thread) void check(thread);
         }
       } finally {
         clearInterval(timer);

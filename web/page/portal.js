@@ -592,7 +592,11 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
 
   // Only the host of this conversation can name its tabs, and Browser checks them again.
   async function browserTab(id, view, { method, params }, signal) {
-    if (browser?.holds(params.id)) return { value: await browser.call(method, params, signal) };
+    const shown = browser?.shows(params.id);
+    // The page in the tab opened another one. The host lists it for this conversation.
+    if (shown && method === "threadTabOpened") return { value: await view.host.request("call", { id: view.id, method,
+      params: { tab: { kind: "preview", tabId: shown }, tabId: params.tabId } }, signal) };
+    if (shown) return { value: await browser.call(method, params, signal) };
     const tab = view?.threadTabs?.find(t => t.kind === "preview" && t.tabId === params.tab?.tabId);
     const remote = tab?.remoteBrowser;
     if (!remote) return;
@@ -627,7 +631,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   async function post(action, data, signal) {
     const { operator, contact, grant, background, archive, ...body } = data;
     const view = views.get(data.id);
-    if (action === "call" && /^thread(Media|Session)/.test(body.method)) {
+    if (action === "call" && /^thread(Media|Session|TabOpened)/.test(body.method)) {
       const result = await browserTab(data.id, view, body, signal);
       if (result) return result;
     }

@@ -401,7 +401,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       check(v);
       return result;
     }
-    if (v.pagesOnly && (!["threadMediaOpen", "threadMediaRead", "threadMediaSend", "threadMediaClose", "threadSessionClose", "threadSessionReopen"].includes(method) ||
+    if (v.pagesOnly && (!["threadMediaOpen", "threadMediaRead", "threadMediaSend", "threadMediaClose", "threadSessionClose", "threadSessionReopen", "threadTabOpened"].includes(method) ||
         (params.tab && params.tab.kind !== "preview")))
       fail(403, "Only job pages are available.");
     if (method === "prepareSend" || method === "sendOutcome") {

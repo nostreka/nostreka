@@ -1969,8 +1969,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       return {};
     }
     if (method === "threadTabOpened") {
-      if (!viewer || viewer.id !== params.id || !viewer.tab.remoteBrowser || typeof params.tabId !== "string")
-        fail(409, "Viewer unavailable.");
+      // A web page shows these tabs without a viewer here, so it names the tab.
+      const opener = params.tab ? matchMediaTab(tabs, params.tab) : viewer?.id === params.id && viewer.tab;
+      if (!opener?.remoteBrowser || typeof params.tabId !== "string") fail(409, "Viewer unavailable.");
       const { signal } = v.cancel;
       await host.client.rpc(WS_METHODS.previewList, { threadId }, signal).catch(() => {});
       return arrival(params.tabId, signal);

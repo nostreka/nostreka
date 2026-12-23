@@ -63,7 +63,8 @@ export function browserTabs(dial) {
   }
 
   return {
-    holds: id => viewers.has(id),
+    // The tab that a viewer of this page shows.
+    shows: id => viewers.get(id)?.tab,
     // A viewer ends with the view that opened it.
     leave(match) {
       for (const [id, { view }] of viewers) if (match(view)) stop(id);
@@ -84,7 +85,7 @@ export function browserTabs(dial) {
       const session = await remoteViewer(service, remote, environmentId, controller.signal);
       if (signal?.aborted) { session.close(); throw signal.reason; }
       const id = crypto.randomUUID();
-      viewers.set(id, { view, service, session, stop: controller, release: keep(), reads: 0, sequence: 0, tail: Promise.resolve() });
+      viewers.set(id, { view, tab: remote.tab, service, session, stop: controller, release: keep(), reads: 0, sequence: 0, tail: Promise.resolve() });
       return { id, pipelined: true };
     }),
     end: (route, remote, environmentId) => use(route, service => closeRemoteTab(service, remote, environmentId)),

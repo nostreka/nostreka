@@ -116,7 +116,7 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
     } catch (error) {
       // A sign-in window that closed itself leads back to the page behind it.
       const { opener } = record;
-      if (error.finished && opener && error.present(opener)) end(4405, { opener });
+      if (error.finished && opener && mine() && error.present(opener)) end(4405, { opener });
       else end(error.status === 410 ? 4404 : lost());
     }
     finally { refreshing = false; }

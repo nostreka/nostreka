@@ -56,3 +56,21 @@ test("Manage Spaces follows description changes without leaving an empty line", 
   assert.deepEqual(update("Travel plans").querySelector("p").children, ["Travel plans"]);
   assert.equal(update("").querySelector("p"), null);
 });
+
+// Catches a project offered as a Space, a project that disappears from its Space, or a list that ignores new activity.
+test("Manage Spaces keeps projects inside their Space and unfolds one an agent takes up", async t => {
+  const { main, state, view } = await renderSpaces(t);
+  const project = id => ({ id, name: id, parentId: "work", kataProject: id });
+  const spaces = [...state.spaces, { id: "work", name: "Work" }, project("app"), project("site"),
+    { id: "old", name: "old", kataProject: "old" }];
+  const names = nodes => nodes.map(node => node.children.at(-1));
+  const lists = node => (node.children ?? []).flatMap(child => child.className === "space-projects" ? [child] : lists(child));
+  const shown = () => lists(main).map(list => list.children.map(row =>
+    row.tag === "details" ? names(row.children.slice(1).map(line => line.children[0])) : names([row.children[0]])[0]));
+  view.update({ ...state, spaces, activeProjects: ["app"] });
+  // An older project that no Space holds yet is still listed like one.
+  assert.deepEqual(names(main.querySelectorAll("h3")), ["Personal", "Work", "old"]);
+  assert.deepEqual(shown(), [["app", ["site"]]]);
+  view.update({ ...state, spaces, activeProjects: ["app", "site"] });
+  assert.deepEqual(shown(), [["app", "site"]]);
+});

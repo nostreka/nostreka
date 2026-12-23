@@ -3,21 +3,85 @@ import { button, confirm, date, dialog, el, field, icon, openSpaceButton, report
 import { storageTitle, storageView } from "./storage.js";
 import { note, result } from "./content.js";
 import { tetModel } from "./tet-model.js";
+import { sees } from "./integration.js";
 
 function names(spaces) {
   return spaces.map(s => s.name).join(", ");
 }
 
+// People choose from Spaces. A project shows inside the Space that holds it.
+export const onlySpaces = spaces => spaces.filter(s => !s.parentId);
+
 function searchable(state, space) {
-  return space.seesOthers ? state.spaces.filter(s => s.id !== space.id && s.visibleToOthers) : [];
+  return onlySpaces(state.spaces).filter(s => s.id !== space.id && sees(space, s));
 }
 
-function edit(space, afterCreate) {
+function archive(space) {
+  const { id, name, parentId } = space;
+  return confirm(t("Archive ", "Zarchiwizować ") + name + "?", [el("p", "", parentId ?
+    t("This folds the project away. Its tasks, files and links stay in place.", "Projekt zniknie z głównej listy. Zadania, pliki i linki pozostaną bez zmian.") :
+    t("This hides the Space from everyday choices. Its contents and access settings stay in place.", "Space zniknie z listy wyboru. Zawartość i ustawienia dostępu pozostaną bez zmian."))],
+  t("Archive", "Archiwizuj"), () => request("editSpace", { id, archived: true }));
+}
+
+function restore({ id }) {
+  return button(t("Restore", "Przywróć"), () => request("editSpace", { id, archived: false }));
+}
+
+// Spaces that can hold this project. An older project is still a Space of its own.
+function holderChoice(state, { parentId }) {
+  const space = el("select");
+  if (!parentId) space.append(new Option(t("A Space of its own", "Osobny Space"), ""));
+  for (const s of onlySpaces(state.spaces)) {
+    if (s.id === parentId || (!s.archived && !s.kataProject)) space.append(new Option(s.name, s.id));
+  }
+  space.value = parentId ?? "";
+  return space;
+}
+
+// The Space holding a project decides about access, so the form of a project has no switches.
+function editProject(state, project) {
+  const { id, name, parentId } = project;
+  const holder = state.spaces.find(s => s.id === parentId);
+  const description = field(t("Description (optional)", "Opis (opcjonalnie)"), true, project.description);
+  description.maxLength = 500;
+  const space = holderChoice(state, project);
+  confirm(name, [el("label", "stack", "Space", space), description,
+    !holder?.archived && el("div", "row", project.archived ? restore(project) : button(t("Archive…", "Archiwizuj…"), () => archive(project)))],
+  t("Save changes", "Zapisz zmiany"), () => request("editSpace", { id, description: description.value.trim(),
+    ...(space.value !== parentId && { parentId: space.value }) }));
+}
+
+// The projects of a Space, each a link to its tasks and files. Those without an open task that an agent took up,
+// or waiting for the person, are folded away with the archived ones.
+export function projectList(state, space, manage, disclosures) {
+  const projects = state.spaces.filter(s => s.parentId === space.id).sort((a, b) => a.name.localeCompare(b.name));
+  const active = new Set(state.activeProjects);
+  function line(project) {
+    const open = button(project.name, () => request("openSpace", { spaceId: project.id }), "accent");
+    open.title = t("Tasks and files", "Zadania i pliki");
+    const edit = manage && button(t("Edit", "Edytuj"), () => editProject(state, project));
+    if (edit) edit.ariaLabel = t("Edit ", "Edytuj ") + project.name;
+    return el("div", "project-line row", open, el("small", "truncate grow",
+      [project.archived && !space.archived && t("Archived", "W archiwum"), project.description].filter(Boolean).join(" · ")), edit);
+  }
+  const shown = projects.filter(p => !p.archived && active.has(p.id));
+  const quiet = projects.filter(p => !shown.includes(p)).sort((a, b) => a.archived - b.archived);
+  const fold = quiet.length > 0 && el("details", "", el("summary", "", (!quiet.some(p => p.archived && !space.archived) ?
+    t("Quiet projects", "Nieaktywne projekty") : t("Quiet and archived projects", "Projekty nieaktywne i w archiwum")) + ` (${quiet.length})`),
+  ...quiet.map(line));
+  if (fold) disclosures?.set("projects:" + space.id, fold);
+  return projects.length > 0 && el("div", "space-projects", ...shown.map(line), fold);
+}
+
+function edit(state, space, afterCreate) {
   const name = field(t("Space name", "Nazwa Space"), false, space?.name);
   name.readOnly = !!space?.kataProject;
   const description = field(t("Description (optional)", "Opis (opcjonalnie)"), true, space?.description);
   description.maxLength = 500;
   const fields = [name, description];
+  const holder = space?.kataProject && holderChoice(state, space);
+  if (holder) fields.push(el("label", "stack", "Space", holder));
   function toggle(label, detail, checked) {
     const input = Object.assign(el("input"), { type: "checkbox", role: "switch", checked, ariaLabel: label });
     fields.push(el("label", "row", el("span", "grow", label, el("small", "", detail)), input));
@@ -29,11 +93,14 @@ function edit(space, afterCreate) {
   const visibleToOthers = toggle(t("Visible to other Spaces", "Widoczny dla innych Spaces"),
     t("Other Spaces can find content saved here.", "Inne Spaces mogą znaleźć zapisane tu treści."),
     space?.visibleToOthers ?? true);
+  if (holder) holder.onchange = () => { seesOthers.disabled = visibleToOthers.disabled = !!holder.value; };
   confirm(space ? t("Edit Space", "Edytuj Space") : t("Create a Space", "Utwórz Space"), fields, space ? t("Save changes", "Zapisz zmiany") : t("Create", "Utwórz"), async () => {
     const params = { name: name.value.trim(), description: description.value.trim(),
       seesOthers: seesOthers.checked, visibleToOthers: visibleToOthers.checked };
     if (!params.name) throw new Error(t("Enter a Space name.", "Podaj nazwę Space."));
-    if (space) await request("editSpace", { id: space.id, ...params });
+    // A project in a Space follows its switches and refuses its own.
+    if (holder?.value) await request("editSpace", { id: space.id, description: params.description, parentId: holder.value });
+    else if (space) await request("editSpace", { id: space.id, ...params });
     else {
       const created = await request("createSpace", params);
       if (afterCreate) await afterCreate(created);
@@ -70,7 +137,7 @@ export function chooseSpace(state, item, onMoved) {
     });
   };
   const choices = el("div", "choices");
-  for (const space of state.spaces) {
+  for (const space of onlySpaces(state.spaces)) {
     if (space.archived) continue;
     const choice = button(space.name, () => destination(space), "choice grow", "spaces");
     choice.disabled = space.id === state.spaceId;
@@ -79,35 +146,34 @@ export function chooseSpace(state, item, onMoved) {
       box.close();
     })));
   }
-  if (state.libraryAvailable) choices.append(button(t("Create a Space", "Utwórz Space"), () => edit(null, destination), "choice", "add"));
+  if (state.libraryAvailable) choices.append(button(t("Create a Space", "Utwórz Space"), () => edit(state, null, destination), "choice", "add"));
   const box = dialog(moving ? t("Move to…", "Przenieś do…") : t("Choose Space", "Wybierz Space"), choices);
 }
 
 function settings(state, disclosures) {
   const list = el("section", "", el("div", "row", el("h2", "grow", t("Manage Spaces", "Zarządzaj Spaces")),
-    button(t("Create a Space", "Utwórz Space"), () => edit(), "primary", "add")));
+    button(t("Create a Space", "Utwórz Space"), () => edit(state), "primary", "add")));
   const archived = el("details", "archived-spaces");
-  for (const space of state.spaces) {
+  const spaces = onlySpaces(state.spaces);
+  for (const space of spaces) {
     const sources = searchable(state, space);
-    const readers = space.visibleToOthers ? state.spaces.filter(s => s.id !== space.id && s.seesOthers) : [];
+    const readers = spaces.filter(s => s.id !== space.id && sees(s, space));
     const actions = el("div", "row wrap",
       openSpaceButton(space, () => request("openSpace", { spaceId: space.id })),
-      button(t("Edit", "Edytuj"), () => edit(space)));
+      button(t("Edit", "Edytuj"), () => edit(state, space)));
     if (space.id !== "personal") {
       const id = space.id;
       if (space.archived) {
-        actions.append(button(t("Restore", "Przywróć"), () => request("editSpace", { id, archived: false })));
+        actions.append(restore(space));
         if (!space.kataProject) actions.append(button(t("Delete", "Usuń"), () => confirm(t("Delete ", "Usunąć ") + space.name + "?",
             [el("p", "", t("Only empty Spaces can be deleted.", "Można usunąć tylko pusty Space."))], t("Delete", "Usuń"), () => request("deleteSpace", { id }), true), "danger"));
       } else {
-        actions.append(button(t("Archive", "Archiwizuj"), () => confirm(t("Archive ", "Zarchiwizować ") + space.name + "?",
-          [el("p", "", t("This hides the Space from everyday choices. Its contents and access settings stay in place.", "Space zniknie z listy wyboru. Zawartość i ustawienia dostępu pozostaną bez zmian."))],
-          t("Archive", "Archiwizuj"), () => request("editSpace", { id, archived: true }))));
+        actions.append(button(t("Archive", "Archiwizuj"), () => archive(space)));
       }
     }
     const location = el("small");
     location.dataset.spaceLocation = space.id;
-    const others = state.spaces.length - 1;
+    const others = spaces.length - 1;
     const searches = !sources.length ? t("Searches only here", "Szuka tylko tutaj") :
       sources.length === others ? t("Searches all other Spaces", "Szuka we wszystkich") :
       t("Searches ", "Przeszukuje ") + sources.length + (sources.length === 1 ? " Space" : " Spaces");
@@ -122,7 +188,7 @@ function settings(state, disclosures) {
       el("div", "row wrap", el("div", "grow",
         el("h3", "", space.name),
         space.description ? el("p", "truncate", space.description) : null, location), actions),
-      details));
+      details, projectList(state, space, true, disclosures)));
   }
   if (archived.childElementCount) {
     archived.prepend(el("summary", "", t("Archived Spaces", "Zarchiwizowane Spaces") + ` (${archived.childElementCount})`));
@@ -427,9 +493,10 @@ function helperRow(state, helper) {
   async function review() {
     const draft = await act("read");
     const project = el("select");
-    project.ariaLabel = t("Project Space", "Space projektu");
+    project.ariaLabel = t("Project", "Projekt");
     const space = currentSpace(state);
-    for (const s of [space, ...searchable(state, space)].filter(s => s.kataProject && !s.archived))
+    const projects = state.spaces.filter(s => s.kataProject && !s.archived && sees(space, s));
+    for (const s of projects.sort((a, b) => (b.id === space.id) - (a.id === space.id)))
       project.append(new Option(s.name, s.id));
     const file = field(t("Markdown file", "Plik Markdown"));
     confirm(name, [permission(), ...(unbound ? [project, file] : []),
@@ -639,7 +706,7 @@ export function spacesView(main, initial) {
       button(t("New thread", "Nowy wątek"), () => request("newThread", { spaceId }), "accent", "add"));
     if (previous && state.section !== previous.section) section = state.section;
     if (section === "spaces" && disclosures) {
-      if (!spacesChanged) return;
+      if (!spacesChanged && JSON.stringify(previous.activeProjects) === JSON.stringify(state.activeProjects)) return;
       const before = disclosures;
       const active = document.activeElement;
       show(section);

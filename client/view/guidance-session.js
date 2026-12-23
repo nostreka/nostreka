@@ -13,7 +13,8 @@ const unavailable = error => error.status === 503 || error.name === "TypeError" 
 
 export function createGuidance(state, target) {
   const { environmentId, threadId, guidanceHome, guidanceAccess } = state;
-  const spaceId = guidanceAccess?.spaceId ?? state.spaceId;
+  // A thread follows the Rules & Skills of Personal, whichever open Space it is in.
+  const spaceId = guidanceAccess?.spaceId ?? (state.mode === "thread" ? "personal" : state.spaceId);
   const remote = guidanceHome?.remote ?? state.contactOnly;
   const limited = !target;
   const context = {};

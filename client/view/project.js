@@ -2,7 +2,7 @@
 import { button, dialog, el, icon, report, request, reset, t, tool } from "./ui.js";
 import { storageView } from "./storage.js";
 import { spaceFiles } from "./space-files.js";
-import { currentSpace } from "./spaces.js";
+import { currentSpace, projectList } from "./spaces.js";
 
 const groups = {
   inProgress: t("In progress", "W toku"),
@@ -85,16 +85,18 @@ function threadSections(tasks, open) {
 export function projectView(main) {
   const content = el("div", "");
   const documents = el("div", "project-documents");
+  const projects = el("div", "");
   const title = el("h1", "grow");
   const storage = storageView();
   const refresh = tool(t("Refresh Space", "Odśwież Space"), "refresh", () => {
     void storage.refresh();
     return load();
   });
-  const page = el("div", "project-page", el("header", "row", title, refresh), storage.bar,
-    el("div", "project-columns", content, documents));
+  const compose = button(t("New thread", "Nowy wątek"), () => request("newThread", { spaceId }), "accent", "add");
+  const page = el("div", "project-page", el("header", "row", title, compose, refresh), storage.bar,
+    el("div", "project-columns", content, documents), projects);
   main.append(el("div", "scroll", page));
-  let revision, files, tasksAvailable;
+  let revision, files, tasksAvailable, listed, spaceId;
 
   let selection = 0;
   async function open(ref, message, entry) {
@@ -135,9 +137,20 @@ export function projectView(main) {
     update(state) {
       const space = currentSpace(state);
       const available = !!space && !state.offline;
+      spaceId = space?.id;
       const linked = state.threadTasks;
       const next = JSON.stringify([state.accessRevision, space, available, state.folder, linked,
         state.spaces.map(s => [s.id, s.visibleToOthers])]);
+      // Projects come and go without touching the open files.
+      const inside = JSON.stringify(available && !linked && [state.activeProjects, state.spaces.filter(s => s.parentId === space.id)]);
+      if (listed !== inside) {
+        listed = inside;
+        const open = projects.querySelector("details")?.open;
+        const list = available && !linked && projectList(state, space);
+        projects.replaceChildren(...(list ? [el("h2", "", t("Projects", "Projekty")), list] : []));
+        const fold = projects.querySelector("details");
+        if (open && fold) fold.open = true;
+      }
       if (revision === next) return storage.update(state);
       selection++;
       revision = next;
@@ -150,6 +163,7 @@ export function projectView(main) {
       storage.bar.hidden = !!linked;
       title.textContent = space?.name || "Space";
       refresh.hidden = !available || !!linked;
+      compose.hidden = refresh.hidden || space.archived;
       refresh.disabled = false;
       content.replaceChildren(el("p", "muted", available ? t("Loading…", "Wczytywanie…") :
         t("Space unavailable.", "Space jest niedostępny.")));

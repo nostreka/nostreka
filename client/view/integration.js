@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
+// The rule of shared/spaces.mjs. A project is always reachable from work in the Space that holds it.
+export const sees = (reader, source) => (reader.parentId ?? reader.id) === (source.parentId ?? source.id) ||
+  !!(reader.seesOthers && source.visibleToOthers);
+
 function attachmentSize(bytes, t) {
   if (typeof bytes !== "number") return "";
   const units = ["B", "KB", "MB", "GB"];
@@ -224,15 +228,10 @@ export function spaceFoldSummary(rows, waitingOf, t) {
 export const workingMoveNote = t => t("Wait for the thread to finish before moving it.", "Poczekaj, aż wątek skończy pracę, zanim go przeniesiesz.");
 export const isWorkingMoveError = error => error?.status === 409 && /finish before moving|not ready to move/i.test(error.message || "");
 
+// What a move changes about access. Dropping a thread on a Space is the choice, so without changes there is nothing to ask.
 export function moveReviewLines({ readers = [], unavailable = [] } = {}, t) {
-  const lines = [{ text: t("The whole thread moves with its attachments. Saved files stay in their Spaces.",
-    "Przeniesiesz cały wątek z załącznikami. Zapisane pliki zostaną w swoich Spaces.") }];
-  if (readers.length) {
-    lines.push({ warning: true, text: readers.join(", ") +
-      t(" will be able to find the full history, including quotes.", " — dostęp do pełnej historii wraz z cytatami.") });
-  }
-  if (unavailable.length) {
-    lines.push({ warning: true, text: t("No longer available here: ", "Tu nie będą już dostępne: ") + unavailable.join(", ") });
-  }
-  return lines;
+  return [
+    readers.length && readers.join(", ") + t(" will be able to find the full history, including quotes.", " — dostęp do pełnej historii wraz z cytatami."),
+    unavailable.length && t("No longer available here: ", "Tu nie będą już dostępne: ") + unavailable.join(", "),
+  ].filter(Boolean);
 }

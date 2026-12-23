@@ -129,8 +129,13 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return [...hosts.values()].filter(h => h.route.service === service);
   }
 
+  // What the home last said about Spaces. It still decides which threads take messages while the home is away.
+  let known;
   function navigation() {
-    return portalNavigation(grants("host"), grants("tet"), names);
+    const nav = portalNavigation(grants("host"), grants("tet"), names);
+    if (nav.home) known = nav;
+    else if (!grants("tet").length) known = undefined;
+    return nav;
   }
 
   function executor(environmentId) {
@@ -197,15 +202,19 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return searchResults(results, current, !!grants("tet").length, spaceId);
   }
 
+  const keepSpace = () => failure(503, t("Tet must be online to keep this thread in its Space.",
+    "Tet musi być online, żeby wątek pozostał w swoim Space."));
+
   // Only Tet chooses the new ID. The work channel receives no Space or Tet credentials.
   async function reserveThread(route, fork, signal) {
     const [home, other] = grants("tet");
-    if (!home?.request || other) return;
+    if (!home || other) return;
     const { environmentId, threadId } = route;
     const spaceId = fork ? guidanceSpace(navigation(), { mode: "thread", environmentId, threadId })?.id :
       route.spaceId || "personal";
-    if (!spaceId) return;
+    if (!spaceId || (!home.request && spaceId === "personal")) return;
     const request = home.request;
+    if (!request) throw keepSpace();
     const ref = await request("reserve", { environmentId, spaceId }, signal);
     if (home.request !== request || ref?.environmentId !== environmentId || !ref.threadId) throw ended();
     return ref.threadId;
@@ -228,8 +237,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const nav = navigation();
     const from = row => row.environmentId === view.environmentId && row.threadId === view.threadId;
     const row = nav.threads.find(from);
-    if (other || !request || !nav.home || !row?.spaceId) throw failure(503, t("Tet must be online to keep this thread in its Space.",
-      "Tet musi być online, żeby wątek pozostał w swoim Space."));
+    if (other || !request || !nav.home || !row?.spaceId) throw keepSpace();
     if (row.originRef || view.archive || nav.assignments.some(a => a.helper && from(a.ref))) throw ended();
     if (row.spaceId === "personal") return;
     if (!view.moveAction?.reservation || !home.nav.handoffs) throw failure(409, t("Update Nostreka AI on this computer and Tet’s computer.",
@@ -654,6 +662,14 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       body.params = { ...body.params, reservation };
     }
     const fork = body.method === "forkThread";
+    if (action === "call" && host.route.service === "host" && view.threadId && !view.archive &&
+        ["prepareSend", "send", "askMemory"].includes(body.method) && !grants("tet").some(h => h.request)) {
+      navigation();
+      const { spaceId } = known?.threads.find(row => row.environmentId === view.environmentId &&
+        [row.threadId, ...(row.agents ?? []).map(agent => agent.threadId)].includes(view.threadId)) ?? {};
+      if (spaceId && spaceId !== "personal" && !known.spaces.find(space => space.id === spaceId)?.open)
+        throw failure(503, t("Tet is offline.", "Tet jest offline.") + draftStays());
+    }
     if (action === "call" && host.route.service === "host" &&
         (fork || body.method === "prepareSend" && !view.reserved && !active()?.route.threadId)) {
       if (active()?.id !== data.id) throw ended();
@@ -669,7 +685,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     } else if (action === "call" && host.route.service === "host" &&
         (body.method === "send" || body.method === "askMemory")) {
       const spaceId = view?.threadId ? view.spaceId : (active()?.id === data.id ? active()?.route.spaceId : view?.spaceId);
-      if (excludesPersonalGuidance(navigation(), { environmentId: view?.environmentId, threadId: view?.threadId, spaceId })) {
+      if (excludesPersonalGuidance(navigation().home ? navigation() : known, { environmentId: view?.environmentId, threadId: view?.threadId, spaceId })) {
         body.params = { ...body.params, excludePersonalGuidance: true };
       }
     }
@@ -1247,7 +1263,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       return;
     }
     if (!nav.homeId || !(work || state.mode === "tet" && state.contactOnly && selected(contact) && nav.homeId === state.environmentId)) return;
-    const space = guidanceSpace(nav, state);
+    const placed = guidanceSpace(nav, state);
+    // A thread in an open Space follows the Rules & Skills of Personal.
+    const space = work && placed?.open ? nav.spaces.find(s => s.id === "personal") : placed;
     if (!space) return;
     const editor = grants("guidance").find(({ route: r }) => r.host === contact.route.host &&
       r.device === contact.route.device && r.tetRouteId === contact.route.id &&

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash, randomUUID } from 'node:crypto';
 import { createSpaceFiles, sanitizeFileName, sanitizeFolderName } from './space-files.mjs';
+import { sees } from '../shared/spaces.mjs';
 
 function check(ok, status = 400, message = 'Invalid library input') {
   if (!ok) throw Object.assign(new Error(message), { status });
@@ -69,9 +70,7 @@ function attachment(ref, file) {
 
 export const MAX_DESCRIPTION = 500;
 
-// A project follows the switches of the Space that holds it and is always reachable from work there.
-export const sees = (reader, source) => (reader.parentId ?? reader.id) === (source.parentId ?? source.id) ||
-  !!(reader.seesOthers && source.visibleToOthers);
+export { sees };
 const isProject = id => id.startsWith('kata-');
 
 export function createLibrary(db, sourceThread = ref => ref, options = {}) {
@@ -102,11 +101,14 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     if (!spaceCols.has('folderCreated')) db.exec('ALTER TABLE lib_spaces ADD COLUMN folderCreated INTEGER NOT NULL DEFAULT 0');
     if (!spaceCols.has('description')) db.exec("ALTER TABLE lib_spaces ADD COLUMN description TEXT NOT NULL DEFAULT ''");
     if (!spaceCols.has('parentId')) db.exec('ALTER TABLE lib_spaces ADD COLUMN parentId TEXT REFERENCES lib_spaces');
-    // The same rule as `sees`. A project's row repeats the switches of its Space, so an older release honours them too.
+    // The same rule as `sees`. A project's row repeats the switches of its Space. An older release reads this view but
+    // changes one row at a time, so a project whose switches differ stands apart at once.
     db.exec(`
       DROP VIEW IF EXISTS lib_access;
-      CREATE VIEW lib_access AS SELECT r.id reader, s.id source FROM lib_spaces r JOIN lib_spaces s
-        ON COALESCE(r.parentId,r.id)=COALESCE(s.parentId,s.id) OR (r.seesOthers AND s.visibleToOthers);
+      CREATE VIEW lib_access AS WITH own AS (SELECT c.id, c.seesOthers, c.visibleToOthers,
+          IIF(c.seesOthers=p.seesOthers AND c.visibleToOthers=p.visibleToOthers, p.id, c.id) home
+          FROM lib_spaces c LEFT JOIN lib_spaces p ON p.id=c.parentId)
+        SELECT r.id reader, s.id source FROM own r JOIN own s ON r.home=s.home OR (r.seesOthers AND s.visibleToOthers);
     `);
     if (spaceCols.has('parentId')) {
       // An older release changes switches one row at a time. A project it closed stands apart. Any other follows its Space.
@@ -190,9 +192,13 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     db.exec(`ALTER TABLE lib_threads ADD COLUMN placedBy TEXT;
       UPDATE lib_threads SET placedBy='person' WHERE spaceId<>'personal';`);
   }
-  // An older release also keeps threads in a project itself.
-  db.exec(`UPDATE lib_threads SET spaceId=p.parentId, placedBy=COALESCE(placedBy,'person') FROM lib_spaces p
+  // In an older release the person can also move a thread into a project itself.
+  db.exec(`UPDATE lib_threads SET spaceId=p.parentId, placedBy='person' FROM lib_spaces p
     WHERE p.id=lib_threads.spaceId AND p.parentId IS NOT NULL`);
+  // A thread that is no longer where its project is stays where it is from now on.
+  const settle = () => db.exec(`UPDATE lib_threads SET placedBy='person' FROM lib_spaces p
+    WHERE p.id=lib_threads.placedBy AND lib_threads.spaceId<>COALESCE(p.parentId,p.id)`);
+  settle();
 
   function atomic(action) {
     db.exec('SAVEPOINT library_write');
@@ -313,6 +319,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
         if (follow) sql.run`UPDATE lib_threads SET spaceId=${parentId}
           WHERE spaceId=${id} OR (placedBy=${id} AND spaceId=${current.parentId ?? id})`;
         sql.run`UPDATE lib_spaces SET parentId=${parentId} WHERE id=${id}`;
+        settle();
       }
       // Display-name updates never rename or move the Space's immutable folderName.
       sql.run`UPDATE lib_spaces SET name=${name.trim()}, archived=${Number(archived)}, description=${description.trim()} WHERE id=${id}`;
@@ -421,9 +428,9 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
 
   // Work the person handed to Tet stays in the Space where they agreed on it.
   function keep(ref) {
-    const thread = threadRef(ref), source = sourceThread(thread, removed) || thread;
-    sql.run`INSERT INTO lib_threads(key,spaceId,placedBy) VALUES (${json(source)},${spaceOf(source)},'person')
-      ON CONFLICT(key) DO UPDATE SET placedBy='person'`;
+    const thread = threadRef(ref), source = sourceThread(thread, removed) || thread, key = json(source);
+    sql.run`INSERT OR IGNORE INTO lib_threads(key,spaceId) VALUES (${key},${spaceOf(source)})`;
+    sql.run`UPDATE lib_threads SET placedBy='person' WHERE key=${key} OR continuation=${key}`;
   }
 
   function assign(ref, s) {
@@ -1053,7 +1060,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       found(from);
       if (ref) to = holder(to);
       check(!space(to).archived);
-      const gained = sql.all`SELECT id,name FROM lib_spaces WHERE id IN (
+      const gained = sql.all`SELECT id,name FROM lib_spaces WHERE parentId IS NULL AND id IN (
         SELECT reader FROM lib_access WHERE source=${to} EXCEPT SELECT reader FROM lib_access WHERE source=${from})`;
       const unavailable = new Map();
       if (isItem) {

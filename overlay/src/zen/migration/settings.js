@@ -2346,7 +2346,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     const access = modelAccess();
     const focus = contextForTab()?.integrationId;
     const key = get("panel-integrations").hidden ? null : JSON.stringify([access, focus, Hosts.catalog?.available,
-      Hosts.catalog?.spaces?.map(({ id, name, archived }) => [id, name, archived])]);
+      Hosts.catalog?.spaces?.map(({ id, name, archived, parentId }) => [id, name, archived, parentId])]);
     if (key === integrationKey) return;
     integrationKey = key;
     integrationSession?.abort();

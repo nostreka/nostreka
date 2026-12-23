@@ -478,7 +478,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
           fail(403, "Git repository sources are unavailable.");
         }
         return call(method, params);
-      case "handoffOptions": case "respond": case "reference": case "stop": case "cancelQueued": case "focusMessage": case "forkThread":
+      case "handoffOptions": case "respond": case "reference": case "stop": case "cancelQueued": case "retryTet": case "focusMessage": case "forkThread":
       case "backgroundCommand": case "threadCommand": case "limitRecovery": case "skills":
       case "visit": case "older": case "inspectThread": case "changePermissions": case "editQueued": case "refreshPullRequests": case "workDetail": case "previewFile":
       case "checkProviders": case "chooseModel": case "curateModels": case "react": case "search": case "library": case "startWork":

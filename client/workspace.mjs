@@ -790,6 +790,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   function push(v) {
     if (v.mode === "guidance" || !active(v)) return;
     syncWork(v);
+    // Once the attempt is queued or running, the failed turn stops offering it. Withdrawing it offers it anew.
+    if (!v.live.messages.some(m => m.id === v.retry?.failedId && m.error?.retryMessageId)) v.retry = undefined;
     const next = state(v);
     v.lastSuggestion = next.promptSuggestion;
     emit("view", { id: v.id, update: { type: "state", state: next } });
@@ -2488,6 +2490,30 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         if (!limit || limit.runId !== runId || limit.resetAt !== resetAt) fail(409, "This limit changed.");
         await thread().dispatch({ type: "thread.metadata.update", commandId: randomUUID(), threadId: v.ref.threadId,
           limitRecovery: { runId, resetAt, ...change } });
+        return;
+      }
+      case "retryTet": {
+        const previous = v.retry?.failedId === params.messageId ? v.retry : undefined;
+        // A second click can arrive before the conversation shows the first attempt.
+        if (previous && !previous.unconfirmed) return;
+        const { retryMessageId } = v.live.messages.find(row => row.id === params.messageId)?.error ?? {};
+        const message = retryMessageId && v.live.messages.find(row => row.id === retryMessageId);
+        if (v.mode !== "tet" || !message || readOnly(v) || v.outbox.sending) fail(409, "This message can’t be sent again.");
+        const { text, quote, quoteSource: source, reply, point } = message;
+        const retry = v.retry = { failedId: params.messageId, commandId: previous?.commandId ?? randomUUID() };
+        let sending = false;
+        try {
+          const files = await Promise.all((message.files ?? []).map(entry => file({ ref: visibleFile(v, entry.ref).ref, spaceId: space })));
+          const data = { text, quote, source, reply, preview: feedback(v, point), files, origin: v.originRef, commandId: retry.commandId };
+          sending = true;
+          await action("sendTet", data);
+        } catch (error) {
+          // As with an ordinary send, an unconfirmed message goes out again under its own ID, so the home accepts it once.
+          // A refusal ends only the attempt it answers, never an earlier one that may have arrived.
+          retry.unconfirmed = true;
+          if (v.retry === retry && (!sending || (error.status >= 400 && error.status < 500))) v.retry = previous;
+          throw error;
+        }
         return;
       }
       case "editQueued": case "cancelQueued": {

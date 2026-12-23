@@ -446,6 +446,74 @@ test("integration confirmations follow their origin and use the home grant", asy
   assert.match(expired.details, /cover\.gate/);
 });
 
+// A conversation whose last turn failed. `answer` replies to each send, and `show` waits until the view has the next page.
+async function failedTurn(t, answer = () => {}) {
+  const ref = { source: "seszat", environmentId: "home", threadId: "tet" };
+  const sent = [];
+  const ok = value => ({ status: 200, data: { value } });
+  const page = (version, retryMessageId) => ({ ref, version, requests: [], messages: [
+    { id: "ask", ref: { ...ref, messageId: "ask" }, role: "user", text: "Check the mail", quote: "Earlier", files: [], failed: true, createdAt: "2026-01-01T00:00:00Z" },
+    { id: "error", ref: { ...ref, messageId: "error" }, role: "system", text: "Raw", files: [], createdAt: "2026-01-01T00:00:01Z",
+      error: { runId: "run", cause: "unknown", retryMessageId } }] });
+  let next = Promise.withResolvers();
+  const request = webContact(t, { homeEnvironmentId: "home", async request({ method, params }) {
+    if (method === "catalog") return ok({ assignments: [], homeEnvironmentId: "home", available: true, spaces: [{ id: "personal" }], contact: ref });
+    if (method === "history") return ok({ messages: [], live: ref });
+    if (method === "panel") return ok({ notifications: [] });
+    if (method === "contactWork") return ok({ files: [] });
+    if (method === "contact") return ok(params.after ? await next.promise : page(1, "ask"));
+    if (method === "sendTet") { sent.push(params); return await answer(sent.length) ?? ok({ ref, messageId: "new" }); }
+    return new Promise(() => {});
+  } });
+  const nav = await request("navigation", {});
+  let { id, version } = await request("open", { mode: "tet", seen: nav.revision });
+  const call = messageId => request("call", { id, method: "retryTet", params: { messageId } });
+  async function show(update) {
+    const { resolve } = next;
+    next = Promise.withResolvers();
+    resolve(update);
+    const offered = update.messages[1].error.retryMessageId;
+    for (let shown = false; !shown;) {
+      const reply = await request("poll", { id, after: version, seen: nav.revision });
+      version = reply.version;
+      shown = reply.state?.messages.some(m => m.error && m.error.retryMessageId === offered);
+    }
+  }
+  return { sent, call, show, page };
+}
+
+// A second click must not make Tet answer twice, and trying again after a withdrawal must not be taken for the first attempt.
+test("a failed Tet turn sends the same message once per attempt", async t => {
+  const { sent, call, show, page } = await failedTurn(t);
+  await assert.rejects(call("ask"), { status: 409 });
+  await Promise.all([call("error"), call("error")]);
+  await call("error");
+  assert.equal(sent.length, 1, "until the conversation shows the first attempt");
+  await show(page(2));
+  await assert.rejects(call("error"), { status: 409 });
+  await show(page(3, "ask"));
+  await call("error");
+  assert.deepEqual(sent.map(({ text, quote }) => [text, quote]), [["Check the mail", "Earlier"], ["Check the mail", "Earlier"]]);
+  assert.notEqual(sent[0].commandId, sent[1].commandId);
+});
+
+// The home can accept a retry and lose its reply. Under a new ID the next click would make Tet answer twice.
+test("an unconfirmed retry keeps its ID until it is refused or withdrawn", async t => {
+  const refused = { status: 409, data: { error: "Busy" } };
+  const { sent, call, show, page } = await failedTurn(t, attempt => {
+    if (attempt === 2 || attempt === 4) throw new Error("Connection lost");
+    if (attempt === 1 || attempt === 3) return refused;
+  });
+  for (let i = 0; i < 4; i++) await assert.rejects(call("error"));
+  const [first, lost, ...rest] = sent.map(({ commandId }) => commandId);
+  assert.notEqual(first, lost, "a refused attempt is over");
+  assert.deepEqual(rest, [lost, lost], "a later refusal says nothing about the lost attempt");
+  await show(page(2));
+  await show(page(3, "ask"));
+  await call("error");
+  assert.ok(![first, lost].includes(sent[4].commandId), "a withdrawn attempt is over");
+});
+
 function el(tag, name, ...children) {
   return { children, setAttribute() {}, append(...items) { children.push(...items); },
     replaceChildren(...items) { children.splice(0, children.length, ...items); } };

@@ -290,6 +290,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const ref = { source: "seszat", environmentId, threadId };
     const request = home.request;
     const entry = method === "move" ? { from: spaceId, to, settled: null, confirmed: false } : null;
+    const earlier = home.moves?.get(key);
     if (entry) (home.moves ??= new Map()).set(key, entry);
     let value;
     try {
@@ -302,7 +303,11 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const refused = error.status >= 400 && error.status < 500 && request === home.request;
       if (entry) {
         if (refused) {
-          if (home.moves?.get(key) === entry) home.moves.delete(key);
+          // This move changed nothing, but an earlier one may have.
+          if (home.moves.get(key) === entry) {
+            if (earlier) home.moves.set(key, earlier);
+            else home.moves.delete(key);
+          }
         } else {
           entry.settled = ++moveEpoch;
         }

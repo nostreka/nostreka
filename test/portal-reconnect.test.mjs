@@ -436,6 +436,48 @@ test("an uncertain or view-aborted move keeps stricter Space rules and does not 
   assert.equal(portal.navigation().threads.find(r => r.threadId === "open").spaceId, "secret");
 });
 
+// Catches a refused retry erasing what an earlier move already changed, so the page trusts the old Space again.
+test("a refused retry keeps the outcome of the earlier move", { timeout: 10_000 }, async t => {
+  let answer = null;
+  let holdNav = false;
+  const { portal, tet, nav, sent, open, call, refresh, known } = await placedPage(t, {
+    home: () => holdNav ? new Promise(() => {}) : nav,
+    move(action, data) {
+      if (action === "move" && answer) throw Object.assign(new Error("Refused"), { status: answer });
+      return { readers: [], unavailable: [], preview: "p-" + data.to };
+    },
+  });
+  await known(true);
+  const row = id => portal.navigation().threads.find(r => r.threadId === id);
+  const retry = async (viewId, to, status) => {
+    await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: to } });
+    answer = status;
+    await assert.rejects(portal.post("call", { id: viewId, method: "move", params: { spaceId: to } }), { status });
+    answer = null;
+  };
+
+  // The first reply is lost, though the home may have moved the thread. The retry then finds it elsewhere.
+  const lost = await open("open");
+  await retry(lost, "secret", 502);
+  await retry(lost, "secret", 404);
+  assert.equal(row("open").title, undefined);
+
+  // The first move succeeds, but no new navigation has arrived when the next one is refused.
+  holdNav = true;
+  const moved = await open("thread");
+  await portal.post("call", { id: moved, method: "previewMove", params: { spaceId: "secret" } });
+  await portal.post("call", { id: moved, method: "move", params: { spaceId: "secret" } });
+  await retry(moved, "open", 409);
+  assert.equal(row("thread").spaceId, "secret");
+
+  tet.mode = "offline";
+  refresh();
+  await known(false);
+  await assert.rejects(call(lost), { status: 503 });
+  await assert.rejects(call(moved), { status: 503 });
+  assert.deepEqual(sent, []);
+});
+
 // Catches a second Tet grant appearing during a move stopping known from updating and letting the old assignment win.
 test("a second Tet grant appearing during a move does not let the old known assignment win", { timeout: 10_000 }, async t => {
   const gate = Promise.withResolvers();

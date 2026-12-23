@@ -33,6 +33,11 @@ MACHO_MAGICS = frozenset({
 })
 
 
+# The host runs from an app bundle. `nostreka-ai` in the archive root links to its executable.
+APP = "Nostreka AI.app"
+HOST = f"{APP}/Contents/MacOS/nostreka-ai"
+
+
 def run(*args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
 
@@ -58,6 +63,8 @@ def find_macho_binaries(root: Path) -> list[Path]:
     binaries = []
     for path in sorted(root.rglob("*")):
         if path.is_symlink():
+            if path == root / "nostreka-ai" and os.readlink(path) == HOST:
+                continue
             raise SystemExit(f"Unexpected symlink in Nostreka AI archive: {path}")
         if path.is_file() and is_macho(path):
             binaries.append(path)
@@ -230,7 +237,7 @@ def setup_temp_keychain(work: Path, p12: Path, p12_password: str) -> tuple[Path,
 
 def sign_binaries(root: Path, binaries: list[Path], identity: str, keychain: Path, work: Path) -> None:
     node_path = root / "node"
-    host_path = root / "nostreka-ai"
+    host_path = root / HOST
     ntsk_path = root / "ntsk"
     if node_path not in binaries or host_path not in binaries or ntsk_path not in binaries:
         raise SystemExit("Expected node, nostreka-ai and ntsk Mach-O executables in archive")
@@ -261,9 +268,11 @@ def sign_binaries(root: Path, binaries: list[Path], identity: str, keychain: Pat
         ]
         if binary == node_path:
             cmd.extend(["--entitlements", str(node_entitlements)])
-        cmd.append(str(binary))
+        # Signing the bundle signs its executable and seals Info.plist.
+        target = root / APP if binary == host_path else binary
+        cmd.append(str(target))
         run(*cmd)
-        run("codesign", "--verify", "--strict", "--verbose=2", str(binary))
+        run("codesign", "--verify", "--strict", "--verbose=2", str(target))
 
         info = subprocess.run(
             ["codesign", "-dvvv", str(binary)],
@@ -294,8 +303,11 @@ def notarize_binaries(
     notary_issuer_id: str,
 ) -> None:
     stage = work / "notarize" / "nostreka-ai"
+    shutil.copytree(root / APP, stage / APP)
     for binary in binaries:
         rel = binary.relative_to(root)
+        if rel.parts[0] == APP:
+            continue
         dest = stage / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(binary, dest)
@@ -359,7 +371,7 @@ def smoke_test_quarantined(archive: Path, work: Path) -> None:
     run("xattr", "-r", "-w", "com.apple.quarantine", "0081;69443e00;Nostreka;", str(root))
 
     # Allow brief CloudKit ticket propagation after Accepted.
-    for target in (root / "nostreka-ai", root / "node"):
+    for target in (root / APP, root / "node"):
         deadline = time.monotonic() + 45
         last_out = ""
         while True:

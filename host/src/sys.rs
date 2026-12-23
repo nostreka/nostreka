@@ -187,10 +187,19 @@ pub fn canonical_exe() -> AppResult<PathBuf> {
 }
 
 pub fn canonical_root() -> AppResult<PathBuf> {
-    let exe = canonical_exe()?;
-    exe.parent()
+    release_root(&canonical_exe()?)
         .map(Path::to_path_buf)
         .ok_or_else(|| AppError::internal("Cannot determine executable directory"))
+}
+
+/// The release directory of `exe`. On macOS the executable sits in an app bundle there.
+fn release_root(exe: &Path) -> Option<&Path> {
+    let dir = exe.parent()?;
+    if dir.ends_with("Nostreka AI.app/Contents/MacOS") {
+        dir.ancestors().nth(3)
+    } else {
+        Some(dir)
+    }
 }
 
 pub fn open_no_follow(path: &Path, flags: libc::c_int, mode: libc::mode_t) -> io::Result<File> {
@@ -869,6 +878,14 @@ pub fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_root_is_outside_the_app_bundle() {
+        let root = Path::new("/data/ai-0123456789abcdef");
+        for exe in ["nostreka-ai", "Nostreka AI.app/Contents/MacOS/nostreka-ai"] {
+            assert_eq!(release_root(&root.join(exe)), Some(root));
+        }
+    }
 
     #[test]
     fn parses_iso8601_utc_and_offset() {

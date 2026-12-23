@@ -35,6 +35,8 @@ Conversation hosts live under `$XDG_DATA_HOME/nostreka/ai` (by default `~/.local
 
 Linux requires `libatomic.so.1` (and `libvulkan.so.1` for the optional Vulkan transcription backend). macOS needs no additional system runtime.
 
+On macOS the host runs as the app **Nostreka AI**. Permissions you give it in **System Settings → Privacy & Security** also cover the agents it starts, and they stay in place after updates. Releases up to `ai-v0.1.0-alpha.66` added a separate `nostreka-ai` entry with every update. You can remove those entries there.
+
 ### Set the agent environment
 
 To supply non-secret settings to the engine and its agent sessions, terminals, worktree preparation and MCP servers, as well as to the Connect listener and the Rules & Skills Git source fetches, create `$XDG_DATA_HOME/nostreka/agent.env` next to `hosting.json` (default `~/.local/share/nostreka/agent.env`). The stock systemd unit and macOS LaunchAgent registered by `setup` need no changes. `serve` and browser-started hosts use the same file.

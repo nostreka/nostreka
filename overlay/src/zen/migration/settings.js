@@ -2866,6 +2866,14 @@ window.addEventListener("DOMContentLoaded", () => {
     return { policy, revision, scope, dirty: false };
   }
 
+  // A home that predates the setting shows no section for it.
+  async function renderTetModel(access, read) {
+    const call = params => Hosts.broker("tetModel", { ...access, params });
+    const [settings, { tetModel }] = await Promise.all([call({}).catch(() => null), import("./tet-model.js")]);
+    if (!settings?.providers || read !== modelRead || controller.signal.aborted) return;
+    get("tetModel").replaceChildren(tetModel(settings, choice => call({ choice })));
+  }
+
   let pendingDraft, expandedScope, openTiers;
   async function renderModels(force = false) {
     const access = modelAccess();
@@ -2895,7 +2903,9 @@ window.addEventListener("DOMContentLoaded", () => {
     get("refreshModels").hidden = !access;
     get("refreshModels").disabled = false;
     get("modelSetup").hidden = !access || !!preview;
+    get("tetModel").replaceChildren();
     if (!visible) return;
+    if (access?.homeEnvironmentId && Hosts.catalog.available) void renderTetModel(access, read);
     if (!access) {
       message("modelStatus", t("Unlock Fleet to manage models.", "Odblokuj Flotę, żeby zarządzać modelami."));
       return;

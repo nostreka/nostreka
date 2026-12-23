@@ -672,7 +672,7 @@ test("the owner sees only current memory and a per-Space record of visited IDs",
     messages: [{ role: "user", author: "You", id: "original", text, createdAt: "2026-04-04T11:00:00Z" }] }, { spaceId: space.id });
   const ideas = createIdeas(home.db, Date.now);
   const pages = createPages(home.db, { lib, backgroundWork: { enabled: true }, hosts: new Map(), changed() {}, now: Date.now, ideas: () => ideas,
-    home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } },
+    home: { ready: true, model: { async current() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } },
       client: { rpc: async () => ({ output: { remove: [], add: [{ page: "about", text, tentative: false, asked: false, evidence: [1] }] } }) } } });
   await pages.sync();
   await pages.close();
@@ -701,7 +701,7 @@ test("memory switched off hides the pages from Tet and never reads what was said
   const ideas = createIdeas(home.db, () => now);
   const pages = createPages(home.db, { lib, backgroundWork: { enabled: true }, hosts: new Map(), changed() {}, invalidateSession() {},
     now: () => now, ideas: () => ideas,
-    home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } }, client: { async rpc(_, { prompt }) {
+    home: { ready: true, model: { async current() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } }, client: { async rpc(_, { prompt }) {
       const { records } = JSON.parse(prompt.split("\n").at(-1));
       read.push(...records.map(record => record.data));
       return { output: { remove: [], add: records.map(({ number, data }) =>
@@ -737,7 +737,7 @@ test("removing a memory entry applies at once, survives a rebuild from the same 
   const ideas = createIdeas(home.db, Date.now);
   const inputs = [];
   const pages = createPages(home.db, { lib, backgroundWork: { enabled: true }, hosts: new Map(), changed() {}, now: Date.now, ideas: () => ideas,
-    home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } }, client: { async rpc(_, { prompt }) {
+    home: { ready: true, model: { async current() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } }, client: { async rpc(_, { prompt }) {
       const input = JSON.parse(prompt.split("\n").at(-1));
       inputs.push(input);
       return { output: { remove: [], add: [{ page: "about", text, tentative: false, asked: true, evidence: [input.records.at(-1).number] }] } };

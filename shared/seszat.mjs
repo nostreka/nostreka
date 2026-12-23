@@ -417,15 +417,13 @@ export async function send(host, ref, message, {
   const { threads } = host.client;
   if (create) {
     if (delivery === "steer" || delivery === "queue") fail(409, "This run ended. Your draft is still here.");
-    // Application agents use the person's host policy. Never select a
-    // different provider from the client catalog for a missing route.
+    // An application names its own model. Without one, the host chooses.
     if (applicationAgentId) {
       if (!host.config?.environment.capabilities.threadModelRouting) {
         fail(503, "Automatic model selection is unavailable on this host. Your draft is still here.");
       }
-      modelSelection = undefined;
     } else if (automatic) modelSelection = await automaticModel(host, projectId, signal);
-    const runtimeMode = !modelSelection && (applicationAgentId || automatic) ? undefined :
+    const runtimeMode = applicationAgentId || (!modelSelection && automatic) ? undefined :
       await checkReplyModel(host, { projectId, modelSelection, signal });
     check();
     const explicitTitle = title?.trim();
@@ -447,7 +445,7 @@ export async function send(host, ref, message, {
   if (delivery === "steer" && (!active || active.id !== targetRunId || thread.archivedAt || thread.settledAt)) {
     fail(409, "This run ended. Your draft is still here.");
   }
-  const runtimeMode = delivery === "steer" ? undefined : await checkReplyModel(host, { thread, modelSelection, signal });
+  const runtimeMode = delivery === "steer" ? undefined : await checkReplyModel(host, { thread, modelSelection: applicationAgentId ? undefined : modelSelection, signal });
   if (thread.archivedAt) { check(); await threads.unarchive(threadId); }
   if (thread.settledAt) { check(); await threads.unsettle(threadId); }
   check();

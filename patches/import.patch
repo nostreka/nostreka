@@ -2,7 +2,7 @@ diff --git a/src/zen/migration/jar.inc.mn b/src/zen/migration/jar.inc.mn
 index f372af1..ad7d71d 100644
 --- a/src/zen/migration/jar.inc.mn
 +++ b/src/zen/migration/jar.inc.mn
-@@ -3,3 +3,25 @@
+@@ -3,3 +3,26 @@
  # file, You can obtain one at http://mozilla.org/MPL/2.0/.
  
          content/browser/zen-images/migration/dia.png                            (../../zen/migration/brands/dia.png)
@@ -19,6 +19,7 @@ index f372af1..ad7d71d 100644
 +        content/browser/nostreka/OFL.txt                                         (../../zen/migration/OFL.txt)
 +        content/browser/nostreka/integrations.js                                 (../../zen/migration/integrations.js)
 +        content/browser/nostreka/integrations.css                                (../../zen/migration/integrations.css)
++        content/browser/nostreka/tet-model.js                                    (../../zen/migration/tet-model.js)
 +        content/browser/nostreka/ui.js                                           (../../zen/migration/ui.js)
 +        content/browser/nostreka/guidance.js                                     (../../zen/migration/guidance.js)
 +        content/browser/nostreka/guidance-data.js                                (../../zen/migration/guidance-data.js)

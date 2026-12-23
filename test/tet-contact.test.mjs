@@ -196,7 +196,7 @@ test("Tet uses one conversation across Spaces while keeping each reminder's Spac
   let invoke;
   const home = {
     environmentId: "home", ready: true, generation: 1,
-    config: { environment: { capabilities: { ephemeralGeneration: true, threadModelRouting: true } } },
+    model: { async current() {} }, config: { environment: { capabilities: { ephemeralGeneration: true, threadModelRouting: true } } },
     client: {
       rpc: () => assert.fail("A reminder must not call a second model"),
       applicationAgents: {

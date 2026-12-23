@@ -5,6 +5,7 @@ import { readHosts } from '../shared/transport.mjs';
 import { searchTerms, stem } from '../client/search.mjs';
 import { eventPrefix } from '../client/transcript.mjs';
 import { listThreads, listed, loadThreads, ownsThread } from './lineage.mjs';
+import { toolFree } from './model.mjs';
 
 const fold = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replaceAll('ł', 'l');
 const key = ({ source, environmentId, threadId, messageId }) => JSON.stringify([source, environmentId, threadId, messageId]);
@@ -178,7 +179,7 @@ function titleHit(host, shell) {
 }
 
 export function createMemory({ lib, hosts, home, embeddings }) {
-  const unavailable = 'Tet cannot answer from memory right now. Use Search history or check access to the home host’s text generator.';
+  const unavailable = 'Tet cannot answer from memory right now. Use Search history, or check Tet’s model in Settings.';
   function requireGeneration() {
     if (home.config?.environment?.capabilities?.ephemeralGeneration !== true) {
       fail(unavailable, 503);
@@ -540,11 +541,12 @@ export function createMemory({ lib, hosts, home, embeddings }) {
     async function run(prompt, outputSchema) {
       authorized();
       try {
-        const result = await client.rpc('server.runEphemeral', { prompt, outputSchema, complexity: 'standard' }, signal);
+        const result = await toolFree(home, prompt, outputSchema, signal);
         authorized();
         return result;
-      } catch {
+      } catch (error) {
         signal?.throwIfAborted();
+        if (error.status) throw error;
         fail(unavailable, 503);
       }
     }

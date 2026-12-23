@@ -18,6 +18,7 @@ import { createMemory } from "./memory.mjs";
 import { createFollowUps } from "./schedules.mjs";
 import { tetNotifier } from "./notifier.mjs";
 import { followPresence } from "./presence.mjs";
+import { createTetModel } from "./model.mjs";
 import { createQuietHours } from "./quiet-hours.mjs";
 import { proxyTasksRpc } from "./tasks.mjs";
 import { filterAgentEntries } from "../shared/agent-files.mjs";
@@ -98,6 +99,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
   const hosts = new Map(config.hosts.map(spec => [spec.environmentId, connectHost(spec, hostChanged)]));
   const home = hosts.get(homeEnvironmentId);
   home.tetOnly = config.tetOnly === true;
+  home.model = createTetModel(db, home);
   // History also comes from the person's own threads on work hosts reached through Connect.
   const readers = new Map(hosts);
   let lib, embeddings, backup;
@@ -738,6 +740,9 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       case "backgroundSettings":
         if (!ownerRequest) fail(403, "Use your own Tet home.");
         return assistant.backgroundSettings(p);
+      case "tetModel":
+        if (!ownerRequest) fail(403, "Use your own Tet home.");
+        return home.model.settings(p);
       case "identity": return { owner, homeEnvironmentId };
       case "projectDocuments": {
         return projectDocumentOp(space, p.name === undefined ? "list" : "read", p, signal);

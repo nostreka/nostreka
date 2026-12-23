@@ -7,7 +7,7 @@ import { spaceFiles } from "./space-files.js";
 import { currentSpace } from "./spaces.js";
 import { storageView } from "./storage.js";
 import { threadKey, threadLines } from "./thread-lines.js";
-import { button, el, icon, locale, notice, report, request, reset, run, t, tool } from "./ui.js";
+import { button, el, icon, locale, noConfirmation, notice, report, request, reset, run, t, tool } from "./ui.js";
 
 const tabs = [
   ["inProgress", t("In progress", "W pracy"), t("Nobody is working on a task right now.", "Nikt teraz nad niczym nie pracuje.")],
@@ -87,7 +87,7 @@ export function spacePage(main) {
   let tab = "inProgress", filter = "", limit = 5, tasks, taskError, documents, files, showing = false;
   // `left` is the row the person used last, `back` the place to return to, `closed` the thread whose Undo is on offer.
   let left, back, opened, closed, awaited;
-  const done = new Set();
+  const done = new Set(), closing = new Set();
   // A computer from before this page does not know the request. Its rows show the status alone.
   const lines = threadLines((environmentId, threadIds) => request("peekThreads", { environmentId, threadIds }),
     () => { if (page.isConnected) threads(); }, () => document.hidden);
@@ -107,12 +107,22 @@ export function spacePage(main) {
     saving = clearTimeout(saving);
     request("draft", { text: input.value }).catch(report);
   }
+  // `starting` while this page waits for an answer, `sending` as long as the shell says that the text is on its way.
+  let starting = false, sending = false;
+  const fieldNote = el("p", "muted space-note");
+  fieldNote.role = "status";
+  function drawField() {
+    const busy = starting || sending;
+    input.readOnly = busy;
+    send.disabled = busy || !input.value.trim();
+    fieldNote.textContent = busy ? t("Sending…", "Wysyłam…") : state?.unconfirmed && input.value ? noConfirmation(false) : "";
+  }
   function write(text) {
     input.value = text;
-    send.disabled = !text.trim();
+    drawField();
   }
   input.oninput = () => {
-    send.disabled = !input.value.trim();
+    drawField();
     clearTimeout(saving);
     saving = setTimeout(flushDraft, 250);
   };
@@ -124,16 +134,17 @@ export function spacePage(main) {
   };
   async function start() {
     const text = input.value.trim();
-    if (!text) return;
+    if (!text || starting || sending) return;
     flushDraft();
-    input.readOnly = true;
-    try {
-      // On the web the thread replaces this page. The desktop opens it in another tab.
-      if (!await request("startThread", { spaceId: space.id, text })) return;
-      write("");
-      input.oninput();
-      flushDraft();
-    } finally { input.readOnly = false; }
+    starting = true;
+    drawField();
+    // The shell clears the draft once the computer has the text. A lost reply is told by the note.
+    try { await request("startThread", { spaceId: space.id, text }); }
+    catch (error) { if (!state.unconfirmed) throw error; }
+    finally {
+      starting = false;
+      drawField();
+    }
   }
 
   const crumb = button("", () => showing ? browse(false) : request("openSpace", { spaceId: space.parentId }), "space-crumb", "back");
@@ -152,7 +163,7 @@ export function spacePage(main) {
   const update = el("p", "muted");
   const allFiles = button(t("All files", "Wszystkie pliki"), () => browse(true), "space-more", "folder");
   const pair = el("div", "space-pair", el("div", "", recent.node, allFiles), projects.node);
-  const overview = el("div", "", compose, turn.node, work.node, status, taskSection.node, update, pair);
+  const overview = el("div", "", compose, fieldNote, turn.node, work.node, status, taskSection.node, update, pair);
   const fileArea = el("div", "project-documents");
   const page = el("div", "space-page", crumb, el("header", "row", title, refresh, manage), lead, storage.bar, overview, fileArea);
   const scroller = el("div", "scroll", page);
@@ -162,6 +173,10 @@ export function spacePage(main) {
     awaited = undefined;
     left = row && used ? { list: lists().indexOf(row.parentNode), key: row.dataset.key, part: buttonsOf(row).indexOf(used) } : undefined;
   }, true);
+  // Any other place takes the row's part. A dialog is outside the page and gives the focus back to the row.
+  page.addEventListener("focusin", event => {
+    if (left && event.target.closest("[data-key]")?.dataset.key !== left.key) left = undefined;
+  });
   const lists = () => [...page.querySelectorAll(".space-list")];
   function focusLeft() {
     const row = left && [...lists()[left.list]?.children ?? []].find(node => node.dataset.key === left.key);
@@ -233,9 +248,24 @@ export function spacePage(main) {
     }
   }
 
+  // The row that took the place of a closed one, or the first section that is left.
+  function focusNext(index) {
+    const { children } = turnRows.list, row = children[Math.min(index, children.length - 1)];
+    if (row) return buttonsOf(row)[0].focus();
+    const heading = [...page.querySelectorAll("section")].find(node => !node.hidden)?.querySelector("h2");
+    if (heading) heading.tabIndex = -1;
+    (heading ?? input).focus();
+  }
+
   async function closeThread(ref, name) {
-    const key = threadKey(ref);
-    const { tab } = await request("closeThread", ref) ?? {};
+    const key = threadKey(ref), index = [...turnRows.list.children].findIndex(node => node.dataset.key === key);
+    // The list can change before the reply comes, and more than once.
+    const seen = { key };
+    closing.add(seen);
+    let tab;
+    try { ({ tab } = await request("closeThread", ref) ?? {}); }
+    finally { closing.delete(seen); }
+    if (seen.back) return threads();
     done.add(key);
     const undo = button(t("Undo", "Cofnij"), async () => {
       await request("closeThread", { ...ref, settled: false, tab });
@@ -248,6 +278,7 @@ export function spacePage(main) {
     closed = { key, undo };
     threads();
     notice(t("Thread closed: ", "Wątek zamknięty: ") + name, undo);
+    undo.nextElementSibling.addEventListener("click", () => focusNext(index));
     undo.focus({ preventScroll: true });
   }
 
@@ -258,8 +289,14 @@ export function spacePage(main) {
     for (const key of done) if (!listed.has(key)) done.delete(key);
     for (const row of rows) if (!row.closable) done.delete(threadKey(row));
     const shown = rows.filter(row => !done.has(threadKey(row)));
+    for (const seen of closing) {
+      const row = rows.find(row => threadKey(row) === seen.key);
+      if (!row) seen.gone = true;
+      else if (seen.gone || !row.closable) seen.back = true;
+    }
     // Back at work, or open again elsewhere. Undo must not reopen it after somebody closes it once more.
     if (closed && listed.has(closed.key) && !done.has(closed.key)) {
+      if (document.activeElement === closed.undo) awaited = closed.key;
       if (closed.undo.isConnected) notice();
       closed = undefined;
     }
@@ -504,7 +541,11 @@ export function spacePage(main) {
   return {
     flushDraft,
     // Another tab of this Space changed the text.
-    draft(next) { if (!saving) write(next.text ?? ""); },
+    draft(next) {
+      if (saving) return;
+      if (!next.text) sending = false;
+      write(next.text ?? "");
+    },
     dispose() {
       generation++;
       clearTimeout(saving);
@@ -566,6 +607,8 @@ export function spacePage(main) {
       }
       lead.textContent = [space.archived && t("Archived.", "W archiwum."), space.description || (space.parentId &&
         t("A project where agents keep the tasks and documents of this repository.", "Projekt, w którym agenci trzymają zadania i dokumenty tego repo."))].filter(Boolean).join(" ");
+      sending = !!state.sending;
+      drawField();
       browse(showing, false);
       threads();
       drawTasks();

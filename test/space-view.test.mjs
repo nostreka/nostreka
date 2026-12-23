@@ -34,6 +34,7 @@ function fakePage() {
     get firstChild() { return this.children[0] ?? null; }
     get lastChild() { return this.children.at(-1) ?? null; }
     get nextSibling() { return this.parentNode.children[this.parentNode.children.indexOf(this) + 1] ?? null; }
+    get nextElementSibling() { return this.nextSibling; }
     get isConnected() { return document.body.contains(this); }
     contains(node) { for (; node; node = node.parentNode) if (node === this) return true; return false; }
     get textContent() { return this.data ?? this.children.map(node => node.textContent).join(""); }
@@ -46,7 +47,11 @@ function fakePage() {
     closest(selector) { for (let node = this; node; node = node.parentNode) if (node.matches(selector)) return node; return null; }
     querySelectorAll(selector) { return this.children.flatMap(node => [...node.matches(selector) ? [node] : [], ...node.querySelectorAll(selector)]); }
     querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
-    focus() { if (!this.disabled) document.activeElement = this; }
+    focus() {
+      if (this.disabled || document.activeElement === this) return;
+      document.activeElement = this;
+      for (let node = this; node; node = node.parentNode) node.dispatchEvent(Object.assign(new Event("focusin"), { from: this }));
+    }
     click() {
       this.focus();
       const event = Object.assign(new Event("click"), {});
@@ -58,7 +63,7 @@ function fakePage() {
   // The page listens on itself and asks for the innermost target.
   const listen = Node.prototype.addEventListener;
   Node.prototype.addEventListener = function (type, run, ...rest) {
-    listen.call(this, type, type === "click" ? event => run({ target: event.from }) : run, ...rest);
+    listen.call(this, type, ["click", "focusin"].includes(type) ? event => run({ target: event.from }) : run, ...rest);
   };
   document.body = new Node("body");
   document.activeElement = document.body;
@@ -74,7 +79,7 @@ function fakePage() {
   const tool = (label, _, action) => Object.assign(button("", action, "tool"), { ariaLabel: label });
   const bar = el("aside");
   document.body.append(bar);
-  const notice = (message, ...actions) => bar.replaceChildren(...(message ? [message, ...actions] : []));
+  const notice = (message, ...actions) => bar.replaceChildren(...(message ? [message, ...actions, tool("Dismiss", "close", () => notice())] : []));
   return { document, Node, el, button, tool, run, notice, bar, failures };
 }
 
@@ -94,7 +99,7 @@ function openPages(answers = {}) {
     "\n({ spacePage, forgetSpacePages: typeof forgetSpacePages === 'undefined' ? undefined : forgetSpacePages })", {
     ...integration, ...threadLines, ...page, document, window: new EventTarget(), Intl, JSON, Map, Set, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
     Option: class { constructor(label, value) { return Object.assign(el("option", "", label), { value }); } },
-    locale: "en", t: en => en, icon: () => el("svg"), reset() {}, report: error => page.failures.push(error.message),
+    locale: "en", noConfirmation: () => "No confirmation", t: en => en, icon: () => el("svg"), reset() {}, report: error => page.failures.push(error.message),
     submitOnEnter: event => event.key === "Enter", buildPendingUserInputAnswers() {}, togglePendingUserInputOptionSelection() {},
     storageView: () => ({ bar: el("div", "storage-bar"), refresh() {}, update() {}, dispose() {} }), spaceFiles: () => () => {},
     currentSpace: state => state.spaces.find(s => s.id === state.spaceId),
@@ -183,30 +188,43 @@ test("the page comes back to the place the person left", async () => {
   assert.equal(page.main.querySelector(".space-tabs").children[0].ariaPressed, "true");
 });
 
-// Catches text lost with the page, sent text left behind, and text that disappears when starting the thread fails.
-test("the text of the field stays with the Space until the thread has started", async () => {
-  let start = async () => { throw new Error("Studio is offline."); };
-  const pages = openPages({ startThread: params => start(params) });
-  const page = pages.open({ draft: { text: "Compare" } });
+// Catches text lost with the page, a second press while the first is on its way, and a page that decides on its own
+// whether the text was sent. Only the shell, which keeps the draft, clears it.
+test("the field shows what happens to its text", async () => {
+  let gate = Promise.withResolvers();
+  const pages = openPages({ startThread: () => gate.promise });
+  const page = pages.open({ draft: { text: "Compare" } }), send = page.main.querySelector(".primary");
+  const note = () => page.main.querySelector(".space-note").textContent;
   assert.equal(page.input.value, "Compare");
   assert.equal(page.input.placeholder, "Start a thread in this Space");
   page.input.value = "Compare offers";
   page.input.oninput();
   page.flushDraft();
-  const drafts = () => pages.asked.filter(([method]) => method === "draft").map(([, params]) => params.text);
-  assert.deepEqual(drafts(), ["Compare offers"]);
+  assert.deepEqual(pages.asked.filter(([method]) => method === "draft").map(([, params]) => params.text), ["Compare offers"]);
   // An update of the open page never replaces what the person types.
   page.set({ draft: { text: "Old" } });
   assert.equal(page.input.value, "Compare offers");
-  await page.main.querySelector(".primary").click();
-  assert.deepEqual([page.input.value, pages.failures, page.input.readOnly], ["Compare offers", ["Studio is offline."], false]);
-  start = async () => false;
-  await page.main.querySelector(".primary").click();
-  assert.equal(page.input.value, "Compare offers");
-  start = async () => true;
-  await page.main.querySelector(".primary").click();
-  assert.equal(page.input.value, "");
-  assert.equal(drafts().at(-1), "");
+  const field = () => [page.input.value, page.input.readOnly, send.disabled, note()];
+  let sent = send.click();
+  assert.deepEqual(field(), ["Compare offers", true, true, "Sending…"]);
+  send.click();
+  page.input.onkeydown(Object.assign(new Event("keydown"), { key: "Enter" }));
+  assert.equal(pages.asked.filter(([method]) => method === "startThread").length, 1);
+  gate.reject(new Error("Studio is offline."));
+  await sent;
+  assert.deepEqual([field(), pages.failures], [["Compare offers", false, false, ""], ["Studio is offline."]]);
+  // The reply was lost. The note says so, once.
+  gate = Promise.withResolvers();
+  sent = send.click();
+  page.set({ unconfirmed: true });
+  gate.reject(new Error("No confirmation"));
+  await sent;
+  assert.deepEqual([field(), pages.failures.length], [["Compare offers", false, false, "No confirmation"], 1]);
+  // Back on the page while the text is still on its way.
+  page.set({ sending: true });
+  assert.deepEqual(field(), ["Compare offers", true, true, "Sending…"]);
+  page.draft({ text: "" });
+  assert.deepEqual(field(), ["", false, true, ""]);
 });
 
 // Catches the focus lost after Undo, and an Undo that would reopen a thread somebody has closed again elsewhere.
@@ -230,6 +248,61 @@ test("Undo returns to its thread and goes away once the thread is active", async
   assert.ok(undo());
   page.set(activity([list[0], thread("b", { status: "running", closable: false })]));
   assert.equal(undo(), undefined);
+  assert.equal(pages.document.activeElement.textContent, "b");
+});
+
+// Catches an Undo offered for a thread that somebody reopened before the reply to closing came.
+test("a thread that came back before the reply is not hidden and not offered for Undo", async () => {
+  const gate = Promise.withResolvers();
+  const pages = openPages({ closeThread: () => gate.promise });
+  const list = ["a", "b"].map(id => thread(id)), activity = threads => ({ activity: { threads } });
+  const page = pages.open(activity(list));
+  await tick();
+  const closing = page.find("div", "b").parentNode.querySelectorAll("button").find(node => node.ariaLabel?.endsWith("b")).click();
+  page.set(activity(list.slice(0, 1)));
+  page.set(activity(list));
+  gate.resolve({});
+  await closing;
+  assert.deepEqual(pages.bar.children, []);
+  assert.deepEqual(page.rows().slice(0, 2), ["a", "b"]);
+});
+
+// Catches the focus that ends up nowhere once the notice about a closed thread goes away.
+test("the focus moves on to the next row when Undo is not used", async () => {
+  const pages = openPages({ closeThread: () => ({}) });
+  const list = ["a", "b", "c"].map(id => thread(id)), activity = threads => ({ activity: { threads } });
+  const page = pages.open(activity(list));
+  await tick();
+  const close = id => page.find("div", id).parentNode.querySelectorAll("button").find(node => node.ariaLabel?.endsWith(id)).click();
+  const dismiss = () => pages.bar.lastChild.click();
+  await close("b");
+  await dismiss();
+  assert.equal(pages.document.activeElement.textContent, "c");
+  await close("c");
+  await dismiss();
+  assert.equal(pages.document.activeElement.textContent, "a");
+  await close("a");
+  await dismiss();
+  assert.equal(pages.document.activeElement.tag, "h2");
+  assert.equal(pages.document.activeElement.parentNode.hidden, false);
+});
+
+// Catches a jump down to a project the person visited long before, after they left through the field.
+test("the page returns to a row only when the person left through it", async () => {
+  const pages = openPages();
+  let page = pages.open();
+  await tick();
+  page.main.querySelector(".scroll").scrollTop = 900;
+  page.find("button", "s1").click();
+  page.close();
+  page = pages.open();
+  assert.equal(pages.document.activeElement.textContent, "s1shop");
+  page.input.focus();
+  page.close();
+  pages.document.activeElement = pages.document.body;
+  page = pages.open();
+  assert.equal(pages.document.activeElement, pages.document.body);
+  assert.equal(page.main.querySelector(".scroll").scrollTop, 0);
 });
 
 // Catches a failed thread that gives only the agent's own message, in whatever language that is.
@@ -244,36 +317,21 @@ test("a failed thread says how it ended first", async () => {
 
 const take = (text, ...names) => names.map(name => text.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"))[0]).join("\n");
 
-// Catches a refused text lost on the desktop, and a tab of an earlier close that comes back with a later Undo.
-test("the desktop starts a thread off screen and undoes only its own close", async () => {
+// Catches a tab of an earlier close that comes back with a later Undo.
+test("the desktop undoes only its own close", async () => {
   const chrome = source("overlay/src/zen/urlbar/Nostreka.sys.mjs");
-  const calls = [], restored = [], views = new Map();
+  const restored = [];
   let refuse = true, tab = { id: "tab-1" };
-  const owner = { environmentId: "pc", name: "Studio", ready: true, threads: new Map([["t", { id: "t" }]]) };
-  const win = { setTimeout, clearTimeout, gBrowser: { selectedTab: "page" } };
-  const { startThread, listedThread } = runInNewContext(take(chrome, "offScreen", "startThread", "listedThread") + "; ({ startThread, listedThread })", {
-    offScreenViews: views, uuid: () => "view", newThreadHost: () => owner, canDraft: host => host.ready, projectFor() {}, modelPref: () => "",
-    Services: { prefs: { getStringPref: (_, value) => value } }, canSettle: () => true, hasWork: () => false, openTabFor: () => tab,
-    openThread: async (_, __, id) => { calls.push(["shown", id]); },
+  const owner = { threads: new Map([["t", { id: "t" }]]) }, win = { gBrowser: { selectedTab: "page" } };
+  const { listedThread } = runInNewContext(take(chrome, "listedThread") + "; ({ listedThread })", {
+    canSettle: () => true, hasWork: () => false, openTabFor: () => tab,
     SessionStore: { getClosedTabDataForWindow: () => [{ closedId: 7, state: { zenSyncId: "tab-0" } }, { closedId: 8, state: { zenSyncId: "tab-1" } }],
       undoCloseById(id) { restored.push(id); win.gBrowser.selectedTab = "restored"; } },
-    async dispatch(_, command) { if (refuse) throw new Error("Busy"); calls.push([command.type]); },
-    async broker(action, { method, params }) {
-      if (action === "open") return {};
-      if (method !== "send") return;
-      if (refuse) throw new Error("Refused");
-      calls.push([method, params.text]);
-      views.get("view").ref = { threadId: "new" };
-      owner.threads.set("new", {});
-    },
+    async dispatch() { if (refuse) throw new Error("Busy"); },
   });
-  await assert.rejects(startThread(win, "page", "home", "New text"), { message: "Refused" });
   const close = params => listedThread(win, owner, "t", "home", "closeThread", params);
   await assert.rejects(close({}), { message: "Busy" });
-  assert.equal(views.size, 0);
   refuse = false;
-  assert.equal(await startThread(win, "page", "home", "New text"), true);
-  assert.deepEqual(calls.splice(0), [["send", "New text"], ["shown", "new"]]);
   const offer = await close({});
   assert.equal(offer.tab, "tab-1");
   tab = undefined;

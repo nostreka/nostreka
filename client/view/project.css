@@ -21,6 +21,8 @@
 }
 .space-compose:focus-within { border-color: var(--blue); outline: 1px solid var(--blue); }
 .space-compose textarea { flex: 1; padding: 6px 9px; border: 0; background: none; resize: none; outline: none; field-sizing: content; max-height: 30dvh; }
+.space-note { margin: 6px 2px 0; }
+.space-note:empty { display: none; }
 .space-item { display: flex; align-items: flex-start; gap: 11px; padding: 10px 0; border-top: 1px solid var(--line); }
 .space-item p { margin-top: 1px; font-size: 14px; }
 .space-item > .tool { margin: -5px -6px 0 0; }

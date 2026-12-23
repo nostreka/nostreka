@@ -225,6 +225,7 @@ subscribe(event => {
   else if (event.type === "draftHosts" && previous?.mode === "thread" && !previous.threadId)
     render({ ...previous, draftHosts: event.hosts });
   else if (event.type === "activity" && previous?.mode === "space") render({ ...previous, activity: event.activity });
+  else if (event.type === "field" && previous?.mode === "space") render({ ...previous, sending: event.sending, unconfirmed: event.unconfirmed });
   else if (event.type === "guidanceAccess" && previous &&
       JSON.stringify(event.access) !== JSON.stringify(previous.guidanceAccess))
     render({ ...previous, guidanceAccess: event.access });

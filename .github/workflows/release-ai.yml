@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag pinned to current green main (e.g. ai-v0.1.0-alpha.10)
+        description: Release tag for the commit main points to now (e.g. ai-v0.1.0-alpha.10)
         required: true
         type: string
 
@@ -227,7 +227,7 @@ jobs:
           trap 'rm -rf "$readback"' EXIT
           base="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
           for f in "${files[@]}" SHA256SUMS; do
-            curl --fail --location --silent --show-error --retry 3 --output "$readback/$f" "$base/$f"
+            curl --fail --location --silent --show-error --retry 5 --retry-all-errors --output "$readback/$f" "$base/$f"
           done
           cmp "$local_sums" "$readback/SHA256SUMS"
           (cd "$readback" && sha256sum -c "$local_sums")

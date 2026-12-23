@@ -80,14 +80,9 @@ options boards, successive rounds or interactive design controls, read
 
 ## Build, show and refine
 
-Build the first useful slice and show it early. For self-contained HTML mockups,
-boards and prototypes, including interactive controls, use `html_preview`, then
-`html_render`. Use Seszat's `preview_*` for live web apps, dev servers and browser
-workflows, its Devices panel for simulators/emulators, and native desktop
-automation where available for other native applications.
-Keep the same view through iteration. Continue authorized work while feedback
-is optional; when the user must act or choose, leave the result visible and
-respect that handoff. A failed shared surface is a reported blocker.
+Show the first useful slice early, following the runtime's presentation
+policy. Continue authorized work while feedback is optional. When the user
+must act or choose, leave the result visible and respect that handoff.
 
 Reuse actual logos, icons and imagery. When an asset is missing, use a clearly
 identified placeholder or an available image-generation tool when a generated
@@ -99,11 +94,12 @@ let content wrap, use shrinking grid/flex tracks, avoid fixed text-box heights,
 and use `gap` for sibling groups. Fixed-size artboards or device frames are
 appropriate when the requested format needs them; label the target size.
 Provide readable contrast, visible keyboard focus, suitable touch targets and
-reduced-motion behavior where applicable.
+reduced-motion behavior where applicable. For forms and dialogs, make it
+clear what happens after an error, which inputs survive, how to retry and
+where focus returns on dismissal.
 
-For live web checks, use `preview_resize` and `preview_set_appearance` when
-responsive layouts or themes matter; use `preview_recording_start` and
-`preview_recording_stop` when motion is useful evidence.
+Check the relevant widths and themes. Record motion when a still image
+cannot show the behavior.
 Inspect the rendered result with a screenshot and exercise the requested flows,
 including the failure or alternative state that matters. Check that fonts and
 assets loaded and that the view has no relevant console errors. Fix clipping,

@@ -28,6 +28,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   const revokedStorage = new Map();
   const controller = new AbortController();
   const { signal } = controller;
+  // What the last home knew when its grant ended. It decides for its threads until a home is back.
+  let formerHome;
   let client, names, trusted, saved, opening, timer, waitForHome, slow, control, watching, dirty;
   let attached = Promise.withResolvers(), tick = Date.now();
   const waiting = [];
@@ -47,6 +49,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const previous = [...hosts.values()];
     hosts.clear();
     revokedStorage.clear();
+    formerHome = undefined;
     views.clear();
     browsers = new Map();
     browser?.close();
@@ -171,17 +174,17 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
 
   // The Space a home last gave this thread, or undefined for a thread no home has placed yet. A subagent follows its parent.
-  function lastSpace({ environmentId, threadId, parentThreadId }) {
+  function lastSpace({ environmentId, threadId, parentThreadId }, homes = grants("tet")) {
     navigation();
     const key = threadKey({ environmentId, threadId: parentThreadId ?? threadId });
-    for (const home of grants("tet")) {
+    for (const home of homes) {
       const entry = home.moves?.get(key);
       if (entry) return moveSpace(home, entry);
     }
     const assignment = home => home.known?.assignments.find(({ ref }) => threadKey(ref) === key);
     // A home that placed the thread knows more than one that merely lists it.
     const placing = home => !!assignment(home) || !!home.placed?.has(key);
-    for (const home of grants("tet").sort((a, b) => placing(b) - placing(a))) {
+    for (const home of homes.sort((a, b) => placing(b) - placing(a))) {
       const { known, placed } = home, assigned = assignment(home);
       const id = assigned ? assigned.spaceId : placed?.get(key) ?? known?.threads.find(row => threadKey(row) === key)?.spaceId;
       const space = id && (known?.spaces.find(space => space.id === id) ?? (id === "personal" && { id }));
@@ -195,10 +198,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     function blocked() {
       const [home, other] = grants("tet");
       if (home && !other && home.request && home.nav?.home) return false;
-      const last = lastSpace(view);
+      const last = lastSpace(view, home ? undefined : formerHome && [formerHome]);
       // Without any home there are no Spaces, unless one had this thread before its grant ended.
-      const space = last === undefined ? view.space ?? (home ? undefined : view.lastSpace) : last;
-      if (!home && !space) return false;
+      if (!home && last === undefined) return false;
+      const space = last === undefined ? view.space : last;
       return !space || (space.id !== "personal" && (fork || !space.open));
     }
     for (const until = Date.now() + 5000; blocked() && Date.now() < until &&
@@ -1109,7 +1112,11 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   function revoke(host, notify = true) {
     if (hosts.get(host.route.id) !== host) return;
     if (host.route.service === "tet") {
-      for (const view of views.values()) if (view.threadId && view.host.route.service === "host") view.lastSpace = lastSpace(view) ?? view.lastSpace;
+      navigation();
+      const { known, moves, placed } = host;
+      // Only where threads were, not what they were called. A home that never said anything does not replace one that did.
+      if (known) formerHome = { moves, placed, known: { spaces: known.spaces, assignments: known.assignments,
+        threads: known.threads.map(({ environmentId, threadId, spaceId }) => ({ environmentId, threadId, spaceId })) } };
     }
     hosts.delete(host.route.id);
     if (host.route.service === "storage") {

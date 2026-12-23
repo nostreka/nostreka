@@ -238,7 +238,7 @@ li + li, .rows > * + *:not(:empty) { border-top: 1px solid var(--line); }
 #providerTools .actions { margin-top: 12px; }
 /* A button without a border lines up with the text around it. */
 :scope :is(#managementRevoke, .usage-page) > :is(.plain, .accent) { margin-inline-start: calc(-1 * var(--button-padding-inline)); }
-:scope .row > :is(.plain, .accent):last-child { margin-inline-end: calc(-1 * var(--button-padding-inline)); }
+@container (min-width: 561px) { :scope .row > :is(.plain, .accent):last-child { margin-inline-end: calc(-1 * var(--button-padding-inline)); } }
 #providerList .limits { align-items: center; }
 /* The rows of a card touch, so the stack leaves its gap to what follows them. */
 :scope .integration-stack:has(> .role-switch) { display: block; > :is(.integration-row, .muted):not(.role-switch) { margin-top: 12px; } }

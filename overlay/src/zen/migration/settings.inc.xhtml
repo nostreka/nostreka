@@ -14,7 +14,7 @@
         <div class="popup">
           <div id="ownerFields"></div>
           <details id="identity">
-            <summary data-pl="Sprawdź Owner ID na hoście">Verify the owner ID on a host</summary>
+            <summary data-pl="Sprawdź Owner ID na innym komputerze">Verify the owner ID on another computer</summary>
             <output id="ownPhrase" class="phrase" dir="ltr"></output>
             <code id="ownId" dir="ltr"></code>
           </details>
@@ -43,9 +43,9 @@
     <section id="first" hidden="hidden">
       <h2 data-pl="Pierwszy komputer na tym koncie">First computer on this account</h2>
       <p data-pl="Ten profil będzie mógł zatwierdzać i usuwać urządzenia. Jeśli spodziewasz się tu innych urządzeń, przerwij i sprawdź serwer oraz konto.">This profile will be able to approve and remove devices. If you expected other devices, stop and check your server and account.</p>
-      <p data-pl="Przed konfiguracją Floty sparuj pierwszy host. Kolejne komputery dodasz później.">Pair the first host before setting up Fleet. You can add more computers later.</p>
+      <p data-pl="Przed konfiguracją Floty sparuj pierwszy komputer. Kolejne komputery dodasz później.">Pair the first computer before setting up Fleet. You can add more later.</p>
     </section>
-    <p id="pending" data-pl="Odblokuj Flotę, żeby uzyskać dostęp do Teta, rozmów i plików Spaces.">Unlock Fleet to access Tet, conversations and Space files.</p>
+    <p id="pending" data-pl="Odblokuj Flotę, żeby uzyskać dostęp do Teta, wątków i plików Spaces.">Unlock Fleet to access Tet, threads and Space files.</p>
     <div class="actions">
       <button class="primary" id="openSignIn" data-pl="Zaloguj się do Nostreki">Sign in to Nostreka</button>
       <button class="primary" id="start" data-pl="Zaufaj temu komputerowi">Trust this computer</button>
@@ -56,22 +56,22 @@
   <div id="roster">
     <section id="add" class="note" hidden="hidden">
       <h2 data-pl="Prośba o zaufanie operatorowi">Incoming operator request</h2>
-      <label for="request" data-pl="Host proszący o dostęp">Host requesting access</label>
+      <label for="request" data-pl="Komputer proszący o dostęp">Computer requesting access</label>
       <select id="request"></select>
-      <p data-pl="Porównaj frazę i wpisz pełny identyfikator z hosta. Zaufanie operatorowi nie daje mu dostępu do danych.">Compare the phrase and enter the full ID shown on the host. Trusting it grants no access to your data.</p>
+      <p data-pl="Porównaj frazę i wpisz pełny Host ID z tamtego komputera. Zaufanie operatorowi nie daje mu dostępu do danych.">Compare the phrase and enter the full Host ID shown on that computer. Trusting it grants no access to your data.</p>
       <p id="localMatch" dir="ltr"></p>
       <output class="phrase" id="matchPhrase" dir="ltr"></output>
-      <label class="choice"><input type="checkbox" id="matches" aria-describedby="matchPhrase"/><span data-pl="Widzę te same słowa i cyfry na hoście">I see the same words and digits on the host</span></label>
-      <label for="operatorId" data-pl="Pełny identyfikator z hosta">Full host ID from the host itself</label>
+      <label class="choice"><input type="checkbox" id="matches" aria-describedby="matchPhrase"/><span data-pl="Widzę te same słowa i cyfry na tamtym komputerze">I see the same words and digits on that computer</span></label>
+      <label for="operatorId" data-pl="Pełny Host ID z tamtego komputera">Full Host ID from that computer itself</label>
       <input type="text" id="operatorId" dir="ltr" autocomplete="off" spellcheck="false"/>
       <button id="approve" class="primary" disabled="disabled" data-pl="Zaufaj operatorowi">Trust operator</button>
     </section>
     <section id="fleetSetup" class="note" hidden="hidden">
       <h2 data-pl="Skonfiguruj Flotę">Set up Fleet</h2>
       <p data-pl="Nie możemy odzyskać, zresetować ani zmienić frazy. Jeśli ją zgubisz, nie odzyskamy zaszyfrowanych danych.">We cannot retrieve, reset or change your passphrase or recover encrypted data if you lose it.</p>
-      <p data-pl="Zweryfikuj co najmniej jeden host. Wpisz pełny identyfikator z hosta i prywatną nazwę. Kolejne komputery dodasz później.">Verify at least one host. Enter its full ID from the host itself and a private name. You can add more computers later.</p>
+      <p data-pl="Zweryfikuj co najmniej jeden komputer. Wpisz jego pełny Host ID i prywatną nazwę. Kolejne komputery dodasz później.">Verify at least one computer. Enter its full Host ID, read on that computer, and a private name. You can add more computers later.</p>
       <div id="fleetHosts"></div>
-      <button data-go="computer" id="setupHost" data-pl="Połącz lokalny host">Link local host</button>
+      <button data-go="computer" id="setupHost" data-pl="Połącz ten komputer">Link this computer</button>
     </section>
     <section id="fleetLocked" hidden="hidden">
       <div class="box">
@@ -84,14 +84,14 @@
           <input type="password" id="repeatPhrase" autocomplete="off" spellcheck="false"/>
         </div>
         <label class="choice"><input type="checkbox" id="rememberFleet" checked="checked" aria-describedby="rememberHint"/><span data-pl="Odblokowuj Flotę automatycznie na tym komputerze">Unlock Fleet automatically on this computer</span></label>
-        <p id="rememberHint" data-pl="Każdy, kto używa tego profilu, otworzy Teta, rozmowy i pliki. O frazę zapytamy ponownie przy zmianie dostępu.">Anyone using this profile can open Tet, conversations and files. We’ll ask for the passphrase again when access changes.</p>
+        <p id="rememberHint" data-pl="Każdy, kto używa tego profilu, otworzy Teta, wątki i pliki. O frazę zapytamy ponownie przy zmianie dostępu.">Anyone using this profile can open Tet, threads and files. We’ll ask for the passphrase again when access changes.</p>
         <button class="primary" id="unlock"></button>
       </div>
       <p id="blockHint" data-pl="Jeśli urządzenie trafiło w niepowołane ręce, zablokuj je na swoim koncie w ai.nos.re.">If a device falls into the wrong hands, block it in your account at ai.nos.re.</p>
     </section>
     <p id="sidebarHint"></p>
     <section id="assignments" class="box" hidden="hidden">
-      <h2 data-pl="Przypisania hostów">Host assignments</h2>
+      <h2 data-pl="Przypisania komputerów">Computer assignments</h2>
       <p id="assignmentHint" role="status"></p>
       <ul id="verified"></ul>
       <button id="assignment" aria-describedby="assignmentHint verified"></button>
@@ -179,7 +179,7 @@
   <div class="actions">
     <button id="review" hidden="hidden" data-pl="Poproś Teta o przegląd modeli">Ask Tet to review models</button>
     <button id="refreshModels" data-pl="Odśwież">Refresh</button>
-    <button id="modelSetup" data-go="computer" data-pl="Wybierz komputer do rozmów">Choose conversation host</button>
+    <button id="modelSetup" data-go="computer" data-pl="Wybierz komputer do wątków">Choose a computer for threads</button>
   </div>
   <p id="modelStatus" role="status"></p>
   <fieldset id="modelEditor" hidden="hidden">
@@ -200,7 +200,7 @@
       <p id="modelFeedback" role="status"></p>
     </div>
     <section id="routingHosts">
-      <h2 data-pl="Komputery we Flocie">Fleet hosts</h2>
+      <h2 data-pl="Komputery we Flocie">Computers in Fleet</h2>
       <ul id="routingList"></ul>
     </section>
   </fieldset>
@@ -209,7 +209,7 @@
   <h1></h1>
   <div class="actions">
     <button class="chip" id="libraryTab" data-pl="Biblioteka">Library</button>
-    <button class="chip" id="syncTab" data-pl="Synchronizacja na hosty">Host sync</button>
+    <button class="chip" id="syncTab" data-pl="Synchronizacja z komputerami">Sync to computers</button>
   </div>
   <div id="notice" role="alert"></div>
   <div id="library"></div>
@@ -244,19 +244,19 @@
     <p id="localUpdate"></p>
     <div class="actions">
       <button id="install"></button>
-      <button id="enableLocal" data-pl="Użyj tego komputera jako hosta">Use this computer as a host</button>
+      <button id="enableLocal" data-pl="Używaj tego komputera do wątków i agentów">Use this computer for threads and agents</button>
       <button id="localProviders" data-go="providers" data-pl="Sprawdź dostawców">Check providers</button>
       <button id="disableLocal" data-pl="Wyłącz">Disable</button>
       <button id="addLocal" data-go="fleet" data-pl="Dodaj komputer we Flocie">Add computer in Fleet</button>
     </div>
     <section id="linkHost">
-      <label for="localName" data-pl="Nazwa hosta">Host name</label>
+      <label for="localName" data-pl="Nazwa komputera">Computer name</label>
       <input type="text" id="localName" maxlength="60" autocomplete="off"/>
       <label class="choice"><input type="checkbox" id="hostOnly"/><span data-pl="Oferuj narzędzia zamiast pełnić rolę domu Teta">Offer tools to Tet instead of hosting Tet here</span></label>
-      <button id="link" data-pl="Połącz ten host">Link this host</button>
+      <button id="link" data-pl="Połącz ten komputer">Link this computer</button>
     </section>
     <section id="localPair" hidden="hidden">
-      <p data-pl="Zaloguj się, a potem użyj identyfikatora i frazy do weryfikacji we Flocie.">Sign in, then use this host ID and phrase to verify the request in Fleet.</p>
+      <p data-pl="Zaloguj się, a potem użyj tego Host ID i frazy do weryfikacji we Flocie.">Sign in, then use this Host ID and phrase to verify the request in Fleet.</p>
       <code id="localId" dir="ltr"></code><output class="phrase" id="localPhrase" dir="ltr"></output>
       <div class="actions">
         <button id="openLocal" data-pl="Zaloguj się do Nostreki">Sign in to Nostreka</button>
@@ -265,17 +265,17 @@
     </section>
   </section>
   <section id="destinations">
-    <h2 data-pl="Komputery do rozmów">Conversation hosts</h2>
-    <p data-pl="Wybierz komputer dla nowych rozmów. Dotychczasowe pozostaną na swoich komputerach.">Choose where new conversations start. Existing conversations stay on their original host.</p>
+    <h2 data-pl="Komputery do wątków">Computers for threads</h2>
+    <p data-pl="Wybierz komputer dla nowych wątków. Dotychczasowe pozostaną na swoich komputerach.">Choose where new threads start. Existing threads stay on their computers.</p>
     <ul id="servers"></ul>
     <details id="direct">
       <summary data-pl="Połącz bezpośrednio bez Floty">Connect directly without Fleet</summary>
-      <p data-pl="Jednorazowy klucz pozwala tej przeglądarce czytać rozmowy i uruchamiać agentów. Cofnięcie dostępu przez Connect nie zakończy tego połączenia.">A one-time pairing key lets this browser read conversations and run agents. Removing Connect access won’t end this separate pairing.</p>
-      <label for="endpoint" data-pl="Adres hosta">Host address</label>
+      <p data-pl="Jednorazowy klucz pozwala tej przeglądarce czytać wątki i uruchamiać agentów. Cofnięcie dostępu przez Connect nie zakończy tego połączenia.">A one-time pairing key lets this browser read threads and run agents. Removing Connect access won’t end this separate pairing.</p>
+      <label for="endpoint" data-pl="Adres komputera">Computer address</label>
       <input type="url" id="endpoint" placeholder="https://host.example.org" autocomplete="off" spellcheck="false"/>
       <label for="hostName" data-pl="Nazwa (opcjonalna)">Name (optional)</label>
       <input type="text" id="hostName" maxlength="60" autocomplete="off"/>
-      <label for="credential" data-pl="Klucz parowania hosta">Host pairing key</label>
+      <label for="credential" data-pl="Klucz parowania komputera">Computer pairing key</label>
       <input type="password" id="credential" autocomplete="off"/>
       <div class="actions">
         <button id="pairNow" class="primary" data-pl="Połącz">Connect</button>

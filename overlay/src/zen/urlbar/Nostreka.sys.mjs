@@ -3324,6 +3324,13 @@ export async function openSettingsLink(win, kind) {
   await focusTab(win, tab);
 }
 
+const localAction = {
+  get label() { return /^pl\b/i.test(Services.locale.requestedLocale) ? "Skonfiguruj lokalne AI" : "Set up local AI"; },
+  icon,
+  command: win => openSettings(win, "computer"),
+  extraPayload: { get prettyName() { return /^pl\b/i.test(Services.locale.requestedLocale) ? "Na tym komputerze, bez konta" : "On this computer, no account needed"; } },
+};
+
 const connectAction = {
   get label() { return /^pl\b/i.test(Services.locale.requestedLocale) ? "Zaloguj się do Nostreki" : "Sign in to Nostreka"; },
   icon: "chrome://browser/skin/device-desktop.svg",
@@ -3776,7 +3783,7 @@ function installBrowserAccess(win, locale, pickThread) {
   };
 }
 
-async function addFleetButton(win) {
+function addFleetButton(win) {
   const button = win.document.createElementNS("http://www.w3.org/1999/xhtml", "button");
   button.id = "nostreka-sign-in";
   button.type = "button";
@@ -3801,21 +3808,9 @@ async function addFleetButton(win) {
   layout.observe(doc.documentElement, { attributeFilter: ["zen-sidebar-expanded", "zen-single-toolbar", "customizing"] });
   win.addEventListener("unload", () => layout.disconnect(), { once: true });
   place();
-  const fleet = /^pl\b/i.test(Services.locale.requestedLocale) ? "Flota" : "Fleet";
-  button.setAttribute("aria-label", fleet);
-  // The icon opens Fleet even before the saved profile has been restored.
-  const currentName = () => sync.connected || sync.status === "locked" ? fleet : connectAction.label;
-  const initialName = await sync.init(win).then(currentName, () => fleet);
-  if (win.closed) return;
-  const setLabel = name => {
-    label.textContent = name;
-    button.title = name;
-    button.setAttribute("aria-label", name);
-  };
-  setLabel(initialName);
-  const update = () => setLabel(currentName());
-  Services.obs.addObserver(update, statusTopic);
-  win.addEventListener("unload", () => Services.obs.removeObserver(update, statusTopic), { once: true });
+  label.textContent = button.title = /^pl\b/i.test(Services.locale.requestedLocale) ? "Flota" : "Fleet";
+  button.setAttribute("aria-label", button.title);
+  sync.init(win).catch(() => {});
 }
 
 export function initWindow(win) {
@@ -4313,7 +4308,8 @@ export function conversationActions(context, win) {
   if (!win?.gURLBar.hasAttribute("zen-newtab") || PrivateBrowsingUtils.isWindowPrivate(win)) {
     return { actions: [], priority: 0 };
   }
-  const setup = !query.trim() && !sync.connected ? [...(suggestImport() ? [importAction] : []), connectAction] : [];
+  const setup = !query.trim() && !sync.connected
+    ? [...(!managed && !allHosts().length ? [localAction] : []), ...(suggestImport() ? [importAction] : []), connectAction] : [];
   if ((!allHosts().length && !catalog) || !windows.has(win)) {
     return { actions: setup, priority: priority(query, []) };
   }

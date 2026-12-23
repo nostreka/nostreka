@@ -15,10 +15,9 @@ export function providers(state, focus) {
     state.currentModel ?
       el("p", "", t("The owner can check the selected provider and its connection on ",
         "Właściciel może sprawdzić wybranego dostawcę i połączenie na komputerze "), host, ".") :
-      el("p", "", t("On ", "Na komputerze "), host, t(", the owner can sign in to Codex with ",
-        " właściciel może zalogować się do Codexa poleceniem "), el("code", "", "codex login"),
-        t(" or set up CLIProxyAPI using model_provider in Codex config.toml. Keep credentials on that computer.",
-          " albo skonfigurować CLIProxyAPI przez model_provider w pliku config.toml Codexa. Klucze zostaw na tym komputerze.")),
+      el("p", "", t("On ", "Na komputerze "), host, t(", the owner installs an agent CLI and signs in to it: Codex with ",
+        " właściciel instaluje CLI agenta i loguje się w nim: do Codexa poleceniem "), el("code", "", "codex login"),
+        t(", Claude Code with ", ", do Claude Code poleceniem "), el("code", "", "claude"), "."),
     el("p", "", t("In Pro, select the model from the provider you want to use.",
       "W widoku Pro wybierz model u właściwego dostawcy.")), status,
     button(t("Check again", "Sprawdź ponownie"), async () => {

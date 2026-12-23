@@ -82,8 +82,12 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
     status.className = "muted";
     status.textContent = t("Working…", "Proszę czekać…");
     try {
-      await action();
-      status.textContent = "";
+      const notice = await action();
+      status.textContent = notice ?? "";
+      if (notice) {
+        status.className = "warning";
+        status.scrollIntoView({ block: "nearest" });
+      }
     } catch (error) {
       if (signal.aborted) return;
       status.className = "warning";
@@ -254,7 +258,14 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
       "Review these settings and save or sign in to enable this integration.",
       "Sprawdź ustawienia i zapisz je lub zaloguj się, żeby włączyć integrację.")));
     const item = el("details", "", summary, body);
-    const update = params => call({ op: "update", id, revision, ...params }).then(() => load(id));
+    async function update(params) {
+      const { conflicts } = await call({ op: "update", id, revision, ...params }) ?? {};
+      await load(id);
+      if (conflicts) return t("Also changed in another window, so that choice stays: ",
+        "Zmienione też w innym oknie, więc zostaje tamten wybór: ") +
+        conflicts.map(({ field, name }) => name ?? (field === "spaces" ? "Spaces" : field)).join(", ") +
+        t(". Your other changes are saved.", ". Pozostałe zmiany zapisano.");
+    }
     const definition = data.builtins.find(o => o.kind === entry.kind);
     const remote = !entry.kind;
     const signsIn = remote || !!definition?.signIn;
@@ -319,9 +330,13 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
       body.append(form(entry.setup && !signsIn ? connect : save, () => {
         const ids = selected.filter(item => item.check.checked).map(item => item.id);
         if (!ids.length) throw new Error(t("Select at least one Space.", "Wybierz przynajmniej jeden Space."));
-        const params = { spaces: ids,
-          tools: Object.fromEntries(classes.map(([name, field]) => [name, field.value])),
-          ...(observable && { observer: observe.checked }), ...config?.read() };
+        // Send only the permissions changed here, with the values this form started from. The rest may be out of date.
+        const params = { base: { spaces: entry.spaces, tools, observer }, ...config?.read() };
+        if (selected.some(({ id, check }) => check.checked !== entry.spaces.includes(id))) params.spaces = ids;
+        if (classes.some(([name, field]) => field.value !== tools[name])) {
+          params.tools = Object.fromEntries(classes.map(([name, field]) => [name, field.value]));
+        }
+        if (observable && observe.checked !== observer) params.observer = observe.checked;
         if (token.value) params.token = token.value;
         token.value = "";
         return update(params);

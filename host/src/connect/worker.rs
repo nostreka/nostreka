@@ -311,7 +311,7 @@ impl Worker {
         .await
     }
 
-    /// Hand an outbound device-side Storage or Browser channel (JSON + binary frames) to the worker.
+    /// Hand a Storage or Browser client channel or either end of a peer link to the worker.
     pub async fn open_outbound(
         &self,
         route: &Route,

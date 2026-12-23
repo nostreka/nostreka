@@ -47,7 +47,9 @@ For a headless server, run the [pair command](OWNER.md#grant-access-to-an-existi
 
 ### Link your agent computers
 
-Pairing a personal Nostreka AI host links it to your other participating hosts in both directions. Fleet asks once about computers already paired. It remembers your answer. On each computer, **Link to my other computers** lets you change that choice independently of Tet's access.
+Pairing a Nostreka AI host links it to your other participating hosts in both directions. Fleet asks once about computers already paired. It remembers your answer. On each computer, **Link to my other computers** lets you change that choice independently of Tet's access.
+
+Nostreka AI must start Seszat on both computers. You can keep an existing Seszat data folder. In a shared environment, the paired account must map to the environment owner. Fleet shows beside the switch if you need to update the host or start Seszat through Nostreka AI.
 
 A linked computer can read threads and start agents on the others with automatic approval. Turning off the switch or removing either computer ends that access and stops work started through the link when the receiving host confirms the change. A network interruption leaves running work alone. Links made by hand take precedence and keep their own permissions.
 

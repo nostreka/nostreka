@@ -9,6 +9,7 @@ import { requirePerson, requirePersonal } from "../shared/seszat.mjs";
 import { answerLinkRequest } from "../shared/host-grant.mjs";
 import { serveProviders } from "../shared/providers.mjs";
 import { hostUpdate } from "./updates.mjs";
+import { peerStatus } from "./peer.mjs";
 import { serveDevice } from "../web/channel.mjs";
 import { attach } from "../web/host.mjs";
 import { serveWork } from "./work.mjs";
@@ -85,6 +86,7 @@ export async function serveHost({ home, saved, route, channel, current, host, te
   if (host.person) host.environmentOwnerSubject = await requirePerson({ client: probe, ...host }, fetch,
     AbortSignal.any([access.signal, AbortSignal.timeout(12000)]));
   else await requirePersonal(probe);
+  if (route.service === "host") host.peerStatus = peerStatus(home, saved, host.environmentOwnerSubject);
   if (!current()) return channel.close();
   if (route.service === "guidance") {
     await serveGuidance(channel, route, tet, current);

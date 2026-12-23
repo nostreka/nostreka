@@ -3,7 +3,6 @@ import { once } from "node:events";
 import { readFileSync, statSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
-
 import { bindingPath } from "./pair.mjs";
 
 function endpoint(home, saved) {
@@ -16,7 +15,13 @@ function endpoint(home, saved) {
 export function peerStatus(home, saved, owner) {
   if (owner && owner !== saved.person?.subject) return "owner";
   try { if (endpoint(home, saved)) return "ready"; } catch { /* No live bridge. */ }
-  return saved.home ? "unmanaged" : "update";
+  if (!saved.home) return "update";
+  try {
+    const service = JSON.parse(readFileSync(join(saved.home, "service.json"), "utf8"));
+    const runtime = JSON.parse(readFileSync(join(saved.home, "userdata/server-runtime.json"), "utf8"));
+    if (service.pid === runtime.pid) return "update";
+  } catch { /* An independent engine has no Nostreka supervisor. */ }
+  return "unmanaged";
 }
 
 // The local preface comes only from the verified operator grant. Do not mix

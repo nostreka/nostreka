@@ -611,7 +611,7 @@ fn runtime_pid(home: &Path) -> Option<i64> {
 
 // An adopted data folder can also be served by an independent or older
 // engine. Advertise links only for the bridge in the running process.
-fn peer_available(binding: &Path, home: &Path) -> Option<bool> {
+pub(crate) fn peer_available(binding: &Path, home: &Path) -> Option<bool> {
     use std::os::unix::fs::FileTypeExt;
     let mut path = binding.as_os_str().to_owned();
     path.push(".peer");

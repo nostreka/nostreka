@@ -338,6 +338,7 @@ impl LocalHost {
                 self.tet_folder.join("tet.sqlite"),
             );
         }
+        let mut peer_binding = None;
         if !self.tet_only {
             cmd.env(
                 "NOSTREKA_LOCAL_TASKS_FILE",
@@ -353,7 +354,9 @@ impl LocalHost {
                 let (operator, external) = self.managed.as_ref()
                     .map(|config| (Path::new(&config.operator), config.external))
                     .unwrap_or((&self.home, false));
-                cmd.env("NOSTREKA_PEER_BINDING", crate::connect::binding::binding_path(operator, external));
+                let path = crate::connect::binding::binding_path(operator, external);
+                cmd.env("NOSTREKA_PEER_BINDING", &path);
+                peer_binding = Some(path);
             }
         }
         unsafe {
@@ -405,6 +408,11 @@ impl LocalHost {
                         {
                             let host = self.identify(&mut conn)?;
                             self.save()?;
+                            if let Some(path) = &peer_binding
+                                && crate::connect::listener::peer_available(path, &self.home) != Some(true)
+                            {
+                                sys::log_error("Seszat started without Connect links.");
+                            }
                             return Ok(host);
                         }
                     }

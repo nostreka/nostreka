@@ -7,7 +7,7 @@ import { createServer } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { inspectSeszat } from "../shared/host-grant.mjs";
-import { binding, bindingPath, requireBinding } from "./pair.mjs";
+import { binding, requireBinding } from "./pair.mjs";
 import { descriptor, forward, request } from "./peer-http.mjs";
 
 const warn = () => console.error("Could not reconcile Connect peer sessions. Will retry.");
@@ -20,7 +20,7 @@ export function peerOwner(saved, { environmentId, environmentOwnerSubject, peopl
     saved.person.subject === environmentOwnerSubject && people.some(p => p.subject === environmentOwnerSubject);
 }
 
-export function peerHost(home, origin, file = bindingPath(home)) {
+export function peerHost(home, origin, file) {
   const directory = dirname(file);
   const history = file + ".fleet.sqlite";
   const links = new Map(), connections = new Map(), pending = new Map(), issuing = new Set();

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { el, size, t } from "./ui.js";
+import { el, locale, size, t } from "./ui.js";
 
 // Names and key pages of the services the engine can use.
 const services = {
@@ -9,7 +9,7 @@ const services = {
   elevenlabs: ["ElevenLabs", "https://elevenlabs.io/app/settings/api-keys"],
 };
 export const serviceName = engine => services[engine]?.[0];
-const prefer = navigator.language.toLowerCase().split("-")[0];
+const prefer = (document.documentElement.dataset.locale || navigator.language).toLowerCase().split("-")[0];
 
 function button(label, action, className = "") {
   const control = el("button", className, label);
@@ -155,17 +155,17 @@ export function dictationSettings(root, { call, signal, microphone, openLink }) 
   const setup = el("div"), language = el("select"), device = el("select");
   const status = el("p");
   status.setAttribute("role", "status");
-  const names = new Intl.DisplayNames(t("en", "pl"), { type: "language" });
+  const names = new Intl.DisplayNames(locale, { type: "language" });
   const codes = "ar bg ca cs da de el en es fa fi fr hi hr hu id it ja ko mk ms nl no pl pt ro ru sk sv th tr uk ur vi zh".split(" ");
   language.append(Object.assign(el("option", "", t("Detect automatically", "Wykrywaj automatycznie")), { value: "auto" }),
     ...codes.map(code => Object.assign(el("option", "", names.of(code)), { value: code }))
-      .sort((a, b) => a.textContent.localeCompare(b.textContent, t("en", "pl"))));
+      .sort((a, b) => a.textContent.localeCompare(b.textContent, locale)));
   let saved;
   const view = dictationSetup(setup, { call, signal, openLink, changed(state) { saved = state; language.value = state.language; } });
   language.addEventListener("change", async () => {
     status.textContent = "";
     try {
-      await call("dictation.choose", { language: language.value, prefer: navigator.language.toLowerCase().split("-")[0] });
+      await call("dictation.choose", { language: language.value, prefer });
       await view.load();
     } catch {
       if (signal.aborted) return;

@@ -3,7 +3,7 @@ import { button, confirm, dialog, el, field, request, t } from "./ui.js";
 import { moveTitle, moveBlock, openHandoff } from "./request-cards.jsx";
 import { memoryTitle, showMemory } from "./memory.js";
 import { guidanceAction } from "./guidance.js";
-import { chooseSpace, showReminders } from "./spaces.js";
+import { chooseSpace, onlySpaces, showReminders } from "./spaces.js";
 
 export const connectProvider = t("Connect a provider", "Połącz dostawcę");
 
@@ -35,7 +35,7 @@ export function providers(state, focus) {
 }
 
 function task(title, label, method, ref, hosts = []) {
-  const input = field(method === "askMemory" ? "What should I look up?" : "Instructions", true);
+  const input = field(method === "askMemory" ? t("What should I look up?", "Co mam znaleźć?") : t("Instructions", "Polecenie"), true);
   input.rows = 4;
   const fields = [input];
   let target;
@@ -48,12 +48,12 @@ function task(title, label, method, ref, hosts = []) {
       target.append(option);
     }
     target.selectedIndex = 0;
-    fields.push(el("label", "", "Run on", target));
+    fields.push(el("label", "", t("Run on", "Uruchom na"), target));
   }
   confirm(title, fields, label, async () => {
     const text = input.value.trim();
-    if (!text) throw new Error("Write a message first.");
-    if (target && !hosts[target.selectedIndex]?.ready) throw new Error("Choose an available computer.");
+    if (!text) throw new Error(t("Write a message first.", "Najpierw wpisz wiadomość."));
+    if (target && !hosts[target.selectedIndex]?.ready) throw new Error(t("Choose an available computer.", "Wybierz dostępny komputer."));
     const params = method === "askMemory" ? { question: text } : { ref, text };
     if (target) params.targetEnvironmentId = target.value;
     await request(method, params);
@@ -65,8 +65,8 @@ export function work(job, offline) {
     button(job.title, () => request("openRef", { ref: job.ref }), "file grow", "open"),
     el("small", "", job.status));
   if (job.running && !offline) {
-    row.append(button("Redirect", () => task(job.title, "Send", "steerWork", job.ref)),
-      button("Stop", () => request("stopWork", { ref: job.ref }), "secondary", "stop"));
+    row.append(button(t("Redirect", "Zmień polecenie"), () => task(job.title, t("Send", "Wyślij"), "steerWork", job.ref)),
+      button(t("Stop", "Zatrzymaj"), () => request("stopWork", { ref: job.ref }), "secondary", "stop"));
   }
   return row;
 }
@@ -171,16 +171,19 @@ export function menu(state, focus, more = []) {
     if (!tet) add(t("Open Tet", "Otwórz Teta"), "panel", () => request("openTet", { spaceId }));
     add(t("Watches", "Obserwowane"), "watch", () => request("openSpaces", { spaceId, section: "watches" }));
     if (!state.offline && !state.readOnly) {
-      if (!active && state.threadId) add("Ask memory", "search", () => task("Ask memory", "Search", "askMemory"));
-      if (tet && state.workHosts?.length) add("Start a task in a thread", "add", () => task("New task", "Start task", "startWork", null, state.workHosts));
+      if (!active && state.threadId) add(t("Ask memory", "Zapytaj pamięć"), "search", () => task(t("Ask memory", "Zapytaj pamięć"), t("Search", "Szukaj"), "askMemory"));
+      if (tet && state.workHosts?.length) add(t("Start a task in a thread", "Zacznij zadanie w wątku"), "add", () => task(t("New task", "Nowe zadanie"), t("Start task", "Zacznij"), "startWork", null, state.workHosts));
       if (!tet && (!state.threadId || (!active && !state.parentThreadId))) {
-        add(!state.threadId ? "Choose or create a Space" : "Move to…", "spaces", () => chooseSpace(state));
+        add(!state.threadId ? t("Choose or create a Space", "Wybierz lub utwórz Space") : t("Move to…", "Przenieś do…"), "spaces", () => chooseSpace(state));
       }
     }
+  } else if (state.spaceMove && !tet && state.threadId && !state.offline && !state.readOnly && !active && !state.parentThreadId &&
+      onlySpaces(state.spaceMove.spaces).filter(s => !s.archived).length > 1) {
+    add(t("Move to…", "Przenieś do…"), "spaces", () => chooseSpace(state));
   }
   if (!tet && !state.parentThreadId && !state.readOnly && !state.recordKind && !state.offline && !active) {
     if (state.modelRequired) add(connectProvider, "panel", () => providers(state, focus));
-    add(state.projectId ? t("Change project…", "Zmień projekt…") : t("Choose project…", "Wybierz projekt…"), "folder", () => request("chooseProject"));
+    add(state.projectId ? t("Change folder…", "Zmień folder…") : t("Choose folder…", "Wybierz folder…"), "folder", () => request("chooseProject"));
   }
   const box = dialog(tet ? "Tet" : t("Thread", "Wątek"), actions);
 }

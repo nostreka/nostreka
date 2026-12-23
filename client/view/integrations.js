@@ -382,6 +382,6 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
   }
 
   const refresh = button(t("Refresh", "Odśwież"), () => load());
-  content.append(refresh);
+  content.append(row(refresh));
   run(() => load(focus));
 }

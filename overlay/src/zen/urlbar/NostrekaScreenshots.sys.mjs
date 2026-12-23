@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { BrowserUtils } from "resource://gre/modules/BrowserUtils.sys.mjs";
+import { polish as pl } from "./NostrekaLanguage.sys.mjs";
 import { shortcutTooltip } from "./NostrekaShortcuts.sys.mjs";
 import { ScreenshotsUtils } from "moz-src:///browser/components/screenshots/ScreenshotsUtils.sys.mjs";
 
-export function installScreenshots(win, locale, targetsFor) {
+export function installScreenshots(win, targetsFor) {
   const doc = win.document;
-  const pl = /^pl\b|-PL$/i.test(locale);
   const mac = win.AppConstants.platform === "macosx";
   const label = pl ? "Zrób zrzut" : "Take a screenshot";
   const retry = pl ? "Zaznacz ponownie" : "Select again";

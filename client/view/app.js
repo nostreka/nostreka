@@ -2,7 +2,7 @@
 import { createGuidance } from "./guidance-session.js";
 import { integrationDialog } from "./integration-dialog.js";
 import { scheduledTasksDialog } from "./scheduled-tasks-dialog.js";
-import { refreshMemory } from "./memory.js";
+import { refreshMemory, showMemory } from "./memory.js";
 import { guidanceAction } from "./guidance.js";
 import { subscribe } from "./bridge.js";
 import { openHandoff } from "./request-cards.jsx";
@@ -179,7 +179,7 @@ subscribe(event => {
     replace();
     clearTimelinePositions();
     document.title = "Nostreka";
-    main.append(el("p", "empty", "Access ended. Reopen this view to continue."));
+    main.append(el("p", "empty", t("Access ended. Reopen this view to continue.", "Dostęp wygasł. Otwórz ten widok ponownie.")));
   } else if (event.type === "handoff") {
     if (!view || previous?.loading) pendingHandoff = true;
     else if (previous?.moveAction) openHandoff(previous);
@@ -212,6 +212,7 @@ subscribe(event => {
       section.querySelector("details").open = true;
     }).catch(report);
   }
+  else if (event.type === "tetMemory") showMemory();
   else if (event.type === "integrationSettings") integrationDialog(previous.spaces, event.id);
   else if (event.type === "scheduledTasks") scheduledTasksDialog(event);
   else if (event.type === "guidanceSettings") {
@@ -245,7 +246,7 @@ async function ready() {
     pendingState = pendingDraft = pendingComment = null;
   } catch (error) {
     if (cleared || view) return;
-    main.replaceChildren(el("section", "empty", el("p", "", "Couldn’t open this view."), button("Retry", ready, "secondary")));
+    main.replaceChildren(el("section", "empty", el("p", "", t("Couldn’t open this view.", "Nie udało się otworzyć tego widoku.")), button(t("Retry", "Spróbuj ponownie"), ready, "secondary")));
     report(error);
   }
 }

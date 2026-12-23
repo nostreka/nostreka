@@ -25,16 +25,19 @@ function representation(bytes) {
   return { bytes, etag: '"' + hash + '"' };
 }
 
-export function publicAsset(name, url, connect) {
+export function publicAsset(name, url, connect, locale) {
   const type = types[name.split(".").at(-1)];
   if (typeof type !== "string") return;
   let bytes = readFileSync(url);
   if (connect && name === "index.html") {
     bytes = Buffer.from(bytes.toString().replace('name="connect" content=""', 'name="connect" content="' + connect + '"'));
   }
+  if (locale && type === "text/html") {
+    bytes = Buffer.from(bytes.toString().replace('data-locale=""', 'data-locale="' + locale + '"'));
+  }
   if (type === "font/woff2") return { type, bytes, immutable: /-[A-Z0-9]{8}\.woff2$/.test(name) };
-  // The web shell is separate and its HTML can include the configured Connect origin.
-  const { gzip, br } = url.href.startsWith(view.href)
+  // Files filled in here are not the ones compressed at build time.
+  const { gzip, br } = url.href.startsWith(view.href) && !(locale && type === "text/html")
     ? { gzip: readFileSync(new URL(name + ".gz", view)), br: readFileSync(new URL(name + ".br", view)) }
     : compress(bytes);
   return { type, identity: representation(bytes), gzip: representation(gzip), br: representation(br) };
@@ -82,10 +85,11 @@ export function serveAsset(req, res, asset) {
 
 // Public UI files only. Pasting an address or loading an iframe
 // confers no authority. All messages travel through registered native views.
-export async function pages() {
+// The browser names the language of its app. Pages on the web follow the reader's browser.
+export async function pages(locale) {
   const assets = new Map();
   for (const name of readdirSync(view)) {
-    const asset = publicAsset(name, new URL(name, view));
+    const asset = publicAsset(name, new URL(name, view), undefined, locale);
     if (asset) assets.set("/" + name, asset);
   }
   const server = createServer((request, response) => {

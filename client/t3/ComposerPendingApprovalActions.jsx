@@ -6,6 +6,7 @@
 import { memo, useId, useState } from "react";
 import { Ellipsis, TriangleAlert } from "lucide-react";
 import { approvalTextParts } from "./Approvals";
+import { locale } from "../view/ui.js";
 
 function ApprovalTextBox({ parts, detail, onClipped }) {
   const watch = box => {
@@ -34,7 +35,7 @@ const ApprovalText = memo(function ApprovalText({ text, t }) {
       <ApprovalTextBox parts={parts} detail={cut ? "cut" : "complete"} onClipped={setClipped} />
       {cut && <>
         <small className="warning">
-          {t("Characters omitted from the middle", "Pominięte znaki w środku tekstu")} · {hiddenLength.toLocaleString()}
+          {t("Characters omitted from the middle", "Pominięte znaki w środku tekstu")} · {hiddenLength.toLocaleString(locale)}
         </small>
         <ApprovalTextBox parts={tail} detail="end" onClipped={setEndClipped} />
       </>}
@@ -50,7 +51,6 @@ const optionLabels = new Map([
   ["Approve", "Zatwierdź"], ["Allow once", "Zezwól raz"], ["Decline", "Odrzuć"], ["Deny", "Odmów"],
   ["Always allow", "Zawsze zezwalaj"], ["Always allow this session", "Zawsze zezwalaj w tej sesji"],
   ["Allow session", "Zezwól na tę sesję"], ["Allow for this thread", "Zezwól w tym wątku"],
-  ["Always allow in this project", "Zawsze zezwalaj w tym projekcie"],
 ]);
 
 export function ComposerPendingApprovalActions({ approval, disabled, feedback, onFeedback, onRespondToApproval, t }) {
@@ -77,7 +77,9 @@ export function ComposerPendingApprovalActions({ approval, disabled, feedback, o
             feedback: canDecline && option.decision === "decline" ? feedback.trim() || undefined : undefined,
           })}>
           {option.warning && <TriangleAlert aria-hidden />}
-          <span dir="auto">{t(option.label, optionLabels.get(option.label) ?? option.label)}</span>
+          <span dir="auto">{option.label === "Always allow in this project"
+            ? t("Always allow in this folder", "Zawsze zezwalaj w tym folderze")
+            : t(option.label, optionLabels.get(option.label) ?? option.label)}</span>
         </button>
       </div>
     );

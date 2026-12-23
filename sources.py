@@ -92,7 +92,11 @@ def build(ai):
                 raise SystemExit("Expected the replacement browser icon manifest")
             git("-C", browser, "archive", f"--prefix=zen-{zen}/", "-o", archive, zen,
                 "--", ".", f":(exclude){icons}/nucleo/*.svg", f":(exclude){icons}/sf/*.svg")
-            sources.extend([firefox, archive])
+            # Mozilla's Polish texts, from the clone build.sh made at the commit Zen pins.
+            l10n = git("-C", browser, "show", zen + ":build/firefox-cache/l10n-last-commit-hash")
+            polish = stage / f"firefox-l10n-pl-{l10n}.tar.gz"
+            git("-C", BUILD / "firefox-l10n", "archive", "-o", polish, l10n, "pl")
+            sources.extend([firefox, archive, polish])
 
         for library, (source, checksum) in LIBRARIES.items():
             archive = stage / f"{library}.tar.gz"

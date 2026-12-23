@@ -56,7 +56,7 @@ function windowWithTab(remote, broker = async () => true) {
     activeBrowserRun: () => true, browserThread: row => row === parent ? { threadId, environmentId } : null,
     PrivateBrowsingUtils: { isWindowPrivate: () => false }, BrowserWindowTracker: { orderedWindows: [win] },
     ContextualIdentityService: { create: () => ({ userContextId: 1 }), getPublicIdentityFromId: () => true },
-    Services: { locale: { regionalPrefsLocales: ["en-US"] }, prefs: { getStringPref: () => "", setStringPref() {} },
+    pl: false, Services: { prefs: { getStringPref: () => "", setStringPref() {} },
       io: { newURI: spec => ({ ...uri, spec }) },
       scriptSecurityManager: { createNullPrincipal: () => ({}) },
       uuid: { generateUUID: () => "{" + crypto.randomUUID() + "}" } },

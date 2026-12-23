@@ -8,7 +8,7 @@ import { splitFilePathPosition } from "../t3/fileLinks";
 import { Markdown } from "./markdown.jsx";
 import { Counts, Diff, Output, Plan } from "./work.jsx";
 import { permissionModes as modes } from "./permission-modes.js";
-import { request, t } from "./ui.js";
+import { hostError, locale, request, t } from "./ui.js";
 import { DevicePicker, PanelTabs, ThreadTabs, changesLabel as changes, tabTitle, tabsLabel } from "./thread-tabs.jsx";
 import { ThreadMedia } from "./thread-media.jsx";
 import { HostPreview } from "./artifacts.jsx";
@@ -256,7 +256,7 @@ function Meter({ label, value }) {
     <b title={pct == null ? unavailable : undefined}>{pct == null ? "—" : pct + "%"}</b></span>;
 }
 
-const gb = bytes => (bytes / 1024 ** 3).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " GiB";
+const gb = bytes => (bytes / 1024 ** 3).toLocaleString(locale, { maximumFractionDigits: 1 }) + " GiB";
 
 function OpenPath({ state, openFile }) {
   const [value, setValue] = useState("");
@@ -354,7 +354,7 @@ function Environment({ state, data, openFile }) {
     try {
       await request("changePermissions", { threadId: state.threadId, previous, mode, confirm });
       show("");
-    } catch (reason) { setError(reason.message); }
+    } catch (reason) { setError(hostError(reason.message)); }
     finally { setSaving(false); }
   }
   const access = t("Permissions", "Uprawnienia");
@@ -423,7 +423,7 @@ function useInspection(state, active) {
         if (!cancelled) { setData(result); setError(""); loaded.current = Date.now(); }
       } catch (reason) {
         // Keep the last details through a host restart.
-        if (!cancelled && !(Date.now() - loaded.current < 45_000)) setError(reason.message);
+        if (!cancelled && !(Date.now() - loaded.current < 45_000)) setError(hostError(reason.message));
       }
       if (!cancelled) timer = setTimeout(read, running || live ? 2500 : 6500);
     }

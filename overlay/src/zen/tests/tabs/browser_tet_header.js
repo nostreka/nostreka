@@ -12,7 +12,7 @@ add_task(async function test_tet_button_remembers_full_view() {
   const page = gBrowser.selectedTab;
   let tab;
   const options = {
-    locale: "en", closeBar() {}, created() {}, removed() {}, opened() {},
+    closeBar() {}, created() {}, removed() {}, opened() {},
     currentTab: () => tab,
     focusFull(target) {
       tab = target || gBrowser.addTrustedTab("about:blank", { skipAnimation: true, inBackground: true });

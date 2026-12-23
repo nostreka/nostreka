@@ -67,7 +67,7 @@ index 87f1772..e166237 100644
      "start": "cd engine && python3 ./mach run --noprofile",
      "start:bloat": "XPCOM_MEM_BLOAT_LOG=1 npm start",
 +    "preimport": "node nostreka/branding.mjs && surfer set brand nostreka",
-+    "postimport": "python3 scripts/copy_language_pack.py en-US && cp nostreka/firefox-branding.js engine/browser/branding/nostreka/pref/",
++    "postimport": "python3 scripts/copy_language_pack.py en-US && python3 scripts/copy_language_pack.py pl && cp nostreka/firefox-branding.js engine/browser/branding/nostreka/pref/ && cp nostreka/brand.ftl engine/browser/branding/nostreka/locales/en-US/",
      "import": "npm run ffprefs && npm run import:dumps && surfer import",
      "import:dumps": "python3 scripts/update_service_dumps.py",
      "export": "surfer export",
@@ -145,7 +145,7 @@ index 62d8923..b467bde 100644
 +      "brandShortName": "Nostreka",
 +      "brandFullName": "Nostreka",
 +      "release": {
-+        "displayVersion": "0.1a37",
++        "displayVersion": "0.1a38",
 +        "github": {
 +          "repo": "nostreka/nostreka"
 +        }

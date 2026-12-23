@@ -39,7 +39,7 @@ function picker(history = []) {
   const open = [], picked = [], errors = [];
   const code = chrome("").match(/^function (?:conversationRows|installBrowserAccess|threadView|sharedReference|browserThread)\([\s\S]*?^}/gm).join("\n");
   const api = runInNewContext(code + "\n({ conversationRows, installBrowserAccess })", {
-    windows: new Set([win]), catalogPending: false, catalog: { spaces, threadSpaces, history }, allHosts: () => [owner, other], away: host => !host.ready,
+    pl: true, windows: new Set([win]), catalogPending: false, catalog: { spaces, threadSpaces, history }, allHosts: () => [owner, other], away: host => !host.ready,
     tabs: () => [], SessionStore: { getClosedTabDataForWindow: () => [] }, homeHost: () => null, shownStatus: () => "", busy: () => false,
     hostFor: id => id === owner.environmentId && owner, spaceOf: () => "work", isContactThread: () => false,
     openTabFor: () => open[0], viewFor: tab => tab, ownerOf: view => view.account === owner.account && owner,
@@ -47,11 +47,11 @@ function picker(history = []) {
     browserNotice(_, message) { errors.push(message); return { remove() {} }; },
   });
   const pending = { count: 0 }, waitingList = [];
-  const install = runInNewContext(chrome("Conversations") + "\ninstallConversations", { waitingCount: () => pending, matchesShortcut: () => false, shortcutTooltip() {} });
+  const install = runInNewContext(chrome("Conversations") + "\ninstallConversations", { pl: true, t: (en, pl) => pl, waitingCount: () => pending, matchesShortcut: () => false, shortcutTooltip() {} });
   const { pickThread, nextWaiting } = install(win, { locale: "pl", space: () => "work", spaces: () => spaces, hasHome: () => true, wake: async () => {}, waitingRows: () => ({ rows: [...waitingList] }), selected: () => ({}),
     sources: () => ({ loading: false, offline: ["Hlidskjalf"] }),
     entries: scope => api.conversationRows(win, scope), onError: assert.fail });
-  const access = api.installBrowserAccess(win, "pl", pickThread);
+  const access = api.installBrowserAccess(win, pickThread);
   const input = nodes.find(n => n.type === "search");
   const list = nodes.find(n => n.className === "sheet-rows");
   const draft = node(null, "browser");

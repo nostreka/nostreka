@@ -5,6 +5,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import * as exchanges from "../build/seszat/web/page/exchange.js";
+import { readHosts } from "../build/seszat/shared/transport.mjs";
 
 // A portal page over fake channels. `reply(host, action, data)` is what each computer answers.
 function portalPage(t, { routes, names = new Map(), reply }) {
@@ -27,7 +28,11 @@ function portalPage(t, { routes, names = new Map(), reply }) {
       close: () => channel.stop(4000),
       async send({ request, action, data }) {
         await delay(1);
-        channel.onmessage({ request, status: 200, value: await reply(host, action, data) });
+        try {
+          channel.onmessage({ request, status: 200, value: await reply(host, action, data) });
+        } catch (error) {
+          channel.onmessage({ request, status: error.status || 500, error: error.message });
+        }
       } };
     channels.push(channel);
     setTimeout(() => options.onopen(channel), 1);
@@ -42,7 +47,7 @@ function portalPage(t, { routes, names = new Map(), reply }) {
   }
   const source = readFileSync(new URL("../build/seszat/web/page/portal.js", import.meta.url), "utf8");
   const connectPortal = runInNewContext(source.replace(/^import .*$/gm, "").replace("export function", "function") +
-    "\nconnectPortal", { ...exchanges, connectRoute, attachControl, document, window, crypto, AbortController, AbortSignal,
+    "\nconnectPortal", { ...exchanges, connectRoute, readHosts, attachControl, document, window, crypto, AbortController, AbortSignal,
     BroadcastChannel: class { close() {} }, isSecureContext: true, location: {}, setTimeout, clearTimeout, setInterval, clearInterval,
     localStorage: { getItem() {} }, forgetDevice() {}, t: en => en, button() {},
     device: async () => ({ client, names }) });
@@ -127,18 +132,26 @@ test("the portal calls every computer by its Fleet name", { timeout: 10_000 }, a
 });
 
 // A computer with one thread in Personal and in each kind of Space, and the Tet home that placed them.
-async function placedPage(t, { ids = ["thread", "open", "hidden", "closed"], mode = "control", home = () => {}, computer = () => {} } = {}) {
-  const sent = [];
+async function placedPage(t, { ids = ["thread", "open", "hidden", "closed"], mode = "control", home = () => {}, move = null } = {}) {
+  const sent = [], moved = [];
   const tet = { id: "grant-home", host: "home", service: "tet", web: true, mode, expires: Date.now() + 60_000 };
   const mac = hostRoute("mac"), routes = [mac, tet];
   const space = (id, seesOthers, visibleToOthers) => ({ id, name: id, open: seesOthers && visibleToOthers, seesOthers, visibleToOthers });
   const nav = { home: true, homeId: "home-env", environments: [], threads: [],
-    spaces: [space("personal", true, true), space("open", true, true), space("hidden", true, false), space("closed", false, true)],
+    spaces: [space("personal", true, true), space("open", true, true), space("hidden", true, false), space("closed", false, true),
+      space("secret", false, false)],
     history: [{ ref: { source: "chatgpt", environmentId: "home-env", threadId: "chat" }, spaceId: "hidden", live: { environmentId: "env", threadId: "hidden" } }],
     assignments: ["open", "hidden", "closed"].map(id => ({ ref: { environmentId: "env", threadId: id }, spaceId: id })) };
   const page = portalPage(t, { routes, async reply(host, action, data) {
     if (action === "navigation") return host === "mac" ? { environments: [{ environmentId: "env", ready: true }],
-      threads: ids.map(threadId => ({ environmentId: "env", threadId })) } : await home() ?? nav;
+      threads: ids.map(threadId => ({ environmentId: "env", threadId, title: "Title " + threadId })) } : await home() ?? nav;
+    if (host === "home" && ["previewMove", "move"].includes(action)) {
+      moved.push({ action, data });
+      if (move) return move(action, data);
+      return { readers: [], unavailable: [], preview: "preview-" + data.to };
+    }
+    if (action === "search") return { hits: host === "mac" ? ids.map(threadId =>
+      ({ ref: { source: "seszat", environmentId: "env", threadId }, title: "Title " + threadId, text: "Words" })) : [] };
     if (action === "call") {
       sent.push([data.method, data.id, data.params.excludePersonalGuidance === true]);
       return { ref: { environmentId: "env", threadId: "started" } };
@@ -154,7 +167,7 @@ async function placedPage(t, { ids = ["thread", "open", "hidden", "closed"], mod
     page.view = { route, id: value.id };
     return value.id;
   };
-  return { page, portal, routes, tet, mac, sent, open,
+  return { page, portal, routes, tet, mac, sent, moved, nav, open,
     call: (id, method = "send") => portal.post("call", { id, method, params: { text: "Hello" } }),
     // The page rereads its grants when it comes back.
     refresh() { show(false); show(true); },
@@ -247,4 +260,346 @@ test("the portal offers Rules & Skills only for threads in open Spaces", { timeo
     access[threadId] = portal.guidanceAccess({ mode: "thread", environmentId: "env", threadId })?.spaceId;
   }
   assert.deepEqual(access, { open: "personal", hidden: undefined, closed: undefined });
+});
+
+// Catches a portal move not reaching the home, losing the preview digest, or leaving an open thread treated as Personal after moving into a hidden Space.
+test("moving a live thread on the portal updates hidden-Space rules immediately, including in an open view", { timeout: 10_000 }, async t => {
+  let holdNav = null;
+  const { portal, tet, sent, moved, open, call, refresh, known } = await placedPage(t, {
+    home: () => holdNav?.promise,
+  });
+  await known(true);
+  const viewId = await open("open");
+  assert.equal(portal.navigation().threads.find(r => r.threadId === "open").title, "Title open");
+  assert.equal(portal.guidanceAccess({ mode: "thread", environmentId: "env", threadId: "open" })?.spaceId, "personal");
+
+  // Hold background navigation refresh to prove the page updates immediately on move without waiting for a poll.
+  holdNav = Promise.withResolvers();
+  const preview = await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "secret" } });
+  assert.equal(preview.value.preview, "preview-secret");
+  await portal.post("call", { id: viewId, method: "move", params: { spaceId: "secret" } });
+  assert.deepEqual(JSON.parse(JSON.stringify(moved)), [
+    { action: "previewMove", data: { spaceId: "open", ref: { source: "seszat", environmentId: "env", threadId: "open" }, to: "secret" } },
+    { action: "move", data: { spaceId: "open", ref: { source: "seszat", environmentId: "env", threadId: "open" }, to: "secret", preview: "preview-secret" } },
+  ]);
+
+  // Immediately hidden in the thread list, guidance drops, and sends in the already-open view exclude personal guidance.
+  const row = portal.navigation().threads.find(r => r.threadId === "open");
+  assert.equal(row.spaceId, "secret");
+  assert.equal(row.title, undefined, "moved thread title must be hidden at once");
+  assert.equal(portal.guidanceAccess({ mode: "thread", environmentId: "env", threadId: "open" }), undefined);
+  await call(viewId);
+  assert.deepEqual(sent.splice(0), [["send", "open", true]]);
+
+  // When the home then goes offline, the already-open view refuses sends because it remembers the hidden Space.
+  tet.mode = "offline";
+  refresh();
+  await known(false);
+  await assert.rejects(call(viewId), { status: 503 });
+  assert.deepEqual(sent, []);
+});
+
+// Catches an offline home, an older home, or a working thread producing a raw error instead of a clear message.
+test("portal move reports clear errors for an offline home, an older home, and a working thread", { timeout: 10_000 }, async t => {
+  let replyError = null;
+  const { portal, tet, open, refresh, known } = await placedPage(t, {
+    move() { if (replyError) throw replyError; return { readers: [], unavailable: [], preview: "p" }; },
+  });
+  await known(true);
+  const viewId = await open("thread");
+
+  // Older home without web/channel.mjs forwarding returns 410.
+  replyError = Object.assign(new Error("Reopen this thread."), { status: 410 });
+  await assert.rejects(portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "open" } }),
+    { status: 426, message: "Update Nostreka AI on Tet’s computer to move threads." });
+
+  // Older home whose homeGrant refuses live threads returns 403.
+  replyError = Object.assign(new Error("Unavailable through the Tet home."), { status: 403 });
+  await assert.rejects(portal.previewMove({ environmentId: "env", threadId: "thread" }, "open"),
+    { status: 426, message: "Update Nostreka AI on Tet’s computer to move threads." });
+
+  // Working thread returns 409 with the standard working note.
+  replyError = Object.assign(new Error("Wait for the conversation to finish before moving it."), { status: 409 });
+  await assert.rejects(portal.previewMove({ environmentId: "env", threadId: "thread" }, "open"),
+    { status: 409, message: "Wait for the thread to finish before moving it." });
+
+  // Offline home returns 503 with the standard Tet offline note.
+  replyError = null;
+  tet.mode = "offline";
+  refresh();
+  await known(false);
+  await assert.rejects(portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "open" } }),
+    { status: 503, message: "Tet must be online to move a thread." });
+  await assert.rejects(portal.previewMove({ environmentId: "env", threadId: "thread" }, "open"),
+    { status: 503, message: "Tet must be online to move a thread." });
+});
+
+// Catches a navigation read that started before the move restoring the old assignment and title.
+test("a pending navigation read does not restore the old Space after a move", { timeout: 10_000 }, async t => {
+  const pendingNavs = [];
+  let holdNav = false;
+  const { portal, sent, nav, open, call, known } = await placedPage(t, {
+    async home() {
+      if (!holdNav) return nav;
+      const p = Promise.withResolvers();
+      pendingNavs.push(p);
+      return p.promise;
+    },
+  });
+  await known(true);
+  const viewId = await open("open");
+  const oldCatalog = structuredClone(nav);
+
+  // Move #1 starts a readNavigation that stays pending across move #2.
+  holdNav = true;
+  await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "closed" } });
+  await portal.post("call", { id: viewId, method: "move", params: { spaceId: "closed" } });
+  while (pendingNavs.length < 1) await delay(5);
+
+  // Move #2 commits to "secret" while navigation read #1 is still in flight.
+  await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "secret" } });
+  await portal.post("call", { id: viewId, method: "move", params: { spaceId: "secret" } });
+
+  // Stale navigation read #1 finishes with the old "open" assignment while read #2 is still pending.
+  pendingNavs[0].resolve(oldCatalog);
+  while (pendingNavs.length < 2) await delay(5);
+
+  // The stale read must NOT restore the old "open" assignment or title.
+  const row = portal.navigation().threads.find(r => r.threadId === "open");
+  assert.equal(row.spaceId, "secret");
+  assert.equal(row.title, undefined, "stale navigation must not restore title");
+  await call(viewId);
+  assert.deepEqual(sent.splice(0), [["send", "open", true]]);
+
+  // Now post-move navigation read #2 resolves with a later move from another device ("personal") and clears the entry.
+  pendingNavs[1].resolve({
+    ...oldCatalog,
+    assignments: oldCatalog.assignments.map(a => a.ref.threadId === "open" ? { ...a, spaceId: "personal" } : a),
+  });
+  await delay(20);
+  assert.equal(portal.navigation().threads.find(r => r.threadId === "open").spaceId, "personal");
+});
+
+// Catches an uncertain move (lost reply / 5xx) or a closed view aborting move and keeping the old placement.
+test("an uncertain or view-aborted move keeps stricter Space rules and does not abort in-flight move", { timeout: 10_000 }, async t => {
+  let moveHandler = null, holdNav = false;
+  const { portal, tet, nav, sent, open, call, refresh, known } = await placedPage(t, {
+    home: () => holdNav ? new Promise(() => {}) : nav,
+    move(action, data) { return moveHandler ? moveHandler(action, data) : { readers: [], unavailable: [], preview: "p-" + data.to }; },
+  });
+  await known(true);
+  const viewId = await open("open");
+
+  // 1) Clear 4xx refusal removes the in-flight entry and keeps "open".
+  await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "secret" } });
+  moveHandler = () => { throw Object.assign(new Error("Access changed."), { status: 409 }); };
+  await assert.rejects(portal.post("call", { id: viewId, method: "move", params: { spaceId: "secret" } }), { status: 409 });
+  assert.equal(portal.navigation().threads.find(r => r.threadId === "open").spaceId, "open");
+  assert.equal(portal.navigation().threads.find(r => r.threadId === "open").title, "Title open");
+
+  // 2) Lost reply (503 / 5xx): treated as the stricter of "open" and "secret".
+  holdNav = true;
+  moveHandler = (action, data) => {
+    if (action === "move") throw Object.assign(new Error("Gateway error"), { status: 502 });
+    return { readers: [], unavailable: [], preview: "p-" + data.to };
+  };
+  await assert.rejects(portal.post("call", { id: viewId, method: "move", params: { spaceId: "secret" } }), { status: 502 });
+  assert.equal(portal.navigation().threads.find(r => r.threadId === "open").title, undefined, "uncertain move to hidden Space must hide title");
+  await call(viewId);
+  assert.deepEqual(sent.splice(0), [["send", "open", true]]);
+  tet.mode = "offline";
+  refresh();
+  await known(false);
+  await assert.rejects(call(viewId), { status: 503 });
+  assert.deepEqual(sent, []);
+
+  // Bring Tet back online; fresh navigation clears the uncertain entry.
+  holdNav = false;
+  tet.mode = "control";
+  refresh();
+  await known(true);
+
+  // 3) Closing the view while move is in flight must not abort the move on the home.
+  const viewId2 = await open("open");
+  await portal.post("call", { id: viewId2, method: "previewMove", params: { spaceId: "secret" } });
+  const gate = Promise.withResolvers();
+  let moveCompleted = false;
+  moveHandler = async (action, data) => {
+    if (action === "move") {
+      await gate.promise;
+      moveCompleted = true;
+    }
+    return { readers: [], unavailable: [], preview: "p-" + data.to };
+  };
+  const viewAbort = new AbortController();
+  const moving = portal.post("call", { id: viewId2, method: "move", params: { spaceId: "secret" } }, viewAbort.signal);
+  await delay(10);
+  viewAbort.abort();
+  await portal.post("close", { id: viewId2 });
+  gate.resolve();
+  await assert.rejects(moving, { status: 410 });
+  assert.equal(moveCompleted, true, "closing the view must not abort an already-sent move");
+  assert.equal(portal.navigation().threads.find(r => r.threadId === "open").spaceId, "secret");
+});
+
+// Catches a refused retry erasing what an earlier move already changed, so the page trusts the old Space again.
+test("a refused retry keeps the outcome of the earlier move", { timeout: 10_000 }, async t => {
+  let answer = null, holdNav = false;
+  const { portal, tet, nav, sent, open, call, refresh, known } = await placedPage(t, {
+    home: () => holdNav ? new Promise(() => {}) : nav,
+    move(action, data) {
+      if (action === "move" && answer) throw Object.assign(new Error("Refused"), { status: answer });
+      return { readers: [], unavailable: [], preview: "p-" + data.to };
+    },
+  });
+  await known(true);
+  holdNav = true;
+  const viewId = await open("thread");
+  await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "secret" } });
+  await portal.post("call", { id: viewId, method: "move", params: { spaceId: "secret" } });
+  await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "open" } });
+  answer = 409;
+  await assert.rejects(portal.post("call", { id: viewId, method: "move", params: { spaceId: "open" } }), { status: 409 });
+  assert.equal(portal.navigation().threads.find(r => r.threadId === "thread").spaceId, "secret");
+  tet.mode = "offline";
+  refresh();
+  await known(false);
+  await assert.rejects(call(viewId), { status: 503 });
+  assert.deepEqual(sent, []);
+});
+
+// Catches the page trusting its old Space after the home said the thread is no longer there.
+test("a thread the home does not find where the page expects it stays closed until the home says where it is", { timeout: 10_000 }, async t => {
+  for (const refusedAction of ["previewMove", "move"]) {
+    let holdNav = false;
+    const { portal, tet, nav, sent, open, call, refresh, known } = await placedPage(t, {
+      home: () => holdNav ? new Promise(() => {}) : nav,
+      move(action, data) {
+        if (action === refusedAction) throw Object.assign(new Error("This source is unavailable here."), { status: 404 });
+        return { readers: [], unavailable: [], preview: "p-" + data.to };
+      },
+    });
+    await known(true);
+    const viewId = await open("open");
+    const row = () => portal.navigation().threads.find(r => r.threadId === "open");
+    const found = async () => (await portal.post("search", { id: viewId, query: "words", spaceId: "personal" })).value.hits
+      .some(hit => hit.ref.threadId === "open");
+    const guidance = () => portal.guidanceAccess({ mode: "thread", environmentId: "env", threadId: "open" })?.spaceId;
+    assert.equal(await found(), true);
+    assert.equal(guidance(), "personal");
+    // Another device moved it into a hidden Space. This page still believes in "open" and moves it on.
+    holdNav = true;
+    if (refusedAction === "move") await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "personal" } });
+    await assert.rejects(portal.post("call", { id: viewId, method: refusedAction, params: { spaceId: "personal" } }),
+      { status: 404, message: "This thread is no longer in that Space. The list will show where it is now." });
+    assert.equal(row().title, undefined);
+    assert.equal(await found(), false);
+    assert.equal(guidance(), undefined);
+    await call(viewId);
+    assert.deepEqual(sent.splice(0), [["send", "open", true]]);
+    tet.mode = "offline";
+    refresh();
+    await known(false);
+    await assert.rejects(call(viewId), { status: 503 });
+    assert.deepEqual(sent, []);
+
+    nav.assignments = nav.assignments.map(a => a.ref.threadId === "open" ? { ...a, spaceId: "closed" } : a);
+    holdNav = false;
+    tet.mode = "control";
+    refresh();
+    await known(true);
+    assert.equal(row().spaceId, "closed");
+    assert.equal(row().title, "Title open");
+  }
+});
+
+// Catches the late failure of one move hiding the result of a newer move of the same thread.
+test("a newer move of a thread wins over an older one that fails later", { timeout: 10_000 }, async t => {
+  const first = Promise.withResolvers();
+  let moving = false;
+  const { portal, nav, open, known } = await placedPage(t, {
+    home: () => moving ? new Promise(() => {}) : nav,
+    move(action, data) {
+      if (action === "move" && data.to === "closed") return first.promise;
+      return { readers: [], unavailable: [], preview: "p-" + data.to };
+    },
+  });
+  await known(true);
+  moving = true;
+  const one = await open("open"), two = await open("open");
+  const older = portal.post("call", { id: one, method: "move", params: { spaceId: "closed", preview: "p" } });
+  await delay(5);
+  await portal.post("call", { id: two, method: "move", params: { spaceId: "secret", preview: "p" } });
+  first.reject(Object.assign(new Error("Gateway error"), { status: 502 }));
+  await assert.rejects(older, { status: 502 });
+  assert.equal(portal.navigation().threads.find(r => r.threadId === "open").spaceId, "secret");
+});
+
+// Catches a failed move leaving the thread restricted although the home is online and can say where it is.
+test("after a failed move the page asks the home where the thread is", { timeout: 10_000 }, async t => {
+  const { portal, open, known } = await placedPage(t, {
+    move(action, data) {
+      if (action === "move") throw Object.assign(new Error("Gateway error"), { status: 502 });
+      return { readers: [], unavailable: [], preview: "p-" + data.to };
+    },
+  });
+  await known(true);
+  const viewId = await open("open");
+  const title = () => portal.navigation().threads.find(r => r.threadId === "open").title;
+  await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "secret" } });
+  await assert.rejects(portal.post("call", { id: viewId, method: "move", params: { spaceId: "secret" } }), { status: 502 });
+  assert.equal(title(), undefined);
+  while (!title()) await delay(5);
+});
+
+// Catches a second Tet grant appearing during a move stopping known from updating and letting the old assignment win.
+test("a second Tet grant appearing during a move does not let the old known assignment win", { timeout: 10_000 }, async t => {
+  const gate = Promise.withResolvers(), reads = [];
+  let holdNav = false;
+  const { portal, routes, nav, sent, open, call, refresh, known } = await placedPage(t, {
+    home() {
+      if (!holdNav) return nav;
+      reads.push(Promise.withResolvers());
+      return reads.at(-1).promise;
+    },
+    async move(action, data) {
+      if (action === "move") await gate.promise;
+      return { readers: [], unavailable: [], preview: "p-" + data.to };
+    },
+  });
+  await known(true);
+  const viewId = await open("open");
+  await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "secret" } });
+  const moving = portal.post("call", { id: viewId, method: "move", params: { spaceId: "secret" } });
+  await delay(10);
+  // A second Tet grant appears while move is in flight.
+  holdNav = true;
+  routes.push({ id: "grant-home-2", host: "home2", service: "tet", web: true, mode: "offline", expires: Date.now() + 60_000 });
+  refresh();
+  await delay(10);
+  gate.resolve();
+  await moving.catch(() => {});
+  // Even with two Tet grants, the move into "secret" must exclude personal guidance and block sends.
+  await assert.rejects(call(viewId), { status: 503 });
+  assert.deepEqual(sent, []);
+
+  // The home confirms the move. Its answer must replace the old assignment although two homes are never listed together.
+  while (!reads.length) await delay(5);
+  nav.assignments = nav.assignments.map(a => a.ref.threadId === "open" ? { ...a, spaceId: "secret" } : a);
+  for (const read of reads) read.resolve(nav);
+  await delay(20);
+  await assert.rejects(call(viewId), { status: 503 });
+  assert.deepEqual(sent, []);
+});
+
+// Catches a continued imported chat whose live assignment moved to a hidden Space on another device keeping the old guidance policy.
+test("a continued import moved to a hidden Space on another device excludes personal guidance", { timeout: 10_000 }, async t => {
+  const { portal, nav, sent, open, call, known } = await placedPage(t);
+  await known(true);
+  // Simulate history still saying "open" while the live assignment moved to "secret".
+  nav.history.push({ ref: { source: "chatgpt", environmentId: "home-env", threadId: "chat2" }, spaceId: "open", live: { environmentId: "env", threadId: "closed" } });
+  nav.assignments = nav.assignments.map(a => a.ref.threadId === "closed" ? { ...a, spaceId: "secret" } : a);
+  const viewId = await open("closed", undefined, { source: "chatgpt", environmentId: "home-env", threadId: "chat2" });
+  await call(viewId);
+  assert.deepEqual(sent.splice(0), [["send", "closed", true]]);
 });

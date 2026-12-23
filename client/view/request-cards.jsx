@@ -22,14 +22,30 @@ const errors = new Map([
   ["This link request no longer exists.", "Tej prośby już nie ma."],
   ["This belongs to the environment's owner.", "Może to zrobić tylko właściciel tego komputera."],
   ["Update Nostreka AI on this computer.", "Zaktualizuj Nostreka AI na tym komputerze."],
-  ["Adding a project requires a full-access link.", "Dodanie projektu wymaga połączenia z pełnym dostępem."],
   ["Unlock Fleet on an installed computer to make a new link.", "Aby utworzyć połączenie, odblokuj Flotę w zainstalowanej aplikacji."],
   ["Check the link switches for both computers in Fleet.", "Sprawdź przełączniki połączeń obu komputerów we Flocie."],
   ["That computer is offline.", "Ten komputer jest offline."],
   ["Paste a pairing code from that computer.", "Wklej kod parowania z tamtego komputera."],
   ["Couldn’t send the answer. Try again.", "Nie udało się wysłać odpowiedzi. Spróbuj jeszcze raz."],
 ]);
-export const cardError = message => t(message, errors.get(message) ?? message);
+export function cardError(message) {
+  if (message === "Adding a project requires a full-access link.") return reasons.full_access_required;
+  if (message === "Choose the destination project for this thread.") return reasons.choose_project;
+  if (message === "The No project folder is unavailable.") {
+    return t("This thread’s working folder is unavailable.", "Folder roboczy tego wątku jest niedostępny.");
+  }
+  if (message === "Update Seszat on the other machine before moving a No project thread.") {
+    return t("Update Nostreka AI on the other computer to move a thread without a folder.",
+      "Zaktualizuj Nostreka AI na drugim komputerze, żeby przenieść wątek bez folderu.");
+  }
+  const missing = /^No project there has this repository \((.+)\)\. Add it there first\.$/.exec(message);
+  if (missing) return t(`No folder there contains this repository (${missing[1]}). Add it there first.`,
+    `Na tym komputerze w żadnym folderze nie ma tego repozytorium (${missing[1]}). Najpierw je dodaj.`);
+  const several = /^Several projects there have this repository; pick one: (.+)\.$/.exec(message);
+  if (several) return t(`Choose one of the folders that contain this repository: ${several[1]}.`,
+    `Wybierz jeden z folderów z tym repozytorium: ${several[1]}.`);
+  return t(message, errors.get(message) ?? message);
+}
 
 function Actions({ label, ready, decline, disabled, submit, send }) {
   return <div className="approval-actions row wrap">
@@ -151,9 +167,9 @@ const reasons = {
   read_only: t("Read-only link.", "Połączenie tylko do odczytu."),
   no_commit: t("The thread needs a Git repository with a commit.", "Wątek wymaga repozytorium Git z co najmniej jednym commitem."),
   project_missing: t("This repository is missing.", "Brakuje tego repozytorium."),
-  several_projects: t("Several projects use this repository.", "Kilka projektów używa tego repozytorium."),
-  full_access_required: t("Adding a project requires a full-access link.", "Dodanie projektu wymaga połączenia z pełnym dostępem."),
-  choose_project: t("Choose a project.", "Wybierz projekt."),
+  several_projects: t("Several folders use this repository.", "To repozytorium jest w kilku folderach."),
+  full_access_required: t("Adding a folder requires a full-access link.", "Dodanie folderu wymaga połączenia z pełnym dostępem."),
+  choose_project: t("Choose a folder.", "Wybierz folder."),
 };
 export const moveTitle = t("Move to another computer", "Przenieś na inny komputer");
 export function moveBlock(state) {
@@ -182,12 +198,12 @@ function HandoffCard({ item, disabled, send }) {
     {machines.length ? <Choices label={t("Computer", "Komputer")} value={machine?.environmentId} disabled={disabled}
       rows={machines.map(row => ({ id: row.environmentId, label: row.label,
         reason: row.reason && (reasons[row.reasonCode] ?? cardError(row.reason)),
-        detail: row.addProject ? reasons.project_missing : row.detail && (reasons[row.reasonCode] ?? row.detail) }))}
+        detail: row.addProject ? reasons.project_missing : row.detail && (reasons[row.reasonCode] ?? cardError(row.detail)) }))}
       onChange={id => { setPicked(id); setProject(""); }} /> : <p>{t("No linked computers.", "Brak połączonych komputerów.")}</p>}
-    {!!machine?.projects?.length && <label className="secret-field"><span>{t("Project", "Projekt")}</span>
+    {!!machine?.projects?.length && <label className="secret-field"><span>{t("Folder", "Folder")}</span>
       <select value={projectId ?? ""} disabled={disabled} onChange={e => setProject(e.target.value)}>
-        <option value="" disabled>{t("Choose a project", "Wybierz projekt")}</option>
-        {machine.addProject && <option value="+">{t("Add project", "Dodaj projekt")} · {machine.addProject.title}</option>}
+        <option value="" disabled>{t("Choose a folder", "Wybierz folder")}</option>
+        {machine.addProject && <option value="+">{t("Add folder", "Dodaj folder")} · {machine.addProject.title}</option>}
         {machine.projects.map(row => <option key={row.id} value={row.id}>{row.title} · {row.workspaceRoot}</option>)}</select></label>}
     {adding && <p>{t("Add ", "Dodaj ")}<bdi>{machine.addProject.repository || machine.addProject.title}</bdi>
       {t(" on ", " na komputerze ")}<bdi>{machine.label}</bdi></p>}

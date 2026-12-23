@@ -28,7 +28,7 @@ export NOSTREKA_REVISION="$revision" SURFER_PLATFORM=darwin SURFER_COMPAT=aarch6
 ./build.sh --prepare
 cd "build/zen-$(cat zen.rev)/engine"
 ./mach build faster
-./mach package
+./mach package-multi-locale --locales en-US pl
 ```
 
 ## Release signing

@@ -36,6 +36,7 @@ import { isWorkingMoveError, moveReviewLines, tetOfflineMoveNote, workingMoveNot
 export { sortSidebarRows, sidebarInsertionPoint } from "./NostrekaConversations.sys.mjs";
 import { remoteSignIn } from "./NostrekaRemoteSignIn.sys.mjs";
 import { installScreenshots } from "./NostrekaScreenshots.sys.mjs";
+import { locale, polish as pl, t } from "./NostrekaLanguage.sys.mjs";
 import { installShortcuts } from "./NostrekaShortcuts.sys.mjs";
 import { installMenu, menuAction } from "./NostrekaMenu.sys.mjs";
 import { sees } from "./NostrekaIntegration.sys.mjs";
@@ -72,7 +73,6 @@ let bridge;
 const sessions = new Map();
 const panels = new WeakMap();
 const panelViews = new WeakMap();
-const t = (en, polish) => /^pl\b/i.test(Services.locale.requestedLocale) ? polish : en;
 const uuid = () => Services.uuid.generateUUID().toString().slice(1, -1);
 
 function ownerOf(view) {
@@ -351,11 +351,9 @@ function notice(tab, owner, offline) {
   const file = !!view.attachmentId;
   const hasDraft = view.sealedDraft && !owner?.denied && (owner || (!view.account && !hostFor(view.environmentId)));
   const reconnect = owner && !owner.denied && !owner.ready;
-  const pl = /^pl\b/i.test(Services.locale.requestedLocale);
-  const t = (en, polish) => pl ? polish : en;
   let heading = view.threadTab ? t("View unavailable", "Widok niedostępny") : file
     ? t("File unavailable", "Plik niedostępny") : t("Thread unavailable", "Wątek niedostępny");
-  if (missingDraftProject(view, owner)) heading = t("Project unavailable", "Projekt niedostępny");
+  if (missingDraftProject(view, owner)) heading = t("Folder unavailable", "Folder niedostępny");
   else if (owner?.setup) heading = t("Set up local threads", "Skonfiguruj lokalne wątki");
   else if (reconnect) heading = t(owner.name + " is offline", owner.name + " jest offline");
   else if (owner?.denied) heading = owner.account ? t("Access denied", "Brak dostępu")
@@ -373,8 +371,8 @@ function notice(tab, owner, offline) {
       (view.sealedDraft ? t("\nYour draft stays here.", "\nSzkic pozostanie tutaj.") : "");
   } else if (hasDraft) {
     text.textContent = owner?.ready
-      ? t("This project is no longer available. Copy the text into a new thread.",
-        "Ten projekt jest już niedostępny. Skopiuj tekst do nowego wątku.")
+      ? t("This folder is no longer available. Copy the text into a new thread.",
+        "Ten folder nie jest już dostępny. Skopiuj tekst do nowego wątku.")
       : t("Your draft is saved on this computer. You can edit it when the computer reconnects.",
         "Szkic jest zapisany na tym komputerze. Możesz go edytować po ponownym połączeniu z komputerem.");
   } else if (view.threadTab && owner?.ready) {
@@ -473,7 +471,7 @@ function backgroundLabel(thread, open, pl) {
   if (open && thread.backgroundDescription) parts.push(thread.backgroundDescription);
   if (thread.lastRunEnded) {
     const minutes = Math.max(0, Math.floor((Date.now() - thread.lastRunEnded) / 60000));
-    const elapsed = new Intl.RelativeTimeFormat(pl ? "pl" : "en", { numeric: "auto" })
+    const elapsed = new Intl.RelativeTimeFormat(locale, { numeric: "auto" })
       .format(minutes < 60 ? -minutes : -Math.floor(minutes / 60), minutes < 60 ? "minute" : "hour");
     parts.push((pl ? "Ostatni przebieg zakończony " : "Last run ended ") + elapsed);
   }
@@ -493,7 +491,6 @@ function syncTabTooltip(tab) {
 }
 
 function describeThread(tab, state, thread, open, unread, offline) {
-  const pl = /^pl\b/i.test(Services.locale.requestedLocale);
   const label = state === "background" ? backgroundLabel(thread, open, pl) :
     state === "waiting" ? (pl ? "Czeka na Ciebie" : "Waiting for you") :
     state === "running" ? (pl ? "W toku" : "Working") :
@@ -573,7 +570,7 @@ function sidebarPlacement(view, owner) {
 }
 
 const placeholderLabels = new Set(["", "Conversation", "Nostreka", "about:blank", placeholder,
-  "Offline", "Unavailable", "New conversation", "New thread", "Nowy wątek", "Finished", "Zakończono", "Zakończone"]);
+  "Offline", "Unavailable", "Niedostępne", "New conversation", "New thread", "Nowy wątek", "Finished", "Zakończono", "Zakończone"]);
 
 function sidebarState(tab, view, owner, thread, item) {
   const saved = view.lastPlacement;
@@ -672,7 +669,7 @@ function mark(tab) {
     notice(tab, owner, offline);
     if (offline) tab.setAttribute("nostreka-status", "offline");
     else tab.removeAttribute("nostreka-status");
-    let title = offline || owner.denied ? "File" : file?.title || view.title || "File";
+    let title = offline || owner.denied ? t("File", "Plik") : file?.title || view.title || t("File", "Plik");
     if (file?.versions.length > 1)
       title = `v${file.versions.indexOf(view.attachmentId) + 1} · ${title}`;
     if (tab.label !== title && !tab.zenStaticLabel)
@@ -708,10 +705,10 @@ function mark(tab) {
   const description = describeThread(tab, state, thread, open, unread,
     state === "offline" && (owner?.setup ||
       (missingDraftProject(view, owner)
-        ? "Project unavailable"
+        ? t("Folder unavailable", "Folder niedostępny")
         : owner
-          ? owner.name + (owner.denied ? " · Access denied" : " · Offline. Reconnecting…")
-          : offline ? hostName + " · Offline. Open Fleet to reconnect." : t("Computer unavailable. Open Fleet to pair.", "Komputer niedostępny. Otwórz Flotę, żeby go sparować."))));
+          ? owner.name + (owner.denied ? t(" · Access denied", " · Brak dostępu") : t(" · Offline. Reconnecting…", " · Offline. Łączę ponownie…"))
+          : offline ? hostName + t(" · Offline. Open Fleet to reconnect.", " · Offline. Otwórz Flotę, żeby połączyć ponownie.") : t("Computer unavailable. Open Fleet to pair.", "Komputer niedostępny. Otwórz Flotę, żeby go sparować."))));
   const content = tab.querySelector(".tab-content");
   const group = groupCatalog();
   const groupSpace = !hidden && !view.mode && group?.spaces.length
@@ -738,12 +735,12 @@ function mark(tab) {
     const archive = source && catalog?.history.find(row => row.ref.source === source.source &&
       row.ref.threadId === source.threadId && row.ref.environmentId === source.environmentId);
     let title = thread?.title || (view.mode === "space" ? view.title || listedSpace(view.spaceId)?.name || "Space" : view.mode === "spaces" ? "Spaces" :
-      source ? archive?.title || "History" : t("New thread", "Nowy wątek"));
+      source ? archive?.title || t("History", "Historia") : t("New thread", "Nowy wątek"));
     if (view.mode === "tet") title = "Tet";
     else if (view.threadId && !thread?.title && view.offlineLabel) title = view.offlineLabel;
-    else if (!thread && view.sealedDraft) title = "Draft · " + hostName;
-    if (hidden) title = state === "offline" ? "Unavailable" : description ||
-      (/^pl\b/i.test(Services.locale.requestedLocale) ? "Zakończone" : "Finished");
+    else if (!thread && view.sealedDraft) title = t("Draft · ", "Szkic · ") + hostName;
+    if (hidden) title = state === "offline" ? t("Unavailable", "Niedostępne") : description ||
+      t("Finished", "Zakończone");
     if (tab.label !== title && (!tab.zenStaticLabel || hidden)) {
       tab.ownerDocument.defaultView.gBrowser._setTabLabel(tab, title, {
         isContentTitle: true,
@@ -753,7 +750,7 @@ function mark(tab) {
   }
   syncTabTooltip(tab);
   if (tab.hasAttribute("nostreka-helper")) {
-    tab.setAttribute("aria-label", (/^pl\b/i.test(Services.locale.requestedLocale) ? "Pomocnik Teta: " : "Tet’s helper: ") + tab.label);
+    tab.setAttribute("aria-label", t("Tet’s helper: ", "Pomocnik Teta: ") + tab.label);
   } else tab.removeAttribute("aria-label");
 }
 
@@ -786,7 +783,7 @@ export function hostLabel(browser, uri) {
       !authorized(browser.browsingContext, current.documentPrincipal, owner)) return null;
   if (view.threadTab?.kind === "tasks") return spaceAddress(view.threadTab.spaceId);
   if (view.mode === "space") return spaceAddress(view.spaceId);
-  return view.attachmentId ? "Files · " + owner.name : view.mode === "spaces" ? "Spaces" : owner?.name;
+  return view.attachmentId ? t("Files · ", "Pliki · ") + owner.name : view.mode === "spaces" ? "Spaces" : owner?.name;
 }
 
 function updateAddress(win) {
@@ -1239,7 +1236,7 @@ function ready(entry) {
 
 async function attach(entry) {
   const picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
-  picker.init(entry.win.browsingContext, "Attach files", Ci.nsIFilePicker.modeOpenMultiple);
+  picker.init(entry.win.browsingContext, t("Attach files", "Załącz pliki"), Ci.nsIFilePicker.modeOpenMultiple);
   const selected = await new Promise(resolve => picker.open(resolve));
   if (selected !== Ci.nsIFilePicker.returnOK || !valid(entry)) return;
   const next = draft(entry.view);
@@ -1284,7 +1281,7 @@ async function attachFiles(entry, files, restore, current = () => valid(entry)) 
     return true;
   } catch {
     discardFiles(added);
-    throw Object.assign(new Error("Couldn’t attach these files. Choose them again."), { userSafe: true });
+    throw Object.assign(new Error(t("Couldn’t attach these files. Choose them again.", "Nie udało się załączyć tych plików. Wybierz je ponownie.")), { userSafe: true });
   }
 }
 
@@ -1292,7 +1289,7 @@ async function attachPage(entry) {
   const browser = entry.win.gBrowser.selectedBrowser;
   const uri = browser.currentURI;
   if (!["http", "https"].includes(uri.scheme) || uri.userPass || bound(browser)) {
-    throw Object.assign(new Error("Choose an ordinary web page to share."), { userSafe: true });
+    throw Object.assign(new Error(t("Choose an ordinary web page to share.", "Wybierz zwykłą stronę internetową.")), { userSafe: true });
   }
   const current = browser.browsingContext.currentWindowGlobal;
   const quote = await current.getActor("NostrekaPage").sendQuery("ShareText");
@@ -1344,7 +1341,6 @@ async function handle(entry, method, params, current = () => valid(entry)) {
         : await call("spaceFilesStat", { path: params.path });
       if (!current()) return;
       const picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
-      const pl = /^pl\b/i.test(Services.locale.requestedLocale);
       if (!local && (file.kind !== "file" || file.revisionId !== params.revisionId))
         throw Object.assign(new Error(pl ? "Plik się zmienił. Odśwież widok." : "File changed. Refresh the view."), { userSafe: true, status: 409 });
       picker.init(win.browsingContext, pl ? "Zapisz plik" : "Save file", Ci.nsIFilePicker.modeSave);
@@ -1434,7 +1430,10 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       if (params.sharing) break;
       return call(method, params);
     case "openIntegrationSettings":
-      return openSettings(win, "integrations", { integrationId: params.id });
+      // Without an id, the person asked for the sites a remote browser stays signed in to.
+      return openSettings(win, params.id ? "integrations" : "integrations-signins", { integrationId: params.id });
+    case "openTetSettings":
+      return openSettings(win, "tet");
     case "openGuidanceSettings":
       // A thread follows the Rules & Skills of Personal, whichever open Space it is in.
       return openSettings(win, "guidance", { spaceId: view.mode === "tet" ? spaceOf(view) : "personal", work: entry.work });
@@ -1763,7 +1762,7 @@ function receive(_, message, context) {
       return;
     }
     if (method === "ready" && valid(entry)) view.draftCheck?.reject(error);
-    reply({ error: error.userSafe ? error.message : "The action is unavailable. Try again.",
+    reply({ error: error.userSafe ? error.message : t("The action is unavailable. Try again.", "Nie udało się. Spróbuj ponownie."),
       status: error.userSafe ? error.status : undefined });
   });
 }
@@ -1908,7 +1907,7 @@ function openHelper(entry, ref, parentThreadId) {
   if (!owner || owner.denied || !thread || (parentThreadId ? thread.parentId !== parentThreadId : thread.nested))
     throw new Error("Helper unavailable");
   if (view.helperBrowser) return;
-  const child = createTetBrowser(win.document, thread.title || "Helper");
+  const child = createTetBrowser(win.document, thread.title || t("Helper", "Pomocnik"));
   child.setAttribute("class", "nostreka-helper-view");
   const helper = { ...threadView(owner, thread, ref.messageId), account: owner.account, tetParent: entry, parentThreadId };
   panelViews.set(child, helper);
@@ -1974,7 +1973,7 @@ export async function reviewModels(win) {
   if (view?.mode !== "tet" || view.sending || view.sealedPending) return;
   const { entry, status } = await checkDraft(win, view);
   if (!status || !valid(entry) || view.sending || view.sealedPending) return;
-  const prompt = /^pl\b/i.test(Services.locale.requestedLocale)
+  const prompt = pl
     ? "Przejrzyj bieżące ustawienia modeli i automatycznego wyboru modelu. Co warto zmienić i dlaczego?"
     : "Review my current models and Auto routing settings. What would you change and why?";
   const next = draft(view);
@@ -1985,9 +1984,8 @@ export async function reviewModels(win) {
   push(entry, { type: "focus" });
 }
 
-function installPanel(win, button, locale) {
+function installPanel(win, button) {
   const controller = installTet(win, button, {
-    locale,
     closeBar,
     currentTab: () => existingTetTab(win),
     focusFull: tab => (tab ? focusTet(win, tab) : openTet(win)).catch(unavailable),
@@ -2329,6 +2327,11 @@ async function openReference(win, { ref, spaceId, contact, document }) {
   }
 }
 
+/** Opens the message or file a memory entry comes from. Settings has no conversation of its own to do it. */
+export function openMemorySource(win, ref) {
+  return openReference(win, { ref, spaceId: "personal", contact: isContactThread(ref, ref.threadId) });
+}
+
 function openTabFor(win, owner, threadId, except) {
   if (!owner || !threadId) return;
   return tabs(win).find(
@@ -2435,7 +2438,7 @@ function markThreadTab(tab, view, owner, item, hidden, space) {
   if (state) tab.setAttribute("nostreka-status", state);
   else tab.removeAttribute("nostreka-status");
   notice(tab, owner, unavailable);
-  let title = item?.title || view.offlineLabel || "Unavailable";
+  let title = item?.title || view.offlineLabel || t("Unavailable", "Niedostępne");
   // Tet can revoke a cross-Space link even while the worker is offline.
   if (!hidden && !item && kind === "tasks") {
     const task = taskTabs(view, threadFor(view), space).find(t => t.spaceId === view.threadTab.spaceId);
@@ -2444,12 +2447,12 @@ function markThreadTab(tab, view, owner, item, hidden, space) {
   }
   describeThread(tab, state, child, !hidden && !view.shared && (!space || space.open), false,
     unavailable && (owner?.name || computerName(view)) +
-      (owner?.denied ? " · Access denied" : owner?.ready || hidden ? " · Unavailable" : " · Offline"));
+      (owner?.denied ? t(" · Access denied", " · Brak dostępu") : owner?.ready || hidden ? t(" · Unavailable", " · Niedostępne") : " · Offline"));
   if (item?.kind === "changes") {
-    if (/^pl\b/i.test(Services.locale.requestedLocale) && title === "Changes") title = "Zmiany";
+    if (title === "Changes") title = t("Changes", "Zmiany");
     if (item.plus || item.minus) title += "  +" + (item.plus || 0) + " −" + (item.minus || 0);
   }
-  if (hidden) title = "Unavailable";
+  if (hidden) title = t("Unavailable", "Niedostępne");
   if (tab.label !== title && (!tab.zenStaticLabel || hidden)) {
     tab.ownerDocument.defaultView.gBrowser._setTabLabel(tab, title, { isContentTitle: true, _zenChangeLabelFlag: true });
   }
@@ -2816,7 +2819,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
         prAttention: thread.pullRequests?.some(pr => pr.attention),
         stoppable: !away(owner) && !!(busy(thread) || thread.runningSubagentCount),
         background: thread.workState === "background" &&
-          backgroundLabel(thread, !homes || listedSpace(spaceId)?.open, /^pl\b/i.test(Services.locale.requestedLocale)),
+          backgroundLabel(thread, !homes || listedSpace(spaceId)?.open, pl),
         async open(hit) {
           if (hit?.source === "seszat") await broker("resolve", { ref: hit, spaceId: contactSpace });
           if (hostFor(owner.environmentId) !== owner || owner.denied || !owner.threads.has(thread.id)) return;
@@ -2863,7 +2866,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
     }
     for (const { id, spaceId, name } of catalog.integrationSignIns ?? []) {
       rows.push({ spaceId, title: name, integration: id, refs: [], status: "waiting", time: 0,
-        source: /^pl\b/i.test(Services.locale.requestedLocale) ? "Wymagane logowanie" : "Sign in required",
+        source: t("Sign in required", "Wymagane logowanie"),
         open: () => openSettings(win, "integrations", { integrationId: id }) });
     }
     for (const { spaceId, title, issue } of catalog.decisions ?? []) {
@@ -3052,7 +3055,7 @@ async function chooseProject(owner, entry) {
     local: owner === host,
     projectId,
     worktree: thread?.worktreePath,
-    projects: [{ id: null, title: "No project", workspaceRoot: "" },
+    projects: [{ id: null, title: t("No folder", "Bez folderu"), workspaceRoot: "" },
       ...Array.from(owner.projects.values()).filter((p) => !p.archivedAt)],
     async choose({ id, workspaceRoot }) {
       if (!current()) throw new Error("Conversation changed");
@@ -3084,7 +3087,6 @@ async function openDraft(win, text = "", selection = {}, spaceId = "personal") {
   if (!canDraft(owner)) {
     const available = allHosts().filter(canDraft);
     if (available.length) {
-      const pl = /^pl\b/i.test(Services.locale.requestedLocale);
       const index = {};
       if (!Services.prompt.select(win, pl ? "Nowy wątek" : "New thread", pl ? "Wybierz komputer" : "Choose computer",
           available.map(h => h.name), index)) return;
@@ -3143,7 +3145,7 @@ export function libraryFiles(win, all) {
       const owner = homeHost();
       if (!owner || item.kind !== "document") continue;
       result.push({ key: "saved/" + item.id, title: item.name, host: owner.name,
-        offline: away(owner), versions: 1, conversation: "Saved in Spaces",
+        offline: away(owner), versions: 1, conversation: t("Saved in Spaces", "Zapisane w Spaces"),
         open: () => viewFile(win, owner, { spaceId: item.spaceId, item: { id: item.id },
           attachmentId: "saved-" + item.id, title: item.name }),
         openThread: () => openSpaces(win, item.spaceId, "files") });
@@ -3331,7 +3333,6 @@ function commandBadge(tab, count) {
     };
     tab.querySelector(".tab-label-container")?.after(button);
   }
-  const pl = /^pl\b/i.test(Services.locale.requestedLocale);
   button.textContent = count + (pl ? " w tle" : " in background");
 }
 
@@ -3342,7 +3343,6 @@ function setCloseHeld(tab, held, state, thread, open) {
     // Fluent translates newly inserted tabs asynchronously and would overwrite this tooltip.
     button.removeAttribute("data-l10n-id");
     button.setAttribute("aria-disabled", thread?.backgroundCommands?.length ? "false" : "true");
-    const pl = /^pl\b/i.test(Services.locale.requestedLocale);
     if (thread?.backgroundCommands?.length) {
       button.setAttribute("tooltiptext", pl ? "Pokaż polecenia w tle" : "Show background commands");
       return;
@@ -3650,7 +3650,6 @@ function addSelectionAction(win, pick) {
   const { document } = win;
   const menu = document.getElementById("contentAreaContextMenu");
   const item = document.createXULElement("menuitem");
-  const pl = /^pl\b/i.test(Services.locale.requestedLocale) || /-PL$/i.test(Services.locale.regionalPrefsLocales[0]);
   const ask = pl ? "Zapytaj o zaznaczenie" : "Ask about selection";
   item.id = "context-nostreka";
   item.setAttribute("label", ask);
@@ -3667,7 +3666,7 @@ function addSelectionAction(win, pick) {
       item.setAttribute(
         "label",
         result
-          ? (selected ? "Discuss selection in version " : "Discuss version ") + result.version
+          ? (selected ? t("Discuss selection in version ", "Omów zaznaczenie w wersji ") : t("Discuss version ", "Omów wersję ")) + result.version
           : ask
       );
     }
@@ -3700,10 +3699,10 @@ function suggestImport() {
 }
 
 const importAction = {
-  get label() { return /^pl\b/i.test(Services.locale.requestedLocale) ? "Importuj dane przeglądarki" : "Import browser data"; },
+  label: t("Import browser data", "Importuj dane przeglądarki"),
   icon: "chrome://browser/skin/import.svg",
   command: openImport,
-  extraPayload: { get prettyName() { return /^pl\b/i.test(Services.locale.requestedLocale) ? "Z Chrome, Firefoksa lub Zena" : "From Chrome, Firefox or Zen"; } },
+  extraPayload: { prettyName: t("From Chrome, Firefox or Zen", "Z Chrome, Firefoksa lub Zena") },
 };
 
 const settingsURL = "about:preferences";
@@ -3712,6 +3711,7 @@ export function settingsContext(browser) {
   return settingsContexts.get(browser?.permanentKey);
 }
 
+// A section can name one of its parts, as in "integrations-agents".
 async function openSettings(win, section = "fleet", context) {
   if (!windows.has(win)) return;
   ensureClient();
@@ -3720,7 +3720,7 @@ async function openSettings(win, section = "fleet", context) {
   const browser = win.gBrowser;
   const existing = Array.from(browser.tabs).find(tab => !tab.closing && tab.linkedBrowser.currentURI.specIgnoringRef === settingsURL);
   const tab = existing ?? browser.addTrustedTab(url, { skipAnimation: true, inBackground: false });
-  if (["guidance", "providers", "integrations", "dictation"].includes(section)) {
+  if (["guidance", "providers", "integrations", "dictation"].includes(section.split("-")[0])) {
     settingsContexts.set(tab.linkedBrowser.permanentKey, context);
   }
   await focusTab(win, tab);
@@ -3766,17 +3766,17 @@ export async function openSettingsLink(win, kind) {
 }
 
 const localAction = {
-  get label() { return /^pl\b/i.test(Services.locale.requestedLocale) ? "Skonfiguruj lokalne AI" : "Set up local AI"; },
+  label: t("Set up local AI", "Skonfiguruj lokalne AI"),
   icon,
   command: win => openSettings(win, "computer"),
-  extraPayload: { get prettyName() { return /^pl\b/i.test(Services.locale.requestedLocale) ? "Na tym komputerze, bez konta" : "On this computer, no account needed"; } },
+  extraPayload: { prettyName: t("On this computer, no account needed", "Na tym komputerze, bez konta") },
 };
 
 const connectAction = {
-  get label() { return /^pl\b/i.test(Services.locale.requestedLocale) ? "Zaloguj się do Nostreki" : "Sign in to Nostreka"; },
+  label: t("Sign in to Nostreka", "Zaloguj się do Nostreki"),
   icon: "chrome://browser/skin/device-desktop.svg",
   command: win => openSettings(win),
-  extraPayload: { get prettyName() { return /^pl\b/i.test(Services.locale.requestedLocale) ? "Połącz urządzenia" : "Connect your devices"; } },
+  extraPayload: { prettyName: t("Connect your devices", "Połącz urządzenia") },
 };
 
 function browserReason(owner, threadId) {
@@ -3842,7 +3842,7 @@ function cancelBrowserPrompts() {
   }
 }
 
-function snoozeChoices(presets, locale, pl) {
+function snoozeChoices(presets) {
   const now = new Date();
   const days = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
   const choices = new Map();
@@ -3894,8 +3894,7 @@ function copyThread(environmentId, { id: threadId, title }) {
 }
 
 
-function installThreadMenu(win, locale) {
-  const pl = /^pl\b|-PL$/i.test(locale);
+function installThreadMenu(win) {
   const doc = win.document;
   const menu = doc.getElementById("tabContextMenu");
   const prompt = Services.prompt;
@@ -3973,7 +3972,7 @@ function installThreadMenu(win, locale) {
       } else {
         const snooze = action(section, pl ? "Uśpij" : "Snooze", null, !thread.canSnooze);
         const until = snoozedUntil => organize("thread.snooze", { snoozedUntil });
-        for (const { label, minutes, wake } of snoozeChoices(owner.threadMenu.presets, locale, pl)) {
+        for (const { label, minutes, wake } of snoozeChoices(owner.threadMenu.presets)) {
           action(snooze, label, () => until((minutes ? new Date(Date.now() + minutes * 60000) : wake).toISOString()));
         }
         action(snooze, pl ? "Bezterminowo" : "Indefinitely", () => until("9999-12-31T23:59:59.000Z"));
@@ -4053,8 +4052,7 @@ function installThreadMenu(win, locale) {
   });
 }
 
-function installBrowserAccess(win, locale, pickThread) {
-  const pl = /^pl\b|-PL$/i.test(locale);
+function installBrowserAccess(win, pickThread) {
   const doc = win.document;
   const headingText = pl ? "Karty agenta" : "Agent tabs";
   const reasons = {
@@ -4233,7 +4231,7 @@ function addFleetButton(win) {
   layout.observe(doc.documentElement, { attributeFilter: ["zen-sidebar-expanded", "zen-single-toolbar", "customizing"] });
   win.addEventListener("unload", () => layout.disconnect(), { once: true });
   place();
-  label.textContent = button.title = /^pl\b/i.test(Services.locale.requestedLocale) ? "Flota" : "Fleet";
+  label.textContent = button.title = t("Fleet", "Flota");
   button.setAttribute("aria-label", button.title);
   sync.init(win).catch(() => {});
 }
@@ -4298,9 +4296,7 @@ export function initWindow(win) {
         browserStopped(frame);
       },
     });
-    const locale = /^pl\b/i.test(Services.locale.requestedLocale)
-      ? Services.locale.requestedLocale : Services.locale.regionalPrefsLocales[0];
-    const checkScreenshot = installScreenshots(win, locale, browser => screenshotTargets(win, browser));
+    const checkScreenshot = installScreenshots(win, browser => screenshotTargets(win, browser));
     const progress = {
       onLocationChange(browser, webProgress, request, uri) {
         if (!webProgress.isTopLevel) {
@@ -4411,11 +4407,11 @@ export function initWindow(win) {
       onError: unavailable,
     });
     if (conversations) {
-      installPanel(win, conversations.tetButton, locale);
+      installPanel(win, conversations.tetButton);
       installShortcuts(win, conversations.nextWaiting);
     }
-    initBrowser(win, installBrowserAccess(win, locale, conversations?.pickThread));
-    installThreadMenu(win, locale);
+    initBrowser(win, installBrowserAccess(win, conversations?.pickThread));
+    installThreadMenu(win);
     keepSectionOrder(win);
     // A document title change must respect both offline labels and private Spaces.
     win.addEventListener("TabAttrModified", tabLabelChanged);
@@ -4446,7 +4442,7 @@ function tabLabelChanged({ target, detail }) {
   if (detail.changed.includes("label") && (view?.threadId || view?.threadTab || view?.attachmentId)) mark(target);
 }
 
-const threadsFilter = "Threads ·";
+const threadsFilter = t("Threads ·", "Wątki ·");
 let createdTime;
 const queryMatches = new WeakMap();
 
@@ -4546,6 +4542,7 @@ function addDraftShortcuts(win) {
 // command would also revoke guest access and stop pull request watches.
 const archiveAfter = 30 * 24 * 60 * 60 * 1000;
 
+const groupNames = { Thread: t("Thread", "Wątek"), Settled: t("Settled", "Dokończone"), Archived: t("Archived", "Zarchiwizowane") };
 function threadGroup(thread, cutoff) {
   if (thread.archivedAt) return "Archived";
   if (!thread.settledAt || busy(thread)) return "Thread";
@@ -4587,7 +4584,7 @@ function localMatches(query, win) {
           icon: tab.image || icon,
           sameAddress,
           command: (window) => focusTab(window, tab),
-          extraPayload: { prettyName: "Switch to tab" },
+          extraPayload: { prettyName: t("Switch to tab", "Przejdź do karty") },
         });
       }
     }
@@ -4615,7 +4612,7 @@ function localMatches(query, win) {
               : openThread(window, owner, thread.id).catch(unavailable),
           extraPayload: {
             prettyName:
-              (away(owner) ? "Offline" : group === "Thread" ? t("Thread", "Wątek") : group) +
+              (away(owner) ? "Offline" : groupNames[group]) +
               (owner === host && owners.length === 1 ? "" : " · " + owner.name),
           },
         });
@@ -4636,7 +4633,7 @@ function localMatches(query, win) {
                 : openResult(window, file.versions[0], owner, { latest: true }).catch(unavailable),
             extraPayload: {
               prettyName:
-                (away(owner) ? "Offline" : "Files") + (owner === host ? "" : " · " + owner.name),
+                (away(owner) ? "Offline" : t("Files", "Pliki")) + (owner === host ? "" : " · " + owner.name),
             },
           });
         }
@@ -4655,7 +4652,7 @@ function localMatches(query, win) {
       matches.push({ label: file.name, icon,
         command: window => viewFile(window, homeHost(), { spaceId: file.spaceId,
           item: { id: file.id }, attachmentId: "saved-" + file.id, title: file.name }),
-        extraPayload: { prettyName: file.kind === "note" ? "Saved note" : "Saved file" } });
+        extraPayload: { prettyName: file.kind === "note" ? t("Saved note", "Zapisana notatka") : t("Saved file", "Zapisany plik") } });
     }
   }
   const byName = Map.groupBy(matches, (match) => match.label.toLowerCase());
@@ -4665,7 +4662,7 @@ function localMatches(query, win) {
         const { thread, file, owner, extraPayload } = match;
         if (thread) {
           match.createdAt = thread.createdAt;
-          const project = owner.projects.get(thread.projectId)?.title || "No project";
+          const project = owner.projects.get(thread.projectId)?.title || t("No folder", "Bez folderu");
           extraPayload.prettyName += " · " + project;
         } else if (file) {
           const title = owner.threads.get(file.threadId)?.title || file.threadId.slice(0, 8);
@@ -4726,7 +4723,7 @@ export function conversationPriority(context, win) {
 function formatDates(actions) {
   for (const action of actions) {
     if (!action.createdAt) continue;
-    createdTime ??= new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "medium" });
+    createdTime ??= new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "medium" });
     action.extraPayload.prettyName += " · " + createdTime.format(new Date(action.createdAt));
     delete action.createdAt;
   }
@@ -4739,7 +4736,7 @@ function newThreadLabel() {
   if (owner.setup) return t("Set up local threads", "Skonfiguruj lokalne wątki");
   if (away(owner)) return owner.name + " · Offline";
   const project = projectFor(owner);
-  return owner.name + " · " + (project?.title || "No project");
+  return owner.name + " · " + (project?.title || t("No folder", "Bez folderu"));
 }
 
 export function conversationActions(context, win) {
@@ -4775,25 +4772,25 @@ export function conversationActions(context, win) {
         window.gZenUIManager.handleNewTab(false, false, "tab", true);
         window.gURLBar.search(threadsFilter + " ");
       },
-      extraPayload: { prettyName: "Active, Settled & Archived" },
+      extraPayload: { prettyName: t("Active, settled and archived", "Aktywne, dokończone i zarchiwizowane") },
     });
     const library = win.document.querySelector("zen-library")?.constructor;
     if (library?.isAvailable && !win.gZenWorkspaces.privateWindowOrDisabled) {
       actions.push({
-        label: "Files",
+        label: t("Files", "Pliki"),
         icon: "chrome://browser/skin/zen-icons/folder.svg",
         command: () => library.toggle("files"),
-        extraPayload: { prettyName: "Library" },
+        extraPayload: { prettyName: t("Library", "Biblioteka") },
       });
     }
   }
   if (catalog) {
     actions.push({ label: query.trim() ? t("Search threads and messages", "Szukaj w wątkach i wiadomościach") : "Spaces",
       icon, command: window => openSpaces(window, "personal", "history", query.trim()),
-      extraPayload: { prettyName: query.trim() ? "Search in Spaces" : "History, notes and files" } });
+      extraPayload: { prettyName: query.trim() ? t("Search in Spaces", "Szukaj w Spaces") : t("History, notes and files", "Historia, notatki i pliki") } });
   }
   if (catalog && !query.trim()) actions.push({ label: "Tet", icon: "chrome://browser/content/zen-images/tet-small.svg", command: window => openTet(window),
-    extraPayload: { prettyName: "Quick reply" } });
+    extraPayload: { prettyName: t("Quick reply", "Szybka odpowiedź") } });
   const visible = actions.concat(setup).slice(0, 7);
   visible.push(...matches.slice(0, 7 - visible.length));
   return { actions: formatDates(visible), priority: priority(query, matches) };

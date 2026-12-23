@@ -86,7 +86,7 @@ test("Space conflict banner keeps cloud placeholders and backup copies unopened"
       replaceChildren(...items) { this.children = items; },
       toString() { return this.children.join(" "); } };
   }
-  globalThis.document = { createElement: node, createElementNS: node, documentElement: {} };
+  globalThis.document = { createElement: node, createElementNS: node, documentElement: { dataset: {} } };
   globalThis.window = new EventTarget();
   t.after(() => { delete globalThis.window; delete globalThis.document; });
   const calls = [];
@@ -1072,4 +1072,56 @@ test("another client confirms a moved thread in its original Space", async t => 
   await setImmediate();
   assert.deepEqual(lib.handoffs(), []);
   assert.equal(lib.spaceOf(move), space.id);
+});
+
+// Catches web/channel.mjs failing to forward live-thread previewMove and move to the Tet home.
+test("web channel forwards live-thread previewMove and move to the Tet home", async t => {
+  using db = new DatabaseSync(":memory:");
+  const { createCatalog } = await import("../build/seszat/tet/catalog.mjs");
+  const lib = createLibrary(db);
+  const catalog = createCatalog(lib, new Map([["home", {}]]), new Map());
+  const work = lib.createSpace({ name: "Work", seesOthers: false, visibleToOthers: false });
+  let away = false, lost = false;
+  const request = webContact(t, {
+    homeEnvironmentId: "home",
+    async request({ method, spaceId, params }) {
+      if (method === "changes") return new Promise(() => {});
+      if (method === "catalog") {
+        if (away) return { status: 503, data: { error: "Tet is offline." } };
+        return { status: 200, data: { value: { homeEnvironmentId: "home", assignments: lib.assignments(), spaces: lib.spaces() } } };
+      }
+      if (method === "previewMove" || method === "move") {
+        const value = await catalog.move(spaceId, params, method === "move");
+        return lost ? { status: 502, data: { error: "Lost." } } : { status: 200, data: { value } };
+      }
+      throw new Error(method);
+    },
+  });
+  const ref = { source: "seszat", environmentId: "work-mac", threadId: "t1" };
+  // Prime the channel's cached catalog before the move.
+  assert.deepEqual((await request("navigation", {})).assignments, []);
+  const preview = await request("previewMove", { spaceId: "personal", ref, to: work.id });
+  assert.ok(preview.preview);
+  assert.deepEqual(preview.readers, ["Work"]);
+  await assert.rejects(request("move", { spaceId: "personal", ref, to: work.id, preview: "stale" }), { status: 409 });
+  const listed = async () => (await request("navigation", {})).assignments.find(a => a.ref.threadId === "t1")?.spaceId;
+  // A list read before the move must not stand in for one that cannot be read now.
+  away = true;
+  await request("move", { spaceId: "personal", ref, to: work.id, preview: preview.preview });
+  assert.equal(lib.spaceOf(ref), work.id);
+  await assert.rejects(listed(), { status: 503 });
+  away = false;
+  assert.equal(await listed(), work.id);
+
+  // The same holds when the home moved the thread but its reply was lost.
+  const back = await request("previewMove", { spaceId: work.id, ref, to: "personal" });
+  lost = true;
+  await assert.rejects(request("move", { spaceId: work.id, ref, to: "personal", preview: back.preview }), { status: 502 });
+  assert.notEqual(await listed(), work.id);
+
+  // Another device moved the thread. The refused question about the old Space is the first this page hears of it.
+  lost = false;
+  lib.move(ref, work.id, { commit: true });
+  await assert.rejects(request("previewMove", { spaceId: "personal", ref, to: work.id }), { status: 404 });
+  assert.equal(await listed(), work.id);
 });

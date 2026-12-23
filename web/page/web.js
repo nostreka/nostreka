@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
-import { freshNotices, groupOpenThreads, isWorkingMoveError, moveReviewLines, noticeDefault, noticeKinds, sees, spaceFoldSummary, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
+import { freshNotices, groupOpenThreads, isWorkingMoveError, moveReviewLines, noticeDefault, noticeKinds, noticeText, sees, spaceFoldSummary, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
 import { jobPages, normalize, searchTerms, waitingRows } from "./exchange.js";
-import { button, confirm, dialog, el, icon, noConfirmation, notSent, openSpaceButton, report, reset, t, tool } from "./ui.js";
+import { button, confirm, dialog, el, icon, locale, noConfirmation, notSent, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
 const query = new URLSearchParams(location.search);
 const callback = query.has("state") && (query.has("code") || query.has("error"));
@@ -20,7 +20,7 @@ const get = id => document.getElementById(id);
 const narrow = matchMedia("(width < 670px)");
 const threads = t("Threads", "Wątki");
 const compose = t("New thread", "Nowy wątek");
-const settledLabel = t("Settled", "Zakończone");
+const settledLabel = t("Settled", "Dokończone");
 const archived = t("Archived", "Archiwum");
 const groupVisibility = new Map();
 const listLimits = new Map();
@@ -456,26 +456,29 @@ function startRowDrag(event, row) {
 }
 
 async function moveRowToSpace(row, targetSpaceId) {
-  if (isPortal) return;
   const target = currentTopSpaces.find(s => s.id === targetSpaceId && !s.archived);
   if (!target || row.spaceId === targetSpaceId) return;
   if (!nav?.home) return report(new Error(tetOfflineMoveNote(t)));
   const workingNote = workingMoveNote(t);
   if (row.running || row.waiting || row.stoppable) return report(new Error(workingNote));
-  const isCurrent = current?.mode === "thread" &&
+  const portalLive = !!portal && !!row.threadId;
+  const isCurrent = !portalLive && current?.mode === "thread" &&
     ((row.threadId && row.threadId === (current.parentThreadId || current.threadId) && row.environmentId === current.environmentId) ||
      (row.originRef && row.originRef.threadId === view?.route.originRef?.threadId));
   let moveViewId = isCurrent ? view.id : null, tempId = null, keepTemp = false;
   const closeTemp = () => { if (tempId) { const id = tempId; tempId = null; post("close", { id }).catch(() => {}); } };
   try {
-    if (!moveViewId) {
+    if (!portalLive && !moveViewId) {
       const route = rowRoute(row);
+      portal?.target(route);
       tempId = moveViewId = (await post("open", route)).value.id;
     }
-    const { value: preview } = await post("call", { id: moveViewId, method: "previewMove", params: { spaceId: targetSpaceId } });
+    const preview = portalLive ? await portal.previewMove(row, targetSpaceId) :
+      (await post("call", { id: moveViewId, method: "previewMove", params: { spaceId: targetSpaceId } })).value;
     const move = async () => {
       try {
-        await post("call", { id: moveViewId, method: "move", params: { spaceId: targetSpaceId } });
+        if (portalLive) await portal.move(row, targetSpaceId, preview.preview);
+        else await post("call", { id: moveViewId, method: "move", params: { spaceId: targetSpaceId } });
         foldedSpaces.delete(targetSpaceId);
         listSignature = undefined;
         recent();
@@ -623,7 +626,7 @@ function appendThreads(list, rows, { grouped = false, inlineSpace = false, space
         row.issue ? { mode: "space", spaceId, section: { issue: row.issue } } : rowRoute(row)));
       if ((threadId && threadId === (current.parentThreadId || current.threadId) && environmentId === current.environmentId) ||
           (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
-      if (!isPortal && currentTopSpaces.length > 1 && !waiting && !row.tet && !row.issue && !row.integration && (threadId || originRef)) {
+      if (currentTopSpaces.length > 1 && !waiting && !row.tet && !row.issue && !row.integration && (threadId || originRef)) {
         b.draggable = true;
         b.addEventListener("dragstart", event => startRowDrag(event, row));
       }
@@ -646,7 +649,7 @@ function appendThreads(list, rows, { grouped = false, inlineSpace = false, space
         continue;
       }
       const title = el("span", "truncate grow", row.title || t("Untitled", "Bez tytułu"));
-      b.title = title.textContent + (space ? " · " + space.name : "") + (row.date ? " · " + new Date(row.timestamp).toLocaleString() : "");
+      b.title = title.textContent + (space ? " · " + space.name : "") + (row.date ? " · " + new Date(row.timestamp).toLocaleString(locale) : "");
       const source = row.tet && space ? "Tet" : row.issue ? "Kata" : row.integration ? t("Sign in required", "Wymagane logowanie") : originRef?.source === "backup" ? "Nostreka" : originRef ? "ChatGPT" : nav.environments.length > 1 && host?.name;
       if (!grouped && !inlineSpace && (space || source)) {
         title.append(el("small", "truncate", space?.name, space && source && " · ", source));
@@ -1023,7 +1026,7 @@ function announce(data) {
     setTimeout(() => {
       if (onScreen.has(id)) return;
       // Tabs share the tag, so the browser keeps one notification.
-      const notification = new Notification(title, { body, tag: id });
+      const notification = new Notification(title, { body: noticeText(body, t), tag: id });
       notification.onclick = () => {
         window.focus();
         notification.close();
@@ -1086,8 +1089,10 @@ function renderNav(data) {
   } else nav = { ...data, threads: nav.threads, waiting: nav.waiting };
   if (portal && current.mode === "thread") {
     const helper = threadHelper(data, current);
-    if (JSON.stringify(helper) !== JSON.stringify(current.helper)) {
-      current = { ...current, helper };
+    const spaceMove = threadSpaceMove(data, current);
+    if (JSON.stringify(helper) !== JSON.stringify(current.helper) ||
+        JSON.stringify(spaceMove) !== JSON.stringify(current.spaceMove)) {
+      current = { ...current, helper, spaceMove };
       if (opened) publish({ type: "state", state: current });
     }
   }
@@ -1302,6 +1307,15 @@ function threadHelper(data, state) {
     ref.environmentId === state.environmentId && ref.threadId === state.threadId)?.helper : undefined;
 }
 
+function threadSpaceMove(data, state) {
+  if (!portal || !data?.home || state.libraryAvailable || state.mode !== "thread" || !state.threadId || state.recordKind) return undefined;
+  const rootId = state.parentThreadId || state.threadId;
+  const assigned = data.assignments?.find(({ ref }) => ref.environmentId === state.environmentId && ref.threadId === rootId)?.spaceId;
+  const rawId = assigned ?? data.threads?.find(row => row.environmentId === state.environmentId && row.threadId === rootId)?.spaceId ?? "personal";
+  const space = data.spaces.find(s => s.id === rawId);
+  return { spaceId: space?.parentId ?? rawId, spaces: data.spaces };
+}
+
 function guidanceState(state) {
   if (!portal) return state;
   const access = portal.guidanceAccess(state);
@@ -1365,6 +1379,7 @@ function update(data, opening) {
       backToTet: view.fromTet && !data.state.parentThreadId,
       ...(portal && data.state.mode === "tet" && { dictation: portal.dictates() }),
       ...(portal && { computerSettings: true, helper: threadHelper(data.navigation || nav, data.state),
+        spaceMove: threadSpaceMove(data.navigation || nav, data.state),
         guidanceAccess: opening ? undefined : current?.guidanceAccess }),
       draftHosts: data.state.mode === "thread" && !data.state.threadId && !view.route.originRef && !view.pending ? environments : undefined });
     rememberThread(current);
@@ -1701,12 +1716,12 @@ function showFile(file) {
 
 function chooseProject() {
   const select = el("select");
-  select.ariaLabel = t("Project", "Projekt");
+  select.ariaLabel = t("Folder", "Folder");
   const host = nav.environments.find(h => h.environmentId === current.environmentId);
-  select.append(new Option(t("No project", "Bez projektu"), ""), ...host.projects.map(p => new Option(p.title, p.id)));
+  select.append(new Option(t("No folder", "Bez folderu"), ""), ...host.projects.map(p => new Option(p.title, p.id)));
   select.value = current.projectId || "";
   const active = view;
-  confirm(t("Choose project", "Wybierz projekt"), [select], t("Use project", "Użyj projektu"), async () => {
+  confirm(t("Choose folder", "Wybierz folder"), [select], t("Use folder", "Użyj folderu"), async () => {
     if (active !== view) throw new Error(t("Thread changed.", "Wątek się zmienił."));
     const projectId = select.value || null;
     await post("call", { id: view.id, method: "project", params: { projectId } });
@@ -1767,11 +1782,11 @@ bind(async (method, params) => {
     case "openProviderSettings":
       if (portal) return computerSettings("providers");
       return;
-    case "openTetUsage":
+    case "openTetUsage": case "openTetMemory":
       if (current.mode !== "tet" || current.spaceId !== "personal") {
         if (!await open({ mode: "tet", spaceId: "personal" })) return;
       }
-      return publish({ type: "tetUsage" });
+      return publish({ type: method === "openTetUsage" ? "tetUsage" : "tetMemory" });
     case "openIntegrationSettings": return openIntegrations(params.id);
     case "spaceFileDraft": {
       const path = current.document.name;

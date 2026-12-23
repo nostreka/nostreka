@@ -66,7 +66,7 @@ async function editor(t) {
       },
     };
   }
-  globalThis.document = { createElement: element, documentElement: {} };
+  globalThis.document = { createElement: element, documentElement: { dataset: {} } };
   globalThis.window = new EventTarget();
   t.after(() => { delete globalThis.window; delete globalThis.document; });
   const { integrations } = await import("../client/view/integrations.js");

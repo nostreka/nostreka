@@ -7,13 +7,13 @@ git clone https://github.com/nostreka/nostreka.git
 cd nostreka
 ```
 
-To build this browser, check out `v0.1.0-alpha.36`. The [Nostreka AI release](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.76) uses `ai-v0.1.0-alpha.76` (build 1045) and pins Seszat 1.2.47.
+To build this browser, check out `v0.1.0-alpha.37`. The [Nostreka AI release](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.76) uses `ai-v0.1.0-alpha.76` (build 1045) and pins Seszat 1.2.47.
 
 ## Browser
 
 On Linux, install Git, Bash and Docker. Allow at least 40 GiB of free space for the generated source tree, caches, toolchain and object files. Run `./build.sh`. On an Apple silicon Mac, follow [the Mac build instructions](BUILDING-macOS.md) and run `./build-macos.sh`. Each command prints the browser executable path. `./run.sh` starts this browser without agent support.
 
-`./build.sh --prepare` uses Bash and Git to prepare the [pinned Zen revision](zen.rev), apply the [patches](patches) and copy the [overlay](overlay). Both platforms exclude Zen’s Nucleo and SF SVGs and use the overlay’s icon manifest. The full build uses Zen’s Surfer to obtain the Firefox release and import Zen’s changes. Mozilla’s tools compile and package the browser. After import, run `python3 -B test/browser-icons.py` to check that the manifest preserves every upstream icon URL on Linux and macOS.
+`./build.sh --prepare` uses Bash and Git to prepare the [pinned Zen revision](zen.rev), apply the [patches](patches) and copy the [overlay](overlay). It also takes Mozilla’s Polish texts from [firefox-l10n](https://github.com/mozilla-l10n/firefox-l10n) at the commit that Zen pins. Zen’s own Polish texts come from its tree, with our changes in the patches. Both platforms exclude Zen’s Nucleo and SF SVGs and use the overlay’s icon manifest. The full build uses Zen’s Surfer to obtain the Firefox release and import Zen’s changes. Mozilla’s tools compile and package the browser. After import, run `python3 -B test/browser-icons.py` to check that the manifest preserves every upstream icon URL on Linux and macOS.
 
 Edit the inputs in this repository. Generated sources and caches live under `build/`. Every run restores the generated sources first, then applies the current patches and overlay. If you edited a generated file, find it in Git under `refs/nostreka/previous` in the same checkout. ccache lets later builds reuse unchanged code.
 
@@ -78,7 +78,7 @@ Build from a clean release commit. Run the matching command from that commit for
 - For Nostreka AI, run `python3 sources.py --ai`. Check that `nostreka-ai-<commit>-source.tar` matches the name in `nostreka-ai/NOTICE`. This step requires no browser build.
 - For the browser, run `python3 sources.py` after building the browser. Check that `nostreka-<commit>-source.tar` matches the name in `nostreka-client/NOTICE` and that the commit matches `SourceStamp` in the packaged `application.ini`.
 
-Both archives include the committed tree with the standalone Seszat patch. Their `upstream/` directories contain the verified Seszat release files and manifest, the Remote Tabs source archive and the checksum-verified lamejs source. The browser archive also includes the pinned Zen tree and verified Firefox source. Set `SESZAT_INPUTS` as for the service build when the release files are outside `upstream/`.
+Both archives include the committed tree with the standalone Seszat patch. Their `upstream/` directories contain the verified Seszat release files and manifest, the Remote Tabs source archive and the checksum-verified lamejs source. The browser archive also includes the pinned Zen tree, verified Firefox source and Mozilla’s Polish texts. Set `SESZAT_INPUTS` as for the service build when the release files are outside `upstream/`.
 
 To build from an unpacked archive, export `NOSTREKA_REVISION` with the 40-character commit from its name before running the build commands above. Browser preparation uses tar and gzip to unpack `upstream/zen-<Zen revision>.tar.gz`, which retains upstream notices and omits the excluded SVGs. It creates a local commit in the generated directory for Surfer. After preparation, you can copy the included Firefox tarball into `build/zen-<Zen revision>/.surfer/engine/`. Dependencies and toolchains still require network access.
 

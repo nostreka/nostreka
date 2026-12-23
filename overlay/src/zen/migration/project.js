@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 "use strict";
 
+const { locale, t } = ChromeUtils.importESModule("resource:///modules/NostrekaLanguage.sys.mjs");
+
 window.addEventListener(
   "DOMContentLoaded",
   () => {
@@ -12,6 +14,9 @@ window.addEventListener(
     const status = get("status");
     const accept = dialog.getButton("accept");
     let saving = false;
+    document.title = t("Choose folder", "Wybierz folder");
+    accept.label = t("Use folder", "Użyj folderu");
+    for (const node of document.querySelectorAll("[data-pl]")) node.textContent = t(node.textContent, node.dataset.pl);
 
     get("computer").textContent = name;
     browse.hidden = !local;
@@ -33,20 +38,20 @@ window.addEventListener(
       get("path").textContent = (current && worktree) || item?.workspaceRoot || "";
       get("worktree").hidden = !worktree || current;
       get("worktree").textContent = worktree
-        ? "This leaves the current worktree in place at " + worktree + "."
+        ? t("This leaves the current worktree in place at ", "Obecny worktree zostaje w ") + worktree + "."
         : "";
       status.textContent = "";
       window.resizeDialog?.();
     }
 
-    projects.sort((a, b) => a.title.localeCompare(b.title));
+    projects.sort((a, b) => a.title.localeCompare(b.title, locale));
     for (const project of projects) add(project);
     list.addEventListener("change", update);
     update();
 
     browse.addEventListener("click", async () => {
       const picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
-      picker.init(window.browsingContext, "Choose project folder", Ci.nsIFilePicker.modeGetFolder);
+      picker.init(window.browsingContext, t("Choose folder", "Wybierz folder"), Ci.nsIFilePicker.modeGetFolder);
       if ((await new Promise((resolve) => picker.open(resolve))) !== Ci.nsIFilePicker.returnOK)
         return;
       const file = picker.file;
@@ -81,7 +86,7 @@ window.addEventListener(
       } catch {
         setSaving(false);
         status.textContent =
-          "Couldn’t switch projects. Check the folder and try again when the thread is idle.";
+          t("Couldn’t switch folders. Check the path and try again when the thread is idle.", "Nie udało się zmienić folderu. Sprawdź ścieżkę i spróbuj ponownie, gdy wątek nic nie robi.");
         window.resizeDialog?.();
       }
     });

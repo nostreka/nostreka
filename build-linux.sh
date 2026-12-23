@@ -49,5 +49,8 @@ else
 fi
 npm run import
 npm run build -- --jobs "$NOSTREKA_JOBS"
+# Add Polish next to English, as mach package-multi-locale does.
+export MOZ_CHROME_MULTILOCALE=pl
+make -s -C engine/obj-nostreka chrome-pl
 # Assemble the application only. package.sh makes the archives.
 make -s -C engine/obj-nostreka/browser/installer stage-package

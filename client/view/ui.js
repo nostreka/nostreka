@@ -117,11 +117,29 @@ export function flash(message) {
   } else if (noticeTimer) notice();
 }
 
+export const sendLater = t("You can send when the connection returns. Your draft stays here.",
+  "Wyślesz, gdy wróci połączenie. Szkic zostaje tutaj.");
+
+// Hosts and the browser report a lost connection in English.
+const hostErrors = {
+  "Couldn’t load the whole conversation.": "Nie udało się wczytać całej rozmowy.",
+  "The request could not be completed. Check your connection and try again.": "Nie udało się. Sprawdź połączenie i spróbuj ponownie.",
+  "No confirmation received. Check the conversation before repeating this action.": "Brak potwierdzenia. Sprawdź rozmowę przed ponowną próbą.",
+  "The action is unavailable. Try again.": "Nie udało się. Spróbuj ponownie.",
+};
+export function hostError(message) {
+  if (!pl) return message;
+  const [, name, draft] = /^(.+) is offline\.?( Your draft is still here\.| Try again when it reconnects\.)?$/.exec(message) ?? [];
+  if (!name) return hostErrors[message] ?? message;
+  return (/^(This|That|The selected) (computer|host)$/.test(name) ? "Ten komputer" : name) + " jest offline." +
+    (draft?.startsWith(" Your") ? " Szkic zostaje tutaj." : "");
+}
+
 export function report(error) {
   if (error.name === "AbortError") return;
   const target = document.querySelector("dialog[open] [role=alert], #library:not([hidden]) .guidance [role=alert]");
-  if (target) target.textContent = error.message;
-  else notice(error.message);
+  if (target) target.textContent = hostError(error.message);
+  else notice(hostError(error.message));
 }
 
 // In-flight lookups must not repopulate the UI after access or context changes.

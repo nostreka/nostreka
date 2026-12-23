@@ -4,7 +4,7 @@ import { AppWindow, ChevronLeft, ChevronRight, FileText, MapPin, NotebookText, T
 import { ComposerFrame } from "../t3/ComposerFrame.jsx";
 import { ComposerPrimaryActions } from "../t3/ComposerPrimaryActions.jsx";
 import { fileLabel } from "./content.js";
-import { flash, report, request, run, t } from "./ui.js";
+import { flash, hostError, report, request, run, sendLater, t } from "./ui.js";
 import { guidanceAction } from "./guidance.js";
 import { useDictation } from "./dictation.jsx";
 import { useFiles } from "./files.js";
@@ -81,7 +81,7 @@ export function Queue({ messages, state, composer }) {
     try {
       await request("editQueued", edit);
       change(null);
-    } catch (reason) { setError(reason.message); }
+    } catch (reason) { setError(hostError(reason.message)); }
     finally { setSaving(false); }
   }
   useLayoutEffect(() => {
@@ -167,12 +167,15 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
   const next = canQueue && !steer;
   const blocked = state.offline || sending || state.readOnly;
   const unavailable = state.modelRequired && !state.currentModel?.available;
-  const disabled = blocked || choosing || !!adding || state.loading || (!steer && ((busy && !canQueue) || unavailable));
+  const disabled = blocked || state.lost || choosing || !!adding || state.loading || (!steer && ((busy && !canQueue) || unavailable));
   const hasContext = !!(draft.reply || draft.quote || files.length || (draft.source && include));
   const empty = !draft.text.trim() && !hasContext;
   const problem = fileError(files, web) || (draft.text.length > 120000 && "Shorten your message to 120,000 characters.");
   const focus = useCallback(() => prompt.current?.focus(), []);
   const pending = useRef(null);
+  // Only errors marked `offline` are out of date once the connection returns. An unknown outcome still needs checking.
+  const dropped = !!(state.offline || state.away || state.reconnecting);
+  useLayoutEffect(() => { if (!dropped) setError(e => e.offline ? "" : e); }, [dropped]);
   const flushDraft = useCallback(() => {
     if (!pending.current) return;
     const { timer, next } = pending.current;
@@ -217,7 +220,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
     change({ files: files.filter(f => f.id !== file.id) });
   }
   async function add(incoming) {
-    if (blocked) return setError("Reconnect before attaching files.");
+    if (blocked) return setError({ offline: t("Reconnect before attaching files.", "Połącz się ponownie, żeby dołączyć pliki.") });
     const warning = fileError([...files, ...incoming], web);
     if (warning) return setError(warning);
     setAdding(n => n + 1);
@@ -227,7 +230,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       await request("attachFiles", { files: incoming });
       focus();
     } catch (reason) {
-      if (reason.name !== "AbortError") setError(reason.message);
+      if (reason.name !== "AbortError") setError(hostError(reason.message));
     } finally { setAdding(n => n - 1); }
   }
   async function restore(message, { withdrawOnly, prepared, rewind } = {}) {
@@ -321,7 +324,9 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       setFresh(false);
       sent();
     } catch (reason) {
-      if (reason.name !== "AbortError") setError(reason.message);
+      const message = hostError(reason.message);
+      // Refused while already away, so nothing was sent.
+      if (reason.name !== "AbortError") setError(state.away && reason.status === 503 ? { offline: message } : message);
     } finally {
       submitting.current = false;
       setSending(false);
@@ -406,7 +411,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
     for (const { name, description } of skills) commands.push({ skill: true, command: name, description });
   }
   return <ComposerFrame running={busy} onBlur={flushDraft}
-    error={problem || error || (adding > 0 && t("Preparing…", "Przygotowuję…"))}
+    error={problem || error.offline || error || (adding > 0 && t("Preparing…", "Przygotowuję…"))}
     attachments={
       <div className="context stack" data-composer-attachments="" inert={sending}>
         {withdrawn && <div className="row" role="status">
@@ -474,7 +479,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
     actions={<>{dictation.button}<ComposerPrimaryActions isRunning={busy} canInterrupt={busy ? !state.contactOnly || !!state.steerRunId :
         !!state.backgroundWork && !state.contactOnly && !state.readOnly}
       runId={state.steerRunId ?? null} canOperateThread={!state.offline} canSteer={!!steer} canQueue={canQueue}
-      hasSendableContent={!empty} isSendBusy={sending} disabled={!!(disabled || problem)} unavailable={unavailable}
+      hasSendableContent={!empty} isSendBusy={sending} reason={state.lost && sendLater} disabled={!!(disabled || problem)} unavailable={unavailable}
       onSubmitMessage={queue => submit(undefined, queue)} onInterrupt={() => request("stop", { targetRunId: state.steerRunId })} /></>}>
     {dictation.panel}
     {index >= 0 && <DraftPreview images={images} index={index} select={setPreviewId} remove={removeFile} />}

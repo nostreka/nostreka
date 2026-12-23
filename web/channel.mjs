@@ -66,6 +66,7 @@ function servePage(channel, device, host, tet, current, hostClient) {
       const { spaceId, ref, to, preview } = data;
       const { status, data: reply } = await home.request({ method: action, spaceId, params: { ref, to, preview } }, signal);
       if (status !== 200) fail(status, reply.error);
+      if (action === "move") await app.refreshHome().catch(() => {});
       return reply.value;
     }
     if (action === "reserve" && home) {

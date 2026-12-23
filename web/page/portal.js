@@ -139,10 +139,35 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
 
   const threadKey = ({ environmentId, threadId }) => JSON.stringify([environmentId, threadId]);
 
+  function spaceFrom(home, id) {
+    const spaces = home.nav?.spaces ?? home.known?.spaces ?? [];
+    return spaces.find(space => space.id === id) ?? (id === "personal" ? { id: "personal", open: true, seesOthers: true, visibleToOthers: true } : null);
+  }
+  function stricterSpace(a, b) {
+    if (!a || !b) return null;
+    if (a.id === b.id) return a;
+    return {
+      id: b.id !== "personal" ? b.id : a.id,
+      name: b.name ?? a.name,
+      open: !!(a.open && b.open),
+      seesOthers: a.seesOthers !== false && b.seesOthers !== false,
+      visibleToOthers: a.visibleToOthers !== false && b.visibleToOthers !== false,
+      archived: !!(a.archived || b.archived),
+    };
+  }
+  function moveSpace(home, entry) {
+    const to = spaceFrom(home, entry.to);
+    return entry.confirmed ? to : stricterSpace(spaceFrom(home, entry.from), to);
+  }
+
   // The Space a home last gave this thread, or undefined for a thread no home has placed yet. A subagent follows its parent.
   function lastSpace({ environmentId, threadId, parentThreadId }) {
     navigation();
     const key = threadKey({ environmentId, threadId: parentThreadId ?? threadId });
+    for (const home of grants("tet")) {
+      const entry = home.moves?.get(key);
+      if (entry) return moveSpace(home, entry);
+    }
     for (const { known, placed } of grants("tet")) {
       const assigned = known?.assignments.find(({ ref }) => threadKey(ref) === key);
       const id = assigned ? assigned.spaceId : placed?.get(key) ?? known?.threads.find(row => threadKey(row) === key)?.spaceId;
@@ -251,24 +276,38 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
 
   const pendingMoves = new Set();
   const movePreviews = new Map();
+  let moveEpoch = 0;
   const tetOfflineMove = () => failure(503, t("Tet must be online to move a thread.",
     "Tet musi być online, żeby przenieść wątek."));
 
-  async function moveLiveThread(method, { environmentId, threadId, parentThreadId }, to, preview, signal) {
+  async function moveLiveThread(method, { environmentId, threadId, parentThreadId }, to, preview, requestSignal) {
     if (!environmentId || !threadId || parentThreadId) throw failure(409, "This thread is not ready to move.");
     const [home, other] = grants("tet");
     if (other || !home?.request || !home.nav?.home) throw tetOfflineMove();
     const key = threadKey({ environmentId, threadId });
-    const spaceId = lastSpace({ environmentId, threadId })?.id ?? "personal";
+    const saved = movePreviews.get(key);
+    const spaceId = (method === "move" && saved?.spaceId) || (lastSpace({ environmentId, threadId })?.id ?? "personal");
     const ref = { source: "seszat", environmentId, threadId };
     const request = home.request;
+    const entry = method === "move" ? { from: spaceId, to, settled: null, confirmed: false } : null;
+    if (entry) (home.moves ??= new Map()).set(key, entry);
     let value;
     try {
+      // Closing the view must not abort an already-sent move.
       value = await request(method, {
         spaceId, ref, to,
-        ...(method === "move" && { preview: preview ?? movePreviews.get(key) }),
-      }, signal);
+        ...(method === "move" && { preview: preview ?? saved?.preview }),
+      }, method === "move" ? signal : requestSignal);
     } catch (error) {
+      const refused = error.status >= 400 && error.status < 500 && request === home.request;
+      if (entry) {
+        if (refused) {
+          if (home.moves?.get(key) === entry) home.moves.delete(key);
+        } else {
+          entry.settled = ++moveEpoch;
+        }
+        refresh();
+      }
       if (error.status === 503 || request !== home.request) throw tetOfflineMove();
       if (error.status === 410 || (error.status === 403 && /Unavailable through the Tet home/i.test(error.message))) {
         throw failure(426, t("Update Nostreka AI on Tet’s computer to move threads.",
@@ -280,23 +319,16 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       }
       throw error;
     }
-    if (request !== home.request) throw tetOfflineMove();
     if (method === "previewMove") {
-      movePreviews.set(key, value.preview);
+      if (request !== home.request) throw tetOfflineMove();
+      movePreviews.set(key, { spaceId, preview: value.preview });
       return value;
     }
     movePreviews.delete(key);
+    entry.confirmed = true;
+    entry.settled = ++moveEpoch;
     (home.placed ??= new Map()).set(key, to);
-    if (home.nav) {
-      const assignments = [...(home.nav.assignments ?? [])];
-      const index = assignments.findIndex(entry => threadKey(entry.ref) === key);
-      if (index >= 0) assignments[index] = { ...assignments[index], spaceId: to };
-      else assignments.push({ ref: { environmentId, threadId }, spaceId: to });
-      const history = home.nav.history?.map(row =>
-        row.live && threadKey(row.live) === key ? { ...row, spaceId: to } : row);
-      home.nav = { ...home.nav, assignments, ...(history && { history }) };
-    }
-    const targetSpace = home.nav?.spaces?.find(space => space.id === to);
+    const targetSpace = spaceFrom(home, to);
     for (const openView of views.values()) {
       if (openView.environmentId === environmentId && (openView.parentThreadId || openView.threadId) === threadId) {
         openView.spaceId = to;
@@ -304,7 +336,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       }
     }
     refresh();
-    readNavigation(home);
+    if (home.request) readNavigation(home);
     return value;
   }
   function reconcileMoves() {
@@ -345,7 +377,12 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   function chatSpace(view) {
     const nav = navigation();
     const id = nav.home && historyRow(view.archive)?.spaceId;
-    view.space = nav.spaces.find(space => space.id === id) ?? view.space;
+    const fromHistory = id && nav.spaces.find(space => space.id === id);
+    const key = view.threadId && threadKey({ environmentId: view.environmentId, threadId: view.parentThreadId ?? view.threadId });
+    const movedOrAssigned = key && (grants("tet").some(h => h.moves?.has(key)) ||
+      nav.assignments.some(({ ref }) => threadKey(ref) === key));
+    const resolved = movedOrAssigned ? lastSpace(view) : fromHistory;
+    view.space = resolved === null ? null : (resolved ?? view.space);
     if (!view.space) throw failure(503, t("Tet is offline.", "Tet jest offline.") + draftStays());
     if (view.space.archived) {
       throw failure(409, t("This Space is archived. Restore it to reply.", "Ten Space jest w archiwum. Przywróć go, żeby odpowiedzieć.") + draftStays());
@@ -776,9 +813,14 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       }
     } else if (action === "call" && host.route.service === "host" && grants("tet").length &&
         messages.includes(body.method) && body.method !== "prepareSend") {
-      const spaceId = view.threadId ? lastSpace(view)?.id ?? view.spaceId : (active()?.id === data.id ? active().route.spaceId : view.spaceId);
-      if (excludesPersonalGuidance({ home: true, spaces: grants("tet").flatMap(home => home.known?.spaces ?? []) }, { spaceId })) {
+      const space = view.threadId ? lastSpace(view) : undefined;
+      if (space === null || (space && excludesPersonalGuidance({ home: true, spaces: [space] }, { spaceId: space.id }))) {
         body.params = { ...body.params, excludePersonalGuidance: true };
+      } else if (!space) {
+        const spaceId = view.threadId ? view.spaceId : (active()?.id === data.id ? active().route.spaceId : view.spaceId);
+        if (excludesPersonalGuidance({ home: true, spaces: grants("tet").flatMap(home => home.known?.spaces ?? []) }, { spaceId })) {
+          body.params = { ...body.params, excludePersonalGuidance: true };
+        }
       }
     }
     const ref = action === "call" && body.method === "reference" && body.params.ref;
@@ -962,11 +1004,17 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     host.reading = true;
     host.stale = false;
     const request = host.request;
+    const startedAt = moveEpoch;
     void limited(async () => {
       if (request !== host.request || signal.aborted) return;
       const nav = await request("navigation", {}, AbortSignal.timeout(20000));
       if (request !== host.request) return;
       host.nav = nav;
+      if (host.moves?.size) {
+        for (const [key, entry] of host.moves) {
+          if (entry.settled !== null && entry.settled <= startedAt) host.moves.delete(key);
+        }
+      }
       reconcileMoves();
       host.delay = 500;
       refresh();

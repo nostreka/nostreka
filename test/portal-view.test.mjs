@@ -1085,7 +1085,7 @@ test("web channel forwards live-thread previewMove and move to the Tet home", as
     homeEnvironmentId: "home",
     async request({ method, spaceId, params }) {
       if (method === "changes") return new Promise(() => {});
-      if (method === "catalog") return { status: 200, data: { value: { homeEnvironmentId: "home", assignments: [], spaces: lib.spaces() } } };
+      if (method === "catalog") return { status: 200, data: { value: { homeEnvironmentId: "home", assignments: lib.assignments(), spaces: lib.spaces() } } };
       if (method === "previewMove" || method === "move") {
         return { status: 200, data: { value: await catalog.move(spaceId, params, method === "move") } };
       }
@@ -1093,10 +1093,14 @@ test("web channel forwards live-thread previewMove and move to the Tet home", as
     },
   });
   const ref = { source: "seszat", environmentId: "work-mac", threadId: "t1" };
+  // Prime the channel's cached catalog before the move.
+  assert.deepEqual((await request("navigation", {})).assignments, []);
   const preview = await request("previewMove", { spaceId: "personal", ref, to: work.id });
   assert.ok(preview.preview);
   assert.deepEqual(preview.readers, ["Work"]);
   await assert.rejects(request("move", { spaceId: "personal", ref, to: work.id, preview: "stale" }), { status: 409 });
   await request("move", { spaceId: "personal", ref, to: work.id, preview: preview.preview });
   assert.equal(lib.spaceOf(ref), work.id);
+  const nav = await request("navigation", {});
+  assert.equal(nav.assignments.find(a => a.ref.environmentId === "work-mac" && a.ref.threadId === "t1")?.spaceId, work.id);
 });

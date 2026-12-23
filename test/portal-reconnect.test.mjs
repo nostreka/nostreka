@@ -164,7 +164,7 @@ async function placedPage(t, { ids = ["thread", "open", "hidden", "closed"], mod
     page.view = { route, id: value.id };
     return value.id;
   };
-  return { page, portal, routes, tet, mac, sent, moved, open,
+  return { page, portal, routes, tet, mac, sent, moved, nav, open,
     call: (id, method = "send") => portal.post("call", { id, method, params: { text: "Hello" } }),
     // The page rereads its grants when it comes back.
     refresh() { show(false); show(true); },
@@ -329,4 +329,146 @@ test("portal move reports clear errors for an offline home, an older home, and a
     { status: 503, message: "Tet must be online to move a thread." });
   await assert.rejects(portal.previewMove({ environmentId: "env", threadId: "thread" }, "open"),
     { status: 503, message: "Tet must be online to move a thread." });
+});
+
+// Catches a navigation read that started before the move restoring the old assignment and title.
+test("a pending navigation read does not restore the old Space after a move", { timeout: 10_000 }, async t => {
+  const pendingNavs = [];
+  let holdNav = false;
+  const { portal, sent, nav, open, call, known } = await placedPage(t, {
+    async home() {
+      if (!holdNav) return nav;
+      const p = Promise.withResolvers();
+      pendingNavs.push(p);
+      return p.promise;
+    },
+  });
+  await known(true);
+  const viewId = await open("open");
+  const oldCatalog = structuredClone(nav);
+
+  // Move #1 starts a readNavigation that stays pending across move #2.
+  holdNav = true;
+  await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "closed" } });
+  await portal.post("call", { id: viewId, method: "move", params: { spaceId: "closed" } });
+  while (pendingNavs.length < 1) await delay(5);
+
+  // Move #2 commits to "secret" while navigation read #1 is still in flight.
+  await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "secret" } });
+  await portal.post("call", { id: viewId, method: "move", params: { spaceId: "secret" } });
+
+  // Stale navigation read #1 finishes with the old "open" assignment while read #2 is still pending.
+  pendingNavs[0].resolve(oldCatalog);
+  while (pendingNavs.length < 2) await delay(5);
+
+  // The stale read must NOT restore the old "open" assignment or title.
+  const row = portal.navigation().threads.find(r => r.threadId === "open");
+  assert.equal(row.spaceId, "secret");
+  assert.equal(row.title, undefined, "stale navigation must not restore title");
+  await call(viewId);
+  assert.deepEqual(sent.splice(0), [["send", "open", true]]);
+
+  // Now post-move navigation read #2 resolves with a later move from another device ("personal") and clears the entry.
+  pendingNavs[1].resolve({
+    ...oldCatalog,
+    assignments: oldCatalog.assignments.map(a => a.ref.threadId === "open" ? { ...a, spaceId: "personal" } : a),
+  });
+  await delay(20);
+  assert.equal(portal.navigation().threads.find(r => r.threadId === "open").spaceId, "personal");
+});
+
+// Catches an uncertain move (lost reply / 5xx) or a closed view aborting move and keeping the old placement.
+test("an uncertain or view-aborted move keeps stricter Space rules and does not abort in-flight move", { timeout: 10_000 }, async t => {
+  let moveHandler = null;
+  const { portal, tet, sent, open, call, refresh, known } = await placedPage(t, {
+    move(action, data) { return moveHandler ? moveHandler(action, data) : { readers: [], unavailable: [], preview: "p-" + data.to }; },
+  });
+  await known(true);
+  const viewId = await open("open");
+
+  // 1) Clear 4xx refusal removes the in-flight entry and keeps "open".
+  await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "secret" } });
+  moveHandler = () => { throw Object.assign(new Error("Access changed."), { status: 409 }); };
+  await assert.rejects(portal.post("call", { id: viewId, method: "move", params: { spaceId: "secret" } }), { status: 409 });
+  assert.equal(portal.navigation().threads.find(r => r.threadId === "open").spaceId, "open");
+  assert.equal(portal.navigation().threads.find(r => r.threadId === "open").title, "Title open");
+
+  // 2) Lost reply (503 / 5xx): treated as the stricter of "open" and "secret".
+  moveHandler = (action, data) => {
+    if (action === "move") throw Object.assign(new Error("Gateway error"), { status: 502 });
+    return { readers: [], unavailable: [], preview: "p-" + data.to };
+  };
+  await assert.rejects(portal.post("call", { id: viewId, method: "move", params: { spaceId: "secret" } }), { status: 502 });
+  assert.equal(portal.navigation().threads.find(r => r.threadId === "open").title, undefined, "uncertain move to hidden Space must hide title");
+  await call(viewId);
+  assert.deepEqual(sent.splice(0), [["send", "open", true]]);
+  tet.mode = "offline";
+  refresh();
+  await known(false);
+  await assert.rejects(call(viewId), { status: 503 });
+  assert.deepEqual(sent, []);
+
+  // Bring Tet back online; fresh navigation clears the uncertain entry.
+  tet.mode = "control";
+  refresh();
+  await known(true);
+
+  // 3) Closing the view while move is in flight must not abort the move on the home.
+  const viewId2 = await open("open");
+  await portal.post("call", { id: viewId2, method: "previewMove", params: { spaceId: "secret" } });
+  const gate = Promise.withResolvers();
+  let moveCompleted = false;
+  moveHandler = async (action, data) => {
+    if (action === "move") {
+      await gate.promise;
+      moveCompleted = true;
+    }
+    return { readers: [], unavailable: [], preview: "p-" + data.to };
+  };
+  const viewAbort = new AbortController();
+  const moving = portal.post("call", { id: viewId2, method: "move", params: { spaceId: "secret" } }, viewAbort.signal);
+  await delay(10);
+  viewAbort.abort();
+  await portal.post("close", { id: viewId2 });
+  gate.resolve();
+  await assert.rejects(moving, { status: 410 });
+  assert.equal(moveCompleted, true, "closing the view must not abort an already-sent move");
+  assert.equal(portal.navigation().threads.find(r => r.threadId === "open").spaceId, "secret");
+});
+
+// Catches a second Tet grant appearing during a move stopping known from updating and letting the old assignment win.
+test("a second Tet grant appearing during a move does not let the old known assignment win", { timeout: 10_000 }, async t => {
+  const gate = Promise.withResolvers();
+  const { portal, routes, tet, sent, open, call, refresh, known } = await placedPage(t, {
+    async move(action, data) {
+      if (action === "move") await gate.promise;
+      return { readers: [], unavailable: [], preview: "p-" + data.to };
+    },
+  });
+  await known(true);
+  const viewId = await open("open");
+  await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "secret" } });
+  const moving = portal.post("call", { id: viewId, method: "move", params: { spaceId: "secret" } });
+  await delay(10);
+  // A second Tet grant appears while move is in flight.
+  routes.push({ id: "grant-home-2", host: "home2", service: "tet", web: true, mode: "offline", expires: Date.now() + 60_000 });
+  refresh();
+  await delay(10);
+  gate.resolve();
+  await moving.catch(() => {});
+  // Even with two Tet grants, the move into "secret" must exclude personal guidance and block sends.
+  await assert.rejects(call(viewId), { status: 503 });
+  assert.deepEqual(sent, []);
+});
+
+// Catches a continued imported chat whose live assignment moved to a hidden Space on another device keeping the old guidance policy.
+test("a continued import moved to a hidden Space on another device excludes personal guidance", { timeout: 10_000 }, async t => {
+  const { portal, nav, sent, open, call, known } = await placedPage(t);
+  await known(true);
+  // Simulate history still saying "open" while the live assignment moved to "secret".
+  nav.history.push({ ref: { source: "chatgpt", environmentId: "home-env", threadId: "chat2" }, spaceId: "open", live: { environmentId: "env", threadId: "closed" } });
+  nav.assignments = nav.assignments.map(a => a.ref.threadId === "closed" ? { ...a, spaceId: "secret" } : a);
+  const viewId = await open("closed", undefined, { source: "chatgpt", environmentId: "home-env", threadId: "chat2" });
+  await call(viewId);
+  assert.deepEqual(sent.splice(0), [["send", "closed", true]]);
 });

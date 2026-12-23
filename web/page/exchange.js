@@ -245,19 +245,50 @@ export function excludesPersonalGuidance(nav, { environmentId, threadId, spaceId
 // Build from the current grants every time. Never attach home metadata to a cached host listing.
 export function portalNavigation(executors, homes, names) {
   const home = homes.length === 1 && homes[0].nav?.home ? homes[0] : null;
-  const { homeId, contact = null, spaces = [], assignments = [], history = [], files = [], feeds = [], unread, notices,
+  const { homeId, contact = null, spaces = [], assignments: rawAssignments = [], history: rawHistory = [], files = [], feeds = [], unread, notices,
     taskLinks, decisions, decisionsPartial, contactWaiting, contactPresence, waitingJobs, integrationActions, integrationSignIns } = home?.nav ?? {};
   const key = ({ environmentId, threadId }) => JSON.stringify([environmentId, threadId]);
-  const placement = new Map(assignments.map(({ ref, spaceId }) => [key(ref), spaceId]));
   const byId = new Map(spaces.map(space => [space.id, space]));
+  const moves = home?.moves;
+  const stricterId = (from, to) => {
+    const a = byId.get(from), b = byId.get(to);
+    if (!a || !b) return !b ? to : from;
+    if (b.visibleToOthers === false) return to;
+    if (a.visibleToOthers === false) return from;
+    if (b.seesOthers === false) return to;
+    if (a.seesOthers === false) return from;
+    if (!b.open) return to;
+    if (!a.open) return from;
+    return to;
+  };
+  let assignments = rawAssignments;
+  let history = rawHistory;
+  if (moves?.size) {
+    assignments = [...rawAssignments];
+    for (const [id, move] of moves) {
+      const spaceId = move.confirmed ? move.to : stricterId(move.from, move.to);
+      const index = assignments.findIndex(entry => key(entry.ref) === id);
+      if (index >= 0) assignments[index] = { ...assignments[index], spaceId };
+      else {
+        const [environmentId, threadId] = JSON.parse(id);
+        assignments.push({ ref: { environmentId, threadId }, spaceId });
+      }
+    }
+    history = rawHistory.map(row => {
+      const move = row.live && moves.get(key(row.live));
+      if (!move) return row;
+      return { ...row, spaceId: move.confirmed ? move.to : stricterId(move.from, move.to) };
+    });
+  }
+  const placement = new Map(assignments.map(({ ref, spaceId }) => [key(ref), spaceId]));
   const environments = [], threads = [];
   // An imported chat and the thread that continues it are one row. A reservation without a thread is not a continuation yet.
   const imported = new Map(history.filter(row => row.live && ["chatgpt", "backup"].includes(row.ref?.source)).map(row => [key(row.live), row]));
   const continued = new Set();
-  function add(row) {
+  function add(row, hide) {
     const space = byId.get(row.spaceId);
     if (!space) return;
-    if (space.visibleToOthers === false) {
+    if (hide || space.visibleToOthers === false) {
       delete row.title;
       row.notices = row.notices?.map(notice => ({ ...notice, body: notice.plain }));
       if (row.agents) row.agents = row.agents.map(({ threadId }) => ({ threadId }));
@@ -281,8 +312,11 @@ export function portalNavigation(executors, homes, names) {
       const id = key(row);
       const archive = imported.get(id);
       if (archive) continued.add(archive);
+      const move = moves?.get(id);
+      const hide = !!move && !move.confirmed &&
+        (byId.get(move.from)?.visibleToOthers === false || byId.get(move.to)?.visibleToOthers === false);
       add({ ...row, ...(archive && { originRef: archive.ref, title: archive.title }),
-        hiddenHelper: home.nav.hiddenHelpers?.[id], spaceId: placement.has(id) ? placement.get(id) : "personal" });
+        hiddenHelper: home.nav.hiddenHelpers?.[id], spaceId: placement.has(id) ? placement.get(id) : "personal" }, hide);
     }
   }
   // Imported history is opened through the home, independently of live host grants.

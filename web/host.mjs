@@ -133,7 +133,8 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
         agents: row.tabs?.filter(tab => tab.kind === "agent").map(tab => ({ threadId: tab.childId, title: tab.title })),
         ...activity(row, spaceId),
         ...(row.handoff && { handoff: { ...row.handoff, lastError: undefined } }), ...(row.arrived && { arrived: true }),
-        unread: row.unread, notices: row.notices, archived: !!row.archivedAt });
+        unread: row.unread, notices: row.notices, archived: !!row.archivedAt,
+        ...(row.pinned && { pinned: true }), ...(row.settledAt && { settled: true }) });
     }
   }
   for (const row of history) {

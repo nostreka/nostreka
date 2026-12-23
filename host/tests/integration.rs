@@ -112,6 +112,16 @@ fn cli_help_and_signed_browser_install_update() {
     };
 
     let arc_100 = build_archive("b100", 100, pub_key, false);
+    // macOS marks what the browser downloads, and tar passes the mark on.
+    #[cfg(target_os = "macos")]
+    assert!(
+        status(
+            Command::new("/usr/bin/xattr")
+                .args(["-w", "com.apple.quarantine", "0081;00000000;Nostreka;"])
+                .arg(&arc_100),
+        )
+        .success()
+    );
     let arc_101 = build_archive("b101", 101, pub_key, true);
     let arc_102 = build_archive("b102", 102, pub_key, false);
     let arc_wrong_key = build_archive(
@@ -165,6 +175,17 @@ fn cli_help_and_signed_browser_install_update() {
         .to_string();
     assert!(installed_path.ends_with("/nostreka/ai/nostreka-ai"));
     assert!(Path::new(&installed_path).is_file());
+    // Catches a host that waits for a Gatekeeper answer once the browser starts it.
+    #[cfg(target_os = "macos")]
+    {
+        let marks = output(
+            Command::new("/usr/bin/xattr")
+                .arg("-r")
+                .arg(fs::canonicalize(xdg.join("nostreka/ai")).unwrap()),
+        );
+        let marks = String::from_utf8_lossy(&marks.stdout).into_owned();
+        assert!(!marks.contains("com.apple.quarantine"), "{marks}");
+    }
 
     // Background --update when already on build 100 prints up-to-date.
     let up_to_date = output(

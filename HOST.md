@@ -149,6 +149,10 @@ Hover over **Threads** or **Tabs** and choose **Clear** to close several at once
 
 Select the question mark beside **Threads** to see **Waiting for you** across all Spaces. Each thread with a pending question or approval counts once. Select it to answer in the original conversation. An open task with a `needs-decision` label or a closure proposal counts once. Select it to see the details. Remove the label or close the task in Tasks to clear a labeled decision. The home checks up to 100 labeled tasks every minute. The sidebar shows **9+** for counts above nine. Hover over the count for the full number. A **+** in the tooltip means the task list is incomplete or unavailable. Hidden Spaces contribute to the count without showing titles or Space markers. Select the count again to restore your Space filter.
 
+Press Alt+Shift+↓ or ⌥⇧↓ to open the next item in **Waiting for you**. Press it again for the one after. If a page such as Slack uses the same keys, it gets them first and a second press opens the thread. Change this and Nostreka’s other shortcuts under **☰ → Keyboard shortcuts**, in the **Nostreka** group.
+
+A thread of one of Tet’s helpers that you open stays in **Threads** with Tet’s face beside its name. The face goes away when you add the thread to your threads.
+
 Select **Threads** or press Ctrl+K or ⌘K in a conversation. Search by title or draft, or type at least two characters to find messages. A message matches when it contains every word. A longer word also matches forms that differ in a final vowel, such as światłowód and światłowodu. Select a matching passage to open it in context. When Tet is connected, up to five more threads that are close in meaning follow under **Similar in meaning**, for when you remember the topic but not the words. The same shortcut works in the web app.
 
 When you reopen a thread, Nostreka shows any question or approval request waiting for you. Otherwise it jumps to the first unread reply. Reaching the bottom of the visible conversation marks it as read on the host.

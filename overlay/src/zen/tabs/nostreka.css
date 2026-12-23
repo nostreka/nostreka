@@ -28,8 +28,16 @@
   }
 }
 
-.tabbrowser-tab[nostreka-tet] .tab-icon-stack::after {
+.tabbrowser-tab[nostreka-tet] .tab-icon-stack::after,
+:root:not([zen-sidebar-expanded=true]) .tabbrowser-tab[nostreka-helper]:not([nostreka-status]) .tab-icon-stack::after {
   background-image: url("chrome://browser/content/zen-images/tet-small.svg");
+}
+
+/* A thread of one of Tet's helpers. Its state stays in the icon before the name. */
+.tabbrowser-tab[nostreka-helper] .tab-label-container {
+  padding-inline-start: 19px;
+  background: url("chrome://browser/content/zen-images/tet-small.svg") left center / 14px no-repeat;
+  &:dir(rtl) { background-position: right center; }
 }
 
 .tabbrowser-tab[nostreka-unread] {
@@ -832,6 +840,16 @@ nostreka-files {
 #nostreka-conversations {
   container: conversations / inline-size;
   flex: none; margin: 5px var(--zen-toolbox-padding) 0;
+}
+/* Stays rendered while empty, so that a screen reader notices its text. */
+#nostreka-jump-note {
+  position: absolute; z-index: 5; inset-inline-start: 8px; pointer-events: none;
+  font: 500 13px/18px NostrekaInter, system-ui; color: light-dark(#142748, #f1f6ff);
+  :root[zen-right-side=true] & { inset-inline: auto 8px; }
+  &:not(:empty) {
+    padding: 7px 12px; border-radius: 10px; background: light-dark(white, #33415f);
+    box-shadow: 0 0 0 1px light-dark(#8ea5d42e, #a9c4ff24), 0 3px 10px -3px #0a1c4040;
+  }
 }
 :is(#nostreka-conversations, .nostreka-tabbar) {
   font: 400 13.5px/18px NostrekaInter, system-ui;

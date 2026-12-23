@@ -54,7 +54,7 @@ function normalizeResult(value, threadId) {
     }
     result.runs = value.runs;
   }
-  if (value.status === "completed") {
+  if (value.status === "completed" || (value.status === "failed" && result.report)) {
     if (Array.isArray(value.files)) {
       result.files = [];
       for (const file of value.files) {

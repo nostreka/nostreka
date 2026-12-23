@@ -2544,7 +2544,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         if (ref?.source !== "seszat" || (!same(ref, v.ref) && !sender)) fail(404, "Connect to Tet to open this source.");
         return { ref, spaceId: space };
       }
-      case "reminders": case "library": return action(method, {});
+      case "reminders": case "watches": case "library": return action(method, {});
       // Reading must not refresh the panel that asked. A saved change shows in place.
       case "quietHours": case "backgroundSettings": case "tetModel": return action(method, params);
       case "startWork": {

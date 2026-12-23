@@ -717,6 +717,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       p = { ...p, visibleThreads: current ? [current] : [] };
     }
     const reminders = () => assistant.background.reminders(s);
+    const monitors = () => assistant.background.monitors(s);
     switch (method) {
       case "memoryPages": {
         if (!ownerRequest || space.archived) fail(403, "Use your own Tet home.");
@@ -982,13 +983,19 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           pageRevision: ownerRequest ? assistant.pages.update : undefined,
           unreadEvents: watches.unreadEvents(), memoryRevisions, feeds: watches.feeds, available: home.ready };
       }
+      // Installed phones list every row of this as a reminder, so watches have a request of their own.
       case "reminders": return reminders();
+      case "watches": {
+        const releases = (await watches.list(s)).filter(row => row.status === "active" || row.status === "paused");
+        return { monitors: monitors(), releases: releases.map(row =>
+          ({ ...row, source: watches.feeds.find(feed => feed.id === row.feedId)?.name })) };
+      }
       case "quietHours": return p.start === undefined && p.end === undefined ? quietHours : setQuietHours(p);
       case "panel": {
         const [panel, local, releaseHelpers, remote] = await Promise.all([
           watches.panel(s), home.tetOnly ? { jobs: [] } : conversation.jobs(s, signal), watches.helpers.status(s), work.jobs(s, signal),
         ]);
-        return { ...panel, reminders: reminders(), jobs: local.jobs.concat(remote.jobs), jobsPartial: local.partial || remote.partial,
+        return { ...panel, reminders: reminders(), monitors: monitors(), jobs: local.jobs.concat(remote.jobs), jobsPartial: local.partial || remote.partial,
           helpers: ownerRequest && !space.archived ? releaseHelpers.concat(helpers.list(s)) : releaseHelpers, workHosts: work.list() };
       }
       case "history": {
@@ -1031,9 +1038,10 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       case "pause": case "resume": case "cancel": return watches[method](p.id, s);
       case "changeReminder": {
         const { args } = parseCall("change_matter", { id: p.id, action: p.action, reminder: p.reminder });
-        available(reminders().some(row => row.id === args.id));
+        const find = () => [...reminders(), ...monitors()].find(row => row.id === args.id);
+        available(find());
         const updated = await assistant.background.manage(s, args.id, args.action, args.reminder, p.revision);
-        return reminders().find(row => row.id === args.id) ?? updated;
+        return find() ?? updated;
       }
       case "stopWork": return assistant.background.stop(s, p, undefined, signal);
     }

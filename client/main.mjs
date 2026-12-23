@@ -94,7 +94,7 @@ function localOwner(host, tet = false) {
     host.personal && !host.person && !host.routeId &&
     (!tet || (!selectedHome && host.environmentId === localHome));
 }
-const app = workspace({ native, emit, hosts: pool.hosts, localOwner,
+const app = workspace({ native, emit, hosts: pool.hosts, localOwner, answerLink,
   watchJobs: (...args) => updateRoutes.watchJobs(...args) });
 const updateRoutes = connectedServices(pool, app, () => managed || !!localHome,
   lost => emit("directory", { lost }));
@@ -124,6 +124,22 @@ function configure(filename) {
 }
 
 const panels = new Map();
+
+async function answerLink(host, input) {
+  const routeId = updateRoutes.managementRoute(host.browserOperator);
+  if (!routeId && !localOwner(host)) fail(403, "Unlock Fleet on an installed computer to make a new link.");
+  const open = [...panels.values()].find(entry => entry.routeId === routeId && entry.manager);
+  const panel = randomUUID();
+  try {
+    if (!open) await openPanel({ panel, routeId });
+    const manager = (open ?? panels.get(panel)).manager;
+    const { methods } = await manager.request("capabilities", {});
+    if (!methods.includes("peerLinks.answerRequest")) fail(426, "Update Nostreka AI on this computer.");
+    return await manager.request("peerLinks.answerRequest", input);
+  } finally {
+    if (!open) panels.get(panel)?.stop.abort();
+  }
+}
 
 async function openPanel({ panel, routeId }) {
   if (managed || !panel || panels.has(panel)) throw new Error();
@@ -155,7 +171,13 @@ async function openPanel({ panel, routeId }) {
         throw new Error();
       }
       entry.manager = await openProviders({ url: origin, environmentId: host.environmentId,
-        auth: { type: "bearer", token: access } }, notify, signal, true, !entry.link.manageSettings);
+        auth: { type: "bearer", token: access } }, notify, signal, {
+        local: true, legacy: !entry.link.manageSettings,
+        async answerLink(input, signal) {
+          const { answerLinkRequest } = await import(pathToFileURL(join(root, "shared/host-grant.mjs")));
+          return answerLinkRequest(home, host, input, signal);
+        },
+      });
     }
     signal.throwIfAborted();
     return true;

@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -480,6 +481,13 @@ impl Service for ListenerService {
     fn open(&self, route: Route, channel: Channel, events: mpsc::UnboundedReceiver<ChannelEvent>, current: Current) -> BoxFuture<'static, bool> {
         let listener = self.0.clone();
         Box::pin(async move {
+            if route.service == "peer" {
+                if !current.get() {
+                    channel.close();
+                    return false;
+                }
+                return listener.worker.open_outbound(&route, channel, events, None).await;
+            }
             if matches!(route.service.as_str(), "storage" | "browser") {
                 if !listener.receives_outbound(&route) || !current.get() {
                     channel.close();
@@ -601,6 +609,17 @@ fn runtime_pid(home: &Path) -> Option<i64> {
     record.get("pid").and_then(Value::as_i64)
 }
 
+// An adopted data folder can also be served by an independent or older
+// engine. Advertise links only for the bridge in the running process.
+pub(crate) fn peer_available(binding: &Path, home: &Path) -> Option<bool> {
+    use std::os::unix::fs::FileTypeExt;
+    let mut path = binding.as_os_str().to_owned();
+    path.push(".peer");
+    let marker: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    Some(marker["pid"].as_i64()? == runtime_pid(home)?
+        && std::fs::metadata(marker["path"].as_str()?).ok()?.file_type().is_socket())
+}
+
 /// Run the listener for the operator at `home` until the binding changes, the
 /// service it serves exits, or a signal arrives. `external` selects an existing
 /// Seszat installation (`seszat.json`) rather than this host's own service.
@@ -676,10 +695,14 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
     }
     let routes = Routes::new(Arc::new(ListenerService(listener.clone())));
     let services = vec!["host".to_owned(), "tools".to_owned()];
+    let peer = Arc::new(AtomicBool::new(false));
     let select = {
+        let peer = peer.clone();
         let (listener, services) = (listener.clone(), services.clone());
         Arc::new(move |r: &Route| {
-            if r.side == "host" {
+            if r.service == "peer" {
+                peer.load(Ordering::SeqCst)
+            } else if r.side == "host" {
                 r.service == "manage" || services.contains(&r.service)
             } else {
                 listener.receives_guidance(r) || listener.receives_outbound(r)
@@ -707,7 +730,7 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
         &path,
         client,
         routes,
-        Options { services, select, reconcile, observer: Some(Arc::new(ListenerObserver(listener.clone()))) },
+        Options { services, peer: peer.clone(), select, reconcile, observer: Some(Arc::new(ListenerObserver(listener.clone()))) },
     )
     .map_err(denied)?;
     {
@@ -729,6 +752,10 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
     let mut asked: Option<Instant> = None;
     let result = async {
         while !stop.stopped() && read_binding(&path).ok().flatten().as_ref() == Some(&saved) {
+            let available = peer_available(&path, &work_home).unwrap_or(false);
+            if peer.swap(available, Ordering::SeqCst) != available {
+                directory.reset();
+            }
             if !external && (runtime_pid(home) != pid || !pid.is_some_and(|p| crate::sys::kill_exists(p as i32))) {
                 return Ok(());
             }

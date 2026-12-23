@@ -93,6 +93,8 @@ export async function localRoute(root, profile) {
     } catch { return false; }
   }
   if (!authorized()) return { stale: true, personalHome: external ? undefined : home };
+  const peer = await import(pathToFileURL(join(root, "connect/peer.mjs"))).catch(() => null);
+  const peerStatus = peer?.peerStatus?.(installation.operator, saved) ?? "update";
 
   function browserSocket(grant, signal) {
     const browser = browserOpening(home, id, grant, device, signal, () => !signal.aborted);
@@ -131,12 +133,14 @@ export async function localRoute(root, profile) {
     }
     try {
       if (signal.aborted || !authorized() || !online() || grant.url !== url || grant.environmentId !== environmentId) throw new Error();
-      return { ...grant, release, threadReadSocket: threadReadSocket(home, grant, device),
+      return { ...grant, release, peerStatus,
+        threadReadSocket: threadReadSocket(home, grant, device),
         browserSocket: browserSocket(grant, signal) };
     } catch (error) {
       await release();
       throw error;
     }
   }
-  return { id, environmentId, online, authorized, open, url, browserOperator: host, personalHome: external ? undefined : home, browserSocket };
+  return { id, environmentId, online, authorized, open, url, peerStatus,
+    browserOperator: host, personalHome: external ? undefined : home, browserSocket };
 }

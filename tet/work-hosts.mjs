@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { openPeer, peerStatus } from "../connect/peer.mjs";
 import { lstatSync, watch } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
@@ -183,6 +184,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     }
   }
   const update = connectRoutes(async (route, channel, current) => {
+    if (route.service === "peer") return openPeer(local, saved, route, channel, current);
     if (route.side === "host") {
       if (local) return serve(local, saved, null, route, channel, current, undefined, undefined, notifications?.register);
       if (route.service === "manage") {
@@ -345,6 +347,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
         selfDeviceId = client.id;
         directory = operator(saved, client, update, {
           file, people, services: local ? ["host", "tet"] : ["tet"], signal: stop.signal, reconcile,
+          peerAvailable: () => local && peerStatus(local, saved) === "ready",
           // Runs only once the listing matches the live control version, unlike `reconcile`.
           onStatus(status, id, routes) {
             if (browser && !routes.some(r => r.side === "device" && r.service === "browser")) forgetBrowser(local, id, true);

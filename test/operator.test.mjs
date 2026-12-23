@@ -87,6 +87,29 @@ test("an operator remembers withdrawals across restarts, including outbound tool
   assert.deepEqual(await restart([edit, a, b, c, { ...c, id: id() }, fresh]), [fresh]);
 });
 
+// A combined Tet home must not keep dialing peers when its local engine has no bridge.
+test("the operator advertises and opens peer routes only while the bridge is available", async t => {
+  const { file, saved, self, devices, a, c, status, client, socket } = setup(t);
+  delete saved.owner;
+  writeFileSync(file, JSON.stringify(saved));
+  self.services = ["host", "tet"];
+  const routes = [a, { ...c, service: "peer" }];
+  client.status = async () => ({ ...status, devices, routes });
+  let ready = false, accepted;
+  const update = list => { accepted = list; };
+  update.prune = () => {};
+  const directory = operator(saved, client, update, {
+    file, services: self.services, select: () => true, signal: new AbortController().signal,
+    peerAvailable: () => ready,
+  });
+  t.after(() => directory.close());
+  for (ready of [false, true, false]) {
+    await directory.tick();
+    assert.equal(socket().sent[0].peer, ready ? 1 : undefined);
+    assert.deepEqual(accepted, ready ? routes : [a]);
+  }
+});
+
 // Turning Browser off acts on the confirmed listing, so one that overtakes the control event must not reach it.
 test("an operator confirms a listing only at the live control version", async t => {
   const { file, saved, self, devices, a, status, client, socket } = setup(t);

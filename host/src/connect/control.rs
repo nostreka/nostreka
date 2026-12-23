@@ -216,6 +216,7 @@ impl Control {
         origin: &str,
         info: &Value,
         services: &[String],
+        peer: bool,
         events: mpsc::UnboundedSender<ControlEvent>,
         can_open: Option<CanOpen>,
     ) -> Result<Self, ControlError> {
@@ -308,7 +309,11 @@ impl Control {
         tokio::spawn(async move { timers.timers().await });
         tokio::spawn(control.clone().relay_writer());
 
-        control.send(&json!({ "ticket": ticket, "wire": 2, "services": services, "sessionManage": 1 }));
+        let mut hello = json!({ "ticket": ticket, "wire": 2, "services": services, "sessionManage": 1 });
+        if peer {
+            hello["peer"] = json!(1);
+        }
+        control.send(&hello);
         let auth = control.clone();
         tokio::spawn(async move {
             tokio::select! {
@@ -1074,7 +1079,7 @@ mod tests {
             "relay": format!("ws://{addr}/v2/relay"),
         });
         let (events, _rx) = mpsc::unbounded_channel();
-        let mut attach = Box::pin(Control::attach(&origin, &info, &[], events, None));
+        let mut attach = Box::pin(Control::attach(&origin, &info, &[], false, events, None));
         tokio::select! {
             _ = &mut attach => panic!("attach resolved before ready"),
             res = ticket_rx => res.unwrap(),

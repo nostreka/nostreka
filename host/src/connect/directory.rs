@@ -149,8 +149,25 @@ pub trait Observer: Send + Sync + 'static {
 
 pub type Reconcile = Arc<dyn Fn(Vec<Route>) -> BoxFuture<'static, Result<(), ApiError>> + Send + Sync>;
 
+// Do not acknowledge a withdrawal until the engine has stopped the linked
+// work and removed the grant from its private session store.
+fn peer_retired(file: &Path, id: &str) -> bool {
+    let mut path = file.as_os_str().to_owned();
+    path.push(".peers.sqlite");
+    let path = PathBuf::from(path);
+    if !path.exists() {
+        return true;
+    }
+    let Ok(db) = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+        return false;
+    };
+    db.query_row("SELECT NOT EXISTS(SELECT 1 FROM peers WHERE id=?)", [id], |row| row.get::<_, bool>(0))
+        .unwrap_or(false)
+}
+
 pub struct Options {
     pub services: Vec<String>,
+    pub peer: Arc<AtomicBool>,
     pub select: Arc<dyn Fn(&Route) -> bool + Send + Sync>,
     pub reconcile: Option<Reconcile>,
     pub observer: Option<Arc<dyn Observer>>,
@@ -636,6 +653,9 @@ impl Directory {
                     && route.get("pending").is_some_and(truthy)
                     && let Some(id) = route.get("id").and_then(Value::as_str)
                 {
+                    if route["service"] == "peer" && !peer_retired(&self.0.file, id) {
+                        continue;
+                    }
                     self.0.client.retire(id).await?;
                     if !current() {
                         return Ok(());
@@ -658,7 +678,8 @@ impl Directory {
                         let directory = Arc::downgrade(&self.0);
                         Arc::new(move || directory.upgrade().is_some_and(|d| Directory(d).can_open()))
                     };
-                    let next = Control::attach(&self.0.client.origin, &info, &self.0.options.services, events_tx, Some(can_open))
+                    let peer = self.0.options.peer.load(Ordering::SeqCst);
+                    let next = Control::attach(&self.0.client.origin, &info, &self.0.options.services, peer, events_tx, Some(can_open))
                         .await
                         .map_err(|e| internal(e.0))?;
                     if !current() {

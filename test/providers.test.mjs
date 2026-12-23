@@ -103,7 +103,7 @@ test("local and remote provider panels use the same narrow operations", async ()
         catch { this.onmessage({ id, error: true }); }
       },
     };
-    const manager = providerManager(client, state => local ? received.resolve(state) : channel.onmessage({ state }), local);
+    const manager = providerManager(client, state => local ? received.resolve(state) : channel.onmessage({ state }), { local });
     const panel = local ? manager : remoteProviders(channel, received.resolve);
     const [listed] = await panel.request("listProviders", { refresh: true });
     assert.equal(listed.origin, "https://example.org");
@@ -142,7 +142,7 @@ test("session sign-in ends at minute 30 even if the owner sends a later deadline
     async close() {},
   };
   const duration = 30 * 60_000;
-  const manager = providerManager(client, null, false, false, async () => Date.now() + 2 * duration);
+  const manager = providerManager(client, null, { verify: async () => Date.now() + 2 * duration });
   const denied = { code: "passphrase" };
   await assert.rejects(manager.request("provider.auth.start", input), denied);
   await assert.rejects(manager.request("server.acceptAcpRegistryUrlAuth", {}), denied);
@@ -281,7 +281,7 @@ test("only an explicitly legacy browser attach can use a provider-only session",
   await assert.rejects(requireManagement(host, signal), { status: 403 });
   session.permissions = MANAGE_SCOPES;
   for (const legacy of [true, false]) await assert.rejects(requireManagement(host, signal, legacy), { status: 403 });
-  const panel = providerManager(client, () => {}, true, true);
+  const panel = providerManager(client, () => {}, { local: true, legacy: true });
   assert.deepEqual(await panel.request("listProviders"), []);
   assert.deepEqual((await panel.request("capabilities")).settingsKeys, []);
   await assert.rejects(panel.request("getHostSettings"));

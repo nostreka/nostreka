@@ -4,4 +4,10 @@ set -eu
 unset CDPATH
 root=$(cd -- "$(dirname "$0")" && pwd -P)
 export SESZAT_HOME="${SESZAT_HOME:-${NOSTREKA_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/nostreka/host}}"
+if [ "${1:-}" = serve ] && [ -n "${NOSTREKA_PEER_BINDING:-}" ]; then
+  if [ -r "$root/connect/serve.mjs" ]; then
+    exec "$root/node" "$root/connect/serve.mjs" "$@"
+  fi
+  echo "Starting Seszat without Connect links." >&2
+fi
 exec "$root/node" "$root/node_modules/@seszat/server/dist/bin.mjs" "$@"

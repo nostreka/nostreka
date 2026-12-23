@@ -324,6 +324,7 @@ impl LocalHost {
         .env_remove("NTSK_AUTH_TOKEN")
         .env_remove("NOSTREKA_LOCAL_TASKS_FILE")
         .env_remove("NOSTREKA_MCP_COMMAND")
+        .env_remove("NOSTREKA_PEER_BINDING")
         .env("SESZAT_PRIVATE_CONTEXT_KIND", "tet")
         .current_dir(&self.project)
         .stdin(Stdio::piped())
@@ -337,6 +338,7 @@ impl LocalHost {
                 self.tet_folder.join("tet.sqlite"),
             );
         }
+        let mut peer_binding = None;
         if !self.tet_only {
             cmd.env(
                 "NOSTREKA_LOCAL_TASKS_FILE",
@@ -349,6 +351,12 @@ impl LocalHost {
             // The engine gives owner turns the `nostreka` MCP server (`nostreka-ai mcp`) over that bridge.
             if let Some(root) = self.binary.parent() {
                 cmd.env("NOSTREKA_MCP_COMMAND", root.join("nostreka-ai"));
+                let (operator, external) = self.managed.as_ref()
+                    .map(|config| (Path::new(&config.operator), config.external))
+                    .unwrap_or((&self.home, false));
+                let path = crate::connect::binding::binding_path(operator, external);
+                cmd.env("NOSTREKA_PEER_BINDING", &path);
+                peer_binding = Some(path);
             }
         }
         unsafe {
@@ -400,6 +408,11 @@ impl LocalHost {
                         {
                             let host = self.identify(&mut conn)?;
                             self.save()?;
+                            if let Some(path) = &peer_binding
+                                && crate::connect::listener::peer_available(path, &self.home) != Some(true)
+                            {
+                                sys::log_error("Seszat started without Connect links.");
+                            }
                             return Ok(host);
                         }
                     }

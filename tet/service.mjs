@@ -261,6 +261,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed });
   const helpers = createDynamicHelpers(db, { home, lib, projectDocumentOp, changed });
   assistant = createAssistant(db, { home, hosts, readers, lib, helpers, catalog, conversation, memory, work, config, quietHours, setQuietHours, changed, call, control, tasks, homeDir: config.homeDir ?? dirname(path) });
+  assistant.background.joinSpaces();
   updates = createUpdateMonitor(db, {
     home,
     work,
@@ -543,7 +544,13 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       projectRenames++;
       void discoverProjects();
     }
-    return describeSpace(lib.updateSpace(row.id, { description, archived, parentId, ...(renamed && { name }) }));
+    return describeSpace(updateSpace(row.id, { description, archived, parentId, ...(renamed && { name }) }));
+  }
+
+  function updateSpace(id, changes) {
+    const space = lib.updateSpace(id, changes);
+    if (space.parentId) assistant.background.joinSpaces();
+    return space;
   }
 
   async function createSpace(p) {
@@ -999,8 +1006,13 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         const assignments = refs.length ? [] : lib.assignments();
         await loadThreads(hosts, refs);
         for (const { environmentId, threadId } of refs) {
-          if (!hosts.has(environmentId)) continue;
           const ref = liveRef(environmentId, threadId);
+          if (!hosts.has(environmentId)) {
+            // A computer reached through Connect. Without an assignment its thread is in Personal.
+            const spaceId = lib.spaceOf(ref, { requireAssignment: true });
+            if (spaceId) assignments.push({ ref, spaceId });
+            continue;
+          }
           // Older local conversations were implicitly personal. Bind only roots seen by the home itself.
           const spaceId = lib.spaceOf(ref, { bindPersonal: environmentId === homeEnvironmentId &&
             owner === `local:${homeEnvironmentId}` && listed(home, threadId) });
@@ -1100,7 +1112,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       case "openFile": return catalog.file(s, p.ref);
       case "openSaved": return catalog.document(s, p.id, p.versionId);
       case "createSpace": return modified(await createSpace(p));
-      case "editSpace": return modified(lib.updateSpace(p.id, p));
+      case "editSpace": return modified(updateSpace(p.id, p));
       case "deleteSpace": return modified(lib.deleteSpace(p.id));
       case "readNotification": return watches.readNotification(p.id, s);
       case "pause": case "resume": case "cancel": return watches[method](p.id, s);

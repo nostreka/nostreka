@@ -821,7 +821,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       call("startWork", s, { targetEnvironmentId: environmentId, text, files: [], commandId, requireResult: true, onReserved }, signal),
     // A work host known to predate matters cannot take a write. One not seen yet may still be current.
     supports: id => id === home.environmentId || work.list().find(row => row.environmentId === id)?.result !== false,
-    jobInSpace: (s, ref) => lib.spaceOf(ref) === s && spaceExists(s),
+    jobInSpace: (s, ref) => lib.spaceOf(ref) === s && spaceExists(s), keep: lib.keep,
     dormant: s => !!lib.spaces().find(space => space.id === s)?.archived,
     backgroundWork,
     settings: s => ({ ...skills.snapshot(s).context, memory: pages.view(s).pages }), updateWake: () => watches.updateWake(),
@@ -1184,7 +1184,6 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         return matters.adopt(space, origin, thread, subject.name, args.tell, signal, () => {
           checkLatest(ref);
           if (!lib.canRead(s, thread) || lib.spaceOf(thread) !== space) fail(403, "Agent thread unavailable.");
-          lib.keep(thread);
           return thread.environmentId === home.environmentId ? conversation.adopt(space, thread, commandId, signal) :
             work.call(thread.environmentId, "adopt", { space, threadId: thread.threadId, commandId }, signal);
         });

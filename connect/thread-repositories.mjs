@@ -17,7 +17,7 @@ const root = ({ lineage, delegatedFrom, applicationAgent, archivedAt, deletedAt,
 
 // `place(threadId, repositories)` answers true once the thread needs no more reports. An older home refuses the
 // request with 401 or 403, which ends this watch until the next connection.
-export async function watchRepositories(host, place, { signal, every = 15_000 }) {
+export async function watchRepositories(host, place, { signal, every = 15_000, again = 10 * 60_000 }) {
   const { client } = host;
   const placed = new Set(), waiting = new Set(), reported = new Map(); // thread → { key, until }
   let seen = new Map();
@@ -41,6 +41,8 @@ export async function watchRepositories(host, place, { signal, every = 15_000 })
   }
   async function report() {
     while (!active.aborted) {
+      // No project knew these repositories, or the thread was changing computers. Ask again after a while.
+      for (const [id, { until }] of reported) if (Date.now() >= until && root(seen.get(id))) waiting.add(id);
       const batch = [...waiting];
       waiting.clear();
       for (const id of batch) {
@@ -50,8 +52,7 @@ export async function watchRepositories(host, place, { signal, every = 15_000 })
           const repositories = workedIn(attachments), key = JSON.stringify(repositories);
           const last = reported.get(id);
           if (!repositories.length || (last?.key === key && Date.now() < last.until)) continue;
-          // No project knows these repositories yet. Ask again when the thread changes later on.
-          if (await place(id, repositories) !== true) reported.set(id, { key, until: Date.now() + 10 * 60_000 });
+          if (await place(id, repositories) !== true) reported.set(id, { key, until: Date.now() + again });
           else {
             placed.add(id);
             reported.delete(id);

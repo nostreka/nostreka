@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { watchRepositories } from "../build/seszat/connect/thread-repositories.mjs";
 import { createLibrary, sees } from "../build/seszat/tet/library.mjs";
+import { createMatters } from "../build/seszat/tet/matters.mjs";
 
 const thread = threadId => ({ source: "seszat", environmentId: "work", threadId });
 const project = name => ({ id: "kata-" + name, name });
@@ -50,6 +51,60 @@ test("switches survive a visit to the previous release", () => {
   assert.deepEqual({ ...row("kata-shop") }, { seesOthers: 0, visibleToOthers: 0 });
   assert.deepEqual([lib.space("kata-blog").parentId, lib.space("kata-blog").visibleToOthers], [undefined, false]);
   assert.equal(lib.spaceOf(thread("direct")), client.id);
+  // It keeps this view. A project it closes is closed at once, to its Space and to the other projects there.
+  db.exec("UPDATE lib_spaces SET parentId='personal', seesOthers=1, visibleToOthers=0 WHERE id IN ('kata-blog','kata-shop')");
+  const reads = db.prepare("SELECT 1 FROM lib_access WHERE reader=? AND source='kata-blog'");
+  assert.deepEqual(["kata-blog", "personal", "kata-shop"].map(reader => !!reads.get(reader)), [true, false, false]);
+});
+
+// Catches a thread that leaves the Space the person chose in the previous release once its project comes by again.
+test("a move made in the previous release stays", () => {
+  using db = new DatabaseSync(":memory:");
+  let lib = createLibrary(db);
+  lib.linkProjects([project("shop")]);
+  const work = lib.createSpace({ name: "Work" });
+  lib.updateSpace("kata-shop", { parentId: work.id });
+  lib.place(thread("plan"), "kata-shop");
+  db.exec("UPDATE lib_threads SET spaceId='personal'");
+  lib = createLibrary(db);
+  for (const parentId of ["personal", work.id]) lib.updateSpace("kata-shop", { parentId });
+  assert.equal(lib.spaceOf(thread("plan")), "personal");
+});
+
+// Catches Tet losing the thread it looks after when the project moves, one half of a conversation moving without the
+// other, and a takeover that failed but still decides where the thread belongs.
+test("a thread Tet looks after keeps its Space and its matter", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000), lib = createLibrary(db);
+  const matters = createMatters(db, { home: { ready: true }, changed() {}, now: () => 0, updateWake: () => new Date(60000).toISOString(), allowed: () => true,
+    recent: () => ({}), jobResult: () => ({ status: "idle" }), jobInSpace: (s, ref) => lib.spaceOf(ref) === s, keep: lib.keep });
+  const adopt = (ref, register = () => ({ title: "Plan", agent: "Codex", messageId: null })) =>
+    matters.adopt(lib.spaceOf(ref), { messageId: "asked" }, ref, "Worker", false, signal, register);
+  const [work, home] = ["Work", "Home"].map(name => lib.createSpace({ name }));
+  // This project is still a Space of its own.
+  lib.linkProjects([{ ...project("shop"), parentId: null }]);
+  lib.assign(thread("plan"), "kata-shop");
+  const { id } = await adopt(thread("plan"));
+  for (const { id: parentId } of [work, home]) {
+    lib.updateSpace("kata-shop", { parentId });
+    matters.joinSpaces();
+    assert.equal(lib.spaceOf(thread("plan")), work.id);
+    assert.equal(matters.read(work.id, id).id, id);
+  }
+  // The archived part of a conversation goes wherever the live part goes.
+  const archived = { source: "backup", environmentId: "work", threadId: "before" };
+  lib.place(thread("live"), "kata-shop");
+  db.prepare("INSERT INTO lib_threads(key,spaceId,continuation,placedBy) VALUES (?,?,?,'kata-shop')")
+    .run(JSON.stringify(archived), home.id, JSON.stringify(thread("live")));
+  await adopt(thread("live"));
+  lib.updateSpace("kata-shop", { parentId: work.id });
+  assert.deepEqual(db.prepare("SELECT DISTINCT spaceId FROM lib_threads WHERE key LIKE '%live%' OR key LIKE '%before%'").all()
+    .map(row => row.spaceId), [home.id]);
+  await assert.rejects(adopt(thread("lost"), () => {
+    assert.equal(matters.holds(thread("lost")), true);
+    throw new Error("The computer went away.");
+  }));
+  assert.deepEqual([matters.holds(thread("lost")), lib.unplaced(thread("lost"))], [false, true]);
 });
 
 // Catches a project that escapes its Space's switches, or work in a hidden Space that cannot reach its own project.
@@ -163,6 +218,12 @@ test("a computer reports the repositories an agent works in until the home has p
   stop.abort();
   await watch;
   assert.deepEqual(reports, [["work", ["host/a", "host/b"]], ["work", ["host/a", "host/b"]]]);
+  // The thread itself does not change, for instance while it moves between computers.
+  let asked = 0;
+  const later = new AbortController();
+  await watchRepositories(host, async () => { if (++asked === 2) later.abort(); return asked === 2; },
+    { signal: later.signal, every: 5, again: 20 });
+  assert.equal(asked, 2);
   let refusals = 0;
   await watchRepositories(host, async () => { refusals++; throw Object.assign(new Error("Access ended."), { status: 401 }); },
     { signal: new AbortController().signal, every: 5 });

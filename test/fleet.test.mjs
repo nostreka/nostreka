@@ -94,7 +94,7 @@ async function fleet(t, services = ["host"], peers = []) {
       }
       case "/v1/status":
         return Response.json({ ...info, status: here.pending ? "pending" : "connected",
-          updates: here.manager ? here.updates : undefined, stun: here.stun, stunOff: here.stunOff,
+          updates: here.manager || body.overview ? devices[0].updates : undefined, stun: devices[0].stun, stunOff: devices[0].stunOff,
           manager: here.manager, devices: devices.map(({ auth, updates, stun, stunOff, ...d }) => d),
           routes: routes.map(r => ({ ...r, issuer: devices[0].id, sender: devices[0].publicKey,
             box: r.host === here.id ? r.hostBox : r.deviceBox, mode: "control" })) });
@@ -132,9 +132,13 @@ async function fleet(t, services = ["host"], peers = []) {
         }
         box = body.box;
         break;
+      case "/v1/adopt":
+        assert.ok(here.manager);
+        here.vaulted = true;
+      // An adopted computer is also approved.
       case "/v1/approve":
       case "/v1/grant": {
-        const approve = url.endsWith("/approve");
+        const approve = !url.endsWith("/grant");
         const grants = approve ? body.routes ?? [] : [body];
         if (grants.some(g => ["storage", "tools"].includes(g.service) && routes.some(r =>
             r.host === g.host && r.device === g.device && r.service === g.service))) {
@@ -200,11 +204,12 @@ test("Fleet reads the manager’s rollout and STUN choice on the owner and anoth
   await owner.status();
   assert.deepEqual(await owner.fleetStatus(), { updates, stun: undefined });
   const desktop = await Connect.begin(origin, "Desktop");
-  await desktop.unlockFleet(phrase);
-  await desktop.allowFleet({ recipient: desktop.id });
   assert.equal((await desktop.status()).updates, undefined);
+  await desktop.unlockFleet(phrase, undefined, { installed: true });
+  await desktop.allowFleet({ recipient: desktop.id });
   for (const stun of [false, true]) {
     await desktop.setStun(stun);
+    await desktop.status();
     assert.deepEqual(await desktop.fleetStatus(), { updates, stun });
   }
   desktop.lock();
@@ -360,6 +365,7 @@ test("household sharing is private computer metadata", async t => {
   assert.deepEqual(status.routes, before.routes);
   const restored = await owner.unlockFleet(undefined, undefined, { remembered });
   assert.equal(restored.devices[host.id].household, true);
+  await owner.confirmFleet(phrase);
   await owner.setFleetDevice(host.id, { ...restored.devices[host.id], household: false });
   assert.equal(owner.fleetDevices[host.id].household, undefined);
 });
@@ -414,8 +420,8 @@ test("native host access reopens without Connect by key or passphrase", async t 
   assert.equal(restored.canManageProviders, false);
 });
 
-// Only a vault unlock may add a new pin, and repeating it must preserve existing route IDs.
-test("desktop unlock fills missing roles while resuming a session keeps its original hosts", async t => {
+// Automatic unlock cannot add access, so a new host must reach the owner's other computers at once and keep their route IDs.
+test("a new host reaches other desktops while resuming a session keeps its original hosts", async t => {
   const { origin, owner, host, phrase, devices } = await fleet(t, ["host", "tet", "tools"]);
   const browser = await Connect.begin(origin, "Safari · iPhone");
   await browser.unlockFleet(phrase);
@@ -423,14 +429,15 @@ test("desktop unlock fills missing roles while resuming a session keeps its orig
   const profile = browser.webProfile();
   const desktop = await Connect.begin(origin, "Desktop");
   let remembered;
-  const opened = await desktop.unlockFleet(phrase, undefined, { remember: key => { remembered = key; } });
+  const opened = await desktop.unlockFleet(phrase, undefined, { installed: true, remember: key => { remembered = key; } });
   assert.deepEqual(opened.devices[browser.id], { name: "Safari · iPhone", kind: "browser" });
   const first = await desktop.routes(await desktop.allowFleet({ recipient: desktop.id }));
-  assert.deepEqual(first.map(r => r.service), ["host", "tet"]);
+  assert.deepEqual(first.map(r => r.service), ["host", "tet", "manage"]);
   assert.equal(devices.find(d => d.id === desktop.id).session, undefined);
   await owner.unlockFleet(phrase);
   const work = await Connect.begin(origin, "Work", undefined, { operator: true, services: ["host", "storage"] });
   await owner.addFleetHost({ id: work.id, name: "Work", services: ["host", "storage"] });
+  await owner.grantComputers(work.id);
   const stale = await Connect.begin(origin, "Gone", undefined, { operator: true, services: ["storage"] });
   await owner.addFleetHost({ id: stale.id, name: "Gone", services: ["storage"] });
   devices.splice(devices.findIndex(d => d.id === stale.id), 1);
@@ -441,12 +448,13 @@ test("desktop unlock fills missing roles while resuming a session keeps its orig
   const restored = await Connect.restore(desktop.credentials());
   await restored.status();
   await restored.unlockFleet(undefined, undefined, { remembered });
-  const all = await restored.routes(await restored.allowFleet({ recipient: desktop.id }));
+  await assert.rejects(restored.allowFleet({ recipient: desktop.id }), { code: "passphrase" });
+  const all = await restored.routes(await restored.status());
   assert.deepEqual(all.map(r => [r.host, r.service]), [
     [host.id, "host"], [host.id, "tet"], [host.id, "manage"],
     [work.id, "host"], [work.id, "storage"], [work.id, "manage"],
   ]);
-  assert.deepEqual(all.slice(0, 2).map(r => r.id), first.map(r => r.id));
+  assert.deepEqual(all.slice(0, 3).map(r => r.id), first.map(r => r.id));
   const fresh = await Connect.begin(origin, "Chrome · Android");
   await fresh.unlockFleet(phrase);
   await fresh.allowFleet({ recipient: fresh.id, web: true });
@@ -524,10 +532,8 @@ test("only an unlocked native Fleet manager can grant and use provider managemen
   assert.ok(manage.secret !== tet.secret && served[1].secret === manage.secret);
   owner.lock();
   assert.deepEqual(await owner.routes(granted), []);
-  await assert.rejects(owner.revokeManagement(manage.id), { status: 403 });
   await owner.unlockFleet(phrase);
-  await assert.rejects(owner.revokeManagement(tet.id), { status: 403 });
-  await owner.revokeManagement(manage.id);
+  await owner.revokeAccess(manage.id);
   assert.deepEqual((await owner.routes(await owner.status())).map(r => r.id), [tet.id, files.id]);
 });
 
@@ -824,6 +830,71 @@ test("an older Fleet vault cannot undo a newer choice", async t => {
   setup.setBox(latest);
   const { hosts } = await owner.unlockFleet(phrase);
   assert.equal(hosts.find(h => h.id === worker.id).roles.agents, false);
+});
+
+// A stolen computer that opens Fleet by itself must not be able to act as the owner, even with its own checks removed.
+test("automatic unlock cannot reach the owner and a typed passphrase lasts half an hour", async t => {
+  const setup = await fleet(t);
+  const { origin, owner, host, phrase } = setup;
+  const laptop = await Connect.begin(origin, "Laptop");
+  let remembered;
+  await laptop.unlockFleet(phrase, undefined, { installed: true, remember: value => { remembered = value; } });
+  await laptop.allowFleet({ recipient: laptop.id });
+  const restored = await Connect.restore(laptop.credentials());
+  await restored.unlockFleet(undefined, undefined, { remembered, installed: true });
+  assert.equal((await restored.routes(await restored.status()))[0].host, host.id);
+  const rename = () => restored.setFleetDevice(host.id, { name: "Renamed", kind: "host" });
+  await assert.rejects(rename(), { status: 403, code: "passphrase" });
+
+  const key = await crypto.subtle.importKey("raw", Buffer.from(remembered.key, "base64url"), "AES-GCM", false, ["decrypt"]);
+  const open = async (bytes, context) => JSON.parse(Buffer.from(await crypto.subtle.decrypt({ name: "AES-GCM",
+    iv: bytes.subarray(0, 12), additionalData: Buffer.from(context) }, key, bytes.subarray(12))));
+  const vault = await open(Buffer.from(setup.box, "base64url").subarray(32), remembered.context);
+  assert.ok(!JSON.stringify(vault).includes(owner.credentials().privateKey));
+  await assert.rejects(open(Buffer.from(vault.sealed, "base64url"), remembered.context + "/owner"));
+
+  const box = setup.box;
+  await assert.rejects(restored.confirmFleet(phrase + "!"), e => e.status === 403 && !e.code);
+  await assert.rejects(rename(), { code: "passphrase" });
+  assert.equal(setup.box, box);
+  await restored.confirmFleet(phrase);
+  await rename();
+  const time = Date.now();
+  t.mock.method(Date, "now", () => time + 30 * 60_000);
+  await assert.rejects(rename(), { code: "passphrase" });
+  assert.equal(restored.fleetDevices[host.id].name, "Renamed");
+});
+
+// The first computer's profile held the owner's own key, so losing it lost the whole Fleet.
+test("the first computer continues under a new key and converts an older vault", async t => {
+  const setup = await fleet(t, ["host", "tet"]);
+  const { owner, host, phrase, pins, routes } = setup;
+  const { origin, instance, salt: site } = owner.credentials();
+  const salt = randomBytes(32), iv = randomBytes(12);
+  const material = await crypto.subtle.importKey("raw", Buffer.from(phrase), "PBKDF2", false, ["deriveBits"]);
+  const old = await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations: 1_000_000, hash: "SHA-256" }, material, 256);
+  const context = JSON.stringify(["nostreka/fleet/1", origin, instance, site]);
+  const devices = { [owner.id]: { name: "First", kind: "browser", native: true },
+    [host.id]: { name: "One", kind: "host", computer: owner.id } };
+  setup.setBox(Buffer.concat([salt, iv, Buffer.from(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: Buffer.from(context) },
+    await crypto.subtle.importKey("raw", old, "AES-GCM", false, ["encrypt"]),
+    Buffer.from(JSON.stringify({ credentials: owner.credentials(), hosts: pins, devices }))))]).toString("base64url"));
+  const saved = { owner: owner.id, recipient: owner.id, context, salt: salt.toString("base64url"), key: Buffer.from(old).toString("base64url") };
+  await assert.rejects(owner.unlockFleet(undefined, undefined, { remembered: saved, installed: true }), { status: 403 });
+
+  await owner.unlockFleet(phrase, undefined, { installed: true });
+  await owner.allowFleet({ recipient: owner.id });
+  const { next } = await owner.handOver();
+  await next.allowFleet({ recipient: next.id });
+  const moved = await next.finishHandOver();
+  assert.equal(moved[owner.id], undefined);
+  assert.equal(moved[next.id].name, "First");
+  assert.equal(moved[host.id].computer, next.id);
+  assert.ok(routes.filter(r => r.device === owner.id).every(r => r.pending));
+  assert.deepEqual((await next.routes(await next.status())).map(r => r.service), ["host", "tet", "manage"]);
+  assert.equal((await host.routes(await host.status(), owner.id)).length, 3);
+  assert.notEqual(next.credentials().privateKey, owner.credentials().privateKey);
+  assert.equal(next.credentials().owner, owner.id);
 });
 
 // A directory suggestion must never grant access before confirmation, redirect Tet or revive a revoked worker.

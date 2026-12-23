@@ -199,7 +199,8 @@ async function command(method, args, transfer) {
       return checkRoutes(managed, args.routes, args.directory);
     case "routes":
       if (managed) throw new Error();
-      verified ??= args.verified;
+      // The privileged client only moves a pin to this computer's new route.
+      verified = args.verified ?? verified;
       selectedHome = verified?.tet?.routeId ?? args.tetRouteId;
       return updateRoutes(args.routes, verified, selectedHome, args.directory, args.local, args.root, args.personalHome);
     case "modelRouting": {

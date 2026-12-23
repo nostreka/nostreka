@@ -412,6 +412,7 @@ export async function connectRoutes(args) {
   if (managed || !loaded) return;
   if (usingConnect && !args.verified && args.routes.length) throw new Error("Verify the host assignments.");
   await loaded;
+  verified = args.verified ?? verified;
   selectedHome = verified?.tet?.routeId ?? args.tetRouteId;
   // An offline unlock knows nothing about the other computers' grants.
   if (args.directory || (hostRoutes && !args.local)) {

@@ -109,11 +109,11 @@ test("viewer commands overlap in order and stop at a bounded backlog", { timeout
   const service = await attach(t, connect);
   const { viewer, command } = await watch(t, service, "one");
   let sent = 0;
-  const sending = (async () => { for (let id = 1; id <= 6; id++) { await command(id); sent = id; } })();
-  await until(() => jobs.length === 4);
+  const sending = (async () => { for (let id = 1; id <= 8; id++) { await command(id); sent = id; } })();
+  await until(() => jobs.length === 6);
   await delay(20);
-  assert.deepEqual([sent, jobs.length], [4, 4]);
-  for (let i = 0; i < 6; i++) {
+  assert.deepEqual([sent, jobs.length], [6, 6]);
+  for (let i = 0; i < 8; i++) {
     await until(() => jobs[i]);
     jobs[i].finish();
     const { id, meta, bytes } = await reply(viewer);
@@ -121,7 +121,7 @@ test("viewer commands overlap in order and stop at a bounded backlog", { timeout
     assert.deepEqual(bytes, image);
   }
   await sending;
-  assert.deepEqual(jobs.map(job => job.q.command.n), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(jobs.map(job => job.q.command.n), [1, 2, 3, 4, 5, 6, 7, 8]);
 
   // A view that stops reading holds later commands back instead of losing its session.
   const large = randomBytes(9 * 1024 * 1024);
@@ -133,18 +133,18 @@ test("viewer commands overlap in order and stop at a bounded backlog", { timeout
     remaining -= chunk.length;
     if (!remaining) received.resolve();
   };
-  await command(7);
-  await until(() => jobs[6]);
-  jobs[6].finish(large);
+  await command(9);
+  await until(() => jobs[8]);
+  jobs[8].finish(large);
   await received.promise;
   await setImmediate();
   let accepted = false;
-  const held = command(8).then(() => { accepted = true; });
+  const held = command(10).then(() => { accepted = true; });
   await delay(20);
-  assert.deepEqual([accepted, jobs.length], [false, 7]);
+  assert.deepEqual([accepted, jobs.length], [false, 9]);
   assert.deepEqual((await reply(viewer)).bytes, large);
   await held;
-  await until(() => jobs.length === 8);
+  await until(() => jobs.length === 10);
   assert.equal(viewer.terminal, undefined);
 });
 

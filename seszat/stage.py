@@ -59,6 +59,11 @@ for package in packages:
         if json.loads((modules / name / 'package.json').read_text())['version'] != version:
             raise SystemExit(f'Unmatched runtime dependency {name}')
 
+# Both ends of a direct connection use this WebRTC library. See the patch for
+# why its own limits made a remote page wait.
+subprocess.run(['patch', '-p1', '--batch', '--fuzz=0', '-d', modules / 'werift',
+                '-i', Path(__file__).with_name('werift.patch').resolve()], check=True)
+
 if client:
     sys.exit(0)
 

@@ -1,6 +1,6 @@
 <?xml version='1.0' encoding='utf-8'?>
 <updates>
-  <update type="minor" appVersion="0.1a36" displayVersion="0.1a36" platformVersion="162.0.1" buildID="20261223172042">
-    <patch type="complete" URL="https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.36/nostreka-0.1a36-20261223172042-linux-x64-a697a4980497.mar" hashFunction="sha512" hashValue="a697a49804972c37cff5151ba964e0ff16193c52bc97615e30d0257077e120b9c27900176d66ce3d7738f5aa443733265e3936b3bed535226b326ccf7de2b5e6" size="156749361" />
+  <update type="minor" appVersion="0.1a37" displayVersion="0.1a37" platformVersion="162.0.1" buildID="20261223191159">
+    <patch type="complete" URL="https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.37/nostreka-0.1a37-20261223191159-linux-x64-ef2e70f3e7ff.mar" hashFunction="sha512" hashValue="ef2e70f3e7ff25908181d849e8a103e69aa6e977de2b864230994479f2a7efdaf4a30d2286899f7595cff349b42aa73ad940722da4571f64574eb1b5152c17a9" size="156770727" />
   </update>
 </updates>

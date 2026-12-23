@@ -1611,6 +1611,21 @@ bind(async (method, params) => {
       return;
     }
     case "newThread": return newConversation(nav.split ? undefined : params.spaceId);
+    case "openHandoff": {
+      if (current.handoff?.state !== "departed") throw uncertain();
+      const { environmentId, threadId } = current.handoff;
+      const route = { environmentId, threadId };
+      portal?.target(route);
+      const key = draftKey(route);
+      const content = draft();
+      if (await open(route) && view.draft === key && !current.readOnly && !active.pending && !view.pending &&
+          filled(content) && !filled(draft())) {
+        edit(content);
+        clearDraft(active.draft);
+        publish({ type: "draft", draft: content });
+      }
+      return;
+    }
     case "switchComputer": {
       const { environmentId } = params;
       if (current.mode !== "thread" || current.threadId || active.route.originRef || active.route.threadId ||

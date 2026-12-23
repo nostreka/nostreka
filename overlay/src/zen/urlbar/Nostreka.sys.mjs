@@ -1358,6 +1358,36 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return call("previewDraft", { file: selected });
     }
     case "attachTab": if (!tab) return attachPage(entry); break;
+    case "handoffOptions": return call(method, params);
+    case "openHandoff": {
+      const move = threadFor(view)?.handoff;
+      if (!tab || view.mode || view.threadTab || move?.state !== "departed") break;
+      const { environmentId, threadId } = move;
+      await call("reference", { ref: { source: "seszat", environmentId, threadId } });
+      if (!current()) return;
+      const target = hostFor(environmentId);
+      const thread = target?.threads.get(threadId);
+      if (!thread || target.denied) break;
+      const existing = openTabFor(win, target, threadId);
+      const next = existing ? viewFor(existing) : threadView(target, thread);
+      const transfer = view.sealedDraft && !view.sealedPending && !next.sealedDraft && !next.sealedPending && !thread.readOnly;
+      if (transfer) {
+        const { choice, ...content } = draft(view);
+        next.sealedDraft = protectLocal(content);
+      }
+      if (!existing) openView(win, next);
+      else {
+        if (transfer) {
+          remember(existing, next);
+          const other = sessions.get(next.id);
+          if (other?.ready) push(other, { type: "draft", draft: publicDraft(next) });
+        }
+        await focusTab(win, existing);
+      }
+      // The new tab now owns any local attachment files.
+      if (transfer) { delete view.sealedDraft; persist(entry); }
+      return;
+    }
     case "switchComputer": {
       const target = hostFor(params.environmentId);
       if (!tab || win.gBrowser.selectedTab !== tab || view.mode || view.threadId || view.threadTab || view.originRef ||
@@ -1514,6 +1544,10 @@ function receive(_, message, context) {
     reply({ value });
     if (method === "ready") {
       entry.ready = true;
+      if (view.pendingHandoff) {
+        delete view.pendingHandoff;
+        push(entry, { type: "handoff" });
+      }
       if (view.pendingComment) {
         push(entry, view.pendingComment);
         delete view.pendingComment;
@@ -3518,29 +3552,6 @@ function copyThread(environmentId, { id: threadId, title }) {
   Services.clipboard.setData(transfer, null, Ci.nsIClipboard.kGlobalClipboard);
 }
 
-function chooseHandoff(win, title, options, pl) {
-  const targets = options.flatMap(({ environmentId, label, reason, projectSelectionRequired, projectChoices }) => {
-    if (!projectSelectionRequired) return reason ? [] : [{ environmentId, label }];
-    const projects = new Map((projectChoices ?? []).map(project => [project.id, project]));
-    const target = hostFor(environmentId);
-    if (target?.ready) for (const project of target.projects.values()) {
-      if (!project.archivedAt) projects.set(project.id, project);
-    }
-    return [...projects.values()].map(project => ({ environmentId,
-      projectId: project.id, label: label + " · " + project.title + " · " + project.workspaceRoot }));
-  });
-  if (!targets.length) {
-    Services.prompt.alert(win, title, pl ? "Brak dostępnych komputerów." : "No available machines.");
-    return;
-  }
-  const selection = {};
-  const message = pl ? "Przenieś rozmowę i kod, w tym lokalne zmiany. Ta kopia będzie tylko do odczytu."
-    : "Move the conversation and code, including local changes. This copy will become read-only.";
-  if (Services.prompt.select(win, title, message, targets.map(target => target.label), selection)) {
-    const { environmentId, projectId } = targets[selection.value];
-    return { environmentId, projectId };
-  }
-}
 
 function installThreadMenu(win, locale) {
   const pl = /^pl\b|-PL$/i.test(locale);
@@ -3658,12 +3669,19 @@ function installThreadMenu(win, locale) {
       });
       if (edit && owner.threadMenu.move) action(section, pl ? "Zmień lokalizację roboczą…" : "Change working location…",
         () => chooseProject(owner, { win, tab, view }), !idle || !!settledAt);
-      if (edit && owner.threadMenu.handoff && !thread.fenced && !tied) action(section, pl ? "Kontynuuj na innym komputerze…" : "Continue on another machine…", async () => {
-        const { options } = await send("threadHandoff.options");
-        if (!writable()) return;
-        const target = chooseHandoff(win, title, options, pl);
-        if (target) await send("threadHandoff.start", target);
-      }, !idle);
+      if (edit && owner.threadMenu.handoff && !thread.fenced && !tied && !archivedAt &&
+          !catalog?.assignments?.some(a => a.helper && a.ref.threadId === threadId && a.ref.environmentId === owner.environmentId)) {
+        const reason = thread.subagentsWorking || thread.runningSubagentCount ? (pl ? "Podagenci pracują" : "Subagents are working") :
+          !idle || thread.handoffBlocked ? (pl ? "Wątek pracuje" : "Thread is busy") : "";
+        const label = pl ? "Przenieś na inny komputer" : "Move to another computer";
+        action(section, label + (reason ? " · " + reason : "…"), async () => {
+          await focusTab(win, tab);
+          if (!writable()) return;
+          const entry = sessions.get(view.id);
+          if (entry?.ready) push(entry, { type: "handoff" });
+          else view.pendingHandoff = true;
+        }, !!reason);
+      }
       separator();
     }
     const copy = action(section, pl ? "Kopiuj" : "Copy");

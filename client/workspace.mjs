@@ -3,12 +3,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { aborted } from "node:util";
 import { open as openFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { PROVIDER_SEND_TURN_MAX_FILE_BYTES, WS_METHODS } from "@seszat/contracts";
+import { managedCapabilityDenial, PROVIDER_SEND_TURN_MAX_FILE_BYTES, WS_METHODS } from "@seszat/contracts";
 import { isEnvironmentAuthorizationError } from "@seszat/sdk";
-import { readHosts, storageRoute } from "../shared/transport.mjs";
+import { readHosts, storageRoute, reconcileHandoffs } from "../shared/transport.mjs";
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, refreshModelRoutingPreview, routingPreviewKey, send } from "../shared/seszat.mjs";
 import { findFile, forkableRuns, readAsset, readAttachment, outgoing, pendingRequests, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
+import { handoffStatus } from "./hosts.mjs";
 import { answerCard, cardChoices, cardReads } from "./cards.mjs";
 import { chunkSize } from "./space-download.mjs";
 import { connectHome, followContact, spaceFileMethods, spaceFileReads, tetRequest } from "./home.mjs";
@@ -400,6 +401,11 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
   // Some cards offer choices only the host knows. Read them once per connection. A refusal is final,
   // an interrupted read repeats while the view is open.
   function withChoices(v, host, card) {
+    if (card.kind === "handoff" && host?.ready) {
+      const action = moveAction(v, host);
+      if (action?.blocked === "update") return { ...card, unavailable: "Update Nostreka AI on this computer." };
+      if (action?.blocked === "home") return { ...card, unavailable: "Tet must be online to keep this thread in its Space." };
+    }
     const read = cardReads[card.kind];
     if (!read || !host?.ready || !hasThread(v)) return card;
     const { generation } = host;
@@ -634,6 +640,24 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         freshContext: host.config?.environment.capabilities.freshContext }) : undefined };
   }
 
+  function moveAction(v, host) {
+    if (!direct(v) || !v.ref || !host?.ready || !granted(host) || v.parentThreadId || readOnly(v) ||
+        catalog?.assignments.some(a => a.helper && same(a.ref, v.ref)) ||
+        v.live.archived || v.live.error || v.contactOnly || (host.person && host.person.subject !== host.environmentOwnerSubject) ||
+        managedCapabilityDenial(host.config?.managedPolicy, "linkedEnvironments")) return;
+    const thread = v.stream?.projection()?.thread;
+    const row = host.threads.get(v.ref.threadId);
+    if (!thread || thread.id !== v.ref.threadId || !row || row.recipient || row.fenced || row.nested ||
+        thread.applicationAgent || thread.delegatedFrom || thread.workflowRun || thread.ownerSubject != null ||
+        (thread.handoff && thread.handoff.state !== "failed")) return;
+    const capabilities = host.config?.environment.capabilities;
+    return { blocked: !capabilities?.peerLinks ? "update" : row.subagentsWorking || row.runningSubagentCount ? "agents" :
+      row.handoffBlocked || v.live.running || busy(row) || v.outbox.sending || v.outbox.checking ? "working" :
+      homeConfig && (!catalog || homeOffline || listed[threadKey(v.ref)] == null) ? "home" :
+      homeConfig && currentSpace(v) !== "personal" && (!capabilities.threadHandoffReservation || !catalog.handoffs) ? "update" : undefined,
+      reservation: !!capabilities?.threadHandoffReservation };
+  }
+
   function state(v) {
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
@@ -686,6 +710,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     v.lastCommands = commandRow?.backgroundCommands;
     return {
       backgroundCommands: v.lastCommands, commandAccess: !!owner,
+      handoff: direct(v) ? handoffStatus(v.stream?.projection()?.thread.handoff) : undefined,
+      moveAction: moveAction(v, host),
       ...live, ...v.panel, inspectable: inspectable || connectedTab, workLog: inspectable ? live.workLog : undefined, canFork: owner,
       pullRequests: v.mode === "thread" && !v.threadTab ? current?.pullRequests : undefined,
       threadTabs, threadTab: v.threadTab, parentThreadId: v.parentThreadId, nativeTabs: !!native, jobThreads: jobThreads || undefined,
@@ -948,6 +974,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     // The catalog only lists the personal Space. Other Spaces use Tet's change notifications.
     personalFiles = hash(next.files ?? []);
     homeOffline = false;
+    reconcileMoves();
     const { owner, unreadEvents = [], ...metadata } = next;
     placement.clear();
     // Keep every helper in the access and search indexes. Only the default chat list uses this flag.
@@ -1205,7 +1232,17 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     }).catch(() => {});
   }
 
+  const pendingMoves = new Set();
+  function reconcileMoves() {
+    if (!home || homeOffline || !catalog?.handoffs?.length) return;
+    reconcileHandoffs(catalog.handoffs, ({ environmentId, threadId }) => {
+      const host = hosts.get(environmentId);
+      if (host?.ready && host.shellCurrent && granted(host)) return host.threads.get(threadId);
+    }, params => library("finishHandoff", "personal", params, access.signal), pendingMoves);
+  }
+
   function changed(host, updates, removed = []) {
+    reconcileMoves();
     const gone = !hosts.has(host.environmentId) || host.denied;
     if (gone || !host.ready) dropWarmForHost(host.environmentId);
     else if (removed.length) dropWarmForHost(host.environmentId, removed);
@@ -1689,7 +1726,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       push(v);
       return result;
     }
-    const row = pending();
+    const row = params.handoff && !requestId ? { kind: "handoff" } : pending();
     if (!Array.isArray(files) || !Array.isArray(questionIds) || files.length !== questionIds.length ||
         files.length > 100) fail(400, "Invalid attachments.");
     if (row.kind === "approval") {
@@ -1700,6 +1737,38 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     }
     if (["secret", "link", "handoff"].includes(row.kind)) {
       if (!host || decision || answers || files.length) fail(409, "This request changed.");
+      if (row.kind === "handoff" && !dismiss) {
+        const valid = () => {
+          check();
+          if (requestId) pending();
+          const action = moveAction(v, host);
+          if (action?.blocked === "home") fail(409, "Tet must be online to keep this thread in its Space.");
+          if (action?.blocked === "update") fail(409, "Update Nostreka AI on this computer.");
+          if (!action || (action.blocked && !requestId) || !params.environmentId) fail(409, "This thread cannot move now.");
+          return action;
+        };
+        const action = valid();
+        let reservation = !homeConfig && !native && params.handoff && params.reservation;
+        if (homeConfig && space !== "personal") {
+          if (!action.reservation || !catalog.handoffs) fail(409, "Update Nostreka AI on this computer and Tet’s computer.");
+          reservation = await library("reserve", space, { environmentId: params.environmentId, handoffFrom: v.ref }, signal);
+        }
+        if (reservation && (!action.reservation || !/^[a-f0-9]{32}$/.test(reservation.handoffId) ||
+            reservation.environmentId !== params.environmentId)) fail(409, "Update Nostreka AI on this computer.");
+        const finish = arrived => reservation && homeConfig && library("finishHandoff", "personal",
+          { ...reservation, handoffFrom: v.ref, arrived }, access.signal).catch(() => {});
+        try {
+          valid();
+          const result = await answerCard(row, threadId, { environmentId: params.environmentId, projectId: params.projectId,
+            addProject: params.addProject, handoffId: reservation?.handoffId, excludePersonalGuidance: reservation?.excludePersonalGuidance }, hosts, host);
+          if (result.state === "departed" && result.threadId === reservation?.threadId) await finish(true);
+          else if (result.state === "failed") await finish(false);
+          return handoffStatus(result);
+        } catch (error) {
+          if (error.notStarted) await finish(false);
+          throw error;
+        }
+      }
       return answerCard(withChoices(v, host, row), threadId, params, hosts, host);
     }
     if (decision || row.kind !== "question" || (dismiss && (!row.dismissible || files.length || answers)) ||
@@ -2387,6 +2456,16 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         }
         await thread().stop(v.ref.threadId);
         return;
+      case "handoffOptions": {
+        const host = online(hosts, v.environmentId);
+        const action = moveAction(v, host);
+        if (action?.blocked === "home") fail(409, "Tet must be online to keep this thread in its Space.");
+        if (action?.blocked === "update") fail(409, "Update Nostreka AI on this computer.");
+        if (!action || action.blocked || params.threadId !== v.ref.threadId) fail(409, "This thread cannot move now.");
+        const options = await cardReads.handoff(host, params.threadId);
+        ensure(v);
+        return cardChoices({ kind: "handoff", manual: true }, options, hosts, host);
+      }
       case "respond": return respond(v, params, transfer?.signal).catch(answerError);
       case "react": {
         const row = v.live.messages.find(m => m.id === params.ref?.messageId && same(m.ref, params.ref));
@@ -2433,6 +2512,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
           if (!hasThread(v)) fail(403, "Host access is unavailable.");
           return { ref: visibleFile(v, ref).ref, spaceId: space };
         }
+        const move = direct(v) && v.stream?.projection()?.thread.handoff;
+        if (move?.state === "departed" && same(ref, move) && !ref.fileId && !ref.messageId) return resolve(ref, space);
         if (catalog) return action("reference", { ref });
         if (!readable(ref)) fail(403, "Host access is unavailable.");
         const sender = !ref?.fileId && !ref?.messageId && v.live.messages.some(m => m.agentRef && same(ref, m.agentRef));

@@ -909,7 +909,12 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         return { ...work, files: conversation.jobFiles(targetThreadId, legacy, s) };
       }
       case "contact": case "contactFile": case "contactSearch": case "stopTet": return readContact(method, space, p, signal);
+      case "finishHandoff": {
+        if (!ownerRequest) fail(403, "Use your own Tet home.");
+        return lib.finishHandoff(p) ? modified(true) : false;
+      }
       case "catalog": {
+        const handoffs = ownerRequest ? lib.handoffs() : undefined;
         const refs = home.tetOnly ? [] : p.threads ?? [];
         const assignments = refs.length ? [] : lib.assignments();
         await loadThreads(hosts, refs);
@@ -952,7 +957,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           return [{ spaceId, issue: ref, title: project.visibleToOthers ? title : undefined, ...(threadIds && { threadIds }),
             ...(closed && { closed }) }];
         };
-        return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, spaces, assignments, history, files,
+        return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, spaces, handoffs, assignments, history, files,
           defaultStorageHostId: lib.spaceFiles?.getDefaultBinding().storageHostId,
           canManageStorage: ownerRequest, guidanceSync: ownerRequest && work.syncOptions()
             ? { ...work.syncOptions(), synced: assistant.hostSyncs() } : undefined,
@@ -1028,6 +1033,10 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           fail(400, "Invalid destination.");
         // Connect has its own work channel. Only the owner may reserve a fresh ID there.
         if (!ownerRequest || hosts.has(p.environmentId)) online(hosts, p.environmentId);
+        if (p.handoffFrom) {
+          if (!ownerRequest || p.archive) fail(403, "Use your own Tet home.");
+          return modified(lib.reserveHandoff(s, p.handoffFrom, p.environmentId));
+        }
         const ref = liveRef(p.environmentId, randomUUID());
         if (p.archive) {
           available(imported(p.archive) && lib.spaceOf(p.archive) === s);

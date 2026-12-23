@@ -944,3 +944,51 @@ test("a lost or locked Tet connection cannot save an edit", { timeout: 5000 }, a
   await assert.rejects(open("personal"), { status: 403 });
   assert.deepEqual(await saved("personal"), []);
 });
+
+// The accepting device can disappear before the import finishes, even for longer than the reservation lifetime.
+test("another client confirms a moved thread in its original Space", async t => {
+  const { home, tet } = guidanceHome(t);
+  const lib = createLibrary(home.db);
+  const space = lib.createSpace({ name: "Praca", seesOthers: false });
+  const source = { source: "seszat", environmentId: "laptop", threadId: "main" };
+  lib.assign(source, space.id);
+  const thread = { id: "main", title: "Main", modelSelection: { instanceId: "codex", model: "test" } };
+  const addProject = { title: "Demo", repository: "example.org/demo" };
+  const options = [{ environmentId: "office", label: "Office", projectSelectionRequired: true, addProject }];
+  const calls = [];
+  const host = { ready: true, shellCurrent: true, environmentId: "laptop", projects: [], threads: new Map([["main", thread]]),
+    config: { settings: {}, providers: [], environment: { capabilities: { peerLinks: true, threadHandoffReservation: true } } },
+    client: { async rpc(method, input) {
+      calls.push({ method, input });
+      if (method === "threadHandoff.options") return { options };
+      const [move] = lib.handoffs();
+      assert.equal(lib.spaceOf(move), space.id);
+      return { state: "departing", handoffId: input.handoffId, environmentId: input.environmentId };
+    } } };
+  const app = workspace({ hosts: new Map([["laptop", host]]), emit() {},
+    followThread(_, threadId, focus, update) {
+      setImmediate().then(() => update({ messages: [], requests: [], modelSelection: thread.modelSelection }));
+      return { threadId, stop() {}, projection: () => ({ thread }) };
+    } });
+  app.setHome(homeGrant(tet));
+  await app.refresh();
+  await app.open({ id: "desktop", ...source });
+  await setImmediate();
+  const { machines } = await app.call("desktop", "handoffOptions", { threadId: "main" });
+  assert.deepEqual(machines[0].addProject, addProject);
+  await app.call("desktop", "respond", { handoff: true, threadId: "main", environmentId: "office", addProject });
+  app.dispose();
+  const [move] = lib.handoffs();
+  assert.deepEqual(calls.at(-1), { method: "threadHandoff.start", input: { threadId: "main", environmentId: "office",
+    handoffId: move.handoffId, excludePersonalGuidance: true, addProject } });
+  assert.equal(lib.finishHandoff({ ...move, environmentId: "other", arrived: false }), false);
+  home.db.exec("UPDATE lib_handoffs SET expires=0");
+  const target = { ...host, environmentId: "office", threads: new Map([[move.threadId, { id: move.threadId, arrived: true }]]) };
+  const other = workspace({ hosts: new Map([["office", target]]), emit() {} });
+  t.after(() => other.dispose());
+  other.setHome(homeGrant(tet));
+  await other.refresh();
+  await setImmediate();
+  assert.deepEqual(lib.handoffs(), []);
+  assert.equal(lib.spaceOf(move), space.id);
+});

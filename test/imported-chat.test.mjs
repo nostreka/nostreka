@@ -460,7 +460,7 @@ test("the tab menu of a continued chat keeps the thread its home points at", () 
   }
   const ordinary = labels();
   assert.ok(ordinary.includes("Rename thread") && ordinary.includes("Settle thread"));
-  assert.deepEqual(ordinary.filter(label => !labels(archive).includes(label)), ["Continue on another machine…", "Delete"]);
+  assert.deepEqual(ordinary.filter(label => !labels(archive).includes(label)), ["Move to another computer…", "Delete"]);
 });
 
 // Catches an imported chat that stays empty on the desktop because the work host answered before the home sent its history.

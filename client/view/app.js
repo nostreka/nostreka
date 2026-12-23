@@ -5,6 +5,7 @@ import { scheduledTasksDialog } from "./scheduled-tasks-dialog.js";
 import { refreshMemory } from "./memory.js";
 import { guidanceAction } from "./guidance.js";
 import { subscribe } from "./bridge.js";
+import { openHandoff } from "./request-cards.jsx";
 import { clearAnswers } from "./requests.jsx";
 import { conversation } from "./conversation.jsx";
 import { clearFileTabs, tabTitle } from "./thread-tabs.jsx";
@@ -22,7 +23,7 @@ let main = document.querySelector("main");
 let view;
 let previous;
 let cleared = false;
-let pendingState, pendingDraft, pendingComment;
+let pendingHandoff, pendingState, pendingDraft, pendingComment;
 
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape" || event.isComposing || !(previous?.tetPopover || previous?.backToTet) ||
@@ -124,7 +125,12 @@ function render(state) {
         previous?.accessRevision !== state.accessRevision || JSON.stringify(previous?.spaces) !== JSON.stringify(state.spaces)) reset();
     else if (previous?.pageRevision !== state.pageRevision) refreshMemory();
   }
+  if (state.handoff && state.readOnly && !previous?.readOnly) view.flushDraft?.();
   view.update(state);
+  if (pendingHandoff && !state.loading) {
+    pendingHandoff = false;
+    if (state.moveAction) openHandoff(state);
+  }
   if (changed && !state.focusId) view.focus?.();
   previous = state;
   if (pendingSettings && (guidance || !state.loading)) {
@@ -159,6 +165,7 @@ subscribe(event => {
   if (cleared) return;
   if (event.type === "clear") {
     cleared = true;
+    pendingHandoff = false;
     pendingSettings = false;
     clearAnswers();
     clearFileTabs();
@@ -167,6 +174,9 @@ subscribe(event => {
     clearTimelinePositions();
     document.title = "Nostreka";
     main.append(el("p", "empty", "Access ended. Reopen this view to continue."));
+  } else if (event.type === "handoff") {
+    if (!view || previous?.loading) pendingHandoff = true;
+    else if (previous?.moveAction) openHandoff(previous);
   } else if (!view) {
     // The first push can race ready(), which also supplies the persisted draft.
     if (event.type === "guidanceSettings") pendingSettings = true;

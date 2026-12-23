@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, confirm, dialog, el, field, request, t } from "./ui.js";
+import { moveTitle, moveBlock, openHandoff } from "./request-cards.jsx";
 import { memoryTitle, showMemory } from "./memory.js";
 import { guidanceAction } from "./guidance.js";
 import { chooseSpace, showReminders } from "./spaces.js";
@@ -150,6 +151,10 @@ export function menu(state, focus, more = []) {
   if (state.helper?.matterId && !state.helper.added && !state.helper.adopted && !state.offline && !state.readOnly) {
     add(addToChatsLabel, "add", () => request("respond", { addToChats: true, matterId: state.helper.matterId,
       threadId: state.threadId, commandId: crypto.randomUUID() }));
+  }
+  if (state.moveAction && !state.helper && !state.recordKind && !state.offline) {
+    const reason = moveBlock(state);
+    add(reason ? `${moveTitle} · ${reason}` : moveTitle + "…", "panel", () => openHandoff(state), reason);
   }
   if (state.multipleHosts) {
     add(t("New thread on…", "Nowy wątek na…"), "panel", () => request("newOnComputer"));

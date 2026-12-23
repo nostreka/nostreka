@@ -1,5 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
 // Same implementation in a regular web page, the desktop broker and the operator.
+// Only a live owner shell can settle a move. An offline destination, or a stale
+// source without the newly accepted move, proves nothing about its outcome.
+export function reconcileHandoffs(reservations, lookup, finish, pending) {
+  for (const move of reservations ?? []) {
+    const { handoffId, handoffFrom, environmentId, threadId } = move;
+    const source = lookup(handoffFrom);
+    const state = source?.handoff;
+    const matches = state?.handoffId === handoffId && state.environmentId === environmentId;
+    const arrived = matches && state.state === "departed" && state.threadId === threadId || !!lookup(move)?.arrived;
+    if (!arrived) {
+      if (matches && state.state !== "failed") { pending.add(handoffId); continue; }
+      if (!source || (!matches && !pending.has(handoffId) && Date.now() < move.expires)) continue;
+    }
+    pending.delete(handoffId);
+    void finish({ handoffFrom, handoffId, environmentId, threadId, arrived }).catch(() => {});
+  }
+}
+
 // A device may reach storage even when the home cannot. Reuse the home's live
 // measurements, but always report this device's own route.
 export async function storageRoute(snapshot, hostId, name, client, signal) {

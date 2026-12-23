@@ -1189,6 +1189,40 @@ test("agent conversations require matching lineage and keep provider children re
   assert.equal((await open()).type, "clear");
 });
 
+// A subagent must not wait unseen for the person: its approval shows in the parent, and the answer reaches the subagent.
+test("a parent shows and answers its subagents' approvals", { timeout: 3000 }, async t => {
+  const environmentId = "host", answers = [];
+  const projection = { thread: { id: "child" },
+    turnItems: [{ type: "approval_request", threadId: "child", requestId: "a", requestKind: "command", prompt: "rm -r repos/app" },
+      { type: "user_input_request", threadId: "child", requestId: "q", questions: [] }],
+    runtimeRequests: [{ id: "a", status: "pending", kind: "command", responseCapability: { type: "live" } },
+      { id: "q", status: "pending", kind: "user_input", responseCapability: { type: "live" } }] };
+  const child = { id: "child", title: "Review", parentId: "parent", nested: true };
+  const host = { environmentId, ready: true, generation: 1, projects: [],
+    config: { providers: [], settings: {}, environment: { capabilities: {} } },
+    client: { threads: { getSnapshot: async id => (assert.equal(id, "child"), { projection }),
+      respondToRequest: async (id, { decision }) => { answers.push([id, decision]); } } },
+    threads: new Map([["parent", { id: "parent" }], ["child", child], ["other", { id: "other", approval: "x", parentId: "another" }]]) };
+  let update;
+  const app = workspace({ hosts: new Map([[environmentId, host]]),
+    emit(type, data) { if (type === "view") update?.resolve(data.update.state.requests); },
+    followThread: (_, threadId) => ({ threadId, stop() {}, promptSuggestion() {}, projection() {} }) });
+  t.after(() => app.dispose());
+  assert.deepEqual((await app.open({ id: "view", environmentId, threadId: "parent" })).requests, []);
+  const change = approval => {
+    const row = { ...child, approval };
+    host.threads.set("child", row);
+    update = Promise.withResolvers();
+    app.changed(host, [row]);
+    return update.promise;
+  };
+  const requests = await change("a:1");
+  assert.deepEqual(requests.map(r => [r.id, r.job, r.prompt]), [["a", "Review", "rm -r repos/app"]]);
+  await app.call("view", "respond", { threadId: "parent", requestId: "a", decision: "accept" });
+  assert.deepEqual(answers, [["child", "accept"]]);
+  assert.deepEqual(await change(undefined), []);
+});
+
 // Bulk settlement must leave protected conversations and the selected agent's parent open.
 test("Threads Clear only takes idle, read threads without a pending draft", () => {
   const { api, owner, parent, child } = sidebar();

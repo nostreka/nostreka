@@ -30,9 +30,17 @@ test("search returns partial results from the current hosts while others wake", 
   hosts.get("replaced").generation++;
   t.mock.timers.tick(1500);
   const result = await search;
-  wake.resolve();
   assert.equal(result.partial, true);
   assert.deepEqual(result.hits.map(hit => hit.ref.environmentId), ["ready"]);
+  // Repeating with `wait` includes the computer that needed longer to wake up.
+  const patient = app.searchConversations({ query: "here", wait: true }, undefined, (host, run) =>
+    host.parked ? wake.promise.then(() => run(host)) : run(host));
+  await setImmediate();
+  t.mock.timers.tick(5000);
+  hosts.get("sleeping").ready = true;
+  wake.resolve();
+  assert.deepEqual((await patient).hits.map(hit => hit.ref.environmentId).sort(), ["ready", "replaced", "sleeping"]);
+  hosts.get("sleeping").ready = false;
   hosts.delete("sleeping");
   const complete = await app.searchConversations({ query: "here" });
   assert.equal(complete.partial, false);

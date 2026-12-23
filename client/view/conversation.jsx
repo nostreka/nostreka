@@ -152,7 +152,7 @@ function Status({ state, isDocument, focus, live }) {
       readOnly ? !error && !state.loading && <p className="muted">{state.providerNative ?
         t("This subagent is read-only. Message the parent thread.", "Ten subagent jest tylko do odczytu. Napisz w wątku głównym.") :
         isDocument ? t("Read-only document", "Dokument tylko do odczytu") : t("Read-only history", "Historia tylko do odczytu")}</p> :
-        requests.length || live ? null :
+        requests.some(r => !r.childId) || live ? null :
           running ? <p className="working truncate">{label}</p> :
             state.backgroundWork && !error ? <p className="muted truncate" title={state.backgroundWork.description}>
               {t("Running in the background", "Działa w tle")}{state.backgroundWork.description && `: ${state.backgroundWork.description}`}</p> :
@@ -308,7 +308,7 @@ function Conversation({ ref, state }) {
     const folds = [target?.fold, showWork && target?.attempt].filter(Boolean);
     if (folds.length) setOpen(new Set([...open, ...folds.map(fold => fold.id)]));
   }
-  const liveWork = showWork && state.running && !offline && !requests.length && state.activity === "running" && state.activeTurn;
+  const liveWork = showWork && state.running && !offline && !requests.some(r => !r.childId) && state.activity === "running" && state.activeTurn;
   const { rows, helpers, waiting, background } = conversationContent(
     showWork ? buildTimelineRows(allRows, open, liveWork) : foldWork(allRows, open), state);
   // A result can arrive while the person is reading older messages. Keep their place

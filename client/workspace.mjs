@@ -5,7 +5,7 @@ import { open as openFile } from "node:fs/promises";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES, WS_METHODS } from "@seszat/contracts";
 import { readHosts, storageRoute } from "../shared/transport.mjs";
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, refreshModelRoutingPreview, routingPreviewKey, send } from "../shared/seszat.mjs";
-import { findFile, forkableRuns, readAsset, readAttachment, outgoing, replySelection, validPoint } from "./transcript.mjs";
+import { findFile, forkableRuns, readAsset, readAttachment, outgoing, pendingRequests, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
 import { chunkSize } from "./space-download.mjs";
 import { connectHome, followContact, spaceFileMethods, spaceFileReads, tetRequest } from "./home.mjs";
@@ -259,7 +259,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     v.choice = undefined;
   }
 
-  async function searchConversations({ spaceId = "personal", query }, cancel, useHost = (host, run) => run(host)) {
+  // A first search shows what is ready. With `wait`, a repeat gives sleeping computers time to wake up.
+  async function searchConversations({ spaceId = "personal", query, wait }, cancel, useHost = (host, run) => run(host)) {
     query = searchQuery(query);
     const signal = AbortSignal.any([access.signal, AbortSignal.timeout(12000), ...(cancel ? [cancel] : [])]);
     const currentHome = homeConfig;
@@ -303,7 +304,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       const result = await useHost(source, host => search(host, stop));
       answered.add(source);
       return result;
-    }, signal);
+    }, signal, 9000, wait ? 9000 : 1500);
     async function search(host, stop) {
       stop.throwIfAborted();
       const { environmentId, generation, catalogSynced: synced } = host;
@@ -642,7 +643,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         catalog.integrationActions?.filter(a => a.origin?.threadId === catalog.contact.threadId) : undefined,
       pageRevision: v.mode === "tet" ? catalog?.pageRevision : undefined,
       memoryRevision: memoryRevision(v), guidanceHome: guidanceHome(v),
-      requests: v.contactOnly && !catalog?.tetQuestions ? [] : live.requests,
+      requests: v.contactOnly && !catalog?.tetQuestions ? [] :
+        v.childApprovals?.length ? [...live.requests, ...v.childApprovals] : live.requests,
       mode: v.mode, section: v.section, query: v.query, accessRevision,
       watches: v.panel.watches?.filter(visible),
       jobs: v.panel.jobs?.filter(job => visible(job) && !matters?.some(m => same(m.thread, job.ref))),
@@ -845,6 +847,28 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     }
     v.stream = followThread(host, id, focus, handle, v.resume, v.parentThreadId);
     v.resume = undefined;
+  }
+
+  // The person started the parent, not its subagents, so their approvals also wait in the parent.
+  async function readChildApprovals(v, host) {
+    if (!hasThread(v)) return;
+    const children = host?.ready && granted(host) ? [...host.threads.values()].filter(row =>
+      row.parentId === v.ref.threadId && row.approval && !row.recipient) : [];
+    const key = children.map(row => row.approval).join("\n");
+    if (key === (v.childApprovalKey ?? "")) return;
+    v.childApprovalKey = key;
+    try {
+      const requests = await Promise.all(children.map(async ({ id, title }) => {
+        const { projection } = await host.client.threads.getSnapshot(id, { bounded: true });
+        return pendingRequests(projection).filter(r => r.kind === "approval").map(r => ({ ...r, childId: id, job: title }));
+      }));
+      if (!active(v) || v.childApprovalKey !== key) return;
+      v.childApprovals = requests.flat();
+      push(v);
+    } catch {
+      // The next change to a child reads them again.
+      if (v.childApprovalKey === key) v.childApprovalKey = undefined;
+    }
   }
 
   function refresh() {
@@ -1164,6 +1188,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
           void recoverSend(v);
         }
       }
+      if (!updates || !host.ready || removed.length || updates.some(row => row.parentId === v.ref?.threadId))
+        void readChildApprovals(v, host);
       if (!updates || !host.ready || removed.length || (v.mode !== "spaces" && !updates.length) ||
           updates.some(row => row.id === v.ref?.threadId && row.tabs !== v.lastTabs) ||
           v.lastSuggestion !== v.stream?.promptSuggestion()) push(v);
@@ -1242,6 +1268,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     }
     ensure(v);
     subscribe(v);
+    void readChildApprovals(v, host);
     if (v.outbox.pending) void recoverSend(v);
     return state(v);
   }
@@ -1584,8 +1611,9 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     }
     function pending() {
       check();
-      const row = v.live.requests.find(r => r.id === requestId);
-      if (!row) fail(409, "This request changed.");
+      const row = v.live.requests.find(r => r.id === requestId) ?? v.childApprovals?.find(r => r.id === requestId);
+      if (!row || (row.childId && host.threads.get(row.childId)?.parentId !== threadId))
+        fail(409, "This request changed.");
       return row;
     }
     check();
@@ -1612,7 +1640,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (row.kind === "approval") {
       if (!host || dismiss || files.length || !row.options.some(o => o.decision === decision))
         fail(409, "This approval changed.");
-      await host.client.threads.respondToRequest(threadId, { requestId, decision, feedback });
+      await host.client.threads.respondToRequest(row.childId ?? threadId, { requestId, decision, feedback });
       return;
     }
     if (decision || row.kind !== "question" || (dismiss && (!row.dismissible || files.length || answers)) ||

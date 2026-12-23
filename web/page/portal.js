@@ -159,7 +159,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
 
   // The host and the home can live on different computers. Ask each
   // current grant directly and discard replies from any replaced channel.
-  async function search({ query, spaceId, similar }, signal) {
+  async function search({ query, spaceId, similar, wait }, signal) {
     const nav = navigation();
     if (similar) {
       const home = nav.home && grants("tet").find(h => h.route.host === nav.split);
@@ -180,7 +180,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         if (error.status === 401 && host.request === request) revoke(host);
         throw error;
       }
-    }, signal);
+    }, signal, 9000, wait ? 9000 : 1500);
     signal?.throwIfAborted();
     const current = navigation();
     return searchResults(results, current, !!grants("tet").length, spaceId);
@@ -781,6 +781,17 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }, 2500);
   }
 
+  // Keeps every computer connected while someone searches. Returns the release.
+  function wake() {
+    const held = [...grants("host"), ...grants("tet")].filter(host => host.request && navigable(host.route));
+    for (const host of held) {
+      host.users++;
+      clearTimeout(host.idle);
+      if (!host.channel) void connect(host, true).catch(() => {});
+    }
+    return () => { for (const host of held) { host.users--; park(host); } };
+  }
+
   function connect(host, brief) {
     if (host.opening) return host.opening;
     const ready = Promise.withResolvers();
@@ -1136,7 +1147,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (status !== 200) throw failure(status, data.error);
     return data.value;
   }
-  return { start, post, target, leave, lockLabel, unavailable, navigation, hostLoad, guidance,
+  return { start, post, wake, target, leave, lockLabel, unavailable, navigation, hostLoad, guidance,
     replyHost, homeGrant: () => grants("tet")[0]?.route.grant, spaceOf: archive => historyRow(archive)?.spaceId,
     defaultHost: () => defaultHost(client.id, trusted),
     saveDefaultHost: environmentId => saveDefaultHost(client.id, trusted, environmentId),

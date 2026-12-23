@@ -326,7 +326,8 @@ details[open] > summary::before { transform: rotate(45deg); }
 .detail .row > bdi, .detail .row > small { flex: 1 1 180px; }
 .detail > * + *, .detail [data-id] + [data-id] { border-top: 1px solid var(--line); }
 .detail [data-id] { padding-block: 6px 12px; }
-#roster .detail summary { font-size: 13px; font-weight: 560; padding-block: 11px; justify-content: space-between; }
+#roster .detail summary { font-size: 13px; font-weight: 560; padding: 11px 0; justify-content: space-between; }
+.detail .role-switch { padding: 11px 0; }
 .detail button:not(.primary), #missingHosts button { margin: 0; padding: 5px 7px; background: transparent; border-color: transparent; }
 .detail button:not(.primary, .danger) { color: var(--blue); }
 .detail button:enabled:hover, #missingHosts button:hover { background: var(--hover); }

@@ -142,6 +142,7 @@ export function start(mark) {
     denied: t("Access was removed. Disconnect before signing in again.", "Cofnięto dostęp. Odłącz komputer przed ponownym logowaniem."),
     full: t("The shared data is too large for this Connect server.", "Udostępniane dane przekraczają limit serwera Connect."),
     upgrade: t("Update Nostreka to sync this account. Your local changes are saved.", "Zaktualizuj Nostrekę, żeby synchronizować to konto. Lokalne zmiany są zapisane."),
+    failed: t("Something went wrong with Connect. We’ll keep trying.", "Coś poszło nie tak z Connect. Będziemy próbować dalej."),
     limited: t("Connect reached a limit. Your changes stay on this computer and sync will retry.", "Osiągnięto limit Connect. Zmiany pozostaną na tym komputerze do kolejnej próby synchronizacji."),
   };
   let step = "sign-in";
@@ -214,7 +215,6 @@ export function start(mark) {
     const passphrase = confirmPhrase.value;
     const confirm = get("confirm");
     if (!passphrase.trim() || confirm.disabled) return confirmPhrase.focus();
-    confirmPhrase.value = "";
     confirm.disabled = true;
     message("confirmStatus", t("Checking…", "Sprawdzam…"));
     try {
@@ -226,7 +226,7 @@ export function start(mark) {
         ? t("Passphrase doesn’t match. Try again.", "Fraza nie pasuje. Spróbuj ponownie.")
         : t("Couldn’t check the passphrase. Check your connection and try again.",
           "Nie udało się sprawdzić frazy. Sprawdź połączenie i spróbuj ponownie."), true);
-      confirmPhrase.focus();
+      confirmPhrase.select();
     } finally {
       confirm.disabled = false;
     }
@@ -281,7 +281,9 @@ export function start(mark) {
   }
 
   const origin = Services.prefs.getStringPref("nostreka.connect.origin", "").trim();
-  get("name").value = Services.appinfo.OS === "Darwin" ? "Mac" : "Linux";
+  const system = Services.appinfo.OS === "Darwin" ? "macOS" : "Linux";
+  const hostname = Services.dns.myHostName.split(".")[0].slice(0, 60);
+  get("name").value = hostname && hostname !== "localhost" ? hostname : system;
   message("defaultOrigin", origin);
   if (!origin) {
     get("custom").querySelector("summary").hidden = true;
@@ -503,11 +505,10 @@ export function start(mark) {
     get("unlock").disabled = !id || (!!pollError && !sync.canUnlockLocal) || (setup && !pins.length);
   }
 
-  get("unlock").addEventListener("click", () => {
+  get("unlock").addEventListener("click", async () => {
     const setup = !get("fleetSetup").hidden;
     const passphrase = get("passphrase").value;
     const repeat = get("repeatPhrase").value;
-    clearPassphrase();
     if (!passphrase.trim()) return get("passphrase").focus();
     const remember = get("rememberFleet").checked;
     const hosts = [];
@@ -525,10 +526,11 @@ export function start(mark) {
       if (!hosts.length) return message("status", t("Verify at least one computer first.", "Najpierw zweryfikuj co najmniej jeden komputer."), true);
     }
     const key = fleetKey;
-    run(async () => {
+    await run(async () => {
       renderFleet();
       if (key !== fleetKey || get("unlock").disabled || sync.fleet) return;
       await (setup ? sync.setupFleet(passphrase, hosts, remember) : sync.unlockFleet(passphrase, remember));
+      clearPassphrase();
       if (remember && sync.moving) error = t("Fleet is open, but this computer isn’t fully set up yet. If you restart it now, we’ll ask for the passphrase again.",
         "Flota jest otwarta, ale konfiguracja tego komputera jeszcze trwa. Jeśli teraz uruchomisz przeglądarkę ponownie, zapytamy o frazę jeszcze raz.");
     }, setup ? t("Setting up Fleet…", "Konfiguruję Flotę…") : t("Unlocking Fleet…", "Odblokowuję Flotę…"), e => {
@@ -538,6 +540,7 @@ export function start(mark) {
       return setup ? t("Couldn’t set up Fleet. Check your computers and connection.", "Nie udało się skonfigurować Floty. Sprawdź komputery i połączenie.")
         : t("Couldn’t unlock Fleet. Check your passphrase and connection.", "Nie udało się odblokować Floty. Sprawdź frazę i połączenie.");
     });
+    if (get("passphrase").value) get("passphrase").select();
   });
   get("lock").addEventListener("click", () => {
     const locking = sync.lockFleet();
@@ -1128,6 +1131,8 @@ export function start(mark) {
     return revoke;
   }
 
+  // Only computers with one of these roles measure their load.
+  const measured = ["host", "tet", "storage"];
   function showReading({ status, meters }, sample) {
     meters.replaceChildren(t("No reading", "Brak pomiaru"));
     if (!sample) {
@@ -1503,7 +1508,8 @@ export function start(mark) {
   function deviceEditor(id, name, kind) {
     const box = element("div");
     box.className = "actions device-editor";
-    const edit = button(t("Edit name and type", "Zmień nazwę i typ"), () => {
+    box.dataset.id = id;
+    const edit = button(t("Rename", "Zmień nazwę"), () => {
       const input = element("input");
       input.type = "text";
       input.autocomplete = "off";
@@ -1552,9 +1558,10 @@ export function start(mark) {
     const active = devices.filter(d => !d.blocked);
     const known = active.filter(d => d.online !== undefined);
     const online = known.some(d => d.online);
-    const state = !active.length ? t("Blocked", "Zablokowano") : online ? "Online" :
-      known.length ? "Offline" : t("Unknown", "Brak danych");
+    // Connect tracks the presence of hosts, not of browsers.
+    const state = !active.length ? t("Blocked", "Zablokowano") : online ? "Online" : known.length ? "Offline" : "";
     const badge = element("small", state);
+    badge.hidden = !state;
     badge.className = online ? "online" : "offline";
     return badge;
   }
@@ -1581,17 +1588,16 @@ export function start(mark) {
     return remove;
   }
 
-  function deviceDetails(device, routes, editors) {
+  function deviceDetails(device, routes, editors, renamed) {
     const { id, operator, blocked, here, manager, sidebar } = device;
     const kind = device.kind ?? pairFleet.devices[id]?.kind ?? (operator ? "host" : "browser");
     const name = privateName(device);
     const roles = [deviceKinds[kind], operator && "Operator", manager && t("Manage devices", "Zarządzanie urządzeniami"),
       sidebar && t("Tab access", "Dostęp do kart"), ...(fleetHost(id)?.services ?? []).map(s => serviceNames[s])];
     const box = element("div");
-    box.dataset.id = id;
     box.append(line(info(name || deviceKinds[kind], roles.filter(Boolean).join(" · ")), deviceState([device])), element("code", id));
     if (device.unlisted) return box;
-    if (!blocked) box.append(editors.get(id) ?? deviceEditor(id, name, kind));
+    if (!blocked && id !== renamed) box.append(editors.get(id) ?? deviceEditor(id, name, kind));
     for (const route of routes) {
       if (route.device !== id && route.host !== id) continue;
       const peer = deviceName(route.device === id ? route.host : route.device);
@@ -1621,8 +1627,10 @@ export function start(mark) {
     const here = group.some(d => d.here);
     const name = names.get(group[0].id);
     const meta = fleet.devices[id];
+    const unnamed = browser && !meta?.name && !group.some(privateName);
     const roles = [
-      browser && (browser.kind === "mobile" ? deviceKinds.mobile : browserLabel),
+      unnamed ? here ? system : t("No name yet", "Jeszcze bez nazwy") :
+        browser && (browser.kind === "mobile" ? deviceKinds.mobile : browserLabel),
       services.has("host") && t("Runs agents", "Uruchamia agentów"),
       hosts.some(h => h.roles?.home) && tetHome,
       services.has("tools") && !services.has("host") && serviceNames.tools,
@@ -1636,12 +1644,18 @@ export function start(mark) {
       tag.className = "tag";
       title.firstChild.append(tag);
     }
-    const meters = element("small", t("No reading", "Brak pomiaru"));
+    const measures = hosts.some(h => h.services.some(s => measured.includes(s)));
+    const meters = element("small", measures ? t("No reading", "Brak pomiaru") : "");
     meters.className = "load";
     const kind = here ? "computer" : browser ? browser.kind || "browser" : services.has("storage") ? "storage" : "fleet";
     const details = disclosure(id, icon(kind), title, deviceState(group), meters);
     const body = element("div");
     body.className = "detail";
+    const main = group.find(d => d.id === id) ?? browser ?? group[0];
+    if (unnamed && !here) body.append(element("p", t("Connect knows only the ID of this browser. Give it a name here, or unlock Fleet there with the passphrase.",
+      "Connect zna tylko identyfikator tej przeglądarki. Nadaj jej nazwę tutaj albo odblokuj na niej Flotę frazą.")));
+    if (!main.blocked && !main.unlisted) body.append(editors.get(main.id) ??
+      deviceEditor(main.id, unnamed ? "" : name, main.kind ?? fleet.devices[main.id]?.kind ?? (main.operator ? "host" : "browser")));
     const peerNotes = new Map();
     accessRows(body, details, group, routes, names, peerNotes);
     if ((meta || browser) && !group.every(d => d.blocked)) {
@@ -1658,10 +1672,10 @@ export function start(mark) {
     }
     if (browser) browserSync(browser, body);
     const tech = disclosure("tech-" + id, technical);
-    for (const device of group) tech.append(deviceDetails(device, routes, editors));
+    for (const device of group) tech.append(deviceDetails(device, routes, editors, main.id));
     body.append(tech);
     const load = sync.services.filter(r => r.device === fleet.recipient && !r.pending &&
-      ["host", "tet", "storage"].includes(r.service) && group.some(d => d.id === r.host && !d.blocked && d.online !== false));
+      measured.includes(r.service) && group.some(d => d.id === r.host && !d.blocked && d.online !== false));
     if (load.length && !offline() && !sync.routeError) {
       const status = element("small", t("Waiting for a reading…", "Czekam na pomiar…"));
       tech.append(status);
@@ -1848,7 +1862,7 @@ export function start(mark) {
       const names = new Map(sessions.map(d => [d.id, privateName(d) || t("Session", "Sesja")]));
       for (const [id, group] of groups) {
         const name = fleet.devices[id]?.name || group.map(privateName).find(Boolean) ||
-          (group.some(d => d.operator) ? "Host" : browserLabel);
+          (group.some(d => d.operator) ? "Host" : browserLabel + " · " + id.slice(0, 6));
         for (const d of group) names.set(d.id, name);
       }
       const routes = sync.services
@@ -1969,15 +1983,28 @@ export function start(mark) {
     resume: t("Resume sync", "Wznów synchronizację"),
   };
 
+  function lastSync(kind) {
+    const at = sync.synced[kind];
+    return at ? t("Last synced: ", "Ostatnia synchronizacja: ") + new Date(at).toLocaleString(t("en", "pl"), { dateStyle: "short", timeStyle: "short" })
+      : t("No sync recorded yet", "Brak zapisanej synchronizacji");
+  }
+
   function renderSync() {
     const current = syncStep();
     const paused = current === "protected" || current === "resume";
+    const locked = current === "unlock" && sync.status === "unlock";
+    const failing = locked || (current === "pause" && (offline() || !["off", "ready", "connecting"].includes(sync.status)));
     message("syncTitle", paused ? t("Sync paused", "Synchronizacja wstrzymana")
+      : failing ? t("Sync isn’t working", "Synchronizacja nie działa")
+      : current === "pause" && !sync.working ? t("Checking sync…", "Sprawdzam synchronizację…")
       : current === "merge" ? t("Access granted", "Masz dostęp do wspólnych kart")
       : current === "pause" ? t("Tab sync is on", "Synchronizacja kart włączona")
       : t("Sync on this computer", "Synchronizacja na tym komputerze"));
     const setup = current === "unlock" && sync.needsFleetSetup;
-    message("syncHint", setup ? t("Set up Fleet before syncing tabs.", "Przed synchronizacją kart skonfiguruj Flotę.") : hints[current]);
+    message("syncHint", setup ? t("Set up Fleet before syncing tabs.", "Przed synchronizacją kart skonfiguruj Flotę.")
+      : failing ? messages[sync.status] ?? messages.offline : hints[current]);
+    get("tabsSynced").hidden = !paused && !locked && current !== "pause";
+    message("tabsSynced", t("Tabs", "Karty") + " · " + lastSync("tabs"));
     const control = get("sidebar");
     control.dataset.step = current;
     control.hidden = !labels[current];
@@ -1989,8 +2016,9 @@ export function start(mark) {
     for (const [name, label] of Object.entries(collections)) {
       const { enabled, granted, canGrant } = sync.access(name);
       get(name).checked = enabled;
+      message(name + "Synced", enabled ? lastSync(name) : "");
       get(name).disabled = current !== "pause" || offline() || !sync.fleet || !(granted || canGrant);
-      if (current === "pause" && !granted && !canGrant) unavailable.push(label);
+      if (sync.working && !granted && !canGrant) unavailable.push(label);
     }
     message("grantHint", current !== "pause" ? "" : !sync.fleet
       ? t("Unlock Fleet to manage access.", "Odblokuj Flotę, żeby zarządzać dostępem.")
@@ -2327,15 +2355,16 @@ export function start(mark) {
   });
   get("pairNow").addEventListener("click", () => {
     const key = get("credential").value.trim();
-    get("credential").value = "";
     const address = get("endpoint").value.trim();
     if (!key || !address) return message("status", t("Enter the HTTPS address and pairing key.", "Wpisz adres HTTPS i klucz parowania."), true);
     run(async () => {
       try {
         await Hosts.addHost(address, get("hostName").value, key);
         get("direct").open = false;
-        get("endpoint").value = get("hostName").value = "";
+        get("credential").value = get("endpoint").value = get("hostName").value = "";
       } catch (e) {
+        // A key works once, so a declined one is no longer worth keeping.
+        if (e.status === 401 || e.status === 403) get("credential").value = "";
         error = e.status === 401 || e.status === 403 ? t("The computer declined this key. Request a new one.", "Komputer odrzucił ten klucz. Poproś o nowy.")
           : t("Couldn’t connect. Check the HTTPS address, the key and the computer’s permissions.", "Nie udało się połączyć. Sprawdź adres HTTPS, klucz i uprawnienia komputera.");
       }
@@ -2371,9 +2400,14 @@ export function start(mark) {
     return {};
   }
 
-  let integrationKey, integrationSession;
+  const holdsSecret = root => Array.from(root.querySelectorAll('input[type="password"]')).some(field => field.value);
+  let integrationKey, integrationSession, integrationAccount;
   async function renderIntegrations() {
     const access = modelAccess();
+    const account = JSON.stringify(access);
+    // A typed secret stays while the person looks elsewhere or Tet reconnects.
+    if (access && account === integrationAccount && holdsSecret(get("integrationList"))) return;
+    integrationAccount = account;
     const focus = contextForTab()?.integrationId;
     const key = shown !== "integrations" ? null : JSON.stringify([access, focus, Hosts.catalog?.available,
       Hosts.catalog?.spaces?.map(({ id, name, archived }) => [id, name, archived])]);
@@ -2985,7 +3019,12 @@ export function start(mark) {
     },
   };
   const here = t("Applies to this computer.", "Dotyczy tego komputera.");
+  let access = "";
   function update() {
+    // Locking Fleet or signing out ends the session that the typed secrets belong to.
+    const next = signedIn() ? sync.identity.id + (sync.fleet || sync.localUnlocked ? ":unlocked" : "") : "";
+    if (!next.startsWith(access)) clearSecrets();
+    access = next;
     // Without an account, these two stay on the computer itself.
     const alone = !signedIn() && !Hosts.catalog?.homeEnvironmentId;
     for (const id of ["models", "guidance"]) get("panel-" + id).querySelector(".scope p").textContent = alone ? here : scopes[id];
@@ -3014,18 +3053,19 @@ export function start(mark) {
     update();
   }
   function clearSecrets() {
-    clearPassphrase();
-    get("credential").value = "";
-    for (const field of get("usageDetails").querySelectorAll('input[type="password"]')) field.value = "";
-    for (const field of get("integrationList").querySelectorAll('input[type="password"]')) field.value = "";
+    for (const root of [...panels, confirming]) {
+      for (const field of root.querySelectorAll('input[type="password"]')) field.value = "";
+    }
   }
   function open(panel) {
     shown = panel;
     if (panel) get("panel-" + panel).prepend(get("status"));
     get("account").open = false;
     if (!busy) error = "";
-    clearSecrets();
-    if (panel === "integrations") integrationKey = signInsKey = undefined;
+    if (panel === "integrations") {
+      signInsKey = undefined;
+      if (!holdsSecret(get("integrationList"))) integrationKey = undefined;
+    }
     if (panel === "guidance") libraryTab(false);
     if (panel === "computer" || Object.hasOwn(managedPages, panel)) refreshLocal();
     update();
@@ -3046,7 +3086,6 @@ export function start(mark) {
     if (controller.signal.aborted) return;
     clearTimeout(timer);
     if (document.hidden) {
-      clearSecrets();
       checkController?.abort();
       return;
     }

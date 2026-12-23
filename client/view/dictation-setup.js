@@ -37,8 +37,9 @@ export function dictationSetup(root, { call, signal, changed, openLink }) {
     state = next;
     picked ??= state.engine && (state.engine === "local" ? "local" : "online");
     provider ??= services[state.engine] ? state.engine : Object.keys(services).find(id => state.keys[id]) ?? "openai";
-    // A half-typed key survives the progress of a download.
-    if (!root.querySelector("input[type=password]:focus")) render();
+    // A typed key survives the progress of a download, also when the person looks elsewhere.
+    const key = root.querySelector("input[type=password]");
+    if (!key || (!key.value && key !== document.activeElement)) render();
     changed?.(state);
     if (active(state)) timer = setTimeout(() => load().catch(() => {}), 1000);
   }

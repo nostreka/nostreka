@@ -1676,6 +1676,25 @@ async function openIntegrations(id) {
   publish({ type: "integrationSettings", id });
 }
 
+function openScheduledTasks() {
+  browse(false);
+  const rowFor = (environmentId, threadId) => nav.threads.find(row => row.environmentId === environmentId &&
+    (row.threadId === threadId || row.agents?.some(agent => agent.threadId === threadId)));
+  // Refreshing every few seconds must not reconnect each computer from scratch.
+  const release = portal?.wake();
+  publish({ type: "scheduledTasks", closed: () => release?.(),
+    computers: () => nav.environments,
+    threadTitle(environmentId, threadId) {
+      const found = rowFor(environmentId, threadId);
+      return found?.threadId === threadId ? found.title : found?.agents.find(agent => agent.threadId === threadId).title;
+    },
+    openThread(environmentId, threadId) {
+      const found = rowFor(environmentId, threadId);
+      return open({ environmentId, threadId, spaceId: found?.spaceId,
+        ...(found && found.threadId !== threadId && { parentThreadId: found.threadId }) });
+    } });
+}
+
 const profile = button("", () => dialog(account,
   nav.home && button(t("Integrations", "Integracje"), () => openIntegrations(), "secondary", "spaces"),
   (nav.home || current?.guidanceTargets) && button(t("Rules & Skills", "Zasady i umiejętności"), async () => {
@@ -1684,6 +1703,7 @@ const profile = button("", () => dialog(account,
     browse(false);
     publish({ type: "guidanceSettings" });
   }, "secondary", "file"),
+  nav.environments.length > 0 && button(t("Scheduled tasks", "Zaplanowane zadania"), openScheduledTasks, "secondary", "background"),
   nav.home && button(t("Storage", "Dysk"), () => open({ mode: "spaces", section: "storage" }), "secondary", "folder"),
   ...nav.environments.map(host => el("p", "", host.name + (host.ready ? " · Online" : " · Offline"))),
   portal && Object.assign(el("a", "devices", t("Manage devices", "Zarządzaj urządzeniami")),

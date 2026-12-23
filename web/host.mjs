@@ -5,10 +5,11 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { connections } from "../client/hosts.mjs";
 import { readHostLoad } from "../client/inspection.mjs";
+import { scheduledTasks } from "../client/scheduled-tasks.mjs";
 import { spaceFileMethods } from "../client/home.mjs";
 import { workspace } from "../client/workspace.mjs";
 import { canonicalBase64 } from "../client/transcript.mjs";
-import { busy, fail, granted } from "../shared/seszat.mjs";
+import { busy, fail, granted, online } from "../shared/seszat.mjs";
 import { openMedia } from "../shared/media.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -336,6 +337,12 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     if (!authorized(client) || !granted(host)) fail(403, "Host access ended.");
     return sample;
   }
+  async function tasks(client, { environmentId = primary, ...params }, signal) {
+    if (homeOnly || !authorized(client)) fail(403, "Host access unavailable.");
+    const result = await scheduledTasks(online(pool.hosts, environmentId), params, signal);
+    if (!authorized(client)) fail(403, "Host access ended.");
+    return result;
+  }
   async function request(client, action, data, signal, transfer) {
     const { id, seen, method, params = {} } = data;
     const v = views.get(id);
@@ -371,6 +378,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     const call = (name, input) => app.call(id, name, input, transfer ?? { signal, operationId: data.operationId });
     if (homeOnly && mode === "spaces" && method === "addToChats") return call(method, params);
     if (!v.pagesOnly && method === "resolveIntegrationAction") return call(method, params);
+    if (!v.pagesOnly && method === "scheduledTasks") return tasks(v.client, params, signal);
     if (!v.pagesOnly && method === "stopListedThread") return app.stopListedThread(params);
     if (mode === "space") {
       if (!spaceFileMethods.includes(method) && !["projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder"].includes(method))
@@ -490,7 +498,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     for (const id of [...pool.hosts.keys()]) pool.detach(id, keepCache ? { keepCache: true } : undefined);
   }
   return {
-    open, request, hostLoad, resolve: app.resolve, stopListedThread: app.stopListedThread,
+    open, request, hostLoad, scheduledTasks: tasks, resolve: app.resolve, stopListedThread: app.stopListedThread,
     setStorageHost: app.setStorageHost,
     suspendStorageHost: app.suspendStorageHost,
     readSpaceFileStream(client, id, params = {}, signal) {

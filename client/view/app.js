@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createGuidance } from "./guidance-session.js";
 import { integrationDialog } from "./integration-dialog.js";
+import { scheduledTasksDialog } from "./scheduled-tasks-dialog.js";
 import { refreshMemory } from "./memory.js";
 import { guidanceAction } from "./guidance.js";
 import { subscribe } from "./bridge.js";
@@ -175,6 +176,7 @@ subscribe(event => {
   } else if (event.type === "state") receive(event.state);
   else if (event.type === "helperUnavailable") report(new Error(t("Couldn’t open this conversation.", "Nie udało się otworzyć rozmowy.")));
   else if (event.type === "integrationSettings") integrationDialog(previous.spaces, event.id);
+  else if (event.type === "scheduledTasks") scheduledTasksDialog(event);
   else if (event.type === "guidanceSettings") {
     if (!guidance && previous?.loading) pendingSettings = true;
     else openGuidance();

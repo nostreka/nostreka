@@ -56,6 +56,7 @@ function icon(kind) {
     integrations: "M9 15l6-6m-5-3 2-2a5 5 0 0 1 7 7l-2 2m-3 5-2 2a5 5 0 0 1-7-7l2-2",
     models: "M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5",
     guidance: "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",
+    scheduled: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2",
     computer: "M2 4h20v13H2zM12 17v4m-5 0h10",
     browser: "M4 5h16v12H4zM2 20h20",
     globe: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20",
@@ -81,6 +82,7 @@ window.addEventListener("DOMContentLoaded", () => {
     integrations: t("Integrations", "Integracje"),
     models: t("Models (Auto)", "Modele (Auto)"),
     guidance: t("Rules & Skills", "Zasady i umiejętności"),
+    scheduled: t("Scheduled tasks", "Zaplanowane zadania"),
     computer: t("This computer & Sync", "Ten komputer i Sync"),
   };
   document.documentElement.lang = pl ? "pl" : "en";
@@ -2653,6 +2655,32 @@ window.addEventListener("DOMContentLoaded", () => {
       } });
   }
 
+  let scheduledSession, scheduledKey;
+  async function renderScheduledTasks() {
+    if (get("panel-scheduled").hidden) {
+      scheduledSession?.controller.abort();
+      scheduledSession = null;
+      return;
+    }
+    const computers = () => Hosts.allHosts().filter(host => !host.denied)
+      .map(({ environmentId, name, ready }) => ({ environmentId, name, ready }));
+    const key = JSON.stringify(computers());
+    if (scheduledSession) {
+      if (key !== scheduledKey) scheduledSession.page?.refresh();
+      scheduledKey = key;
+      return;
+    }
+    scheduledKey = key;
+    const session = scheduledSession = { controller: new AbortController() };
+    const signal = AbortSignal.any([controller.signal, session.controller.signal]);
+    const { scheduledTasks } = await import("./scheduled-tasks.js");
+    if (signal.aborted) return;
+    session.page = scheduledTasks(get("scheduled"), { computers, signal,
+      call: (environmentId, params) => Hosts.broker("scheduledTasks", { ...params, environmentId }),
+      threadTitle: (environmentId, threadId) => Hosts.hostFor(environmentId)?.threads.get(threadId)?.title,
+      openThread: (environmentId, threadId) => Nostreka.openHostThread(win(), environmentId, threadId) });
+  }
+
   function modelChoice(label, value, options, onChange) {
     const field = element("label", label);
     const select = element("select");
@@ -3184,6 +3212,7 @@ window.addEventListener("DOMContentLoaded", () => {
     renderModels();
     renderIntegrations();
     renderLibrary();
+    renderScheduledTasks();
     const warning = error || pollError || (sync.pairingError || sync.routeError
       ? t("A host couldn’t connect. Check its address and access in Connect.", "Nie udało się połączyć z hostem. Sprawdź jego adres i dostęp w Connect.") : "");
     const local = sync.localUnlocked && t("Only local host access is unlocked. Fleet management needs Connect.",

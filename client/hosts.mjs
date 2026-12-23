@@ -14,7 +14,7 @@ import { answerText } from "./transcript.mjs";
 import { connectHost, fail, online } from "../shared/seszat.mjs";
 
 const time = value => Date.parse(value?.toJSON?.() ?? value) || 0;
-const viewer = host => host.person?.subject === host.environmentOwnerSubject ? null : host.person?.subject;
+export const viewer = host => host.person?.subject === host.environmentOwnerSubject ? null : host.person?.subject;
 
 // Outlives individual connections() pools so per-channel web workspaces and desktop
 // reconnects can resume the shell from the last applied sequence.

@@ -2510,6 +2510,13 @@ function openLinkedThread(win, host, threadId, parentThreadId) {
   return openThreadTab({ win, tab: parent, view: viewFor(parent) }, { tab: { kind: "agent", childId: threadId } });
 }
 
+export function openHostThread(win, environmentId, threadId) {
+  const owner = hostFor(environmentId);
+  const thread = owner?.threads.get(threadId);
+  if (!thread || !windows.has(win)) throw new Error("Thread unavailable");
+  return openLinkedThread(win, owner, threadId, thread.parentId);
+}
+
 async function openThread(win, owner, threadId, focusId) {
   const thread = owner?.threads.get(threadId);
   if (!owner || !windows.has(win) || !thread || thread.nested) return;

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 T3 Tools Inc. Adapted from T3 Code v0.1.16, apps/web/src/components/chat/TimelineUserMessageRow.tsx and useTallEnoughToFold.ts.
 // See seszat/T3-LICENSE.
 import { memo, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUpRightIcon, MessagesSquareIcon } from "lucide-react";
+import { ArrowUpRightIcon, CalendarClockIcon, MessagesSquareIcon } from "lucide-react";
 import tet from "../../overlay/src/zen/images/tet.svg";
 import { useMessageFold } from "../view/message-fold.jsx";
 import { openReference } from "../view/controls.jsx";
@@ -49,11 +49,13 @@ export const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBo
 });
 
 function PeerMessage({ message, links, focus, before, media, after }) {
-  const { agentRef, author, fromTet, text } = message;
+  const { agentRef, fromTet, scheduled, text } = message;
+  const author = scheduled ? t("Scheduled task", "Zadanie cykliczne") : message.author;
+  const Icon = scheduled ? CalendarClockIcon : MessagesSquareIcon;
   const fold = useMessageFold(text, links, { peer: true, focus });
   return <div data-user-message-bubble="">
     <div className="peer-author row">
-      {fromTet ? <img src={tet} alt="" width="18" height="18" /> : <MessagesSquareIcon aria-hidden />}
+      {fromTet ? <img src={tet} alt="" width="18" height="18" /> : <Icon aria-hidden />}
       {agentRef ? <button type="button" title={author} onClick={e => run(e.currentTarget, () => openReference(agentRef))}>
         <span className="truncate">{author}</span><ArrowUpRightIcon aria-hidden />
       </button> : <strong className="truncate">{author}</strong>}
@@ -70,10 +72,11 @@ function PeerMessage({ message, links, focus, before, media, after }) {
 
 export function UserTimelineRow({ message, links, focus, before, media, after, status, actions }) {
   const text = message.text?.trim();
+  const peer = message.agent || message.scheduled;
   return <>
     <MessageAuthorHeading>{message.author || t("You", "Ty")}</MessageAuthorHeading>
-    {!message.agent && media}
-    {message.agent ? <PeerMessage {...{ message, links, focus, before, media, after }} /> :
+    {!peer && media}
+    {peer ? <PeerMessage {...{ message, links, focus, before, media, after }} /> :
       (text || before || after) && <div className="body" data-user-message-bubble="" dir="auto">
         {before}
         {text && <CollapsibleUserMessageBody focus={focus}>
@@ -83,7 +86,7 @@ export function UserTimelineRow({ message, links, focus, before, media, after, s
       </div>}
     {status}
     {!message.streaming && <div className="row meta">
-      {!message.agent && <TimelineRowTimestamp createdAt={message.createdAt} />}
+      {!peer && <TimelineRowTimestamp createdAt={message.createdAt} />}
       <div className="row message-actions">
         {text && <MessageCopyButton text={message.text} />}
         {actions}

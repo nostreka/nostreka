@@ -199,7 +199,8 @@
   margin-inline-start: auto; padding: 3px 5px; gap: 4px; min-height: 30px;
   flex: none; max-width: 42%; color: var(--blue); font-size: 12px;
 }
-.helper-progress[data-state=working] { color: var(--mint); }
+.helper-progress[data-state=waiting] { color: var(--waiting); }
+.helper-progress[data-state=done] { color: var(--green); }
 .helper-progress[data-state=failed] { color: var(--danger); }
 .helper-progress[data-state=cancelled] { color: var(--muted); }
 .helper-progress svg, .consultation svg, .background-checks svg, .check-details svg { width: 14px; height: 14px; }
@@ -220,7 +221,7 @@
 .messages .fold-message, .helper-actions button {
   min-height: 32px; font-size: 12.5px; font-weight: 520; color: var(--muted); gap: 5px; padding: 4px 6px; border-radius: 7px;
 }
-.messages .fold-message { margin-inline-start: -6px; }
+.messages .fold-message { margin-inline-start: -6px; justify-self: start; }
 .helper-actions .ask, .helper-reply .fold-message { color: var(--mint); font-weight: 590; }
 .fold-message span { color: var(--muted); font-weight: 450; }
 .fold-message.compact { flex: none; }
@@ -247,7 +248,7 @@
 @container message-lane (max-width: 375px) {
   .reply-header time { display: none; }
   .reply-header:has(.helper-progress) { flex-wrap: wrap; }
-  .reply-header:has(.helper-progress) .thread-link { flex: 1; }
+  .reply-header:has(.helper-progress) .thread-link { flex: 1; justify-content: start; }
   .helper-progress { order: 1; flex-basis: 100%; max-width: none; justify-content: start; padding-inline-start: 34px; }
 }
 .consultation > button, .background-checks {
@@ -281,6 +282,8 @@
 }
 .helpers-toggle { color: var(--blue); font-size: 13px; padding: 5px 8px; flex: none; }
 .helpers-toggle strong { border-radius: 6px; padding: 3px 6px; font-size: 12px; background: var(--tint); }
+.waiting { color: var(--waiting); }
+.helpers-toggle strong.waiting, .helpers .waiting[aria-pressed=true] { background: color-mix(in srgb, var(--waiting) 12%, transparent); }
 .helpers-toggle[aria-pressed=true] { background: var(--tint); }
 .helpers { position: absolute; inset: 0; z-index: 2; background: var(--paper); }
 .helpers h2 { font-size: 18px; }
@@ -314,8 +317,11 @@
 .matter-heading { text-align: start; font-size: 13px; padding: 0; min-height: 24px; }
 .matter-heading strong { font-family: var(--heading); font-size: 14px; }
 .matter-heading [role=status] { color: var(--blue); font-size: 12px; font-weight: 550; }
+.integration[data-state=waiting] { border-color: color-mix(in srgb, var(--waiting) 55%, transparent); }
+.matter[data-state=waiting] .matter-heading [role=status] { color: var(--waiting); }
 .matter[data-state=done] .matter-heading [role=status] { color: var(--green); }
 .matter[data-state=failed] .matter-heading [role=status] { color: var(--danger); }
+.matter:is([data-state=cancelled],[data-state=declined],[data-state=expired]) .matter-heading [role=status] { color: var(--muted); }
 .matter-heading[aria-expanded=true] svg { transform: rotate(180deg); }
 .matter-log { color: var(--muted); font-size: 13px; padding-inline-start: 10px; border-inline-start: 2px solid var(--edge); }
 .matter-log > div + div { margin-top: 5px; }

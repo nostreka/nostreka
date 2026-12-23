@@ -67,7 +67,7 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
   const { group } = message;
   const active = !historical && !flags.isDocument;
   const kind = flags.isDocument ? "document-part" : group ? "participant" :
-    active && message.agent ? "peer" : message.role;
+    active && (message.agent || message.scheduled) ? "peer" : message.role;
   const canReply = active && !message.queuedRunId && message.ref?.threadId === flags.threadId;
   const save = flags.libraryAvailable && !flags.offline && !streaming;
   const writable = !flags.readOnly && !flags.offline && !streaming && !historical;
@@ -124,7 +124,7 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
     {writable && flags.canFork && message.forkRunId && <Tool icon={GitFork}
       label={t("Fork from this response", "Utwórz wątek od tej odpowiedzi")}
       action={() => request("forkThread", { messageId: message.id, runId: message.forkRunId })} />}
-    {!group && !message.agent && message.author && !["You", "Assistant"].includes(message.author) &&
+    {!group && kind !== "peer" && message.author && !["You", "Assistant"].includes(message.author) &&
       <small>{message.author}</small>}
     {historical && <Record identity={JSON.stringify(message.reactions)} render={() => oldReactions(message)} />}
     {canReact ? <Tool icon={!message.reaction && Smile}

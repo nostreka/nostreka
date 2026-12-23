@@ -23,7 +23,7 @@ export function IntegrationCard({ action, state }) {
       setReceipt(await request("resolveIntegrationAction", params));
     } finally { setSending(false); }
   }
-  return <article className="matter stack integration" data-state={status}>
+  return <article className="matter stack integration" data-state={status === "pending" ? "waiting" : status}>
     <div className="matter-heading row">
       <strong className="grow"><bdi>{name}</bdi></strong>
       <span role="status">{label}</span>
@@ -33,7 +33,7 @@ export function IntegrationCard({ action, state }) {
     {row.input && <div><small>{source}</small><p className="passage" dir="auto">{row.input.message}</p></div>}
     {result && <p dir="auto">{result}</p>}
     {status === "pending" && <div className="row wrap">
-      <small className={row.input ? "question-expiry" : "grow"}>{expiry}</small>
+      <small className="question-expiry">{expiry}</small>
       {buttons.map(({ text, params }, index) =>
         <button key={index} className={params.approve ? "primary" : "secondary"} disabled={disabled}
           onClick={e => run(e.currentTarget, () => choose(params))}>{text}</button>)}

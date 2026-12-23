@@ -107,7 +107,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
         {helpersOpen ? <><ArrowLeft aria-hidden />{t("Back to Tet", "Wróć do Teta")}</> : <>
           <MessagesSquare aria-hidden /><span>{t("Helpers", "Pomocnicy")}</span>
           {!!working && <strong role="status">{working + t(" working", " w toku")}</strong>}
-          {!!waiting && <strong role="status">{waiting + t(" waiting", " czeka")}</strong>}
+          {!!waiting && <strong className="waiting" role="status">{waiting + t(" waiting", " czeka")}</strong>}
         </>}
       </button>}
       {state.inspectable && <ProResults state={state} links={links} details={details} />}

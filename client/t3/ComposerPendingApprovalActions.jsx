@@ -4,7 +4,7 @@
 // See seszat/T3-LICENSE.
 
 import { memo, useId, useState } from "react";
-import { Ellipsis, Shield, TriangleAlert } from "lucide-react";
+import { Ellipsis, TriangleAlert } from "lucide-react";
 import { approvalTextParts } from "./Approvals";
 
 function ApprovalTextBox({ parts, detail, onClipped }) {
@@ -46,12 +46,20 @@ const ApprovalText = memo(function ApprovalText({ text, t }) {
   );
 });
 
+const optionLabels = new Map([
+  ["Approve", "Zatwierdź"], ["Allow once", "Zezwól raz"], ["Decline", "Odrzuć"], ["Deny", "Odmów"],
+  ["Always allow", "Zawsze zezwalaj"], ["Always allow this session", "Zawsze zezwalaj w tej sesji"],
+  ["Allow session", "Zezwól na tę sesję"], ["Allow for this thread", "Zezwól w tym wątku"],
+  ["Always allow in this project", "Zawsze zezwalaj w tym projekcie"],
+]);
+
 export function ComposerPendingApprovalActions({ approval, disabled, feedback, onFeedback, onRespondToApproval, t }) {
   const [more, setMore] = useState(false);
   const moreId = useId();
   // Only decisions supplied for this request are valid, including session-wide grants.
-  const primaryOptions = approval.options.filter(
-    option => option.decision === "decline" || option.decision === "accept",
+  // Providers list them in either order. The action that goes ahead always comes first.
+  const primaryOptions = ["accept", "decline"].flatMap(
+    decision => approval.options.filter(option => option.decision === decision),
   );
   const moreOptions = approval.options.filter(
     option => option.decision !== "decline" && option.decision !== "accept",
@@ -69,7 +77,7 @@ export function ComposerPendingApprovalActions({ approval, disabled, feedback, o
             feedback: canDecline && option.decision === "decline" ? feedback.trim() || undefined : undefined,
           })}>
           {option.warning && <TriangleAlert aria-hidden />}
-          <span dir="auto">{option.label}</span>
+          <span dir="auto">{t(option.label, optionLabels.get(option.label) ?? option.label)}</span>
         </button>
       </div>
     );
@@ -82,7 +90,6 @@ export function ComposerPendingApprovalActions({ approval, disabled, feedback, o
         placeholder={t("Feedback if you decline (optional)", "Powód odmowy (opcjonalnie)")}
         value={feedback} onChange={event => onFeedback(event.target.value)} />}
       <div className="approval-actions row wrap">
-        <span className="row warning"><Shield aria-hidden />{t("Waiting for approval", "Czeka na zgodę")}</span>
         {primaryOptions.map(action)}
         {moreOptions.length > 0 && <button type="button" className="secondary"
           aria-label={t("More approval options", "Więcej opcji zgody")} disabled={disabled}

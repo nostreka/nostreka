@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { sees } from "../client/view/integration.js";
+import { groupOpenThreads, sees } from "../client/view/integration.js";
 import { setImmediate } from "node:timers/promises";
 import { backgroundCommands, controlCommand } from "../client/background-commands.mjs";
 import { threadStates } from "../build/seszat/client/hosts.mjs";
@@ -44,7 +44,7 @@ function sidebar(restored = new Promise(() => {})) {
     loaded: true, usingConnect: false, verified: null, selectedHome: null, broker() {} };
   const { receive, connectRoutes } = runInNewContext(chrome("Host").match(/^async function connectRoutes\([\s\S]*?^function receive\([\s\S]*?^}/m)[0] +
     "\n({ receive, connectRoutes })", host);
-  const { threadRows, updateOffline } = runInNewContext(chrome("Conversations") + "\n({ threadRows, updateOffline })");
+  const { threadRows, updateOffline } = runInNewContext(chrome("Conversations") + "\n({ threadRows, updateOffline })", { groupOpenThreads });
   const tabs = [];
   const win = { gZenWorkspaces: { allStoredTabs: tabs }, gBrowser: { _setTabLabel(tab, label) { tab.label = label; },
     selectedBrowser: { ownerDocument: {} }, removeTab(tab) { tab.closing = true; } }, CustomEvent: class {}, dispatchEvent() {},
@@ -76,7 +76,8 @@ function sidebar(restored = new Promise(() => {})) {
   function layout() {
     tabs.filter(tab => !tab.closing).forEach(api.mark);
     updateOffline(toggle, strip, "Threads");
-    return [...threadRows(strip, parentOf, () => {})];
+    const { pinned, groups, singles, unbound } = threadRows(strip, parentOf, () => {});
+    return [...[...pinned, ...groups.flatMap(group => group.rows), ...singles].flatMap(({ row, rows, ended }) => [row, ...rows, ...ended]), ...unbound];
   }
   function restart() {
     tabs.length = 0;
@@ -642,7 +643,7 @@ test("offline SessionStore restore waits for the matching host grant and home", 
   const wrongAccount = s.add(null, { saved: JSON.stringify(other), label: "Private" });
   s.layout();
   assert.equal(wrongAccount.label, "Unavailable");
-  assert.deepEqual([parent.label, child.label, parent.marker], ["Work", "Review", undefined]);
+  assert.deepEqual([parent.label, child.label, parent.marker?.textContent], ["Work", "Review", "Personal"]);
   assert.ok(child.hasAttribute("nostreka-ended") && child.hasAttribute("nostreka-fold-hidden"));
   parent.removeAttribute("nostreka-folded");
   s.layout();
@@ -739,7 +740,7 @@ test("a missing lookup masks briefly without invalidating the last verified offl
   s.owner.ready = false;
   s.layout();
   assert.equal(task.label, "Tasks · 1");
-  assert.deepEqual([parent.label, child.label, parent.marker], ["Work", "Review", undefined]);
+  assert.deepEqual([parent.label, child.label, parent.marker?.textContent], ["Work", "Review", "Personal"]);
   s.catalog.threadSpaces[s.key] = null;
   s.layout();
   assert.equal(JSON.parse(parent.saved).lastPlacement, undefined);
@@ -918,7 +919,7 @@ test("disconnect and revocation have distinct sidebar lifetimes", t => {
     event("disconnected", false);
     delete catalog.threadSpaces[key];
     layout();
-    assert.deepEqual([parent.label, child.label, parent.marker], ["Work", "Review", undefined]);
+    assert.deepEqual([parent.label, child.label, parent.marker?.textContent], ["Work", "Review", "Personal"]);
     assert.equal(child.getAttribute("aria-description"), undefined);
     assert.equal(parent.hasAttribute("nostreka-offline-host"), false);
     if (revoke === "removed") {

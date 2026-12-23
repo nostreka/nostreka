@@ -1,6 +1,6 @@
 # Conversation hosts
 
-Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.47](https://github.com/nostreka/seszat/releases/tag/v1.2.47) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
+Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.48](https://github.com/nostreka/seszat/releases/tag/v1.2.48) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
 
 Closing the browser disconnects the client. Jobs can continue on the host. Ordinary browsing needs neither a host nor an AI account.
 
@@ -77,7 +77,7 @@ The host includes the Claude driver for ordinary conversations and jobs. Install
 
 The command puts the version this release expects under `claude/` in the engine data directory, `~/.local/share/nostreka/host` by default. Set `NOSTREKA_HOME` if your host uses another one. Only use a private directory you control. Then restart the host when no agent is working: use the command it prints for a service registered by `setup`, or choose **Disable** and then **Use this computer as a host** in **Fleet → This computer & Sync**. Until then **Providers** in the same settings tab lists Claude Code as **Needs setup**.
 
-Keep the same OS user and CLI to resume existing conversations. If you keep Claude Code's data outside `~/.claude`, set `CLAUDE_CONFIG_DIR` in [`agent.env`](#set-the-agent-environment): a host started from the desktop does not read the exports in your shell profile. The host's routing policy determines which jobs can use Claude. [Tet can talk on Claude Code too](#tet-as-a-personal-assistant). Temporary runs use a small model of the first signed-in provider unless you configure a generator.
+Keep the same OS user and CLI to resume existing conversations. If you keep Claude Code's data outside `~/.claude`, set `CLAUDE_CONFIG_DIR` in [`agent.env`](#set-the-agent-environment): a host started from the desktop does not read the exports in your shell profile. The host's routing policy determines which jobs can use Claude. [Tet can talk on Claude Code too](#tet-as-a-personal-assistant).
 
 To turn off the integration, move the `claude` directory created above outside the engine data directory while the host is stopped. Leave the CLI's own data and provider sessions in place.
 
@@ -123,7 +123,7 @@ If the connection drops while editing, keep the tab open. The browser marks pend
 
 In the installed browser, unlock Fleet and choose **Share with an agent…** in Tet’s editor. Pick the entries, computer and provider instance. That agent receives the current versions when Tet sends it a new task from this Space. **Stop sharing…** removes access for future tasks. The provider may retain content it already received.
 
-Select **Tet** above **Threads** or press `Ctrl+.` or `⌘.`. Tet starts in a popover. Press Escape, click outside it or switch tabs to dismiss it. Tet chooses a model automatically. The avatar shows when Tet is working, needs an answer, has an unread reply or is offline. When the sidebar is too narrow for a label, a new question also brings up a prompt.
+Select **Tet** above **Threads** or press `Ctrl+.` or `⌘.`. Tet starts in a popover. Press Escape, click outside it or switch tabs to dismiss it. The avatar shows when Tet is working, needs an answer, has an unread reply or is offline. When the sidebar is too narrow for a label, a new question also brings up a prompt.
 
 In the popup, choose **Open in tab** for the full view. The **…** menu has **Open in Split View**, which puts Tet beside the current page, as well as **Preview**, **Thread tabs** and **Rules & Skills**. The Tet button is the full view’s home in the sidebar. It lights up when Tet is selected. Tet’s face shows whether it is idle, thinking, working, waiting for you or offline, and the label beside it names the kind of work, such as **Calendar** or **Files**. Use it or the shortcut to return to Tet’s tab set and focus the composer, even in a split. Zen still shows the split as a group and includes Tet in normal tab switching. Search results and attention prompts use the same view.
 
@@ -392,7 +392,7 @@ docker run --rm --init --read-only --tmpfs /tmp --mount type=volume,source=nostr
 
 The entry point is the same `nostreka-ai` CLI. Choose the appropriate `serve` command above. Keep one writer per volume. Persist `/data` (home, host state and provider settings) and mount work directories separately for agents. The process runs as UID/GID 1000. Allow writes to the state and temporary directories. The operator manages startup and image replacement after work finishes. Skip `setup` and `update` inside the container.
 
-Supply provider tools separately, for example a read-only mount with `/opt/provider/bin/codex`. For a custom proxy, configure `/data/.codex/config.toml` and `/data/host/userdata/settings.json` as below. Use an address reachable from the container. Loopback refers to the container itself. Inject credentials at runtime only. The local launcher clears `SESZAT_*`, `T3CODE_*` and `VITE_DEV_SERVER_URL`. Use a separate variable for Codex’s `env_key`. The text generator needs its own protected settings. Environment variables can be visible to child processes and the container operator.
+Supply provider tools separately, for example a read-only mount with `/opt/provider/bin/codex`. For a custom proxy, configure `/data/.codex/config.toml` and `/data/host/userdata/settings.json` as below. Use an address reachable from the container. Loopback refers to the container itself. Inject credentials at runtime only. The local launcher clears `SESZAT_*`, `T3CODE_*` and `VITE_DEV_SERVER_URL`. Use a separate variable for Codex’s `env_key`. Environment variables can be visible to child processes and the container operator.
 
 ### Tet as a personal assistant
 
@@ -408,7 +408,7 @@ Tet uses your ordinary Codex sign-in and configuration. If your Codex home has a
 
 **On Claude Code**, Tet needs the [local installation](#use-a-local-claude-code-installation) and your ordinary sign-in, also when it lives in Claude's `settings.json`. Its turns have no shell and no file tools and leave out your `CLAUDE.md`, hooks, plugins, skills and other MCP servers. Claude Code saves no transcript of them. After a restart or an idle hour, the home gives Tet the recent conversation again.
 
-A new Tet conversation starts on the provider your new threads use. An existing one keeps its model.
+Tet uses one model for everything: the conversation, memory, ideas, answers from history, microagents and background checks. Choose it under **Tet’s model**: in the desktop app in **Settings → Models (Auto)**, on the web in Tet under **⋯** → **Watches**, on the phone in **Settings**. **Automatic** takes the model your new threads start on. If that one cannot run Tet, it takes the default model of the first signed-in Codex or Claude Code provider. A change applies from your next message, and the home gives the new model the recent conversation. If the model you chose is no longer available, Tet says so and names the setting. It never switches on its own.
 
 Reserve a separate Codex instance for Tet if Codex keeps your sign-in in the system keyring and your Codex home has a global `AGENTS.md`, or if Tet should use another account. Create a separate, writable `CODEX_HOME` directory for it and sign in there. While the host is stopped, add this entry inside `providerInstances` in the engine's local `userdata/settings.json`. Replace the example path with the absolute path of the separate profile. Add `config.binaryPath` only if the service does not find a suitable `codex` on its `PATH`.
 
@@ -426,7 +426,7 @@ Reserve a separate Codex instance for Tet if Codex keeps your sign-in in the sys
 }
 ```
 
-After restart, Tet selects a model from the reserved instances on the next message, including in an existing contact. If all reserved instances are disabled or unavailable, the message fails without using your coding profile. Restore a compatible instance and send again. Ordinary conversations and delegated work exclude reserved instances. The upgrade keeps conversations and files. It does not create a profile, copy a login or move a running turn. Configure each host locally.
+After restart, Tet offers and uses only the reserved instances, from the next message, including in an existing contact. If all reserved instances are disabled or unavailable, the message fails without using your coding profile. Restore a compatible instance and send again. Ordinary conversations and delegated work exclude reserved instances. The upgrade keeps conversations and files. It does not create a profile, copy a login or move a running turn. Configure each host locally.
 
 Tet can search the public web and read public pages during a reply. It cites the sources it uses. Signed-in browsing, shell commands, file operations and image production run in jobs.
 
@@ -434,7 +434,7 @@ Choose an option in the conversation to answer Tet. Pending questions and the cu
 
 When Tet is waiting for a live answer, attach plain UTF-8 text files up to 32 KiB in total. Tet receives their text. If a file is unsupported, the question stays open. Files remain available on the answer in the conversation.
 
-To use one approved proxy for both routes, it must support the Responses API for Codex and Chat Completions with structured output for tool-free work. Select a model available to this person on each route. For web search, the proxy must also forward Codex's search endpoint, `/alpha/search` under `base_url`. Most current models search only through that endpoint, and Codex calls it for a proxy only with `supports_standalone_web_search`. Without it, Tet has no web search and hands lookups to a job. For example, merge these fields into `config.toml` in the Codex home used by Tet (`config.homePath` in the example above).
+To run Tet through a proxy on Codex, the proxy must support the Responses API. For web search, it must also forward Codex's search endpoint, `/alpha/search` under `base_url`. Most current models search only through that endpoint, and Codex calls it for a proxy only with `supports_standalone_web_search`. Without it, Tet has no web search and hands lookups to a job. For example, merge these fields into `config.toml` in the Codex home used by Tet (`config.homePath` in the example above).
 
 ```toml
 model_provider = "cliproxyapi"
@@ -448,22 +448,7 @@ supports_standalone_web_search = true
 env_key = "CLIPROXY_API_KEY"
 ```
 
-Tool-free work (`server.runEphemeral`) covers memory, ideas, answers from history and microagents. By default it runs on a small model of the first signed-in Codex or Claude Code provider on the host. To send it to a proxy instead, merge the following fields into `$NOSTREKA_HOME/userdata/settings.json` while the host is stopped. Preserve the other providers and settings.
-
-```json
-{
-  "textGenerators": {
-    "small": {
-      "kind": "openaiCompatible",
-      "baseUrl": "https://proxy.example.org/v1",
-      "enabled": true
-    }
-  },
-  "ephemeralModelSelection": { "instanceId": "small", "model": "gpt-5.5" }
-}
-```
-
-For an authenticated proxy, supply the variable named by `env_key` to Codex and set `textGenerators.small.apiKey` privately in the host's protected settings. The generator does not read Codex credentials. For an unauthenticated loopback test, omit `env_key`. Tet uses the host's routes and has no separate credentials or fallback endpoint.
+For an authenticated proxy, supply the variable named by `env_key` to Codex. For an unauthenticated loopback test, omit `env_key`. Tet uses the host's providers and has no separate credentials or fallback endpoint.
 
 To ask another person through Tet, [connect your two homes](connect/OWNER.md#connect-two-peoples-tets). Your Tet can track an outgoing question by message ID with `person_request` and send an authorized reply with `answer_person`.
 
@@ -517,11 +502,11 @@ Ask Tet for a fixed reminder once or on selected weekdays at a local time, for e
 
 Ask Tet for a recurring task when something has to be checked or prepared each time, for example “every morning at 8 check X and tell me what changed”. At the agreed time the home starts a helper on a ready work host with the saved instructions, the results of the last runs, your replies to them and what it finds in your history for the questions Tet saved with the task. The result arrives as the helper’s card. Ask to hear only about news and a run with nothing to tell stays silent. A task starts during quiet hours without a sound, and your phone rings only if you agreed to it. While no work host is ready the task waits, Tet says so once after half an hour, and a newer run replaces one that has not started. Tasks of an archived Space wait until you restore it. Mail, payments, purchases and forms still need your approval. In Watches you can read and edit the instructions, pause the task or choose **Do it now**.
 
-Tet uses temporary models in the background for memory pages, ideas, the release helper writer and agreed monitors. This is on by default. Switch **Background work**, **Memory** or **Ideas** off under **Watches**, on the phone under **Reminders**. The choice applies at once and replaces the configuration, where `allowBackgroundInference` set to `false` makes background work start switched off. Agreed monitors wait while background work is off and continue within an hour after you switch it on. Reminders, recurring tasks and running work are unaffected.
+Tet also uses [its model](#tet-as-a-personal-assistant) in the background, for memory pages, ideas, the release helper writer and agreed monitors. This is on by default. Switch **Background work**, **Memory** or **Ideas** off under **Watches**, on the phone under **Reminders**. The choice applies at once and replaces the configuration, where `allowBackgroundInference` set to `false` makes background work start switched off. Agreed monitors wait while background work is off and continue within an hour after you switch it on. Reminders, recurring tasks and running work are unaffected.
 
 While memory is off, Tet neither updates its pages nor reads them, and you can still open and remove the saved entries. What you write in that time stays out of the pages after you switch memory on again. It remains in searchable history.
 
-For memory, the home sends your own messages and matter statuses from Spaces readable by Personal to the model for tool-free work. The first pass includes imported conversations. A separate reader maintains two short pages in the home database. “O tobie” holds stable context and “Co u ciebie” covers current plans and questions. Tet reads the pages automatically. The reader runs overnight from 03:00 local time, after imports and when it recognizes a correction or a request to remember in Polish or English. Other phrasings wait for the nightly pass. What you said or confirmed stays until you change or retract it or its date passes. On a full page the reader merges entries or drops ones you did not ask for; an entry you asked for stays even past the page's size until the reader merges it. If the reader's answer for one message is unusable, that message is read again later and the others go ahead. Hiding a Space or forgetting a conversation removes its claims before the next session.
+For memory, the home sends your own messages and matter statuses from Spaces readable by Personal to Tet's model. The first pass includes imported conversations. A separate reader maintains two short pages in the home database. “O tobie” holds stable context and “Co u ciebie” covers current plans and questions. Tet reads the pages automatically. The reader runs overnight from 03:00 local time, after imports and when it recognizes a correction or a request to remember in Polish or English. Other phrasings wait for the nightly pass. What you said or confirmed stays until you change or retract it or its date passes. On a full page the reader merges entries or drops ones you did not ask for; an entry you asked for stays even past the page's size until the reader merges it. If the reader's answer for one message is unusable, that message is read again later and the others go ahead. Hiding a Space or forgetting a conversation removes its claims before the next session.
 
 #### Space helpers
 

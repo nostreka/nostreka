@@ -25,7 +25,7 @@ test("Tet lists, quotes and searches only the current person's threads", async (
     const prompts = [], searched = [], reads = [];
     const home = { environmentId, ready: true, name: "Host", environmentOwnerSubject: "owner",
       person: { subject: own.id, expiresAt: new Date(Date.now() + 60000).toISOString() },
-      config: { environment: { capabilities: { scopedThreadSearch: true, ephemeralGeneration: true } } },
+      model: { async current() {} }, config: { environment: { capabilities: { scopedThreadSearch: true, ephemeralGeneration: true } } },
       client: {
         rpc(_, { prompt, outputSchema }) {
           prompts.push(prompt);

@@ -2,6 +2,7 @@
 import { button, confirm, date, dialog, el, field, icon, openSpaceButton, report, request, reset, t, tool } from "./ui.js";
 import { storageTitle, storageView } from "./storage.js";
 import { note, result } from "./content.js";
+import { tetModel } from "./tet-model.js";
 
 function names(spaces) {
   return spaces.map(s => s.name).join(", ");
@@ -302,8 +303,8 @@ function backgroundSettings(settings) {
   }
   const section = el("section", "item",
     toggle("work", t("Background work", "Praca w tle"),
-      t("Memory, ideas and the checks you ask for run on a small model, also when you’re away. This uses some of your model limit. Reminders and recurring tasks always work.",
-        "Pamięć, pomysły i sprawdzanie tego, o co prosisz, działają na małym modelu także wtedy, gdy nie rozmawiacie. Zużywa to trochę limitu modeli. Przypomnienia i zadania cykliczne działają zawsze.")),
+      t("Memory, ideas and the checks you ask for run on Tet’s model, also when you’re away. This uses some of your model limit. Reminders and recurring tasks always work.",
+        "Pamięć, pomysły i sprawdzanie tego, o co prosisz, działają na modelu Teta także wtedy, gdy nie rozmawiacie. Zużywa to trochę limitu modeli. Przypomnienia i zadania cykliczne działają zawsze.")),
     toggle("memory", t("Memory", "Pamięć"),
       t("Tet keeps short notes about you and uses them in conversation. What you write while this is off stays out of them.",
         "Tet prowadzi krótkie notatki o Tobie i korzysta z nich w rozmowie. To, co napiszesz przy wyłączonej pamięci, do nich nie trafi.")),
@@ -317,8 +318,11 @@ function backgroundSettings(settings) {
 
 // A home that predates a setting simply shows no section for it.
 async function settingsSections() {
-  const [hours, background] = await Promise.all(["quietHours", "backgroundSettings"].map(name => request(name).catch(() => null)));
-  return [...(hours?.start ? [quietHours(hours)] : []), ...(typeof background?.work === "boolean" ? [backgroundSettings(background)] : [])];
+  // The desktop app keeps the model on its Settings page.
+  const web = !document.documentElement.hasAttribute("data-desktop");
+  const [hours, background, model] = await Promise.all(["quietHours", "backgroundSettings", web && "tetModel"]
+    .map(name => name && request(name).catch(() => null)));
+  return [...(model?.providers ? [tetModel(model, choice => request("tetModel", { choice }))] : []), ...(hours?.start ? [quietHours(hours)] : []), ...(typeof background?.work === "boolean" ? [backgroundSettings(background)] : [])];
 }
 
 export async function showReminders() {

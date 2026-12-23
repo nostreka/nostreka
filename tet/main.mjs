@@ -132,7 +132,7 @@ async function main(path) {
         operatorHome: socket && config.tetOnly ? resolve(tetDir, "../../..") : undefined,
         // The native contact also manages Fleet routing. Web contacts cannot forward these calls.
         request: (input, signal) => request(input, signal, ["catalog", "reserve", "sendTet", "respondTet", "searchSettings", "memoryPages", "contactMemory",
-          "integrations", "resolveIntegrationAction", "panel", "helper",
+          "backgroundSettings", "tetModel", "integrations", "resolveIntegrationAction", "panel", "helper",
           "routingSettings", "updateModelRouting", "resetModelRouting", "resolveGuidanceProposal", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder"].includes(input.method)),
         guidance: (input, signal) => request(input, signal, true),
       };

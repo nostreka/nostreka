@@ -25,6 +25,7 @@ import {
   migrateLegacyLocalGuidance,
 } from "../shared/owner-library.mjs";
 import { createSkills, evaluateAgentGuidanceEdit, role } from "./skills.mjs";
+import { sameModel } from "./model.mjs";
 import { historySource } from "./observer.mjs";
 import { parseCall, tools } from "./tools.mjs";
 
@@ -201,6 +202,23 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     if (!state.invalidationDigest) return;
     writeSession({ ...state, forceFresh: (state.forceFresh || 0) + 1 });
   }
+  // The conversation keeps a model of its own. This is Tet's current one when the conversation still has another.
+  async function newModel(threadId) {
+    const model = await home.model.current();
+    if (!model) return;
+    const { projection } = await home.client.threads.getSnapshot(threadId, { bounded: true });
+    if (sameModel(projection.thread.modelSelection, model)) return;
+    // The new model starts from the recent conversation the home gives it.
+    invalidateSession();
+    return model;
+  }
+
+  // Events and answers cannot carry a model. While a turn still runs on the previous one, the next message switches.
+  async function followModel(threadId) {
+    const model = await newModel(threadId);
+    if (model) await home.client.threads.setModelSelection(threadId, model).catch(() => {});
+  }
+
   function recordReadThreads(refs, messageId) {
     const added = {};
     const contact = conversation.contact();
@@ -385,6 +403,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     return conversation.deliver(s, agentId, signal, async ref => {
       check(s, ref, signal);
       await agent.bind(ref.threadId);
+      await followModel(ref.threadId);
       const fresh = await shouldStartFresh(s, ref, { signal });
       const history = await recent(s, event.kind === "idea");
       check(s, ref, signal);
@@ -1843,7 +1862,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       changed?.();
       return { result, ...this.guidance(s) };
     },
-    deliver, people, pages, prepare, shouldStartFresh, dispatchTurn, invalidateSession, recordReadThreads,
+    deliver, people, pages, prepare, newModel, followModel, shouldStartFresh, dispatchTurn, invalidateSession, recordReadThreads,
     background: { ...matters, ensureReleaseDestination, deliverRelease },
     backgroundWork,
     // The person's switches. Memory and ideas keep their own choice while background work is off.

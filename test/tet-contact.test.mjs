@@ -6,7 +6,7 @@ import test from "node:test";
 import { remote, serveRemote } from "../build/seszat/shared/remote.mjs";
 import { createAssistant } from "../build/seszat/tet/assistant.mjs";
 import { createCatalog } from "../build/seszat/tet/catalog.mjs";
-import { contactPresence } from "../build/seszat/tet/presence.mjs";
+import { contactPresence, followPresence } from "../build/seszat/tet/presence.mjs";
 import { createContactReader } from "../build/seszat/tet/contact.mjs";
 import { createConversations } from "../build/seszat/tet/conversations.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
@@ -424,4 +424,23 @@ test("the avatar shows only what Tet's own turn is doing", () => {
   assert.equal(show([run], tool("ask_memory", {})).topic, "🧠");
   assert.equal(show([run], tool("read_integration", { integration: "work", tool: "list_events" })).topic, "📅");
   assert.deepEqual(show([{ ...run, status: "failed" }], tool("ask_memory", {})), { running: false, failed: "run" });
+});
+
+// A question asked while the turn streams changed nothing in this value, so no client read the catalog until something else did.
+test("a question and its answer are announced at once, also during a stream of changes", async t => {
+  const thread = { id: "tet" }, seen = [];
+  const requests = [[], ["pending"], ["pending"], ["resolved"], ["resolved"]];
+  const home = { ready: true, generation: 1, capabilities: {}, client: { threads: { async *subscribe(_, { signal }) {
+    for (const [index, statuses] of requests.entries()) {
+      yield { state: { projection: { thread, turnItems: [{ type: "web_search", threadId: "tet", runId: "run", status: index % 2 ? "running" : "completed" }],
+        runs: [{ id: "run", threadId: "tet", status: "running" }], runtimeRequests: statuses.map(status => ({ status })) } } };
+    }
+    await new Promise(resolve => signal.addEventListener("abort", resolve));
+  } } } };
+  const presence = followPresence({ home, contact: () => ({ threadId: "tet" }), settle: 60_000,
+    onChange: () => seen.push(!!presence.value.waiting) });
+  t.after(() => presence.close());
+  presence.sync();
+  for (let i = 0; i < 50 && seen.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(seen, [true, false]);
 });

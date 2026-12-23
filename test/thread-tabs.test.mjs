@@ -1011,7 +1011,7 @@ function mediaStream(overrides) {
   const source = readFileSync(new URL("../client/view/thread-media-stream.js", import.meta.url), "utf8");
   return runInNewContext(source.replace(/^import .*$/gm, "").replace("export ", "") + "\nstream", {
     t: text => text, window: Object.assign(new EventTarget(), { devicePixelRatio: 1 }),
-    ResizeObserver: class { observe() {} disconnect() {} }, clearTimeout, Blob,
+    ResizeObserver: class { observe() {} disconnect() {} }, clearTimeout, Blob, navigator: { languages: ["pl"] },
     call: async () => ({ id: "viewer", pipelined: true }),
     ...overrides,
   });

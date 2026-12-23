@@ -106,7 +106,7 @@ export function stream(threadId, tab, canvas, handlers) {
     socketSize = tab.kind === "preview" ? size() : undefined;
     const render = viewer ? "gecko-v1" : undefined;
     ({ id, pipelined } = await call("threadMediaOpen", { threadId, tab, size: socketSize, render,
-      languages: [...(navigator.languages ?? [])] }));
+      languages: navigator.languages }));
     if (stopped) return drop();
     // Capture limits are fixed at socket open. Reopen a watch after a substantial
     // resize, but never interrupt control (especially private sign-in) to do so.

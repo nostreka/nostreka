@@ -81,7 +81,7 @@ test("a thread Tet looks after keeps its Space and its matter", async () => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000), lib = createLibrary(db);
   const matters = createMatters(db, { home: { ready: true }, changed() {}, now: () => 0, updateWake: () => new Date(60000).toISOString(), allowed: () => true,
-    recent: () => ({}), jobResult: () => ({ status: "idle" }), jobInSpace: (s, ref) => lib.spaceOf(ref) === s, keep: lib.keep });
+    recent: () => ({}), jobResult: () => ({ status: "idle" }), jobInSpace: lib.canRead, keep: lib.keep });
   const adopt = (ref, register = () => ({ title: "Plan", agent: "Codex", messageId: null })) =>
     matters.adopt(lib.spaceOf(ref), { messageId: "asked" }, ref, "Worker", false, signal, register);
   const [work, home] = ["Work", "Home"].map(name => lib.createSpace({ name }));
@@ -91,9 +91,16 @@ test("a thread Tet looks after keeps its Space and its matter", async () => {
   const { id } = await adopt(thread("plan"));
   for (const { id: parentId } of [work, home]) {
     lib.updateSpace("kata-shop", { parentId });
-    matters.joinSpaces();
     assert.equal(lib.spaceOf(thread("plan")), work.id);
-    assert.equal(matters.read(work.id, id).id, id);
+    assert.equal(matters.read("kata-shop", id).id, id);
+  }
+  // The person moves the thread itself. Tet goes on where the matter's Space can see it.
+  const hidden = lib.createSpace({ name: "Hidden", visibleToOthers: false });
+  for (const [to, reachable] of [["personal", true], [hidden.id, false], [home.id, true]]) {
+    lib.move(thread("plan"), to, { commit: true });
+    assert.deepEqual(matters.list("kata-shop").map(matter => matter.id), reachable ? [id] : []);
+    if (reachable) assert.equal(matters.read("kata-shop", id).id, id);
+    else assert.throws(() => matters.read("kata-shop", id), { status: 404 });
   }
   // The archived part of a conversation goes wherever the live part goes.
   const archived = { source: "backup", environmentId: "work", threadId: "before" };
@@ -196,7 +203,7 @@ test("placement never makes a thread easier to find", () => {
 // reaches a live thread through that home in any other way.
 test("the owner moves a thread on another computer from any device", async () => {
   using db = new DatabaseSync(":memory:");
-  const rows = [{ id: "plan", title: "Plan" }, { id: "busy", activeRunId: "run" }, { id: "child", lineage: { relationshipToParent: "subagent", parentThreadId: "plan" } }];
+  const rows = [{ id: "plan", title: "Plan" }, { id: "busy", activeRunId: "run" }, { id: "background", busy: true }, { id: "child", lineage: { relationshipToParent: "subagent", parentThreadId: "plan" } }];
   const work = { environmentId: "work", ready: true, config: {}, client: { threads: { list: async () => rows } } };
   const readers = new Map([["work", work]]);
   const lib = createLibrary(db, sourceThread.bind(null, readers)), catalog = createCatalog(lib, new Map([["home", {}]]), readers);
@@ -214,13 +221,18 @@ test("the owner moves a thread on another computer from any device", async () =>
   assert.equal(lib.spaceOf(thread("plan")), first);
   assert.equal(lib.unplaced(thread("plan")), false);
   assert.deepEqual(asked[0].ref, thread("plan"));
-  await assert.rejects(move(thread("busy"), "personal", first), { status: 409 });
+  for (const id of ["busy", "background"]) await assert.rejects(move(thread(id), "personal", first), { status: 409 });
   await assert.rejects(move(thread("child"), first, second), { status: 409 });
   await assert.rejects(move(thread("gone"), "personal", first), { status: 404 });
   // A copy on its way to another computer goes along.
   const { handoffId: _, ...copy } = lib.reserveHandoff(first, thread("plan"), "laptop");
   // The computer sleeps. Its thread still belongs where the person says.
   work.ready = false;
+  const apart = lib.createSpace({ name: "Apart", seesOthers: false }).id;
+  db.prepare("INSERT INTO lib_revisions(id,revisionId,spaceId,data) VALUES ('letter','letter-1',?,?)")
+    .run(first, JSON.stringify({ id: "letter", name: "Letter", refs: [{ ...thread("plan"), messageId: "sent" }] }));
+  const { data: { value: { unavailable } } } = await device.request({ method: "previewMove", spaceId: first, params: { ref: thread("plan"), to: apart } });
+  assert.deepEqual(unavailable, ["Letter"]);
   await move(thread("plan"), first, second);
   await move(thread("never seen"), "personal", second);
   assert.deepEqual([thread("plan"), copy, thread("never seen")].map(ref => lib.spaceOf(ref)), [second, second, second]);

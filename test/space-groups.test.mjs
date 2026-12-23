@@ -236,6 +236,16 @@ test("dissolving a folded split clears hidden pages and TabSelect skips unnecess
   assert.equal(t1.hasAttribute("nostreka-space-hidden"), true, "folded thread stays hidden");
   assert.equal(pageTab.hasAttribute("nostreka-space-hidden"), false, "ordinary tab loses stale hidden attr");
 
+  // Splitting them again while Nostreka stays folded hides both.
+  t1.remove(); pageTab.remove();
+  split.append(t1, pageTab);
+  strip.prepend(split);
+  observers[0]([{ target: strip }]);
+  assert.deepEqual([split, t1, pageTab].map(tab => tab.hasAttribute("nostreka-space-hidden")), [true, true, true]);
+  split.remove();
+  strip.append(t1, pageTab);
+  observers[0]([{ target: strip }]);
+
   // TabSelect between two visible tabs: updateClear runs once (not twice), layout is skipped, heading active updates.
   groupLookups = 0; clearChecks = 0; invalidated = 0;
   activeSpace = "nostreka";

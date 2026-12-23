@@ -521,7 +521,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
       row.removeAttribute("nostreka-family");
       row.removeAttribute("nostreka-family-end");
       row.removeAttribute("nostreka-nested");
-      if (setSpaceHidden(row, false)) changed = true;
+      if (!hiddenNodes.has(row) && setSpaceHidden(row, false)) changed = true;
       if (row.hasAttribute("nostreka-show-space")) {
         row.removeAttribute("nostreka-show-space");
         syncTooltip?.(row);

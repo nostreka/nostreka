@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { pendingRequests } from "../client/transcript.mjs";
 import { fail, liveRef } from "../shared/seszat.mjs";
+import { sees } from "../shared/spaces.mjs";
 import { listThreads, listed, loadThreads, ownsThread } from "./lineage.mjs";
 import { personMessage } from "./jobs.mjs";
 
@@ -86,7 +87,8 @@ export function agentThreads({ readers, work, lib, conversation, matters }) {
         const { host, ref } = entry;
         if (host.lineage.parents.get(ref.threadId) !== false || (status && entry.status !== status)) continue;
         const matter = known.get(ref.threadId);
-        if (matter && (!matter.added || matter.spaceId !== lib.spaceOf(ref))) continue;
+        if (matter && (!matter.added || !lib.canRead(matter.spaceId, ref) ||
+          !sees(lib.space(s), lib.space(matter.spaceId)))) continue;
         rows.push({ ...entry, matterId: matter?.id });
       }
     }

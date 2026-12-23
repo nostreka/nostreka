@@ -492,7 +492,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     }, signal, 3000);
     const current = batch.values.filter(({ id, host, generation }) =>
       hosts.get(id) === host && host.ready && granted(host) && host.generation === generation);
-    return { jobs: current.flatMap(group => group.jobs).filter(item => lib.spaceOf(item.ref) === s),
+    return { jobs: current.flatMap(group => group.jobs).filter(item => lib.canRead(s, item.ref)),
       partial: current.length !== groups.size };
   }
 
@@ -506,7 +506,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       const written = await writtenMessage(host, ref.threadId, commandId, signal);
       if (written || lookup) return written;
       const attachments = await outgoing(files, host, signal);
-      available(lib.spaceOf(ref) === s);
+      available(lib.canRead(s, ref));
       const result = await writeWork(host, ref.threadId, { text, attachments, commandId, report: report === true, signal });
       changed();
       return result;
@@ -514,7 +514,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const { messageId } = available(sql.get`SELECT p.messageId FROM tet_work w JOIN tet_posts p USING(threadId)
       WHERE w.environmentId=${ref.environmentId} AND w.threadId=${ref.threadId} AND p.kind='work' AND p.spaceId=${s}`);
     const current = await workResult(host, { ...ref, messageId, statusOnly: true }, signal);
-    available(lib.spaceOf(ref) === s);
+    available(lib.canRead(s, ref));
     if (current.status === "unknown") fail(503, "Could not confirm work on this host.");
     // The same answer as a work host: a question that outlived its run is closed by the home instead.
     if (!["working", "waiting"].includes(current.status) || !current.runId || (runId && current.runId !== runId)) {

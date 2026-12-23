@@ -546,6 +546,11 @@ test("agent history and adoption share ownership and Space limits", async t => {
   assert.equal((await threads.list("personal", {}, signal)).threads.length, 0);
   known.get("mine").added = true;
   assert.equal((await threads.list("personal", {}, signal)).threads[0].matterId, "matter");
+  // A matter agreed in a hidden Space stays there when its thread moves to one that others see.
+  known.get("mine").spaceId = id;
+  assert.deepEqual([(await threads.list("personal", {}, signal)).threads.length, (await threads.list(id, {}, signal)).threads.find(row => row.matterId)?.threadId],
+    [0, "mine"]);
+  known.get("mine").spaceId = "personal";
   const mine = { environmentId: "work", threadId: "mine" };
   // A system wake in a user_message must never appear as the person's words.
   const page = await threads.read("personal", mine, signal);

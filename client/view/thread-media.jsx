@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ArrowLeft, ArrowRight, Copy, Crosshair, House, Keyboard, KeyRound, LockKeyhole, Minus, MousePointer2, PanelsTopLeft, Plus, Power, RotateCw, Trash, X } from "lucide-react";
 import { Tool } from "./controls.jsx";
-import { flash, request, run, t } from "./ui.js";
+import { flash, report, request, run, t } from "./ui.js";
 import { bindInput, screenPoint } from "./thread-media-input.js";
 import { geckoViewer } from "./gecko-viewer.js";
 import { stream } from "./thread-media-stream.js";
@@ -138,6 +138,21 @@ function ownerLabel(control, device) {
   return t("Watching", "Podgląd");
 }
 
+// The page in the viewer names the link and the file. Open only web links and
+// let the browser treat the file like any other download.
+function menuItem({ type, url, name, kind, bytes }) {
+  if (type === "openLink") {
+    if (typeof url === "string" && url.startsWith("https://")) request("openLink", { url }).catch(report);
+    return;
+  }
+  if (!(bytes instanceof ArrayBuffer) || typeof name !== "string" || !/^image\/[a-z0-9.+-]+$/i.test(kind)) return;
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([bytes], { type: kind }));
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
 function GeckoFrame({ session, epoch, interactive, uploads, title, inert }) {
   const bound = useRef(false);
   useLayoutEffect(() => session.viewer.detach, [session]);
@@ -149,7 +164,7 @@ function GeckoFrame({ session, epoch, interactive, uploads, title, inert }) {
     }} />;
 }
 
-function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly, native, separate, comment }) {
+function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop, readOnly, native, separate, comment }) {
   const device = tab.kind === "device" && tab.platform;
   const canvas = useRef(), stage = useRef(), viewport = useRef(), session = useRef(), pointer = useRef();
   const [control, setControl] = useState();
@@ -163,6 +178,9 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
   const [menu, setMenu] = useState();
   const [keyboard, setKeyboard] = useState(false);
   const [gesture, setGesture] = useState();
+  const [stayed, setStayed] = useState();
+  const staying = useRef();
+  const [direct, setDirect] = useState(false);
   const [reply, setReply] = useState();
   const gecko = control?.renderer === "gecko-v1";
   const mine = control?.controller === "you" && control.canOperate && (device || control.interactive);
@@ -215,10 +233,16 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
     let hide;
     const cursor = pointer.current;
     session.current = stream(threadId, tab, canvas.current, {
-      viewer: device ? undefined : send => geckoViewer(send, setPickerEpoch, setAsked), expired, desktop,
+      viewer: device ? undefined : send => geckoViewer(send, setPickerEpoch, setAsked, menuItem), expired, desktop,
       stage: stage.current, viewport, ready: setPainted, waiting: () => setDelayed(true), retry, menu: setMenu, reply: setReply,
       // Paint the address and canvas together, including redirects during sign-in.
       origin: value => flushSync(() => setOrigin(value)),
+      // The page opened a tab. One it opened in the background only gets a row.
+      opened({ tabId, front }) {
+        request("threadTabOpened", { id: session.current.id, tabId })
+          .then(({ tab: opened }) => front && opened && openRow(opened)).catch(() => {});
+      },
+      finished: openRow,
       navigation: setNavigation,
       error(message) { setPending(""); setError(message); },
       control(next) {
@@ -228,11 +252,15 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
         else setControl(next);
         if (next.private) setNavigation(null);
         if (next.controller !== "you") {
+          setStayed(null);
+          setDirect(false);
           setMenu(null);
           setKeyboard(false);
         }
         setPending(before => {
           if (before === "release") return next.controller === "you" ? before : "";
+          // An unrelated update can arrive while the page still reopens.
+          if (before === "stay" && next.epoch === staying.current && next.loginScope !== "shared") return before;
           if (next.controller === "another-viewer" || (device || next.interactive) && !next.canOperate) return "";
           if (next.controller !== "you" || before === "private" && !next.private) return before;
           return "";
@@ -268,9 +296,12 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
   }, [input, picking, shared, device, origin, navigation?.url, control?.generation]);
 
   const wanted = gecko && act && asked?.epoch === control.epoch ? asked : null;
+  // A login made before the choice stays in this thread. Do not cover the
+  // choice with the sign-in page until the person makes it or goes on without.
+  const undecided = control?.canStay && control.loginScope !== "shared" && !direct;
   function signIn(open) {
     return request("remoteSignIn", { id: session.current.id, epoch: control.epoch, host, open, visible,
-      login: wanted?.login, passkey: wanted?.passkey });
+      login: open || !undecided ? wanted?.login : undefined, passkey: wanted?.passkey, kept: stayed === "first" });
   }
   useEffect(() => {
     if (!native || device) return;
@@ -364,6 +395,13 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
     setPending(privateMode ? "private" : "take");
     send({ type: "takeControl", private: privateMode });
   }
+  function stay() {
+    // Turning the shared session on is the one moment to say who can use it.
+    setStayed(control.newTabScope === "shared" ? "again" : "first");
+    staying.current = control.epoch;
+    setPending("stay");
+    send({ type: "stay" });
+  }
   function release() {
     setConfirm("");
     setPending("release");
@@ -383,7 +421,8 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
   const address = !painted || locked || pending === "private" ? undefined : origin === undefined ? tab.origin : origin;
   const page = address && navigation?.origin === address ? navigation : undefined;
   const pendingLabel = pending === "release" ? t("Handing back…", "Oddawanie sterowania…") :
-    pending === "take" ? t("Taking over…", "Przejmowanie sterowania…") : connecting;
+    pending === "take" ? t("Taking over…", "Przejmowanie sterowania…") :
+    pending === "stay" ? t("Reopening the page…", "Otwieranie strony na nowo…") : connecting;
   const reconnect = error || delayed && !painted;
   const awaiting = tab.remoteBrowser && !control ? t("Connecting to Browser…", "Łączenie z usługą Browser…") :
     !device && canTake && (control.controller === "unclaimed" || delayed) ?
@@ -398,14 +437,17 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
       <small className={"grow" + (locked ? " accent" : "")} role="status">
         {!device && host && <bdi>{host}</bdi>}{!device && host && !error && " · "}{pending ? pendingLabel : !error && watching}
       </small>
-      {gecko && mine && !readOnly && !error && control.loginScope && control.newTabScope && <>
-        <span>{control.loginScope === "shared" ? t("Shared logins in this tab", "W tej karcie wspólne logowania") :
-          t("Logins for this thread only", "Logowania tylko w tym wątku")}</span>
-        <label className="row"><input type="checkbox" checked={control.newTabScope === "shared"} disabled={!act || !!confirm}
-          onChange={event => session.current.viewer.profile(control.epoch, event.target.checked ? "shared" : "thread")} />
-          {t("Share logins across threads for new tabs", "W nowych kartach współdziel logowania między wątkami")}</label>
-      </>}
-      {native && wanted?.login && <button className="secondary" onClick={event => run(event.currentTarget, () => signIn(true))}>
+      {control?.canStay && mine && !readOnly && !error && (control.loginScope === "shared" ?
+        <button className="secondary" title={t("See kept sites and sign out", "Zobacz zapamiętane strony i wyloguj się")}
+          onClick={event => run(event.currentTarget, () => request("openIntegrationSettings"))}>
+          {t("Kept sign-ins", "Zapamiętane logowania")}</button> :
+        <button className="secondary" disabled={!act || !!confirm} onClick={stay}
+          title={t("The page will reopen. Sign in after that.", "Strona otworzy się na nowo. Zaloguj się dopiero wtedy.")}>
+          {t("Stay signed in here", "Zostań tu zalogowany")}</button>)}
+      {native && wanted?.login && <button className="secondary" onClick={event => {
+        setDirect(true);
+        run(event.currentTarget, () => signIn(true));
+      }}>
         <KeyRound />{t("Sign in from this computer", "Zaloguj z tego komputera")}</button>}
       {native && locked && <button className="secondary" disabled={!act} onClick={event => run(event.currentTarget, () =>
         request("separateThreadTab", { id: session.current.id, separate: !separate }))}>{place}</button>}
@@ -421,6 +463,11 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
       {!gecko && <strong><bdi>{origin || t("Page origin unavailable", "Adres strony niedostępny")}</bdi></strong>}
       {t("Hidden from agents and other viewers until you share again.",
         "Karta pozostanie ukryta przed agentami i innymi osobami, dopóki jej ponownie nie udostępnisz.")}
+    </span></small>}
+    {stayed && control.loginScope === "shared" && mine && !error && <small className="media-privacy" role="status"><KeyRound /><span>
+      {t("Once you sign in here, you’ll stay signed in.", "Gdy się tu zalogujesz, logowanie zostanie zapamiętane.")}
+      {stayed === "first" && " " + t("All of Tet’s helpers can use logins kept here.",
+        "Z zapamiętanych tu logowań mogą korzystać wszyscy pomocnicy Teta.")}
     </span></small>}
     {gecko && !error && asked?.passkey && !asked.passkey.conditional && (!act || !native) && <div className="media-bar row wrap">
       <small className="grow" role="status">{act ?
@@ -546,6 +593,16 @@ function Expired({ threadId, tab, close }) {
 }
 
 export function ThreadMedia({ tab, state, close, comment }) {
+  const rows = useRef();
+  rows.current = state.threadTabs;
+  // Show another tab of the thread. A finished window gives the ID of the tab
+  // that opened it and closes itself.
+  async function openRow(next) {
+    const back = typeof next === "string";
+    const row = back ? rows.current?.find(t => t.kind === "preview" && t.tabId === next) : next;
+    if (row) await request("openThreadTab", { tab: row });
+    if (back) await close();
+  }
   const container = useRef();
   const [visible, show] = useState(false);
   const [attempt, retry] = useState(0);
@@ -584,6 +641,6 @@ export function ThreadMedia({ tab, state, close, comment }) {
       current.openedAt, current.sessionThreadId, attempt])}
       threadId={state.threadId} tab={current} host={state.host} readOnly={state.readOnly || state.archived} native={!!state.threadTab}
       expired={() => setExpired(true)} desktop={() => setDesktop(true)}
-      close={close} separate={state.separateThreadTab === true} comment={comment} retry={() => retry(value => value + 1)} />)}
+      close={close} openRow={openRow} separate={state.separateThreadTab === true} comment={comment} retry={() => retry(value => value + 1)} />)}
   </section>;
 }

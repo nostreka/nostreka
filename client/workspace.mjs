@@ -4,7 +4,7 @@ import { aborted } from "node:util";
 import { open as openFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { managedCapabilityDenial, PROVIDER_SEND_TURN_MAX_FILE_BYTES, RuntimeMode, WS_METHODS } from "@seszat/contracts";
-import { isEnvironmentAuthorizationError } from "@seszat/sdk";
+import { isEnvironmentAuthorizationError, isRpcClientError, isSeszatConnectionError } from "@seszat/sdk";
 import { readHosts, storageRoute, reconcileHandoffs } from "../shared/transport.mjs";
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, refreshModelRoutingPreview, routingPreviewKey, send } from "../shared/seszat.mjs";
 import { findFile, forkableRuns, rewindTargets, readAsset, readAttachment, outgoing, pendingRequests, replySelection, validPoint } from "./transcript.mjs";
@@ -113,7 +113,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     return browserHosts.get(id);
   }
   // Native Fleet settings only. This never goes through a conversation's call API.
-  async function browserAdmin(method, { host, routeId, tab, worker, generation, tabSet, liveTabs }) {
+  async function browserAdmin(method, { host, routeId, tab, worker, generation, tabSet, liveTabs, site, keep }) {
     const service = browserHosts.get(host);
     if (!service || service.route.id !== routeId || service.info.scope !== "owner")
       fail(403, "Browser access unavailable.");
@@ -123,6 +123,24 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       service.signal.throwIfAborted();
       if (meta.refused) fail(503, "Browser unavailable.");
       return meta;
+    }
+    if (["browserSignIns", "browserSignOut", "browserSignOutAll", "browserKeepSignIns"].includes(method)) {
+      const { keptSignIns } = service.info;
+      if (method === "browserKeepSignIns" && (keptSignIns || !keep)) {
+        const { settings } = await request({ op: "catalog" });
+        await request({ op: "settings", scope: keep ? "shared" : "thread", revision: settings.revision });
+      }
+      if (!keptSignIns) {
+        // An older Browser cannot list sites or sign out. Somebody who shares
+        // logins there must still be able to stop.
+        const { settings } = await request({ op: "catalog" });
+        const kept = settings.scope === "shared";
+        return { available: kept, kept };
+      }
+      const { sites } = await request(method === "browserSignOut" ? { op: "signout", site } :
+        { op: method === "browserSignOutAll" ? "signoutall" : "signins" });
+      const { settings } = await request({ op: "catalog" });
+      return { available: true, sites, kept: settings.scope === "shared" };
     }
     if (method === "browserCloseTab") {
       if (worker !== service.info.worker || !tab || !Number.isSafeInteger(generation))
@@ -327,8 +345,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       const threadIds = [...host.threads.values()].filter(row => {
         const ref = liveRef(environmentId, row.id);
         const source = placement.get(threadKey(ref)) || "personal";
-        return !row.nested && !contactRef(ref) && (source === spaceId ||
-          (knownSpaces.has(spaceId) && knownSpaces.has(source) && sees(knownSpaces.get(spaceId), knownSpaces.get(source))));
+        // Only a home that answers now can say which other Spaces are visible.
+        return !row.nested && !contactRef(ref) && (source === spaceId || (home && catalog && !homeOffline &&
+          knownSpaces.has(spaceId) && knownSpaces.has(source) && sees(knownSpaces.get(spaceId), knownSpaces.get(source))));
       }).map(row => row.id);
       const matches = await searchThreads(host, threadIds, query);
       return { host, generation, synced, hits: matches };
@@ -791,6 +810,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         !!(needsHome(v) && (!catalog || homeOffline)), readOnly: readOnly(v), continuable: continuable(v) || undefined,
       // Only another computer can be asleep. This one is restarting its host.
       remoteHost: !!(v.contactOnly || (homeOffline && needsHome(v)) ? homeConfig?.remote : host?.routeId && !host.loopback),
+      unconfirmed: v.outbox.pending?.unconfirmed,
       homeOffline: !!(homeOffline && needsHome(v)), guidanceOffline: homeOffline || !!editorFor(v)?.offline,
       canManageStorage: v.mode === "spaces" && canManageStorage(v),
       storageTransport: v.mode === "spaces" && homeOffline ? home?.transport() : undefined,
@@ -1597,7 +1617,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         v.ref = ref;
         subscribe(v);
       }
-      push(v);
+      // Tet's popover and tab share one outbox, and so its warning.
+      for (const other of views.values()) if (other.outbox === v.outbox) push(other);
     } catch { /* The unconfirmed draft remains local. */ }
     finally { v.outbox.checking = false; }
   }
@@ -1659,6 +1680,23 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         fail(409, "The thread changed. Review your message.");
       }
     };
+    let posted = false, checkpointed = false;
+    // Once the message left, an error alone does not say whether it arrived. Only a refusal does, or the host.
+    async function settle(error) {
+      if (!posted || !native || retry || error.name === "AbortError") throw error;
+      if (error.status >= 400 && error.status < 500 && error.status !== 410) {
+        posted = false;
+        throw error;
+      }
+      const found = pending.kind ? await sendOutcome(v, pending).catch(() => undefined) : undefined;
+      if (found) return found;
+      if (found === null && error._tag && !isRpcClientError(error) && !isSeszatConnectionError(error)) {
+        posted = pending.unconfirmed = false;
+        throw new Error("Refused");
+      }
+      pending.unconfirmed = true;
+      fail(502, `No confirmation received. Check the ${contact ? "conversation" : "thread"} before sending again.`);
+    }
     v.outbox.sending = true;
     if (!retry) v.outbox.pending = pending;
     if (asking || contact) {
@@ -1673,7 +1711,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         Object.assign(pending, await reserveThread(v, spaceId, signal));
       }
       check();
-      if (!retry) await native?.("checkpoint", { id: v.id, pending });
+      if (!retry) {
+        await native?.("checkpoint", { id: v.id, pending });
+        checkpointed = true;
+      }
       const attachments = [];
       // The first reply takes the recent files of an imported chat along. Without them it would only name the photos.
       if (pairedArchive(v) && pending.create) {
@@ -1686,10 +1727,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       check();
       let ref;
       if (contact || archive) {
+        posted = true;
         const result = await library(contact ? "sendTet" : "continueArchive", spaceId, {
           text, quote, reply, source, preview, modelSelection, targetRunId, queue, files: attachments, origin: v.originRef,
           commandId: pending.commandId, askMemory: asking,
-        }, signal);
+        }, signal).catch(async error => ({ ref: await settle(error) }));
         ref = result.ref;
       } else {
         ref = pending.ref;
@@ -1718,11 +1760,12 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         check();
         try {
           await send(host, ref, message, { ...pending, title: v.prefix?.title, projectId: v.projectId ?? null, modelSelection, routedComplexity, runtimeMode, freshContext,
-            delivery: steering ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
+            delivery: steering ? "steer" : queue ? "queue" : "auto", targetRunId, signal,
+            posting: () => { posted = true; } });
         } catch (error) {
           if (error?.threadIdTaken) fail(409, "This conversation already continues in another window.");
           if (routedComplexity) loadRoutingPreview(v, host, true);
-          throw error;
+          ref = await settle(error);
         }
         if (routedComplexity) {
           host.routingPreviews = undefined;
@@ -1737,6 +1780,16 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       v.outbox.pending = null;
       subscribe(v);
       scheduleRefresh();
+    } catch (error) {
+      if (posted || retry || error.name === "AbortError") throw error;
+      // This message never left, but the one before it may still arrive.
+      if (previous?.unconfirmed && previous !== pending) {
+        if (checkpointed) await native?.("checkpoint", { id: v.id, pending: { ...previous, edited: true } });
+        v.outbox.pending = previous;
+      }
+      // The web page reads any other status as an unknown outcome.
+      if (error.status && (native || error.status < 500)) throw error;
+      fail(409, error.status ? error.message : "The message wasn’t sent. Send it again.");
     } finally {
       v.outbox.sending = false;
       v.pendingRun = null;
@@ -1874,7 +1927,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const requestSignal = transfer?.signal;
     const viewer = v.viewer;
     const attached = viewer?.tab.remoteBrowser && viewer.id === params.id &&
-      ["threadMediaRead", "threadMediaSend", "threadMediaClose", "separateThreadTab", "remoteSignIn"].includes(method);
+      ["threadMediaRead", "threadMediaSend", "threadMediaClose", "separateThreadTab", "remoteSignIn", "threadTabOpened"].includes(method);
     const reopening = method === "threadMediaOpen" && heldBrowser(v, hosts.get(v.environmentId));
     const host = attached || reopening ? hosts.get(v.environmentId) : online(hosts, v.environmentId);
     const threadId = v.ref?.threadId;
@@ -1906,6 +1959,21 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       if (!viewer || viewer.id !== params.id || !matchMediaTab(tabs, viewer.tab) || !viewer.session?.signIn ||
           !["login", "passkey"].includes(command?.op)) fail(409, "Viewer unavailable.");
       return viewer.session.signIn(params.epoch, command);
+    }
+    // A tab opened itself on the Browser. Wait until its conversation lists it.
+    async function arrival(tabId, signal) {
+      for (const deadline = Date.now() + 20000; Date.now() < deadline; await delay(100, undefined, { signal })) {
+        const opened = matchMediaTab(current(), { kind: "preview", tabId });
+        if (opened) return { tab: opened };
+      }
+      return {};
+    }
+    if (method === "threadTabOpened") {
+      if (!viewer || viewer.id !== params.id || !viewer.tab.remoteBrowser || typeof params.tabId !== "string")
+        fail(409, "Viewer unavailable.");
+      const { signal } = v.cancel;
+      await host.client.rpc(WS_METHODS.previewList, { threadId }, signal).catch(() => {});
+      return arrival(params.tabId, signal);
     }
     if (method === "threadMediaRead" || method === "threadMediaSend") {
       if (!viewer || viewer.id !== params.id || !matchMediaTab(tabs, viewer.tab))
@@ -1973,11 +2041,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       const signal = AbortSignal.any(signals);
       await host.client.rpc(WS_METHODS.previewClose,
         { threadId: tab.sessionThreadId ?? threadId, tabId: tab.tabId, source: "tab-button" }, signal).catch(() => {});
-      for (const deadline = Date.now() + 20000; Date.now() < deadline; await delay(100, undefined, { signal })) {
-        const opened = matchMediaTab(current(), { kind: "preview", tabId });
-        if (opened) return { tab: opened };
-      }
-      return {};
+      return arrival(tabId, signal);
     }
     if (remote && tab.remoteBrowserState === "expired") fail(410, "This remote tab has expired.");
     if (method === "threadSessionClose") {
@@ -2079,7 +2143,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (v.threadTab && method === "reference" && params.ref?.fileId)
       return { ref: visibleFile(v, params.ref).ref, spaceId: currentSpace(v) };
     if (v.threadTab && !["inspectThread", "readThreadResource", "previewFile", "workDetail", "resolveTask", "threadMediaOpen",
-      "threadMediaSend", "threadMediaRead", "threadMediaClose", "threadSessionClose", "threadSessionReopen", "separateThreadTab", "remoteSignIn"].includes(method))
+      "threadMediaSend", "threadMediaRead", "threadMediaClose", "threadSessionClose", "threadSessionReopen", "separateThreadTab", "remoteSignIn", "threadTabOpened"].includes(method))
       fail(403, "Use the thread to perform this action.");
     const { signal } = v.cancel;
     const space = currentSpace(v);
@@ -2101,7 +2165,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     let result;
     switch (method) {
       case "threadMediaOpen": case "threadMediaSend": case "threadMediaRead": case "threadMediaClose":
-      case "threadDeviceOpen": case "threadSessionClose": case "threadSessionReopen": case "separateThreadTab": case "remoteSignIn":
+      case "threadDeviceOpen": case "threadSessionClose": case "threadSessionReopen": case "separateThreadTab": case "remoteSignIn": case "threadTabOpened":
         return media(v, method, params, transfer);
       case "visit": {
         // Never accept a client-selected thread or an arbitrary timestamp.
@@ -2589,7 +2653,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         // Rewinding past a retry makes the original turn eligible for a new attempt.
         const id = hash([v.ref.threadId, runId, v.stream.projection().thread.rollbackRequestId]);
         const { text, files, quote, quoteSource: source, reply, point } = row;
-        return deliver(v, { text, files, quote, source, reply, point }, false, transfer?.signal,
+        return deliver(v, { text, files, quote, source, reply, point, excludePersonalGuidance: params.excludePersonalGuidance }, false, transfer?.signal,
           { method, ref: v.ref, commandId: "retry:" + id, messageId: "retried:" + id });
       }
       case "limitRecovery": {

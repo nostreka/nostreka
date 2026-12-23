@@ -53,15 +53,14 @@ and behavior names with links to owning sources over code transcriptions or
 line-by-line editing instructions. Include a short code example only when it
 captures a decision more precisely than prose.
 
-Keep verification concise: at most three bullets naming the meaningful proof
-(following the runtime and repository test rules). Describe sequencing where
-dependencies require it, without prescribing separate review and test rituals
-for each micro-step. Split documents only when the topics have useful
-independent scope.
+For each material risk, name a check that would reveal failure. One check
+can cover several risks. Describe sequencing where dependencies require it.
+Split documents only when the topics have useful independent scope.
 
-Publish substantial plans through `nostreka-work`; use `ticketing` when the
-settled work needs independently executable assignments. A small direct task
-does not need a ticket or a plan document just because this skill was selected.
+Return a proposal in the conversation unless the request or standing workflow
+calls for publication. Use the project's documentation system for durable
+plans (`nostreka-work` for Nostreka documents). Use `ticketing` when the
+settled work needs independently executable assignments.
 
 Use the project's established language. Resolve overloaded terms when they
 obscure a real decision, and update an existing glossary when the newly settled
@@ -72,6 +71,6 @@ meaning belongs there.
 When new evidence invalidates an assumption, revise the affected decision.
 Resolve implementation details within existing intent; ask when the change
 requires an unresolved product choice, different scope or missing authority.
-Update affected plans and open tickets coherently so later agents see one
-current direction. Existing completed work is reconsidered only where the new
-requirement actually changes it.
+Update affected plans and open tickets within the authorized scope so later
+agents see one current direction. Reconsider completed work only where the
+new requirement changes it.

@@ -396,9 +396,9 @@ function notice(tab, owner, offline) {
       : t("Connect to the computer that owns this thread to open it here.", "Aby otworzyć wątek, połącz się z komputerem, na którym jest zapisany.");
   }
   const button = element("button");
-  button.textContent = reconnect ? t("Reconnect now", "Połącz ponownie") : t("This computer & Sync", "Ten komputer i Sync");
+  button.textContent = reconnect && owner !== host ? t("Reconnect now", "Połącz ponownie") : t("This computer & Sync", "Ten komputer i Sync");
   button.addEventListener("click", () => {
-    if (reconnect) connect(owner);
+    if (reconnect && owner !== host) connect(owner);
     else openSettings(win, "computer");
   });
   panel.append(title, text);
@@ -868,6 +868,7 @@ function decorateState(entry, state) {
     return;
   }
   if (state.handoff?.state === "departed") state.draft = publicDraft(view);
+  state.localHost = state.environmentId === host.environmentId;
   if (state.localFiles) state.canOpenLocally = localDocument.test(state.document?.name);
   if (state.mode === "thread") {
     const fallback = Services.prefs.getBoolPref(timelinePref(view), false);
@@ -1389,6 +1390,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
         break;
       case "threadMediaOpen": case "threadMediaSend": case "threadMediaRead":
       case "threadMediaClose": case "threadSessionClose": case "threadSessionReopen": case "remoteSignIn":
+      case "threadTabOpened":
         if (!["preview", "device"].includes(view.threadTab.kind)) throw new Error("Inactive media");
         break;
       default: throw new Error("Read-only thread tab");
@@ -1396,9 +1398,9 @@ async function handle(entry, method, params, current = () => valid(entry)) {
   }
   switch (method) {
     case "remoteSignIn": {
-      const { id: viewer, epoch, login, passkey, open, visible, host, ended, hidden } = params;
+      const { id: viewer, epoch, login, passkey, open, visible, host, ended, hidden, kept } = params;
       return remoteSignIn(win, tab ?? win.gBrowser.selectedTab, { viewer, ended, hidden, login, passkey,
-        open: open === true, visible: visible === true, host,
+        open: open === true, visible: visible === true, host, kept: kept === true,
         reply: command => call("remoteSignIn", { id: viewer, epoch, command }) });
     }
     case "openThreadTab": return openThreadTab(entry, params);
@@ -1419,7 +1421,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return result;
     }
     case "threadMediaSend": case "threadMediaRead": case "threadMediaClose": case "threadSessionClose":
-    case "threadSessionReopen":
+    case "threadSessionReopen": case "threadTabOpened":
       return call(method, params);
     case "visit":
       // Rewinding the read marker also makes the visible transcript report a visit.
@@ -1460,6 +1462,8 @@ async function handle(entry, method, params, current = () => valid(entry)) {
         Services.perms.EXPIRE_TIME, Date.now() + 15000);
       return { ...state, microphone: Services.prefs.getStringPref("nostreka.microphone", "") };
     }
+    case "openLocalSettings":
+      return openSettings(win, "computer");
     case "openProviderSettings":
       if (!owner || (!tab && !view.tetParent)) break;
       return openSettings(win, "providers", { providerEnvironmentId: owner.environmentId });
@@ -1948,14 +1952,6 @@ function openTetPopup(win, spaceId = "personal", ref) {
       ownerOf(previous) !== homeHost()) {
     mountTet(win, browser, spaceId, ref);
   } else closeHelper(previous, true);
-}
-
-export function openStorageSettings(win) {
-  if (windows.has(win)) openSpaces(win, "personal", "storage");
-}
-
-export function openGuidanceSettings(win) {
-  return openSettings(win, "guidance");
 }
 
 export async function reviewModels(win) {
@@ -3684,7 +3680,7 @@ function openImport(win) {
   if (win.gURLBar.hasAttribute("zen-newtab")) {
     closeBar(win);
   }
-  win.gDialogBox.open("chrome://browser/content/nostreka/import.xhtml");
+  return win.gDialogBox.open("chrome://browser/content/nostreka/import.xhtml");
 }
 
 function suggestImport() {
@@ -3692,13 +3688,13 @@ function suggestImport() {
 }
 
 const importAction = {
-  label: "Import browser data",
+  get label() { return /^pl\b/i.test(Services.locale.requestedLocale) ? "Importuj dane przeglądarki" : "Import browser data"; },
   icon: "chrome://browser/skin/import.svg",
   command: openImport,
-  extraPayload: { prettyName: "Choose what to bring over" },
+  extraPayload: { get prettyName() { return /^pl\b/i.test(Services.locale.requestedLocale) ? "Z Chrome, Firefoksa lub Zena" : "From Chrome, Firefox or Zen"; } },
 };
 
-const settingsURL = "chrome://browser/content/nostreka/settings.xhtml";
+const settingsURL = "about:preferences";
 const settingsContexts = new WeakMap();
 export function settingsContext(browser) {
   return settingsContexts.get(browser?.permanentKey);
@@ -3716,14 +3712,14 @@ async function openSettings(win, section = "fleet", context) {
     settingsContexts.set(tab.linkedBrowser.permanentKey, context);
   }
   await focusTab(win, tab);
-  if (existing) {
-    if (tab.linkedBrowser.currentURI.spec !== url) tab.linkedBrowser.loadURI(Services.io.newURI(url), {
+  const page = existing && tab.linkedBrowser.contentWindow;
+  if (page?.document.readyState === "complete") {
+    await page.gotoPref("pane" + section[0].toUpperCase() + section.slice(1));
+    page.dispatchEvent(new page.Event("nostreka-settings-context"));
+  } else if (existing) {
+    tab.linkedBrowser.loadURI(Services.io.newURI(url), {
       triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
     });
-    else if (["guidance", "providers", "integrations", "dictation"].includes(section)) {
-      const page = tab.linkedBrowser.contentWindow;
-      page?.dispatchEvent(new page.Event("nostreka-settings-context"));
-    }
   }
 }
 

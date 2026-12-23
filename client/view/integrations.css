@@ -11,6 +11,8 @@ dialog.integration-dialog {
 .integrations .integration-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .integrations :is(label, button, details, summary) { margin: 0; }
 .integrations label:not(.integration-row) { display: grid; gap: 5px; }
+.integrations h2 { margin-bottom: 10px; }
+.integrations .sign-in { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
 .integration-rules .integration-row { justify-content: space-between; }
 :is(.integration-spaces, .integration-rules) legend { font-weight: 600; padding: 0 0 6px; }
 .integration-spaces > .integration-row { column-gap: 20px; }
@@ -24,9 +26,7 @@ dialog.integration-dialog {
 .integrations summary + div { margin-block: 10px 6px; }
 .integrations small { display: block; font-size: .9em; }
 .integrations :is(input, select, code) { min-width: 0; max-width: 100%; }
-.integrations input[type=checkbox] { width: auto; }
-.integrations input[role=switch] { width: 34px; }
-.integrations button { min-height: 36px; }
+.integrations input[type=checkbox]:not([role=switch]) { width: auto; }
 .integrations [role=status] { margin-bottom: 12px; }
 .integration-review { padding: 14px; background: var(--tint); border-radius: 10px; }
 .integration-review .integration-row { margin-top: 12px; }

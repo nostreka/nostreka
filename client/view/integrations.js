@@ -61,7 +61,6 @@ function fields(definition, entry) {
         if (type === "boolean") settings[name] = control.checked;
         else if (type === "secret") {
           if (control.value) secrets[name] = control.value;
-          control.value = "";
         } else if (control.value) settings[name] = type === "number" ? control.valueAsNumber : control.value;
       }
       return { settings, secrets };
@@ -141,12 +140,15 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
     }
   }
 
+  // The home has the secrets now. Until then they stay for another try.
+  function forgetSecrets() {
+    for (const field of content.querySelectorAll('input[type="password"]')) field.value = "";
+  }
+
   async function create(params, token) {
-    if (token?.value) {
-      params.token = token.value;
-      token.value = "";
-    }
+    if (token?.value) params.token = token.value;
     const entry = await call({ op: "add", ...params });
+    forgetSecrets();
     await load(entry.id);
   }
 
@@ -228,7 +230,10 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
 
   async function signIn(entry, client) {
     let result = await authorize(async () => {
-      if (client) await call({ op: "update", id: entry.id, revision: entry.revision, client });
+      if (client) {
+        await call({ op: "update", id: entry.id, revision: entry.revision, client });
+        forgetSecrets();
+      }
       const start = await call({ op: "signIn", id: entry.id, redirectUri });
       if (start.authorizationUrl && entry.url && entry.source !== "catalog") {
         const host = new URL(entry.url).host;
@@ -268,6 +273,7 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
     const item = el("details", "", summary, body);
     async function update(params) {
       const { conflicts } = await call({ op: "update", id, revision, ...params }) ?? {};
+      forgetSecrets();
       await load(id);
       if (conflicts) return t("Also changed in another window, so that choice stays: ",
         "Zmienione też w innym oknie, więc zostaje tamten wybór: ") +
@@ -311,7 +317,6 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
         body.append(form(connect, () => {
           const client = { clientId: clientId.value.trim() };
           if (secret.value) client.clientSecret = secret.value;
-          secret.value = "";
           return signIn(entry, client);
         }, hint(t("Register this redirect URI", "Zarejestruj ten adres przekierowania")), el("code", "", redirectUri),
         el("label", "", "Client ID", clientId), el("label", "", "Client secret", secret)));
@@ -360,7 +365,6 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
         }
         if (observable && observe.checked !== observer) params.observer = observe.checked;
         if (token.value) params.token = token.value;
-        token.value = "";
         return update(params);
       }, controls));
     }

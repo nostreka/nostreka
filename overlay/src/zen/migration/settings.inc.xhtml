@@ -1,0 +1,338 @@
+# SPDX-License-Identifier: MPL-2.0
+# Nostreka's sections of about:preferences. preferences.xhtml includes this file.
+<p xmlns="http://www.w3.org/1999/xhtml" id="status" role="status" data-hidden-from-search="true"></p>
+<article xmlns="http://www.w3.org/1999/xhtml" class="nostreka" id="panel-integrations" data-category="paneIntegrations" hidden="hidden">
+  <h1></h1>
+  <section id="integrationList"></section>
+  <section id="signInList"></section>
+</article>
+<article xmlns="http://www.w3.org/1999/xhtml" class="nostreka" id="panel-fleet" data-category="paneFleet" hidden="hidden">
+  <header class="row">
+    <h1></h1>
+    <div class="actions" id="linked" hidden="hidden">
+      <details id="account">
+        <summary id="address" dir="ltr"></summary>
+        <div class="popup">
+          <div id="ownerFields"></div>
+          <details id="identity">
+            <summary data-pl="Sprawdź Owner ID na innym komputerze">Verify the owner ID on another computer</summary>
+            <output id="ownPhrase" class="phrase" dir="ltr"></output>
+            <code id="ownId" dir="ltr"></code>
+          </details>
+          <button class="danger" id="disconnect" data-pl="Odłącz ten komputer">Disconnect this computer</button>
+        </div>
+      </details>
+      <button id="lock" data-pl="Zablokuj Flotę">Lock Fleet</button>
+    </div>
+  </header>
+  <section id="setup">
+    <h2 data-pl="Połącz urządzenia przez Connect">Connect your devices</h2>
+    <p data-pl="Lokalne AI, lokalni dostawcy oraz zasady i umiejętności działają bez konta.">Local AI, local providers and Rules &amp; Skills work without an account.</p>
+    <button id="setupLocal" data-go="computer" data-pl="Skonfiguruj lokalne AI">Set up local AI</button>
+    <label for="name" data-pl="Nazwa tego komputera">Name of this computer</label>
+    <input type="text" id="name" maxlength="60" autocomplete="off"/>
+    <p id="defaultOrigin" dir="ltr"></p>
+    <details id="custom">
+      <summary data-pl="Użyj innego serwera">Use another server</summary>
+      <label for="server" data-pl="Serwer Connect">Connect server</label>
+      <input id="server" type="url" placeholder="https://connect.example.org" autocomplete="off" spellcheck="false"/>
+    </details>
+    <button class="primary" id="next" data-pl="Zaloguj się do Nostreki">Sign in to Nostreka</button>
+  </section>
+  <section id="joining" hidden="hidden">
+    <p id="signIn" data-pl="Sprawdź serwer i konto w karcie logowania, potem wróć do Floty.">Check the server and account in the sign-in tab, then return to Fleet.</p>
+    <section id="first" hidden="hidden">
+      <h2 data-pl="Pierwszy komputer na tym koncie">First computer on this account</h2>
+      <p data-pl="Ten profil będzie mógł zatwierdzać i usuwać urządzenia. Jeśli spodziewasz się tu innych urządzeń, przerwij i sprawdź serwer oraz konto.">This profile will be able to approve and remove devices. If you expected other devices, stop and check your server and account.</p>
+      <p data-pl="Przed konfiguracją Floty sparuj pierwszy komputer. Kolejne komputery dodasz później.">Pair the first computer before setting up Fleet. You can add more later.</p>
+    </section>
+    <p id="pending" data-pl="Odblokuj Flotę, żeby uzyskać dostęp do Teta, wątków i plików Spaces.">Unlock Fleet to access Tet, threads and Space files.</p>
+    <div class="actions">
+      <button class="primary" id="openSignIn" data-pl="Zaloguj się do Nostreki">Sign in to Nostreka</button>
+      <button class="primary" id="start" data-pl="Zaufaj temu komputerowi">Trust this computer</button>
+      <button id="cancelJoin" data-pl="Anuluj">Cancel</button>
+    </div>
+  </section>
+  <section id="computerPair" class="box" hidden="hidden"></section>
+  <div id="roster">
+    <section id="add" class="note" hidden="hidden">
+      <h2 data-pl="Prośba o zaufanie operatorowi">Incoming operator request</h2>
+      <label for="request" data-pl="Komputer proszący o dostęp">Computer requesting access</label>
+      <select id="request"></select>
+      <p data-pl="Porównaj frazę i wpisz pełny Host ID z tamtego komputera. Zaufanie operatorowi nie daje mu dostępu do danych.">Compare the phrase and enter the full Host ID shown on that computer. Trusting it grants no access to your data.</p>
+      <p id="localMatch" dir="ltr"></p>
+      <output class="phrase" id="matchPhrase" dir="ltr"></output>
+      <label class="choice"><input type="checkbox" id="matches" aria-describedby="matchPhrase"/><span data-pl="Widzę te same słowa i cyfry na tamtym komputerze">I see the same words and digits on that computer</span></label>
+      <label for="operatorId" data-pl="Pełny Host ID z tamtego komputera">Full Host ID from that computer itself</label>
+      <input type="text" id="operatorId" dir="ltr" autocomplete="off" spellcheck="false"/>
+      <button id="approve" class="primary" disabled="disabled" data-pl="Zaufaj operatorowi">Trust operator</button>
+    </section>
+    <section id="fleetSetup" class="note" hidden="hidden">
+      <h2 data-pl="Skonfiguruj Flotę">Set up Fleet</h2>
+      <p data-pl="Nie możemy odzyskać, zresetować ani zmienić frazy. Jeśli ją zgubisz, nie odzyskamy zaszyfrowanych danych.">We cannot retrieve, reset or change your passphrase or recover encrypted data if you lose it.</p>
+      <p data-pl="Zweryfikuj co najmniej jeden komputer. Wpisz jego pełny Host ID i prywatną nazwę. Kolejne komputery dodasz później.">Verify at least one computer. Enter its full Host ID, read on that computer, and a private name. You can add more computers later.</p>
+      <div id="fleetHosts"></div>
+      <button data-go="computer" id="setupHost" data-pl="Połącz ten komputer">Link this computer</button>
+    </section>
+    <section id="fleetLocked" hidden="hidden">
+      <div class="box">
+        <h2 id="lockTitle" data-pl="Odblokuj Flotę">Unlock Fleet</h2>
+        <p data-pl="Odblokuj Flotę, aby zobaczyć nazwy komputerów, role i sesje.">Unlock to see computer names, roles and sessions.</p>
+        <label for="passphrase" data-pl="Fraza Floty">Fleet passphrase</label>
+        <input type="password" id="passphrase" autocomplete="off" spellcheck="false"/>
+        <div id="repeat" hidden="hidden">
+          <label for="repeatPhrase" data-pl="Powtórz frazę (co najmniej 15 znaków)">Repeat passphrase (at least 15 characters)</label>
+          <input type="password" id="repeatPhrase" autocomplete="off" spellcheck="false"/>
+        </div>
+        <label class="choice"><input type="checkbox" id="rememberFleet" checked="checked" aria-describedby="rememberHint"/><span data-pl="Odblokowuj Flotę automatycznie na tym komputerze">Unlock Fleet automatically on this computer</span></label>
+        <p id="rememberHint" data-pl="Każdy, kto używa tego profilu, otworzy Teta, wątki i pliki. O frazę zapytamy ponownie przy zmianie dostępu.">Anyone using this profile can open Tet, threads and files. We’ll ask for the passphrase again when access changes.</p>
+        <button class="primary" id="unlock"></button>
+      </div>
+      <p id="blockHint" data-pl="Jeśli urządzenie trafiło w niepowołane ręce, zablokuj je na swoim koncie w ai.nos.re.">If a device falls into the wrong hands, block it in your account at ai.nos.re.</p>
+    </section>
+    <p id="sidebarHint"></p>
+    <section id="assignments" class="box" hidden="hidden">
+      <h2 data-pl="Przypisania komputerów">Computer assignments</h2>
+      <p id="assignmentHint" role="status"></p>
+      <ul id="verified"></ul>
+      <button id="assignment" aria-describedby="assignmentHint verified"></button>
+    </section>
+    <p id="revocations" role="status"></p>
+    <section id="hostRoles" class="box" hidden="hidden"></section>
+    <section id="thisComputer" hidden="hidden">
+      <h2><span data-pl="Ten komputer">This computer</span> <span class="muted" id="computerName"></span></h2>
+      <div id="serviceStatus"></div>
+    </section>
+    <section id="hardware" hidden="hidden">
+      <div class="row">
+        <h2 id="devicesTitle"></h2>
+        <div class="actions">
+          <button id="refreshLoad" class="plain" data-pl="Odśwież">Refresh</button>
+          <button id="addComputer" data-pl="＋ Dodaj komputer">＋ Add computer</button>
+        </div>
+      </div>
+      <p id="rollout" role="status"></p>
+      <ul id="devices"></ul>
+      <div id="stunChoice" hidden="hidden">
+        <label class="choice role-switch"><span data-pl="Szukaj bezpośrednich połączeń przez STUN">Find direct connections with STUN</span><input type="checkbox" id="stun" role="switch" aria-describedby="stunHint"/></label>
+        <p id="stunHint" data-pl="Connect podaje Twoim urządzeniom ich publiczny adres, żeby komputery za routerem mogły połączyć się bezpośrednio. Drugi komputer zobaczy ten adres. Bez STUN takie połączenia zwykle idą przez szyfrowany relay. Dotyczy wszystkich urządzeń na koncie.">Connect tells your devices their public address, so computers behind a router can connect directly. The other computer sees that address. Without STUN, such connections usually use the encrypted relay. Applies to every device on the account.</p>
+      </div>
+    </section>
+    <section id="sessions" hidden="hidden">
+      <h2 data-pl="Sesje">Sessions</h2>
+      <div id="sessionList"></div>
+    </section>
+    <div id="missingHosts"></div>
+    <section id="homeChoice" class="row" hidden="hidden">
+      <h2><label for="home" data-pl="Dom Teta">Tet home</label></h2>
+      <div class="actions">
+        <select id="home"></select>
+        <button id="chooseHome" data-pl="Użyj tego domu Teta">Use this Tet home</button>
+      </div>
+    </section>
+  </div>
+</article>
+<article xmlns="http://www.w3.org/1999/xhtml" class="nostreka" id="panel-providers" data-category="paneProviders" hidden="hidden">
+  <h1></h1>
+  <div id="managementHeader">
+    <div id="managementHosts" class="actions"></div>
+    <p id="managementHint"></p>
+    <button id="managementSetup" data-go="computer" data-pl="Ten komputer i Sync">This computer &amp; Sync</button>
+    <div id="managementAccess" class="actions"></div>
+  </div>
+  <div id="providerDetails" hidden="hidden">
+    <div id="providerTools" hidden="hidden">
+      <label class="choice role-switch">
+        <span><span data-pl="Aktualizuj CLI automatycznie">Update CLIs automatically</span>
+          <small data-pl="Tylko gdy komputer nie wykonuje zadań agentów.">Only while agents on this computer are idle.</small>
+        </span>
+        <input id="autoUpdateProviders" type="checkbox" role="switch"/>
+      </label>
+      <div class="actions">
+        <button id="addProviderAccount" data-pl="Dodaj konto">Add account</button>
+        <button id="addRegistryAgent" data-pl="Dodaj innego agenta">Add another agent</button>
+      </div>
+    </div>
+    <dialog id="providerDialog"></dialog>
+    <ul id="providerList"></ul>
+    <p id="providerModel"></p>
+  </div>
+  <div id="managementFooter" hidden="hidden">
+    <div class="actions">
+      <button id="refreshManagement"></button>
+      <p id="managementStatus" role="status"></p>
+    </div>
+    <div id="managementRevoke" class="actions"></div>
+  </div>
+</article>
+<article xmlns="http://www.w3.org/1999/xhtml" class="nostreka" id="panel-usage" data-category="paneUsage" hidden="hidden">
+  <h1></h1>
+  <section id="usageLimits"></section>
+  <section>
+    <h2 data-pl="Na komputerze">By computer</h2>
+    <div id="usageDetails" hidden="hidden"></div>
+  </section>
+</article>
+<article xmlns="http://www.w3.org/1999/xhtml" class="nostreka" id="panel-models" data-category="paneModels" hidden="hidden">
+  <h1></h1>
+  <div id="tetModel"></div>
+  <p id="modelHost"></p>
+  <div class="actions">
+    <button id="review" hidden="hidden" data-pl="Poproś Teta o przegląd modeli">Ask Tet to review models</button>
+    <button id="refreshModels" data-pl="Odśwież">Refresh</button>
+    <button id="modelSetup" data-go="computer" data-pl="Wybierz komputer do wątków">Choose a computer for threads</button>
+  </div>
+  <p id="modelStatus" role="status"></p>
+  <fieldset id="modelEditor" hidden="hidden">
+    <section>
+      <h2 data-pl="Bieżący wybór Auto">Current Auto selection</h2>
+      <p id="tierHint"></p>
+      <ul id="tiers"></ul>
+    </section>
+    <section id="preferences">
+      <h2 data-pl="Preferowane rodziny">Preferred families</h2>
+      <p data-pl="Auto częściej wybierze modele z zaznaczonych rodzin.">Auto will choose models from these families more often.</p>
+      <div class="actions" id="boosts"></div>
+    </section>
+    <div class="actions" id="modelActions">
+      <button class="primary" id="saveModels" data-pl="Zapisz zmiany">Save changes</button>
+      <button id="discardModels" data-pl="Odrzuć zmiany">Discard changes</button>
+      <button id="keepModels" hidden="hidden" data-pl="Zachowaj moją wersję">Keep my version</button>
+      <p id="modelFeedback" role="status"></p>
+    </div>
+    <section id="routingHosts">
+      <h2 data-pl="Komputery we Flocie">Computers in Fleet</h2>
+      <ul id="routingList"></ul>
+    </section>
+  </fieldset>
+</article>
+<article xmlns="http://www.w3.org/1999/xhtml" class="nostreka" id="panel-guidance" data-category="paneGuidance" hidden="hidden">
+  <h1></h1>
+  <div class="actions">
+    <button class="chip" id="libraryTab" data-pl="Biblioteka">Library</button>
+    <button class="chip" id="syncTab" data-pl="Synchronizacja z komputerami">Sync to computers</button>
+  </div>
+  <div id="notice" role="alert"></div>
+  <div id="library"></div>
+  <section id="syncPanel" hidden="hidden">
+    <p id="guidanceHint"></p>
+    <button data-go="fleet" data-pl="Otwórz Flotę">Open Fleet</button>
+    <div id="guidanceSync"></div>
+    <div id="editorSync"></div>
+  </section>
+</article>
+<article xmlns="http://www.w3.org/1999/xhtml" class="nostreka" id="panel-mcp" data-category="paneMcp" hidden="hidden">
+  <h1></h1>
+  <div id="mcpDetails" hidden="hidden"></div>
+</article>
+<article xmlns="http://www.w3.org/1999/xhtml" class="nostreka" id="panel-scheduled" data-category="paneScheduled" hidden="hidden">
+  <h1></h1>
+  <section id="scheduledList"></section>
+</article>
+<article xmlns="http://www.w3.org/1999/xhtml" class="nostreka" id="panel-dictation" data-category="paneDictation" hidden="hidden">
+  <h1></h1>
+  <div id="dictationDetails" hidden="hidden"></div>
+</article>
+<article xmlns="http://www.w3.org/1999/xhtml" class="nostreka" id="panel-storage" data-category="paneStorage" hidden="hidden">
+  <h1></h1>
+  <div id="storageDetails" hidden="hidden"></div>
+</article>
+<article xmlns="http://www.w3.org/1999/xhtml" class="nostreka" id="panel-computer" data-category="paneComputer" hidden="hidden">
+  <h1></h1>
+  <section id="local">
+    <h2 data-pl="Lokalne AI">Local AI</h2>
+    <p id="localHint"></p>
+    <p id="localUpdate"></p>
+    <div class="actions">
+      <button id="retryLocal" class="primary" data-pl="Spróbuj ponownie">Try again</button>
+      <button id="install"></button>
+      <button id="enableLocal" data-pl="Używaj tego komputera do wątków i agentów">Use this computer for threads and agents</button>
+      <button id="localProviders" data-go="providers" class="primary" data-pl="Połącz dostawcę">Connect a provider</button>
+      <button id="disableLocal" data-pl="Wyłącz">Disable</button>
+      <button id="addLocal" data-go="fleet" data-pl="Dodaj komputer we Flocie">Add computer in Fleet</button>
+    </div>
+    <section id="linkHost">
+      <label for="localName" data-pl="Nazwa komputera">Computer name</label>
+      <input type="text" id="localName" maxlength="60" autocomplete="off"/>
+      <label class="choice"><input type="checkbox" id="hostOnly"/><span data-pl="Oferuj narzędzia zamiast pełnić rolę domu Teta">Offer tools to Tet instead of hosting Tet here</span></label>
+      <button id="link" data-pl="Połącz ten komputer">Link this computer</button>
+    </section>
+    <section id="localPair" hidden="hidden">
+      <p data-pl="Zaloguj się, a potem użyj tego Host ID i frazy do weryfikacji we Flocie.">Sign in, then use this Host ID and phrase to verify the request in Fleet.</p>
+      <code id="localId" dir="ltr"></code><output class="phrase" id="localPhrase" dir="ltr"></output>
+      <div class="actions">
+        <button id="openLocal" data-pl="Zaloguj się do Nostreki">Sign in to Nostreka</button>
+        <button id="cancelLocal" data-pl="Anuluj parowanie">Cancel pairing</button>
+      </div>
+    </section>
+  </section>
+  <section id="destinations">
+    <h2 data-pl="Komputery do wątków">Computers for threads</h2>
+    <p data-pl="Wybierz komputer dla nowych wątków. Dotychczasowe pozostaną na swoich komputerach.">Choose where new threads start. Existing threads stay on their computers.</p>
+    <ul id="servers"></ul>
+    <details id="direct">
+      <summary data-pl="Połącz bezpośrednio bez Floty">Connect directly without Fleet</summary>
+      <p data-pl="Jednorazowy klucz pozwala tej przeglądarce czytać wątki i uruchamiać agentów. Cofnięcie dostępu przez Connect nie zakończy tego połączenia.">A one-time pairing key lets this browser read threads and run agents. Removing Connect access won’t end this separate pairing.</p>
+      <label for="endpoint" data-pl="Adres komputera">Computer address</label>
+      <input type="url" id="endpoint" placeholder="https://host.example.org" autocomplete="off" spellcheck="false"/>
+      <label for="hostName" data-pl="Nazwa (opcjonalna)">Name (optional)</label>
+      <input type="text" id="hostName" maxlength="60" autocomplete="off"/>
+      <label for="credential" data-pl="Klucz parowania komputera">Computer pairing key</label>
+      <input type="password" id="credential" autocomplete="off"/>
+      <div class="actions">
+        <button id="pairNow" class="primary" data-pl="Połącz">Connect</button>
+        <button id="cancelHost" data-pl="Anuluj">Cancel</button>
+      </div>
+    </details>
+  </section>
+  <section id="notifications"></section>
+  <section id="sync">
+    <h2 data-pl="Synchronizacja przeglądarki">Browser Sync</h2>
+    <h3 id="syncTitle"></h3>
+    <p id="syncHint" role="status"></p>
+    <p id="tabsSynced"></p>
+    <button id="sidebar" aria-describedby="syncHint" hidden="hidden"></button>
+    <div id="syncSettings" hidden="hidden">
+      <label class="choice role-switch">
+        <span><span id="bookmarksTitle"></span>
+          <small id="bookmarksWarning" data-pl="Zakładki, foldery i pełne adresy. Zmiany i usunięcia trafią też na pozostałe komputery.">Share bookmarks, folders and full URLs. Edits and deletions sync too.</small>
+          <small id="bookmarksSynced"></small>
+        </span>
+        <input type="checkbox" id="bookmarks" role="switch" aria-labelledby="bookmarksTitle" aria-describedby="bookmarksWarning bookmarksSynced"/>
+      </label>
+      <label class="choice role-switch">
+        <span><span id="historyTitle"></span>
+          <small id="historyWarning" data-pl="Adresy, tytuły stron i godziny wizyt. Wyczyszczenie historii obejmie też pozostałe komputery.">Share visited URLs, page titles and visit times. Deletions sync too.</small>
+          <small id="historySynced"></small>
+        </span>
+        <input type="checkbox" id="history" role="switch" aria-labelledby="historyTitle" aria-describedby="historyWarning historySynced"/>
+      </label>
+      <p id="grantHint"></p>
+      <button data-go="fleet" class="plain" data-pl="Zarządzaj dostępem we Flocie">Manage access in Fleet</button>
+    </div>
+  </section>
+</article>
+<dialog xmlns="http://www.w3.org/1999/xhtml" id="confirmAccess" data-hidden-from-search="true" aria-labelledby="confirmTitle" aria-describedby="confirmHint">
+  <form id="confirmForm">
+    <h2 id="confirmTitle" data-pl="Potwierdź zmianę dostępu">Confirm the access change</h2>
+    <p id="confirmHint" data-pl="Wpisz frazę Floty. Przez kolejne 30 minut nie zapytamy o nią ponownie.">Enter your Fleet passphrase. We won’t ask again for the next 30 minutes.</p>
+    <label for="confirmPhrase" data-pl="Fraza Floty">Fleet passphrase</label>
+    <input type="password" id="confirmPhrase" autocomplete="off" spellcheck="false"/>
+    <p id="confirmStatus" role="status"></p>
+    <div class="actions">
+      <button type="button" id="cancelConfirm" data-pl="Anuluj">Cancel</button>
+      <button id="confirm" class="primary" data-pl="Potwierdź">Confirm</button>
+    </div>
+  </form>
+</dialog>
+<html:div class="nostreka-shortcuts" data-category="paneShortcuts" hidden="true">
+  <html:h1 id="shortcutsTitle"/>
+  <html:div class="scope" data-hidden-from-search="true"><html:p id="shortcutsScope"/></html:div>
+#include ../settings/panes/shortcuts.inc.xhtml
+  <menupopup id="zen-settings-shortcuts-menu">
+    <menuitem id="zen-settings-shortcuts-menu-remove" data-command="remove" data-l10n-id="zen-settings-window-shortcuts-menu-remove"/>
+    <menuseparator/>
+    <menuitem data-command="reset-all" data-l10n-id="zen-settings-window-shortcuts-menu-reset-all"/>
+    <menuitem data-command="extensions" data-l10n-id="zen-settings-window-shortcuts-menu-extensions"/>
+  </menupopup>
+</html:div>

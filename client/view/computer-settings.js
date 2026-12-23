@@ -2,11 +2,12 @@
 export function computerSettings({
   get, element, button, option, message, t, show, selection, select, otherComputers,
   openPanel, refreshLimits, openSignIn, copy, authorize, openIntegrations, microphone,
+  isShown = id => !get("panel-" + id).hidden,
 }) {
   const providerDetails = get("providerDetails");
   const providerList = get("providerList");
   const refreshManagement = get("refreshManagement");
-  let managementKey, chipsKey, page, panel, auth;
+  let managementKey, chipsKey, channelKey, page, panel, auth;
   let latestReadId = 0, reading = false;
   let mcpSession, mcpView;
   let storageSession, storageView, dictationSession, dictationView;
@@ -21,7 +22,7 @@ export function computerSettings({
     missingSdk: t("Needs setup", "Wymaga konfiguracji"),
     unavailable: t("Unavailable", "Niedostępny"),
     warning: t("Needs attention", "Wymaga uwagi"),
-    error: t("Error", "Błąd"),
+    error: t("Unavailable", "Niedostępny"),
   };
 
   // One switcher and one live channel for all per-computer sections. A page
@@ -96,22 +97,31 @@ export function computerSettings({
     },
   };
 
+  function closePage(target) {
+    target.details.hidden = true;
+    target.clear();
+  }
+
   function closeManagement() {
     const previous = panel;
     panel = null;
     previous?.close();
-    if (page) {
-      page.details.hidden = true;
-      page.clear();
-    }
+    Object.values(managedPages).forEach(closePage);
     refreshManagement.disabled = false;
   }
 
+  const holdsSecret = target => Array.from(target.details.querySelectorAll('input[type="password"]')).some(field => field.value);
+
   function renderManagement() {
-    const section = Object.keys(managedPages).find(id => !get("panel-" + id).hidden);
+    const section = Object.keys(managedPages).find(isShown);
+    // A page with a typed secret stays with its channel while the person looks at another section.
+    const holding = panel && Object.values(managedPages).some(holdsSecret);
     if (!section) {
+      if (holding) return;
       if (page) closeManagement();
-      page = managementKey = null;
+      page = managementKey = chipsKey = null;
+      // The desktop page searches closed sections too. Keep no computer names there after Fleet is locked.
+      get("managementHosts").replaceChildren();
       return;
     }
     const next = managedPages[section];
@@ -132,14 +142,19 @@ export function computerSettings({
     }
     if (managementKey === key) return;
     managementKey = key;
-    closeManagement();
+    const channel = JSON.stringify([selectedComputer, route?.id]);
+    const keep = holding && channel === channelKey;
+    if (!keep) closeManagement();
+    else if (!holdsSecret(page)) closePage(page);
+    channelKey = channel;
     page = next;
     message("managementStatus", "");
     const access = get("managementAccess");
     access.replaceChildren();
-    if (!allow(access, page, managementUnavailable)) return;
-    const current = panel = openPanel(route?.id, state => {
-      if (panel === current) page.notify?.(state);
+    if (!allow(access, page, managementUnavailable)) return keep && closeManagement();
+    if (keep && holdsSecret(page)) return;
+    const current = keep ? panel : panel = openPanel(route?.id, state => {
+      if (panel === current) for (const target of Object.values(managedPages)) target.notify?.(state);
     }, () => {
       if (panel === current) managementUnavailable();
     });
@@ -631,7 +646,6 @@ export function computerSettings({
     badge.className = "badge " + (state === "ready" ? "online" : state === "error" ? "error" : "");
     const toggle = element("input");
     toggle.type = "checkbox";
-    toggle.className = "toggle";
     toggle.setAttribute("role", "switch");
     toggle.setAttribute("aria-label", displayName);
     toggle.checked = enabled;

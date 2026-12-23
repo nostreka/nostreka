@@ -102,10 +102,12 @@ export function executorBridge(home, environment, verify = authorized) {
         const { meta } = await s.client.call({ op, environment, thread });
         if (!Array.isArray(meta.tabs) || services.get(s.host) !== s) return;
         return { browser: s.host, tabs: meta.tabs.filter(t => t.browser === s.host &&
-          t.peer === s.device && t.thread === thread && t.environment === environment) };
+          t.peer === s.device && t.thread === thread && t.environment === environment),
+          closed: meta.closed ?? [] };
       }));
       const live = results.filter(Boolean);
-      return { meta: { tabs: live.flatMap(r => r.tabs), online: live.map(r => r.browser) } };
+      return { meta: { tabs: live.flatMap(r => r.tabs), online: live.map(r => r.browser),
+        closed: live.flatMap(r => r.closed) } };
     }
     const key = keyOf(thread), binding = bindings.get(key);
     if (op === "run") {

@@ -157,6 +157,10 @@ export function stream(threadId, tab, canvas, handlers) {
         return handlers.retry();
       }
       if (incoming.code === 4404 && tab.remoteBrowser) return fail({ status: 410 });
+      if (incoming.code === 4405) {
+        close();
+        return handlers.finished(incoming.opener);
+      }
       return fail(incoming.code === 4404 ? t("This tab was closed.", "Karta została zamknięta.") :
         incoming.code === 4503 ? t("The browser on the computer needs setup.", "Przeglądarka na komputerze wymaga konfiguracji.") :
           disconnected);
@@ -185,6 +189,7 @@ export function stream(threadId, tab, canvas, handlers) {
       switch (message.type) {
         case "frame": await draw(message); break;
         case "geckoRefresh": viewer.refresh(); break;
+        case "opened": handlers.opened(message); break;
         case "navigation": handlers.navigation(message); break;
         case "control":
           if (message.renderer === "gecko-v1") break;

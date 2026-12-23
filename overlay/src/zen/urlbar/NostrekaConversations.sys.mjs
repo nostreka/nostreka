@@ -887,7 +887,8 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     const choices = all.length ? all.filter(s => !s.archived && !s.parentId) : [{ id: "personal", name: "Personal" }];
     if (sharing && choices.length > 1) choices.unshift({ id: "", name: pl ? "Wszystkie Spaces" : "All Spaces" });
     const byId = new Map(all.map(space => [space.id, space]));
-    for (const id of selected) if (!byId.has(id)) selected.delete(id);
+    // A project that moved into a Space is no longer a choice.
+    for (const id of selected) if (!byId.has(id) || byId.get(id).parentId) selected.delete(id);
     const filtered = !waiting && selected.size || "";
     const label = filtered ? filterLabel + " · " + filtered : filterLabel;
     filterToggle.replaceChildren(icon("filter"), filtered);

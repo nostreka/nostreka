@@ -120,12 +120,20 @@ export function flash(message) {
 export const sendLater = t("You can send when the connection returns. Your draft stays here.",
   "Wyślesz, gdy wróci połączenie. Szkic zostaje tutaj.");
 
+export const noConfirmation = tet => tet ?
+  t("No confirmation received. Check the conversation before sending again.", "Brak potwierdzenia. Sprawdź rozmowę przed ponownym wysłaniem.") :
+  t("No confirmation received. Check the thread before sending again.", "Brak potwierdzenia. Sprawdź wątek przed ponownym wysłaniem.");
+export const notSent = t("The message wasn’t sent. Send it again.", "Wiadomość nie została wysłana. Wyślij ją ponownie.");
+
 // Hosts and the browser report a lost connection in English. Hosts of other versions still send the older wording.
 const incomplete = "Nie udało się wczytać całego wątku.";
 const unconfirmed = "Brak potwierdzenia. Sprawdź wątek przed ponowną próbą.";
 const hostErrors = {
   "Couldn’t load the whole thread.": incomplete,
   "Couldn’t load the whole conversation.": incomplete,
+  "No confirmation received. Check the conversation before sending again.": noConfirmation(true),
+  "No confirmation received. Check the thread before sending again.": noConfirmation(false),
+  "The message wasn’t sent. Send it again.": notSent,
   "The request could not be completed. Check your connection and try again.": "Nie udało się. Sprawdź połączenie i spróbuj ponownie.",
   "No confirmation received. Check the thread before repeating this action.": unconfirmed,
   "No confirmation received. Check the conversation before repeating this action.": unconfirmed,
@@ -152,7 +160,8 @@ export function report(error) {
 // In-flight lookups must not repopulate the UI after access or context changes.
 let generation = 0;
 function removeDialog() {
-  const box = document.querySelector("dialog");
+  // Leave dialogs that belong to the page. They have an id.
+  const box = document.querySelector("body > dialog:not([id])");
   box?.close();
   box?.remove();
 }

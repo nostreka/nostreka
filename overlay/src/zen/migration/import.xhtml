@@ -11,30 +11,30 @@
     </linkset>
     <script src="chrome://browser/content/nostreka/import.js"/>
     <html:main>
-      <html:h1>Import browser data</html:h1>
-      <html:label for="profile">Zen profile</html:label>
+      <html:h1 data-pl="Importuj dane przeglądarki">Import browser data</html:h1>
+      <html:label for="profile" data-pl="Przeglądarka i profil">Browser and profile</html:label>
       <html:div id="source">
         <html:select id="profile" disabled="disabled"/>
-        <html:button id="browse" type="button">Choose folder…</html:button>
+        <html:button id="browse" type="button" data-pl="Wybierz folder…">Choose folder…</html:button>
       </html:div>
       <html:div id="zen-data" hidden="hidden">
         <html:label>
           <html:input type="checkbox" id="sidebar"/>
-          <html:span>Sidebar<html:small id="layout"/></html:span>
+          <html:span><html:span data-pl="Pasek boczny">Sidebar</html:span><html:small id="layout"/></html:span>
         </html:label>
         <html:label>
           <html:input type="checkbox" id="bookmarks"/>
-          <html:span>Bookmarks<html:small>Keep folders and their order</html:small></html:span>
+          <html:span><html:span data-pl="Zakładki">Bookmarks</html:span><html:small data-pl="Z folderami i kolejnością">Keep folders and their order</html:small></html:span>
           <html:span id="links"/>
         </html:label>
         <html:label>
           <html:input type="checkbox" id="history"/>
-          <html:span>History<html:small>Visited pages and dates</html:small></html:span>
+          <html:span><html:span data-pl="Historia">History</html:span><html:small data-pl="Odwiedzone strony i daty">Visited pages and dates</html:small></html:span>
           <html:span id="pages"/>
         </html:label>
       </html:div>
-      <html:p role="status" id="status" aria-live="polite">Looking for Zen profiles…</html:p>
-      <html:p id="note">Items are added to this profile. Cookies, passwords and signed-in sessions stay in the source profile.</html:p>
+      <html:p role="status" id="status" aria-live="polite" data-pl="Szukam przeglądarek…">Looking for browsers…</html:p>
+      <html:p id="note" data-pl="Dane zostaną dodane do tego profilu. Ciasteczka, hasła i zalogowane sesje zostają w profilu źródłowym.">Items are added to this profile. Cookies, passwords and signed-in sessions stay in the source profile.</html:p>
     </html:main>
   </dialog>
 </window>

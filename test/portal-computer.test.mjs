@@ -41,3 +41,17 @@ test("the portal reopens the chosen computer, even when it connects last", async
   await assert.rejects(second.open({}), /opened/);
   assert.deepEqual([first.opened, second.opened], [["slow"], ["slow"]]);
 });
+
+// Catches a filter that keeps hiding threads after its Space became a project, when the menu no longer lists it.
+test("the web list lets go of a filter on a project that moved into a Space", () => {
+  const web = readFileSync(new URL("../web/page/web.js", import.meta.url), "utf8");
+  const selectedSpaces = new Set(["work", "app"]);
+  const render = runInNewContext("let threadSignature, listSignature, search, nav; const portal = true, current = {};\n" +
+    web.match(/^function renderNav\([\s\S]*?^}/m)[0] + "\nrenderNav", { selectedSpaces, selectedActions: new Set(), syncJobPages() {}, announce() {},
+    waitingRows: () => [], connectionStatus() {}, refreshSelection() {} });
+  const data = { environments: [], threads: [], spaces: [{ id: "personal" }, { id: "work" }, { id: "app" }] };
+  render(data);
+  assert.deepEqual([...selectedSpaces], ["work", "app"]);
+  render({ ...data, spaces: [{ id: "personal" }, { id: "work" }, { id: "app", parentId: "work" }] });
+  assert.deepEqual([...selectedSpaces], ["work"]);
+});

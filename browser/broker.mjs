@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { browserProtocol, serveBrowser, uploadChunk, validRequest } from "../shared/browser-protocol.mjs";
 
 const refused = reason => ({ meta: { refused: reason } });
@@ -10,11 +10,13 @@ const name = value => typeof value === "string" && value.length > 0 && value.len
 export function browserBroker(worker, manage) {
   const peers = new Map(), generations = new Map();
   function changed() {
-    for (const peer of peers.values()) if (peer.owner && peer.ready) peer.notify();
+    for (const sessions of peers.values()) for (const session of sessions) if (session.owner && session.ready) session.notify();
   }
   function connect(route, channel, current) {
     const { host: browser, device: peer, browser: assignment } = route;
-    if (route.side !== "host" || route.service !== "browser" || route.web ||
+    const kind = assignment?.session;
+    if (route.side !== "host" || route.service !== "browser" || !!route.web !== (kind === "web") ||
+        kind !== undefined && (assignment.scope !== "owner" || !["web", "mobile"].includes(kind)) ||
         assignment?.host !== browser || assignment.device !== peer || assignment.route !== route.id ||
         !["executor", "owner"].includes(assignment.scope)) return channel.close();
     const owner = assignment.scope === "owner";
@@ -22,14 +24,21 @@ export function browserBroker(worker, manage) {
     const keptSignIns = owner && worker.hello.keptSignIns === true;
     const runs = new Map();
     const session = { channel, owner, ready: false };
-    peers.get(peer)?.channel.close();
-    peers.set(peer, session);
-    const live = () => current() && peers.get(peer) === session && channel.active;
+    // Each tab of a web session has its own channel. Together they are one device.
+    const shared = kind === "web";
+    const view = shared && worker.hello.views ? { view: randomUUID() } : {};
+    const sessions = peers.get(peer) ?? new Set();
+    if (!shared) for (const { channel } of [...sessions]) channel.close();
+    sessions.add(session);
+    peers.set(peer, sessions);
+    const live = () => current() && sessions.has(session) && channel.active;
     function disconnect() {
-      if (peers.get(peer) !== session) return;
-      peers.delete(peer);
+      if (!sessions.delete(session)) return;
+      if (!sessions.size && peers.get(peer) === sessions) peers.delete(peer);
       runs.clear();
-      void worker.call({ op: "disconnect", peer }).catch(() => worker.close());
+      // An older worker ends the requests of every tab at once.
+      if (shared && !view.view && sessions.size) return;
+      void worker.call({ op: "disconnect", peer, ...view }).catch(() => worker.close());
     }
     function describe(record) {
       const row = { ...record, browser, worker: worker.id };
@@ -69,7 +78,8 @@ export function browserBroker(worker, manage) {
         return { meta: { tabs, closed, revision: meta.catalog.revision, ...(owner && { settings: preferences }) } };
       }
       if (owner && ["status", "update", "restart"].includes(op)) {
-        if (!manage || op === "restart" && !/^[a-f0-9]{64}$/.test(body.tabSet)) return refused("request");
+        // Maintenance ends every device's tabs. It belongs to Fleet on a computer.
+        if (kind || !manage || op === "restart" && !/^[a-f0-9]{64}$/.test(body.tabSet)) return refused("request");
         return { meta: await manage(op, body.tabSet).catch(() => ({ refused: "unavailable" })) };
       }
       if (["stay", "signins", "signout", "signoutall"].includes(op) && !keptSignIns) return refused("request");
@@ -90,7 +100,7 @@ export function browserBroker(worker, manage) {
       const binding = runs.get(key);
       if (!owner && (!binding || binding.run !== body.run || binding.generation == null ||
           body.execution !== binding.generation)) return refused("revoked");
-      const as = owner ? { role: "owner", peer }
+      const as = owner ? { role: "owner", peer, ...view }
         : { role: "executor", peer, environment, thread, generation: binding.generation };
       const valid = () => live() && (owner || runs.get(key) === binding);
       const namespace = owner ? peer : createHash("sha256").update(JSON.stringify([peer, environment, thread])).digest("base64url");
@@ -132,7 +142,7 @@ export function browserBroker(worker, manage) {
           if (!command || !allowed.includes(command.op)) return refused("request");
           const data = command.op === "upload" && command.step === "data";
           if (data ? !contents?.length || contents.length > uploadChunk : contents) return refused("request");
-          if (data) command.data = contents.toString("base64");
+          if (data) command.data = Buffer.from(contents.buffer, contents.byteOffset, contents.length).toString("base64");
           request = { op, tab, as, generation, ref, command: owner ? command : { ...command, metadataOnly: true } };
         } else return refused("request");
       }

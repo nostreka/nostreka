@@ -4,7 +4,9 @@
 // A reply with pixels travels as one packet in the binary lane. Announcing it
 // in the JSON lane first would cost a round trip: Connect holds an ID's next
 // lane until the previous one is acknowledged.
-import { randomUUID } from "node:crypto";
+// The web page runs this file too, so it uses no Node modules.
+const utf8 = new TextEncoder(), text = new TextDecoder();
+const view = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
 const chunk = 48 * 1024;
 const maximumPacket = 4 + 32 * 1024 * 1024; // length prefix + worker frame
@@ -13,13 +15,13 @@ const maximumPacket = 4 + 32 * 1024 * 1024; // length prefix + worker frame
 export const browserProtocol = 2;
 export const validRequest = id => typeof id === "string" && /^[\da-f-]{36}$/i.test(id);
 
-export function packet(meta, bytes = Buffer.alloc(0)) {
-  const json = Buffer.from(JSON.stringify(meta));
+export function packet(meta, bytes = new Uint8Array()) {
+  const json = utf8.encode(JSON.stringify(meta));
   const size = 4 + json.length + bytes.length;
   if (4 + size > maximumPacket) throw new Error("Browser response too large.");
-  const output = Buffer.allocUnsafe(4 + size);
-  output.writeUInt32BE(size);
-  output.writeUInt32BE(json.length, 4);
+  const output = new Uint8Array(4 + size);
+  view(output).setUint32(0, size);
+  view(output).setUint32(4, json.length);
   output.set(json, 8);
   output.set(bytes, 8 + json.length);
   return output;
@@ -33,18 +35,18 @@ const maximumRequest = 8 + 4096 + uploadChunk;
 // Put the pieces of one packet together. Returns it once it is complete.
 function collect(entry, bytes, limit) {
   if (!entry.bytes) {
-    const size = bytes.length < 8 ? 0 : 4 + new DataView(bytes.buffer, bytes.byteOffset).getUint32(0);
+    const size = bytes.length < 8 ? 0 : 4 + view(bytes).getUint32(0);
     if (size < 8 || size > limit) throw new Error("Invalid Browser packet.");
-    entry.bytes = Buffer.allocUnsafe(size);
+    entry.bytes = new Uint8Array(size);
     entry.offset = 0;
   }
   if (entry.offset + bytes.length > entry.bytes.length) throw new Error("Invalid Browser packet.");
   entry.bytes.set(bytes, entry.offset);
   entry.offset += bytes.length;
   if (entry.offset < entry.bytes.length) return;
-  const end = 8 + entry.bytes.readUInt32BE(4);
+  const end = 8 + view(entry.bytes).getUint32(4);
   if (end > entry.bytes.length) throw new Error("Invalid Browser packet.");
-  const meta = JSON.parse(entry.bytes.toString("utf8", 8, end));
+  const meta = JSON.parse(text.decode(entry.bytes.subarray(8, end)));
   if (!meta || typeof meta !== "object" || Array.isArray(meta)) throw new Error("Invalid Browser packet.");
   return { meta, bytes: entry.bytes.subarray(end) };
 }
@@ -68,7 +70,7 @@ export function browserClient(channel, current = () => channel.active) {
     // A refusal can also replace a packet that was revoked halfway through.
     const entry = waiting.get(message.id), { meta } = message;
     if (!entry || !meta || typeof meta !== "object" || Array.isArray(meta) || entry.bytes && !meta.refused) return channel.close();
-    entry.finish({ meta, bytes: Buffer.alloc(0) });
+    entry.finish({ meta, bytes: new Uint8Array() });
   };
   channel.onbinary = (id, bytes) => {
     const entry = waiting.get(id);
@@ -91,7 +93,7 @@ export function browserClient(channel, current = () => channel.active) {
     return sent;
   }
   // Send bytes only to a Browser that announced uploads. Earlier ones close the channel.
-  function call(body, id = randomUUID(), bytes) {
+  function call(body, id = crypto.randomUUID(), bytes) {
     if (closed || !current() || !channel.active || waiting.size >= 24 || !validRequest(id) || waiting.has(id)) {
       return Promise.reject(new Error("Browser unavailable."));
     }
@@ -148,7 +150,7 @@ export function serveBrowser(channel, current, handle, disconnect) {
   channel.onmessage = message => accept(message?.id, message?.body);
   function accept(id, body, bytes) {
     if (!live() || !validRequest(id) || pending.has(id) || pending.size >= 32 ||
-        !body || typeof body.op !== "string" || Buffer.byteLength(JSON.stringify(body)) > 120 * 1024)
+        !body || typeof body.op !== "string" || utf8.encode(JSON.stringify(body)).length > 120 * 1024)
       return channel.close();
     pending.add(id);
     void respond(id, body, bytes).catch(() => channel.close()).finally(() => pending.delete(id));

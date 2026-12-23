@@ -1031,6 +1031,17 @@ export function start(mark) {
     return t("Link status unavailable.", "Stan połączeń niedostępny.");
   }
 
+  const viewTabs = t("View and control remote tabs", "Podgląd i sterowanie zdalnymi kartami");
+  function browserSwitch(body, fleet, id, checked, label) {
+    const toggle = roleSwitch(body, checked, label);
+    toggle.dataset.focus = "browser:" + id;
+    toggle.addEventListener("change", () => {
+      const enabled = toggle.checked;
+      toggle.checked = !enabled;
+      saveRoles(fleet, { browser: { peer: id, enabled } });
+    });
+  }
+
   function accessRows(body, details, group, routes, names, peerNotes) {
     const fleet = pairFleet;
     const hosts = group.map(d => fleetHost(d.id)).filter(Boolean);
@@ -1045,14 +1056,8 @@ export function start(mark) {
             () => saveRoles(fleet, { browser: { primary: device.id } }))));
         } else if (pin?.services.includes("host") || meta?.native) {
           const label = meta?.household ? t("Allow agents of the Seszat owner only", "Zezwól tylko agentom właściciela Seszata")
-            : device.operator ? browserHere : t("View and control remote tabs", "Podgląd i sterowanie zdalnymi kartami");
-          const toggle = roleSwitch(body, meta?.browserAccess ?? !meta?.household, label);
-          toggle.dataset.focus = "browser:" + device.id;
-          toggle.addEventListener("change", () => {
-            const enabled = toggle.checked;
-            toggle.checked = !enabled;
-            saveRoles(fleet, { browser: { peer: device.id, enabled } });
-          });
+            : device.operator ? browserHere : viewTabs;
+          browserSwitch(body, fleet, device.id, meta?.browserAccess ?? !meta?.household, label);
         }
       }
     }
@@ -1500,7 +1505,8 @@ export function start(mark) {
     "browser-host": serviceNames.browser,
     storage: t("Storage", "Magazyn plików"),
   };
-  function deviceEditor(id, name, kind) {
+  // Browser access of a session depends on its real type, so only the name can change.
+  function deviceEditor(id, name, kind, session) {
     const box = element("div");
     box.className = "actions device-editor";
     box.dataset.id = id;
@@ -1526,7 +1532,7 @@ export function start(mark) {
           if (!save.isConnected || fleet !== sync.fleet || !signedIn() || offline() ||
               !sync.devices.some(d => d.id === id && !d.blocked)) return;
           await sync.setFleetDevice(id, meta);
-          if (box.isConnected) box.replaceWith(deviceEditor(id, meta.name, meta.kind));
+          if (box.isConnected) box.replaceWith(deviceEditor(id, meta.name, meta.kind, session));
         });
       });
       save.className = "primary";
@@ -1540,7 +1546,7 @@ export function start(mark) {
         box.replaceChildren(edit);
         edit.focus();
       });
-      box.replaceChildren(nameLabel, typeLabel, save, cancel);
+      box.replaceChildren(nameLabel, ...(session ? [] : [typeLabel]), save, cancel);
       input.focus();
     });
     edit.className = "plain";
@@ -1592,7 +1598,7 @@ export function start(mark) {
     const box = element("div");
     box.append(line(info(name || deviceKinds[kind], roles.filter(Boolean).join(" · ")), deviceState([device])), element("code", id));
     if (device.unlisted) return box;
-    if (!blocked && id !== renamed) box.append(editors.get(id) ?? deviceEditor(id, name, kind));
+    if (!blocked && id !== renamed) box.append(editors.get(id) ?? deviceEditor(id, name, kind, device.session));
     for (const route of routes) {
       if (route.device !== id && route.host !== id) continue;
       const peer = deviceName(route.device === id ? route.host : route.device);
@@ -1650,7 +1656,7 @@ export function start(mark) {
     if (unnamed && !here) body.append(element("p", t("Connect knows only the ID of this browser. Give it a name here, or unlock Fleet there with the passphrase.",
       "Connect zna tylko identyfikator tej przeglądarki. Nadaj jej nazwę tutaj albo odblokuj na niej Flotę frazą.")));
     if (!main.blocked && !main.unlisted) body.append(editors.get(main.id) ??
-      deviceEditor(main.id, unnamed ? "" : name, main.kind ?? fleet.devices[main.id]?.kind ?? (main.operator ? "host" : "browser")));
+      deviceEditor(main.id, unnamed ? "" : name, main.kind ?? fleet.devices[main.id]?.kind ?? (main.operator ? "host" : "browser"), main.session));
     const peerNotes = new Map();
     accessRows(body, details, group, routes, names, peerNotes);
     if ((meta || browser) && !group.every(d => d.blocked)) {
@@ -1757,6 +1763,11 @@ export function start(mark) {
       if (sync.canApprove) row.append(removeButton(t("Log out", "Wyloguj"),
         t(`Log out of ${label}?`, `Wylogować z sesji ${label}?`) + "\n" + last, [session], "logout:" + session.id));
       body.append(row);
+      const meta = pairFleet.devices[session.id];
+      if (sync.browserSessions && !session.blocked && ["browser", "mobile"].includes(meta?.kind) &&
+          pairFleet.hosts.some(h => h.services.includes("browser"))) {
+        browserSwitch(body, pairFleet, session.id, meta.browserAccess === true, viewTabs);
+      }
       tech.append(deviceDetails(session, routes, editors));
     }
     body.append(tech);

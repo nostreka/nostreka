@@ -16,7 +16,7 @@ import { HandoffNotice } from "./request-cards.jsx";
 import { Requests } from "./requests.jsx";
 import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
-import { conversationContent, foldWork, helperAuthors, switchView, withWorkLog } from "./details.js";
+import { conversationContent, foldWork, followTab, helperAuthors, switchView, withWorkLog } from "./details.js";
 import { linkedFile } from "./file-links.js";
 import { openReference, PartialJobs, Record, Tool, useGrace } from "./controls.jsx";
 import { MessagesTimeline, keyExtractor as rowKey } from "../t3/MessagesTimeline.jsx";
@@ -423,12 +423,15 @@ function Conversation({ ref, state }) {
     });
   }
   useLayoutEffect(() => {
-    if (!tet || !panel) return;
+    if (!panel) return;
+    const next = !native && tab?.kind === "preview" ? followTab(tab, state.threadTabs) : tab;
+    if (next !== tab) return setPanel({ tab: next, access: state.accessRevision });
+    if (!tet) return;
     if (!state.threadTabs?.length) closePanel(false);
     else if (tab && !state.threadTabs.some(item => item.tabId === tab.tabId)) {
       setPanel({ tab: null, access: state.accessRevision });
     }
-  }, [tet, panel, state.threadTabs, state.accessRevision]);
+  }, [tet, panel, native, state.threadTabs, state.accessRevision]);
   const previewOrigin = useRef(null);
   function showPreview(key, marker, marking = false, position) {
     if (offline) return report(new Error(t("Reconnect to open files.", "Połącz się ponownie, żeby otworzyć pliki.")));

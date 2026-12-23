@@ -1378,7 +1378,7 @@ function update(data, opening) {
     current = guidanceState({ ...data.state, ...withArchive(view.archive?.state, data.state), platform: "web", unconfirmed: view.pending?.unconfirmed, multipleHosts: environments?.length > 1,
       backToTet: view.fromTet && !data.state.parentThreadId,
       ...(portal && data.state.mode === "tet" && { dictation: portal.dictates() }),
-      ...(portal && { computerSettings: true, helper: threadHelper(data.navigation || nav, data.state),
+      ...(portal && { computerSettings: true, browserAccess: portal.browserAccess(), helper: threadHelper(data.navigation || nav, data.state),
         spaceMove: threadSpaceMove(data.navigation || nav, data.state),
         guidanceAccess: opening ? undefined : current?.guidanceAccess }),
       draftHosts: data.state.mode === "thread" && !data.state.threadId && !view.route.originRef && !view.pending ? environments : undefined });
@@ -1755,7 +1755,7 @@ bind(async (method, params) => {
     for (const until = Date.now() + 30_000; (view?.reopening || view?.disconnected) && Date.now() < until;) await pause(200);
   }
   const active = view;
-  if (active?.pages && (method.startsWith("threadMedia") || method === "threadSessionClose"))
+  if (active?.pages && /^thread(Media|Session|TabOpened)/.test(method))
     return active.pages.call(method, params);
   const call = async (method, params, operationId) => {
     // The home holds the old messages of a continued import with their files.
@@ -1832,6 +1832,8 @@ bind(async (method, params) => {
     }
     case "threads": return browse(true);
     case "openThreadTab": {
+      // A page opened again is already on the list of this thread.
+      if (params.tab?.kind === "preview") return;
       const { environmentId, threadId, parentThreadId, spaceId } = current;
       if (params.tab) return open({ environmentId, threadId: params.tab.childId, parentThreadId: threadId, spaceId });
       return open({ environmentId, threadId: parentThreadId, spaceId });
@@ -2161,6 +2163,11 @@ if (callback) {
 } else if (isPortal) {
   const { connectPortal } = await import("./portal.js");
   portal = connectPortal({ gate, resetView, renderNav, open, active: () => view, guidanceChanged, modes, notifying,
+    browsersChanged() {
+      if (!current) return;
+      current = { ...current, browserAccess: portal.browserAccess() };
+      if (opened) publish({ type: "state", state: current });
+    },
     pause() { sessionStorage.removeItem(slot + ".route"); },
     forget(grant) {
       publish({ type: "forgetFileDrafts", grant });

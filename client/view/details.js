@@ -76,6 +76,15 @@ export function helperAuthors(messages, { helper, environmentId, threadId }) {
   });
 }
 
+// The tab to show in the panel after its list changed. `next` names a tab that the page opened,
+// or the one behind a finished window. The list can change before or after the view hears of it.
+export function followTab(tab, tabs) {
+  const row = id => id && tabs?.find(t => t.kind === "preview" && t.tabId === id);
+  const next = row(tab.next);
+  if (next) return { ...next, opener: tab.tabId };
+  return !row(tab.tabId) && row(tab.opener) || tab;
+}
+
 export function withWorkLog(messages, groups) {
   if (!groups?.length) return messages;
   const rows = [];

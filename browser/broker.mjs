@@ -137,7 +137,7 @@ export function browserBroker(worker, manage) {
             ? ["go", "point", "key", "sync", "attach", "strip", "inspect", "snapshot", "back",
               "forward", "reload", "hover", "leave", "drag", "range", "find", "escape", "edit", "paste", "insert", "wheel",
               "select", "dialog", "upload", "login", "passkey", "popups", "menu", "image"]
-            : ["go", "point", "hover", "edit", "insert", "key", "sync", "inspect", "snapshot", "select", "dialog", "wheel", "download", "upload",
+            : ["go", "point", "mouseDrag", "hover", "edit", "insert", "key", "sync", "inspect", "snapshot", "select", "dialog", "wheel", "download", "upload",
               "resize"];
           if (!command || !allowed.includes(command.op)) return refused("request");
           const data = command.op === "upload" && command.step === "data";
@@ -161,7 +161,7 @@ export function browserBroker(worker, manage) {
       // The page opened a tab. Every device of the owner looks for it now.
       if (meta.opened) changed();
       if (["control", "close", "settings", "open", "reopen", "stay", "signout", "signoutall"].includes(op) || op === "command" && !meta.refused &&
-          (["go", "point", "key", "insert", "select", "dialog", "login", "passkey"].includes(request.command.op) ||
+          (["go", "point", "mouseDrag", "key", "insert", "select", "dialog", "login", "passkey"].includes(request.command.op) ||
             request.command.step === "attach")) changed();
       const usable = () => valid() && (!meta.record ||
         generations.get(meta.record.tab) === meta.record.generation);

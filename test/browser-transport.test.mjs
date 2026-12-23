@@ -34,6 +34,7 @@ function browser(features = {}, manage) {
     generation: 1, partition: "thread", controller: "executor", owner: null, private: false }));
   const jobs = [], saved = new Set(), closed = [], ended = [];
   const connect = browserBroker({ id: "boot", hello: { settings, uploads: true, signIn: true, ...features }, async call(q) {
+    if (q.op === "run") return { meta: { generation: 3 } };
     if (q.op === "disconnect") ended.push(q);
     if (q.op === "reopen") return { meta: saved.has(q.tab) ? { record: { ...tabs[0], tab: "again" } } : { refused: "expired" } };
     if (q.op === "catalog") return { meta: { catalog: { revision: 1, tabs: structuredClone(tabs), closed: structuredClone(closed) } } };
@@ -106,6 +107,29 @@ async function reply(viewer) {
     return { id: frame.gecko, meta: JSON.parse(raw.toString("utf8", 4, end)), bytes: raw.subarray(end) };
   }
 }
+
+test("an executor can hit-test and drag without using a viewer's text selection", async t => {
+  const { connect, jobs } = browser();
+  const { client } = await attach(t, connect, random(), "executor");
+  const scope = { environment: "work", thread: "thread", run: "active" };
+  const { meta } = await client.call({ op: "run", ...scope });
+  const send = command => client.call({ op: "command", ...scope, execution: meta.generation,
+    worker: "boot", tab: "one", generation: 1, command });
+  const pos = { rev: 3, x: 45, v: 20, y: 0 };
+  const hover = send({ op: "hover", ...pos });
+  await until(() => jobs.length === 1);
+  jobs[0].resolve({ meta: { hit: { id: 8 } } });
+  const { hit } = (await hover).meta;
+  assert.equal(hit.id, 8);
+  const command = { op: "mouseDrag", ...pos, id: hit.id, endX: 240, endY: 130 };
+  const drag = send(command);
+  await until(() => jobs.length === 2);
+  assert.deepEqual(jobs[1].q.command, { ...command, metadataOnly: true });
+  const interrupted = { refused: "htmlDrag", outcome: "unknown" };
+  jobs[1].resolve({ meta: interrupted });
+  assert.deepEqual((await drag).meta, interrupted);
+  assert.equal((await send({ ...command, op: "drag" })).meta.refused, "request");
+});
 
 // A click must reach Firefox while an earlier image is still in transit, in order and only so far ahead.
 test("viewer commands overlap in order and stop at a bounded backlog", { timeout: 10000 }, async t => {

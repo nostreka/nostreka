@@ -1,6 +1,6 @@
 # Conversation hosts
 
-Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.45](https://github.com/nostreka/seszat/releases/tag/v1.2.45) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
+Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.46](https://github.com/nostreka/seszat/releases/tag/v1.2.46) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
 
 Closing the browser disconnects the client. Jobs can continue on the host. Ordinary browsing needs neither a host nor an AI account.
 
@@ -77,7 +77,7 @@ The host includes the Claude driver for ordinary conversations and jobs. Install
 
 The command puts the version this release expects under `claude/` in the engine data directory, `~/.local/share/nostreka/host` by default. Set `NOSTREKA_HOME` if your host uses another one. Only use a private directory you control. Then restart the host when no agent is working: use the command it prints for a service registered by `setup`, or choose **Disable** and then **Use this computer as a host** in **Fleet → This computer & Sync**. Until then **Providers** in the same settings tab lists Claude Code as **Needs setup**.
 
-Keep the same OS user and CLI to resume existing conversations. If you keep Claude Code's data outside `~/.claude`, set `CLAUDE_CONFIG_DIR` in [`agent.env`](#set-the-agent-environment): a host started from the desktop does not read the exports in your shell profile. The host's routing policy determines which jobs can use Claude. [Tet conversations use Codex](#tet-as-a-personal-assistant). Temporary runs use their own configured generator.
+Keep the same OS user and CLI to resume existing conversations. If you keep Claude Code's data outside `~/.claude`, set `CLAUDE_CONFIG_DIR` in [`agent.env`](#set-the-agent-environment): a host started from the desktop does not read the exports in your shell profile. The host's routing policy determines which jobs can use Claude. [Tet can talk on Claude Code too](#tet-as-a-personal-assistant). Temporary runs use a small model of the first signed-in provider unless you configure a generator.
 
 To turn off the integration, move the `claude` directory created above outside the engine data directory while the host is stopped. Leave the CLI's own data and provider sessions in place.
 
@@ -400,11 +400,15 @@ The home and the host holding the Tet conversation need support for application 
 
 The bundled host hides the private context attached to older Tet messages from conversation readers. For a separately managed Seszat host holding Tet conversations, upgrade the engine and set `SESZAT_PRIVATE_CONTEXT_KIND=tet` on the server before sharing access. This keeps the original records intact. Earlier replies and tool results may still contain private text.
 
-Configure providers on the Seszat host for the person using it. Connect sign-in grants no model subscription. With Codex CLI, `codex login` is enough for conversation, memory and ideas. History, Search history, files, saved guidance and existing helpers remain available without a model. With access to schedules, Tet can still deliver saved reminders and release watches, and helper activity keeps updating, without calling a model.
+Configure providers on the Seszat host for the person using it. Connect sign-in grants no model subscription. Tet talks on Codex or Claude Code. Signing in to one of them is enough for conversation, memory and ideas. History, Search history, files, saved guidance and existing helpers remain available without a model. With access to schedules, Tet can still deliver saved reminders and release watches, and helper activity keeps updating, without calling a model.
 
-**Tet needs Codex CLI 0.177.4 or newer.** With an older version Tet says which one to update to before it sends your message. Check the executable the host uses with `codex --version`.
+**On Codex, Tet needs CLI 0.177.4 or newer.** With an older version Tet says which one to update to before it sends your message. Check the executable the host uses with `codex --version`.
 
 Tet uses your ordinary Codex sign-in and configuration. If your Codex home has a global `AGENTS.md`, Tet's turns leave it out and your coding threads keep it.
+
+**On Claude Code**, Tet needs the [local installation](#use-a-local-claude-code-installation) and your ordinary sign-in, also when it lives in Claude's `settings.json`. Its turns have no shell and no file tools and leave out your `CLAUDE.md`, hooks, plugins, skills and other MCP servers. Claude Code saves no transcript of them. After a restart or an idle hour, the home gives Tet the recent conversation again.
+
+A new Tet conversation starts on the provider your new threads use. An existing one keeps its model.
 
 Reserve a separate Codex instance for Tet if Codex keeps your sign-in in the system keyring and your Codex home has a global `AGENTS.md`, or if Tet should use another account. Create a separate, writable `CODEX_HOME` directory for it and sign in there. While the host is stopped, add this entry inside `providerInstances` in the engine's local `userdata/settings.json`. Replace the example path with the absolute path of the separate profile. Add `config.binaryPath` only if the service does not find a suitable `codex` on its `PATH`.
 

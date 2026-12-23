@@ -27,7 +27,7 @@ export function IntegrationCard({ action, state }) {
     <small><bdi>{sent.to}</bdi></small>
     <div dir="auto">{sent.subject}</div>
   </section>;
-  return <article className="matter stack integration" data-state={status === "pending" ? "waiting" : status}>
+  return <article className="matter stack integration" tabIndex={-1} data-message={"integration/" + row.id} data-state={status === "pending" ? "waiting" : status}>
     <div className="matter-heading row">
       <strong className="grow"><bdi>{name}</bdi></strong>
       <span role="status">{label}</span>

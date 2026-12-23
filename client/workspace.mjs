@@ -797,6 +797,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     // Once the attempt is queued or running, the failed turn stops offering it. Withdrawing it offers it anew.
     if (!v.live.messages.some(m => m.id === v.retry?.failedId && m.error?.retryMessageId)) v.retry = undefined;
     const next = state(v);
+    // Messages that load after the card would push it out of view.
+    if (v.focusCard && v.live.messages.length && next.integrationActions?.some(a => "integration/" + a.id === v.focusCard)) {
+      next.focusId = v.focusCard;
+      v.focusCard = undefined;
+    }
     v.lastSuggestion = next.promptSuggestion;
     emit("view", { id: v.id, update: { type: "state", state: next } });
     // Panel updates can arrive before the first page. Keep the requested
@@ -804,6 +809,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (v.focusId && next.messages.some(message => message.id === v.focusId)) v.focusId = undefined;
     delete v.live.focusId;
   }
+  // An approval is drawn from the catalog, so its card has no message to ask the home for.
+  const isCard = id => !!id?.startsWith("integration/");
   function close(id, clear = false) {
     const v = views.get(id);
     if (!v) return;
@@ -1347,7 +1354,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       other.mode === "tet" && other.environmentId === environmentId);
     const v = { id, environmentId, parentThreadId, spaceId: spaceId || "personal", projectId, originRef,
       outbox: peer?.outbox ?? { pending },
-      focusId, mode: spec.mode || "thread", ref: threadId && !originRef ? liveRef(environmentId, threadId) : null,
+      ...(isCard(focusId) ? { focusCard: focusId } : { focusId }), mode: spec.mode || "thread", ref: threadId && !originRef ? liveRef(environmentId, threadId) : null,
       query: spec.query, section: spec.section, threadTab: native ? spec.threadTab : undefined,
       cancel: new AbortController(), live: empty(),
       panel: { watches: [], notifications: [], jobs: [], helpers: [] } };
@@ -1398,7 +1405,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const v = views.get(id);
     if (!v) return;
     if (projectId !== undefined) v.projectId = projectId;
-    if (focusId) {
+    if (isCard(focusId)) v.focusCard = focusId;
+    else if (focusId) {
       v.focusId = focusId;
       v.stream?.focus(focusId);
     }

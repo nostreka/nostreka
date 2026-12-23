@@ -2079,6 +2079,8 @@ async function focusTab(win, tab, focusId) {
     await win.gZenWorkspaces.changeWorkspaceWithID(space);
   }
   win.gBrowser.selectedTab = tab;
+  // Selecting the tab under Tet's popover again does not close it.
+  panels.get(win)?.dismiss();
   tab.linkedBrowser.focus();
   if (focusId) {
     const view = viewFor(tab);
@@ -2652,8 +2654,12 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
   if (waiting) {
     for (const action of catalog.integrationActions ?? []) {
       const threadId = action.origin?.threadId;
-      if (!threadId || threadId === contact?.threadId ||
-          (action.status !== "pending" && !selectedActions?.has(action.id))) continue;
+      if (!threadId || (action.status !== "pending" && !selectedActions?.has(action.id))) continue;
+      if (threadId === contact?.threadId) {
+        rows.push({ action, spaceId: action.spaceId, title: "Tet", refs: [], status: "waiting", time: Date.parse(action.createdAt),
+          open: () => openTet(win, "personal", { messageId: "integration/" + action.id }) });
+        continue;
+      }
       const owner = allHosts().find(h => !h.denied && h.threads.has(threadId));
       const thread = owner?.threads.get(threadId);
       rows.push({ action, spaceId: action.spaceId, title: thread?.title, refs: [], status: "waiting",

@@ -75,7 +75,7 @@ The host includes the Claude driver for ordinary conversations and jobs. Install
 ~/.local/share/nostreka/ai/nostreka-ai claude-sdk
 ```
 
-The command puts the version this release expects under `claude/` in the engine data directory, `~/.local/share/nostreka/host` by default. Set `NOSTREKA_HOME` if your host uses another one. Only use a private directory you control. Then restart the host when no agent is working: use the command it prints for a service registered by `setup`, or turn **This computer** off and on in **Fleet → Hosts**. Until then **Fleet → Providers** lists Claude Code as **Needs setup**.
+The command puts the version this release expects under `claude/` in the engine data directory, `~/.local/share/nostreka/host` by default. Set `NOSTREKA_HOME` if your host uses another one. Only use a private directory you control. Then restart the host when no agent is working: use the command it prints for a service registered by `setup`, or choose **Disable** and then **Use this computer as a host** in **Fleet → This computer & Sync**. Until then **Providers** in the same settings tab lists Claude Code as **Needs setup**.
 
 Keep the same OS user and CLI to resume existing conversations. If you keep Claude Code's data outside `~/.claude`, set `CLAUDE_CONFIG_DIR` in [`agent.env`](#set-the-agent-environment): a host started from the desktop does not read the exports in your shell profile. The host's routing policy determines which jobs can use Claude. [Tet conversations use Codex](#tet-as-a-personal-assistant). Temporary runs use their own configured generator.
 

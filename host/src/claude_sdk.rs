@@ -64,7 +64,9 @@ pub fn run(home: &Path) -> AppResult<()> {
             service::restart_hint()
         );
     } else {
-        println!("Restart the host to use it. In Nostreka, turn this computer off and on in Fleet → Hosts.");
+        println!(
+            "Restart the host to use it. In Nostreka, open Fleet → This computer & Sync, choose Disable and then Use this computer as a host."
+        );
     }
     Ok(())
 }

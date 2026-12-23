@@ -13,6 +13,21 @@ Flow skills say *what* to record; this skill says *where and how*. There is no
 parallel record — thread notes are pointers into Nostreka Work, never a second
 source of truth.
 
+## Without a Nostreka home
+
+A host that no Tet home is connected to has neither half. Check before you
+first record something:
+
+- **Tasks**: a connected host sets `NTSK_SERVER`, or its `ntsk` is a wrapper
+  that selects the ledger. When neither names a ledger, don't run `ntsk`: it
+  would start a separate, empty one on this computer.
+- **Documents**: the tools under [Space documents](#space-documents--docs-and-decisions)
+  are missing.
+
+Then finish the work and put the ticket, plan or document in your reply in
+full, or attach it as a Markdown file. Say once that this host is not connected
+to a Nostreka home, so nothing was recorded.
+
 ## Tasks — the tracker
 
 Tasks is Nostreka's agent-first ticket tracker with native dependencies,
@@ -46,7 +61,9 @@ splits the backlog.
 
 One Tasks project per real project. Resolve the project from the repository's
 remote or an explicit `--project <name>`; if neither settles it, ask. Avoid
-using a catch-all project for unrelated repositories.
+using a catch-all project for unrelated repositories. A new home has no
+projects or Spaces: `ntsk projects create <name>` creates both for the first
+one.
 
 When working in a repository where you must not commit personal tooling files
 (such as an external or shared team repository), use `ntsk --project <name> ...`
@@ -115,8 +132,8 @@ How the `wayfinding` skill's map lands on Tasks:
 
 Every Tasks project has a Space in Nostreka, and its library holds the
 project's documents with revisions. The user reads them in the Space tab;
-agents use the `nostreka-documents` MCP tools, where `space` is the exact
-Tasks project name:
+agents use the document tools of the `nostreka` MCP server (some hosts name it
+`nostreka-documents`), where `space` is the exact Tasks project name:
 
 - `list_documents({space})` — document names and revision IDs.
 - `read_document({space, name})` — the text and its current `revisionId`.
@@ -135,8 +152,8 @@ document in the same Space with a relative link such as `[Plan](plan.md)`.
 A document that stops being true is rewritten, never archived beside its
 replacement.
 
-If the tools are missing or a call fails, report the gap. Never keep project
-documents anywhere else in the meantime.
+If a call fails, report the gap and include the text in your reply. Never keep
+project documents anywhere else in the meantime.
 
 - **Docs are maintained current state.** Edit the document so it reads as one
   coherent, current source of truth. Appending errata or dated correction

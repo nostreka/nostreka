@@ -120,6 +120,8 @@ function remember(tab, view) {
   if (tab.selected) panels.get(tab.ownerDocument.defaultView)?.selected();
   if (tab.hasAttribute("zen-developer-mode")) {
     tab.removeAttribute("zen-developer-mode");
+    tab.removeAttribute("zen-developer-sublabel");
+    tab.removeAttribute("zen-show-sublabel");
     tab.ownerDocument.defaultView.gZenBrowserToolbar?.toggle(tab.linkedBrowser, "developer", false);
   }
   setBrowserHistory(tab, false);

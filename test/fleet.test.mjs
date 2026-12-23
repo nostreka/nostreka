@@ -600,7 +600,7 @@ test("a mobile recipient retains all native content services, while web rejects 
   await phone.allowFleet(selection);
   assert.equal(devices.find(d => d.id === phone.id).session, true);
   const profile = phone.mobileProfile();
-  assert.deepEqual(profile.credentials, { ...own, owner: owner.id, sealed: true, mobile: true });
+  assert.deepEqual(profile.credentials, { ...own, owner: owner.id, sealed: true, mobile: true, vaultRevision: 2 });
   assert.deepEqual(profile.hosts, [{ id: host.id, name: "One", services: ["host", "tet"] }]);
   await assert.rejects(phone.inspectFleetHost(host.id), denied);
   assert.throws(() => phone.webProfile(), denied);
@@ -802,6 +802,28 @@ test("host roles wait for unlisted pins to return", async t => {
   await owner.unlockFleet(phrase);
   await owner.reconcileFleetRoles();
   assert.ok(tools.pending);
+});
+
+// Catches Connect restoring a withdrawn choice by replaying an older vault after this browser restarts.
+test("an older Fleet vault cannot undo a newer choice", async t => {
+  const setup = await fleet(t, ["tet"], [["host", "tools"]]);
+  const { phrase, pins: [home, worker] } = setup;
+  let remembered;
+  let owner = setup.owner;
+  await owner.unlockFleet(phrase, undefined, { remember: value => { remembered = value; } });
+  await owner.saveFleetRoles({ home: home.id, agents: [worker.id] });
+  const older = setup.box;
+  await owner.saveFleetRoles({ host: worker.id, enabled: false });
+  const latest = setup.box;
+  owner = await Connect.restore(owner.credentials());
+  await owner.status();
+  setup.setBox(older);
+  await assert.rejects(owner.unlockFleet(phrase), { status: 409, code: "stale-fleet" });
+  await assert.rejects(owner.unlockFleet(undefined, undefined, { remembered }), { code: "stale-fleet" });
+  assert.ok(!owner.unlocked);
+  setup.setBox(latest);
+  const { hosts } = await owner.unlockFleet(phrase);
+  assert.equal(hosts.find(h => h.id === worker.id).roles.agents, false);
 });
 
 // A directory suggestion must never grant access before confirmation, redirect Tet or revive a revoked worker.

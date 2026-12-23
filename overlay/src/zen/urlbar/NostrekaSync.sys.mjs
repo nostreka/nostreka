@@ -64,6 +64,7 @@ class SidebarSync {
   pairingError = false;
   #fleet;
   #remembered;
+  #vaultRevision;
   #localGrant;
   get canUnlockLocal() { return !managed && this.connected && !this.#local.denied && !!this.#local.localGrant; }
   get localUnlocked() { return !!this.#localGrant && !this.fleet; }
@@ -242,6 +243,7 @@ class SidebarSync {
       this.#legacyManager = this.#client.id;
     }
     this.#instance = credentials.instance;
+    this.#vaultRevision = credentials.vaultRevision;
     this.#local = local;
     this.#changes = new Set(collections);
     if (this.connected) {
@@ -261,10 +263,16 @@ class SidebarSync {
   }
 
   async #save(local = this.#local) {
-    const value = protectLocal({ credentials: this.#client.credentials(), local });
+    const credentials = this.#client.credentials();
+    const value = protectLocal({ credentials, local });
     await IOUtils.writeJSON(file, { value }, { tmpPath: file + ".tmp" });
     await IOUtils.setPermissions(file, 0o600);
-    this.#instance = this.#client.credentials().instance;
+    this.#instance = credentials.instance;
+    this.#vaultRevision = credentials.vaultRevision;
+  }
+
+  get #vaultChanged() {
+    return !!this.#client && !!this.#local && this.#client.credentials().vaultRevision !== this.#vaultRevision;
   }
 
   // A device approval, key rotation and the sidebar merge all update one
@@ -275,7 +283,12 @@ class SidebarSync {
     const result = this.#queue.then(async () => {
       this.#queued--;
       await this.#loading;
-      return action();
+      try {
+        return await action();
+      } finally {
+        // A restart must still recognize an older vault than this change.
+        if (this.#vaultChanged) await this.#save();
+      }
     });
     this.#queue = result.catch(() => {});
     return result;
@@ -422,7 +435,7 @@ class SidebarSync {
     this.#editors = [];
     const local = this.#local;
     let modified = retiring || local.sidebar !== result.sidebar || local.manager !== result.manager ||
-      this.#instance !== result.instance;
+      this.#instance !== result.instance || this.#vaultChanged;
     if (local.pair && !local.pair.fleet && this.#roster.some(d => d.id === local.pair.id && !d.pending)) {
       delete local.pair;
       modified = true;

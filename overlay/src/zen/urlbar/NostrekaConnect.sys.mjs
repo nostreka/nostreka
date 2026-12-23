@@ -522,9 +522,19 @@ export class Connect {
     this.#credentials.sealed = true;
   }
 
+  // Connect can replay an older vault, which would restore access the owner has
+  // withdrawn. Older clients rewrite the sealed credentials as they are, so the
+  // revision there survives their writes, which only leave it unchanged.
+  #vaultReader;
+  get #nextVault() { return (this.#credentials.vaultRevision ?? 0) + 1; }
+  #sealedVault() {
+    this.#credentials.vaultRevision = this.#nextVault;
+    if (this.#vaultReader) this.#vaultReader.#credentials.vaultRevision = this.#credentials.vaultRevision;
+  }
+
   async #sealVault(key, salt, hosts, devices) {
     const body = await encrypt(key, this.#vaultContext(), utf8.encode(JSON.stringify({
-      credentials: { ...this.#credentials, owner: this.id }, hosts, devices,
+      credentials: { ...this.#credentials, owner: this.id, vaultRevision: this.#nextVault }, hosts, devices,
     })));
     const bytes = new Uint8Array(salt.length + body.length);
     bytes.set(salt);
@@ -539,6 +549,7 @@ export class Connect {
     check?.();
     await this.#request("vault", { box, previous, generation: this.#directory?.browser?.generation });
     requireValid((await this.#request("vault", {})).box === box, 409);
+    this.#sealedVault();
     return fingerprint(box);
   }
 
@@ -592,6 +603,13 @@ export class Connect {
     const manager = await Connect.restore(value.credentials, { checkSidebar: this.#checkSidebar });
     requireValid(manager.#vaultContext() === this.#vaultContext() && manager.#credentials.owner === manager.id &&
       (!this.#credentials.owner || this.#credentials.owner === manager.id), 403);
+    const { vaultRevision = 0 } = value.credentials;
+    requireValid(Number.isSafeInteger(vaultRevision) && vaultRevision >= 0, 403);
+    if (vaultRevision < (this.#credentials.vaultRevision ?? 0)) {
+      throw Object.assign(new Error("Connect returned an older Fleet."), { status: 409, code: "stale-fleet" });
+    }
+    this.#credentials.vaultRevision = vaultRevision;
+    manager.#vaultReader = this;
     const status = await manager.status(signal);
     const previous = await fingerprint(box);
     signal?.throwIfAborted();
@@ -1020,6 +1038,7 @@ export class Connect {
     check();
     const response = await manager.#request("browser", { previous, generation, box, grants, withdraw });
     requireValid(response.generation === generation + 1, 409);
+    if (box) manager.#sealedVault();
     const digest = box ? await fingerprint(box) : previous;
     check();
     manager.#directory.browser = { version: 1, generation: response.generation };

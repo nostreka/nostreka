@@ -148,7 +148,7 @@ test("a change in the list of threads reaches the open page of a Space", () => {
   const published = [];
   const run = runInNewContext(`let current = { mode: "space", spaceId: "home" }, nav, opened = true, portal;
     function renderNav(data) { nav = { ...data, waiting: [] }; }
-    ${["spaceThreads", "refreshActivity", "showNavigation"].map(take).join("\n")}; showNavigation`, { spaceActivity, publish: event => published.push(event) });
+    ${["spaceThreads", "refreshActivity", "showNavigation"].map(take).join("\n")}; showNavigation`, { spaceActivity, sending: () => false, publish: event => published.push(event) });
   for (const waiting of [true, true, false]) run({ spaces, threads: [row("asks", { waiting })] });
   assert.deepEqual(published.map(event => event.state.activity.threads[0].status), ["waiting", ""]);
   assert.match(web, /connectPortal\(\{[^}]*renderNav: showNavigation/);

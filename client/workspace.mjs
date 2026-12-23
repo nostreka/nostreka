@@ -1568,7 +1568,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const connected = home && !homeOffline;
     if (spaceId !== "personal" && !connected) fail(503, "Tet must be online to keep this thread in its Space.");
     const archive = !fork && pairedArchive(v) ? v.originRef : undefined;
-    const ref = connected ? await library("reserve", spaceId, { environmentId, archive }, signal) : liveRef(environmentId);
+    // The same message again keeps the thread that was reserved for it.
+    const again = repeat?.create && !archive && repeat.ref;
+    if (again && (again.environmentId !== environmentId || typeof again.threadId !== "string")) fail(409, "Invalid thread reservation.");
+    const ref = again ? liveRef(environmentId, again.threadId) :
+      connected ? await library("reserve", spaceId, { environmentId, archive }, signal) : liveRef(environmentId);
     return { ref, create: true };
   }
 

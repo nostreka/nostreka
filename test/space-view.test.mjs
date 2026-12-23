@@ -244,40 +244,7 @@ test("a failed thread says how it ended first", async () => {
 
 const take = (text, ...names) => names.map(name => text.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"))[0]).join("\n");
 
-// Catches an older draft sent or overwritten by the page of a Space, and text lost when the computer refuses it.
-test("the hosted and local page send exactly the text and keep the draft of a new thread", async () => {
-  const web = source("web/page/web.js");
-  const drafts = new Map([["space", { content: { text: "New text" } }], ["thread", { content: { text: "Older draft" } }]]);
-  let refuse = true;
-  const sent = [], opened = [];
-  const from = { draft: "space", route: { mode: "space" } };
-  const { startThread } = runInNewContext(`let view = from, current = {}, opened = false;
-    ${take(web, "startThread", "openStarted", "loadedState", "submit", "saveSend", "sealReply", "clearDraft", "draft")}; ({ startThread })`, {
-    from, portal: undefined, drafts, slot: "", sessionStorage: { getItem() {}, setItem() {}, removeItem() {} }, sendKey: () => "key", crypto, AbortSignal, DOMException,
-    holder: id => id, continuing: () => false, modes: () => ({}), opening: { hidden: true }, pause: tick, uncertain: () => new Error("uncertain"), notSent: "not sent", noConfirmation: () => "unconfirmed",
-    open: async route => { opened.push(route); return true; },
-    async post(action, data) {
-      if (action === "open") return { value: { id: "hidden", checkpoint: true, state: {} } };
-      if (action === "close") return {};
-      if (data.method === "prepareSend") return { value: { operationId: data.params.operationId } };
-      if (data.method === "send") {
-        if (refuse) throw Object.assign(new Error("No model is ready."), { status: 409 });
-        sent.push(data.params.text);
-        return { value: { environmentId: "pc", threadId: "new" } };
-      }
-      throw new Error(data.method);
-    },
-  });
-  await assert.rejects(startThread("pc", "home", "New text"), { message: "No model is ready." });
-  assert.deepEqual([...drafts.keys()], ["space", "thread"]);
-  refuse = false;
-  await startThread("pc", "home", "New text");
-  assert.deepEqual(sent, ["New text"]);
-  assert.deepEqual([...drafts].map(([key, { content }]) => [key, content.text]), [["thread", "Older draft"]]);
-  assert.deepEqual(opened.map(route => ({ ...route })), [{ environmentId: "pc", threadId: "new", spaceId: "home" }]);
-});
-
-// Catches the same on the desktop, and a tab of an earlier close that comes back with a later Undo.
+// Catches a refused text lost on the desktop, and a tab of an earlier close that comes back with a later Undo.
 test("the desktop starts a thread off screen and undoes only its own close", async () => {
   const chrome = source("overlay/src/zen/urlbar/Nostreka.sys.mjs");
   const calls = [], restored = [], views = new Map();

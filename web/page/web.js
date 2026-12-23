@@ -164,6 +164,9 @@ function clear(message = "") {
 }
 
 async function post(action, data = {}, signal, keepalive = false) {
+  // Only the computer that should run the thread knows whether the text of a Space's page arrived.
+  if (action === "call" && data.method === "sendOutcome" && data.id === view?.id && view.route.mode === "space")
+    return { value: await sendFromSpace(view, data) };
   if (portal) return portal.post(action, data, signal);
   const credential = key;
   const response = await fetch("/api/" + action, {
@@ -923,34 +926,85 @@ function newConversation(spaceId, start = environmentId => open({ environmentId,
   return start(id);
 }
 
-// Starts a thread with exactly this text, through a view that is not on screen. The draft of a new thread in this
-// Space stays as it is, and the text leaves the page only once the computer has it.
-async function startThread(environmentId, spaceId, text) {
-  const from = view;
+// Drafts of Spaces whose text is on its way to a computer, also while another view is open.
+const starting = new Set();
+
+// A Space's page is one more owner of a draft and its pending message. They are kept, sent and recovered like those of
+// the composer. Only the way to the computer differs: a view of a new thread that is not on screen.
+async function sendFromSpace(active, { method, params, operationId }) {
   const signal = AbortSignal.timeout(120_000);
-  const route = { environmentId, spaceId: holder(spaceId) };
+  const call = async id => (await post("call", { id, method, params, operationId }, signal)).value;
+  const leave = id => { post("close", { id }).catch(() => {}); };
+  if (method === "send") {
+    const id = active.starter;
+    try { return await call(id); }
+    finally { leave(id); }
+  }
+  const environmentId = (method === "sendOutcome" ? params : params.repeat)?.ref.environmentId ?? active.startOn;
+  const route = { environmentId, spaceId: holder(active.route.spaceId) };
   portal?.target(route);
   const { value } = await post("open", { ...route, starts: true, ...modes(environmentId) }, signal);
-  const { id } = value;
-  const call = async (method, params, operationId) => (await post("call", { id, method, params, operationId }, signal)).value;
-  const active = { route, draft: from.draft + ".start", checkpoint: value.checkpoint === true };
-  let sent;
+  let kept = false;
   try {
     await loadedState(value, signal);
-    sent = await submit(active, "send", { text, files: [] }, call);
-  } catch (error) {
-    const checkpoint = active.pending?.checkpoint;
-    saveSend(active, null);
-    if (error.refused || (error.status >= 400 && error.status < 500 && error.status !== 410)) throw error;
-    // The reply may have been lost after the message arrived.
-    sent = checkpoint && await call("sendOutcome", checkpoint).catch(() => undefined);
-    if (!sent) throw new Error(checkpoint || !active.checkpoint ? noConfirmation(false) : notSent);
-  } finally { post("close", { id }).catch(() => {}); }
-  if (draft(from.draft).text?.trim() === text) {
-    clearDraft(from.draft);
-    if (from.sealed) void replyDraft(from.draft, null);
+    const reply = await call(value.id);
+    if (method === "prepareSend") {
+      active.starter = value.id;
+      kept = true;
+    }
+    return reply;
+  } finally { if (!kept) leave(value.id); }
+}
+
+// Whether the open page shows its text as being sent.
+function sending() {
+  const { pending } = view;
+  return view.route.mode === "space" && (starting.has(view.draft) || (!!pending && !pending.unconfirmed && !pending.edited));
+}
+
+function recover(active) {
+  if (!continuing(active) && !starting.has(active.draft)) void recoverSend(active);
+}
+
+// Starts a thread with exactly this text. The draft of a new thread in this Space stays as it is.
+async function startThread(environmentId, text) {
+  const active = view;
+  if (starting.has(active.draft)) throw uncertain();
+  starting.add(active.draft);
+  active.startOn = environmentId;
+  showField();
+  let sent;
+  try {
+    sent = await submit(active, "send", { text, files: [] }, (method, params, operationId) => sendFromSpace(active, { method, params, operationId }));
+  } finally {
+    starting.delete(active.draft);
+    if (sent) forgetSent(active, text);
+    // The person may have left and come back meanwhile. That page goes on with what this one learned.
+    if (view !== active && view.draft === active.draft) {
+      view.pending = active.pending;
+      recover(view);
+    }
+    showField();
   }
-  await openStarted(from, { environmentId: sent.environmentId, threadId: sent.threadId, spaceId: route.spaceId });
+  try { await openStarted(active, { environmentId: sent.environmentId, threadId: sent.threadId, spaceId: holder(active.route.spaceId) }); }
+  catch (error) {
+    if (error.name !== "AbortError") report(new Error(t("The thread has started. Open it from the list of threads.", "Wątek już działa. Otwórz go z listy wątków.")));
+  }
+}
+
+function forgetSent(active, text) {
+  if (draft(active.draft).text?.trim() !== text) return;
+  if (view.draft === active.draft) {
+    edit({ text: "" });
+    if (opened) publish({ type: "draft", draft: draft() });
+  } else {
+    clearDraft(active.draft);
+    if (active.sealed) void replyDraft(active.draft, null);
+  }
+}
+
+function showField() {
+  if (refreshActivity() && opened) publish({ type: "state", state: current });
 }
 
 // A computer announces a new thread shortly after it accepts the message.
@@ -1361,8 +1415,8 @@ function spaceThreads(state) {
 
 function refreshActivity() {
   const activity = spaceThreads(current);
-  if (!activity || JSON.stringify(activity) === JSON.stringify(current.activity)) return false;
-  current = { ...current, activity };
+  if (!activity || JSON.stringify([activity, sending()]) === JSON.stringify([current.activity, current.sending])) return false;
+  current = { ...current, activity, sending: sending() };
   return true;
 }
 
@@ -1599,8 +1653,8 @@ async function open(route, { reconnect = false, background = reconnect, runtimeM
     !m.added && !m.adopted && m.thread?.environmentId === route.environmentId && m.thread?.threadId === rootThreadId) :
     last?.fromTet && current.environmentId === route.environmentId && (current.parentThreadId || current.threadId) === rootThreadId);
   view = { route, id: value.id, controller: new AbortController(), draft: draftKey(route), choice: saved.choice, runtimeMode,
-    fromTet, sealed, repeats: imported,
-    binary: value.binary === true, checkpoint: value.checkpoint === true, archive };
+    fromTet, sealed, repeats: imported || route.mode === "space",
+    binary: value.binary === true, checkpoint: value.checkpoint === true || route.mode === "space", archive };
   if (view.checkpoint) view.pending = JSON.parse(sessionStorage.getItem(sendKey(view)) || "null");
   if (kept) {
     drafts.set(view.draft, { content: { text: kept.text } });
@@ -1632,7 +1686,7 @@ async function open(route, { reconnect = false, background = reconnect, runtimeM
     expressTet();
   }
   if (choice !== generation) return;
-  if (!continuing(view)) void recoverSend(view);
+  recover(view);
   void observe(view);
   if (route.archive) void observeArchive(view);
   return true;
@@ -1699,7 +1753,7 @@ async function observe(active) {
       if (recovered && !value.state) current = { ...current, offline: active.state.offline };
       update(value);
       if (recovered && !value.navigation) connectionStatus();
-      if ((recovered || value.navigation) && !continuing(active)) void recoverSend(active);
+      if (recovered || value.navigation) recover(active);
       if (recovered && !value.state) {
         if (!value.navigation) syncJobPages();
         publish({ type: "state", state: current });
@@ -2046,7 +2100,13 @@ bind(async (method, params) => {
       return;
     }
     case "newThread": return newConversation(params.spaceId);
-    case "startThread": await newConversation(params.spaceId, environmentId => startThread(environmentId, params.spaceId, params.text)); return;
+    case "startThread": {
+      // An unconfirmed text goes out again to the same computer, which accepts it once.
+      const { checkpoint, edited } = active.pending ?? {};
+      if (checkpoint && !edited) return startThread(checkpoint.ref.environmentId, params.text);
+      await newConversation(params.spaceId, environmentId => startThread(environmentId, params.text));
+      return;
+    }
     case "openHandoff": {
       if (current.handoff?.state !== "departed") throw uncertain();
       const { environmentId, threadId } = current.handoff;

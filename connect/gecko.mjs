@@ -141,9 +141,18 @@ export function executorBridge(home, environment, verify = authorized) {
     const [service] = candidates;
     const execution = binding.executions.get(service);
     if (execution == null) return refused("revoked");
+    // The local socket carries file contents as text. Connect does not have to.
+    let command = body.command, contents;
+    if (command?.op === "upload") {
+      if (!service.uploads) return refused("unsupported");
+      if (typeof command.data === "string") {
+        contents = Buffer.from(command.data, "base64");
+        command = { ...command, data: undefined };
+      }
+    }
     const result = await service.client.call({ op, environment, thread, run, tab, execution,
       assignment: service.generation, worker: body.worker ?? service.worker, url: body.url,
-      generation: body.generation, command: body.command, ref: body.ref }, id);
+      generation: body.generation, command, ref: body.ref }, id, contents);
     if (bindings.get(key) !== binding || services.get(service.host) !== service) return refused("revoked");
     return result;
   }

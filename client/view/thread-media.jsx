@@ -138,14 +138,14 @@ function ownerLabel(control, device) {
   return t("Watching", "Podgląd");
 }
 
-function GeckoFrame({ session, epoch, interactive, title, inert }) {
+function GeckoFrame({ session, epoch, interactive, uploads, title, inert }) {
   const bound = useRef(false);
   useLayoutEffect(() => session.viewer.detach, [session]);
   return <iframe className="media-gecko" title={title} src="./gecko.html" sandbox="allow-scripts"
     referrerPolicy="no-referrer" inert={inert} onLoad={event => {
       if (bound.current) return session.viewer.detach();
       bound.current = true;
-      session.viewer.attach(event.currentTarget.contentWindow, epoch, interactive);
+      session.viewer.attach(event.currentTarget.contentWindow, epoch, interactive, uploads);
     }} />;
 }
 
@@ -386,7 +386,7 @@ function Surface({ threadId, tab, host, close, retry, expired, readOnly, native,
       </div>
       {gecko && !error && !pending && (!control.private || locked && !readOnly) ?
         <GeckoFrame key={`${control.epoch}:${!!act}`} session={session.current} epoch={control.epoch}
-          interactive={!!act} title={screenLabel} inert={!!confirm} /> :
+          interactive={!!act} uploads={control.uploads} title={screenLabel} inert={!!confirm} /> :
       (error || !painted) && <div className="preview-message" role="status">
         <p>{error || awaiting}</p>
         {reconnect && <button className="secondary" onClick={retry}>{retryLabel}</button>}

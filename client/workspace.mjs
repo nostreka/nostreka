@@ -1594,7 +1594,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const controller = new AbortController();
     const signal = AbortSignal.any([v.cancel.signal, controller.signal, ...(cancel ? [cancel] : []),
       ...((asking || contact) ? [access.signal] : [])]);
-    const special = !steering && !queue && !freshContext && !files.length && !quote && !reply && !source && !preview && !asking && reactions.has(text.trim());
+    const retry = prepared?.method === "retryMessage";
+    const special = !retry && !steering && !queue && !freshContext && !files.length && !quote && !reply && !source && !preview && !asking && reactions.has(text.trim());
     const last = special && v.live.messages.findLast(row => row.canReact);
     if (last) {
       await react(v, last, text.trim());
@@ -1613,7 +1614,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       }
     };
     v.outbox.sending = true;
-    v.outbox.pending = pending;
+    if (!retry) v.outbox.pending = pending;
     if (asking || contact) {
       v.pendingRun = controller;
       v.activity = asking ? "ask_memory" : "sending";
@@ -1626,7 +1627,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         Object.assign(pending, await reserveThread(v, spaceId, signal));
       }
       check();
-      await native?.("checkpoint", { id: v.id, pending });
+      if (!retry) await native?.("checkpoint", { id: v.id, pending });
       const attachments = [];
       // The first reply takes the recent files of an imported chat along. Without them it would only name the photos.
       if (pairedArchive(v) && pending.create) {
@@ -1686,7 +1687,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       v.ref = ref;
       v.environmentId = ref.environmentId;
       if (!contact && spaceId !== "personal") placement.set(threadKey(ref), spaceId);
-      await native?.("ack", { id: v.id, ref, clearDraft: !asking });
+      if (!retry) await native?.("ack", { id: v.id, ref, clearDraft: !asking });
       v.outbox.pending = null;
       subscribe(v);
       scheduleRefresh();
@@ -2480,6 +2481,19 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         await send(online(hosts, v.environmentId), v.ref, { text: command, attachments: [] },
           { commandId: randomUUID(), messageId: randomUUID(), signal });
         return;
+      }
+      case "retryMessage": {
+        const host = online(hosts, v.environmentId);
+        const { runId, messageId } = params;
+        const row = v.live.messages.find(m => m.id === messageId && m.retryRunId === runId);
+        if (!runId || !row || !ownsConversation(v, host) || !same(row.ref, v.ref) || v.live.running ||
+            v.live.limit || v.outbox.pending || v.prepared) fail(409, "This turn cannot be retried now.");
+        // One new command per source turn, even across a lost acknowledgement or a second tab.
+        // Rewinding past a retry makes the original turn eligible for a new attempt.
+        const id = hash([v.ref.threadId, runId, v.stream.projection().thread.rollbackRequestId]);
+        const { text, files, quote, quoteSource: source, reply, point } = row;
+        return deliver(v, { text, files, quote, source, reply, point }, false, transfer?.signal,
+          { method, ref: v.ref, commandId: "retry:" + id, messageId: "retried:" + id });
       }
       case "limitRecovery": {
         const { limit } = state(v);

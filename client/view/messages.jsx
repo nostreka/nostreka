@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { GuidanceCard } from "./guidance-cards.jsx";
 import { memo } from "react";
-import { Bell, Bookmark, GitFork, Layers, MapPin, Smile, TriangleAlert } from "lucide-react";
+import { Bell, Bookmark, GitFork, Layers, MapPin, RotateCcw, Smile, TriangleAlert } from "lucide-react";
 import { el, request, run, t } from "./ui.js";
 import { addWatch, files, note, react, result } from "./content.js";
 import { oldReactions, originalReply, records } from "./history.js";
@@ -121,6 +121,9 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
       </button>}
   </>;
   const actions = <>
+    {writable && flags.canRetry && message.retryRunId && <Tool icon={RotateCcw}
+      label={t("Try again", "Ponów")}
+      action={() => request("retryMessage", { messageId: message.id, runId: message.retryRunId })} />}
     {writable && flags.canFork && message.forkRunId && <Tool icon={GitFork}
       label={t("Fork from this response", "Utwórz wątek od tej odpowiedzi")}
       action={() => request("forkThread", { messageId: message.id, runId: message.forkRunId })} />}

@@ -347,7 +347,11 @@ function activity(item, checkpoints) {
 }
 
 export function ownQueuedMessage(run, message, subject) {
-  return run && !run.startedAt && !run.workStartedAt && !run.delegatedTaskId &&
+  return run && !run.startedAt && !run.workStartedAt && ownPrompt(run, message, subject);
+}
+
+function ownPrompt(run, message, subject) {
+  return !run.delegatedTaskId &&
     message && message.id === run.userMessageId && message.threadId === run.threadId &&
     (message.runId == null || message.runId === run.id) &&
     message.role === "user" && message.createdBy === "user" && message.senderSubject === subject &&
@@ -413,7 +417,7 @@ export function transcript(projection, environmentId, subject) {
   const byId = new Map(projection.messages.filter(message => message.threadId === thread.id)
     .map(message => [message.id, message]));
   const timeline = [];
-  const latest = runs.findLast(r => r.threadId === thread.id && r.status !== "queued" &&
+  const latest = runs.findLast(r => r.threadId === thread.id && r.status !== "rolled_back" && r.status !== "queued" &&
     (r.status !== "cancelled" || r.startedAt));
   const folds = turnFolds(projection, byId, latest);
   const attempts = supersededWork(projection);
@@ -553,6 +557,11 @@ export function transcript(projection, environmentId, subject) {
 
   const run = runs.findLast(r => r.threadId === thread.id && activeRunStatuses.has(r.status) && r.status !== "queued") ??
     runs.find(r => r.threadId === thread.id && r.status === "queued");
+  if (!run && latest && ["completed", "interrupted", "failed", "cancelled"].includes(latest.status) &&
+      ownPrompt(latest, byId.get(latest.userMessageId), subject)) {
+    const prompt = messages.findLast(m => m.role === "user" && m.ref.threadId === thread.id);
+    if (prompt?.id === latest.userMessageId) prompt.retryRunId = latest.id;
+  }
   // Work an ended turn left running. Stop reaches it, so the composer keeps offering it.
   const background = run ? undefined : projection.providerThreads?.filter(provider => provider.appThreadId === thread.id)
     .flatMap(provider => provider.pendingBackgroundTasks ?? []);

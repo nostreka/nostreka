@@ -44,7 +44,6 @@ export interface RememberedTimelinePosition {
   readonly scrollOffset: number;
   readonly atEnd: boolean;
   readonly disclosures: ReadonlySet<string>;
-  readonly details: boolean;
 }
 
 const rememberedTimelinePositions = new Map<string, RememberedTimelinePosition>();

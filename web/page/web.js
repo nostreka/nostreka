@@ -313,6 +313,7 @@ function replyDraft(scope, value) {
 
 function browse(show) {
   const drawer = show && (narrow.matches || get("desk").classList.contains("browse") || !get("side").offsetWidth);
+  if (!show && get("desk").classList.contains("browse")) waiting = false;
   get("desk").classList.toggle("browse", drawer);
   if (!show && search) {
     clearSearch();
@@ -329,7 +330,10 @@ function browse(show) {
 
 function compact(enabled) {
   get("desk").classList.toggle("compact", enabled);
-  if (enabled) clearSearch();
+  if (enabled) {
+    waiting = false;
+    clearSearch();
+  }
   const control = get("collapse");
   control.title = control.ariaLabel = enabled ? t("Expand sidebar", "Rozwiń panel") : t("Collapse sidebar", "Zwiń panel");
   if (!enabled && nav && current) recent();
@@ -413,7 +417,9 @@ function recent() {
   if (query) return showSearch(query);
   if (search) clearSearch();
   const list = get("recent");
-  const signature = JSON.stringify([waiting, [...selectedSpaces], current.threadId, current.parentThreadId, current.environmentId, view.route.originRef?.threadId]);
+  const { loading, offline } = portal?.threadSources() ??
+    { offline: nav.environments.filter(host => !host.ready).map(host => host.name) };
+  const signature = JSON.stringify([loading, offline, waiting, [...selectedSpaces], current.threadId, current.parentThreadId, current.environmentId, view.route.originRef?.threadId]);
   if (listSignature === signature && list.childElementCount) return;
   listSignature = signature;
   get("thread-head").querySelector("h2").textContent = threads;
@@ -421,9 +427,9 @@ function recent() {
   if (waiting) {
     appendThreads(list, nav.waiting.filter(row => !row.action || row.action.status === "pending" || selectedActions.has(row.action.id)));
   } else {
-    const pending = t("Waiting for you", "Czekają na Ciebie");
-    const running = t("In progress", "W toku");
-    const background = t("Waiting in the background", "Czeka w tle");
+    const pending = t("Waiting for you", "Czeka na Ciebie");
+    const running = t("Working", "W toku");
+    const background = t("In the background", "W tle");
     const latest = t("Recent", "Ostatnie");
     const groups = new Map([pending, running, background, latest, archived].map(label => [label, []]));
     for (const row of nav.threads.filter(included)) {
@@ -442,9 +448,12 @@ function recent() {
     }
   }
   if (waiting && nav.decisionsPartial) list.append(el("p", "muted", t("Some Kata tasks may be missing.", "Może brakować części zadań z Kata.")));
-  if (!list.childElementCount && waiting) list.append(el("p", "muted", t("Nothing waiting.", "Nic nie czeka.")));
-  else if (!list.childElementCount && !nav.environments.length) list.append(el("p", "muted", executorHelp()));
-  else if (!list.childElementCount) list.append(el("p", "muted", t("No threads yet.", "Brak wątków.")));
+  if (!list.childElementCount) {
+    const note = loading ? t("Loading threads…", "Wczytuję wątki…") :
+      waiting ? t("Nothing is waiting for you.", "Nic na Ciebie nie czeka.") :
+      !nav.environments.length && !offline.length ? executorHelp() : t("No threads yet.", "Brak wątków.");
+    list.append(el("p", "muted", note + (!loading && offline.length ? " Offline: " + offline.join(", ") + "." : "")));
+  }
 }
 
 function rowRoute({ environmentId, threadId, originRef, spaceId }) {
@@ -475,8 +484,10 @@ function appendThreads(list, rows) {
           (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
       const host = nav.environments.find(h => h.environmentId === environmentId);
       const status = row.waiting ? t("Waiting for you", "Czeka na Ciebie") :
-        row.background ? t("Waiting in the background", "Czeka w tle") :
-        row.running ? t("Working", "W toku") : t("Finished", "Zakończono");
+        row.running ? t("Working", "W toku") :
+        row.outcome === "failed" ? t("Failed", "Nieudane") :
+        row.outcome === "limit" ? t("Limit reached", "Limit osiągnięty") :
+        row.background ? t("In the background", "W tle") : t("Finished", "Zakończone");
       if (space?.visibleToOthers === false) {
         b.append(el("span", "truncate", status));
         b.title = t("Open private thread", "Otwórz prywatny wątek");
@@ -496,14 +507,15 @@ function appendThreads(list, rows) {
       b.append(title);
       if (row.unread) {
         title.classList.add("unread");
-        if (!row.background) b.append(el("span", "dot"));
+        if (!row.background && !row.outcome) b.append(el("span", "dot"));
       }
       if (row.prAttention) b.append(el("span", "pr-attention", "PR !"));
       if (row.waiting) b.append(el("span", "waiting", "?"));
       else if (row.running) b.append(el("span", "working-ring"));
+      else if (row.outcome) b.append(el("span", "outcome " + row.outcome, icon(row.outcome)));
       else if (row.background) b.append(el("span", "clock", icon("background"), row.unread && el("span", "dot")));
       else if (row.date) b.append(el("time", "", age(row.timestamp)));
-      const info = [(row.waiting || row.running || row.background) && status,
+      const info = [(row.waiting || row.running || row.background || row.outcome) && status,
         row.background && spaceId === "personal" && row.backgroundDescription,
         row.background && !!row.lastRunEnded && t("Last run ended ", "Ostatni przebieg zakończony ") +
           new Intl.RelativeTimeFormat(document.documentElement.lang || "en", { numeric: "auto" })
@@ -679,7 +691,9 @@ function showSearch(query) {
           ? t(`Couldn’t search ${names}.`, `Nie udało się przeszukać: ${names}.`)
           : t("Some messages couldn’t be searched.", "Nie udało się przeszukać wszystkich wiadomości.");
       } else if (value.truncated) status.textContent = t("Showing the first 50 results.", "Pokazuję pierwsze 50 wyników.");
-      else if (!seen.size) status.textContent = t("No matching messages.", "Brak pasujących wiadomości.");
+      else if (!seen.size) status.textContent = waiting
+        ? t("No matching messages in Waiting for you.", "Brak pasujących wiadomości wśród czekających na Ciebie.")
+        : t("No matching messages.", "Brak pasujących wiadomości.");
       else status.remove();
     } catch {
       if (!signal.aborted) status.textContent = t("Message search unavailable.", "Wyszukiwanie wiadomości jest niedostępne.");
@@ -1098,6 +1112,10 @@ function update(data, opening) {
       draftHosts: data.state.mode === "thread" && !data.state.threadId && !view.route.originRef && !view.pending ? environments : undefined });
     rememberThread(current);
     current.draftScope = view.draft;
+    if (current.mode === "thread") {
+      const chosen = current.threadId ? localStorage.getItem(view.draft + ".timelineDetails") : null;
+      current.timelineDetails = (chosen ?? localStorage.getItem(slot + ".timelineDetails")) === "true";
+    }
     current.fileDraftGrant = view.route.grant;
     current.answerDrafts = view.answers;
     current.draftCursor = view.cursor;
@@ -1531,6 +1549,10 @@ bind(async (method, params) => {
     }
     case "newOnComputer": return chooseComputer();
     case "draft": if (active) edit(params); return;
+    case "timelineDetails":
+      if (!params.threadOnly) localStorage.setItem(slot + ".timelineDetails", params.details);
+      if (current.threadId) localStorage.setItem(active.draft + ".timelineDetails", params.details);
+      return;
     case "modelFavorites": {
       const name = slot + ".modelFavorites." + current.environmentId;
       const ids = new Set(JSON.parse(localStorage.getItem(name) || "[]"));
@@ -1542,7 +1564,6 @@ bind(async (method, params) => {
       return [...ids];
     }
     case "chooseModel": {
-      if (params.preview) return call(method, params);
       if (params.autoTier) {
         const result = await call(method, params);
         localStorage.setItem(autoTiersKey(current.environmentId), JSON.stringify(result.autoTiers || {}));

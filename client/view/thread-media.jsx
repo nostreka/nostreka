@@ -138,14 +138,14 @@ function ownerLabel(control, device) {
   return t("Watching", "Podgląd");
 }
 
-function GeckoFrame({ session, epoch, interactive, title, inert }) {
+function GeckoFrame({ session, epoch, interactive, uploads, title, inert }) {
   const bound = useRef(false);
   useLayoutEffect(() => session.viewer.detach, [session]);
   return <iframe className="media-gecko" title={title} src="./gecko.html" sandbox="allow-scripts"
     referrerPolicy="no-referrer" inert={inert} onLoad={event => {
       if (bound.current) return session.viewer.detach();
       bound.current = true;
-      session.viewer.attach(event.currentTarget.contentWindow, epoch, interactive);
+      session.viewer.attach(event.currentTarget.contentWindow, epoch, interactive, uploads);
     }} />;
 }
 
@@ -386,7 +386,7 @@ function Surface({ threadId, tab, host, close, retry, expired, readOnly, native,
       </div>
       {gecko && !error && !pending && (!control.private || locked && !readOnly) ?
         <GeckoFrame key={`${control.epoch}:${!!act}`} session={session.current} epoch={control.epoch}
-          interactive={!!act} title={screenLabel} inert={!!confirm} /> :
+          interactive={!!act} uploads={control.uploads} title={screenLabel} inert={!!confirm} /> :
       (error || !painted) && <div className="preview-message" role="status">
         <p>{error || awaiting}</p>
         {reconnect && <button className="secondary" onClick={retry}>{retryLabel}</button>}
@@ -447,6 +447,40 @@ function Surface({ threadId, tab, host, close, retry, expired, readOnly, native,
   </>;
 }
 
+// The Browser keeps the address of a lost page. The page comes back as a new
+// tab in the same thread and storage.
+function Expired({ threadId, tab, close }) {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function reopen() {
+    setBusy(true);
+    setError("");
+    try {
+      const { tab: opened } = await request("threadSessionReopen", { threadId, tab });
+      if (opened) {
+        await request("openThreadTab", { tab: opened });
+        return close();
+      }
+      // Only with a host that does not look for the new tab yet.
+      flash(t("The page is open again. It will appear in the thread when the agent next uses the browser.",
+        "Strona jest znów otwarta. Pojawi się w wątku, gdy agent następnym razem użyje przeglądarki."));
+    } catch (error) {
+      setError(error.status === 404 ? t("Couldn’t open this page again. Ask the agent to open it.",
+        "Nie udało się ponownie otworzyć tej strony. Poproś o to agenta.") :
+        t("Couldn’t confirm that the page opened. Try again.", "Nie udało się potwierdzić otwarcia strony. Spróbuj ponownie."));
+    }
+    setBusy(false);
+  }
+  return <div className="preview-message">
+    <p>{t("This remote tab has expired. Unsaved changes are gone.", "Ta zdalna karta wygasła. Niezapisane zmiany przepadły.")}</p>
+    <div className="row wrap">
+      <button className="primary" disabled={busy} onClick={reopen}>{busy ? connecting : t("Open again", "Otwórz ponownie")}</button>
+      <button className="secondary" onClick={close}>{closeLabel}</button>
+    </div>
+    <p role="status">{error}</p>
+  </div>;
+}
+
 export function ThreadMedia({ tab, state, close, comment }) {
   const container = useRef();
   const [visible, show] = useState(false);
@@ -473,10 +507,11 @@ export function ThreadMedia({ tab, state, close, comment }) {
     (tab.kind === "preview" ? row.tabId === tab.tabId : row.deviceId === tab.deviceId && row.hostId === tab.hostId));
   const gone = expired || current?.remoteBrowserState === "expired";
   return <section ref={container} className="thread-media" aria-label={tab.title}>
-    {visible && (gone || !current || state.offline ? <div className="preview-message" role="status">
-      <p>{gone ? t("This remote tab has expired. Ask the agent to open a new page.",
-        "Ta zdalna karta wygasła. Poproś agenta o otwarcie nowej strony.") :
-        state.offline ? "Offline" : t("Session unavailable.", "Sesja niedostępna.")}</p>
+    {visible && (gone && current && !state.offline && !state.readOnly && !state.archived ?
+      <Expired threadId={state.threadId} tab={current} close={close} /> :
+      gone || !current || state.offline ? <div className="preview-message" role="status">
+      <p>{state.offline ? "Offline" : gone ? t("This remote tab has expired.", "Ta zdalna karta wygasła.") :
+        t("Session unavailable.", "Sesja niedostępna.")}</p>
       <button className="secondary" onClick={close}>{closeLabel}</button>
     </div> : <Surface key={JSON.stringify([state.threadId, current.tabId, current.hostId, current.deviceId,
       current.openedAt, current.sessionThreadId, attempt])}

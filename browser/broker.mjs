@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash } from "node:crypto";
-import { browserProtocol, serveBrowser, validRequest } from "../shared/browser-protocol.mjs";
+import { browserProtocol, serveBrowser, uploadChunk, validRequest } from "../shared/browser-protocol.mjs";
 
 const refused = reason => ({ meta: { refused: reason } });
 const name = value => typeof value === "string" && value.length > 0 && value.length <= 512;
@@ -34,18 +34,23 @@ export function browserBroker(worker, manage) {
       if (row.private && (!owner || row.owner !== peer)) {
         row.title = null;
         row.origin = null;
+        delete row.edited;
       }
-      if (!owner) row.owner = null;
+      if (!owner) {
+        row.owner = null;
+        delete row.edited;
+        delete row.idle;
+      }
       return row;
     }
-    async function handle(body, id) {
+    async function handle(body, id, contents) {
       const { op, thread, environment, tab, generation } = body;
       if (!live()) return refused("revoked");
       if (op === "hello" && !session.ready) {
         if (body.protocol !== browserProtocol || generation !== assignment.generation) return refused("incompatible");
         session.ready = true;
         return { meta: { protocol: browserProtocol, browser, worker: worker.id, scope: assignment.scope,
-          generation, placement: assignment.placement } };
+          generation, placement: assignment.placement, uploads: worker.hello.uploads === true } };
       }
       if (!session.ready) return refused("incompatible");
       if (!owner && (!name(environment) || !name(thread))) return refused("request");
@@ -94,6 +99,9 @@ export function browserBroker(worker, manage) {
           ...(body.scope !== undefined && { scope: body.scope }),
           ...(body.languages !== undefined && { languages: body.languages }),
           ...(body.timeZone !== undefined && { timeZone: body.timeZone }) };
+      } else if (op === "reopen" && owner && name(tab)) {
+        // A lost tab can belong to an earlier worker.
+        request = { op, tab, as, ref };
       } else {
         if (body.worker !== worker.id || !name(tab)) return refused("expired");
         if (!Number.isSafeInteger(generation)) return refused("controller");
@@ -106,9 +114,12 @@ export function browserBroker(worker, manage) {
           const allowed = owner
             ? ["go", "point", "key", "sync", "attach", "strip", "inspect", "snapshot", "back",
               "forward", "reload", "hover", "leave", "drag", "range", "find", "escape", "edit", "paste", "insert", "wheel",
-              "select", "dialog"]
-            : ["go", "point", "hover", "edit", "insert", "key", "sync", "inspect", "snapshot", "select", "dialog", "wheel", "download"];
+              "select", "dialog", "upload"]
+            : ["go", "point", "hover", "edit", "insert", "key", "sync", "inspect", "snapshot", "select", "dialog", "wheel", "download", "upload"];
           if (!command || !allowed.includes(command.op)) return refused("request");
+          const data = command.op === "upload" && command.step === "data";
+          if (data ? !contents?.length || contents.length > uploadChunk : contents) return refused("request");
+          if (data) command.data = contents.toString("base64");
           request = { op, tab, as, generation, ref, command: owner ? command : { ...command, metadataOnly: true } };
         } else return refused("request");
       }
@@ -124,8 +135,9 @@ export function browserBroker(worker, manage) {
         meta.record = describe(record);
       }
       if (meta.closed) generations.delete(tab);
-      if (["control", "close", "settings", "open"].includes(op) || op === "command" && !meta.refused &&
-          ["go", "point", "key", "insert", "select", "dialog"].includes(request.command.op)) changed();
+      if (["control", "close", "settings", "open", "reopen"].includes(op) || op === "command" && !meta.refused &&
+          (["go", "point", "key", "insert", "select", "dialog"].includes(request.command.op) ||
+            request.command.step === "attach")) changed();
       const usable = () => valid() && (!meta.record ||
         generations.get(meta.record.tab) === meta.record.generation);
       if (!usable()) return refused("revoked");

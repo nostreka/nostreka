@@ -1246,12 +1246,18 @@ export function start() {
           if (!status.tabSet && !status.offline) content.append(element("small",
             t("Tabs changed. Refresh before restarting.", "Lista kart się zmieniła. Odśwież ją przed restartem.")));
         }
-        for (const tab of tabs) {
+        // An older Browser does not report how long a tab has been unused.
+        for (const tab of tabs.toSorted((a, b) => (b.idle ?? 0) - (a.idle ?? 0))) {
           const title = tab.title || tab.origin || tab.tab;
+          const holder = tab.private ? t("Private sign-in", "Prywatne logowanie") : tab.controller === "owner" &&
+            (tab.owner === fleet.recipient ? t("You have control", "Ty sterujesz") :
+              t("Another device has control", "Steruje inne urządzenie"));
+          const used = tab.idle >= 60 && since(Date.now() / 1000 - tab.idle);
           const peer = fleet.devices[tab.peer]?.name || tab.peer;
           const close = button(t("Close tab", "Zamknij kartę"), () => read("close", tab));
           close.ariaLabel = close.textContent + " · " + title;
-          content.append(line(info(title, [tab.origin !== title && tab.origin, peer, tab.thread].filter(Boolean).join(" · ")), close));
+          content.append(line(info(title, [tab.origin !== title && tab.origin, peer, tab.thread,
+            holder, tab.edited && t("Unsaved changes", "Niezapisane zmiany"), used && t(`Last used ${used}`, `Ostatnio używana ${used}`)].filter(Boolean).join(" · ")), close));
         }
       } catch {
         summary.textContent = t("Browser unavailable", "Przeglądarka niedostępna");

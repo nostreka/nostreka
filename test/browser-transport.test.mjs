@@ -31,8 +31,9 @@ function browser() {
   const settings = { scope: "thread", revision: 0 };
   const tabs = ["one", "two"].map(tab => ({ tab, environment: "work", thread: "thread", peer: "agent", version: 1,
     generation: 1, partition: "thread", controller: "executor", owner: null, private: false }));
-  const jobs = [];
-  const connect = browserBroker({ id: "boot", hello: { settings }, async call(q) {
+  const jobs = [], saved = new Set();
+  const connect = browserBroker({ id: "boot", hello: { settings, uploads: true }, async call(q) {
+    if (q.op === "reopen") return { meta: saved.has(q.tab) ? { record: { ...tabs[0], tab: "again" } } : { refused: "expired" } };
     if (q.op === "catalog") return { meta: { catalog: { revision: 1, tabs: structuredClone(tabs) } } };
     const record = tabs.find(row => row.tab === q.tab);
     if (q.op === "control") {
@@ -47,7 +48,7 @@ function browser() {
     jobs.push(job);
     return job.promise;
   } });
-  return { connect, jobs, tabs };
+  return { connect, jobs, tabs, saved };
 }
 
 // Real AES-GCM endpoints over in-memory links. Every connection is one owner device.
@@ -189,7 +190,7 @@ test("a control change withdraws one reply and keeps both devices connected", { 
 
 // A dropped channel must reopen the page by itself and never repeat a click whose result was lost.
 test("a viewer reopens on the next channel without replaying input", { timeout: 10000 }, async t => {
-  const { connect, jobs } = browser();
+  const { connect, jobs, saved } = browser();
   const tab = { kind: "preview", tabId: "one", remoteBrowser: descriptor("one") };
   const row = { id: "thread", tabs: [tab] };
   const host = { environmentId: "work", ready: true, generation: 1, controller: new AbortController(), projects: [],
@@ -261,6 +262,17 @@ test("a viewer reopens on the next channel without replaying input", { timeout: 
   visible();
   await delay(20);
   assert.equal(jobs.length, 2);
+  // An expired page comes back as a new tab. The old row stays until that tab is confirmed.
+  const again = { ...tab, tabId: "again", remoteBrowser: descriptor("again") }, closed = [];
+  host.client = { async rpc(method, { tabId }) { closed.push([method, tabId]); row.tabs = [again]; } };
+  row.tabs = [{ ...tab, remoteBrowserState: "expired" }];
+  const reopen = () => call("threadSessionReopen", { threadId: "thread", tab });
+  await assert.rejects(reopen(), { status: 404 });
+  assert.deepEqual(closed, []);
+  saved.add("one");
+  assert.deepEqual(await reopen(), { tab: again });
+  assert.deepEqual(closed, [["preview.close", "one"]]);
+  row.tabs = [tab];
   // Withdrawal ends a pending redial only for the matching route.
   app.setBrowserHost(operator, null, replacement.route.id);
   const withdrawn = assert.rejects(call("threadMediaOpen", { threadId: "thread", tab }), { status: 403 });
@@ -270,6 +282,30 @@ test("a viewer reopens on the next channel without replaying input", { timeout: 
   app.changed(host, []);
   assert.equal(state, undefined);
   await assert.rejects(call("threadMediaRead", { id: next.id }));
+});
+
+// Parts of a file must reach the worker in order, and a click must not wait behind them.
+test("file contents arrive in order beside other input", { timeout: 10000 }, async t => {
+  const { connect, jobs } = browser();
+  const service = await attach(t, connect);
+  assert.equal(service.info.uploads, true);
+  const { meta } = await service.client.call({ op: "control", tab: "one", worker: "boot", generation: 1, controller: "owner" });
+  const epoch = meta.record.generation;
+  const viewer = await remoteViewer(service, descriptor("one"), "work", new AbortController().signal);
+  t.after(() => viewer.close());
+  // The last part is short, so it could overtake the end of the one before it.
+  const parts = [65536, 65536, 65536, 900].map(size => randomBytes(size));
+  for (const [i, part] of parts.entries()) {
+    await viewer.send({ type: "gecko", epoch, id: i + 1, base64: part.toString("base64"),
+      command: { op: "upload", step: "data", upload: "u", file: 0, offset: i * 65536 } });
+  }
+  await viewer.send({ type: "gecko", epoch, id: 5, command: { op: "point", n: 5 } });
+  await until(() => jobs.length === 5);
+  assert.notEqual(jobs.at(-1).q.command.op, "point");
+  const data = jobs.map(job => job.q.command).filter(command => command.op === "upload");
+  assert.deepEqual(data.map(command => command.offset), [0, 65536, 131072, 196608]);
+  assert.deepEqual(data.map(command => Buffer.from(command.data, "base64")), parts);
+  for (const job of jobs) job.finish(Buffer.alloc(0));
 });
 
 // One device's slow pages must not make the broker drop every device while Firefox is still working.

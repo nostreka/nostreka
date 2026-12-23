@@ -285,6 +285,7 @@ async function command(method, args, transfer) {
     case "dispatch": return pool.dispatch(args);
     case "resolveIntegrationAction": return app.resolveIntegrationAction(args);
     case "stopListedThread": return app.stopListedThread(args);
+    case "wakeHosts": return updateRoutes.wakeHosts();
     case "searchConversations": return app.searchConversations(args, undefined, updateRoutes.searchHost);
     case "similarThreads": return app.similarThreads(args);
     case "resolve": return app.resolveConversation(args);

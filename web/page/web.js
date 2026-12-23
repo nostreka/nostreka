@@ -540,8 +540,15 @@ function appendThreads(list, rows) {
   more();
 }
 
+let release;
+function wake(on) {
+  if (on) release ??= portal?.wake();
+  else { release?.(); release = undefined; }
+}
+
 function clearSearch() {
   if (!search) return;
+  wake(false);
   search.abort();
   search = null;
   get("filter").value = "";
@@ -576,7 +583,7 @@ function showSearch(query) {
   search?.abort();
   const controller = new AbortController();
   const { signal } = controller;
-  const timer = query.length >= 2 ? setTimeout(() => { const found = messages(); if (query.length > 2) alike(found); }, 180) : undefined;
+  const timer = query.length >= 2 ? setTimeout(() => { const first = messages(); if (query.length > 2) alike(first); }, 180) : undefined;
   search = { query, scope, abort() { clearTimeout(timer); controller.abort(); } };
   const list = get("recent");
   list.ariaLabel = get("thread-head").querySelector("h2").textContent = t("Search results", "Wyniki wyszukiwania");
@@ -641,12 +648,15 @@ function showSearch(query) {
   heading.ariaLive = "polite";
   const status = el("p", "muted", t("Searching messages…", "Szukam w wiadomościach…"));
   status.role = "status";
-  list.append(heading, status);
-  async function messages() {
+  const found = el("div");
+  list.append(heading, status, found);
+  // A repeat with `wait` also reaches computers that were asleep, and replaces the first results.
+  async function messages(wait = false) {
     try {
-      const { value } = await post("search", { id, spaceId, query }, signal);
+      const { value } = await post("search", { id, spaceId, query, wait }, signal);
       if (signal.aborted) return;
       const seen = new Set();
+      found.replaceChildren();
       for (const hit of value.hits) {
         const key = resultKey(hit.ref);
         if (seen.has(key)) continue;
@@ -656,11 +666,14 @@ function showSearch(query) {
         shown.add(row);
         const b = result(hit.ref, hit.title, () => resolve(hit), row, hit.contact);
         b.append(excerpt(hit.text, query));
-        list.append(b);
+        found.append(b);
       }
-      if (seen.size) heading.append(" · " + seen.size);
-      if (value.partial) {
-        const names = value.missed?.length ? value.missed.join(", ") : "";
+      heading.textContent = t("Messages", "Wiadomości") + (seen.size ? " · " + seen.size : "");
+      const names = value.missed?.length ? value.missed.join(", ") : "";
+      if (value.partial && !wait) {
+        status.textContent = names ? t(`Waiting for ${names}…`, `Czekam na: ${names}…`) : t("Still searching…", "Szukam dalej…");
+        void messages(true);
+      } else if (value.partial) {
         status.textContent = names
           ? t(`Couldn’t search ${names}.`, `Nie udało się przeszukać: ${names}.`)
           : t("Some messages couldn’t be searched.", "Nie udało się przeszukać wszystkich wiadomości.");
@@ -672,12 +685,12 @@ function showSearch(query) {
     }
   }
   // Tet's closest threads by meaning, once typing pauses. Without them the word matches stand on their own.
-  async function alike(found) {
+  async function alike(first) {
     try {
       await pause(500);
       if (signal.aborted) return;
       const { value } = await post("search", { id, spaceId, query, similar: true }, signal);
-      await found;
+      await first;
       if (signal.aborted) return;
       const group = el("div", "", el("h3", "", t("Similar in meaning", "Podobne tematycznie")));
       for (const ref of value.refs ?? []) {
@@ -1651,7 +1664,8 @@ bind(async (method, params) => {
 }, sessionStorage);
 
 get("filter").oninput = recent;
-get("filter").onfocus = recent;
+get("filter").onfocus = () => { wake(true); recent(); };
+get("filter").onblur = () => { if (!search) wake(false); };
 get("thread-head").append(waitingFilter, spaceFilter, tool(compose, "add", () => newConversation()));
 const account = t("Account", "Konto");
 async function openIntegrations(id) {

@@ -678,6 +678,14 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       throw error;
     }
   };
+  // Someone opened the thread list and may search next. Waking a computer takes longer than typing a word.
+  apply.wakeHosts = () => {
+    for (const service of services.values()) {
+      if (!service.tet && !service.storage && service.lazy && pool.hosts.get(service.environmentId)?.parked) {
+        void use(service, () => service.synced).catch(() => {});
+      }
+    }
+  };
   apply.searchHost = (host, run) => {
     const service = services.get(host.routeId);
     if (!service?.lazy) return run(host);

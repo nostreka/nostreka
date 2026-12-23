@@ -259,7 +259,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     v.choice = undefined;
   }
 
-  async function searchConversations({ spaceId = "personal", query }, cancel, useHost = (host, run) => run(host)) {
+  // A first search shows what is ready. With `wait`, a repeat gives sleeping computers time to wake up.
+  async function searchConversations({ spaceId = "personal", query, wait }, cancel, useHost = (host, run) => run(host)) {
     query = searchQuery(query);
     const signal = AbortSignal.any([access.signal, AbortSignal.timeout(12000), ...(cancel ? [cancel] : [])]);
     const currentHome = homeConfig;
@@ -303,7 +304,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       const result = await useHost(source, host => search(host, stop));
       answered.add(source);
       return result;
-    }, signal);
+    }, signal, 9000, wait ? 9000 : 1500);
     async function search(host, stop) {
       stop.throwIfAborted();
       const { environmentId, generation, catalogSynced: synced } = host;

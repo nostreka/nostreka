@@ -90,6 +90,31 @@ test("local and remote provider panels use the same narrow operations", async ()
   }
 });
 
+// A slow update must survive another request timing out, and closing the panel must still settle pending work.
+test("remote management isolates timeouts from long operations", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sent = [];
+  const channel = {
+    active: true,
+    async send(message) { sent.push(message); },
+    close() { this.active = false; this.onclose(); },
+  };
+  const panel = remoteProviders(channel);
+  const update = panel.request("server.updateProvider", { provider: "codex" });
+  const timeout = assert.rejects(panel.request("capabilities"));
+  t.mock.timers.tick(180_000);
+  await timeout;
+  assert.ok(channel.active);
+  const read = panel.request("listProviders");
+  channel.onmessage({ id: sent[2].id, value: "running" });
+  assert.equal(await read, "running");
+  channel.onmessage({ id: sent[0].id, value: "done" });
+  assert.equal(await update, "done");
+  const pending = assert.rejects(panel.request("server.runStorageCleanup"));
+  panel.close();
+  await pending;
+});
+
 // A foreign auth event must not transfer ownership or wedge retries after a broken or ended subscription.
 test("only the starting panel owns a flow and stream loss cancels it before retry", async () => {
   const instanceId = "codex", own = { instanceId, flowId: "own" }, foreign = { instanceId, flowId: "other" };

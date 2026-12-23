@@ -188,6 +188,11 @@ export async function serveProviders(channel, host, current, release, hostUpdate
   };
 }
 
+// These operations can take minutes. Their lifetime is bounded by the panel and
+// the transport, which already detects stalled connections and lost grants.
+const longOperations = new Set(["server.updateProvider", "server.prepareAcpRegistryAgent",
+  "server.runStorageCleanup", "server.previewStorageCleanup", "server.getUsageSummary"]);
+
 export function remoteProviders(channel, notify) {
   const pending = new Map();
   let sequence = 0;
@@ -204,14 +209,17 @@ export function remoteProviders(channel, notify) {
       return new Promise((resolve, reject) => {
         if (!channel.active) return reject(new Error("Management disconnected."));
         const id = ++sequence;
-        const timer = setTimeout(() => channel.close(), 45000);
-        pending.set(id, reply => {
+        const long = longOperations.has(method) ||
+          (input?.refresh && (method === "getUsageLimits" || method === "listProviders"));
+        const timer = long ? undefined : setTimeout(finish, 45_000);
+        function finish(reply) {
+          if (!pending.delete(id)) return;
           clearTimeout(timer);
-          pending.delete(id);
           if (!reply || reply.error) reject(new Error("Provider request failed."));
           else resolve(reply.value);
-        });
-        channel.send({ id, method, input }).catch(() => channel.close());
+        }
+        pending.set(id, finish);
+        channel.send({ id, method, input }).catch(() => finish());
       });
     },
   };

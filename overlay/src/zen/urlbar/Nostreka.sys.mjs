@@ -1293,8 +1293,9 @@ async function handle(entry, method, params, current = () => valid(entry)) {
   }
   switch (method) {
     case "remoteSignIn": {
-      const { id: viewer, epoch, login, passkey, open, visible, host } = params;
-      return remoteSignIn(win, tab ?? win.gBrowser.selectedTab, { login, passkey, open: open === true, visible: visible === true, host,
+      const { id: viewer, epoch, login, passkey, open, visible, host, ended, hidden } = params;
+      return remoteSignIn(win, tab ?? win.gBrowser.selectedTab, { viewer, ended, hidden, login, passkey,
+        open: open === true, visible: visible === true, host,
         reply: command => call("remoteSignIn", { id: viewer, epoch, command }) });
     }
     case "openThreadTab": return openThreadTab(entry, params);

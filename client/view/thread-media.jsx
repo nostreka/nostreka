@@ -279,10 +279,14 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
     return () => document.removeEventListener("visibilitychange", changed);
   }, []);
   // The window opens a page that this device can sign in on, and closes it
-  // when the remote page moves on.
+  // when the remote page moves on. Before the first report nothing is known.
   useEffect(() => {
-    if (native && gecko && control.signIn) signIn(false).catch(() => {});
-  }, [wanted, visible, gecko && control?.epoch]);
+    if (native && gecko && control.signIn && (wanted || !act)) signIn(false).catch(() => {});
+  }, [wanted, visible, act, gecko && control?.epoch]);
+  useEffect(() => () => {
+    const { id } = session.current;
+    if (native && !device) request("remoteSignIn", { id, ended: true, hidden: document.hidden }).catch(() => {});
+  }, []);
 
   useLayoutEffect(() => gesture?.write?.cancel, [gesture]);
 

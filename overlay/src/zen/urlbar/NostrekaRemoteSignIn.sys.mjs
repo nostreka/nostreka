@@ -23,7 +23,7 @@ const t = (en, polish) => pl ? polish : en;
 // No service worker, cache or cookie of the person's own tabs takes part. The
 // number belongs to no container that Firefox or the person can create.
 const container = 0x7ffffe00;
-const waits = { settle: 1500, stuck: 8000 };
+const waits = { settle: 1500, stuck: 8000, view: 5000 };
 
 const safe = text => String(text).replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const labels = {
@@ -113,49 +113,93 @@ class SignIn {
     this.win = win;
     this.tab = tab;
     this.dismissed = null;
+    this.answered = null;
     tab.addEventListener("TabClose", () => this.close(), { once: true });
   }
 
+  clear() {
+    clearTimeout(this.settling);
+    clearTimeout(this.stuck);
+    this.settling = this.stuck = null;
+  }
+
+  // The view of the remote tab went away. It comes back by itself if the
+  // person only looked at another tab, for example to copy a code.
+  ended(viewer, hidden) {
+    if (viewer !== this.viewer) return;
+    this.reply = null;
+    if (!hidden) this.close();
+  }
+
+  // Send to the view that is there now, or wait a moment for it to return.
+  async send(command) {
+    for (const until = Date.now() + waits.view; !this.reply; await new Promise(done => setTimeout(done, 100)))
+      if (Date.now() > until) return { refused: "connection" };
+    try { return await this.reply(command); }
+    catch { return { refused: "connection" }; }
+  }
+
+  refuse(id) {
+    this.answered = id;
+    void this.send({ op: "passkey", id, error: "NotAllowedError" });
+  }
+
   // What the remote page shows and asks for now. Null means nothing.
-  update({ login = null, passkey = null, open = false, visible = true, host = "", reply }) {
+  update({ viewer, login = null, passkey = null, open = false, visible = true, host = "", reply }) {
     if (this.tab.closing || !this.tab.linkedBrowser) return;
+    this.viewer = viewer;
     this.reply = reply;
-    clearTimeout(this.timer);
-    const modal = passkey && !passkey.conditional ? passkey : null;
+    clearTimeout(this.settling);
+    // An answered request can still be in a report that was on its way.
+    const modal = passkey && !passkey.conditional && passkey.id !== this.answered ? passkey : null;
     if (!login && !modal) {
       // The next step of a sign-in is often another document.
-      if (this.sheet) this.timer = setTimeout(() => this.close(), waits.settle);
+      if (this.run) this.settling = setTimeout(() => this.close(), waits.settle);
       return;
     }
     const key = modal ? "passkey:" + modal.id : JSON.stringify([login, passkey?.id]);
-    if (this.sheet && key === this.key) return open ? this.show() : undefined;
+    if (this.run && key === this.key) return open ? this.show() : undefined;
     const url = Services.io.newURI((modal ?? login).url);
     if (url.scheme !== "https" || url.userPass) return;
-    if (open || modal) this.dismissed = null;
-    else if (!this.sheet && (!login.sure || this.dismissed === url.prePath)) return;
+    if (open || modal?.clicked) this.dismissed = null;
+    if (!this.run && this.dismissed === url.prePath) {
+      // The site asks again by itself after the person closed this page.
+      if (modal) this.refuse(modal.id);
+      return;
+    }
+    if (!this.run && !open && !modal && !login.sure) return;
     // Never take the window away from another tab. The view asks again.
-    if (!this.sheet && !open && !visible) return;
+    if (!this.run && !open && !visible) return;
+    this.clear();
     this.key = key;
-    void this.present({ url, login: modal ? null : login, passkey, host });
+    this.origin = url.prePath;
+    this.request = modal?.id ?? null;
+    const conditional = passkey?.conditional ? passkey : null;
+    void this.present({ url, login: modal ? null : login, passkey: modal ?? conditional, host });
   }
 
   show() {
-    this.win.gBrowser.selectedTab = this.sheet;
+    if (this.sheet) this.win.gBrowser.selectedTab = this.sheet;
   }
 
   async present(request) {
     const { gBrowser, gZenGlanceManager } = this.win;
     const system = Services.scriptSecurityManager.getSystemPrincipal();
     const run = this.run = {};
+    // The previous page can still be on its way out.
+    await this.leaving;
+    if (this.run !== run) return;
     if (!this.sheet) {
-      this.sheet = gBrowser.addTab("about:blank", { triggeringPrincipal: system, userContextId: container,
+      const sheet = this.sheet = gBrowser.addTab("about:blank", { triggeringPrincipal: system, userContextId: container,
         ownerTab: this.tab, skipAnimation: true, skipRoute: true, skipBackgroundNotify: true });
       // The person visits the site on the other computer. Keep it out of the
       // history here, also after Firefox moves the page to another process.
-      this.sheet.linkedBrowser.setAttribute("disableglobalhistory", "true");
-      this.sheet.linkedBrowser.browsingContext.useGlobalHistory = false;
-      this.shadow = new Shadow(this.sheet.linkedBrowser.browserId);
-      this.sheet.addEventListener("TabClose", () => this.closed(), { once: true });
+      sheet.linkedBrowser.setAttribute("disableglobalhistory", "true");
+      sheet.linkedBrowser.browsingContext.useGlobalHistory = false;
+      this.shadow = new Shadow(sheet.linkedBrowser.browserId);
+      sheet.addEventListener("TabClose", () => {
+        if (this.sheet === sheet) this.closed();
+      }, { once: true });
     }
     const browser = this.sheet.linkedBrowser;
     this.shadow.html = page(request);
@@ -170,7 +214,9 @@ class SignIn {
       // The remote view must keep listening while this page covers it.
       this.tab.linkedBrowser.docShellIsActive = true;
     }
-    if (!await loaded || this.run !== run) return;
+    const ready = await loaded;
+    if (this.run !== run) return;
+    if (!ready) return this.fail();
     try {
       const actor = browser.browsingContext.currentWindowGlobal.getActor("NostrekaRemoteSignIn");
       const { login, passkey } = request;
@@ -179,8 +225,16 @@ class SignIn {
       if (this.run !== run || !result) return;
       await this.finish(request, result, actor, run);
     } catch (error) {
-      if (this.run === run) console.error(error);
+      if (this.run !== run) return;
+      console.error(error);
+      this.fail();
     }
+  }
+
+  // Nothing can be entered here. A page that waits for a passkey must hear it.
+  fail() {
+    if (this.request !== null) this.refuse(this.request);
+    this.close();
   }
 
   loaded(browser) {
@@ -207,9 +261,7 @@ class SignIn {
     const command = values ? { op: "login", rev: login.rev, submit: true,
       values: login.fields.map(({ id }, i) => ({ id, text: values[i] })) } :
       { op: "passkey", id: passkey.id, ...(credential ? { credential } : { error: error ?? "NotAllowedError" }) };
-    let refused;
-    try { ({ refused } = await this.reply(command)); }
-    catch { refused = "connection"; }
+    const { refused } = await this.send(command);
     if (this.run !== run) return;
     if (refused) {
       return actor.sendAsyncMessage("Status", { text: t("The remote page changed. Close this and try again.",
@@ -217,31 +269,39 @@ class SignIn {
     }
     // A signed answer ends the request. After a password the page itself says
     // what comes next, through update().
-    if (!values) return this.close();
-    this.timer = setTimeout(() => actor.sendAsyncMessage("Status", { again: true, text: t(
+    if (!values) {
+      this.answered = passkey.id;
+      return this.close();
+    }
+    this.stuck = setTimeout(() => actor.sendAsyncMessage("Status", { again: true, text: t(
       "The site still shows this form. Check its message in the remote tab, or try again.",
       "Strona nadal pokazuje ten formularz. Sprawdź jej komunikat w zdalnej karcie albo spróbuj ponownie.") }), waits.stuck);
     const next = await actor.sendQuery("Again");
     if (this.run === run && next) await this.finish({ login, passkey }, next, actor, run);
   }
 
+  reset() {
+    this.clear();
+    this.shadow?.close();
+    const { sheet, request } = this;
+    this.sheet = this.shadow = this.key = this.run = this.request = null;
+    return { sheet, request };
+  }
+
   // The person closed it. Leave them alone, but tell a page that still waits.
   closed() {
-    clearTimeout(this.timer);
-    this.shadow.close();
-    const { key, run } = this;
-    this.sheet = this.shadow = this.key = this.run = null;
-    if (!run) return;
-    if (key.startsWith("passkey:"))
-      this.reply({ op: "passkey", id: Number(key.slice(8)), error: "NotAllowedError" }).catch(() => {});
-    else this.dismissed = Services.io.newURI(JSON.parse(key)[0].url).prePath;
+    this.dismissed = this.origin;
+    const { request } = this.reset();
+    if (request !== null) this.refuse(request);
   }
 
   close() {
-    clearTimeout(this.timer);
-    const { sheet } = this;
+    const { sheet } = this.reset();
     if (!sheet) return;
-    this.run = null;
+    this.leaving = new Promise(resolve => {
+      sheet.addEventListener("TabClose", resolve, { once: true });
+      setTimeout(resolve, 3000);
+    });
     this.win.gBrowser.removeTab(sheet, { animate: false, skipSessionStore: true, skipPermitUnload: true });
   }
 }
@@ -249,6 +309,7 @@ class SignIn {
 export function remoteSignIn(win, tab, state) {
   let session = sessions.get(tab);
   if (!session) sessions.set(tab, session = new SignIn(win, tab));
-  session.update(state);
+  if (state.ended) session.ended(state.viewer, state.hidden);
+  else session.update(state);
   return true;
 }

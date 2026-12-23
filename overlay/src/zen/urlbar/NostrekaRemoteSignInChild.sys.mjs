@@ -5,9 +5,6 @@
 // Runs as the page, because a password manager extension replaces the page's
 // own function. Firefox takes over when no extension answers.
 async function sign(type, text, conditional) {
-  const json = JSON.parse(text);
-  const publicKey = type === "create" ? PublicKeyCredential.parseCreationOptionsFromJSON(json)
-    : PublicKeyCredential.parseRequestOptionsFromJSON(json);
   const plain = value => {
     if (value === null || typeof value !== "object") return value;
     // The buffers come from the page's own realm, so instanceof cannot tell.
@@ -20,6 +17,9 @@ async function sign(type, text, conditional) {
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, plain(item)]));
   };
   try {
+    const json = JSON.parse(text);
+    const publicKey = type === "create" ? PublicKeyCredential.parseCreationOptionsFromJSON(json)
+      : PublicKeyCredential.parseRequestOptionsFromJSON(json);
     const credential = await navigator.credentials[type]({ publicKey, ...(conditional && { mediation: "conditional" }) });
     if (!credential) return JSON.stringify({ error: "NotAllowedError" });
     const { response } = credential;

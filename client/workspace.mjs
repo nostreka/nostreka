@@ -1914,9 +1914,13 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const tab = matchMediaTab(tabs, params.tab);
     if (!tab || (v.threadTab && !matchMediaTab([tab], v.threadTab))) fail(404, "Tab unavailable.");
     const remote = tab.remoteBrowser;
-    if (remote && (!native || remote.tab !== tab.tabId || remote.peer !== host.browserOperator ||
-        (!reopening && remote.thread !== threadId && host.threads.get(remote.thread)?.parentId !== threadId)))
-      fail(403, "Browser tab does not belong to this conversation.");
+    if (remote) {
+      const foreign = remote.tab !== tab.tabId || native && remote.peer !== host.browserOperator ||
+        (!reopening && remote.thread !== threadId && host.threads.get(remote.thread)?.parentId !== threadId);
+      // Only the desktop holds a Browser grant. Refuse here too, but say where the tab opens.
+      if (!native && !foreign && method === "threadMediaOpen") fail(426, "This tab opens in Nostreka on a computer.");
+      if (!native || foreign) fail(403, "Browser tab does not belong to this conversation.");
+    }
     if (method === "threadSessionReopen") {
       if (!remote) fail(400, "Invalid remote tab.");
       const tabId = await reopenRemoteTab(await browserHost(remote.browser, v.cancel.signal), remote);

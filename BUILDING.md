@@ -7,7 +7,7 @@ git clone https://github.com/nostreka/nostreka.git
 cd nostreka
 ```
 
-To build this browser, check out `v0.1.0-alpha.33`. The [Nostreka AI release](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.73) uses `ai-v0.1.0-alpha.73` (build 1015) and pins Seszat 1.2.45.
+To build this browser, check out `v0.1.0-alpha.33`. The [Nostreka AI release](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.75) uses `ai-v0.1.0-alpha.75` (build 1037) and pins Seszat 1.2.47.
 
 ## Browser
 

@@ -454,7 +454,7 @@ function Conversation({ ref, state }) {
       setAddress(null);
       composer.current?.reply(reply);
     }),
-    restore: (message, withdrawOnly) => composer.current?.restore(message, withdrawOnly),
+    restore: (message, options) => composer.current?.restore(message, options),
     jump: messageId => request("focusMessage", { messageId }),
     askFile: !readOnly && !offline && ((path, fromDisk) => composer.current?.askFile(path, fromDisk)),
     openFile(file, marking = false, position) {

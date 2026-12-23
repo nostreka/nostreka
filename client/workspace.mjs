@@ -7,7 +7,7 @@ import { managedCapabilityDenial, PROVIDER_SEND_TURN_MAX_FILE_BYTES, WS_METHODS 
 import { isEnvironmentAuthorizationError } from "@seszat/sdk";
 import { readHosts, storageRoute, reconcileHandoffs } from "../shared/transport.mjs";
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, refreshModelRoutingPreview, routingPreviewKey, send } from "../shared/seszat.mjs";
-import { findFile, forkableRuns, readAsset, readAttachment, outgoing, pendingRequests, replySelection, validPoint } from "./transcript.mjs";
+import { findFile, forkableRuns, rewindTargets, readAsset, readAttachment, outgoing, pendingRequests, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
 import { maxRecording } from "../shared/dictation.mjs";
 import { handoffStatus, viewer } from "./hosts.mjs";
@@ -2481,6 +2481,38 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         await send(online(hosts, v.environmentId), v.ref, { text: command, attachments: [] },
           { commandId: randomUUID(), messageId: randomUUID(), signal });
         return;
+      }
+      case "rewindMessage": {
+        const { messageId, runId, latestRunId, checkpointId, restoreFiles } = params;
+        const host = online(hosts, v.environmentId);
+        const ready = () => ownsConversation(v, host) && !v.live.running && !v.outbox.pending &&
+          !v.outbox.sending && !v.prepared && v.live.latestRun?.id === latestRunId;
+        if (!ready() || !runId || typeof restoreFiles !== "boolean") fail(409, "This conversation changed.");
+        const threadId = v.ref.threadId;
+        const api = thread();
+        const projection = await api.get(threadId);
+        ensure(v);
+        const target = rewindTargets(projection, host.person?.subject).get(messageId);
+        if (!ready() || target?.runId !== runId || target.latestRunId !== latestRunId ||
+            target.checkpointId !== checkpointId || (restoreFiles && !target.files))
+          fail(409, "This conversation changed.");
+        const commandId = randomUUID();
+        v.outbox.sending = true;
+        try {
+          await api.dispatch({ type: "checkpoint.rollback", commandId, threadId, scopeId: target.scopeId,
+            checkpointId, restoreFiles });
+          // Dispatch acknowledges scheduling only. Wait for the provider's result on our live stream.
+          for (let i = 0; i < 150; i++) {
+            const current = v.stream?.projection();
+            if (current?.thread.rollbackFailure?.requestId === commandId) return { failed: true };
+            if (current?.runs.some(r => r.id === runId && r.status === "rolled_back")) {
+              const skipped = current.thread.rollbackUnrestored;
+              return { skipped: skipped?.requestId === commandId ? skipped.repositories : [] };
+            }
+            await delay(100, undefined, { signal });
+          }
+          return { unconfirmed: true };
+        } finally { v.outbox.sending = false; }
       }
       case "retryMessage": {
         const host = online(hosts, v.environmentId);

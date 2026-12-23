@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import { GuidanceCard } from "./guidance-cards.jsx";
 import { memo } from "react";
-import { Bell, Bookmark, GitFork, Layers, MapPin, RotateCcw, Smile, TriangleAlert } from "lucide-react";
-import { el, request, run, t } from "./ui.js";
+import { Bell, Bookmark, GitFork, Layers, MapPin, Pencil, RotateCcw, Smile, TriangleAlert } from "lucide-react";
+import { confirm, el, request, run, t } from "./ui.js";
 import { addWatch, files, note, react, result } from "./content.js";
 import { oldReactions, originalReply, records } from "./history.js";
 import { Record, Tool } from "./controls.jsx";
@@ -40,6 +40,19 @@ function TurnChanges({ changes, time, links }) {
     <Layers /><span className="grow">{t("Changes this turn", "Zmiany w tej turze")}
       <small>{count} {files} · <TimelineRowTimestamp createdAt={time} /></small></span><Counts item={changes} />
   </button>;
+}
+
+const editLabel = t("Edit from here", "Wróć i popraw");
+
+function editFromHere(message, links) {
+  const files = el("input");
+  files.type = "checkbox";
+  const children = [el("p", "", t("This message and everything after it will disappear from the thread. Files stay as they are.",
+    "Ta wiadomość i wszystko po niej zniknie z wątku. Pliki pozostaną bez zmian."))];
+  if (message.rewind.files) children.push(el("label", "row", files, t(
+    "Also restore workspace files. This undoes your own later edits too.",
+    "Przywróć też pliki w katalogu roboczym. Cofnie to również Twoje późniejsze zmiany.")));
+  confirm(editLabel, children, editLabel, () => links.restore(message, { rewind: files.checked }), true);
 }
 
 export const Message = memo(function Message({ message, flags, links, focus }) {
@@ -110,7 +123,7 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
         <button className="accent" onClick={e => run(e.currentTarget, () => links.restore(message))}>
           {t("Withdraw and edit", "Wycofaj i edytuj")}
         </button>
-        <button onClick={e => run(e.currentTarget, () => links.restore(message, true))}>
+        <button onClick={e => run(e.currentTarget, () => links.restore(message, { withdrawOnly: true }))}>
           {t("Withdraw", "Wycofaj")}
         </button>
       </>}
@@ -121,6 +134,8 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
       </button>}
   </>;
   const actions = <>
+    {writable && flags.canFork && message.rewind && <Tool icon={Pencil} label={editLabel}
+      action={() => editFromHere(message, links)} />}
     {writable && flags.canRetry && message.retryRunId && <Tool icon={RotateCcw}
       label={t("Try again", "Ponów")}
       action={() => request("retryMessage", { messageId: message.id, runId: message.retryRunId })} />}

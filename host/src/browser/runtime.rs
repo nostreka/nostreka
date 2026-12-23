@@ -390,7 +390,10 @@ pub(super) fn confirm(selection: &Selection, home: &Path, base: Option<&Path>) -
         journal.trial == Some(selection.runtime.build),
         "Browser trial changed.",
     )?;
-    if let Some(base) = base {
+    // A profile that came from a managed image starts on its first runtime here.
+    if let Some(base) = base
+        && base.join("runtime-next").is_symlink()
+    {
         let old = fs::read_link(base.join("runtime"))?;
         point(base, "runtime-prev", old.as_os_str())?;
         update::point(base, "runtime", selection.path.file_name().unwrap())?;

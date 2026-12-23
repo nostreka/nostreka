@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
+// The rule of shared/spaces.mjs. A project is always reachable from work in the Space that holds it.
+export const sees = (reader, source) => (reader.parentId ?? reader.id) === (source.parentId ?? source.id) ||
+  !!(reader.seesOthers && source.visibleToOthers);
+
 function attachmentSize(bytes, t) {
   if (typeof bytes !== "number") return "";
   const units = ["B", "KB", "MB", "GB"];

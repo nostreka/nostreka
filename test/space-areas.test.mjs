@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { workspace } from "../build/seszat/client/workspace.mjs";
 import { watchRepositories } from "../build/seszat/connect/thread-repositories.mjs";
 import { createLibrary, sees } from "../build/seszat/tet/library.mjs";
 import { createMatters } from "../build/seszat/tet/matters.mjs";
@@ -253,4 +254,41 @@ test("a computer reports the repositories an agent works in until the home has p
   await watchRepositories(host, async () => { refusals++; throw Object.assign(new Error("Access ended."), { status: 401 }); },
     { signal: new AbortController().signal, every: 5 });
   assert.equal(refusals, 1);
+});
+
+// Catches an open Space that stops working with the Tet home away, and a closed one that goes on without its check.
+test("only a thread in an open Space works without the Tet home", async t => {
+  const spaces = [["personal", true, true], ["open", true, true], ["hidden", true, false], ["closed", false, true], ["filed", true, true, true]]
+    .map(([id, seesOthers, visibleToOthers, archived = false]) => ({ id, name: id, seesOthers, visibleToOthers, archived }));
+  const ids = spaces.map(space => space.id);
+  const host = { environmentId: "work", name: "Work", ready: true, generation: 1, projects: [],
+    threads: new Map(ids.map(id => [id, { id, title: id }])), config: { environment: { capabilities: {} }, providers: [], settings: {} } };
+  const ready = Promise.withResolvers();
+  const app = workspace({ hosts: new Map([["work", host]]), native() {}, emit: event => { if (event === "catalog") ready.resolve(); },
+    followThread: () => ({ stop() {}, focus() {}, promptSuggestion() {}, projection() {} }) });
+  t.after(() => app.dispose());
+  let away = false;
+  const home = () => ({ owner: "me", homeEnvironmentId: "home", remote: true, async request({ method, params }) {
+    if (away) throw new Error("away");
+    if (method === "changes") return params.after ? new Promise(() => {}) : { status: 200, data: { revision: 1 } };
+    return { status: 200, data: { value: method !== "catalog" ? { notifications: [] } : { owner: "me", homeEnvironmentId: "home",
+      available: true, spaces, assignments: ids.map(id => ({ ref: thread(id), spaceId: id })) } } };
+  } });
+  const blocked = async () => {
+    const result = [];
+    for (const threadId of ids) if ((await app.open({ id: threadId, environmentId: "work", threadId })).homeOffline) result.push(threadId);
+    // Only the home can put a new thread in its Space.
+    if ((await app.open({ id: "draft", environmentId: "work", spaceId: "open" })).homeOffline) result.push("draft");
+    return result;
+  };
+  app.setHome(home());
+  await ready.promise;
+  assert.deepEqual(await blocked(), []);
+  away = true;
+  app.suspendHome();
+  assert.deepEqual(await blocked(), ["hidden", "closed", "filed", "draft"]);
+  // A new route to the same home, still without an answer.
+  app.setHome(home());
+  app.suspendHome();
+  assert.deepEqual(await blocked(), ["hidden", "closed", "filed", "draft"]);
 });

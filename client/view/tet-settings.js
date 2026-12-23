@@ -4,7 +4,7 @@ import { button, el, field, t } from "./ui.js";
 import { tetModel } from "./tet-model.js";
 
 export const tetSettingsTitle = t("Tet’s settings", "Ustawienia Teta");
-const saved = t("Saved", "Zapisano");
+const saving = t("Saving…", "Zapisuję…"), saved = t("Saved", "Zapisano");
 const notSaved = t("Couldn’t save. Check the connection and try again.",
   "Nie udało się zapisać. Sprawdź połączenie i spróbuj ponownie.");
 // The home answers an unknown request with 400, and a grant that doesn't know it with 403.
@@ -80,7 +80,7 @@ function initiative(settings, call, openMemory) {
   }
   for (const [name, { input }] of Object.entries(rows)) {
     input.addEventListener("change", async () => {
-      say("");
+      say(saving);
       for (const other of Object.values(rows)) other.input.disabled = true;
       let failed;
       ({ settings, failed } = await save(call, "backgroundSettings", { [name]: input.checked }, settings));
@@ -124,7 +124,7 @@ function quietHours(settings, call) {
     const next = on.checked ? { start: from.value, end: to.value } : { start: "00:00", end: "00:00" };
     if (on.checked && (!next.start || !next.end || next.start === next.end))
       return say(t("Not saved yet. Enter two different times.", "Jeszcze nie zapisano. Podaj dwie różne godziny."), true);
-    say("");
+    say(saving);
     const id = ++latest;
     const result = await save(call, "quietHours", next, settings);
     if (id !== latest) return;

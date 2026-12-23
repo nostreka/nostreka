@@ -138,7 +138,13 @@ export function GuidanceButton({ state, disabled, editor = guidanceAction(state)
 export function Composer({ ref, state, pro, history, sent, preview, onPoint, jump }) {
   const prompt = useRef(null);
   const models = useRef(null);
-  const [draft, setDraft] = useState(state.draft || { text: "" });
+  const [draft, showDraft] = useState(state.draft || { text: "" });
+  // Enter or another edit can come before React renders the last one.
+  const latest = useRef(draft);
+  function setDraft(next) {
+    latest.current = next;
+    showDraft(next);
+  }
   const [version, setVersion] = useState(0);
   const [include, setInclude] = useState(false);
   const [fresh, setFresh] = useState(false);
@@ -195,7 +201,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
     setError("");
   }
   function change(patch) {
-    const next = { ...draft, ...patch };
+    const next = { ...latest.current, ...patch };
     setDraft(next);
     setError("");
     clearTimeout(pending.current?.timer);
@@ -282,7 +288,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       requestAnimationFrame(focus);
     } finally { setRestoring(false); setAdding(n => n - 1); }
   }
-  async function submit(text = draft.text, enqueue = false) {
+  async function submit(text = latest.current.text, enqueue = false) {
     const queue = next || (canQueue && enqueue);
     if (queue && unavailable) return;
     if (submitting.current || (!text.trim() && !hasContext) || disabled || problem || text.length > 120000) return;
@@ -293,7 +299,8 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       setFresh(true);
       return requestAnimationFrame(focus);
     }
-    const payload = { ...draft, text, queue, targetRunId: queue ? undefined : steer, freshContext: fresh };
+    const sentDraft = latest.current;
+    const payload = { ...sentDraft, text, queue, targetRunId: queue ? undefined : steer, freshContext: fresh };
     if (!include) delete payload.source;
     setError("");
     submitting.current = true;
@@ -303,7 +310,13 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       await request("send", payload);
       setWithdrawn(null);
       setVersion(v => v + 1);
-      setDraft(current => current === draft ? { text: "" } : current);
+      const { text: newer } = latest.current;
+      if (latest.current === sentDraft) setDraft({ text: "" });
+      else if (text && newer.startsWith(text)) {
+        // A key pressed before the editor locked starts the next message.
+        latest.current = { text: "" };
+        change({ text: newer.slice(text.length) });
+      }
       setInclude(false);
       setFresh(false);
       sent();
@@ -446,7 +459,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       disabled: blocked || adding > 0,
       onOpenPicker: () => { flushDraft(); return request("attach"); },
       alternateSend: canQueue && steer && !empty && !disabled && !problem && !unavailable ?
-        () => submit(draft.text, true) : undefined,
+        () => submit(undefined, true) : undefined,
       more: guidance ? <GuidanceButton state={state} editor={guidance} disabled={sending || choosing} /> :
         tet && !web ? <Tool role="menuitem" icon={AppWindow} label={t("Attach from this page", "Dołącz z tej strony")}
           action={() => { flushDraft(); return request("attachTab"); }}>
@@ -462,7 +475,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
         !!state.backgroundWork && !state.contactOnly && !state.readOnly}
       runId={state.steerRunId ?? null} canOperateThread={!state.offline} canSteer={!!steer} canQueue={canQueue}
       hasSendableContent={!empty} isSendBusy={sending} disabled={!!(disabled || problem)} unavailable={unavailable}
-      onSubmitMessage={queue => submit(draft.text, queue)} onInterrupt={() => request("stop", { targetRunId: state.steerRunId })} /></>}>
+      onSubmitMessage={queue => submit(undefined, queue)} onInterrupt={() => request("stop", { targetRunId: state.steerRunId })} /></>}>
     {dictation.panel}
     {index >= 0 && <DraftPreview images={images} index={index} select={setPreviewId} remove={removeFile} />}
   </ComposerFrame>;

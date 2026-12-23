@@ -12,7 +12,7 @@ import { createDynamicHelpers } from "./dynamic-helpers.mjs";
 import { createContactReader } from "./contact.mjs";
 import { createConversations, memoryContext } from "./conversations.mjs";
 import { watchRepositories } from "../connect/thread-repositories.mjs";
-import { createLibrary, documentType, MAX_DESCRIPTION, projectDocument, sees } from "./library.mjs";
+import { createLibrary, documentType, MAX_DESCRIPTION, isOpen, projectDocument, sees } from "./library.mjs";
 import { listed, listThreads, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
 import { createEmbeddings } from "./embeddings.mjs";
 import { createMemory } from "./memory.mjs";
@@ -54,16 +54,16 @@ function openHomeDatabase(path, { owner, homeEnvironmentId }) {
 }
 
 // The contact authenticates the reader. A work preview additionally needs a saved
-// assignment for the exact machine and thread, even in Personal.
+// assignment for the exact machine and thread, even in Personal. A thread in an open
+// Space follows the Rules & Skills of Personal, so its preview is asked for there.
 export function checkedGuidanceContext(lib, spaceId, contact, work) {
   if (!work) {
     if (!contact) fail(403, "Conversation unavailable.");
     return { environmentId: contact.environmentId, threadId: contact.threadId };
   }
   const { environmentId, threadId } = work;
-  if (!environmentId || !threadId ||
-      lib.spaceOf(liveRef(environmentId, threadId), { requireAssignment: true }) !== spaceId)
-    fail(403, "Work unavailable here.");
+  const id = environmentId && threadId ? lib.spaceOf(liveRef(environmentId, threadId), { requireAssignment: true }) : null;
+  if (!id || (id !== spaceId && !(spaceId === "personal" && isOpen(lib.space(id))))) fail(403, "Work unavailable here.");
   return { environmentId, threadId };
 }
 
@@ -621,7 +621,10 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         !repositories.every(short)) fail(400, "Invalid thread.");
     const ref = liveRef(environmentId, threadId);
     // Tet's own conversation and the matters it runs stay in the Space where they were agreed.
-    const kept = () => conversation.isContact(ref) || assistant.background.holds(ref);
+    const kept = () => {
+      if (assistant.background.adopts(ref)) fail(503, "Tet is taking this thread over.");
+      return conversation.isContact(ref) || assistant.background.holds(ref);
+    };
     if (!assistant.kata || kept()) return true;
     await loadThreads(readers, [ref]);
     if (!listed(readers.get(environmentId), threadId)) fail(503, "Reconnect to the work host.");
@@ -1307,7 +1310,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       if (assistant.kata) void discoverProjects();
       // A home on the same computer as the work sees the repositories itself.
       if (assistant.kata && !home.tetOnly) void watchRepositories(home, (threadId, repositories) =>
-        placeThread({ environmentId: homeEnvironmentId, threadId, repositories }, projectSync.signal), { signal: projectSync.signal });
+        placeThread({ environmentId: homeEnvironmentId, threadId, repositories }, projectSync.signal), { signal: projectSync.signal }).catch(() => {});
     },
     async close() {
       notifier?.close();

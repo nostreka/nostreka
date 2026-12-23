@@ -51,15 +51,16 @@ export async function watchRepositories(host, place, { signal, every = 15_000, a
           const { attachments } = await client.locations.read(id);
           const repositories = workedIn(attachments), key = JSON.stringify(repositories);
           const last = reported.get(id);
-          if (!repositories.length || (last?.key === key && Date.now() < last.until)) continue;
-          if (await place(id, repositories) !== true) reported.set(id, { key, until: Date.now() + again });
-          else {
-            placed.add(id);
-            reported.delete(id);
-          }
+          if (last?.key === key && Date.now() < last.until) continue;
+          reported.delete(id);
+          if (!repositories.length) continue;
+          const done = await place(id, repositories) === true;
+          if (!seen.has(id)) continue; // The thread was closed in the meantime.
+          if (done) placed.add(id);
+          else reported.set(id, { key, until: Date.now() + again });
         } catch (error) {
           if (error?.status === 401 || error?.status === 403) return over.abort();
-          waiting.add(id); // The home or the engine is away. Try again.
+          if (seen.has(id)) waiting.add(id); // The home or the engine is away. Try again.
         }
       }
       await delay(every, undefined, { signal: active }).catch(() => {});

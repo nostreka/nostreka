@@ -72,6 +72,8 @@ export const MAX_DESCRIPTION = 500;
 // A project follows the switches of the Space that holds it and is always reachable from work there.
 export const sees = (reader, source) => (reader.parentId ?? reader.id) === (source.parentId ?? source.id) ||
   !!(reader.seesOthers && source.visibleToOthers);
+// Work in an open Space is treated like work in Personal.
+export const isOpen = space => space.id === 'personal' || !!(space.seesOthers && space.visibleToOthers && !space.archived);
 const isProject = id => id.startsWith('kata-');
 
 export function createLibrary(db, sourceThread = ref => ref, options = {}) {

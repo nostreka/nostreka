@@ -101,10 +101,10 @@ test("a thread Tet looks after keeps its Space and its matter", async () => {
   assert.deepEqual(db.prepare("SELECT DISTINCT spaceId FROM lib_threads WHERE key LIKE '%live%' OR key LIKE '%before%'").all()
     .map(row => row.spaceId), [home.id]);
   await assert.rejects(adopt(thread("lost"), () => {
-    assert.equal(matters.holds(thread("lost")), true);
+    assert.deepEqual([matters.adopts(thread("lost")), matters.holds(thread("lost"))], [true, false]);
     throw new Error("The computer went away.");
   }));
-  assert.deepEqual([matters.holds(thread("lost")), lib.unplaced(thread("lost"))], [false, true]);
+  assert.deepEqual([matters.adopts(thread("lost")), lib.unplaced(thread("lost"))], [false, true]);
 });
 
 // Catches a project that escapes its Space's switches, or work in a hidden Space that cannot reach its own project.
@@ -186,6 +186,31 @@ test("placement never makes a thread easier to find", () => {
   assert.equal(lib.unplaced(thread("private")), true);
   for (const id of ["kata-shop", "kata-site"]) lib.updateSpace(id, { parentId: open.id });
   assert.deepEqual(["early", "private", "closed"].map(id => lib.spaceOf(thread(id))), ["personal", "personal", hidden.id]);
+});
+
+// Catches a watch that ends, or reads a thread again and again, because the thread closed or left its repository during a report.
+test("a thread that closes or leaves its repository ends only its own reports", { timeout: 10000 }, async () => {
+  const stop = new AbortController(), working = [{ attachment: { role: "working", attachedAt: "2026-12-01" }, repository: { canonicalKey: "host/a" } }];
+  const threads = ["closes", "leaves", "stays"].map(id => ({ id, lineage: {} })), next = Promise.withResolvers(), reads = {}, reports = {};
+  const host = { client: {
+    shell: { async *subscribe({ signal }) {
+      yield { state: { snapshot: { threads } } };
+      await next.promise;
+      yield { state: { snapshot: { threads: threads.slice(1) } } };
+      await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+    } },
+    locations: { read: async id => ({ attachments: (reads[id] = (reads[id] ?? 0) + 1) > 1 && id === "leaves" ? [] : working }) },
+  } };
+  await watchRepositories(host, async id => {
+    reports[id] = (reports[id] ?? 0) + 1;
+    if (id === "closes") {
+      next.resolve();
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    if (reports.stays === 5) stop.abort();
+    return false;
+  }, { signal: stop.signal, every: 5, again: 10 });
+  assert.deepEqual([reports, reads.closes, reads.leaves], [{ closes: 1, leaves: 1, stays: 5 }, 1, 2]);
 });
 
 // Catches a report for a subagent, a read-only location or a settled thread, one lost while the home is away, and

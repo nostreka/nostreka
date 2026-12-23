@@ -1829,9 +1829,11 @@ export function createMatters(db, {
     }));
   }
 
-  // Whether Tet runs a matter in this thread, from the moment the host reserves it or Tet starts taking it over.
-  const holds = ({ environmentId, threadId }) => [...adopting].some(ref => ref.environmentId === environmentId && ref.threadId === threadId) ||
-    !!sql.get`SELECT 1 FROM tet_matters WHERE kind='job' AND (
+  // Whether Tet is still taking this thread over. That can fail, so it settles nothing yet.
+  const adopts = ({ environmentId, threadId }) => [...adopting].some(ref => ref.environmentId === environmentId && ref.threadId === threadId);
+
+  // Whether Tet runs a matter in this thread, from the moment the host reserves it.
+  const holds = ({ environmentId, threadId }) => !!sql.get`SELECT 1 FROM tet_matters WHERE kind='job' AND (
     (data->>'$.work.ref.environmentId'=${environmentId} AND data->>'$.work.ref.threadId'=${threadId}) OR
     (data->>'$.reservedRef.environmentId'=${environmentId} AND data->>'$.reservedRef.threadId'=${threadId}))`;
 
@@ -1848,7 +1850,7 @@ export function createMatters(db, {
     if (added(data) && data.work) return { space: row.spaceId, ref: data.work.ref };
   }
 
-  return { list, reminders, monitors, add, launch, adopt, agentMatter, threadMatters, holds, joinSpaces, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, setIdeas, ideasOn, ideas,
+  return { list, reminders, monitors, add, launch, adopt, agentMatter, threadMatters, adopts, holds, joinSpaces, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, setIdeas, ideasOn, ideas,
     onCard, contactWork, labelHelpers,
     cardStates(since = 0) {
       const result = [];

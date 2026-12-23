@@ -1528,6 +1528,7 @@ async function open(route, { reconnect = false, background = reconnect, runtimeM
   get("desk").hidden = false;
   browse(false);
   update(value, !reconnect);
+  if (current.mode === "tet") portal?.findVoices();
   if (!opened) {
     const { Tet } = await import("./app.js");
     opened = true;
@@ -2026,7 +2027,8 @@ function openScheduledTasks() {
 function computerSettings(section) {
   browse(false);
   publish({ type: "computerSettings", section, computers: portal.computers,
-    operator: view?.route?.operator, openIntegrations: nav.home && (() => openIntegrations()) });
+    operator: view?.route?.operator, openIntegrations: nav.home && (() => openIntegrations()),
+    closed: () => { if (current.mode === "tet") portal.findVoices(); } });
 }
 
 const profile = button("", () => dialog(account,

@@ -405,6 +405,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   // Tet's home has no speech engine. A blank view on another of the person's computers reaches its dictation.
   let voice;
   const dictates = () => dictationHosts(grants("host"), voice).length > 0;
+  // A computer reports threads, not settings. Ask again when the person may have just set dictation up.
+  function findVoices() {
+    if (!dictates()) for (const host of grants("host")) readNavigation(host);
+  }
   async function askVoice({ environmentId }, method, params, signal) {
     const route = { environmentId, ...modes(environmentId) };
     target(route);
@@ -1416,5 +1420,5 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     },
     readSpaceFileStream: (id, params, signal) => spaceFiles(id, "spaceFilesReadStream", params, signal),
     uploadSpaceFileChunk: (id, params, signal) => spaceFiles(id, "spaceFilesUploadChunk", params, signal),
-    guidanceAccess, changeGuidance, contactGuidance, dictates, dictation, dictate, trusted: () => trusted };
+    guidanceAccess, changeGuidance, contactGuidance, dictates, findVoices, dictation, dictate, trusted: () => trusted };
 }

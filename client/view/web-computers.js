@@ -57,7 +57,7 @@ function openSignIn(address) {
   window.open(url.href, "_blank", "noopener,noreferrer");
 }
 
-export function webComputers({ computers, operator, section, openIntegrations }) {
+export function webComputers({ computers, operator, section, openIntegrations, closed }) {
   const controller = new AbortController();
   const { signal } = controller;
   const nodes = new Map();
@@ -166,6 +166,6 @@ export function webComputers({ computers, operator, section, openIntegrations })
   }
   computers.subscribe(renderManagement, signal);
   computers.signal.addEventListener("abort", () => box.close(), { signal });
-  box.addEventListener("close", () => { controller.abort(); closeManagement(); }, { once: true });
+  box.addEventListener("close", () => { controller.abort(); closeManagement(); closed(); }, { once: true });
   show(section);
 }

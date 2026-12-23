@@ -68,8 +68,8 @@ export function createKata(tasks) {
     });
   }
 
-  async function resolveProject(space, signal) {
-    const active = await activeProjects(signal);
+  async function resolveProject(space, signal, query) {
+    const active = await activeProjects(signal, query);
     // Match both UID (Space ID) and current name so a reused name cannot cross Spaces.
     const found = active.find(p => spaceId(p.uid) === space.id && p.name === space.kataProject);
     if (!found) fail(404, "Tasks project unavailable.");
@@ -235,7 +235,7 @@ export function createKata(tasks) {
 
     async tasks(space, issue, signal, proposal) {
       if (issue !== undefined && !validRef(issue)) fail(400, "Invalid task reference.");
-      const project = await resolveProject(space, signal);
+      const project = await resolveProject(space, signal, issue === undefined ? "?include=stats" : "");
       const show = ref => showIssue(project, ref, signal);
       if (issue !== undefined) {
         const result = await show(issue);
@@ -243,7 +243,7 @@ export function createKata(tasks) {
         if (!result) fail(404, "Task unavailable.");
         return { ...task(result), body: result.body, proposal: pending };
       }
-      return lists(space, project, signal);
+      return { open: project.stats?.open, ...await lists(space, project, signal) };
     },
 
     // The tasks of several projects at once. A project that cannot be read is left out and makes the answer partial.

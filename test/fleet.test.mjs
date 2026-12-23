@@ -884,7 +884,9 @@ test("the first computer continues under a new key and converts an older vault",
 
   await owner.unlockFleet(phrase, undefined, { installed: true });
   await owner.allowFleet({ recipient: owner.id });
-  const { next } = await owner.handOver();
+  const next = await owner.successor();
+  await owner.adopt(next);
+  owner.moveFleet(next);
   await next.allowFleet({ recipient: next.id });
   const moved = await next.finishHandOver();
   assert.equal(moved[owner.id], undefined);

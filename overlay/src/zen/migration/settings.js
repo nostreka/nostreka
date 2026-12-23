@@ -462,10 +462,12 @@ window.addEventListener("DOMContentLoaded", () => {
       if (!hosts.length) return message("status", t("Verify at least one host first.", "Najpierw zweryfikuj co najmniej jeden host."), true);
     }
     const key = fleetKey;
-    run(() => {
+    run(async () => {
       renderFleet();
       if (key !== fleetKey || get("unlock").disabled || sync.fleet) return;
-      return setup ? sync.setupFleet(passphrase, hosts, remember) : sync.unlockFleet(passphrase, remember);
+      await (setup ? sync.setupFleet(passphrase, hosts, remember) : sync.unlockFleet(passphrase, remember));
+      if (remember && sync.moving) error = t("Fleet is open, but this computer isn’t fully set up yet. If you restart it now, we’ll ask for the passphrase again.",
+        "Flota jest otwarta, ale konfiguracja tego komputera jeszcze trwa. Jeśli teraz uruchomisz przeglądarkę ponownie, zapytamy o frazę jeszcze raz.");
     }, setup ? t("Setting up Fleet…", "Konfiguruję Flotę…") : t("Unlocking Fleet…", "Odblokowuję Flotę…"), e => {
       if (e.code === "no-fleet-host") return t("No computer to connect yet", "Nie ma jeszcze komputera do połączenia");
       if (e.code === "stale-fleet") return t("Connect returned older Fleet settings than this browser last used. Your access hasn’t changed. Try again later.",

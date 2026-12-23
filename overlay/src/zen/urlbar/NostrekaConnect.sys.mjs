@@ -272,6 +272,8 @@ async function vaultKeys(passphrase, salt, extractable) {
   return Promise.all([vaultKey(passphrase, salt, extractable), vaultKey(passphrase, owner)]);
 }
 
+const vaultDigest = ({ vaultRevision, hosts, devices }) => fingerprint(JSON.stringify([vaultRevision, hosts, devices]));
+
 const ownerWindow = 30 * 60_000;
 
 export const fleetWarning = "Use a long, unique passphrase. We cannot retrieve or reset it or recover your encrypted data if you lose it.";
@@ -547,15 +549,21 @@ export class Connect {
     if (this.#vaultReader) this.#vaultReader.#credentials.vaultRevision = this.#credentials.vaultRevision;
   }
 
-  // A computer that opens Fleet by itself reads only the names and hosts. The
-  // owner's part repeats them, because a lost computer could forge its own part.
+  // A computer that opens Fleet by itself reads only the names and hosts. A lost
+  // one could rewrite that part, so the owner's part repeats them and each
+  // computer gets a proof that only the owner can make.
   async #sealVault(key, salt, hosts, devices) {
     const vaultRevision = this.#nextVault;
+    const proof = await vaultDigest({ vaultRevision, hosts, devices });
+    const proofs = {};
+    for (const device of this.#directory.devices) {
+      if (!device.operator && !device.session && !device.blocked) proofs[device.id] = await this.#wrap(device, "vault", proof);
+    }
     const sealed = await seal(this.#ownerKey, this.#vaultContext() + "/owner", {
       credentials: { ...this.#credentials, owner: this.id, vaultRevision }, hosts, devices,
     });
     const body = await encrypt(key, this.#vaultContext(), utf8.encode(JSON.stringify({
-      owner: this.id, vaultRevision, hosts, devices, sealed,
+      owner: this.id, publicKey: this.#credentials.publicKey, vaultRevision, hosts, devices, proofs, sealed,
     })));
     const bytes = new Uint8Array(salt.length + body.length);
     bytes.set(salt);
@@ -662,6 +670,11 @@ export class Connect {
     // One key used to open everything, so a saved one may not open such a vault.
     const legacy = !value.sealed;
     requireValid(!keys || !legacy, 403);
+    const proof = value.proofs?.[this.id];
+    if (!ownerKey) {
+      requireValid(await fingerprint(value.publicKey) === value.owner && await vaultDigest(value) ===
+        await this.#unwrap({ sender: value.publicKey, box: proof }, "vault").catch(wrong), 403);
+    }
     let manager;
     if (ownerKey) {
       if (!legacy) value = await open(ownerKey, context + "/owner", value.sealed).catch(wrong);
@@ -692,7 +705,7 @@ export class Connect {
     }
     if (manager) manager.#ownerKey = ownerKey;
     const devices = normalizeFleetDevices(value.devices, value.hosts, { allowUnknownKind: true });
-    return { manager, owner, status, hosts: value.hosts, devices, key, salt, previous, legacy };
+    return { manager, owner, status, hosts: value.hosts, devices, key, salt, previous, legacy, proven: !!proof };
   }
 
   async unlockFleet(passphrase, signal, { remembered, remember, localOperators, installed = false } = {}) {
@@ -730,7 +743,7 @@ export class Connect {
     if (status.devices.some(d => d.id === this.id && d.sidebar && !d.pending && !d.blocked)) {
       this.#credentials.syncOwner = owner;
     }
-    this.#fleet = { owner, hosts, devices, key, salt, previous, installed };
+    this.#fleet = { owner, hosts, devices, key, salt, previous, installed, proven: opened.proven };
     if (manager) this.#authorize({ manager, until });
     return { owner, recipient: this.id,
       ...fleetHosts(structuredClone(hosts), status.devices),
@@ -1021,13 +1034,15 @@ export class Connect {
       }
     }
     check();
-    if (!scoped && fleet.installed && fleet.devices[this.id]?.native !== true) {
-      const devices = { ...fleet.devices, [this.id]: { ...fleet.devices[this.id], name, kind: "browser", native: true } };
+    // Automatic unlock needs the owner's proof for this computer.
+    if (!scoped && fleet.installed && (fleet.devices[this.id]?.native !== true || !fleet.proven)) {
+      const devices = { ...fleet.devices, [this.id]: { name, kind: "browser", ...fleet.devices[this.id], native: true } };
       if (!await this.#browserPolicy(fleet, hosts, devices)) {
         const previous = await manager.#writeVault(fleet.key, fleet.salt, hosts, devices, fleet.previous, check);
         check();
         Object.assign(fleet, { devices, previous });
       }
+      fleet.proven = true;
     }
     if (scoped) {
       const pins = hosts.map(({ id, name }) => ({ id, name,
@@ -1041,26 +1056,35 @@ export class Connect {
   }
 
   // The first computer used to be the owner itself. It continues under a new
-  // key, and the owner's own key stays only in the vault.
-  async handOver(signal) {
+  // key, and the owner's own key stays only in the vault. The caller saves the
+  // new key before `adopt`, whose answer may get lost.
+  async successor(signal) {
+    const { owner, sealed, vaultRevision, revision, epoch, format } = this.#credentials;
+    requireValid(sealed && owner === this.id, 403);
+    const next = await Connect.begin(this.origin, this.name, signal, { checkSidebar: this.#checkSidebar });
+    Object.assign(next.#credentials, { owner, syncOwner: owner, sealed, vaultRevision, revision, epoch, format });
+    return next;
+  }
+
+  async adopt(next, signal) {
     const fleet = this.#fleet, manager = this.#manager;
     requireValid(fleet.installed && fleet.owner === this.id, 403);
-    const next = await Connect.begin(this.origin, this.name, signal, { checkSidebar: this.#checkSidebar });
     const target = { id: next.id, publicKey: next.#credentials.publicKey };
     const status = await manager.status(signal);
     const routes = await Promise.all(this.#missing(status, target).selected
       .map(service => manager.#route(status.devices, target, service)));
     signal?.throwIfAborted();
     requireValid(this.#fleet === fleet, 403);
-    const { revision, epoch, vaultRevision } = this.#credentials;
     this.#sidebarManager();
     await manager.#request("adopt", { id: next.id, routes });
-    Object.assign(next.#credentials, { owner: fleet.owner, sealed: true, vaultRevision, revision, epoch });
-    next.#fleet = fleet;
-    next.#overview = true;
-    next.#authorize(this.#authority);
+  }
+
+  moveFleet(next) {
+    next.#credentials.vaultRevision = this.#credentials.vaultRevision;
+    next.#fleet = this.#fleet;
+    next.#overview = this.#overview;
+    if (this.authorized) next.#authorize(this.#authority);
     this.lock();
-    return { next, routes };
   }
 
   // Every step here can repeat after an interruption.
@@ -1073,7 +1097,7 @@ export class Connect {
       await this.allowFleet({ recipient: this.id, sidebar: true });
     }
     const { [owner]: meta, ...devices } = fleet.devices;
-    if (meta) {
+    if (meta || Object.values(devices).some(d => d.computer === owner)) {
       devices[this.id] = { ...devices[this.id], ...meta, native: true };
       for (const [id, entry] of Object.entries(devices)) {
         if (entry.computer === owner) devices[id] = { ...entry, computer: this.id };
@@ -1358,7 +1382,9 @@ export class Connect {
         const current = await manager.#request("vault", {});
         if (current.box !== box) {
           requireValid(typeof current.box === "string" && current.box.length <= 65536, 409);
-          const value = await open(fleet.key, manager.#vaultContext(), decode(current.box).subarray(32));
+          const context = manager.#vaultContext();
+          const { sealed } = await open(fleet.key, context, decode(current.box).subarray(32));
+          const value = await open(manager.#ownerKey, context + "/owner", sealed);
           if (!value.hosts.some(h => h.id === route.host && h.roles?.agents === true) ||
               !value.hosts.some(h => h.id === route.device && h.roles?.home === true)) {
             await manager.revoke(route.id);

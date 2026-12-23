@@ -373,6 +373,7 @@ class SidebarSync {
       if (items) {
         this.#local.items = items;
         this.#local.joinPending = false;
+        this.#local.sidebar = true;
       }
       await this.#activate(result);
     });
@@ -474,7 +475,8 @@ class SidebarSync {
     }
     // A grant can arrive after pairing or while the browser is closed.
     // Only the profile that created the sidebar has already accepted its data.
-    if (!local.sidebar && result.sidebar && this.#client.credentials().owner !== this.#client.id) {
+    if (!local.sidebar && result.sidebar && !local.handingOver &&
+        this.#client.credentials().owner !== this.#client.id) {
       local.joinPending = true;
     }
     local.sidebar = result.sidebar;
@@ -486,7 +488,8 @@ class SidebarSync {
       modified = true;
     }
     if (modified) await this.#save();
-    if (this.#remembered && this.fleet) await this.#saveUnlock();
+    // Until this computer has fully moved to its own key, ask for the passphrase after a restart.
+    if (this.#remembered && this.fleet && !this.moving) await this.#saveUnlock();
     await this.#revoke();
     this.#statusKey = statusKey(result);
     if (!managed) {
@@ -729,12 +732,9 @@ class SidebarSync {
     } else {
       const readers = this.#roster.filter(d => !d.pending && d.sidebar);
       const issuer = readers.find(d => d.publicKey === entry?.sender);
-      // Only a manager can revoke one collection. An ordinary reader may
-      // rekey after a device left the sidebar, never on a claimed removal alone.
-      const removed = previous?.readers?.filter(id => !Object.hasOwn(field.keys, id));
-      const left = removed?.length && removed.every(id => !readers.some(d => d.id === id));
-      if (!issuer || (issuer.id !== this.#client.id && !issuer.manager &&
-          !(left && previous.readers.includes(issuer.id) && Object.hasOwn(field.keys, issuer.id)))) {
+      // The owner issues every new collection key. The directory's word that
+      // another device manages access is not enough.
+      if (!issuer || (issuer.id !== this.#client.id && issuer.id !== this.#client.credentials().owner)) {
         throw new Error("Check the sharing device.");
       }
     }
@@ -847,7 +847,7 @@ class SidebarSync {
     // A pending pairing isn't trusted until the owner actually approves it.
     if (!this.connected || this.#stopping) return;
     const unlock = this.#unlock;
-    const value = this.#remembered;
+    const value = protectLocal({ ...readLocal(this.#remembered), recipient: this.#client.id });
     this.#remembered = null;
     await IOUtils.writeJSON(unlockFile, { value }, { tmpPath: unlockFile + ".tmp" });
     // A lock while the atomic write was in flight may have removed the old file.
@@ -900,12 +900,14 @@ class SidebarSync {
       if (!offline || !this.canUnlockLocal) throw error;
       return this.#unlockLocal(passphrase, signal);
     }
-    if (!remember) await this.#forgetUnlock();
+    // A key saved earlier may belong to an older vault. The new one is saved once everything works.
+    await this.#forgetUnlock();
     let status;
     try {
       // The first computer stays the owner until this succeeds.
       if (this.connected && fleet.owner === this.#client.id) {
-        await this.#handOver(fleet, signal).catch(error => { signal.throwIfAborted(); console.error(error); });
+        await this.#handOver(signal).catch(error => { signal.throwIfAborted(); console.error(error); });
+        fleet.recipient = this.#client.id;
       }
       status = await this.#enroll(fleet, signal);
       if (this.#local.handingOver) {
@@ -916,7 +918,7 @@ class SidebarSync {
       this.#client.lock();
       throw error;
     }
-    this.#remembered = saved && protectLocal({ ...saved, recipient: fleet.recipient });
+    this.#remembered = saved && protectLocal(saved);
     if (!this.connected) await this.#activate(status);
     else {
       await this.#save();
@@ -943,30 +945,57 @@ class SidebarSync {
       const fleet = this.fleet;
       if (!fleet) return this.#unlockFleet(passphrase, false, signal);
       const pins = await this.#client.confirmFleet(passphrase, signal);
-      if (fleet === this.fleet) Object.assign(fleet, pins);
+      Object.assign(fleet, pins);
+      if (this.#local.handingOver) await this.#finishHandOver(fleet).catch(error => { console.error(error); });
     });
   }
 
-  async #handOver(fleet, signal) {
-    const before = this.#routes;
-    const { next, routes } = await this.#client.handOver(signal);
+  get moving() {
+    return !!this.#local?.handingOver || !!this.fleet && this.fleet.owner === this.#client.id;
+  }
+
+  async #handOver(signal) {
+    const next = this.#local.next && await this.#resumeHandOver() || await this.#client.successor(signal);
+    if (next === this.#client) return;
+    this.#local.next = next.credentials();
+    await this.#save();
+    let failure;
+    await this.#client.adopt(next, signal).catch(error => { failure = error; });
+    if (await this.#resumeHandOver() !== this.#client) throw failure ?? new Error("Connect refused the new key.");
+  }
+
+  // Connect may have accepted the new key without its answer arriving here.
+  async #resumeHandOver() {
+    const next = await Connect.restore(this.#local.next, { checkSidebar });
+    const { status, routes } = await next.status().catch(error => {
+      if (error.code !== "revoked") throw error;
+      return {};
+    });
+    if (status !== "connected") {
+      if (status) return next;
+      delete this.#local.next;
+      return void await this.#save();
+    }
     // This computer gets its own route to the same host. The verified host stays the same.
+    const { routes: before = [] } = await this.#client.status();
     const moved = id => {
       const old = before.find(r => r.id === id);
-      return routes.find(r => r.host === old?.host && r.service === old.service)?.id;
+      return old && routes.find(r => r.host === old.host && r.service === old.service)?.id;
     };
-    const { localGrant, tetRouteId, verified, ...local } = this.#local;
+    const { next: _, localGrant, tetRouteId, verified, ...local } = this.#local;
     if (moved(tetRouteId)) local.tetRouteId = moved(tetRouteId);
     if (verified) {
-      const pin = ({ routeId, ...rest }) => ({ ...rest, routeId: moved(routeId) });
+      const pin = value => ({ ...value, routeId: moved(value.routeId) ?? value.routeId });
       local.verified = { hosts: verified.hosts.map(pin), ...(verified.tet && { tet: pin(verified.tet) }) };
     }
+    this.#client.moveFleet(next);
     this.#client = next;
     this.#local = { ...local, manager: false, handingOver: { sidebar: local.sidebar } };
     this.#localGrant = this.#latest = null;
     this.#attached = false;
-    fleet.recipient = next.id;
+    if (this.#fleet) this.#fleet.recipient = next.id;
     await this.#save();
+    return next;
   }
 
   // Move the sidebar, bookmarks and history access of the old identity. The
@@ -1322,6 +1351,8 @@ class SidebarSync {
       }
       if (Services.io.offline) return this.#schedule(0);
       this.#changesPending = false;
+      if (this.#local.next) await this.#resumeHandOver();
+      if (this.#local.handingOver && this.#client.authorized && this.fleet) await this.#finishHandOver(this.fleet);
       const status = await this.#client.status();
       await this.#members(status);
       if (this.#stopping) return;

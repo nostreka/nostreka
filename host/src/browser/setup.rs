@@ -2,6 +2,7 @@
 use super::*;
 use crate::service;
 use std::os::unix::fs::symlink;
+use std::os::unix::process::CommandExt;
 use std::time::{Duration, Instant};
 
 const UNIT: &str = "nostreka-browser.service";
@@ -50,7 +51,7 @@ fn approve(prompt: &str) -> AppResult<bool> {
     Ok(sys::is_tty(0) && matches!(service::prompt_line(prompt)?.as_str(), "y" | "Y"))
 }
 
-fn preflight(base: &Path) -> AppResult<()> {
+fn preflight(base: &Path, foreground: bool) -> AppResult<()> {
     require(
         sys::current_platform() == Some("linux-x64") && sys::getuid() != 0,
         "Browser requires an unprivileged user on Linux x86-64.",
@@ -63,7 +64,9 @@ fn preflight(base: &Path) -> AppResult<()> {
         sys::free_bytes(parent)? >= 3 << 30,
         "Browser setup needs 3 GiB of free space.",
     )?;
-    systemctl(&["show", "--property=Version", "--quiet"])?;
+    if !foreground {
+        systemctl(&["show", "--property=Version", "--quiet"])?;
+    }
     let version = Command::new("getconf").arg("GNU_LIBC_VERSION").output()?;
     let version = String::from_utf8_lossy(&version.stdout);
     require(
@@ -260,7 +263,13 @@ pub(super) fn install(root: &Path, base: &Path, mut args: &[String]) -> AppResul
     let mut origin = None;
     let mut name = None;
     let mut always = false;
+    let mut foreground = false;
     while let Some((arg, rest)) = args.split_first() {
+        if arg == "--foreground" {
+            foreground = true;
+            args = rest;
+            continue;
+        }
         if arg == "--always-on" {
             always = true;
             args = rest;
@@ -279,11 +288,25 @@ pub(super) fn install(root: &Path, base: &Path, mut args: &[String]) -> AppResul
         args = tail;
     }
     let base = resolve_path(base)?;
-    preflight(&base)?;
+    require(
+        !foreground || (!always && origin.is_none() && name.is_none()),
+        "Use --foreground alone and pair with connect pair --browser.",
+    )?;
+    preflight(&base, foreground)?;
     sys::mkdir_p_private(&base)?;
     sys::private(&base, sys::FileKind::Dir)?;
-    let _setup = lock(&base, "setup.lock")?;
+    let setup = lock(&base, "setup.lock")?;
     let home = base.join("host");
+    if foreground {
+        // A container's restart policy stands in for the service manager. The
+        // installed copy then updates itself like any other Browser.
+        ready_base(root, &base, !base.join("runtime").try_exists()?)?;
+        drop(setup);
+        return Err(Command::new(base.join("ai/nostreka-ai"))
+            .arg("service-run")
+            .exec()
+            .into());
+    }
     let active = provision(root, &base)?;
     systemctl(&["daemon-reload"])?;
     systemctl(&["enable", "--now", UNIT])?;
@@ -316,12 +339,28 @@ pub(super) fn install(root: &Path, base: &Path, mut args: &[String]) -> AppResul
 fn provision(root: &Path, base: &Path) -> AppResult<PathBuf> {
     let (unit_path, content) = unit(base)?;
     let (bin, target) = launcher(base)?;
+    // A first download interrupted after AI was copied can pin a build the
+    // feed no longer supports. Only an unregistered Browser may bootstrap.
+    let first =
+        !base.join("runtime").try_exists()? && !unit_path.try_exists()? && !bin.is_symlink();
+    let active = ready_base(root, base, first)?;
+    let dir = unit_path.parent().unwrap();
+    fs::create_dir_all(dir)?;
+    if !unit_path.exists() {
+        sys::write_bytes_atomic(dir, &unit_path, &content)?;
+    }
+    fs::create_dir_all(bin.parent().unwrap())?;
+    if bin.symlink_metadata().is_err() {
+        symlink(target, &bin)?;
+    }
+    Ok(active)
+}
+
+/// Installs the release, identity and runtime without registering a service.
+fn ready_base(root: &Path, base: &Path, first: bool) -> AppResult<PathBuf> {
     let home = base.join("host");
     let ai = base.join("ai");
     let runtime = base.join("runtime");
-    // A first download interrupted after AI was copied can pin a build the
-    // feed no longer supports. Only an unregistered Browser may bootstrap.
-    let first = !runtime.try_exists()? && !unit_path.try_exists()? && !bin.is_symlink();
     if first || !ai.try_exists()? {
         let _stopped = lock(base, "supervisor.lock")?;
         runtime::validate_release(root)?;
@@ -351,15 +390,6 @@ fn provision(root: &Path, base: &Path) -> AppResult<PathBuf> {
         runtime::check_feed(base, &active)?;
     }
     runtime::verify(&active, &runtime)?;
-    let dir = unit_path.parent().unwrap();
-    fs::create_dir_all(dir)?;
-    if !unit_path.exists() {
-        sys::write_bytes_atomic(dir, &unit_path, &content)?;
-    }
-    fs::create_dir_all(bin.parent().unwrap())?;
-    if bin.symlink_metadata().is_err() {
-        symlink(target, &bin)?;
-    }
     Ok(active)
 }
 

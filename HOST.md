@@ -1,6 +1,6 @@
 # Conversation hosts
 
-Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.43](https://github.com/nostreka/seszat/releases/tag/v1.2.43) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
+Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.44](https://github.com/nostreka/seszat/releases/tag/v1.2.44) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
 
 Closing the browser disconnects the client. Jobs can continue on the host. Ordinary browsing needs neither a host nor an AI account.
 
@@ -231,7 +231,11 @@ On a shared Seszat server, only the environment owner's pairing can use Browser.
 
 Run `nostreka-ai-browser status` for service and update state. A healthy service can briefly pause new tabs during an update. Wait for `ready: true` and `draining: false` before opening a page.
 
-`nostreka-ai-browser update` checks for verified updates. Normal restarts wait for live pages and pending opens, including pages with a disconnected viewer. In Fleet, check the affected tabs before requesting an immediate restart. This discards live pages and unsaved input. A managed image uses its deployment system for updates. For a user installation use `nostreka-ai-browser repair` to repair setup or `nostreka-ai-browser remove` to unpair and disable the service while retaining the profile. Adding `--delete-profile` to removal also deletes the stored profile.
+`nostreka-ai-browser update` checks for verified updates. Normal restarts wait for live pages and pending opens, including pages with a disconnected viewer. A page closes by itself after four hours without a command or a viewer, so a forgotten one cannot hold back updates. In Fleet, check the affected tabs before requesting an immediate restart. This discards live pages and unsaved input. A managed image started with `serve --browser-only` uses its deployment system for updates.
+
+To let Browser update itself in a container, mount a private volume at `/data/nostreka-browser`, set `XDG_DATA_HOME=/data` and start `./nostreka-ai setup --role browser --foreground` with a restart policy that always restarts it. The first start installs the release and its signed runtime on the volume. The image then only supplies system libraries, `bwrap` and `bsdtar`. Pair it once from a shell in the container with `./nostreka-ai connect pair --browser --origin URL`.
+
+For a user installation use `nostreka-ai-browser repair` to repair setup or `nostreka-ai-browser remove` to unpair and disable the service while retaining the profile. Adding `--delete-profile` to removal also deletes the stored profile.
 
 ### Work on a remote page
 

@@ -36,10 +36,11 @@ export function signIns(root, { browsers, call, signal }) {
       if (!state) return box.append(row(button(t("Try again", "Spróbuj ponownie"), () => show())));
       const keep = el("input");
       keep.type = "checkbox";
+      keep.setAttribute("role", "switch");
       keep.checked = state.kept;
       keep.onchange = () => show("keepSignIns", { keep: keep.checked });
-      box.append(el("label", "integration-row", keep,
-        t("Tet’s helpers use these sign-ins in new tabs", "Pomocnicy Teta korzystają z tych logowań w nowych kartach")));
+      box.append(el("label", "integration-row role-switch",
+        t("Tet’s helpers use these sign-ins in new tabs", "Pomocnicy Teta korzystają z tych logowań w nowych kartach"), keep));
       if (!state.sites) return box.append(el("small", "muted",
         t("Update Browser to see the sites and sign out.", "Zaktualizuj usługę Browser, żeby zobaczyć strony i się wylogować.")));
       for (const site of state.sites) {

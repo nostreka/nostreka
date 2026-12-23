@@ -483,6 +483,7 @@ function disconnected(owner, denied = false) {
   delete owner.browserRouteId;
   delete owner.staleBrowserRoute;
   delete owner.threadMenu;
+  delete owner.signIn;
   owner.denied ||= denied;
   if (denied) {
     owner.threads.clear();
@@ -606,6 +607,9 @@ function receive(frame) {
       break;
     case "threadMenu":
       if (owner) owner.threadMenu = frame.options;
+      break;
+    case "providerSignIn":
+      if (owner) owner.signIn = frame.providers;
       break;
     case "snapshot":
       if (!owner) return;
@@ -829,6 +833,7 @@ export async function disableLocalHost() {
   host.ready = false;
   host.denied = false;
   delete host.threadMenu;
+  delete host.signIn;
   host.threads.clear();
   host.projects.clear();
   Object.assign(host, documents());

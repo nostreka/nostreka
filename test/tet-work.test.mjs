@@ -998,8 +998,41 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   assert.equal(matters.contactWork(() => true).matters[0].request.questions[0].id, "sort");
   assert.equal(wakes.length, 3);
   assert.match(wakes.at(-1).text, /asked to be told/);
+  // Without a run to stop, the card can only dismiss that question. It answers nothing, starts nothing and the matter rests.
+  await check(10 * 60_000);
+  assert.ok(matters.nextTimer() - now > 60_000);
+  const old = matters.contactWork(() => true).matters[0];
+  assert.deepEqual([old.canStop, old.canDismiss], [false, true]);
+  const messages = sent.length;
+  await matters.onCard({ id, spaceId: space, runId: old.runId, requestId: old.request.id, dismiss: true,
+    commandId: crypto.randomUUID() }, () => true, signal);
+  assert.deepEqual(stops.splice(0), ["sort"]);
   projection.runtimeRequests = [];
   await check();
+  const rested = matters.contactWork(() => true).matters[0];
+  assert.deepEqual([rested.state, rested.request, rested.canDismiss, rested.cardAt], ["done", undefined, false, old.cardAt]);
+  assert.equal(sent.length, messages);
+  assert.equal(wakes.length, 3);
+
+  // The model can fail after the report is in. The report and its file are still the result, shown once without waking Tet.
+  await matters.write(space, { id, text: "Dodaj tabelę" }, undefined, signal);
+  const failing = projection.runs.at(-1), shown = replies().length;
+  const pdf = { id: failing.threadId + "-" + crypto.randomUUID() + "-pdf", name: "tabela.pdf", mimeType: "application/pdf", sizeBytes: 3 };
+  projection.visibleTurnItems.push({ visibility: "local", sourceItemId: "pdf", sourceThreadId: failing.threadId, item: {
+    id: "pdf", threadId: failing.threadId, runId: failing.id, type: "dynamic_tool", status: "completed", updatedAt: instant(),
+    toolName: "mcp__seszat__seszat_attachment_publish", output: { publishedFile: pdf } } });
+  finish(failing, 99);
+  failing.status = "failed";
+  failing.output.value.question = "Wysłać?";
+  await check();
+  await check();
+  assert.equal(replies().length, shown + 1);
+  assert.deepEqual([replies().at(-1).text, replies().at(-1).result], ["Gotowe.", "matter/" + id + "/" + failing.id]);
+  assert.equal(wakes.length, 3);
+  // Tet finds a question from the report where it finds any other, and knows what the card leaves out.
+  const seen = matters.read(space, id);
+  assert.deepEqual(seen.request, { kind: "question", source: "report", questions: [{ question: "Wysłać?" }] });
+  assert.deepEqual([seen.runs.at(-1).onCard, seen.runs.at(-1).notOnCard], [["summary", "question", "files"], ["verified"]]);
 
   // A direct clarification keeps the result in Tet even without a structured report.
   await matters.write(space, { id, text: "Dokończ", tell: true }, origin, signal);
@@ -1160,7 +1193,8 @@ test("a reply survives a resting poll with a shorter input history", async () =>
   const read = matters.read(spaceId, id);
   assert.ok(Buffer.byteLength(JSON.stringify(read)) < 96000);
   assert.equal(read.olderRuns + read.runs.length, runs.length);
-  assert.deepEqual(read.runs.at(-1), runs.at(-1));
+  const { onCard, notOnCard, ...newest } = read.runs.at(-1);
+  assert.deepEqual(newest, runs.at(-1));
 });
 
 // A matter resting past its week was never asked about again, so its kept files outlived a purge of its thread forever.

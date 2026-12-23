@@ -148,6 +148,24 @@ function visibleReport(run, consultation) {
     run.answer ? { summary: run.answer } : undefined);
 }
 
+// Which parts of a run the person sees on its card: the current run and every answer published in the conversation.
+// The other parts are only here and in the helper's thread.
+function cardParts(data, run, request) {
+  const published = run.publishedAt != null && !added(data);
+  const shown = published || run.runId === data.runId;
+  const { report, answer, files } = run;
+  const parts = [
+    ["summary", report, shown],
+    ["answer", !report && answer, shown && visibleReport(run, data.consultation)],
+    ["question", report?.question, published || (shown && !request)],
+    ["files", files?.length, shown && run.delivered],
+    ["verified", report?.verified?.length],
+    ["notVerified", report?.notVerified?.length],
+  ].filter(([, present]) => present);
+  const names = on => parts.filter(([,, visible]) => !!visible === on).map(([name]) => name);
+  return { onCard: names(true), notOnCard: names(false) };
+}
+
 // Older homes stored a thread-wide driver. Preserve their private work on upgrade.
 function delegated(data) {
   return !data.adopted && (data.delegated ?? data.driver !== "person");
@@ -185,11 +203,16 @@ function recentEntries(entries, budget, compact) {
 
 export function createMatters(db, {
   home, quietHours, backgroundWork, integrations, updateWake, changed, initiativeSpaces = [], lookup, taskReviews,
-  recent, settings, jobResult, respondJob, jobInSpace, recoverJob, taskHost, taskBrief, startTask, control, deliver, storeFiles, forgetFiles, startEvent, eventResult, allowed, readable, contact, dormant = () => false, now = Date.now,
+  recent, settings, jobResult: readResult, respondJob, jobInSpace, recoverJob, taskHost, taskBrief, startTask, control, deliver, storeFiles, forgetFiles, startEvent, eventResult, allowed, readable, contact, dormant = () => false, now = Date.now,
   supports = () => true,
 }) {
   const sql = db.createTagStore();
   const sourceFor = (s, id) => integrations.list(s).find(source => source.id === id);
+  // A turn that fails after it handed in its report still did the work, so its result counts as completed.
+  async function jobResult(...args) {
+    const result = await readResult(...args);
+    return result.status === "failed" && result.report ? { ...result, status: "completed" } : result;
+  }
   const spaces = new Map(initiativeSpaces.map(entry => [entry.spaceId, entry]));
   function readRevision(s) {
     const entry = spaces.get(s);
@@ -326,6 +349,8 @@ export function createMatters(db, {
       }
       replies.sort((a, b) => a.at - b.at);
       Object.assign(card, { title, emoji: data.emoji, replies, thread: work.ref, runId, stopping, added: added(data), adopted: data.adopted, request,
+        // Stop closes a question of the current run. One left open by an earlier run has only this way out.
+        canDismiss: !!request?.dismissible && !running(data),
         ...(data.startedAt != null && { startedAt: data.startedAt, originMessageId: JSON.parse(row.origin)?.messageId }),
         ...(data.consultation && !added(data) && { consultation: true, brief: data.brief,
           replyPending: !!runId && pending.get(id) === runId && !stopping && !request }),
@@ -343,7 +368,15 @@ export function createMatters(db, {
   }
 
   // Bind the card action to the Space and request the person actually saw.
-  async function onCard({ id, spaceId, commandId, requestId, runId, decision, stop: stopping,
+  async function onCard(params, visible, signal) {
+    try { return await cardAction(params, visible, signal); }
+    catch (error) {
+      // The person acted on an outdated card. Refresh it now, because a resting matter's next check can be an hour away.
+      if (error.status === 409) soon(params.id);
+      throw error;
+    }
+  }
+  async function cardAction({ id, spaceId, commandId, requestId, runId, decision, dismiss, stop: stopping,
     text, answers, files, addToChats }, visible, signal) {
     const row = matterRow(spaceId, id);
     if (typeof commandId !== "string" || !/^[\da-f-]{36}$/i.test(commandId)) fail(400, "Invalid command ID.");
@@ -382,11 +415,16 @@ export function createMatters(db, {
         fail(409, "This approval changed.");
       return command(spaceId, { id, cardTarget }, commandId, null, () => respond({ requestId, decision }, signal));
     }
+    if (dismiss !== undefined) {
+      if (dismiss !== true || !card?.dismissible || running(data) || text || answers || files?.length)
+        fail(409, "This matter changed.");
+      return command(spaceId, { id, cardTarget }, commandId, null, () => respond({ requestId, dismiss }, signal, data.state));
+    }
     const answer = card ? card.kind === "question" : data.state === "question";
     return write(spaceId, { id, commandId, cardTarget, text, answers, files, answer }, undefined, signal);
   }
   // Only called within its matter's serial queue, so one request is never answered twice at once.
-  async function respond(params, signal) {
+  async function respond(params, signal, state = "working") {
     const { requestId, decision, answers, dismiss } = params;
     const row = contactJobs().find(row => JSON.parse(row.checkpoint)?.card?.id === requestId);
     if (!requestId || !row) fail(409, "This job request changed.");
@@ -397,7 +435,7 @@ export function createMatters(db, {
       fail(409, "This job request changed.");
     signal.throwIfAborted();
     const result = await respondJob(s, data.work, { key, decision, answers, dismiss }, signal);
-    if (current(row)) saveJob(row, { ...data, state: "working" }, null, null);
+    if (current(row)) saveJob(row, { ...data, state }, null, null);
     soon(row.id);
     return result;
   }
@@ -419,14 +457,18 @@ export function createMatters(db, {
     const { title, brief, work, runs = [], changes = [] } = data;
     const run = runs.find(entry => entry.runId === data.runId);
     if (tet && !data.consultation && run && settled(run.status) && !openWrites(data) && data.seen !== run.runId) note(id, "$.seen", run.runId);
-    const latest = recentEntries(runs, 56000, ({ report, files, answer, ...run }) => ({ ...run, truncated: true,
+    let request = JSON.parse(row.checkpoint)?.card ?? null;
+    const latest = recentEntries(runs.map(run => ({ ...run, ...cardParts(data, run, request) })), 56000, ({ report, files, answer, ...run }) => ({ ...run, truncated: true,
       ...(answer && { answer: answer.slice(0, 4000) }),
       ...(report && { report: { summary: report.summary, question: report.question, revision: report.revision } }) }));
     const writes = recentEntries(changes.slice(-24).map(({ revision, text, stop, answer, acknowledged, returned, runId }) =>
       ({ ...(revision && !stop && { revision }), ...(stop ? { stop: true } : { text }), ...(answer && { answer: true }),
         status: acknowledged ? "delivered" : returned ? "returned" : "unconfirmed", ...(runId && { runId }) })),
     16000, write => ({ ...write, text: write.text?.slice(0, 2000), truncated: true }));
-    let request = JSON.parse(row.checkpoint)?.card ?? null;
+    // The card asks a question from the current report too, so Tet finds either kind in the same place.
+    if (!request && data.state === "question" && run?.report?.question) {
+      request = { kind: "question", source: "report", questions: [{ question: run.report.question }] };
+    }
     if (bytes(request) > 12000) {
       const first = request.questions?.[0];
       request = { id: request.id, kind: request.kind, truncated: true,
@@ -1431,7 +1473,8 @@ export function createMatters(db, {
         if (subject.status === "cancelled" && data.changes?.some(stopFor)) {
           return advance(row, added(data) ? "delivered" : "cancelled", day, null);
         }
-        const delay = pending ? minute : idle(data);
+        // The work host reports a turn that answers the open question, so checking less often is enough.
+        const delay = idle(data) ?? (pending ? 60 * minute : null);
         return delay == null ? advance(row, "delivered", day, null) : advance(row, "active", delay, pending, openWrites(data) ? row.risk : null);
       }
       // A result is judged against every write and stop it concerns, so it waits until they settle.

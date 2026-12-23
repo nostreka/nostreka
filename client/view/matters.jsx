@@ -395,11 +395,13 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
           </div>}
         </div>)}
       </details>}
-      <div className="matter-actions row">
+      <div className="matter-actions row wrap">
         <button className="accent" disabled={state.offline}
           onClick={e => run(e.currentTarget, () => cardAction(() => links.openThread(thread)))}>{t("Full conversation", "Pełna rozmowa")}</button>
         {!adopted && !matter.added && <button disabled={disabled}
           onClick={e => run(e.currentTarget, () => send({ addToChats: true }))}>{addToChatsLabel}</button>}
+        {matter.canDismiss && <button disabled={disabled}
+          onClick={e => run(e.currentTarget, () => send({ dismiss: true }))}><X aria-hidden />{t("Dismiss question", "Odrzuć pytanie")}</button>}
         {stop}
       </div>
     </div>}

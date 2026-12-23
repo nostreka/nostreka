@@ -604,6 +604,8 @@ test("Tet keeps helper replies and the original thread through Add to chats", { 
   await assert.rejects(add("other"), { status: 409 });
   await add("job");
   assert.equal(writes[2].id, "task");
+  await call("respond", { ...params, commandId: randomUUID(), dismiss: true });
+  assert.equal(writes[3].dismiss, true);
 });
 
 // A host response arriving first must not flash a private title while the home is loading.

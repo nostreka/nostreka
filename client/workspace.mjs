@@ -1657,7 +1657,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         pickedFile({ name, mime, base64, size, stream })));
       check();
       const result = await library("writeMatter", space, { targetThreadId: threadId, id: card.id, spaceId: card.spaceId,
-        commandId: params.commandId, runId: params.runId, requestId, decision, stop: params.stop,
+        commandId: params.commandId, runId: params.runId, requestId, decision, dismiss, stop: params.stop,
         addToChats: params.addToChats === true, text: params.text, answers, files: uploads }, signal);
       if (params.addToChats === true) await refresh();
       clearTimeout(v.workSync?.retry);

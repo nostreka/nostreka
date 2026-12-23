@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-"use strict";
+// Nostreka's sections of about:preferences. The page decides which one is visible.
+import { computerSettings } from "./computer-settings.js";
+import { showNotifications } from "./notifications.js";
 
 const { phrase } = ChromeUtils.importESModule("resource:///modules/NostrekaConnect.sys.mjs");
 const { guidanceAccess, manageGuidance } = ChromeUtils.importESModule("resource:///modules/NostrekaGuidance.sys.mjs");
@@ -12,6 +14,7 @@ const { sync, statusTopic, guidanceRevokedTopic } = ChromeUtils.importESModule("
 
 const get = id => document.getElementById(id);
 const pl = /^pl\b|-PL$/i.test(navigator.language);
+const locale = pl ? "pl" : "en";
 const t = (english, polish) => pl ? polish : english;
 const collections = { bookmarks: t("Bookmarks", "Zakładki"), history: t("Browsing history", "Historia przeglądania") };
 const serviceNames = {
@@ -53,15 +56,6 @@ function option(label, value) {
 function icon(kind) {
   const paths = {
     fleet: "M4 3h16v6H4zM4 15h16v6H4zM8 6h1m-1 12h1M12 9v6",
-    providers: "M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v4",
-    integrations: "M9 15l6-6m-5-3 2-2a5 5 0 0 1 7 7l-2 2m-3 5-2 2a5 5 0 0 1-7-7l2-2",
-    usage: "M4 20V4m0 16h16M9 16v-4m5 4V6m5 10V9",
-    models: "M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5",
-    guidance: "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",
-    mcp: "M3 8h18v12H3zM9 8V4h6v4M3 13h6m6 0h6M9 11h6v4H9z",
-    scheduled: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2",
-    dictation: "M12 2a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V5a3 3 0 0 1 3-3M5 11a7 7 0 0 0 14 0M12 18v4M8 22h8",
-    storage: "M3 5h18v6H3zM3 13h18v6H3zM7 8h.2M7 16h.2",
     computer: "M2 4h20v13H2zM12 17v4m-5 0h10",
     browser: "M4 5h16v12H4zM2 20h20",
     globe: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20",
@@ -79,34 +73,37 @@ function icon(kind) {
   return svg;
 }
 
-window.addEventListener("DOMContentLoaded", async () => {
+export const sections = {
+  integrations: t("Integrations", "Integracje"),
+  fleet: t("Fleet", "Flota"),
+  providers: t("Providers", "Dostawcy"),
+  usage: t("Limits & usage", "Limity i zużycie"),
+  models: t("Models (Auto)", "Modele (Auto)"),
+  guidance: t("Rules & Skills", "Zasady i umiejętności"),
+  mcp: t("MCP & Tools", "MCP i narzędzia"),
+  scheduled: t("Scheduled tasks", "Zaplanowane zadania"),
+  dictation: t("Dictation", "Dyktowanie"),
+  storage: t("Threads & storage", "Wątki i miejsce na dysku"),
+  computer: t("This computer & Sync", "Ten komputer i Sync"),
+};
+export const viewOf = id => "pane" + id[0].toUpperCase() + id.slice(1);
+
+export function start() {
   const controller = new AbortController();
-  const sections = {
-    integrations: t("Integrations", "Integracje"),
-    fleet: t("Fleet", "Flota"),
-    providers: t("Providers", "Dostawcy"),
-    usage: t("Limits & usage", "Limity i zużycie"),
-    models: t("Models (Auto)", "Modele (Auto)"),
-    guidance: t("Rules & Skills", "Zasady i umiejętności"),
-    mcp: t("MCP & Tools", "MCP i narzędzia"),
-    scheduled: t("Scheduled tasks", "Zaplanowane zadania"),
-    dictation: t("Dictation", "Dyktowanie"),
-    storage: t("Threads & storage", "Wątki i miejsce na dysku"),
-    computer: t("This computer & Sync", "Ten komputer i Sync"),
-  };
-  document.documentElement.lang = pl ? "pl" : "en";
-  for (const node of document.querySelectorAll("[data-pl]")) node.textContent = t(node.textContent, node.dataset.pl);
-  const nav = document.querySelector("nav");
-  nav.ariaLabel = get("mobile").ariaLabel = t("Settings section", "Sekcja ustawień");
-  for (const [id, label] of Object.entries(sections)) {
-    const link = button(label, () => show(id));
-    link.setAttribute("aria-controls", "panel-" + id);
-    link.prepend(icon(id));
-    nav.append(link);
-    get("mobile").append(option(label, id));
-    get("panel-" + id).querySelector("h1").textContent = label;
+  const panels = Object.keys(sections).map(id => get("panel-" + id));
+  for (const [id, label] of Object.entries(sections)) get("panel-" + id).querySelector("h1").textContent = label;
+  // The page hides whatever it does not know among its sections, so these two live elsewhere.
+  document.body.append(get("confirmAccess"));
+  panels[0].prepend(get("status"));
+  get("confirmAccess").hidden = get("status").hidden = false;
+  for (const root of [...panels, get("confirmAccess")]) {
+    root.lang = locale;
+    for (const node of root.querySelectorAll("[data-pl]")) node.textContent = t(node.textContent, node.dataset.pl);
   }
-  get("mobile").addEventListener("change", event => show(event.target.value));
+  showNotifications(get("notifications"));
+  // The open section. Search results keep the last one, and a browser section leaves none.
+  let shown;
+  const show = id => window.gotoPref(viewOf(id));
   for (const link of document.querySelectorAll("[data-go]")) link.addEventListener("click", () => show(link.dataset.go));
 
   const messages = {
@@ -121,6 +118,10 @@ window.addEventListener("DOMContentLoaded", async () => {
   };
   let step = "sign-in";
   let busy = false;
+  function setBusy(value) {
+    busy = value;
+    for (const panel of panels) panel.inert = value;
+  }
   let error = "";
   let pollError = "";
   let timer;
@@ -149,7 +150,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   }
 
   async function poll() {
-    if (document.hidden || controller.signal.aborted || busy || polling || (!sync.connected && !sync.signIn)) return;
+    if (!shown || document.hidden || controller.signal.aborted || busy || polling || (!sync.connected && !sync.signIn)) return;
     if (Services.io.offline) return;
     polling = refresh();
     await polling;
@@ -157,7 +158,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (!controller.signal.aborted && !busy) {
       update();
       refreshLoad();
-      if (!document.hidden) timer = setTimeout(poll, 5000);
+      if (shown && !document.hidden) timer = setTimeout(poll, 5000);
     }
   }
 
@@ -219,7 +220,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   async function run(action, progress = t("Saving…", "Zapisuję…"), failure) {
     if (busy) return;
     clearTimeout(timer);
-    busy = get("panels").inert = true;
+    setBusy(true);
     error = pollError = "";
     message("status", progress);
     try {
@@ -239,7 +240,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       }[e.status] || t("Couldn’t save the change. Check your connection and try again.", "Nie udało się zapisać zmiany. Sprawdź połączenie i spróbuj ponownie.");
     } finally {
       if (!controller.signal.aborted) {
-        busy = get("panels").inert = false;
+        setBusy(false);
         update();
         poll();
       }
@@ -437,7 +438,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     const id = pending ? sync.signIn.id : signedIn() ? sync.identity.id : null;
     const fleet = id && sync.fleet?.recipient === id ? sync.fleet : null;
     renderPairing(fleet);
-    renderGuidance(!pending && !get("panel-guidance").hidden ? fleet : null);
+    renderGuidance(!pending && shown === "guidance" ? fleet : null);
     const setup = !!id && !pending && !fleet && sync.needsFleetSetup;
     const operators = setup ? sync.devices.filter(d => d.operator && !d.blocked && d.approvedBy === id && d.services?.length)
       .map(({ id, services }) => ({ id, services })) : [];
@@ -542,7 +543,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     pairPanel.replaceChildren();
     pairPanel.hidden = !title;
     get("roster").hidden = !!title;
-    if (!get("panel-fleet").hidden) window.scrollTo(0, 0);
+    if (shown === "fleet") document.querySelector(".main-content").scrollTo(0, 0);
     if (!title) return;
     const heading = element("h2", title);
     heading.tabIndex = -1;
@@ -945,7 +946,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
     const stores = fleet.hosts.filter(h => h.services.includes("storage")).map(h => h.name);
     if (stores.length) {
-      const storage = new Intl.ListFormat(document.documentElement.lang).format(stores);
+      const storage = new Intl.ListFormat(locale).format(stores);
       const section = element("section");
       section.append(element("strong", serviceNames.storage + " · " + storage),
         element("p", t(`Computers running Tet, conversations or tools can read and write Space files on ${storage}.`,
@@ -1084,7 +1085,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         body.append(line(info(label, managementRevocationHint()), revokeButton(route, label, group[0].computer)));
       }
     }
-    const list = new Intl.ListFormat(document.documentElement.lang);
+    const list = new Intl.ListFormat(locale);
     if (stores.size) body.append(line(t(`This computer can read and write Space files on ${list.format(stores)}.`,
       `Ten komputer może odczytywać i zapisywać pliki Spaces na ${list.format(stores)}.`)));
     if (readers.size) body.append(line(t(`${list.format(readers)} can read and write Space files here.`,
@@ -1114,7 +1115,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       return;
     }
     status.textContent = t("Sampled at ", "Pomiar ") + time;
-    const gb = bytes => (bytes / 2 ** 30).toLocaleString(document.documentElement.lang, { maximumFractionDigits: 1 });
+    const gb = bytes => (bytes / 2 ** 30).toLocaleString(locale, { maximumFractionDigits: 1 });
     const used = totalMemoryBytes - availableMemoryBytes;
     const cpu = cpuUtilization === null ? "—" : Math.round(cpuUtilization * 100) + "%";
     const usage = element("span", "CPU " + cpu);
@@ -1349,7 +1350,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       }
     };
     state.read = async () => {
-      if (!route || state.pending || state.reading || !details.open || !row.isConnected || document.hidden || get("panel-fleet").hidden ||
+      if (!route || state.pending || state.reading || !details.open || !row.isConnected || document.hidden || shown !== "fleet" ||
           get("roster").hidden || manageRoute(device) !== route) return;
       try {
         state.reading = Hosts.hostUpdate(route, "status");
@@ -1415,7 +1416,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   async function refreshReleases() {
     const fleet = pairFleet;
-    if (!fleet || fleet !== sync.fleet || document.hidden || get("panel-fleet").hidden ||
+    if (!fleet || fleet !== sync.fleet || document.hidden || shown !== "fleet" ||
         get("roster").hidden || get("hardware").hidden || offline()) return;
     for (const state of releases.values()) state.read();
     if (readingRollout === fleet) return;
@@ -1440,7 +1441,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     refreshReleases();
     const fleet = pairFleet;
     const rows = readings;
-    if (!fleet || fleet !== sync.fleet || !rows.length || document.hidden || get("panel-fleet").hidden ||
+    if (!fleet || fleet !== sync.fleet || !rows.length || document.hidden || shown !== "fleet" ||
         get("roster").hidden || get("refreshLoad").disabled) return;
     get("refreshLoad").disabled = true;
     await Promise.all(rows.map(async row => {
@@ -1450,7 +1451,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         if (reading && !note) continue;
         const sample = await sync.hostLoad(route.id).catch(() => null);
         if (controller.signal.aborted || fleet !== sync.fleet || rows !== readings || document.hidden ||
-            get("panel-fleet").hidden || get("roster").hidden) return;
+            shown !== "fleet" || get("roster").hidden) return;
         if (note) {
           note.textContent = peerHint(sample && (sample.peerStatus ?? "update"));
           note.hidden = !note.textContent;
@@ -1690,7 +1691,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (!Number.isFinite(time) || !Number.isFinite(date.getTime())) return t("Last use unknown", "Brak daty użycia");
     const clock = showTime ? date.toLocaleTimeString(navigator.language, { hour: "2-digit", minute: "2-digit" }) : "";
     const days = Math.max(0, Math.round((new Date().setHours(0, 0, 0, 0) - date.setHours(0, 0, 0, 0)) / 86400000));
-    const when = new Intl.RelativeTimeFormat(document.documentElement.lang, { numeric: "auto" }).format(-days, "day");
+    const when = new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(-days, "day");
     return t("Last used ", "Ostatnio używano ") + when + (clock ? " · " + clock : "");
   }
 
@@ -2007,14 +2008,14 @@ window.addEventListener("DOMContentLoaded", async () => {
   // Conversation grants supply the entire overview even when Fleet is locked.
   let limitsKey, limitsSession, reloadLimits;
   async function renderLimits() {
-    const visible = !get("panel-usage").hidden;
+    const visible = shown === "usage";
     const tet = modelAccess()?.homeEnvironmentId && Hosts.catalog?.available;
     const key = visible && JSON.stringify([tet, Hosts.allHosts().map(h => [h.environmentId, h.name, h.ready, h.denied])]);
     if (key === limitsKey) return;
     limitsKey = key;
     limitsSession?.abort();
     reloadLimits = null;
-    if (!visible) return;
+    if (!visible) return get("usageLimits").replaceChildren();
     const { signal } = limitsSession = new AbortController();
     const { limits } = await import("./usage.js");
     if (signal.aborted) return;
@@ -2120,9 +2121,9 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
   }
 
-  const { computerSettings } = await import("./computer-settings.js");
   const { managedPages, renderManagement, closeManagement } = computerSettings({
     get, element, button, option, message, t, show, selection, otherComputers,
+    isShown: id => id === shown,
     select(id) { requestedComputer = null; selectedComputer = id; },
     openPanel: (...args) => Hosts.providerPanel(...args),
     openIntegrations: () => show("integrations"),
@@ -2345,12 +2346,12 @@ window.addEventListener("DOMContentLoaded", async () => {
   async function renderIntegrations() {
     const access = modelAccess();
     const focus = contextForTab()?.integrationId;
-    const key = get("panel-integrations").hidden ? null : JSON.stringify([access, focus, Hosts.catalog?.available,
+    const key = shown !== "integrations" ? null : JSON.stringify([access, focus, Hosts.catalog?.available,
       Hosts.catalog?.spaces?.map(({ id, name, archived }) => [id, name, archived])]);
     if (key === integrationKey) return;
     integrationKey = key;
     integrationSession?.abort();
-    const root = get("integrations");
+    const root = get("integrationList");
     root.replaceChildren();
     if (!key) return;
     if (!access?.homeEnvironmentId || !Hosts.catalog?.available) {
@@ -2373,9 +2374,10 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   let scheduledSession, scheduledKey;
   async function renderScheduledTasks() {
-    if (get("panel-scheduled").hidden) {
+    if (shown !== "scheduled") {
       scheduledSession?.controller.abort();
       scheduledSession = null;
+      get("scheduledList").replaceChildren();
       return;
     }
     const computers = () => Hosts.allHosts().filter(host => !host.denied)
@@ -2391,7 +2393,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     const signal = AbortSignal.any([controller.signal, session.controller.signal]);
     const { scheduledTasks } = await import("./scheduled-tasks.js");
     if (signal.aborted) return;
-    session.page = scheduledTasks(get("scheduled"), { computers, signal,
+    session.page = scheduledTasks(get("scheduledList"), { computers, signal,
       call: (environmentId, params) => Hosts.broker("scheduledTasks", { ...params, environmentId }),
       threadTitle: (environmentId, threadId) => Hosts.hostFor(environmentId)?.threads.get(threadId)?.title,
       openThread: (environmentId, threadId) => Nostreka.openHostThread(win(), environmentId, threadId) });
@@ -2674,7 +2676,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   async function renderModels(force = false) {
     const access = modelAccess();
     const owner = Hosts.defaultHost();
-    const visible = !get("panel-models").hidden;
+    const visible = shown === "models";
     const preview = access && owner?.ready && !owner.denied && (!owner.routeId || hostRoute(owner));
     const projectId = preview ? Hosts.projectFor(owner)?.id : null;
     const scope = JSON.stringify([pairFleet?.owner, pairFleet?.recipient, access]);
@@ -2829,7 +2831,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     const { spaceId = "personal", work } = contextForTab() ?? {};
     const view = { mode: "tet", environmentId, spaceId };
     const access = guidanceAccess(view);
-    const key = get("panel-guidance").hidden ? null :
+    const key = shown !== "guidance" ? null :
       JSON.stringify([environmentId, spaceId, work, remote, catalog?.account, access, host.ready, !!pairFleet, !!catalog?.guidanceSync]);
     if (key === libraryKey) return;
     libraryKey = key;
@@ -2910,7 +2912,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     get("syncTab").setAttribute("aria-pressed", String(syncing));
     get("library").hidden = syncing;
     get("syncPanel").hidden = !syncing;
-    if (!get("panel-guidance").hidden) renderGuidance(signedIn() ? pairFleet : null);
+    if (shown === "guidance") renderGuidance(signedIn() ? pairFleet : null);
   }
   get("libraryTab").addEventListener("click", () => libraryTab(false));
   get("syncTab").addEventListener("click", () => libraryTab(true));
@@ -2943,33 +2945,31 @@ window.addEventListener("DOMContentLoaded", async () => {
     clearPassphrase();
     get("credential").value = "";
     for (const field of get("usageDetails").querySelectorAll('input[type="password"]')) field.value = "";
-    for (const field of get("integrations").querySelectorAll('input[type="password"]')) field.value = "";
+    for (const field of get("integrationList").querySelectorAll('input[type="password"]')) field.value = "";
   }
-  function show(panel) {
-    if (!Object.hasOwn(sections, panel)) panel = "fleet";
-    if (location.hash !== "#" + panel) location.hash = panel;
-    for (const tab of nav.children) {
-      const id = tab.getAttribute("aria-controls");
-      get(id).hidden = id !== "panel-" + panel;
-      tab.setAttribute("aria-pressed", String(!get(id).hidden));
-    }
-    get("mobile").value = panel;
+  function open(panel) {
+    shown = panel;
+    if (panel) get("panel-" + panel).prepend(get("status"));
     get("account").open = false;
     if (!busy) error = "";
     clearSecrets();
     if (panel === "integrations") integrationKey = undefined;
     if (panel === "guidance") libraryTab(false);
     if (panel === "computer" || Object.hasOwn(managedPages, panel)) refreshLocal();
-    window.scrollTo(0, 0);
     update();
     if (panel === "fleet") refreshLoad();
+    clearTimeout(timer);
+    poll();
   }
   function showContext() {
     requestedComputer = contextForTab()?.providerEnvironmentId;
     if (requestedComputer) selectedComputer = "";
-    show(location.hash.slice(1));
+    open(shown);
   }
   window.addEventListener("nostreka-settings-context", showContext);
+  document.addEventListener("paneshown", ({ detail: { category } }) => {
+    if (category !== "paneSearchResults") open(Object.keys(sections).find(id => viewOf(id) === category));
+  });
   function resumePolling() {
     if (controller.signal.aborted) return;
     clearTimeout(timer);
@@ -2978,7 +2978,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       checkController?.abort();
       return;
     }
-    if (!get("panel-models").hidden && !modelEditor.disabled) modelKey = null;
+    if (shown === "models" && !modelEditor.disabled) modelKey = null;
     update();
     if (session?.snapshot().drafts.length) session.reconcile().catch(() => {});
     else session?.refresh().catch(() => {});
@@ -2989,11 +2989,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     closeLibrary();
     update();
   }
-  window.addEventListener("hashchange", () => {
-    const section = location.hash.slice(1);
-    if (section !== get("mobile").value) show(section);
-    window.scrollTo(0, 0);
-  });
   document.addEventListener("click", event => {
     if (!get("account").contains(event.target)) get("account").open = false;
   });
@@ -3021,9 +3016,8 @@ window.addEventListener("DOMContentLoaded", async () => {
     limitsSession?.abort();
     closeManagement();
     closeLibrary();
-    get("panels").replaceChildren();
+    for (const panel of panels) panel.replaceChildren();
     for (const [listener, topic] of observers) Services.obs.removeObserver(listener, topic);
   }, { once: true });
   showContext();
-  poll();
-}, { once: true });
+}

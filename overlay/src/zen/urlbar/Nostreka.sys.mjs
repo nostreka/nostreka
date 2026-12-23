@@ -1854,14 +1854,6 @@ function openTetPopup(win, spaceId = "personal", ref) {
   } else closeHelper(previous, true);
 }
 
-export function openStorageSettings(win) {
-  if (windows.has(win)) openSpaces(win, "personal", "storage");
-}
-
-export function openGuidanceSettings(win) {
-  return openSettings(win, "guidance");
-}
-
 export async function reviewModels(win) {
   if (!windows.has(win) || !homeHost()) return;
   await openTet(win, "personal");
@@ -3534,7 +3526,7 @@ const importAction = {
   extraPayload: { prettyName: "Choose what to bring over" },
 };
 
-const settingsURL = "chrome://browser/content/nostreka/settings.xhtml";
+const settingsURL = "about:preferences";
 const settingsContexts = new WeakMap();
 export function settingsContext(browser) {
   return settingsContexts.get(browser?.permanentKey);
@@ -3552,14 +3544,14 @@ async function openSettings(win, section = "fleet", context) {
     settingsContexts.set(tab.linkedBrowser.permanentKey, context);
   }
   await focusTab(win, tab);
-  if (existing) {
-    if (tab.linkedBrowser.currentURI.spec !== url) tab.linkedBrowser.loadURI(Services.io.newURI(url), {
+  const page = existing && tab.linkedBrowser.contentWindow;
+  if (page?.document.readyState === "complete") {
+    await page.gotoPref("pane" + section[0].toUpperCase() + section.slice(1));
+    page.dispatchEvent(new page.Event("nostreka-settings-context"));
+  } else if (existing) {
+    tab.linkedBrowser.loadURI(Services.io.newURI(url), {
       triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
     });
-    else if (["guidance", "providers", "integrations", "dictation"].includes(section)) {
-      const page = tab.linkedBrowser.contentWindow;
-      page?.dispatchEvent(new page.Event("nostreka-settings-context"));
-    }
   }
 }
 

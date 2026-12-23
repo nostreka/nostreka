@@ -2,6 +2,7 @@
 export function computerSettings({
   get, element, button, option, message, t, show, selection, select, otherComputers,
   openPanel, refreshLimits, openSignIn, copy, authorize, openIntegrations, microphone,
+  isShown = id => !get("panel-" + id).hidden,
 }) {
   const providerDetails = get("providerDetails");
   const providerList = get("providerList");
@@ -108,10 +109,12 @@ export function computerSettings({
   }
 
   function renderManagement() {
-    const section = Object.keys(managedPages).find(id => !get("panel-" + id).hidden);
+    const section = Object.keys(managedPages).find(isShown);
     if (!section) {
       if (page) closeManagement();
-      page = managementKey = null;
+      page = managementKey = chipsKey = null;
+      // The desktop page searches closed sections too. Keep no computer names there after Fleet is locked.
+      get("managementHosts").replaceChildren();
       return;
     }
     const next = managedPages[section];

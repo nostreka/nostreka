@@ -150,7 +150,8 @@ export function report(error) {
 // In-flight lookups must not repopulate the UI after access or context changes.
 let generation = 0;
 function removeDialog() {
-  const box = document.querySelector("dialog");
+  // Leave dialogs that belong to the page. They have an id.
+  const box = document.querySelector("body > dialog:not([id])");
   box?.close();
   box?.remove();
 }

@@ -141,6 +141,8 @@ nostreka-preview-figma =
 
 ## Search
 
+nostreka-restore-engines =
+    .label = Restore default search engines
 nostreka-site-search =
     .label = Space starts searching a site, like Tab does
     .description = Press it after typing a site or its keyword in the address bar.

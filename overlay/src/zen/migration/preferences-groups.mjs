@@ -17,6 +17,7 @@ import { Preferences } from "chrome://global/content/preferences/Preferences.mjs
 const { AppConstants } = ChromeUtils.importESModule("resource://gre/modules/AppConstants.sys.mjs");
 const { gZenSpaceRoutingManager: routing } =
   ChromeUtils.importESModule("resource:///modules/zen/spacerouting/ZenSpaceRoutingManager.sys.mjs");
+const { SearchService } = ChromeUtils.importESModule("moz-src:///toolkit/components/search/SearchService.sys.mjs");
 const mac = AppConstants.platform === "macosx", windows = AppConstants.platform === "win";
 const browserWindow = () => window.browsingContext.topChromeWindow;
 
@@ -133,6 +134,8 @@ register("nostrekaPreviews", [
 ]);
 
 // Search
+Preferences.addSetting({ id: "nostrekaRestoreEngines", onUserClick: () => SearchService.restoreDefaultEngines() });
+itemsOf("searchShortcuts").push({ id: "nostrekaRestoreEngines", l10nId: "nostreka-restore-engines", control: "moz-button" });
 itemsOf("addressBarNavigation").push(row("nostrekaSiteSearch", "zen.urlbar.site-search.space-key"));
 
 // Advanced

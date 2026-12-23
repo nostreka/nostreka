@@ -141,6 +141,8 @@ nostreka-preview-figma =
 
 ## Search
 
+nostreka-restore-engines =
+    .label = Przywróć domyślne wyszukiwarki
 nostreka-site-search =
     .label = Spacja zaczyna wyszukiwanie na stronie tak jak Tab
     .description = Naciśnij ją po wpisaniu strony lub jej słowa kluczowego w pasku adresu.

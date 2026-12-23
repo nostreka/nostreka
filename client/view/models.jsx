@@ -5,13 +5,12 @@ import { adjacentModelPickerProvider, focusEffort, ModelPickerSidebar, moveBetwe
 import { prepareModelSearch, rankModelPickerSearch } from "../t3/modelSearch";
 import { modelShortName } from "../t3/modelShortName";
 import { AnthropicIcon, AntigravityIcon, ClaudeAI, OllamaIcon, OpenAI, OpenRouterIcon } from "../t3/modelIcons.jsx";
+import { permissionModes as modes } from "./permission-modes.js";
 import { date, report, request, t } from "./ui.js";
 
 const icons = { codex: OpenAI, openai: OpenAI, claudeAgent: ClaudeAI, antigravity: AntigravityIcon,
   ollama: OllamaIcon, anthropic: AnthropicIcon, openrouter: OpenRouterIcon };
 const families = { codex: ["GPT-", "GPT "], claudeAgent: ["Claude "], antigravity: ["Gemini "] };
-const modes = { "approval-required": t("Supervised", "Z nadzorem"), "auto-accept-edits": t("Auto-accept edits", "Akceptuj zmiany"),
-  auto: "Auto", "full-access": t("Full access", "Pełny dostęp") };
 
 function short(row) {
   const name = row.shortName || modelShortName(row.model, families[row.driver] || []) || row.model;
@@ -382,7 +381,7 @@ function Picker({ state, start, show, choose, dismiss }) {
       return await choose({ id, options, option }, true);
     } finally { setLoading(false); }
   }
-  const mode = modes[state.workspace?.runtimeMode];
+  const mode = modes[state.workspace?.runtimeMode]?.[0];
   useLayoutEffect(() => {
     const popup = box.current;
     const composer = popup.closest(".composer");

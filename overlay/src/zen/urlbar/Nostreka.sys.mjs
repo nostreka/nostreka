@@ -874,7 +874,8 @@ function edited(old, params, sending = false) {
     if (!file) throw new Error("Unrecognized attachment");
     return file;
   });
-  const result = { text: String(params.text || ""), files, point: params.point, reply: params.reply, choice: old.choice };
+  const result = { text: String(params.text || ""), files, point: params.point, reply: params.reply, choice: old.choice,
+    runtimeMode: old.runtimeMode };
   if (params.quote) result.quote = String(params.quote);
   if (params.source && params.source === old.source) result.source = old.source;
   if (!sending && !params.source && old.source && params.quote) result.source = old.source;
@@ -980,7 +981,7 @@ function saveDraft(entry, next, replace = false, before = draft(entry.view)) {
     const pending = readLocal(view.sealedPending);
     if (!pending.edited) view.sealedPending = protectLocal({ ...pending, edited: true });
   }
-  view.sealedDraft = next.text || next.files?.length || next.source || next.quote || next.reply || next.point || next.choice
+  view.sealedDraft = next.text || next.files?.length || next.source || next.quote || next.reply || next.point || next.choice || next.runtimeMode
     ? protectLocal(next) : undefined;
   persist(entry);
   discardFiles(before.files, next.files);
@@ -1125,7 +1126,7 @@ function ready(entry) {
     parentThreadId: view.parentThreadId, mode, spaceId, projectId,
     chatModes: JSON.parse(Services.prefs.getStringPref(modelPref(view, "chatModes"), "{}")),
     autoTiers: JSON.parse(Services.prefs.getStringPref(modelPref(view, "autoTiers"), "{}")),
-    pending, choice: draft(view).choice ?? null, originRef, focusId, section: position || section, query }).then(state => {
+    pending, choice: draft(view).choice ?? null, runtimeMode: draft(view).runtimeMode, originRef, focusId, section: position || section, query }).then(state => {
     if (!valid(entry) || (threadTab && !threadTabDescriptor(view))) throw new Error("This view changed");
     delete view.focusId;
     decorateState(entry, state);
@@ -1392,6 +1393,12 @@ async function handle(entry, method, params, current = () => valid(entry)) {
         return;
       }
       saveDraft(entry, { ...draft(view), choice });
+      return;
+    }
+    case "choosePermissions": {
+      const runtimeMode = await call(method, params);
+      if (!valid(entry)) throw new Error("View changed");
+      saveDraft(entry, { ...draft(view), runtimeMode });
       return;
     }
     case "curateModels": {

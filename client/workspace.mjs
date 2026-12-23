@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { aborted } from "node:util";
 import { open as openFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { managedCapabilityDenial, PROVIDER_SEND_TURN_MAX_FILE_BYTES, WS_METHODS } from "@seszat/contracts";
+import { managedCapabilityDenial, PROVIDER_SEND_TURN_MAX_FILE_BYTES, RuntimeMode, WS_METHODS } from "@seszat/contracts";
 import { isEnvironmentAuthorizationError } from "@seszat/sdk";
 import { readHosts, storageRoute, reconcileHandoffs } from "../shared/transport.mjs";
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, refreshModelRoutingPreview, routingPreviewKey, send } from "../shared/seszat.mjs";
@@ -22,7 +22,7 @@ import { matchMediaTab, openDevice } from "./thread-tabs.mjs";
 import { closeRemoteTab, remoteViewer, reopenRemoteTab } from "./browser-service.mjs";
 import { mediaSession } from "./thread-media.mjs";
 import { excerpt, searchQuery, searchThreads, threadsFirst } from "./search.mjs";
-import { AUTO_TIERS, availableMode, modeChoice, picker } from "./models.mjs";
+import { AUTO_TIERS, availableMode, draftPermissions, modeChoice, picker } from "./models.mjs";
 
 const personal = { id: "personal", name: "Personal", seesOthers: true, visibleToOthers: true, archived: false };
 const empty = () => ({ messages: [], requests: [], running: false });
@@ -469,6 +469,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     }
     return picker(host, v, creating, choice);
   }
+  function permissionsFor(v, host, { selection }) {
+    if (v.mode !== "thread" || v.ref || v.originRef || !host?.ready || !host.config || !granted(host)) return;
+    return draftPermissions(host, v, selection, host.operate && !viewer(host));
+  }
   // An older home needs a separate route for each edited Space. The operator verifies
   // and unlocks it independently of the Tet contact.
   function setGuidance(routeId, grant, disconnected = false) {
@@ -753,7 +757,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       notifications: v.panel.notifications?.filter(visible),
       unreadEvents: v.mode === "tet" ? catalog?.unreadEvents : undefined,
       recordKind: hasThread(v) || v.prefix?.recordKind === "conversation" ? undefined : v.prefix?.recordKind, archived: live.archived ?? v.prefix?.archived,
-      ...chosen.view, ...statusView(v, host, owner, chosen),
+      ...chosen.view, ...statusView(v, host, owner, chosen), permissions: permissionsFor(v, host, chosen),
       loading: v.contactOnly ? v.contactOffline === undefined : !!v.ref && (direct(v) || !!v.stream) && !modelSelection && !live.error,
       title: v.mode === "tet" ? "Tet" : host?.threads.get(v.ref?.threadId)?.title || v.prefix?.title || live.title || "New conversation",
       host: host?.name || "Seszat", spaceId, spaces: catalog?.spaces ?? [personal],
@@ -1361,6 +1365,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       }
       v.choice = { id: choice.id, mode: choice.mode, options: choice.options.map(({ id, value }) => ({ id, value })) };
     }
+    v.runtimeMode = RuntimeMode.literals.find(mode => mode === spec.runtimeMode);
     views.set(id, v);
     if (v.mode === "thread") {
       loadLimits(host);
@@ -1586,7 +1591,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const chosen = steering ? {} : choiceFor(v, host);
     const modelSelection = chosen.selection;
     const routedComplexity = !steering && !v.ref ? chosen.routedComplexity : undefined;
-    const fingerprint = !prepared && hash({ text, quote, reply, source, preview, files, spaceId, asking, modelSelection, routedComplexity, targetRunId, queue, freshContext: freshContext || undefined, excludePersonalGuidance: input.excludePersonalGuidance === true });
+    const runtimeMode = view.permissions?.mode;
+    const fingerprint = !prepared && hash({ text, quote, reply, source, preview, files, spaceId, asking, modelSelection, routedComplexity, runtimeMode, targetRunId, queue, freshContext: freshContext || undefined, excludePersonalGuidance: input.excludePersonalGuidance === true });
     const previous = v.outbox.pending;
     const pending = prepared ?? (previous?.fingerprint === fingerprint &&
       (!previous.account || (previous.account === account(v) && previous.projectId === v.projectId)) ? previous :
@@ -1654,7 +1660,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         if (quote || source) context.push(["selection", "Shared selection", { text: quote || "", ...(source && { source }) }]);
         if (preview) context.push(["selection", "Preview feedback", preview]);
         if (asking || attachments.length) {
-          await checkReplyModel(host, { threadId: v.ref?.threadId, projectId: view.projectId, modelSelection, signal });
+          await checkReplyModel(host, { threadId: v.ref?.threadId, projectId: view.projectId, modelSelection, runtimeMode, signal });
           check();
         }
         if (asking) {
@@ -1671,7 +1677,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         message.attachments = await outgoing(attachments, host, signal);
         check();
         try {
-          await send(host, ref, message, { ...pending, title: v.prefix?.title, projectId: v.projectId ?? null, modelSelection, routedComplexity, freshContext,
+          await send(host, ref, message, { ...pending, title: v.prefix?.title, projectId: v.projectId ?? null, modelSelection, routedComplexity, runtimeMode, freshContext,
             delivery: steering ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
         } catch (error) {
           if (error?.threadIdTaken) fail(409, "This conversation already continues in another window.");
@@ -2389,6 +2395,14 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         v.choice = choice;
         push(v);
         return choice;
+      }
+      case "choosePermissions": {
+        const host = online(hosts, v.environmentId);
+        const { mode } = params;
+        if (v.outbox.sending || !permissionsFor(v, host, choiceFor(v, host))?.modes.includes(mode)) fail(409, "Permission mode unavailable.");
+        v.runtimeMode = mode;
+        push(v);
+        return mode;
       }
       case "prepareSend": return prepareSend(v, params);
       case "forkThread": {

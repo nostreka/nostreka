@@ -203,14 +203,18 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
       if (!["snapshot", "providerStatuses", "providerStatusDeltas", "settingsUpdated", "settingsPatched"].includes(event.type)) continue;
       const config = await host.client.getConfig();
       if (signal.aborted) return;
-      host.config = config;
-      changed(host, []);
-      if (native && (event.type === "snapshot" || event.type.startsWith("settings"))) {
+      const settings = event.type === "snapshot" || event.type.startsWith("settings");
+      if (settings) {
         const session = await host.client.getSessionState().catch(() => null);
         if (signal.aborted) return;
+        host.operate = !!session && sessionGrantsScope(session, AuthOrchestrationOperateScope);
+      }
+      host.config = config;
+      changed(host, []);
+      if (native && settings) {
         const { capabilities } = config.environment;
         emit("threadMenu", { environmentId: host.environmentId, routeId: host.routeId, options: {
-          operate: !!session && sessionGrantsScope(session, AuthOrchestrationOperateScope),
+          operate: host.operate,
           move: !viewer(host) && !!capabilities.threadWorkspaceMoves,
           handoff: !viewer(host) && !managedCapabilityDenial(config.managedPolicy, "linkedEnvironments"),
           presets: config.settings.snoozePresets,

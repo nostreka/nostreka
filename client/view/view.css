@@ -355,6 +355,8 @@ dialog.computer-settings {
 .computer-settings label > input[type=password] { margin-top: 6px; }
 /* Tet's settings under Watches. The desktop draws the same rows as the rest of its Settings page. */
 .tet-settings { display: grid; gap: 20px; margin-top: 12px; }
+.tet-link { margin-top: 18px; }
+.tet-link > button { margin-left: -9px; }
 .tet-group > h2 { font-size: 15px; }
 .tet-rows { font-size: 14px; }
 .tet-rows > * { padding: 12px 0; border-bottom: 1px solid var(--line); }

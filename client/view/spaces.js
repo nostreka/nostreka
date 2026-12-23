@@ -249,7 +249,7 @@ function reminderRows(rows) {
 
 // The desktop app keeps Tet's settings on its Settings page.
 const tetSection = openMemory => document.documentElement.hasAttribute("data-desktop") ?
-  button(tetSettingsTitle, () => request("openTetSettings"), "accent", "open") :
+  el("div", "tet-link", button(tetSettingsTitle, () => request("openTetSettings"), "accent", "open")) :
   el("section", "", el("h2", "", tetSettingsTitle), tetSettings({ call: request, openMemory }));
 
 const watchStatus = {

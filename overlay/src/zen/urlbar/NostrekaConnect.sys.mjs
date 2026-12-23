@@ -236,6 +236,11 @@ function serves(services, service) {
 
 const peerEnabled = h => h.services.includes("host") && h.roles?.peer === true;
 
+function liveHosts(hosts, devices, owner) {
+  return hosts.filter(h => devices.some(d => d.id === h.id && d.operator && !d.pending &&
+    !d.blocked && d.approvedBy === owner));
+}
+
 function guidanceScope(value, access) {
   requireValid(value?.access === access, 403);
   const { homeEnvironmentId, spaceId, environmentId, sourceId, driver, instanceId, entryIds, cache } = value;
@@ -771,7 +776,7 @@ export class Connect {
       Object.keys(shown).some(id => !same(shown[id], devices[id]));
     Object.assign(fleet, { hosts, devices, previous });
     this.#authorize({ manager, until });
-    return { changed, ...fleetHosts(structuredClone(hosts), status.devices), devices: structuredClone(devices) };
+    return { changed, ...this.#fleetView(status) };
   }
 
   // Another computer can change Fleet while this one is open.
@@ -785,7 +790,13 @@ export class Connect {
     // The next write must number itself after the version just read.
     if (authority) this.#authorize({ manager, until: authority.until });
     Object.assign(fleet, { hosts, devices, previous });
-    return { ...fleetHosts(structuredClone(hosts), status.devices), devices: structuredClone(devices) };
+    return this.#fleetView(status);
+  }
+
+  #fleetView(status) {
+    const { hosts, devices } = this.#fleet;
+    return { ...fleetHosts(structuredClone(hosts), status.devices), devices: structuredClone(devices),
+      roles: this.#roleState(status).roles };
   }
 
   async #rewriteVault(fleet, devices, check) {
@@ -1256,6 +1267,7 @@ export class Connect {
     const { hosts: listed, unlistedHosts } = fleetHosts(fleet.hosts, status.devices);
     let hosts;
     if (listed.some(h => !h.roles)) {
+      requireValid(reviewPeers === undefined && peer === undefined, 409);
       // Do not silently include a host that returned after the review was shown.
       if (reviewed) requireValid(reviewed.length === listed.length && listed.every(h => reviewed.includes(h.id)), 409);
       const homes = unlistedHosts.some(h => h.roles?.home) ? [] : listed.filter(h => h.services.includes("tet"));
@@ -1266,8 +1278,7 @@ export class Connect {
     } else if (reviewPeers !== undefined || peer !== undefined) {
       requireValid(typeof enabled === "boolean" && status.peer === 1, 409);
       const selected = reviewPeers === undefined ? [peer] : reviewPeers;
-      const eligible = listed.filter(h => h.services.includes("host") &&
-        status.devices.some(d => d.id === h.id && !d.blocked && !d.pending && d.approvedBy === manager.id));
+      const eligible = liveHosts(listed, status.devices, manager.id).filter(h => h.services.includes("host"));
       requireValid(Array.isArray(selected) && selected.length && selected.every(id =>
         eligible.some(h => h.id === id && (!reviewPeers || h.roles.peer === undefined))), 409);
       if (reviewPeers) requireValid(eligible.every(h => h.roles.peer !== undefined || selected.includes(h.id)), 409);
@@ -1388,16 +1399,8 @@ export class Connect {
       deviceBox: await this.#wrap(target, purpose + "device", { browser, secret, token: deviceToken }) };
   }
 
-  async reconcileFleetRoles() {
-    const fleet = this.#fleet, manager = this.authorized ? this.#manager : null;
-    requireValid(this.canManageProviders, 403);
-    const { previous } = fleet;
-    const check = () => requireValid(this.#fleet === fleet, 403);
-    let status = await (manager ?? this).status();
-    check();
-    if (manager && await this.#browserPolicy(fleet, fleet.hosts, fleet.devices, status)) status = await manager.status();
-    check();
-    const { devices, routes } = status;
+  #roleState({ devices, routes, peer }) {
+    const fleet = this.#fleet;
     const { hosts, unlistedHosts } = fleetHosts(fleet.hosts, devices);
     requireValid(hosts.every(h => validId(h.id)), 403);
     const active = new Set(routes.filter(r => !r.pending).map(r =>
@@ -1408,13 +1411,35 @@ export class Connect {
         homes.find(h => h.roles?.home) ?? homes.find(h => active.has(h.id)) ?? (homes.length === 1 ? homes[0] : null);
       const agents = hosts.filter(h => h.services.includes("tools") && (h.roles?.agents ??
         routes.some(r => !r.pending && r.service === "tools" && r.device === home?.id && r.host === h.id)));
-      return { proposal: { home: home?.id ?? null, agents: agents.map(h => h.id) } };
+      return { roles: { proposal: { home: home?.id ?? null, agents: agents.map(h => h.id) } } };
     }
-    if (!manager) return status.peer === 1 ? { peer: true } : {};
+    const live = liveHosts(hosts, devices, fleet.owner);
+    const roles = {};
+    if (peer === 1) {
+      roles.peer = true;
+      const review = live.filter(h => h.services.includes("host") && h.roles.peer === undefined);
+      if (review.length) {
+        roles.reviewPeers = review.map(h => h.id);
+        roles.linkedPeers = live.filter(peerEnabled).map(h => h.id);
+      }
+    }
+    return { roles, hosts, live, homes, active };
+  }
+
+  async reconcileFleetRoles() {
+    const fleet = this.#fleet, manager = this.authorized ? this.#manager : null;
+    requireValid(this.canManageProviders, 403);
+    const { previous } = fleet;
+    const check = () => requireValid(this.#fleet === fleet, 403);
+    let status = await (manager ?? this).status();
+    check();
+    if (manager && await this.#browserPolicy(fleet, fleet.hosts, fleet.devices, status)) status = await manager.status();
+    check();
+    const { devices, routes } = status;
+    const { roles, hosts, live, homes, active } = this.#roleState(status);
+    if (!manager || roles.proposal) return roles;
 
     const home = homes.find(h => h.roles.home === true);
-    const live = hosts.filter(h => devices.some(d => d.id === h.id && d.operator && !d.pending &&
-      !d.blocked && d.approvedBy === manager.id));
     const mutations = routes.filter(r => !r.pending && r.service === "tools" && homes.some(h => h.id === r.device) &&
       hosts.some(h => h.id === r.host && h.services.includes("tools") && !h.roles.agents)).map(r => ({ revoke: r.id }));
     const peers = live.filter(peerEnabled);
@@ -1479,11 +1504,7 @@ export class Connect {
       }
     }
     check();
-    if (status.peer === 1) {
-      const reviewPeers = live.filter(h => h.services.includes("host") && h.roles.peer === undefined).map(h => h.id);
-      return { peer: true, ...(reviewPeers.length && { reviewPeers }) };
-    }
-    return {};
+    return roles;
   }
 
   async personConsent({ home, peer, name, revoke = false }) {

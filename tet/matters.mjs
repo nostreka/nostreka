@@ -953,8 +953,18 @@ export function createMatters(db, {
       return { at: due, reports, ...(replies.length && { replies }) };
     }).filter(run => (budget -= bytes(run)) > 0);
   }
-  const occurrences = (s, taskId) => sql.all`SELECT id,status,data FROM tet_matters WHERE kind='job' AND spaceId=${s}
+  const occurrences = (s, taskId) => sql.all`SELECT id,status,data,checkpoint FROM tet_matters WHERE kind='job' AND spaceId=${s}
     AND json_extract(data,'$.taskId')=${taskId} ORDER BY json_extract(data,'$.due') DESC`;
+
+  // An earlier run waiting for the person (takeover, question or approval) keeps later due times from piling up requests.
+  function waitingOccurrence(s, taskId) {
+    return occurrences(s, taskId).find(row => {
+      if (!["active", "delivered"].includes(row.status)) return false;
+      const data = JSON.parse(row.data);
+      if (!data.work || stopped(data) || !jobInSpace(s, data.work.ref)) return false;
+      return !!JSON.parse(row.checkpoint)?.card || ["takeover", "question", "approval"].includes(data.state);
+    });
+  }
 
   // Without its saved text no command was ever sent for an occurrence, so it can go without a trace.
   function dropUnstarted(taskId) {
@@ -964,9 +974,11 @@ export function createMatters(db, {
 
   // Leave the occurrence in the ledger as a matter of its own. Its check starts the helper, so an
   // offline work host delays it and a restart never starts it twice. A newer occurrence replaces
-  // one that has not started. Old runs that told nothing leave the ledger, so a daily task does not grow it.
+  // one that has not started, and skips starting while an earlier run waits for the person.
+  // Old runs that told nothing leave the ledger, so a daily task does not grow it.
   function plan(row, data, at) {
     dropUnstarted(row.id);
+    if (waitingOccurrence(row.spaceId, row.id)) return false;
     for (const { id, status, data } of occurrences(row.spaceId, row.id).slice(10)) {
       const { runs, changes, onlyNews } = JSON.parse(data);
       if (status !== "delivered" || changes?.length || runs?.length !== 1 || !silent({ onlyNews }, runs[0]) || runs[0].files?.length) continue;
@@ -975,6 +987,7 @@ export function createMatters(db, {
     const id = occurrenceId(row.id, at);
     put(id, "job", row.spaceId, JSON.parse(row.origin), { delegated: true, taskId: row.id, due: iso(at), commandId: commandOf(id),
       ...occurrenceFields(data), cardAt: now() }, now());
+    return true;
   }
   const occurrenceFields = ({ title, task, onlyNews, lookups, environmentId, duringQuietHours }) =>
     ({ title, brief: task, onlyNews, lookups, environmentId, agreed: duringQuietHours });
@@ -1004,6 +1017,7 @@ export function createMatters(db, {
       if (dormant(s)) fail(409, "Restore this Space to run its tasks.");
       if (!await allowed(s, JSON.parse(row.origin))) fail(403, "Source unavailable.");
       if (!current(row)) fail(409, "The task changed.");
+      if (waitingOccurrence(s, row.id)) fail(409, "An earlier run of this task is waiting for you. Answer it in your conversation with Tet first.");
       const at = now();
       plan(row, data, at);
       soon(occurrenceId(row.id, at));
@@ -1695,7 +1709,7 @@ export function createMatters(db, {
     try {
       if (!data.text) {
         const task = get(data.taskId);
-        if (dormant(s) || !task || task.status === "cancelled") return void dropUnstarted(data.taskId);
+        if (dormant(s) || !task || task.status === "cancelled" || waitingOccurrence(s, data.taskId)) return void dropUnstarted(data.taskId);
         Object.assign(data, occurrenceFields(JSON.parse(task.data)));
         data.environmentId = taskHost(data.environmentId);
         const text = await taskBrief(s, data, earlierRuns(s, data.taskId, row.id), signal);

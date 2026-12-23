@@ -28,7 +28,7 @@ export const reportSchema = {
     question: { type: "string", minLength: 1, maxLength: 2000,
       description: "Only when you need more information to continue: the question for the person or, in a consultation, for Tet. Never request approval here." },
     quiet: { type: "boolean",
-      description: "True only when the brief lets you stay silent and there is nothing worth telling. The person then sees no message." },
+      description: "True only when the brief lets you stay silent, you checked everything the task asks about, and there is nothing worth telling. Never true after a failed or partial read. The person then sees no message." },
     revision: { type: "integer", minimum: 0,
       description: "The highest revision number from Tet's messages in this thread that you have applied. The brief is 1." },
   },
@@ -96,7 +96,7 @@ export function workBrief(text, messageId, files, consultation = false) {
     "account access or sharing. Reading public pages and price lists and searching never need permission. " +
     "The price in a list of results is enough: compare more dates and single legs there, and never press buy to see more. " +
     "For browser work use preview_open with open=true and no profileId on this work host. Keep the shared tab open. " +
-    "When a page needs the person, for example to sign in, ask through a pending request whose question starts with the " +
+    "When a page needs the person, for example to sign in, enter a one-time code or pass a captcha, ask through a pending request whose question starts with the " +
     "line Takeover, followed by what they should do there in plain words, such as signing in to the operator's site. " +
     "Never ask for credentials. Pause until they hand the page back, then check preview_status and get a fresh snapshot. " +
     "Never press a button that pays, places a paid order, starts a paid subscription or begins a trial that later charges. " +

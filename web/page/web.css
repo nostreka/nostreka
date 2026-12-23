@@ -145,7 +145,7 @@ dialog a.devices { display:block; text-align:center; color:var(--ink); text-unde
 #recent button:has(> svg) { color:var(--muted) }
 #recent .integration-row { margin: 6px 0; border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere }
 #recent .integration-details, #recent .integration-buttons { padding: 4px 10px 10px; white-space: pre-wrap; font-size: 13px }
-#recent .mail-body { max-height: 32vh; overflow: auto; overflow-wrap: anywhere; }
+#recent .mail-clipped { max-height: 8lh; overflow: clip; overflow-wrap: anywhere; }
 #recent .integration-details div { color: var(--muted); margin-block: 4px }
 #recent .integration-buttons { display: flex; gap: 8px }
 #recent .integration-buttons.choices { flex-wrap: wrap; }

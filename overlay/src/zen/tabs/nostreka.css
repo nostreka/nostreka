@@ -1213,7 +1213,7 @@ nostreka-files {
 #nostreka-recent .integration-row { margin: 6px 0; border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
 #nostreka-recent .integration-row .sheet-row { min-height: 36px; color: var(--blue); }
 #nostreka-recent .integration-details, #nostreka-recent .integration-buttons { padding: 4px 11px 10px; white-space: pre-wrap; font-size: 13px; }
-#nostreka-recent .mail-body { max-height: 32vh; overflow: auto; overflow-wrap: anywhere; }
+#nostreka-recent .mail-clipped { max-height: 8lh; overflow: clip; overflow-wrap: anywhere; }
 #nostreka-recent .integration-details div { color: var(--dim); margin-block: 4px; }
 #nostreka-recent .integration-buttons { display: flex; gap: 8px; }
 #nostreka-recent .integration-buttons.choices { flex-wrap: wrap; }

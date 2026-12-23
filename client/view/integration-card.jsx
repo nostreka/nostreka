@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useState } from "react";
-import { describeAction } from "./integration.js";
+import { describeAction, draftPreview } from "./integration.js";
 import { request, run, t } from "./ui.js";
 
 export function IntegrationCard({ action, state }) {
@@ -32,10 +32,11 @@ export function IntegrationCard({ action, state }) {
       <dl className="mail-fields">
         {draft.fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd dir="auto">{value}</dd></div>)}
       </dl>
-      {draft.htmlText && <strong>{draft.note}</strong>}
-      <div className="mail-body" tabIndex={0}>
-        <p dir="auto">{draft.body}</p>
-        {draft.htmlText && <><strong>HTML</strong><p dir="auto">{draft.htmlText}</p></>}
+      <div className="mail-body" ref={draftPreview} key={row.id}>
+        <p className="mail-clipped" dir="auto">{draft.body}
+          {draft.htmlText && <>{ "\n\n" }<strong>{draft.note}</strong>{"\n"}{draft.htmlText}</>}
+        </p>
+        <button className="secondary">{t("Show all", "Pokaż całość")}</button>
       </div>
     </> : <>
       <p dir="auto">{title}</p>

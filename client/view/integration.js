@@ -69,6 +69,21 @@ export function waitingCount(rows, win, refresh) {
   return { count, timer: Number.isFinite(next) ? win.setTimeout(refresh, next - now) : undefined };
 }
 
+// The conversation scrolls. Only offer expansion when wrapping actually hides text.
+export function draftPreview(box) {
+  const [body, button] = box.children;
+  const measure = () => { button.hidden = body.scrollHeight <= body.clientHeight; };
+  const observer = new ResizeObserver(measure);
+  observer.observe(body);
+  measure();
+  button.onclick = () => {
+    observer.disconnect();
+    body.classList.remove("mail-clipped");
+    button.hidden = true;
+  };
+  return () => observer.disconnect();
+}
+
 // Both conversation pickers rebuild their rows on catalog changes. Keep the receipt
 // for a decision made in this list until the person leaves the waiting filter.
 export function waitingAction(action, link, el, t, decide, selected, report) {
@@ -80,12 +95,12 @@ export function waitingAction(action, link, el, t, decide, selected, report) {
   function render(row) {
     const { name, title, status, label, details, expiry, result, source, buttons, draft } = describeAction(row, t);
     if (draft) {
-      const body = el("div", "mail-body", draft.body);
-      body.tabIndex = 0;
-      if (draft.htmlText) body.append("\n\n", el("strong", "", "HTML"), "\n", draft.htmlText);
+      const body = el("div", "mail-clipped", draft.body);
+      if (draft.htmlText) body.append("\n\n", el("strong", "", draft.note), "\n", draft.htmlText);
+      const preview = el("div", "mail-body", body, el("button", "secondary", t("Show all", "Pokaż całość")));
       info.replaceChildren(el("strong", "", name),
-        ...draft.fields.map(([label, value]) => el("div", "", el("strong", "", label + ": "), value)),
-        ...(draft.htmlText ? [el("strong", "", draft.note)] : []), body);
+        ...draft.fields.map(([label, value]) => el("div", "", el("strong", "", label + ": "), value)), preview);
+      draftPreview(preview);
     } else info.replaceChildren(el("strong", "", name + " · " + title), el("div", "", details));
     if (row.input) info.append(el("small", "", source), el("div", "", row.input.message));
     if (status !== "pending") {

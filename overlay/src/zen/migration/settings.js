@@ -2954,7 +2954,7 @@ export function start(mark) {
       if (sync.signIn) return t("Finish signing in", "Dokończ logowanie");
       if (!get("add").hidden) return t("A computer asks for access", "Komputer prosi o dostęp");
       if (signedIn() && !pairFleet && sync.needsFleetSetup) return t("Finish setting up Fleet", "Dokończ konfigurację Floty");
-      if (pairFleet && !get("hostRoles").hidden) return t("Check your computers’ roles", "Sprawdź role komputerów");
+      if (pairFleet && !get("hostRoles").hidden) return get("hostRoles").querySelector("h2, p")?.textContent;
     },
     providers() {
       const manageable = owner => owner.routeId

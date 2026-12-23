@@ -1325,6 +1325,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       const message = edited(draft(view), params, true);
       message.targetRunId = params.targetRunId;
       message.queue = params.queue;
+      message.freshContext = params.freshContext === true;
       message.files = await Promise.all(message.files.map(selectedFile));
       if (!current()) throw new Error("View changed");
       entry.submitting = { draft: submitted };
@@ -1470,6 +1471,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
     case "resolveIntegrationAction":
     case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "changeReminder": case "quietHours": case "backgroundSettings": case "tetModel":
+    case "threadCommand": case "limitRecovery":
     case "stop": case "cancelQueued": case "focusMessage": case "react": case "older": case "watch": case "pause":
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
     case "steerWork": case "stopWork": case "editSpace": case "deleteSpace": case "createSpace":
@@ -3133,7 +3135,8 @@ function screenshotTargets(win, browser) {
         if (!current()) throw new Error("Draft changed");
         const { status } = await checkDraft(win, view, signal);
         if (!current() || !status?.canSend || text.length > 120000) return false;
-        const message = { ...publicDraft(view), text, queue: status.queue, targetRunId: status.targetRunId };
+        const message = { ...publicDraft(view), text, queue: status.queue, targetRunId: status.targetRunId,
+          freshContext: status.freshContext };
         // A previous selection may already have its own, unchecked source.
         delete message.source;
         await handle(entry, "send", message, current);

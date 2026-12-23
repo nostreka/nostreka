@@ -98,3 +98,14 @@ footer > .warning { padding: 0 5px 8px; max-height: 12dvh; overflow-y: auto; }
   .conversation .subtitle .thread-project { display: none; }
   .conversation .top .tool { width: 34px; }
 }
+.thread-notice { margin: 0 5px 6px; gap: 4px 8px; font-size: 13px; line-height: 20px; align-items: center; }
+.thread-notice > svg { flex: none; width: 15px; height: 15px; color: var(--muted); }
+.thread-notice > .grow { flex-basis: 200px; }
+.thread-notice > .row { flex: none; gap: 8px; margin-inline-start: auto; }
+.thread-notice > .row:empty { display: none; }
+.thread-notice .accent { flex: none; padding: 0 5px; min-height: 26px; }
+.thread-notice .goal-text { display: block; padding: 2px 0; min-height: 26px; text-align: start; font: inherit; color: var(--muted); }
+.goal-text strong { font-weight: 550; color: var(--ink); }
+.goal-text[aria-expanded=false] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.goal-text[aria-expanded=true] { white-space: pre-wrap; max-height: 20cqh; overflow-y: auto; }
+@media (pointer: coarse) { .thread-notice button { min-height: 40px; } }

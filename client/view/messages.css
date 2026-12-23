@@ -6,6 +6,8 @@
   position: absolute; inset-inline-start: 0; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip-path: inset(50%); white-space: nowrap; user-select: none;
 }
+.messages .session-start { display: flex; align-items: center; gap: 12px; margin: 10px 4px; color: var(--muted); font-size: 12px; text-align: center; }
+.session-start::before, .session-start::after { content: ""; flex: 1 0 16px; height: 1px; background: var(--line); }
 .messages .body { grid-template-columns: minmax(0, 1fr); }
 .messages article:not(.participant) .body { gap: 12px; }
 .messages article:is(.assistant, .user, .peer) { font-size: 14px; line-height: 1.625; }

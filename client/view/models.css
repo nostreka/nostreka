@@ -2,6 +2,9 @@
 /* ProviderModelPicker, ModelPickerSidebar and ComposerControl adapted from T3 Code (MIT).
    Copyright (c) 2026 T3 Tools Inc. See seszat/T3-LICENSE. */
 .models { display: flex; }
+.context-usage { flex: none; height: 28px; min-height: 28px; padding: 0 6px; border-radius: 8px; color: var(--muted); font-size: 11.5px; font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.context-usage:hover { background: var(--tint); color: var(--ink); }
+.context-usage.warning { color: var(--warning); }
 [data-model-in-menu] .model-trigger {
   position: absolute;
   inset-inline-start: 10px;

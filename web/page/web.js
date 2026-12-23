@@ -1577,13 +1577,13 @@ bind(async (method, params) => {
       }
       if (selected !== generation || view !== active || !opening.hidden) throw new DOMException("View changed", "AbortError");
       if (method === "respond") return call(method, { ...params, files });
-      const { text, point, reply, quote, source, targetRunId, queue } = params;
+      const { text, point, reply, quote, source, targetRunId, queue, freshContext } = params;
       const archive = continuing(active);
       // Right after a reload the computer may still be connecting. That is not the same as offline.
       if (archive) for (const until = Date.now() + 15_000; portal.connecting() && Date.now() < until;) await pause(200);
       if (view === active && archive && !portal.replyHost(active.route.originRef)) await chooseReplyHost();
       if (view !== active) throw new DOMException("View changed", "AbortError");
-      const sent = await submit(active, method, { text, point, reply, quote, source, files, targetRunId, queue }, call);
+      const sent = await submit(active, method, { text, point, reply, quote, source, files, targetRunId, queue, freshContext }, call);
       if (view !== active) return;
       if (archive) return openContinuation(active, sent);
       rememberThread(sent);

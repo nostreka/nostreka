@@ -2322,8 +2322,10 @@ window.addEventListener("DOMContentLoaded", () => {
   }
   get("install").addEventListener("click", () => {
     if (Hosts.localUpgradeRequired || !Hosts.canInstallLocalHost) return openTab("install");
-    run(() => Hosts.installLocalHost(), t("Installing Nostreka AI…", "Instaluję Nostreka AI…"),
-      t("Couldn’t download or install Nostreka AI. Check your connection and try again.",
+    run(() => Hosts.installLocalHost(), t("Installing Nostreka AI…", "Instaluję Nostreka AI…"), e => e.needsLibatomic
+      ? t("Nostreka AI needs the system library libatomic.so.1. Install libatomic1 (Debian, Ubuntu) or libatomic (Fedora) and try again.",
+        "Nostreka AI potrzebuje biblioteki systemowej libatomic.so.1. Zainstaluj pakiet libatomic1 (Debian, Ubuntu) albo libatomic (Fedora) i spróbuj ponownie.")
+      : t("Couldn’t download or install Nostreka AI. Check your connection and try again.",
         "Nie udało się pobrać lub zainstalować Nostreka AI. Sprawdź połączenie i spróbuj ponownie."));
   });
   get("enableLocal").addEventListener("click", () => Hosts.enableLocalHost());

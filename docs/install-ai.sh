@@ -109,6 +109,13 @@ link_bin() {
   done
 }
 
+path_hint() {
+  case ":${PATH:-}:" in
+    *":$bin_dir:"*) return 0 ;;
+  esac
+  printf 'Linked %s/nostreka-ai. Add %s to PATH to run it by name.\n' "$bin_dir" "$bin_dir"
+}
+
 if [ "$browser_setup" = false ] && [ -x "$installed" ] && [ ! -f "$ai_dir/local-session.py" ]; then
   cur_build=""
   if [ -f "$ai_dir/release.json" ]; then
@@ -125,6 +132,7 @@ if [ "$browser_setup" = false ] && [ -x "$installed" ] && [ ! -f "$ai_dir/local-
     printf 'Existing unsigned Nostreka AI installation left unchanged at %s.\n' "$installed"
   fi
   link_bin
+  path_hint
   if [ "$#" -gt 0 ]; then
     rm -rf "$tmp"
     trap - EXIT INT TERM HUP
@@ -149,7 +157,10 @@ grep -Fq "$PUBKEY_SPKI" "$tmp/nostreka-ai/release.json" || die "Downloaded relea
 
 if [ "$#" -gt 0 ] && [ "$1" = "setup" ]; then
   run_cmd "$tmp/nostreka-ai/nostreka-ai" "$@"
-  if [ "$browser_setup" = false ]; then link_bin; fi
+  if [ "$browser_setup" = false ]; then
+    link_bin
+    path_hint
+  fi
   exit 0
 fi
 
@@ -167,11 +178,5 @@ if [ "$#" -gt 0 ]; then
 fi
 
 printf 'Installed Nostreka AI %s (%s).\n' "$tag" "$installed"
-case ":${PATH:-}:" in
-  *":$bin_dir:"*)
-    printf 'Run `nostreka-ai setup` to configure a background service, or `nostreka-ai --help`.\n'
-    ;;
-  *)
-    printf 'Linked %s/nostreka-ai. Add %s to PATH, then run `nostreka-ai setup`.\n' "$bin_dir" "$bin_dir"
-    ;;
-esac
+path_hint
+printf 'Run `nostreka-ai setup` to configure a background service, or `nostreka-ai --help`.\n'

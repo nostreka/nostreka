@@ -125,3 +125,40 @@ test("the portal calls every computer by its Fleet name", { timeout: 10_000 }, a
   const options = await portal.post("call", { id: value.id, method: "handoffOptions", params: {} });
   assert.deepEqual(Array.from(options.value.machines, row => row.label), ["Athena", "Zeus"]);
 });
+
+// Catches the hosted page sending to a hidden Space, or refusing an open one, once the Tet home goes offline.
+test("without the Tet home only threads in open Spaces take messages", { timeout: 10_000 }, async t => {
+  const ids = ["thread", "open", "hidden"], sent = [];
+  const tet = { id: "grant-home", host: "home", service: "tet", web: true, mode: "control" };
+  const routes = [hostRoute("mac"), tet];
+  const page = portalPage(t, { routes, reply(host, action, data) {
+    if (action === "navigation" && host === "home") return { home: true, homeId: "home-env", environments: [], threads: [],
+      spaces: [{ id: "personal", open: true, seesOthers: true, visibleToOthers: true }, { id: "open", open: true, seesOthers: true, visibleToOthers: true },
+        { id: "hidden", open: false, seesOthers: true, visibleToOthers: false }],
+      assignments: ids.slice(1).map(id => ({ ref: { environmentId: "env", threadId: id }, spaceId: id })) };
+    if (action === "navigation") return { environments: [{ environmentId: "env", ready: true }],
+      threads: ids.map(threadId => ({ environmentId: "env", threadId })) };
+    if (action === "call") sent.push(data.id);
+    return { id: data.threadId, version: 1, state: { environmentId: "env", threadId: data.threadId } };
+  } });
+  const { portal, show } = page;
+  await page.start();
+  while (!portal.navigation().home) await delay(5);
+  const views = [];
+  for (const threadId of ids) {
+    const route = { mode: "thread", environmentId: "env", threadId };
+    portal.target(route);
+    views.push((await portal.post("open", route)).value.id);
+  }
+  const send = id => portal.post("call", { id, method: "send", params: { text: "Hello" } });
+  await send(views[2]);
+  sent.length = 0;
+  tet.mode = "offline";
+  show(false);
+  show(true);
+  while (portal.navigation().home) await delay(5);
+  await send(views[0]);
+  await send(views[1]);
+  await assert.rejects(send(views[2]), { status: 503 });
+  assert.deepEqual(sent, ["thread", "open"]);
+});

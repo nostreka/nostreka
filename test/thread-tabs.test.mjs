@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import { sees } from "../client/view/integration.js";
 import { setImmediate } from "node:timers/promises";
 import { backgroundCommands, controlCommand } from "../client/background-commands.mjs";
 import { threadStates } from "../build/seszat/client/hosts.mjs";
@@ -27,7 +28,7 @@ function sidebar(restored = new Promise(() => {})) {
   const remotes = new Map([["host", owner]]);
   const catalog = { account: "home", threadSpaces: { [key]: "personal" }, assignments: [],
     spaces: [{ id: "personal", name: "Personal", visibleToOthers: true }] };
-  const context = { catalog, catalogPending: false, hostFor: id => remotes.get(id), hostRoutes: new Set(["route"]),
+  const context = { catalog, catalogPending: false, sees, hostFor: id => remotes.get(id), hostRoutes: new Set(["route"]),
     viewOrigin: "local", sync: { computerNames: {} }, updateNotifications() {}, browserStopped() {}, browserParent() {}, Services: { locale: { requestedLocale: "en" },
       obs: { addObserver() {}, notifyObservers() {} }, prefs: { deleteBranch() {} } }, PathUtils: { join() {} },
     catalogTopic: "", hostsTopic: "", statusTopic: "", guidanceRevokedTopic: "", SessionStore: { promiseAllWindowsRestored: restored,

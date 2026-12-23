@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash, randomUUID } from 'node:crypto';
 import { createSpaceFiles, sanitizeFileName, sanitizeFolderName } from './space-files.mjs';
+import { sees } from '../shared/spaces.mjs';
 
 function check(ok, status = 400, message = 'Invalid library input') {
   if (!ok) throw Object.assign(new Error(message), { status });
@@ -69,9 +70,7 @@ function attachment(ref, file) {
 
 export const MAX_DESCRIPTION = 500;
 
-// A project follows the switches of the Space that holds it and is always reachable from work there.
-export const sees = (reader, source) => (reader.parentId ?? reader.id) === (source.parentId ?? source.id) ||
-  !!(reader.seesOthers && source.visibleToOthers);
+export { sees };
 const isProject = id => id.startsWith('kata-');
 
 export function createLibrary(db, sourceThread = ref => ref, options = {}) {

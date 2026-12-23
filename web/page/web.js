@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
-import { freshNotices, noticeDefault, noticeKinds, waitingAction, waitingCount } from "./integration.js";
+import { freshNotices, noticeDefault, noticeKinds, sees, waitingAction, waitingCount } from "./integration.js";
 import { jobPages, normalize, searchTerms, waitingRows } from "./exchange.js";
 import { button, confirm, dialog, el, icon, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
@@ -384,7 +384,7 @@ function taskThreads(ids) {
     const { environmentId, spaceId, space, title } = row;
     const threadId = row.threadId || row.liveThreadId;
     if (!nav.environments.some(h => h.environmentId === environmentId && h.ready)) return [];
-    if (!threadId || !space || !project || (spaceId !== project.id && !(project.seesOthers && space.visibleToOthers))) return [];
+    if (!threadId || !space || !project || !sees(project, space)) return [];
     const result = ids.includes(threadId) ? [{ environmentId, threadId, spaceId, title }] : [];
     for (const agent of row.agents ?? []) {
       if (ids.includes(agent.threadId)) result.push({ ...agent, environmentId, spaceId, parentThreadId: threadId });
@@ -517,7 +517,7 @@ function appendThreads(list, rows) {
       else if (row.background) b.append(el("span", "clock", icon("background"), row.unread && el("span", "dot")));
       else if (row.date) b.append(el("time", "", age(row.timestamp)));
       const info = [(row.waiting || row.running || row.background || row.outcome) && status,
-        row.background && spaceId === "personal" && row.backgroundDescription,
+        row.background && space?.open && row.backgroundDescription,
         row.background && !!row.lastRunEnded && t("Last run ended ", "Ostatni przebieg zakończony ") +
           new Intl.RelativeTimeFormat(document.documentElement.lang || "en", { numeric: "auto" })
             .format(-Math.max(0, Math.floor((Date.now() - row.lastRunEnded) / 60000)), "minute"),
@@ -534,7 +534,7 @@ function appendThreads(list, rows) {
         const linked = new Map();
         for (const task of nav.taskLinks ?? []) {
           if (!ids.some(id => task.threadIds.includes(id)) ||
-              (task.spaceId !== spaceId && !(space?.seesOthers && task.title))) continue;
+              (task.spaceId !== spaceId && !(space && task.title && sees(space, nav.spaces.find(s => s.id === task.spaceId) ?? {})))) continue;
           linked.set(task.spaceId, (linked.get(task.spaceId) ?? 0) + (task.closed ? 0 : 1));
         }
         for (const [taskSpace, count] of linked) {

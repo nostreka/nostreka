@@ -551,7 +551,13 @@ test("work previews require a confirmed machine and thread in the requested Spac
   const check = (spaceId, preview) => checkedGuidanceContext(lib, spaceId, contact, preview);
   assert.deepEqual(check("personal"), contact);
   assert.deepEqual(check(space.id, work), work);
-  assert.throws(() => check("personal", work), { status: 403 });
+  // An open Space follows the Rules & Skills of Personal. Any other Space keeps its threads out of them.
+  assert.deepEqual(check("personal", work), work);
+  assert.throws(() => check(lib.createSpace({ name: "Other" }).id, work), { status: 403 });
+  for (const change of [{ seesOthers: false }, { seesOthers: true, visibleToOthers: false }, { visibleToOthers: true, archived: true }]) {
+    lib.updateSpace(space.id, change);
+    assert.throws(() => check("personal", work), { status: 403 });
+  }
   assert.throws(() => check("personal", { ...work, environmentId: "unknown" }), { status: 403 });
   assert.throws(() => check(space.id, { threadId: work.threadId }), { status: 403 });
 });

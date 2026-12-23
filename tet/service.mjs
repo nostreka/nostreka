@@ -12,6 +12,7 @@ import { createDynamicHelpers } from "./dynamic-helpers.mjs";
 import { createContactReader } from "./contact.mjs";
 import { createConversations, memoryContext } from "./conversations.mjs";
 import { watchRepositories } from "../connect/thread-repositories.mjs";
+import { isOpen } from "../shared/spaces.mjs";
 import { createLibrary, documentType, MAX_DESCRIPTION, projectDocument, sees } from "./library.mjs";
 import { listed, listThreads, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
 import { createEmbeddings } from "./embeddings.mjs";
@@ -54,15 +55,16 @@ function openHomeDatabase(path, { owner, homeEnvironmentId }) {
 }
 
 // The contact authenticates the reader. A work preview additionally needs a saved
-// assignment for the exact machine and thread, even in Personal.
+// assignment for the exact machine and thread, even in Personal. A thread in an
+// open Space follows the Rules & Skills of Personal.
 export function checkedGuidanceContext(lib, spaceId, contact, work) {
   if (!work) {
     if (!contact) fail(403, "Conversation unavailable.");
     return { environmentId: contact.environmentId, threadId: contact.threadId };
   }
   const { environmentId, threadId } = work;
-  if (!environmentId || !threadId ||
-      lib.spaceOf(liveRef(environmentId, threadId), { requireAssignment: true }) !== spaceId)
+  const assigned = environmentId && threadId && lib.spaceOf(liveRef(environmentId, threadId), { requireAssignment: true });
+  if (!assigned || (assigned !== spaceId && !(spaceId === "personal" && isOpen(lib.space(assigned)))))
     fail(403, "Work unavailable here.");
   return { environmentId, threadId };
 }

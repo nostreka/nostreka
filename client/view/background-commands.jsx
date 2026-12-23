@@ -73,8 +73,8 @@ export function BackgroundCommands({ state }) {
         t("Command controls are unavailable.", "Sterowanie poleceniami jest niedostępne.")}</p>}
       <div>{refresh > 0 && backgroundCommands.map((item, index) =>
         <Command key={JSON.stringify([item.runId, item.taskId])} {...{ threadId, item, index, available, refresh }} />)}</div>
-      <p className="muted">{state.requests?.length ? t("Answer the pending question before closing this tab.", "Odpowiedz na pytanie przed zamknięciem karty.") :
-        t("The tab stays open while work is running.", "Karta pozostaje otwarta, dopóki trwa praca.")}</p>
+      {available && <p className="muted">{state.requests?.length ? t("Answer the pending question before closing this tab.", "Odpowiedz na pytanie przed zamknięciem karty.") :
+        t("The tab stays open while work is running.", "Karta pozostaje otwarta, dopóki trwa praca.")}</p>}
     </dialog>
   </>;
 }

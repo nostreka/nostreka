@@ -9,7 +9,7 @@ if [[ ${1-} == --client ]]; then
     LICENSE TRADEMARK.md ai-release.mjs updates/nostreka-ai.pub.pem \
     host/notices.py host/licenses/*/* host/Cargo.{toml,lock} host/src/*.rs host/src/*/*.rs \
     client/*.mjs client/build-view.js client/remote-tabs.sha256 client/package{,-lock}.json client/t3/* client/view/* \
-    overlay/src/zen/images/tet*.svg shared/{seszat,providers,management,answer,remote,notify,media,routes,transport,control,channel,storage-protocol,browser-protocol}.mjs
+    overlay/src/zen/images/tet*.svg shared/{seszat,providers,management,answer,remote,notify,media,routes,transport,control,channel,storage-protocol,browser-protocol,spaces}.mjs
   exit 0
 fi
 "${sha[@]}" build-seszat.sh seszat/{SHA256SUMS,standalone.patch,werift.patch,inputs.sh,stage.py,launcher,tools/package{,-lock}.json} tasks/SHA256SUMS

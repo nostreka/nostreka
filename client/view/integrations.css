@@ -26,9 +26,7 @@ dialog.integration-dialog {
 .integrations summary + div { margin-block: 10px 6px; }
 .integrations small { display: block; font-size: .9em; }
 .integrations :is(input, select, code) { min-width: 0; max-width: 100%; }
-.integrations input[type=checkbox] { width: auto; }
-.integrations input[role=switch] { width: 34px; }
-.integrations button { min-height: 36px; }
+.integrations input[type=checkbox]:not([role=switch]) { width: auto; }
 .integrations [role=status] { margin-bottom: 12px; }
 .integration-review { padding: 14px; background: var(--tint); border-radius: 10px; }
 .integration-review .integration-row { margin-top: 12px; }

@@ -86,12 +86,40 @@ export const sections = {
   storage: t("Threads & storage", "Wątki i miejsce na dysku"),
   computer: t("This computer & Sync", "Ten komputer i Sync"),
 };
+// What a section applies to. It stands under the title.
+const chosen = t("Applies to the computer you choose.", "Dotyczy wybranego komputera.");
+const scopes = {
+  integrations: t("Applies to Tet on all your computers.", "Dotyczy Teta na wszystkich Twoich komputerach."),
+  fleet: t("Applies to all your computers and sessions.", "Dotyczy wszystkich Twoich komputerów i sesji."),
+  providers: t("Applies to the computer you choose. Each one signs in separately.",
+    "Dotyczy wybranego komputera. Każdy loguje się osobno."),
+  usage: t("Limits from all your computers, usage from the one you choose.",
+    "Limity ze wszystkich Twoich komputerów, zużycie z wybranego."),
+  models: t("Applies to all your computers, except those with their own choice.",
+    "Dotyczy wszystkich Twoich komputerów oprócz tych z własnym wyborem."),
+  guidance: t("Applies to Tet and the computers that sync with it.", "Dotyczy Teta i komputerów, które się z nim synchronizują."),
+  mcp: chosen,
+  scheduled: t("Tasks from all your computers.", "Zadania ze wszystkich Twoich komputerów."),
+  dictation: t("Applies to the computer you choose. The microphone applies to this browser.",
+    "Dotyczy wybranego komputera. Mikrofon dotyczy tej przeglądarki."),
+  storage: chosen,
+  computer: t("Applies to this computer and this browser.", "Dotyczy tego komputera i tej przeglądarki."),
+};
 export const viewOf = id => "pane" + id[0].toUpperCase() + id.slice(1);
 
-export function start() {
+export function start(mark) {
   const controller = new AbortController();
   const panels = Object.keys(sections).map(id => get("panel-" + id));
-  for (const [id, label] of Object.entries(sections)) get("panel-" + id).querySelector("h1").textContent = label;
+  for (const [id, label] of Object.entries(sections)) {
+    const title = get("panel-" + id).querySelector("h1");
+    title.textContent = label;
+    const scope = element("div");
+    scope.className = "scope";
+    // A search for "computer" should find settings, not every section by this line.
+    scope.dataset.hiddenFromSearch = true;
+    scope.append(element("p", scopes[id]));
+    (title.closest("header") ?? title).after(scope);
+  }
   // The page hides whatever it does not know among its sections, so these two live elsewhere.
   document.body.append(get("confirmAccess"));
   panels[0].prepend(get("status"));
@@ -2408,7 +2436,7 @@ export function start() {
     integrationAccount = account;
     const focus = contextForTab()?.integrationId;
     const key = shown !== "integrations" ? null : JSON.stringify([access, focus, Hosts.catalog?.available,
-      Hosts.catalog?.spaces?.map(({ id, name, archived }) => [id, name, archived])]);
+      Hosts.catalog?.spaces?.map(({ id, name, archived, parentId }) => [id, name, archived, parentId])]);
     if (key === integrationKey) return;
     integrationKey = key;
     integrationSession?.abort();
@@ -2998,12 +3026,34 @@ export function start() {
   get("syncTab").addEventListener("click", () => libraryTab(true));
   libraryTab(false);
 
+  // What only the person can finish, by section. The list of sections marks it with a dot. Names of computers
+  // appear only while Fleet is unlocked, and a locked Fleet asks for nothing that needs it.
+  const waiting = {
+    fleet() {
+      if (sync.status === "denied") return t("Sign in again", "Zaloguj się ponownie");
+      if (sync.signIn) return t("Finish signing in", "Dokończ logowanie");
+      if (!get("add").hidden) return t("A computer asks for access", "Komputer prosi o dostęp");
+      if (signedIn() && !pairFleet && sync.needsFleetSetup) return t("Finish setting up Fleet", "Dokończ konfigurację Floty");
+      if (pairFleet && !get("hostRoles").hidden) return get("hostRoles").querySelector("h2, p")?.textContent;
+    },
+    providers() {
+      const manageable = owner => owner.routeId
+        ? pairFleet && sync.services.some(r => r.service === "manage" && r.host === hostRoute(owner)?.host && !r.pending) : owner === Hosts.host;
+      const rows = Hosts.allHosts().filter(owner => owner.ready && owner.signIn?.length && manageable(owner));
+      if (rows.length) return t("Sign-in needed: ", "Wymaga logowania: ") +
+        rows.map(owner => owner.signIn.join(", ") + " · " + hostLabel(owner)).join("; ");
+    },
+  };
+  const here = t("Applies to this computer.", "Dotyczy tego komputera.");
   let access = "";
   function update() {
     // Locking Fleet or signing out ends the session that the typed secrets belong to.
     const next = signedIn() ? sync.identity.id + (sync.fleet || sync.localUnlocked ? ":unlocked" : "") : "";
     if (!next.startsWith(access)) clearSecrets();
     access = next;
+    // Without an account, these two stay on the computer itself.
+    const alone = !signedIn() && !Hosts.catalog?.homeEnvironmentId;
+    for (const id of ["models", "guidance"]) get("panel-" + id).querySelector(".scope p").textContent = alone ? here : scopes[id];
     renderEnrollment();
     renderFleet();
     renderRequests();
@@ -3017,6 +3067,7 @@ export function start() {
     renderSignIns();
     renderLibrary();
     renderScheduledTasks();
+    for (const id of Object.keys(sections)) mark(id, waiting[id]?.());
     const warning = error || pollError || (sync.pairingError || sync.routeError
       ? t("A computer couldn’t connect. Check its address and access in Connect.", "Nie udało się połączyć z komputerem. Sprawdź jego adres i dostęp w Connect.") : "");
     const local = sync.localUnlocked && t("Only access to this computer is unlocked. Fleet management needs Connect.",

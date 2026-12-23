@@ -6,7 +6,7 @@ import { ArrowDown, ArrowLeft, ChevronDown, Ellipsis, Eye, Folder, Layers, Messa
 import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
 import { useTimelineFollow } from "../t3/useTimelineFollow";
 import { hostError, report, request, run, sendLater, t } from "./ui.js";
-import { chooseSpace, currentSpace, notifications } from "./spaces.js";
+import { chooseSpace, currentSpace, notifications, onlySpaces } from "./spaces.js";
 import { withGuidance } from "./guidance-data.js";
 import { BackgroundCommands } from "./background-commands.jsx";
 import { GuidanceRequests } from "./guidance-cards.jsx";
@@ -64,7 +64,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
     state.running ? t("Working…", "Pracuję…") : t("Available", "Dostępny") : [source || host,
     details && state.readOnly && state.model,
     state.archived && t("Archived", "Archiwum")].filter(Boolean).join(" · ");
-  const space = !tet && state.libraryAvailable && state.spaces.filter(s => !s.archived).length > 1 && currentSpace(state);
+  const space = !tet && state.libraryAvailable && onlySpaces(state.spaces).filter(s => !s.archived).length > 1 && currentSpace(state);
   const busy = state.running || state.requests.length > 0;
   const attention = state.threadTabs?.some(tab => tab.attention) &&
     <span className="tab-attention" aria-label={t("Waiting for you", "Czeka na Ciebie")} />;

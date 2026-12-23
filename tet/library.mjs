@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash, randomUUID } from 'node:crypto';
 import { createSpaceFiles, sanitizeFileName, sanitizeFolderName } from './space-files.mjs';
+import { sees } from '../shared/spaces.mjs';
 
 function check(ok, status = 400, message = 'Invalid library input') {
   if (!ok) throw Object.assign(new Error(message), { status });
@@ -69,11 +70,7 @@ function attachment(ref, file) {
 
 export const MAX_DESCRIPTION = 500;
 
-// A project follows the switches of the Space that holds it and is always reachable from work there.
-export const sees = (reader, source) => (reader.parentId ?? reader.id) === (source.parentId ?? source.id) ||
-  !!(reader.seesOthers && source.visibleToOthers);
-// Work in an open Space is treated like work in Personal.
-export const isOpen = space => space.id === 'personal' || !!(space.seesOthers && space.visibleToOthers && !space.archived);
+export { sees };
 const isProject = id => id.startsWith('kata-');
 
 export function createLibrary(db, sourceThread = ref => ref, options = {}) {
@@ -1063,7 +1060,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       found(from);
       if (ref) to = holder(to);
       check(!space(to).archived);
-      const gained = sql.all`SELECT id,name FROM lib_spaces WHERE id IN (
+      const gained = sql.all`SELECT id,name FROM lib_spaces WHERE parentId IS NULL AND id IN (
         SELECT reader FROM lib_access WHERE source=${to} EXCEPT SELECT reader FROM lib_access WHERE source=${from})`;
       const unavailable = new Map();
       if (isItem) {

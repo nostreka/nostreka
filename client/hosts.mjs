@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  AuthOrchestrationOperateScope, isLiveSubagentShell, isProviderNativeSubagentThread, linkOriginIsFenced, managedCapabilityDenial,
+  PROVIDER_DISPLAY_NAMES, AuthOrchestrationOperateScope, isLiveSubagentShell, isProviderNativeSubagentThread, linkOriginIsFenced, managedCapabilityDenial,
   ORCHESTRATION_V2_WS_METHODS, sessionGrantsScope, threadDrivenBy, WS_METHODS,
 } from "@seszat/contracts";
 import { applyShellStreamItem, initialShellStreamState, isEnvironmentAuthorizationError } from "@seszat/sdk";
@@ -224,6 +224,13 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
       if (settings) host.operate = !!session && sessionGrantsScope(session, AuthOrchestrationOperateScope);
       host.config = config;
       changed(host, []);
+      // Settings mark Providers while an agent the person turned on cannot start without them.
+      const signIn = config.providers.filter(p => p.enabled && p.installed && !p.applicationOnly && p.auth.status === "unauthenticated")
+        .map(p => p.displayName && p.displayName !== p.instanceId ? p.displayName : PROVIDER_DISPLAY_NAMES[p.driver] ?? p.instanceId);
+      if (native && (event.type === "snapshot" || String(signIn) !== String(host.signIn))) {
+        host.signIn = signIn;
+        emit("providerSignIn", { environmentId: host.environmentId, routeId: host.routeId, providers: signIn });
+      }
       if (native && settings) {
         const { capabilities } = config.environment;
         emit("threadMenu", { environmentId: host.environmentId, routeId: host.routeId, options: {

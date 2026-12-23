@@ -91,6 +91,7 @@ export function accessSwitch(provider, save) {
   input.setAttribute("role", "switch");
   input.onchange = async () => {
     input.disabled = true;
+    error.textContent = "";
     try {
       await save({ instanceId: provider.instanceId, usageAccess: input.checked ? "allowed" : "denied" });
     } catch {

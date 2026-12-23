@@ -2,6 +2,8 @@
 
 ## Sections
 
+# Shown under the title of each section
+nostreka-scope-browser = Dotyczy tej przeglądarki.
 nostreka-computers = Komputery
 nostreka-browsing = Przeglądanie
 nostreka-general = Ogólne

@@ -323,11 +323,13 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
       }
     }
     const choices = row();
-    const availableSpaces = orderedSpaces.filter(space => !space.archived || entry.spaces.includes(space.id));
-    const selected = availableSpaces.map(({ id, name, archived }) => {
+    const availableSpaces = orderedSpaces.filter(space =>
+      (!space.archived && !space.parentId) || entry.spaces.includes(space.id));
+    const selected = availableSpaces.map(({ id, name, archived, parentId }) => {
       const check = input("checkbox", entry.spaces.includes(id));
       check.disabled = managed;
-      choices.append(el("label", "integration-row", check, archived ? name + t(" · Archived", " · W archiwum") : name));
+      choices.append(el("label", "integration-row", check,
+        [name, parentId && t("Project", "Projekt"), archived && t("Archived", "W archiwum")].filter(Boolean).join(" · ")));
       return { id, check };
     });
     const observe = input("checkbox", observer);

@@ -340,8 +340,13 @@ function threadsFirst(hits) {
 
 export function searchResults(results, current, hasHome, spaceId = "personal") {
   const readable = new Set([spaceId]);
-  if (current.spaces?.find(space => space.id === spaceId)?.seesOthers) {
-    for (const space of current.spaces) if (space.visibleToOthers) readable.add(space.id);
+  const reader = current.spaces?.find(space => space.id === spaceId);
+  if (reader) {
+    // The rule of shared/spaces.mjs: a project and the Space that holds it always reach each other.
+    const holder = reader.parentId ?? reader.id;
+    for (const space of current.spaces) {
+      if ((space.parentId ?? space.id) === holder || (reader.seesOthers && space.visibleToOthers)) readable.add(space.id);
+    }
   }
   const visible = new Set(current.threads.filter(row => !current.home || readable.has(row.spaceId))
     .map(row => JSON.stringify([row.environmentId, row.threadId])));

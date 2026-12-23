@@ -255,8 +255,9 @@ test("a Tet channel opens Spaces, history and saved revisions but cannot dispatc
     throw new Error(method);
   } });
   const nav = await request("navigation", {});
-  const { hue, ...details } = nav.spaces[1];
+  const { hue, open, ...details } = nav.spaces[1];
   assert.deepEqual(details, space);
+  assert.equal(open, false);
   assert.ok(Number.isInteger(hue));
   assert.deepEqual(nav.assignments, [{ ref, spaceId: space.id }]);
   assert.deepEqual(nav.threads, []);

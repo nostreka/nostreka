@@ -4,6 +4,7 @@
 import { ZenSettingsShortcuts } from "chrome://browser/content/zen-components/windows/settings/sections/ZenSettingsShortcuts.mjs";
 
 document.l10n.setAttributes(document.getElementById("shortcutsTitle"), "nostreka-shortcuts");
+document.l10n.setAttributes(document.getElementById("shortcutsScope"), "nostreka-scope-browser");
 document.getElementById("zen-settings-pane-shortcuts").hidden = false;
 const editor = new ZenSettingsShortcuts({
   currentPane: "shortcuts",

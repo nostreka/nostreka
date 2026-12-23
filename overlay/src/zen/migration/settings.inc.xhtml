@@ -293,12 +293,20 @@
     <p id="tabsSynced"></p>
     <button id="sidebar" aria-describedby="syncHint" hidden="hidden"></button>
     <div id="syncSettings" hidden="hidden">
-      <label class="choice"><input type="checkbox" id="bookmarks" aria-describedby="bookmarksWarning"/><span id="bookmarksTitle"></span></label>
-      <p id="bookmarksWarning" data-pl="Zakładki, foldery i pełne adresy. Zmiany i usunięcia trafią też na pozostałe komputery.">Share bookmarks, folders and full URLs. Edits and deletions sync too.</p>
-      <p id="bookmarksSynced"></p>
-      <label class="choice"><input type="checkbox" id="history" aria-describedby="historyWarning"/><span id="historyTitle"></span></label>
-      <p id="historyWarning" data-pl="Adresy, tytuły stron i godziny wizyt. Wyczyszczenie historii obejmie też pozostałe komputery.">Share visited URLs, page titles and visit times. Deletions sync too.</p>
-      <p id="historySynced"></p>
+      <label class="choice role-switch">
+        <span><span id="bookmarksTitle"></span>
+          <small id="bookmarksWarning" data-pl="Zakładki, foldery i pełne adresy. Zmiany i usunięcia trafią też na pozostałe komputery.">Share bookmarks, folders and full URLs. Edits and deletions sync too.</small>
+          <small id="bookmarksSynced"></small>
+        </span>
+        <input type="checkbox" id="bookmarks" role="switch" aria-labelledby="bookmarksTitle" aria-describedby="bookmarksWarning bookmarksSynced"/>
+      </label>
+      <label class="choice role-switch">
+        <span><span id="historyTitle"></span>
+          <small id="historyWarning" data-pl="Adresy, tytuły stron i godziny wizyt. Wyczyszczenie historii obejmie też pozostałe komputery.">Share visited URLs, page titles and visit times. Deletions sync too.</small>
+          <small id="historySynced"></small>
+        </span>
+        <input type="checkbox" id="history" role="switch" aria-labelledby="historyTitle" aria-describedby="historyWarning historySynced"/>
+      </label>
       <p id="grantHint"></p>
       <button data-go="fleet" class="plain" data-pl="Zarządzaj dostępem we Flocie">Manage access in Fleet</button>
     </div>
@@ -319,6 +327,7 @@
 </dialog>
 <html:div class="nostreka-shortcuts" data-category="paneShortcuts" hidden="true">
   <html:h1 id="shortcutsTitle"/>
+  <html:div class="scope" data-hidden-from-search="true"><html:p id="shortcutsScope"/></html:div>
 #include ../settings/panes/shortcuts.inc.xhtml
   <menupopup id="zen-settings-shortcuts-menu">
     <menuitem id="zen-settings-shortcuts-menu-remove" data-command="remove" data-l10n-id="zen-settings-window-shortcuts-menu-remove"/>

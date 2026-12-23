@@ -175,7 +175,7 @@ export function guidanceAction(state, settings = false, intent) {
 
 export async function guidance(state, settings, intent, page) {
   const { guidance: session, guidanceAccess: access } = state;
-  const spaceId = access?.spaceId ?? state.spaceId;
+  const spaceId = access?.spaceId ?? (state.mode === "thread" ? "personal" : state.spaceId);
   const tet = state.mode === "tet";
   const web = state.platform === "web";
   const content = el("div", "stack", t("Loading…", "Wczytywanie…"));

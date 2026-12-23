@@ -39,20 +39,6 @@ dialog.usage-dialog {
 .usage-accounts { margin-top: 18px; }
 .usage-page .usage-access, #providerList .usage-access { margin-block: 10px; gap: 8px; }
 .usage-access { flex-wrap: nowrap; }
-.usage-access input[role="switch"] {
-  flex: none;
-  appearance: none;
-  width: 34px;
-  height: 20px;
-  background: var(--sub);
-  border: none;
-  border-radius: 12px;
-  padding: 3px;
-  cursor: pointer;
-}
-.usage-access input[role="switch"]::before { content: ""; display: block; width: 14px; height: 14px; border-radius: 50%; background: white; }
-.usage-access input[role="switch"]:checked { background: #245aea; }
-.usage-access input[role="switch"]:checked::before { transform: translateX(14px); }
 .usage-total { font-size: 24px; }
 .usage-chart {
   height: 90px;

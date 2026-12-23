@@ -136,12 +136,17 @@ input:not([type=checkbox],[type=radio]), select, textarea {
 .row > input[type=time] { width: auto; }
 input:is([type=checkbox],[type=radio]) { margin: 0; width: 16px; height: 16px; flex: none; }
 input[role=switch] {
-  appearance: none; width: 34px; height: 20px; border-radius: 12px; cursor: pointer;
-  background: var(--muted); padding: 3px;
+  appearance: none; width: 36px; height: 21px; border: 0; border-radius: 12px; cursor: pointer;
+  /* Off stays 3:1 or more from every surface, in both themes. The Settings page uses the same colors. */
+  background: #7b8498; padding: 3px;
 }
-input[role=switch]::before { content: ""; display: block; width: 14px; height: 14px; border-radius: 50%; background: var(--paper); }
-input[role=switch]:checked { background: var(--blue); }
-input[role=switch]:checked::before { transform: translateX(14px); }
+input[role=switch]::before { content: ""; display: block; width: 15px; height: 15px; border-radius: 50%; background: #fff; }
+input[role=switch]:checked { background: light-dark(#245aea, #3f73f2); }
+input[role=switch]:checked::before { margin-inline-start: auto; }
+@media (forced-colors: active) {
+  input[role=switch] { appearance: auto; }
+  input[role=switch]::before { display: none; }
+}
 textarea { resize: vertical; display: block; }
 fieldset { padding: 0; border: 0; min-inline-size: 0; }
 legend { padding: 0 0 8px; }
@@ -298,6 +303,12 @@ nav { gap: 2px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-b
 .space-row { padding-block: 10px; gap: 3px; overflow-wrap: anywhere; }
 .space-row .grow { flex-basis: 210px; }
 .space-row summary { cursor: pointer; }
+.space-projects { margin-top: 6px; }
+.space-projects summary { color: var(--muted); font-size: 13px; padding-block: 4px; cursor: pointer; }
+.project-line { min-width: 0; gap: 8px; }
+.project-line button { flex: none; padding-block: 5px; font-size: 14px; }
+.project-line > button:first-child { flex: 0 1 auto; max-width: 60%; min-width: 0; margin-left: -9px; text-align: start; overflow-wrap: anywhere; }
+.project-line .grow { flex-basis: 0; }
 @media (width < 480px) { .space-row summary { font-size: 12px; } }
 .item + h3 { margin-top: 20px; }
 .item .usage > * { margin: 10px 0 0; }

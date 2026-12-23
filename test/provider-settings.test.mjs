@@ -29,6 +29,7 @@ function element(tag, textContent) {
 async function providers(legacy = false, request) {
   const elements = {};
   const get = id => elements[id] ??= element(id);
+  get("panel-usage").hidden = true;
   get("panel-mcp").hidden = true;
   const pairFleet = { recipient: "browser", hosts: [{ id: "a", name: "One", services: ["tet"] },
     { id: "b", name: "Two", services: ["host"] }] };

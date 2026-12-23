@@ -550,6 +550,21 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         throw error;
       }
     }
+    if (action === "call" && body.method === "usageLimits") {
+      const results = await Promise.all(grants("host").map(async host => {
+        const { request, route } = host;
+        const name = names.get(route.host) || host.nav?.environments[0]?.name || route.host;
+        if (!request) return [{ name, offline: true }];
+        try {
+          const rows = await request("usageLimits", {}, signal, true);
+          if (request !== host.request || hosts.get(route.id) !== host) return [];
+          return rows.map(row => ({ ...row, name }));
+        } catch (error) {
+          return [{ name, ...([404, 410].includes(error.status) ? { update: true } : { offline: true }) }];
+        }
+      }));
+      return { value: results.flat() };
+    }
     if (action === "call" && body.method === "stopListedThread") {
       const { environmentId, threadId, spaceId } = body.params;
       const nav = navigation();
@@ -893,7 +908,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return async function request(action, body, requestSignal, background = false) {
       requestSignal?.throwIfAborted();
       if (request !== host.request || hosts.get(host.route.id) !== host) throw ended();
-      const brief = ["navigation", "search", "resolve"].includes(action);
+      const brief = ["navigation", "search", "resolve", "usageLimits"].includes(action);
       clearTimeout(host.idle);
       host.users++;
       try {

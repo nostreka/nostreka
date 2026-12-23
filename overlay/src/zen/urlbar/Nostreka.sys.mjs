@@ -388,9 +388,9 @@ function notice(tab, owner, offline) {
       : t("Connect to the computer that owns this thread to open it here.", "Aby otworzyć wątek, połącz się z komputerem, na którym jest zapisany.");
   }
   const button = element("button");
-  button.textContent = reconnect ? t("Reconnect now", "Połącz ponownie") : t("This computer & Sync", "Ten komputer i Sync");
+  button.textContent = reconnect && owner !== host ? t("Reconnect now", "Połącz ponownie") : t("This computer & Sync", "Ten komputer i Sync");
   button.addEventListener("click", () => {
-    if (reconnect) connect(owner);
+    if (reconnect && owner !== host) connect(owner);
     else openSettings(win, "computer");
   });
   panel.append(title, text);
@@ -787,6 +787,7 @@ function decorateState(entry, state) {
     return;
   }
   if (state.handoff?.state === "departed") state.draft = publicDraft(view);
+  state.localHost = state.environmentId === host.environmentId;
   if (state.localFiles) state.canOpenLocally = localDocument.test(state.document?.name);
   if (state.mode === "thread") {
     const fallback = Services.prefs.getBoolPref(timelinePref(view), false);
@@ -1369,6 +1370,8 @@ async function handle(entry, method, params, current = () => valid(entry)) {
         Services.perms.EXPIRE_TIME, Date.now() + 15000);
       return { ...state, microphone: Services.prefs.getStringPref("nostreka.microphone", "") };
     }
+    case "openLocalSettings":
+      return openSettings(win, "computer");
     case "openProviderSettings":
       if (!owner || (!tab && !view.tetParent)) break;
       return openSettings(win, "providers", { providerEnvironmentId: owner.environmentId });
@@ -3519,7 +3522,7 @@ function openImport(win) {
   if (win.gURLBar.hasAttribute("zen-newtab")) {
     closeBar(win);
   }
-  win.gDialogBox.open("chrome://browser/content/nostreka/import.xhtml");
+  return win.gDialogBox.open("chrome://browser/content/nostreka/import.xhtml");
 }
 
 function suggestImport() {
@@ -3527,10 +3530,10 @@ function suggestImport() {
 }
 
 const importAction = {
-  label: "Import browser data",
+  get label() { return /^pl\b/i.test(Services.locale.requestedLocale) ? "Importuj dane przeglądarki" : "Import browser data"; },
   icon: "chrome://browser/skin/import.svg",
   command: openImport,
-  extraPayload: { prettyName: "Choose what to bring over" },
+  extraPayload: { get prettyName() { return /^pl\b/i.test(Services.locale.requestedLocale) ? "Z Chrome, Firefoksa lub Zena" : "From Chrome, Firefox or Zen"; } },
 };
 
 const settingsURL = "about:preferences";

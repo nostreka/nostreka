@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import { AppConstants } from "resource://gre/modules/AppConstants.sys.mjs";
 import { PlacesUtils } from "resource://gre/modules/PlacesUtils.sys.mjs";
 import { Sqlite } from "resource://gre/modules/Sqlite.sys.mjs";
+import { MigrationUtils } from "moz-src:///browser/components/migration/MigrationUtils.sys.mjs";
 import { ContextualIdentityService } from "moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs";
 import { ZenSpacesSyncModel } from "resource:///modules/zen/ZenSpacesSyncModel.sys.mjs";
 import { ZenWindowSync } from "resource:///modules/zen/ZenWindowSync.sys.mjs";
@@ -9,19 +11,55 @@ import { apply, collect, isEmpty, project } from "resource:///modules/NostrekaSi
 
 const { bookmarks, history } = PlacesUtils;
 
-export async function zenProfiles() {
-  // Read Zen's profile registry only when the user asks to import.
+// Zen and Firefox keep bookmarks and history in the same format.
+const families = [
+  {
+    browser: "Zen",
+    saved: "zen-sessions.jsonlz4",
+    mac: "zen",
+    linux: [[".config", "zen"], [".zen"], [".var", "app", "app.zen_browser.zen", ".zen"]],
+  },
+  {
+    browser: "Firefox",
+    saved: "places.sqlite",
+    mac: "Firefox",
+    linux: [
+      [".mozilla", "firefox"],
+      [".config", "mozilla", "firefox"],
+      ["snap", "firefox", "common", ".mozilla", "firefox"],
+      [".var", "app", "org.mozilla.firefox", ".mozilla", "firefox"],
+      [".var", "app", "org.mozilla.firefox", "config", "mozilla", "firefox"],
+    ],
+  },
+];
+
+Services.obs.addObserver(() => Services.prefs.setBoolPref("nostreka.import.completed", true), "Migration:Ended");
+
+/** The other browsers that Firefox's own import finds on this computer, such as Chrome. */
+export async function otherBrowsers() {
+  const l10n = new Localization(["branding/brand.ftl", "browser/migrationWizard.ftl"]);
+  const found = await Promise.all(MigrationUtils.availableMigratorKeys.map(async (key) => {
+    // Firefox's migrators for its own profiles replace this profile instead of adding to it.
+    if (key.startsWith(AppConstants.MOZ_APP_NAME)) return null;
+    const migrator = await MigrationUtils.getMigrator(key);
+    return migrator?.enabled && { key, name: await l10n.formatValue(migrator.constructor.displayNameL10nID) };
+  }));
+  return found.filter(Boolean);
+}
+
+/** Opens Firefox's import with this browser selected, or with its own list of sources. */
+export function openBrowserImport(win, migratorKey) {
+  return MigrationUtils.showMigrationWizard(win, { migratorKey, tabModal: true });
+}
+
+export async function savedProfiles() {
+  // Read the profile registries only when the user asks to import.
   const home = Services.dirsvc.get("Home", Ci.nsIFile).path;
-  const roots =
-    Services.appinfo.OS === "Darwin"
-      ? [PathUtils.join(home, "Library", "Application Support", "zen")]
-      : [
-          PathUtils.join(home, ".config", "zen"),
-          PathUtils.join(home, ".zen"),
-          PathUtils.join(home, ".var", "app", "app.zen_browser.zen", ".zen"),
-        ];
+  const roots = families.flatMap(({ browser, saved, mac, linux }) =>
+    (Services.appinfo.OS === "Darwin" ? [["Library", "Application Support", mac]] : linux)
+      .map((path) => ({ browser, saved, root: PathUtils.join(home, ...path) })));
   const profiles = [];
-  for (const root of roots) {
+  for (const { browser, saved, root } of roots) {
     const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
     file.initWithPath(PathUtils.join(root, "profiles.ini"));
     if (!(await IOUtils.exists(file.path))) {
@@ -38,9 +76,10 @@ export async function zenProfiles() {
         const relative = ini.getString(section, "IsRelative") === "1";
         const path = ini.getString(section, "Path");
         const dir = relative ? PathUtils.joinRelative(root, path) : path;
-        const session = PathUtils.join(dir, "zen-sessions.jsonlz4");
+        const session = PathUtils.join(dir, saved);
         if (await IOUtils.exists(session)) {
           profiles.push({
+            browser,
             dir,
             name: ini.getString(section, "Name"),
             time: (await IOUtils.stat(session)).lastModified,
@@ -289,22 +328,22 @@ export async function inspectProfile(dir) {
       const session = await IOUtils.readJSON(path, { decompress: true });
       // The import format cannot carry Zen's local OS authentication requirement.
       if (session.spaces.some((space) => space.locked)) {
-        result.warnings.push("This sidebar contains locked Zen Spaces and cannot be imported.");
+        result.warnings.push("locked");
       } else {
         result.sidebar = readSidebar(session);
         if (result.sidebar.containers.size) {
-          result.warnings.push("Container tabs will use new, separate containers in this profile.");
+          result.warnings.push("containers");
         }
       }
     } catch {
-      result.warnings.push("The saved Zen sidebar could not be read.");
+      result.warnings.push("sidebar");
     }
   }
   if (await IOUtils.exists(PathUtils.join(dir, "places.sqlite"))) {
     try {
       Object.assign(result, await readPlaces(dir));
     } catch {
-      result.warnings.push("Close Zen and choose this folder again to read bookmarks and history.");
+      result.warnings.push("places");
     }
   }
   return result;

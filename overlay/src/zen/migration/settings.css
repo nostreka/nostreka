@@ -250,7 +250,7 @@ li + li, .rows > * + *:not(:empty) { border-top: 1px solid var(--line); }
 .part > h2:focus { outline: none; }
 .part > h2 + p { margin-block: 4px 14px; }
 .part + .part { margin-top: 36px; padding-top: 28px; border-top: 1px solid var(--line); }
-:scope .spotlight { outline: none; background: none; }
+:scope .spotlight { outline: none; background: none; border-radius: 0; }
 .tet-group > [role=status]:not(:empty) { margin-top: 6px; }
 :scope .tet-rows > .item { margin: 0; }
 .tet-rows > .item > label { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin: 0; }

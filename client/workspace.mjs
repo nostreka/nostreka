@@ -2041,8 +2041,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       // The new tab is confirmed. Closing the expired one makes its host look
       // for the thread's current tabs. An older host finds them later.
       const signal = AbortSignal.any(signals);
-      await host.client.rpc(WS_METHODS.previewClose,
-        { threadId: tab.sessionThreadId ?? threadId, tabId: tab.tabId, source: "tab-button" }, signal).catch(() => {});
+      // This host cannot check what a web page says about Browser, so it closes only a tab it knows to be gone.
+      const list = !native && tab.remoteBrowserState !== "expired";
+      await (list ? host.client.rpc(WS_METHODS.previewList, { threadId }, signal) : host.client.rpc(WS_METHODS.previewClose,
+        { threadId: tab.sessionThreadId ?? threadId, tabId: tab.tabId, source: "tab-button" }, signal)).catch(() => {});
       return arrival(tabId, signal);
     }
     if (remote && tab.remoteBrowserState === "expired") fail(410, "This remote tab has expired.");

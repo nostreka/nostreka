@@ -10,6 +10,7 @@ import test from "node:test";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { browserBroker } from "../build/seszat/browser/broker.mjs";
 import { connectWorker } from "../build/seszat/browser/worker.mjs";
+import { browserTabs } from "../build/seszat/client/browser-page.mjs";
 import { remoteViewer, syncBrowserLocale } from "../build/seszat/client/browser-service.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
 import { browserClient, packet } from "../build/seszat/shared/browser-protocol.mjs";
@@ -284,6 +285,38 @@ test("a viewer reopens on the next channel without replaying input", { timeout: 
   app.changed(host, []);
   assert.equal(state, undefined);
   await assert.rejects(call("threadMediaRead", { id: next.id }));
+});
+
+// The host cannot see what Browser told a web page. The page's word alone must not close a live tab.
+test("a web page reopens an expired tab but cannot close a live one through its host", { timeout: 10000 }, async t => {
+  const tab = { kind: "preview", tabId: "one", remoteBrowser: descriptor("one") };
+  const again = { ...tab, tabId: "again", remoteBrowser: descriptor("again") };
+  const row = { id: "thread", tabs: [tab, again] }, calls = [];
+  const host = { environmentId: "work", ready: true, generation: 1, controller: new AbortController(), projects: [],
+    browserOperator: "agent", threads: new Map([[row.id, row]]), client: { async rpc(method) { calls.push(method); } },
+    config: { environment: { capabilities: {} }, providers: [], settings: {} } };
+  const app = workspace({ hosts: new Map([["work", host]]), emit() {},
+    followThread: (_, threadId) => ({ threadId, stop() {}, projection: () => ({ thread: row }) }) });
+  t.after(() => app.dispose());
+  await app.open({ id: "view", environmentId: "work", threadId: "thread" });
+  const reopen = () => app.call("view", "threadSessionReopen", { threadId: "thread", tab, reopened: "again" });
+  assert.deepEqual(await reopen(), { tab: again });
+  assert.ok(!calls.includes("preview.close"));
+  await assert.rejects(app.call("view", "threadSessionClose", { threadId: "thread", tab }), { status: 403 });
+  row.tabs = [{ ...tab, remoteBrowserState: "expired" }, again];
+  await reopen();
+  assert.equal(calls.at(-1), "preview.close");
+});
+
+// Losing the control connection while a tab opens must not block every later try.
+test("a web page dials Browser again after a failed start", { timeout: 10000 }, async t => {
+  let dials = 0;
+  const pages = browserTabs(() => { dials++; throw new Error("No control connection."); });
+  t.after(() => pages.close());
+  const open = () => pages.open({ id: "route", token: "token" }, descriptor("one"), { environmentId: "work" });
+  await assert.rejects(open(), /No control connection/);
+  await assert.rejects(open(), /No control connection/);
+  assert.equal(dials, 2);
 });
 
 // Parts of a file must reach the worker in order, and a click must not wait behind them.

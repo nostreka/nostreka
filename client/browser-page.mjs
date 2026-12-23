@@ -24,7 +24,7 @@ export function browserTabs(dial) {
     } };
     ready.promise.catch(() => {});
     services.set(route.id, entry);
-    entry.channel = dial(route, {
+    const handlers = {
       async onopen(channel) {
         if (lost.signal.aborted) return channel.close();
         try {
@@ -38,7 +38,9 @@ export function browserTabs(dial) {
         entry.end(code === 4003 ? "revoked" : undefined,
           reason === "upgrade_required" ? failure(426, "Update Browser.") : undefined);
       },
-    });
+    };
+    // Without a control connection dial throws. Forget the entry, or every later try would wait for it.
+    try { entry.channel = dial(route, handlers); } catch (error) { entry.end(undefined, error); }
     return entry;
   }
   async function use(route, run) {

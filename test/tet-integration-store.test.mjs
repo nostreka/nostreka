@@ -102,7 +102,7 @@ test("metadata edits keep the connection and pending actions active", async () =
   const home = createIntegrations([], { db, fetch: server(() => true) });
   const { id, revision } = await home.rpc({ op: "add", source: "url", url, token: "fixture" });
   const matters = createMatters(db, {
-    integrations: home, home: { ready: true }, allowed: () => true, changed() {}, allowBackgroundInference: true,
+    integrations: home, home: { ready: true }, allowed: () => true, changed() {}, backgroundWork: { enabled: true },
     updateWake: () => new Date(Date.now() + 60_000).toISOString(),
   });
   await matters.add("personal", {}, "monitor", { integration: id, tool: "echo", everyMinutes: 5,

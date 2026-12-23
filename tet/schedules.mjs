@@ -80,7 +80,7 @@ async function readFeed({ endpoint, github }, signal, previous) {
 }
 
 export function createFollowUps(db, {
-  host, feeds = [], allowed, quietHours, allowBackgroundInference = false, changed = () => {}, background,
+  host, feeds = [], allowed, quietHours, backgroundWork, changed = () => {}, background,
 }) {
   const { client } = host;
   const sources = configure(feeds);
@@ -236,7 +236,7 @@ export function createFollowUps(db, {
     helperAllowed: async ({ action }) => {
       if (!await verifiedReady()) return false;
       if (action !== 'write') return true;
-      if (allowBackgroundInference !== true) return false;
+      if (!backgroundWork.enabled) return false;
       const config = await client.getConfig();
       return await verifiedReady() && config.environment.capabilities.ephemeralGeneration === true;
     },

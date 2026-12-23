@@ -2373,7 +2373,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       }
       case "reminders": case "library": return action(method, {});
       // Reading must not refresh the panel that asked. A saved change shows in place.
-      case "quietHours": return action(method, params);
+      case "quietHours": case "backgroundSettings": return action(method, params);
       case "startWork": {
         const { targetEnvironmentId, text } = params;
         if (!native || !catalog?.postCheckpoints) {

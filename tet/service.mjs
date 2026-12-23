@@ -65,7 +65,7 @@ export function checkedGuidanceContext(lib, spaceId, contact, work) {
 }
 
 export function createHome(path, config, onChanged = () => {}, tasks = null) {
-  const { owner, homeEnvironmentId, feeds, allowBackgroundInference } = config;
+  const { owner, homeEnvironmentId, feeds } = config;
   if (!config.hosts?.some(h => h.environmentId === homeEnvironmentId) ||
       new Set(config.hosts.map(h => h.environmentId)).size !== config.hosts.length) {
     fail(400, "Configure one owner and a unique home host.");
@@ -247,7 +247,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     deliver: (eventId, text, signal) => assistant.deliver("personal", eventId, text, signal),
     changed,
   });
-  watches = createFollowUps(db, { host: home, feeds, quietHours, allowBackgroundInference, changed, background: assistant.background,
+  watches = createFollowUps(db, { host: home, feeds, quietHours, backgroundWork: assistant.backgroundWork, changed, background: assistant.background,
     allowed: async ({ spaceId, ref }) => {
       if (!lib.spaces().some(space => space.id === spaceId)) return false;
       const isContact = ref.source === "seszat" && conversation.isContact(ref);
@@ -725,7 +725,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           return conversation.submit(s, "tet", { text, commandId: p.commandId, visibleThreads: [] },
             signal, assistant, true, { correction: claim.id });
         }
-        return { claims, revision, canCorrect, previous: assistant.pages.visit(s, claims) };
+        return { claims, revision, canCorrect, enabled: assistant.pages.enabled, previous: assistant.pages.visit(s, claims) };
       }
       case "integrations":
         if (!ownerRequest || s !== "personal") fail(403, "Use your own Tet home.");
@@ -733,6 +733,9 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       case "searchSettings":
         if (!ownerRequest) fail(403, "Use your own Tet home.");
         return embeddings.settings(p, signal);
+      case "backgroundSettings":
+        if (!ownerRequest) fail(403, "Use your own Tet home.");
+        return assistant.backgroundSettings(p);
       case "identity": return { owner, homeEnvironmentId };
       case "projectDocuments": {
         return projectDocumentOp(space, p.name === undefined ? "list" : "read", p, signal);

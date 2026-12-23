@@ -273,15 +273,57 @@ function quietHours({ start, end, timeZone }) {
       "Propozycje Teta i powiadomienia na telefon czekają do końca ciszy. Przypomnienia ustawione na ten czas przychodzą normalnie.")), saved);
 }
 
-// A home that predates the setting simply shows no section.
-async function quietSection() {
-  const hours = await request("quietHours").catch(() => null);
-  return hours?.start ? quietHours(hours) : null;
+// What Tet does with a model while nobody is waiting. Each switch saves at once.
+function backgroundSettings(settings) {
+  const saved = el("small", "muted");
+  saved.setAttribute("role", "status");
+  const inputs = new Map();
+  function update() {
+    for (const [name, input] of inputs) {
+      input.checked = settings[name];
+      input.disabled = name !== "work" && !settings.work;
+    }
+  }
+  function toggle(name, title, detail) {
+    const input = el("input");
+    input.type = "checkbox";
+    input.addEventListener("change", async () => {
+      saved.textContent = "";
+      for (const other of inputs.values()) other.disabled = true;
+      try {
+        settings = await request("backgroundSettings", { [name]: input.checked });
+        saved.textContent = t("Saved", "Zapisano");
+      } catch (error) { report(error); }
+      update();
+      input.focus();
+    });
+    inputs.set(name, input);
+    return el("div", "", el("label", "row", input, el("strong", "", title)), el("p", "muted", detail));
+  }
+  const section = el("section", "item",
+    toggle("work", t("Background work", "Praca w tle"),
+      t("Memory, ideas and the checks you ask for run on a small model, also when you’re away. This uses some of your model limit. Reminders and recurring tasks always work.",
+        "Pamięć, pomysły i sprawdzanie tego, o co prosisz, działają na małym modelu także wtedy, gdy nie rozmawiacie. Zużywa to trochę limitu modeli. Przypomnienia i zadania cykliczne działają zawsze.")),
+    toggle("memory", t("Memory", "Pamięć"),
+      t("Tet keeps short notes about you and uses them in conversation. What you write while this is off stays out of them.",
+        "Tet prowadzi krótkie notatki o Tobie i korzysta z nich w rozmowie. To, co napiszesz przy wyłączonej pamięci, do nich nie trafi.")),
+    typeof settings.ideas === "boolean" && toggle("ideas", t("Ideas", "Pomysły"),
+      t("Tet suggests things on its own, based on your conversations and connected sources.",
+        "Tet sam podsuwa propozycje na podstawie rozmów i podłączonych źródeł.")),
+    saved);
+  update();
+  return section;
+}
+
+// A home that predates a setting simply shows no section for it.
+async function settingsSections() {
+  const [hours, background] = await Promise.all(["quietHours", "backgroundSettings"].map(name => request(name).catch(() => null)));
+  return [...(hours?.start ? [quietHours(hours)] : []), ...(typeof background?.work === "boolean" ? [backgroundSettings(background)] : [])];
 }
 
 export async function showReminders() {
-  const [rows, quiet] = await Promise.all([request("reminders"), quietSection()]);
-  dialog(t("Watches", "Obserwowane"), ...reminderRows(rows), ...(quiet ? [quiet] : []));
+  const [rows, settings] = await Promise.all([request("reminders"), settingsSections()]);
+  dialog(t("Watches", "Obserwowane"), ...reminderRows(rows), ...settings);
 }
 
 const watchStatus = {
@@ -323,9 +365,7 @@ function helperRow(state, helper) {
 }
 
 function watches(state) {
-  const quiet = el("div");
-  void quietSection().then(section => section && quiet.replaceWith(section));
-  const list = el("section", "", el("h2", "", t("Watches", "Obserwowane")), quiet, ...notifications(state),
+  const list = el("section", "", el("h2", "", t("Watches", "Obserwowane")), ...notifications(state),
     ...reminderRows(state.reminders ?? []));
   if (state.feeds.length && !state.watches.length) list.append(el("p", "muted", t("To watch a release, choose the bell below a message.", "Aby obserwować wydanie, wybierz dzwonek pod wiadomością.")));
   for (const watch of state.watches) {
@@ -353,6 +393,9 @@ function watches(state) {
         ? t("Using saved comparison ", "Zapisane porównanie ") + version.slice(0, 8) + "." : t("Using the built-in comparison.", "Wbudowane porównanie.")),
       button(enabled ? t("Disable saved comparison", "Wyłącz zapisane porównanie") : t("Enable saved comparison", "Włącz zapisane porównanie"), () => request("helper", { enabled: !enabled }), "secondary"));
   }
+  const settings = el("div");
+  void settingsSections().then(sections => settings.replaceWith(...sections));
+  list.append(settings);
   return list;
 }
 

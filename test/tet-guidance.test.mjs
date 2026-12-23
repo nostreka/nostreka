@@ -45,7 +45,7 @@ test("Tet previews the next instruction and reads the selected skill only on dem
   } };
   const lib = { spaces: () => [{ id: "work", name: "Work" }], spaceOf: () => "work" };
   const calls = [];
-  const agent = createAssistant(db, { home, hosts: new Map([["home", home]]), lib, config: {}, changed() {}, work: { list: () => [] },
+  const agent = createAssistant(db, { home, hosts: new Map([["home", home]]), lib, config: { allowBackgroundInference: false }, changed() {}, work: { list: () => [] },
     conversation: { contact: () => ref }, call: async (...args) => { calls.push(args.slice(0, 3)); return {}; } });
   agent.attach({ feeds: [], list: async () => [] });
   t.after(async () => { await agent.close(); db.close(); });

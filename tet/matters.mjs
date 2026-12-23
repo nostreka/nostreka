@@ -13,6 +13,7 @@ const jobInterval = 3000;
 const iso = when => new Date(when).toISOString();
 const hash = data => createHash("sha256").update(JSON.stringify(data)).digest("hex");
 const unknown = "Tet could not verify this check. Delivery may be delayed.";
+const workOff = "Background work is off. The person can turn it on under Watches.";
 const checkable = row => !["conversation", "source", "heartbeat"].includes(row.kind);
 const period = 120 * minute;
 // Private background checks in any 24 hours, over all Spaces.
@@ -183,7 +184,7 @@ function recentEntries(entries, budget, compact) {
 }
 
 export function createMatters(db, {
-  home, quietHours, allowBackgroundInference, integrations, updateWake, changed, initiativeSpaces = [], lookup, taskReviews,
+  home, quietHours, backgroundWork, integrations, updateWake, changed, initiativeSpaces = [], lookup, taskReviews,
   recent, settings, jobResult, respondJob, jobInSpace, recoverJob, taskHost, taskBrief, startTask, control, deliver, storeFiles, forgetFiles, startEvent, eventResult, allowed, readable, contact, dormant = () => false, now = Date.now,
   supports = () => true,
 }) {
@@ -861,7 +862,7 @@ export function createMatters(db, {
       data = scheduleReminder(data, now(), quietHours);
       due = Date.parse(data.at);
     } else if (kind === "monitor") {
-      if (!allowBackgroundInference) fail(403, "Background inference is disabled.");
+      if (!backgroundWork.enabled) fail(403, workOff);
       due += data.everyMinutes * minute;
       if (!(due < Date.parse(data.until))) fail(400, "The watch would expire before its first check.");
       const initial = await integrations.read(spaceId, data.integration, data.tool, data.args, signal);
@@ -958,7 +959,7 @@ export function createMatters(db, {
     if ((editing || action === "resume") && !await allowed(s, JSON.parse(row.origin))) fail(403, "Source unavailable.");
     if (action === "resume" && row.kind === "monitor") {
       const { integration, revision, until } = JSON.parse(row.data);
-      if (!allowBackgroundInference || sourceFor(s, integration)?.revision !== revision || Date.parse(until) <= now()) {
+      if (sourceFor(s, integration)?.revision !== revision || Date.parse(until) <= now()) {
         fail(409, "Check the source and agree on a new watch.");
       }
     }
@@ -991,9 +992,9 @@ export function createMatters(db, {
 
   // An owner message replaces the previous quiet-period check. Imported
   // messages and merely opening a conversation never reach this entry point.
-  const enabled = s => allowBackgroundInference === true && spaces.has(s);
-  const initiative = s => enabled(s) &&
-    !sql.get`SELECT 1 FROM tet_paused WHERE spaceId=${s}`;
+  const enabled = s => backgroundWork.enabled && spaces.has(s);
+  const paused = s => !!sql.get`SELECT 1 FROM tet_paused WHERE spaceId=${s}`;
+  const initiative = s => enabled(s) && !paused(s);
 
   const quietEnd = at => occurrence({ days: [1, 2, 3, 4, 5, 6, 7], time: quietHours.end, timeZone: quietHours.timeZone }, at);
   // The observers whose changes an idea came from. Ideas queued before one check could cover several name just one.
@@ -1154,10 +1155,12 @@ export function createMatters(db, {
         sql.run`UPDATE tet_matters SET status='paused',revision=revision+1
           WHERE spaceId=${s} AND kind IN ('source','conversation','heartbeat')`;
       } else {
-        if (!enabled(s)) fail(403, "Background inference is disabled here.");
+        if (!backgroundWork.enabled) fail(403, workOff);
+        if (!spaces.has(s)) fail(403, "Ideas are not available in this Space.");
         sql.run`UPDATE tet_matters SET checkpoint='null',nextCheck=${now()},revision=revision+1
           WHERE spaceId=${s} AND kind='source'`;
-        observe(s, origin);
+        // Without a conversation yet, the first message starts the checks.
+        if (origin) observe(s, origin);
         if (sql.run`DELETE FROM tet_paused WHERE spaceId=${s}`.changes) {
           // Start the next excerpt at resume, leaving the paused exchange out.
           sql.run`UPDATE tet_matters SET checkpoint=${JSON.stringify(now())} WHERE spaceId=${s} AND kind='conversation'`;
@@ -1167,6 +1170,13 @@ export function createMatters(db, {
     await updateWake();
     return { enabled: initiative(s) };
   }
+
+  // One switch over the same pauses the person sets by asking Tet. A home whose operator chose no Spaces has none.
+  async function setIdeas(on) {
+    if (typeof on !== "boolean") fail(400, "Turn ideas on or off.");
+    for (const s of spaces.keys()) if (paused(s) === on) await setInitiative(s, contact(), on ? "resume" : "pause");
+  }
+  const ideasOn = () => spaces.size ? ![...spaces.keys()].every(paused) : undefined;
 
   // The next wake is unconfirmed. Only work that is already due is late because of it.
   function unavailable() {
@@ -1462,7 +1472,8 @@ export function createMatters(db, {
       changed();
       return true;
     }
-    if (!allowBackgroundInference) return advance(row, "paused");
+    // An agreed check goes on within the hour after the person switches background work back on.
+    if (!backgroundWork.enabled) return advance(row, "active", Math.min(data.everyMinutes, 60) * minute, previous, workOff);
     if (kind === "monitor" && sourceFor(s, data.integration)?.revision !== data.revision) {
       return advance(row, "paused", 0, previous, unknown);
     }
@@ -1741,7 +1752,7 @@ export function createMatters(db, {
     if (added(data) && data.work) return { space: row.spaceId, ref: data.work.ref };
   }
 
-  return { list, reminders, add, launch, adopt, agentMatter, threadMatters, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, ideas,
+  return { list, reminders, add, launch, adopt, agentMatter, threadMatters, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, setIdeas, ideasOn, ideas,
     onCard, contactWork, labelHelpers,
     cardStates(since = 0) {
       const result = [];

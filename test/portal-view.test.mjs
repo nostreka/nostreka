@@ -642,7 +642,7 @@ test("the owner sees only current memory and a per-Space record of visited IDs",
   lib.importConversation({ source: "chatgpt", environmentId: "home", threadId: "shop", title: "Meble",
     messages: [{ role: "user", author: "You", id: "original", text, createdAt: "2026-04-04T11:00:00Z" }] }, { spaceId: space.id });
   const ideas = createIdeas(home.db, Date.now);
-  const pages = createPages(home.db, { lib, enabled: true, hosts: new Map(), changed() {}, now: Date.now, ideas: () => ideas,
+  const pages = createPages(home.db, { lib, backgroundWork: { enabled: true }, hosts: new Map(), changed() {}, now: Date.now, ideas: () => ideas,
     home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } },
       client: { rpc: async () => ({ output: { remove: [], add: [{ page: "about", text, tentative: false, asked: false, evidence: [1] }] } }) } } });
   await pages.sync();
@@ -661,6 +661,42 @@ test("the owner sees only current memory and a per-Space record of visited IDs",
   assert.deepEqual((await home.call("memoryPages", space.id, {}, t.signal, true)).claims, []);
 });
 
+// Turning memory back on must not read what the person wrote while it was off, and Tet must not see the pages meanwhile.
+test("memory switched off hides the pages from Tet and never reads what was said meanwhile", async t => {
+  const { home } = guidanceHome(t);
+  const lib = createLibrary(home.db);
+  let now = Date.parse("2026-04-04T11:00:00Z");
+  const say = text => lib.importConversation({ source: "chatgpt", environmentId: "home", threadId: text, title: text,
+    messages: [{ role: "user", author: "You", id: text, text, createdAt: new Date(now).toISOString() }] });
+  const read = [];
+  const ideas = createIdeas(home.db, () => now);
+  const pages = createPages(home.db, { lib, backgroundWork: { enabled: true }, hosts: new Map(), changed() {}, invalidateSession() {},
+    now: () => now, ideas: () => ideas,
+    home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } }, client: { async rpc(_, { prompt }) {
+      const { records } = JSON.parse(prompt.split("\n").at(-1));
+      read.push(...records.map(record => record.data));
+      return { output: { remove: [], add: records.map(({ number, data }) =>
+        ({ page: "about", text: data, tentative: false, asked: false, evidence: [number] })) } };
+    } } } });
+  t.after(() => pages.close());
+  say("before");
+  await pages.sync();
+  now += 60_000;
+  pages.set(false);
+  now += 60_000;
+  say("private");
+  await pages.sync();
+  assert.deepEqual(pages.view("personal").pages["O tobie"], []);
+  assert.deepEqual(pages.view("personal", { forOwner: true }).claims.map(claim => claim.text), ["before"]);
+  now += 60_000;
+  pages.set(true);
+  now += 60_000;
+  say("after");
+  await pages.sync();
+  assert.deepEqual(read, ["before", "after"]);
+  assert.deepEqual(pages.view("personal").pages["O tobie"], ["before", "after"]);
+});
+
 // Removing a Memory view entry quoted it into the chat and waited for the model, and a rebuild from the same message restored it.
 test("removing a memory entry applies at once, survives a rebuild from the same evidence and can be undone", async t => {
   const { home, tet } = guidanceHome(t);
@@ -671,7 +707,7 @@ test("removing a memory entry applies at once, survives a rebuild from the same 
   say("first", "Zapamiętaj, że podlewam pomidory we wtorki.");
   const ideas = createIdeas(home.db, Date.now);
   const inputs = [];
-  const pages = createPages(home.db, { lib, enabled: true, hosts: new Map(), changed() {}, now: Date.now, ideas: () => ideas,
+  const pages = createPages(home.db, { lib, backgroundWork: { enabled: true }, hosts: new Map(), changed() {}, now: Date.now, ideas: () => ideas,
     home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } }, client: { async rpc(_, { prompt }) {
       const input = JSON.parse(prompt.split("\n").at(-1));
       inputs.push(input);

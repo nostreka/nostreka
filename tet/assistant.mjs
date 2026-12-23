@@ -13,6 +13,7 @@ import { searchTerms } from "../client/search.mjs";
 import { readAttachment } from "../client/transcript.mjs";
 import { answerWork, workFile, workResult } from "./jobs.mjs";
 import { ownsThread } from "./lineage.mjs";
+import { createBackgroundWork } from "./background-work.mjs";
 import { createPages } from "./pages.mjs";
 import { createPeople } from "./people.mjs";
 import { agentThreads } from "./threads.mjs";
@@ -165,8 +166,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   sql.run`INSERT OR IGNORE INTO tet_installation VALUES (1,${randomBytes(32).toString("hex")})`;
   const { installationKey } = sql.get`SELECT installationKey FROM tet_installation`;
 
+  const backgroundWork = createBackgroundWork(db, config.allowBackgroundInference);
   const pages = createPages(db, { home, hosts, lib, conversation, timeZone, now, changed, invalidateSession,
-    enabled: config.allowBackgroundInference === true, ideas: () => matters.ideas, ideaReadable });
+    backgroundWork, ideas: () => matters.ideas, ideaReadable });
 
   const emptySession = () => ({
     lastSpaceId: null, invalidationDigest: null, readThreads: {},
@@ -779,7 +781,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     home, integrations, changed, deliver, storeFiles, startEvent, eventResult, allowed, jobResult, recent, quietHours,
     contact: () => conversation.contact(),
     forgetFiles: id => conversation.forgetFiles(resultPrefix(id)),
-    lookup, initiativeSpaces: config.initiativeSpaces, taskReviews, readable: ideaReadable, now,
+    lookup, initiativeSpaces: config.initiativeSpaces ?? [{ spaceId: "personal" }], taskReviews, readable: ideaReadable, now,
     async respondJob(s, { ref, messageId }, response, signal) {
       const target = { threadId: ref.threadId, messageId };
       return ref.environmentId === home.environmentId
@@ -793,7 +795,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     supports: id => id === home.environmentId || work.list().find(row => row.environmentId === id)?.result !== false,
     jobInSpace: (s, ref) => lib.spaceOf(ref) === s && spaceExists(s),
     dormant: s => !!lib.spaces().find(space => space.id === s)?.archived,
-    allowBackgroundInference: config.allowBackgroundInference === true,
+    backgroundWork,
     settings: s => ({ ...skills.snapshot(s).context, memory: pages.view(s).pages }), updateWake: () => watches.updateWake(),
   });
   const threads = agentThreads({ readers, work, lib, conversation, matters });
@@ -1834,6 +1836,19 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     },
     deliver, people, pages, prepare, shouldStartFresh, dispatchTurn, invalidateSession, recordReadThreads,
     background: { ...matters, ensureReleaseDestination, deliverRelease },
+    backgroundWork,
+    // The person's switches. Memory and ideas keep their own choice while background work is off.
+    async backgroundSettings({ work, memory, ideas }) {
+      if (work !== undefined) backgroundWork.set(work);
+      if (memory !== undefined) pages.set(memory);
+      if (ideas !== undefined) await matters.setIdeas(ideas);
+      if (work !== undefined || memory !== undefined || ideas !== undefined) {
+        void pages.sync();
+        await watches.updateWake();
+        changed?.();
+      }
+      return { work: backgroundWork.enabled, memory: pages.enabled, ideas: matters.ideasOn() };
+    },
     afterMessage(s, origin, text, correction) {
       matters.afterMessage(s, origin);
       pages.afterMessage(text, origin.messageId, correction);

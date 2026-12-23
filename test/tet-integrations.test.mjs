@@ -284,7 +284,7 @@ function conversationFixture(t, builtins = {}) {
     storeFile: (threadId, eventId, file) => stored.push({ threadId, eventId, ...file }),
   };
   const agent = createAssistant(db, { home, hosts: new Map([["home", home]]), lib, changed() {}, work: { list: () => [] }, conversation,
-    config: { integrations: [{ id: "house", name: "House", builtin: { kind: "fake" } }] }, builtins: { fake: module, ...builtins } });
+    config: { allowBackgroundInference: false, integrations: [{ id: "house", name: "House", builtin: { kind: "fake" } }] }, builtins: { fake: module, ...builtins } });
   agent.attach({ feeds: [], list: async () => [] });
   t.after(async () => { await agent.close(); db.close(); });
   async function turn(messageId) {

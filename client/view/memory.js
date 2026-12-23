@@ -143,8 +143,10 @@ export function showMemory() {
     }
     content.replaceChildren(section("about", t("About you", "O tobie")),
       section("current", t("What’s going on", "Co u ciebie")));
-    if (!result.canCorrect) content.append(el("small", "",
-      t("Memory updates are off here.", "Aktualizacje pamięci są tu wyłączone.")));
+    if (!result.canCorrect) content.append(el("small", "", result.enabled === false
+      ? t("Memory is off, so Tet doesn’t use these entries. Turn it on under Watches.",
+        "Pamięć jest wyłączona, więc Tet nie korzysta z tych wpisów. Włączysz ją w Obserwowanych.")
+      : t("Memory updates are off here.", "Aktualizacje pamięci są tu wyłączone.")));
   }
   refreshMemory = async () => {
     const current = ++requestId;

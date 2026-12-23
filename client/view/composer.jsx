@@ -290,6 +290,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
     try {
       flushDraft();
       await request("send", payload);
+      setWithdrawn(null);
       setVersion(v => v + 1);
       setDraft(current => current === draft ? { text: "" } : current);
       setInclude(false);

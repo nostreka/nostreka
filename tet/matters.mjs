@@ -1837,19 +1837,6 @@ export function createMatters(db, {
     (data->>'$.work.ref.environmentId'=${environmentId} AND data->>'$.work.ref.threadId'=${threadId}) OR
     (data->>'$.reservedRef.environmentId'=${environmentId} AND data->>'$.reservedRef.threadId'=${threadId}))`;
 
-  // Work Tet runs in a thread goes along when the person moves that thread.
-  function moveWork({ environmentId, threadId }, to) {
-    sql.run`UPDATE tet_matters SET spaceId=${to} WHERE kind='job' AND (
-      (data->>'$.work.ref.environmentId'=${environmentId} AND data->>'$.work.ref.threadId'=${threadId}) OR
-      (data->>'$.reservedRef.environmentId'=${environmentId} AND data->>'$.reservedRef.threadId'=${threadId}))`;
-  }
-
-  // Once a project joins a Space, its threads live there, and so do the work and the reminders agreed in it.
-  function joinSpaces() {
-    db.exec(`UPDATE tet_matters SET spaceId=p.parentId FROM lib_spaces p
-      WHERE p.id=tet_matters.spaceId AND p.parentId IS NOT NULL AND kind IN ('job','reminder')`);
-  }
-
   function agentMatter(id) {
     const row = get(id);
     if (row?.kind !== "job") return;
@@ -1857,7 +1844,7 @@ export function createMatters(db, {
     if (added(data) && data.work) return { space: row.spaceId, ref: data.work.ref };
   }
 
-  return { list, reminders, monitors, add, launch, adopt, agentMatter, threadMatters, adopts, holds, joinSpaces, moveWork, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, setIdeas, ideasOn, ideas,
+  return { list, reminders, monitors, add, launch, adopt, agentMatter, threadMatters, adopts, holds, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, setIdeas, ideasOn, ideas,
     onCard, contactWork, labelHelpers,
     cardStates(since = 0) {
       const result = [];

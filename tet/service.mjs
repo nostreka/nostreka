@@ -263,7 +263,6 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed });
   const helpers = createDynamicHelpers(db, { home, lib, projectDocumentOp, changed });
   assistant = createAssistant(db, { home, hosts, readers, lib, helpers, catalog, conversation, memory, work, config, quietHours, setQuietHours, changed, call, control, tasks, homeDir: config.homeDir ?? dirname(path) });
-  assistant.background.joinSpaces();
   updates = createUpdateMonitor(db, {
     home,
     work,
@@ -546,13 +545,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       projectRenames++;
       void discoverProjects();
     }
-    return describeSpace(updateSpace(row.id, { description, archived, parentId, ...(renamed && { name }) }));
-  }
-
-  function updateSpace(id, changes) {
-    const space = lib.updateSpace(id, changes);
-    if (space.parentId) assistant.background.joinSpaces();
-    return space;
+    return describeSpace(lib.updateSpace(row.id, { description, archived, parentId, ...(renamed && { name }) }));
   }
 
   async function createSpace(p) {
@@ -650,7 +643,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
   }
 
   // A thread's own requests. From a project's page they belong to the Space that holds it.
-  const THREAD_METHODS = new Set(["reserve", "preparePost", "postOutcome", "sendTet", "continueArchive", "startWork", "steerWork", "stopWork"]);
+  const THREAD_METHODS = new Set(["reserve", "preparePost", "postOutcome", "sendTet", "continueArchive", "startWork"]);
 
   async function call(method, s, p, signal, ownerRequest = false) {
     signal.throwIfAborted();
@@ -1117,7 +1110,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       case "openFile": return catalog.file(s, p.ref);
       case "openSaved": return catalog.document(s, p.id, p.versionId);
       case "createSpace": return modified(await createSpace(p));
-      case "editSpace": return modified(updateSpace(p.id, p));
+      case "editSpace": return modified(lib.updateSpace(p.id, p));
       case "deleteSpace": return modified(lib.deleteSpace(p.id));
       case "readNotification": return watches.readNotification(p.id, s);
       case "pause": case "resume": case "cancel": return watches[method](p.id, s);
@@ -1204,10 +1197,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           fail(409, "A Tet conversation cannot be moved between Spaces.");
         }
         const plan = await catalog.move(s, p, method === "move");
-        if (method === "move") {
-          assistant.background.moveWork(lib.continuation(p.ref) ?? p.ref, lib.spaceOf(p.ref));
-          assistant.invalidateSession();
-        }
+        if (method === "move") assistant.invalidateSession();
         return method === "move" ? modified(plan) : plan;
       }
       case "watch": return watches.create({ spaceId: s, ref: p.ref, feedId: p.feedId,

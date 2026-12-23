@@ -81,7 +81,7 @@ test("a thread Tet looks after keeps its Space and its matter", async () => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000), lib = createLibrary(db);
   const matters = createMatters(db, { home: { ready: true }, changed() {}, now: () => 0, updateWake: () => new Date(60000).toISOString(), allowed: () => true,
-    recent: () => ({}), jobResult: () => ({ status: "idle" }), jobInSpace: (s, ref) => lib.spaceOf(ref) === s, keep: lib.keep });
+    recent: () => ({}), jobResult: () => ({ status: "idle" }), jobInSpace: lib.canRead, keep: lib.keep });
   const adopt = (ref, register = () => ({ title: "Plan", agent: "Codex", messageId: null })) =>
     matters.adopt(lib.spaceOf(ref), { messageId: "asked" }, ref, "Worker", false, signal, register);
   const [work, home] = ["Work", "Home"].map(name => lib.createSpace({ name }));
@@ -91,15 +91,16 @@ test("a thread Tet looks after keeps its Space and its matter", async () => {
   const { id } = await adopt(thread("plan"));
   for (const { id: parentId } of [work, home]) {
     lib.updateSpace("kata-shop", { parentId });
-    matters.joinSpaces();
     assert.equal(lib.spaceOf(thread("plan")), work.id);
-    assert.equal(matters.read(work.id, id).id, id);
+    assert.equal(matters.read("kata-shop", id).id, id);
   }
-  // The person moves the thread itself. Tet's work goes along.
-  lib.move(thread("plan"), home.id, { commit: true });
-  assert.throws(() => matters.read(work.id, id), { status: 404 });
-  matters.moveWork(thread("plan"), home.id);
-  assert.equal(matters.read(home.id, id).id, id);
+  // The person moves the thread itself. Tet goes on where the matter's Space can see it.
+  const hidden = lib.createSpace({ name: "Hidden", visibleToOthers: false });
+  for (const [to, reachable] of [["personal", true], [hidden.id, false], [home.id, true]]) {
+    lib.move(thread("plan"), to, { commit: true });
+    if (reachable) assert.equal(matters.read("kata-shop", id).id, id);
+    else assert.throws(() => matters.read("kata-shop", id), { status: 404 });
+  }
   // The archived part of a conversation goes wherever the live part goes.
   const archived = { source: "backup", environmentId: "work", threadId: "before" };
   lib.place(thread("live"), "kata-shop");

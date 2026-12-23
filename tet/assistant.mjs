@@ -821,7 +821,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       call("startWork", s, { targetEnvironmentId: environmentId, text, files: [], commandId, requireResult: true, onReserved }, signal),
     // A work host known to predate matters cannot take a write. One not seen yet may still be current.
     supports: id => id === home.environmentId || work.list().find(row => row.environmentId === id)?.result !== false,
-    jobInSpace: (s, ref) => lib.spaceOf(ref) === s && spaceExists(s), keep: lib.keep,
+    // A matter stays where it was agreed. Its thread may move on to any Space that one can see.
+    jobInSpace: (s, ref) => spaceExists(s) && lib.canRead(s, ref), keep: lib.keep,
     dormant: s => !!lib.spaces().find(space => space.id === s)?.archived,
     backgroundWork,
     settings: s => ({ ...skills.snapshot(s).context, memory: pages.view(s).pages }), updateWake: () => watches.updateWake(),
@@ -1162,7 +1163,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   function visible(s, ref, item, open = matters.list(s)) {
     if (item.source !== "seszat") return true;
     return same(item, ref) || turns.get(ref.messageId)?.visible.some(other => same(item, other)) ||
-      open.some(matter => matter.work && same(matter.work.ref, item) && lib.spaceOf(item) === s);
+      open.some(matter => matter.work && same(matter.work.ref, item) && lib.canRead(s, item));
   }
 
   async function perform(s, ref, words, name, args, id, signal, attachments = [], event, matterSpace = s, sending) {

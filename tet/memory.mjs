@@ -541,7 +541,7 @@ export function createMemory({ lib, hosts, home, embeddings }) {
     async function run(prompt, outputSchema) {
       authorized();
       try {
-        const result = await toolFree(home, prompt, outputSchema, signal);
+        const result = await toolFree(home, 'history', prompt, outputSchema, signal);
         authorized();
         return result;
       } catch (error) {

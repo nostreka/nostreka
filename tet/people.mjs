@@ -48,7 +48,7 @@ export function createPeople(db, { home, memory, conversation, deliver, guidance
       // object, transcripts, citations, model errors or an executable command.
       const { answer, gaps } = await memory.ask("personal", row.question, { signal });
       if (!live()) return;
-      const decision = await temporary(home, `You are Tet answering another person’s Tet from your owner’s Personal context.
+      const decision = await temporary(home, "people", `You are Tet answering another person’s Tet from your owner’s Personal context.
 Answer the question directly in its language. Say when you do not know. Never disclose secrets, transcripts,
 history listings or source references. Decline an intrusive question or consult your owner if necessary.
 For any requested action on your owner’s side, set needsOwner to true. When needsOwner is true, use answer

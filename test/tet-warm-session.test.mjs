@@ -9,6 +9,7 @@ import { createConversations } from "../build/seszat/tet/conversations.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { createTetModel } from "../build/seszat/tet/model.mjs";
 import { authorizeCheck } from "../build/seszat/tet/skills.mjs";
+import { createUsage } from "../build/seszat/tet/usage.mjs";
 
 function makeHarness(db, {
   clock = () => Date.parse("2026-12-18T14:25:42Z"),
@@ -28,7 +29,7 @@ function makeHarness(db, {
   const messages = new Map();
   const home = {
     environmentId: "home", ready: true, generation: 1,
-    model: { async current() {} }, config: { environment: { capabilities: { threadModelRouting: true, ephemeralGeneration: true } } },
+    model: { async current() {} }, usage: { add() {} }, config: { environment: { capabilities: { threadModelRouting: true, ephemeralGeneration: true } } },
     client: {
       applicationAgents: { register(options, cb) { registeredOptions = options; invoke = cb; return { bind() {}, close() {}, ...registration }; } },
       threads: {
@@ -367,6 +368,23 @@ test("one chosen model runs everything Tet does", async t => {
   providers.pop();
   await assert.rejects(submit("Bez Claude"), { status: 409, message: /opus, is not available.*Settings/ });
   assert.equal((await createTetModel(db, h.home).settings()).available, false);
+});
+
+// A run whose provider reports no usage must stay visible as uncounted, and work without a person must not count as conversation.
+test("token usage separates purposes and never shows an unmeasured run as free", async () => {
+  using db = new DatabaseSync(":memory:");
+  const at = "2026-12-23T10:00:00Z", modelSelection = { instanceId: "codex", model: "gpt" };
+  const turn = (nodeId, completedAt, turnTokenUsage) => ({ nodeId, completedAt, turnTokenUsage });
+  const usage = createUsage(db, { client: { threads: { get: async () => ({
+    runs: [{ rootNodeId: "a", modelSelection }, { rootNodeId: "b", modelSelection, applicationEvent: { kind: "idea" } }, { rootNodeId: "old", modelSelection }],
+    providerTurns: [turn("a", at, { inputTokens: 100, cachedInputTokens: 60, outputTokens: 5, otherUsage: { inputTokens: 10, outputTokens: 1 } }),
+      turn("b", at, { usageStatus: "unavailable" }), turn("old", "2026-12-01T10:00:00Z", { inputTokens: 999, outputTokens: 9 })],
+  }) } } }, { timeZone: "Europe/Warsaw", now: () => Date.parse(at) });
+  usage.add("memory", { modelSelection, usage: { uncachedInputTokens: 7, cachedInputTokens: 3, cacheCreationTokens: 2, outputTokens: 4 } });
+  usage.add("memory", { modelSelection });
+  const row = (purpose, runs, uncounted, input, cached, output) => ({ purpose, model: "gpt", runs, uncounted, input, cached, output });
+  assert.deepEqual((await usage.view(7, "tet")).rows,
+    [row("conversation", 1, 0, 110, 60, 6), row("memory", 2, 1, 12, 3, 4), row("events", 1, 1, 0, 0, 0)]);
 });
 
 // A full current page must not swallow an application event or a matter update during warm delivery, and a page of asked

@@ -55,7 +55,7 @@ test("person questions survive offline delivery and actions wait for a local rep
     return { events, get app() { return person; }, async start() {
       await person?.close();
       person = createPeople(db, {
-        home: { ready: true, model: { async current() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } },
+        home: { ready: true, model: { async current() {} }, usage: { add() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } },
           client: { rpc: async (method, { prompt }) => {
             assert.equal(method, "server.runEphemeral");
             assert.ok(prompt.includes("local context") && !prompt.includes("secret citation"));

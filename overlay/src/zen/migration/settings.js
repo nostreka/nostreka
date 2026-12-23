@@ -2871,7 +2871,7 @@ window.addEventListener("DOMContentLoaded", () => {
     const call = params => Hosts.broker("tetModel", { ...access, params });
     const [settings, { tetModel }] = await Promise.all([call({}).catch(() => null), import("./tet-model.js")]);
     if (!settings?.providers || read !== modelRead || controller.signal.aborted) return;
-    get("tetModel").replaceChildren(tetModel(settings, choice => call({ choice })));
+    get("tetModel").replaceChildren(tetModel(settings, call));
   }
 
   let pendingDraft, expandedScope, openTiers;

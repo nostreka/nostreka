@@ -355,7 +355,7 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
           ...(batch[i].review && { review: true }) };
       }),
     };
-    const { remove, add } = await temporary(home, instructions, input, edits, stop.signal).catch(error => {
+    const { remove, add } = await temporary(home, "memory", instructions, input, edits, stop.signal).catch(error => {
       throw error?.name === "ZodError" ? failure("invalid answer", true) : error;
     });
     await prune(batch.map(row => row.source));

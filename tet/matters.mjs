@@ -13,7 +13,7 @@ const jobInterval = 3000;
 const iso = when => new Date(when).toISOString();
 const hash = data => createHash("sha256").update(JSON.stringify(data)).digest("hex");
 const unknown = "Tet could not verify this check. Delivery may be delayed.";
-const workOff = "Background work is off. The person can turn it on under Watches.";
+const workOff = "Background work is off. The person can turn it on in the desktop app in Settings → Tet, on the web under Watches, on the phone under Reminders.";
 // A monitor without an end runs until the person cancels it.
 const ended = ({ until }, at) => !!until && Date.parse(until) <= at;
 const checkable = row => !["conversation", "source", "heartbeat"].includes(row.kind);

@@ -540,6 +540,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
         if (!catalog) fail(503, "Tet is offline.");
       }
     },
+    refreshHome: () => app.refresh(),
     navigation: () => ({ ...navigation(), revision }),
     revoke(id) { for (const v of views.values()) if (v.client.id === id) close(v); },
     dispose({ revoked = false } = {}) {

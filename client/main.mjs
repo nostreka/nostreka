@@ -247,8 +247,8 @@ async function command(method, args, transfer) {
     case "routingSettings":
     case "updateModelRouting":
     case "resetModelRouting":
-    case "tetModel": {
-      if (method === "integrations" || method === "tetModel" || args.homeEnvironmentId) {
+    case "tetModel": case "backgroundSettings": case "quietHours": case "memoryPages": {
+      if (args.homeEnvironmentId || !["routingSettings", "updateModelRouting", "resetModelRouting"].includes(method)) {
         if (managed || (args.remote ? !updateRoutes.routingAllowed(args.homeEnvironmentId) :
             !localOwner(pool.hosts.get(args.homeEnvironmentId), true))) fail(403, "Routing access unavailable.");
         return app.routingSettings(method, args);

@@ -64,7 +64,8 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
     state.running ? t("Working…", "Pracuję…") : t("Available", "Dostępny") : [source || host,
     details && state.readOnly && state.model,
     state.archived && t("Archived", "Archiwum")].filter(Boolean).join(" · ");
-  const space = !tet && state.libraryAvailable && onlySpaces(state.spaces).filter(s => !s.archived).length > 1 && currentSpace(state);
+  const space = !tet && (state.libraryAvailable || !!state.spaceMove) &&
+    onlySpaces(state.spaceMove?.spaces ?? state.spaces).filter(s => !s.archived).length > 1 && currentSpace(state);
   const busy = state.running || state.requests.length > 0;
   const attention = state.threadTabs?.some(tab => tab.attention) &&
     <span className="tab-attention" aria-label={t("Waiting for you", "Czeka na Ciebie")} />;

@@ -107,8 +107,8 @@ export function createCatalog(lib, hosts, readers = hosts) {
       // Only the home knows a thread's Space, so it moves one even while that computer is away.
       const host = readers.get(live.environmentId);
       if (host?.ready) {
-        const thread = (await listThreads(host)).find(row => row.id === live.threadId);
-        if (busy(available(thread))) fail(409, "Wait for the conversation to finish before moving it.");
+        const thread = available((await listThreads(host)).find(row => row.id === live.threadId));
+        if (thread.busy ?? busy(thread)) fail(409, "Wait for the conversation to finish before moving it.");
       }
       return reviewMove(spaceId, ref, to, preview, commit);
     }

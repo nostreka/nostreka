@@ -1079,7 +1079,10 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
           WHERE spaceId IN (SELECT source FROM lib_access WHERE reader=${from})
           AND spaceId NOT IN (SELECT source FROM lib_access WHERE reader=${to}) ORDER BY seq`) {
           const { id, name, fileRef, statement, refs = [] } = JSON.parse(row.data);
-          if ([fileRef, statement?.ref, ...refs].some(link => link && moving.has(json(sourceThread(threadRef(link)))))) {
+          if ([fileRef, statement?.ref, ...refs].some(link => {
+            const at = link && threadRef(link), root = at && sourceThread(at);
+            return at && moving.has(json(root === undefined ? at : root));
+          })) {
             unavailable.set(id, { id, name });
           }
         }

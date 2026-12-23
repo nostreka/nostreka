@@ -5,7 +5,7 @@ import { PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile } from "@seszat/contracts"
 import { publishRouting, routingCatalog, routingDocument, routingSnapshot } from "../client/model-routing.mjs";
 import { outgoing, pendingRequests } from "../client/transcript.mjs";
 import { receiveFiles, sendFile } from "../shared/remote.mjs";
-import { fail, granted, liveRef, send } from "../shared/seszat.mjs";
+import { busy, fail, granted, liveRef, send } from "../shared/seszat.mjs";
 import { readBackup } from "../tet/backup-read.mjs";
 import { listed, listThreads, ownsThread } from "../tet/lineage.mjs";
 import {
@@ -119,12 +119,13 @@ async function readHistory(host, action, { threadId, messageId, query, threadIds
   let result;
   if (action === "historyThreads") {
     result = (await listThreads(host)).map(({ id, title, createdAt, updatedAt, archivedAt, itemCount, lineage, delegatedFrom,
-      applicationAgent, activeRunId, status, pendingRuntimeRequest, handoff, linkOrigin }) => ({
+      applicationAgent, activeRunId, status, pendingRuntimeRequest, pendingBackgroundTasks, handoff, linkOrigin }) => ({
       // Tet can settle a reserved move from its regular owner history read. Never send the continuation prompt.
       handoff: handoff ? { state: handoff.state, environmentId: handoff.environmentId, handoffId: handoff.handoffId, threadId: handoff.threadId } : null,
       ...(linkOrigin && id.startsWith("thread:import:") && { arrived: true }),
       id, title, createdAt, updatedAt, archivedAt, itemCount, applicationAgent: !!applicationAgent,
       activeRunId, status, pendingRuntimeRequest: !!pendingRuntimeRequest,
+      busy: busy({ activeRunId, pendingRuntimeRequest, pendingBackgroundTasks }),
       lineage: lineage && { relationshipToParent: lineage.relationshipToParent, parentThreadId: lineage.parentThreadId,
         sideChat: !!lineage.sideChat, workflowStep: !!lineage.workflowStep },
       delegatedFrom: delegatedFrom && { environmentId: delegatedFrom.environmentId, threadId: delegatedFrom.threadId },

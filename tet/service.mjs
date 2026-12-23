@@ -1204,7 +1204,10 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           fail(409, "A Tet conversation cannot be moved between Spaces.");
         }
         const plan = await catalog.move(s, p, method === "move");
-        if (method === "move") assistant.invalidateSession();
+        if (method === "move") {
+          assistant.background.moveWork(lib.continuation(p.ref) ?? p.ref, lib.spaceOf(p.ref));
+          assistant.invalidateSession();
+        }
         return method === "move" ? modified(plan) : plan;
       }
       case "watch": return watches.create({ spaceId: s, ref: p.ref, feedId: p.feedId,

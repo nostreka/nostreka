@@ -19,11 +19,12 @@ export function showNotifications(section) {
   for (const [kind, name] of notificationKinds(t)) {
     const box = make("input");
     box.type = "checkbox";
+    box.setAttribute("role", "switch");
     box.checked = notificationEnabled(kind);
     box.addEventListener("change", () => enableNotification(kind, box.checked));
     const label = make("label");
-    label.className = "choice";
-    label.append(box, make("span", name));
+    label.className = "choice role-switch";
+    label.append(make("span", name), box);
     section.append(label);
   }
 }

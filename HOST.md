@@ -1,6 +1,6 @@
 # Conversation hosts
 
-Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.42](https://github.com/nostreka/seszat/releases/tag/v1.2.42) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
+Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.43](https://github.com/nostreka/seszat/releases/tag/v1.2.43) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
 
 Closing the browser disconnects the client. Jobs can continue on the host. Ordinary browsing needs neither a host nor an AI account.
 
@@ -378,11 +378,11 @@ The bundled host hides the private context attached to older Tet messages from c
 
 Configure providers on the Seszat host for the person using it. Connect sign-in grants no model subscription. With Codex CLI, `codex login` can enable conversation. History, Search history, files, saved guidance and existing helpers remain available without a text generator. With access to schedules, Tet can still deliver saved reminders and release watches, and helper activity keeps updating, without calling a model.
 
-**Seszat 1.2.13 accepts only stable Codex CLI versions 0.177.4–0.177.x for Tet conversations.** With 0.178.0, Seszat refuses to start the isolated turn. Check the executable the host uses with `codex --version` or `/path/to/codex --version`. To keep a newer system CLI for coding, set `config.binaryPath` on a dedicated Tet instance to a separate compatible executable.
+**Tet needs Codex CLI 0.177.4 or newer.** With an older version Tet says which one to update to before it sends your message. Check the executable the host uses with `codex --version`.
 
 Tet needs a clean Codex profile with the official model catalog and instructions. If your usual CLI and profile meet both requirements, you can keep using them. If Codex loads an `AGENTS.md` file, the host refuses to start the Tet turn. To keep your coding instructions, reserve a separate Codex instance for Tet.
 
-Create a separate, writable `CODEX_HOME` directory for the instance, or use an existing clean one. Sign in there if your provider requires it. While the host is stopped, add this entry inside `providerInstances` in the engine's local `userdata/settings.json`. Replace both example paths with absolute paths on that host. `binaryPath` points to the executable and `homePath` to the separate profile. Omit `binaryPath` if the service already finds a compatible `codex` on its `PATH`.
+Create a separate, writable `CODEX_HOME` directory for the instance, or use an existing clean one. Sign in there if your provider requires it. While the host is stopped, add this entry inside `providerInstances` in the engine's local `userdata/settings.json`. Replace the example path with the absolute path of the separate profile. Add `config.binaryPath` only if the service does not find a suitable `codex` on its `PATH`.
 
 ```json
 {
@@ -392,7 +392,6 @@ Create a separate, writable `CODEX_HOME` directory for the instance, or use an e
     "enabled": true,
     "config": {
       "setupMode": "existing",
-      "binaryPath": "/path/to/codex-0.177.4/bin/codex",
       "homePath": "/path/to/tet-codex"
     }
   }

@@ -94,7 +94,11 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     : null;
   gitSources?.start();
   const timeZone = config.timeZone ?? config.quietHours?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const integrations = createIntegrations(config.integrations, { db, now, timeZone, changed, ...(builtins && { builtins }) });
+  const integrations = createIntegrations(config.integrations, { db, now, timeZone, changed, ...(builtins && { builtins }),
+    seesPersonal(id) {
+      const spaces = lib.spaces(), space = spaces.find(row => row.id === id), personal = spaces.find(row => row.id === "personal");
+      return !!space && !!personal && sees(space, personal);
+    } });
   const kata = tasks ? createKata(tasks) : null;
   const taskReviews = kata && createTaskReviews(db, { home, kata, spaces: lib.spaces, changed });
   const localTime = new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "full", timeStyle: "long" });
@@ -1180,6 +1184,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         return matters.adopt(space, origin, thread, subject.name, args.tell, signal, () => {
           checkLatest(ref);
           if (!lib.canRead(s, thread) || lib.spaceOf(thread) !== space) fail(403, "Agent thread unavailable.");
+          lib.keep(thread);
           return thread.environmentId === home.environmentId ? conversation.adopt(space, thread, commandId, signal) :
             work.call(thread.environmentId, "adopt", { space, threadId: thread.threadId, commandId }, signal);
         });

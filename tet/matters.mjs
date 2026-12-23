@@ -1817,6 +1817,11 @@ export function createMatters(db, {
     }));
   }
 
+  // Whether Tet runs a matter in this thread, from the moment the host reserves it.
+  const holds = ({ environmentId, threadId }) => !!sql.get`SELECT 1 FROM tet_matters WHERE kind='job' AND (
+    (data->>'$.work.ref.environmentId'=${environmentId} AND data->>'$.work.ref.threadId'=${threadId}) OR
+    (data->>'$.reservedRef.environmentId'=${environmentId} AND data->>'$.reservedRef.threadId'=${threadId}))`;
+
   function agentMatter(id) {
     const row = get(id);
     if (row?.kind !== "job") return;
@@ -1824,7 +1829,7 @@ export function createMatters(db, {
     if (added(data) && data.work) return { space: row.spaceId, ref: data.work.ref };
   }
 
-  return { list, reminders, monitors, add, launch, adopt, agentMatter, threadMatters, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, setIdeas, ideasOn, ideas,
+  return { list, reminders, monitors, add, launch, adopt, agentMatter, threadMatters, holds, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, setIdeas, ideasOn, ideas,
     onCard, contactWork, labelHelpers,
     cardStates(since = 0) {
       const result = [];

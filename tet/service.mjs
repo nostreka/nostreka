@@ -614,13 +614,19 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         !repositories.every(short)) fail(400, "Invalid thread.");
     const ref = liveRef(environmentId, threadId);
     // Tet's own conversation and the matters it runs stay in the Space where they were agreed.
-    if (!assistant.kata || conversation.isContact(ref) || assistant.background.threadMatters(environmentId).has(threadId)) return true;
+    const kept = () => conversation.isContact(ref) || assistant.background.holds(ref);
+    if (!assistant.kata || kept()) return true;
     await loadThreads(readers, [ref]);
     if (!listed(readers.get(environmentId), threadId)) fail(503, "Reconnect to the work host.");
     for (const repository of lib.unplaced(ref) ? repositories : []) {
       const project = await assistant.kata.projectOf(repository, signal);
       signal.throwIfAborted();
-      if (!project || !lib.spaces().some(row => row.id === project)) continue;
+      if (!project) continue;
+      if (!lib.spaces().some(row => row.id === project)) {
+        void discoverProjects();
+        fail(503, "Projects are still loading.");
+      }
+      if (kept()) return true;
       const to = lib.place(ref, project);
       if (to) {
         if (!to.visibleToOthers) assistant.invalidateSession();
@@ -629,12 +635,6 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       break;
     }
     return !lib.unplaced(ref);
-  }
-
-  // A thread that left Personal keeps the integrations connected there while its Space sees Personal.
-  function integrationSpaces(id) {
-    const spaces = lib.spaces(), space = spaces.find(row => row.id === id), personal = spaces.find(row => row.id === "personal");
-    return id !== "personal" && sees(space, personal) ? [id, "personal"] : [id];
   }
 
   // A thread's own requests. From a project's page they belong to the Space that holds it.
@@ -707,24 +707,13 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         if (typeof p.threadId !== "string" || !p.threadId) fail(400, "Integrations need the calling conversation.");
         const { callerSpaceId } = resolveAgentSpaces(p.environmentId, p.threadId, null, { parentThreadId: p.parentThreadId });
         if (!lib.spaces().some(row => row.id === callerSpaceId && !row.archived)) fail(403, "This conversation's Space is archived.");
-        const { integrations } = assistant, scopes = integrationSpaces(callerSpaceId);
-        const scopeOf = id => scopes.find(scope => integrations.list(scope).some(row => row.id === id)) ?? callerSpaceId;
         if (method === "integrationsFind") {
-          const query = { query: p.query, integration: p.integration };
-          if (p.integration !== undefined) return integrations.findTools(scopeOf(p.integration), query, signal);
-          const [own, shared] = await Promise.all(scopes.map(scope => integrations.findTools(scope, query, signal)));
-          if (!shared) return own;
-          const known = new Set(integrations.list(callerSpaceId).map(row => row.id));
-          const unavailable = [own, shared].flatMap((found, i) => (found.unavailable ?? []).filter(row => !i || !known.has(row.integration)));
-          return { tools: own.tools.concat(shared.tools.filter(tool => !known.has(tool.integration))),
-            ...((own.truncated || shared.truncated) && { truncated: true }), ...(unavailable.length && { unavailable }) };
+          return assistant.integrations.findTools(callerSpaceId, { query: p.query, integration: p.integration }, signal);
         }
         if (method === "integrationsTransfer") {
-          const transfer = scope => integrations.transfer(scope, p.integration, p.tool, p.args, signal);
-          if (p.integration !== undefined || scopes.length === 1) return transfer(scopeOf(p.integration));
-          return transfer(callerSpaceId).catch(error => error.status === 404 ? transfer("personal") : Promise.reject(error));
+          return assistant.integrations.transfer(callerSpaceId, p.integration, p.tool, p.args, signal);
         }
-        const result = await integrations.call(scopeOf(p.integration), p.integration, p.tool, p.args,
+        const result = await assistant.integrations.call(callerSpaceId, p.integration, p.tool, p.args,
           { environmentId: p.environmentId, threadId: p.threadId }, signal, undefined, { standing: true });
         return result.actionId ? modified(result) : result;
       }

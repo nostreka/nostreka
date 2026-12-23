@@ -43,7 +43,8 @@ test("resumable migration exports SQLite BLOBs with SHA-256 parity while keeping
     using db = new DatabaseSync(dbPath);
     const legacy = createLibrary(db);
     legacy.linkProjects([{ id: projectId, name: "studio" }, { id: privateId, name: "secret" }]);
-    legacy.updateSpace(privateId, { visibleToOthers: false });
+    // A project hidden before projects had a Space stays one of its own.
+    db.prepare("UPDATE lib_spaces SET parentId=NULL, visibleToOthers=0 WHERE id=?").run(privateId);
     const docs = legacy.documents(projectId);
     const d1 = docs.write({ name: "decisions.md", text: "# Decisions\n\nInitial draft.", baseRevisionId: null });
     firstDecisionRev = d1.revisionId;

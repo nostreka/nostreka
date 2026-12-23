@@ -30,7 +30,8 @@ test("owner approves a tested version and only the granted project document chan
   t.after(() => home.close());
   home.refreshProjects();
   await ready.promise;
-  await home.call("editSpace", space, { id: space, visibleToOthers: false }, t.signal, true);
+  const hidden = await home.call("createSpace", "personal", { name: "Private", visibleToOthers: false }, t.signal, true);
+  await home.call("editSpace", "personal", { id: space, parentId: hidden.id }, t.signal, true);
   const rpc = (action, params = {}, owner = true) => home.call("helper", space, { name, action, ...params }, t.signal, owner);
   const read = () => home.documentTool("read_document", { space: project.name, name: grant.name }, t.signal);
   const initial = await home.documentTool("write_document", { space: project.name, name: grant.name, text: "# Notes\n", baseRevisionId: null }, t.signal);
@@ -81,7 +82,7 @@ test("saving a helper requires exact visible project Space IDs for every grant",
   const { version } = await save(grant);
   await helpers.manage("personal", { action: "approve", name, version }, t.signal);
   await assert.rejects(save(grant, { ...grant, space: "personal" }), { status: 403 });
-  lib.updateSpace(space, { visibleToOthers: false });
+  lib.updateSpace(space, { parentId: lib.createSpace({ name: "Private", visibleToOthers: false }).id });
   await assert.rejects(save(grant), { status: 403 });
   assert.equal(helpers.approved("personal", name).version, version);
 });

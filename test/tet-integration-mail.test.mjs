@@ -71,8 +71,30 @@ const messages = [
   { id: "normal", subject: "Meeting" },
 ];
 
+const codeExamples = [
+  ["123456 to Twój kod Uber", "123456"],
+  ["482913 is your Uber code", "482913"],
+  ["Twój kod Uber: 1234", "1234"],
+  ["Kod dostępu 482913", "482913"],
+  ["Kod SMS: 482913", "482913"],
+  ["Twój kod BLIK 123456", "123456"],
+  ["Your verification code: 4 8 2 9 1 3", "4 8 2 9 1 3"],
+  ["Kod weryfikacyjny: ABC-DEF", "ABC-DEF"],
+  ["Your one-time code is WDJB-MJHT", "WDJB-MJHT"],
+  ["Kod logowania: 12 34 56", "12 34 56"],
+  ["Twój kod to 123 456", "123 456"],
+  ["Your verification code: ABCDEF", "ABCDEF"],
+  ["Potwierdzenie zamówienia 88231, kod pocztowy 62-045, kwota 1299 zł, dostawa 28.12.2026"],
+  ["Kod produktu 2026, kod rabatowy 2026"],
+  ["Order code 63951, booking code 985511, ZIP code 41300"],
+  ["Promo code 2026, product code 5678, bar code 12345678"],
+  ["Kod QR 1234, kod rezerwacji 4567, kod zamówienia 1234"],
+];
+
 // Catch access secrets leaking through summaries, alternate HTML parts, direct reads or observation.
 test("search, thread, plain text, attachments and new mail all apply the same filter", async t => {
+  const examples = codeExamples.map(([value], i) => ({ id: "example" + i, subject: "Wiadomość",
+    textBody: [{ partId: "1" }], bodyValues: { 1: { value } } }));
   const ids = messages.map(message => message.id);
   const { call } = await fixture(t, (method, args) => {
     switch (method) {
@@ -80,13 +102,18 @@ test("search, thread, plain text, attachments and new mail all apply the same fi
         assert.equal(args.filter.text, "invoice");
         return { ids, total: ids.length };
       case "Thread/get": return { list: [{ emailIds: ids }] };
-      case "Email/get": return { state: "initial", list: messages.filter(item => args.ids.includes(item.id)) };
+      case "Email/get": return { state: "initial", list: [...messages, ...examples].filter(item => args.ids.includes(item.id)) };
       case "Email/changes":
         assert.equal(args.sinceState, "initial");
         return { created: ids, updated: ["other"], destroyed: [], newState: "more" };
       default: assert.fail(method);
     }
   });
+  for (const [i, [value, code]] of codeExamples.entries()) {
+    const { message } = await call("read_mail", { id: examples[i].id });
+    assert.equal(message.body, code ? value.replace(code, "[one-time code withheld]") : value);
+    assert.equal(message.preview, message.body);
+  }
   const results = await call("search_mail", { text: "invoice" });
   assert.equal(results.withheld, 3);
   assert.deepEqual(results.messages.map(item => item.id), ids);
@@ -186,7 +213,8 @@ test("only the person sees the full saved draft and can send that version", asyn
   const body = "OTP: 123456\n" + "Long message. ".repeat(1400);
   const attachments = [{ name: "memo.txt", type: "text/plain", size: 21 }];
   const draft = { id: "draft", from: [{ email: "me@example.org" }], to: [{ email: "you@example.org" }],
-    subject: "Test", textBody: [{ partId: "1" }], bodyValues: { 1: { value: body } }, attachments,
+    subject: "Test", textBody: [{ partId: "1" }], htmlBody: [{ partId: "2" }],
+    bodyValues: { 1: { value: body }, 2: { value: "<p>Alternative text</p>" } }, attachments,
     keywords: { $draft: true }, mailboxIds: { drafts: true } };
   const submissions = [];
   const fetch = async (url, init) => {
@@ -220,6 +248,7 @@ test("only the person sees the full saved draft and can send that version", asyn
       assert.equal(args.to[0].email, "you@example.org");
       assert.equal(args.subject, saved.subject);
       assert.equal(args.body, body);
+      assert.equal(args.htmlText, bank === "inbox" ? "Alternative text" : undefined);
       assert.equal(args.attachments[0].name, "memo.txt");
       return action.actionId;
     }

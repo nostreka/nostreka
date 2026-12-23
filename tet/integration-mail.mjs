@@ -81,7 +81,7 @@ async function get(call, ids) {
 
 function plain(html) {
   return html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
-    .replace(/<[^>]*>/g, " ").replace(/&nbsp;/gi, " ").replace(/&lt;/gi, "<")
+    .replace(/<br\s*\/?>|<\/(?:p|div|li|tr|h[1-6])>/gi, "\n").replace(/<[^>]*>/g, " ").replace(/&nbsp;/gi, " ").replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&amp;/gi, "&");
 }
 
@@ -102,9 +102,6 @@ function redactMail(email) {
   const parts = Object.values(email.bodyValues ?? {});
   const raw = [email.subject, email.preview, ...parts.map(part => part.value)].map(normalize).join("\n");
   const text = plain(raw).replace(/\s+/g, " ");
-  const auth = /\b(?:otp|2fa|passcode|one[- ]time|backup codes?|temporary password|hasło tymczasowe)\b/i.test(text)
-    || /(?:verif|weryfik|jednoraz|log[ -]?in|logow|sign[- ]?in|security|bezpiecz|autoryz|authenticat|potwierdz).{0,40}\b(?:code|pin|kod\w*)\b/i.test(text)
-    || /\b(?:code|pin|kod\w*)\b.{0,40}(?:verif|weryfik|jednoraz|log[ -]?in|logow|sign[- ]?in|security|bezpiecz|autoryz|authenticat|potwierdz)/i.test(text);
   const links = /magic link|sign[- ]?in link|login link|reset (?:your )?password|sign in (?:with|using|below)|click .{0,30}to (?:log|sign) in|zresetuj hasło|link do logowania/i.test(text);
   const withheld = new Set();
   const credentials = new Set();
@@ -112,13 +109,30 @@ function redactMail(email) {
   for (const [, value] of text.matchAll(credential)) {
     credentials.add(value);
   }
-  // With no authentication context, require a code label directly beside the number.
+  // Recognize a code near its label, then mask repeats in previews and MIME alternatives.
+  // An order confirmation may also contain prices, dates and postal codes.
+  const ordinary = /\b(?:kod|code)\s+(?:produktu|rabatowy|promocyjny|pocztowy|rezerwacji|zamówienia|kreskowy|qr)\b|\b(?:product|discount|promo|promotional|postal|zip|booking|reservation|order|qr|bar)\s*code\b/gi;
+  const label = /\b(?:code|kod|pin|otp|passcode|2fa|one[- ]time|backup codes?)\b/i;
+  const auth = /otp|passcode|2fa|one[- ]time|backup codes?|verif|weryfik|jednoraz|log[ -]?in|logow|sign[- ]?in|security|bezpiecz|autoryz|authenticat|potwierdz/i;
+  const token = /\b(?:(?:\d[\s-]+){3,7}\d|(?:\d{2}[\s-]+){1,3}\d{2}|\d{3}[\s-]+\d{3}|[A-Z]{2,6}-[A-Z]{2,6}|[A-Z0-9]{4,12}|[a-z0-9]{4,12})\b/g;
   const codes = new Set();
-  for (const match of raw.matchAll(/\b(?:code|kod|pin)\s*(?:(?:is|to)\b\s*)?(?:[:=]\s*)?(\d{4,8})\b|\b(\d{4,8})\b[ \t]+(?:code|kod|pin)\b/gi)) {
-    codes.add(match[1] ?? match[2]);
+  const labelled = label.test(text.replace(ordinary, ""));
+  const authentication = auth.test(text);
+  for (const field of [email.subject, email.preview, ...parts.map(part => part.value)]) {
+    const source = plain(normalize(field)).replace(ordinary, "•");
+    for (const match of source.matchAll(token)) {
+      const [value] = match;
+      const before = source.slice(Math.max(0, match.index - 24), match.index);
+      const after = source.slice(match.index + value.length, match.index + value.length + 20);
+      const near = /\b(?:code|kod|pin|otp|passcode|2fa)\b[^,;.•\n]{0,19}$/i.test(before)
+        || /^[^,;.•\n]{0,15}\b(?:code|kod|pin|otp|passcode|2fa)\b/i.test(after);
+      const alone = /(?:^|\n)\s*$/.test(before) && /^\s*(?:$|\n|[.!])/.test(after);
+      if (!near && !(alone && labelled)) continue;
+      if (!/\d/.test(value) && (!/^[A-Z-]+$/.test(value) || !authentication || /^(?:BLIK|CODE|YOUR|TWÓJ)$/.test(value))) continue;
+      codes.add(value.replace(/[\s-]/g, ""));
+    }
   }
-  const codePattern = /\b(?:\d{3}[-\s]+\d{3}|(?=[a-z\d]{4,12}\b)(?=[a-z\d]*\d)[a-z\d]+)\b/gi;
-  if ((auth && codePattern.test(text)) || codes.size) withheld.add("one-time code");
+  if (codes.size) withheld.add("one-time code");
   if (credentials.size) withheld.add("credential");
   const urlPattern = /https?:\/\/[^\s<>"']+/gi;
   const signIn = /verif|confirm|magic|passwordless|reset|recover|activate|(?:sign-?in|log-?in|auth)[:/?#-]|[?&](?:token|code|key|sig|signature|access_token|reset_token|auth_token)=/i;
@@ -135,7 +149,7 @@ function redactMail(email) {
       result = result.replace(credential, (all, secret) => all.slice(0, -secret.length) + "[credential withheld]")
         .replace(/\S+/g, token => credentials.has(token) ? "[credential withheld]" : token);
     }
-    return result.replace(codePattern, token => auth || codes.has(token) ? "[one-time code withheld]" : token);
+    return result.replace(token, value => codes.has(value.replace(/[\s-]/g, "")) ? "[one-time code withheld]" : value);
   }
   if (parts.some(part => part.isTruncated || part.isEncodingProblem)) {
     return { subject: "[incomplete message withheld]", body: "", preview: "", withheld: ["incomplete message"] };
@@ -177,7 +191,10 @@ function read(email, ctx) {
   if (ctx.card && data.draftVersion && !data.withheld?.includes("incomplete message")) {
     const { from, to, cc, bcc, subject, attachments = [] } = email;
     const html = email.htmlBody?.map(part => email.bodyValues?.[part.partId]?.value).join("\n\n");
-    ctx.card.draft = { from, to, cc, bcc, subject, body: bodyOf(email), ...(html && { html }), attachments };
+    const body = bodyOf(email);
+    const htmlText = html && plain(html).trim();
+    const differs = htmlText && htmlText.replace(/\s+/g, " ") !== body.trim().replace(/\s+/g, " ");
+    ctx.card.draft = { from, to, cc, bcc, subject, body, ...(differs && { htmlText }), attachments };
   }
   return { message: data, withheld: data.withheld ? 1 : 0 };
 }

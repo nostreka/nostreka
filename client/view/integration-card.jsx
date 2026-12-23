@@ -8,7 +8,7 @@ export function IntegrationCard({ action, state }) {
   const [sending, setSending] = useState(false);
   const [expired, setExpired] = useState(false);
   const row = receipt && ["pending", "running"].includes(action.status) ? receipt : action;
-  const { name, title, details, status, label, expiry, result, source, buttons } =
+  const { name, title, details, draft, status, label, expiry, result, source, buttons } =
     describeAction(expired && row.status === "pending" ? { ...row, status: "expired" } : row, t);
   const disabled = sending || state.offline || state.readOnly || state.loading;
   useEffect(() => {
@@ -28,8 +28,19 @@ export function IntegrationCard({ action, state }) {
       <strong className="grow"><bdi>{name}</bdi></strong>
       <span role="status">{label}</span>
     </div>
-    <p dir="auto">{title}</p>
-    <p className="matter-log">{details}</p>
+    {draft ? <>
+      <dl className="mail-fields">
+        {draft.fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd dir="auto">{value}</dd></div>)}
+      </dl>
+      {draft.htmlText && <strong>{draft.note}</strong>}
+      <div className="mail-body" tabIndex={0}>
+        <p dir="auto">{draft.body}</p>
+        {draft.htmlText && <><strong>HTML</strong><p dir="auto">{draft.htmlText}</p></>}
+      </div>
+    </> : <>
+      <p dir="auto">{title}</p>
+      <p className="matter-log">{details}</p>
+    </>}
     {row.input && <div><small>{source}</small><p className="passage" dir="auto">{row.input.message}</p></div>}
     {result && <p dir="auto">{result}</p>}
     {status === "pending" && <div className="row wrap">

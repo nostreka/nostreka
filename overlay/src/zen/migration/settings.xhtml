@@ -160,6 +160,19 @@
           <div id="managementAccess" class="actions"></div>
         </div>
         <div id="providerDetails" hidden="hidden">
+          <div id="providerTools" hidden="hidden">
+            <label class="choice role-switch">
+              <span><span data-pl="Aktualizuj CLI automatycznie">Update CLIs automatically</span>
+                <small data-pl="Tylko gdy komputer nie wykonuje zadań agentów.">Only while agents on this computer are idle.</small>
+              </span>
+              <input id="autoUpdateProviders" type="checkbox" role="switch"/>
+            </label>
+            <div class="actions">
+              <button id="addProviderAccount" data-pl="Dodaj konto">Add account</button>
+              <button id="addRegistryAgent" data-pl="Dodaj innego agenta">Add another agent</button>
+            </div>
+          </div>
+          <dialog id="providerDialog"></dialog>
           <ul id="providerList"></ul>
           <p id="providerModel"></p>
         </div>

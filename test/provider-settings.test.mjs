@@ -10,8 +10,12 @@ const source = settings.slice(settings.indexOf('  const providerDetails = get("p
 
 function element(tag, textContent) {
   return {
-    tag, textContent, children: [], setAttribute() {}, before() {}, after() {},
+    tag, textContent, children: [], get childElementCount() { return this.children.length; }, setAttribute() {}, before() {}, after() {},
     append(...items) { for (const item of items) { item.parent = this; this.children.push(item); } },
+    replaceWith(item) {
+      this.parent.children[this.parent.children.indexOf(this)] = item;
+      item.parent = this.parent;
+    },
     replaceChildren(...items) { this.children = []; this.append(...items); },
     remove() { this.parent.children = this.parent.children.filter(c => c !== this); },
     contains(item) { return item === this || this.children.some(c => c.contains(item)); },
@@ -22,7 +26,7 @@ function element(tag, textContent) {
   };
 }
 
-async function providers(legacy = false) {
+async function providers(legacy = false, request) {
   const elements = {};
   const get = id => elements[id] ??= element(id);
   const pairFleet = { recipient: "browser", hosts: [{ id: "a", name: "One", services: ["tet"] },
@@ -36,8 +40,10 @@ async function providers(legacy = false) {
     async request(method, input) {
       if (method === "capabilities") {
         if (legacy) throw new Error("Unknown provider action.");
-        return { methods: ["getHostSettings"] };
+        return { methods: ["getHostSettings", "createProviderInstance"] };
       }
+      if (request) return request(method, input);
+      if (method === "getHostSettings") return { autoUpdateProviders: false };
       if (method === "listProviders") return input.refresh ? refresh.promise : rows;
       if (method === "provider.auth.subscribe") notify({ phase: "idle" });
       if (method === "provider.auth.respond") keys.push(input.response.data);
@@ -47,10 +53,10 @@ async function providers(legacy = false) {
   const Hosts = { allHosts: () => [], host: {}, providerPanel(id, listener) {
     assert.equal(id, "grant");
     notify = state => listener({ instanceId: "test", ...state });
-    return panel;
+    return { ...panel };
   } };
   const { render, pages } = runInNewContext(source + '\nselectedComputer = "a"; ({ render: renderManagement, pages: managedPages })', {
-    get, element, pairFleet, sync, Hosts, URL, signedIn: () => true, offline: () => false, t: en => en,
+    get, element, pairFleet, sync, Hosts, URL, setTimeout, clearTimeout, signedIn: () => true, offline: () => false, t: en => en,
     message: (id, value) => { get(id).textContent = value; },
     button: (label, click) => Object.assign(element("button", label), { click }),
   });
@@ -163,4 +169,46 @@ test("per-computer sections share selection, handle old hosts and drop stale pan
     assert.equal(get("managementAccess").children[0].textContent, "Allow management");
     assert.equal(get("providerDetails").hidden, true);
   }
+});
+
+// Reopening Settings during a queued update must show its progress and never start another installer.
+test("provider updates survive panel changes and only offer a retry after failure", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const row = { driver: "codex", instanceId: "codex", displayName: "Codex", enabled: true, installed: true,
+    auth: {}, version: "1", versionAdvisory: { status: "behind_latest", latestVersion: "2", canUpdate: true } };
+  const update = Promise.withResolvers();
+  let starts = 0;
+  const ui = await providers(false, async (method, input) => {
+    if (method === "getHostSettings") return { autoUpdateProviders: true };
+    if (method === "listProviders") return [structuredClone(row), { ...row, applicationOnly: true, instanceId: "tet" }];
+    assert.equal(method, "server.updateProvider");
+    assert.equal(input.instanceId, "codex");
+    row.updateState = { status: "queued" };
+    starts++;
+    return update.promise;
+  });
+  assert.equal(ui.get("autoUpdateProviders").checked, true);
+  assert.equal(ui.list.children[1].querySelectorAll("button, input").length, 0);
+  const pending = ui.button("Update 2").click();
+  assert.ok(!ui.button("Update 2"));
+  ui.get("panel-providers").hidden = true;
+  ui.render();
+  ui.get("panel-providers").hidden = false;
+  ui.render();
+  await setImmediate();
+  const status = text => ui.list.querySelectorAll("small").some(node => node.textContent === text);
+  assert.ok(status("Queued"));
+  row.updateState = { status: "running" };
+  t.mock.timers.tick(2000);
+  await setImmediate();
+  assert.ok(status("Updating…"));
+  assert.ok(!ui.button("Update 2"));
+  row.updateState = { status: "failed", message: "Disk full" };
+  update.resolve();
+  await pending;
+  t.mock.timers.tick(2000);
+  await setImmediate();
+  assert.ok(status("Disk full"));
+  assert.ok(ui.button("Update 2"));
+  assert.equal(starts, 1);
 });

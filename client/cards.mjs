@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: MPL-2.0
+import { WS_METHODS } from "@seszat/contracts";
+import { isLoopbackUrl } from "@seszat/sdk";
+import { remoteOrigin } from "../shared/remote.mjs";
+import { fail } from "../shared/seszat.mjs";
+
+const direct = host => host.url !== remoteOrigin;
+const originOf = url => URL.canParse(url) ? new URL(url).origin : undefined;
+
+// Loopback names whichever computer opens it, so another one cannot use it to reach this host.
+function addresses(host) {
+  const urls = (host.config?.directEndpoints ?? []).map(endpoint => endpoint.httpBaseUrl);
+  if (direct(host)) urls.push(host.url);
+  return [...new Set(urls)].filter(url => !isLoopbackUrl(url));
+}
+
+export const cardReads = {
+  link: async ({ client }) => (await client.rpc(WS_METHODS.peerLinksNames, {})).links,
+  handoff: async ({ client }, threadId) => (await client.rpc(WS_METHODS.threadHandoffOptions, { threadId })).options,
+};
+
+// The view gets names and choices, never an address or a pairing code.
+export function cardChoices(card, read, hosts, host) {
+  if (!read || read.error) return { ...card, unavailable: read?.error };
+  if (card.kind === "handoff") return { ...card, machines: read.map(option => {
+    const { environmentId, label, reason, projectSelectionRequired } = option;
+    if (!projectSelectionRequired) return { environmentId, label, reason };
+    const projects = new Map((option.projectChoices ?? []).map(project => [project.id, project]));
+    for (const project of hosts.get(environmentId)?.projects ?? []) if (!project.archivedAt) projects.set(project.id, project);
+    return { environmentId, label, projects: [...projects.values()].map(({ id, title, workspaceRoot }) => ({ id, title, workspaceRoot })) };
+  }) };
+  const linked = new Set(read.map(link => link.environmentId));
+  const machines = read.map(({ environmentId, label }) =>
+    ({ environmentId, label: hosts.get(environmentId)?.name ?? label, linked: true }));
+  for (const row of hosts.values()) {
+    if (row !== host && row.ready && !linked.has(row.environmentId) && addresses(row).length)
+      machines.push({ environmentId: row.environmentId, label: row.name, needsCode: !direct(row) });
+  }
+  // Two computers on separate networks can share a private address, so only a single match names one.
+  const named = card.url ? [...hosts.values()].filter(row => addresses(row).some(url => originOf(url) === originOf(card.url))) : [];
+  return { ...card, machines, ...(card.url && { environmentId: named.length === 1 ? named[0].environmentId : undefined }) };
+}
+
+async function linkAnswer(card, { environmentId, url, access, pairingCode }, hosts) {
+  if (card.machines?.some(row => row.environmentId === environmentId && row.linked)) return { type: "use-existing", environmentId };
+  if (!environmentId) return { type: "link", urls: [card.url ?? url], access, pairingCode };
+  const target = hosts.get(environmentId);
+  if (!target?.ready) fail(409, "That computer is offline.");
+  if (!pairingCode) {
+    if (!direct(target)) fail(400, "Paste a pairing code from that computer.");
+    ({ credential: pairingCode } = await target.client.createPairingCredential({ purpose: "peer-link", access, label: "Nostreka link" })
+      .catch(() => fail(400, "Paste a pairing code from that computer.")));
+  }
+  return { type: "link", environmentId, label: target.name, urls: addresses(target), access, pairingCode };
+}
+
+const known = new Set(["SecretRequestError", "PeerLinkRequestError", "ThreadHandoffError", "EnvironmentAuthorizationError"]);
+
+export async function answerCard(card, threadId, params, hosts, host) {
+  const target = { threadId, turnItemId: card.id };
+  const { dismiss, values, environmentId, projectId } = params;
+  const decline = { type: "decline" };
+  try {
+    if (card.kind === "handoff") await (dismiss ? host.client.rpc(WS_METHODS.threadHandoffCancel, target) :
+      host.client.rpc(WS_METHODS.threadHandoffStart, { ...target, environmentId, ...(projectId && { projectId }) }));
+    else if (card.kind === "secret") await host.client.rpc(WS_METHODS.secretsAnswerRequest, { ...target,
+      answer: dismiss ? decline : { type: "save", ...(card.fields ? { values } : { secret: values[""] }) } });
+    else await host.client.rpc(WS_METHODS.peerLinksAnswerRequest, { ...target,
+      answer: dismiss ? decline : await linkAnswer(card, params, hosts) });
+  } catch (error) {
+    if (error.status || error.name === "AbortError") throw error;
+    // An encoding or transport error can quote the typed secret or the pairing code.
+    fail(409, known.has(error._tag) ? error.message : "Couldn’t send the answer. Try again.");
+  }
+}

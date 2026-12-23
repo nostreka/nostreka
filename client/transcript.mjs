@@ -2,7 +2,7 @@
 import {
   AgentAttachmentCreateUploadUrlInput, AuthOrchestrationReadScope, ChatAttachmentId,
   getProviderAttachmentLimitError, isProviderNativeSubagentThread, isProviderSendTurnSupportedImageMimeType,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES, sessionGrantsScope, WS_METHODS,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES, secretRequestPageUrl, sessionGrantsScope, WS_METHODS,
 } from "@seszat/contracts";
 import * as Schema from "effect/Schema";
 import { activeRunStatuses, supersededWork, turnFolds } from "./t3/turnFolds.mjs";
@@ -152,6 +152,31 @@ export function pendingRequests(projection) {
   return requests;
 }
 
+// Seszat's own cards for the person. No runtime request backs them, so each is answered by its turn item.
+function pendingCards({ thread, visibleTurnItems, messages, runs }) {
+  // An agent asks for a link or a move without waiting. Like Seszat, drop the card once the conversation moves on.
+  function ignored({ startedAt, updatedAt }) {
+    const later = date => Date.parse(iso(date)) > Date.parse(iso(startedAt ?? updatedAt));
+    return messages.some(m => m.threadId === thread.id && m.role === "user" && m.createdBy === "user" && later(m.createdAt)) ||
+      runs.some(r => r.threadId === thread.id && r.status === "completed" && later(r.requestedAt));
+  }
+  return visibleTurnItems.flatMap(({ item, sourceThreadId }) => {
+    if (sourceThreadId !== thread.id || item.threadId !== thread.id) return [];
+    const { id, type, label, reason, url, environmentId } = item;
+    if (type === "secret_request" && item.secretStatus === "pending") {
+      const page = url && secretRequestPageUrl(url);
+      return [{ id, kind: "secret", prompt: label, reason, placeholder: item.placeholder, fields: item.fields,
+        shared: item.delivery === "file", page: page ? { url: page.href, host: page.host } : undefined }];
+    }
+    if (type === "link_request" && item.linkStatus === "pending" && !ignored(item))
+      return [{ id, kind: "link", prompt: url || label || item.hint || "", reason, url, environmentId, hint: item.hint,
+        access: item.requestedAccess ?? "approval-required" }];
+    if (type === "handoff_request" && item.handoffStatus === "pending" && !ignored(item))
+      return [{ id, kind: "handoff", prompt: label || "", environmentId, projectId: item.projectId }];
+    return [];
+  });
+}
+
 const contextKinds = new Set(["selection", "memory", "tet", "archive"]);
 
 function citation(hit) {
@@ -271,7 +296,8 @@ function viewMessage(message, environmentId, item, currentThreadId) {
 const activities = new Map([
   ["subagent", "Subagent"], ["todo_list", "Task list"], ["proposed_plan", "Plan"],
   ["compaction", "Context compaction"], ["handoff", "Handoff"], ["fork", "Fork"],
-  ["thread_created", "New thread"],
+  ["thread_created", "New thread"], ["secret_request", "Secret request"], ["link_request", "Link request"],
+  ["handoff_request", "Move request"],
 ]);
 
 const notices = new Map([
@@ -449,6 +475,9 @@ export function transcript(projection, environmentId, subject) {
     if (item.type === "system_notice" || item.type === "run_interrupt_result")
       result = { role: "system", text: item.message };
     if (item.type === "error") result = { role: "system", text: item.failure.message };
+    // The card is gone once answered, so a link or move that then failed has to say so itself.
+    if ((item.type === "link_request" && item.linkStatus === "failed") || item.type === "handoff_request")
+      result = item.failure && { role: "system", text: item.failure };
     if (item.type === "user_input_request" && item.questionAnswer) {
       const { requestId } = item.questionAnswer;
       // An async reply can start a later run. Keep its message position, ID and files.
@@ -531,7 +560,7 @@ export function transcript(projection, environmentId, subject) {
   const readOnly = providerNative || (thread.projectId != null && thread.workspaceRoot == null) || thread.deletedAt != null ||
     thread.handoff?.state === "departing" || thread.handoff?.state === "departed";
   return {
-    messages, workLog, requests: pendingRequests(projection), running: Boolean(run),
+    messages, workLog, requests: [...pendingRequests(projection), ...pendingCards(projection)], running: Boolean(run),
     backgroundWork: background?.length ? { description: background.find(task => task.description)?.description } : undefined,
     latestRun: latest && { id: latest.id, status: latest.status },
     activeTurn: run && { id: run.id, messageId: run.userMessageId, startedAt: start && iso(start) },

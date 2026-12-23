@@ -8,6 +8,7 @@ import {
 } from "../t3/pendingUserInput";
 import { splitTransferredFiles } from "../t3/workspaceFileDrop";
 import { fileError, submitOnEnter } from "./composer.jsx";
+import { cardError, cards } from "./request-cards.jsx";
 import { Tool } from "./controls.jsx";
 import { report, request, t } from "./ui.js";
 
@@ -24,7 +25,9 @@ function start(item) {
 
 export function Pending({ item, state, answers, expanded, show, hide, links, visible, onReply, textOnly, sendLabel }) {
   const { questions = [] } = item;
+  const card = cards[item.kind];
   const approval = item.kind === "approval";
+  const Icon = card?.icon ?? (approval && Shield);
   const [draft, setDraft] = useState(() => answers?.get(item.id) ?? start(item));
   const { index, fields } = draft;
   const q = questions[index];
@@ -41,8 +44,8 @@ export function Pending({ item, state, answers, expanded, show, hide, links, vis
   const files = questions.flatMap(question => fields[question.id].files);
   const header = q?.header || item.prompt;
   const question = (state.helper || (state.mode === "tet" && !item.job)) && header === "Question" ? t("Question", "Pytanie") : header;
-  const heading = (item.job ? item.job + " · " : "") + (approval ? t("Approval required", "Potrzebna zgoda") : question);
-  const title = approval ? item.prompt : q?.question || item.prompt;
+  const heading = (item.job ? item.job + " · " : "") + (card?.heading ?? (approval ? t("Approval required", "Potrzebna zgoda") : question));
+  const title = card ? card.title(item) : approval ? item.prompt : q?.question || item.prompt;
   const last = index === questions.length - 1;
   const selected = !!field?.selectedOptionValues?.length;
   const minimum = q?.multiSelect && q.minSelections > 0 && (q.required || selected);
@@ -84,7 +87,7 @@ export function Pending({ item, state, answers, expanded, show, hide, links, vis
     } catch (reason) {
       busy.current = false;
       setSending(false);
-      if (reason.name !== "AbortError") setError(reason.message);
+      if (reason.name !== "AbortError") setError(card ? cardError(reason.message) : reason.message);
     }
   }
   function advance() {
@@ -146,10 +149,10 @@ export function Pending({ item, state, answers, expanded, show, hide, links, vis
   const caption = last ? sendLabel || t("Send answer", "Wyślij odpowiedź") : t("Next", "Dalej");
   const count = questions.length > 1 && <span className="question-count">{index + 1}/{questions.length}</span>;
   return <>
-    <button className={approval ? "request-link approval" : "request-link"} hidden={expanded}
+    <button className={Icon ? "request-link approval" : "request-link"} hidden={expanded}
       disabled={sending} onClick={show} aria-expanded={false} onDragEnter={drag} onDragOver={drag} onDrop={drop}
-      data-pending-user-input-toggle={approval ? undefined : "collapsed"}>
-      {approval && <Shield aria-hidden />}
+      data-pending-user-input-toggle={Icon ? undefined : "collapsed"}>
+      {Icon && <Icon aria-hidden />}
       {heading !== title && <><span className="request-heading truncate" dir="auto">{heading}</span>
         <span aria-hidden>·</span></>}
       <span className="grow truncate" dir="auto">{title}</span>
@@ -157,15 +160,15 @@ export function Pending({ item, state, answers, expanded, show, hide, links, vis
     </button>
     {expanded && <section className="answer-dock" data-slot="composer-shell" ref={panel} tabIndex={-1} aria-label={heading}
       onKeyDown={keydown} onDragEnter={drag} onDragOver={drag} onDrop={drop}>
-      {!item.reply && <div className="question-card" data-composer-banner-surface={approval || confirm ? "detached" : "attached"}>
+      {!item.reply && <div className="question-card" data-composer-banner-surface={Icon || confirm ? "detached" : "attached"}>
         {!onReply && <div className="question-head row">
           <button type="button" className="grow" onClick={hide} aria-expanded={true}
             title={t("Hide", "Ukryj") + " (Esc)"} aria-keyshortcuts="Escape"
-            data-pending-user-input-toggle={approval ? undefined : "expanded"}>
-            {approval && <Shield aria-hidden />}
+            data-pending-user-input-toggle={Icon ? undefined : "expanded"}>
+            {Icon && <Icon aria-hidden />}
             <span className="grow" dir="auto">{heading}</span>{count}<ChevronDown aria-hidden />
           </button>
-          {!approval && item.dismissible && !confirm && <Tool icon={X} label={t("Dismiss question", "Odrzuć pytanie")}
+          {!Icon && item.dismissible && !confirm && <Tool icon={X} label={t("Dismiss question", "Odrzuć pytanie")}
             disabled={blocked} action={() => setConfirm(true)} />}
         </div>}
         {confirm ? <div className="discard-question" role="alert">
@@ -174,7 +177,8 @@ export function Pending({ item, state, answers, expanded, show, hide, links, vis
           <div className="row wrap"><button onClick={() => setConfirm(false)}>{t("Back", "Wróć")}</button>
             <button disabled={blocked} className="danger" onClick={() => send({ dismiss: true })}>
               {t("Dismiss", "Odrzuć")}</button></div>
-        </div> : approval ? <ComposerPendingApprovalActions approval={item} disabled={blocked}
+        </div> : card ? <card.Body item={item} host={state.host} disabled={blocked} send={send} links={links} /> :
+          approval ? <ComposerPendingApprovalActions approval={item} disabled={blocked}
           feedback={draft.feedback} onFeedback={feedback => change({ ...draft, feedback })} onRespondToApproval={send} t={t} /> :
           q && <ComposerPendingUserInputPanel key={q.id} activeQuestion={q} field={field} disabled={blocked}
             panel={panel} links={links} answerBoxFocused={answerBoxFocused} inline={!!onReply}
@@ -260,7 +264,7 @@ function RequestList({ ref, requests, scope, drafts, state, composer, preview, v
     // Ordinary updates must respect Hide and leave the message draft alone.
     if (visible && entering.current) {
       entering.current = false;
-      const question = requests.find(r => r.kind === "question" && r.questions?.length);
+      const question = requests.find(r => cards[r.kind] || (r.kind === "question" && r.questions?.length));
       // Even an empty editor can be about to receive a digit that chooses an option.
       const reveal = state.mode === "thread" || (state.mode === "tet" && document.activeElement === document.body);
       if (question && reveal && !state.readOnly && !state.focusId && !document.querySelector("dialog[open]")) {

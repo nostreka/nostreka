@@ -66,6 +66,7 @@ const labels = new Map(Object.entries({
   "File change": "Zmiana pliku", "Tool call": "Wywołanie narzędzia",
   "File search": "Wyszukiwanie plików", "Web search": "Wyszukiwanie w sieci", Checkpoint: "Punkt kontrolny",
   Subagent: "Podagent", "Task list": "Lista zadań", "Context compaction": "Skracanie kontekstu",
+  "Secret request": "Prośba o sekret", "Link request": "Prośba o połączenie", "Move request": "Prośba o przeniesienie",
   Handoff: "Przekazanie", Fork: "Odgałęzienie", "New thread": "Nowy wątek",
   "Background command": "Polecenie w tle", "Delegated task": "Zlecone zadanie", Notification: "Powiadomienie",
   "System notification": "Powiadomienie systemowe", "Background task": "Zadanie w tle",

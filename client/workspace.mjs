@@ -651,6 +651,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (live.modelLocked && host?.config) live.model = modelLabel(host.config, modelSelection);
     const owner = ownsConversation(v, host);
     const current = owner && host.threads.get(v.ref.threadId);
+    v.lastPullRequests = current?.pullRequests;
     v.lastTabs = host?.threads.get(v.ref?.threadId)?.tabs;
     // A Tet grant names the jobs. Only an independent work-host session
     // supplies their live pages and opens the viewer.
@@ -681,6 +682,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const chosen = choiceFor(v, host);
     return {
       ...live, ...v.panel, inspectable: inspectable || connectedTab, workLog: inspectable ? live.workLog : undefined, canFork: owner,
+      pullRequests: v.mode === "thread" && !v.threadTab ? current?.pullRequests : undefined,
       threadTabs, threadTab: v.threadTab, parentThreadId: v.parentThreadId, nativeTabs: !!native, jobThreads: jobThreads || undefined,
       readRevision: threadRead(v)?.revision,
       matters,
@@ -1237,7 +1239,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       if (!updates || !host.ready || removed.length || updates.some(row => row.parentId === v.ref?.threadId))
         void readChildApprovals(v, host);
       if (!updates || !host.ready || removed.length || (v.mode !== "spaces" && !updates.length) ||
-          updates.some(row => row.id === v.ref?.threadId && row.tabs !== v.lastTabs) ||
+          updates.some(row => row.id === v.ref?.threadId && (row.tabs !== v.lastTabs || row.pullRequests !== v.lastPullRequests)) ||
           v.lastSuggestion !== v.stream?.promptSuggestion()) push(v);
     }
     if (!updates || removed.length || updates.some(row => row.settledAt || row.archivedAt ||
@@ -2007,6 +2009,12 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
             (mode === "full-access" && params.confirm !== true)) fail(409, "Permission mode unavailable.");
         await thread().setRuntimeMode(threadId, mode);
         return;
+      }
+      case "refreshPullRequests": {
+        const host = online(hosts, v.environmentId);
+        if (v.mode !== "thread" || !ownsConversation(v, host) || params.threadId !== v.ref.threadId ||
+            !host.threads.get(params.threadId)?.pullRequests) fail(403, "Conversation unavailable.");
+        return host.refreshPullRequests(params.threadId, signal, params.manual === true);
       }
       case "workDetail": {
         const stream = v.stream;

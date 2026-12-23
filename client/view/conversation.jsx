@@ -10,6 +10,7 @@ import { chooseSpace, currentSpace, notifications } from "./spaces.js";
 import { withGuidance } from "./guidance-data.js";
 import { GuidanceRequests } from "./guidance-cards.jsx";
 import { BackgroundChecks, FollowUp, Helpers } from "./matters.jsx";
+import { PullRequests } from "./pull-requests.jsx";
 import { Requests } from "./requests.jsx";
 import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
@@ -101,6 +102,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
         {tet && <GuidanceButton state={state} />}
       </div>
     </div>
+    {!tet && !!state.pullRequests?.length && <PullRequests key={state.environmentId + state.threadId} state={state} />}
     {preview ? <button className="return" onClick={toggle}><MessageSquare />{t("Thread", "Wątek")}</button> : <>
       {toggleHelpers && !helpersOpen && background.length > 0 && <BackgroundChecks checks={background} links={links} />}
       {toggleHelpers && <button className="helpers-toggle" aria-pressed={helpersOpen} onClick={toggleHelpers}

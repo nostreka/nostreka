@@ -149,7 +149,7 @@ function GeckoFrame({ session, epoch, interactive, uploads, title, inert }) {
     }} />;
 }
 
-function Surface({ threadId, tab, host, close, show, retry, expired, desktop, readOnly, native, separate, comment }) {
+function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop, readOnly, native, separate, comment }) {
   const device = tab.kind === "device" && tab.platform;
   const canvas = useRef(), stage = useRef(), viewport = useRef(), session = useRef(), pointer = useRef();
   const [control, setControl] = useState();
@@ -225,9 +225,9 @@ function Surface({ threadId, tab, host, close, show, retry, expired, desktop, re
       // The page opened a tab. One it opened in the background only gets a row.
       opened({ tabId, front }) {
         request("threadTabOpened", { id: session.current.id, tabId })
-          .then(({ tab: opened }) => front && opened && show(opened)).catch(() => {});
+          .then(({ tab: opened }) => front && opened && openRow(opened)).catch(() => {});
       },
-      finished: show,
+      finished: openRow,
       navigation: setNavigation,
       error(message) { setPending(""); setError(message); },
       control(next) {
@@ -582,7 +582,7 @@ export function ThreadMedia({ tab, state, close, comment }) {
   rows.current = state.threadTabs;
   // Show another tab of the thread. A finished window gives the ID of the tab
   // that opened it and closes itself.
-  async function show(next) {
+  async function openRow(next) {
     const back = typeof next === "string";
     const row = back ? rows.current?.find(t => t.kind === "preview" && t.tabId === next) : next;
     if (row) await request("openThreadTab", { tab: row });
@@ -626,6 +626,6 @@ export function ThreadMedia({ tab, state, close, comment }) {
       current.openedAt, current.sessionThreadId, attempt])}
       threadId={state.threadId} tab={current} host={state.host} readOnly={state.readOnly || state.archived} native={!!state.threadTab}
       expired={() => setExpired(true)} desktop={() => setDesktop(true)}
-      close={close} show={show} separate={state.separateThreadTab === true} comment={comment} retry={() => retry(value => value + 1)} />)}
+      close={close} openRow={openRow} separate={state.separateThreadTab === true} comment={comment} retry={() => retry(value => value + 1)} />)}
   </section>;
 }

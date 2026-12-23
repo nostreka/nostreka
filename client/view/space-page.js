@@ -78,7 +78,8 @@ export function spacePage(main) {
   let tab = "inProgress", filter = "", limit = 5, tasks, taskError, documents, files, showing = false;
   const done = new Set();
   // A computer from before this page does not know the request. Its rows show the status alone.
-  const lines = threadLines((environmentId, threadIds) => request("peekThreads", { environmentId, threadIds }), () => threads());
+  const lines = threadLines((environmentId, threadIds) => request("peekThreads", { environmentId, threadIds }),
+    () => threads(), () => document.hidden);
 
   // Starting a thread. The text stays until the shell shows the new thread.
   const input = el("textarea");
@@ -401,11 +402,15 @@ export function spacePage(main) {
     if (created || (on && focus)) void files();
   }
 
-  const resume = () => { if (!document.hidden) void load(); };
+  const resume = () => {
+    if (document.hidden) return;
+    lines.refresh();
+    void load();
+  };
   document.addEventListener("visibilitychange", resume);
   const timers = [
     setInterval(() => { if (!document.hidden && !document.querySelector("dialog[open]")) void load(); }, 60_000),
-    setInterval(() => { if (!document.hidden) lines.refresh(); }, 15_000),
+    setInterval(() => { lines.refresh(); }, 15_000),
   ];
   crumb.append("");
   update.hidden = true;

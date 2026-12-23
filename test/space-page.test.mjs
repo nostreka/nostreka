@@ -10,6 +10,7 @@ import { peekThread } from "../build/seszat/client/notices.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
 import { spaceActivity } from "../client/view/integration.js";
+import { threadLines } from "../client/view/thread-lines.js";
 
 const uid = n => "01H" + String(n).padStart(23, "0");
 const kata = n => "kata-" + uid(n).toLowerCase();
@@ -172,4 +173,61 @@ test("a listed thread says what it does or asks", async () => {
     questions: [{ id: "v", question: "Which?", options: [{ label: "A" }] }] }],
   runtimeRequests: [{ id: "r", kind: "user_input", status: "pending", responseCapability: { type: "message" } }] }), "t");
   assert.deepEqual([question.id, question.kind, question.questions[0].question], ["r", "question", "Which?"]);
+});
+
+const settled = () => new Promise(resolve => setTimeout(resolve, 5));
+const asks = (n, more) => ({ environmentId: "pc", threadId: "t", status: "waiting", ask: "t:question:" + n, time: n, ...more });
+
+// Catches the answers to one question offered under the next, which would send the wrong answer.
+test("a thread's row never keeps the answers of an earlier question", async () => {
+  let reply = async () => [{ threadId: "t", question: { id: "1" } }];
+  const lines = threadLines((...args) => reply(...args), () => {}, () => false);
+  lines.sync([asks(1)]);
+  await settled();
+  assert.equal(lines.get(asks(1)).question.id, "1");
+  // The same question stays on screen while something else about the thread changes, even if reading fails.
+  reply = async () => { throw new Error("offline"); };
+  lines.sync([asks(1, { time: 9 })]);
+  assert.equal(lines.get(asks(1)).question.id, "1");
+  lines.sync([asks(2)]);
+  assert.equal(lines.get(asks(2)).question, undefined);
+  await settled();
+  assert.equal(lines.get(asks(2)).question, undefined);
+  // The computer may also leave out a thread that it could not read.
+  reply = async () => [];
+  lines.refresh();
+  await settled();
+  reply = async () => [{ threadId: "t", question: { id: "2" } }];
+  lines.refresh();
+  await settled();
+  assert.equal(lines.get(asks(2)).question.id, "2");
+});
+
+// Catches a busy list that floods a computer with reads, and reads for a page that nobody looks at.
+test("the lines of a list are read one round at a time and only for a visible page", async () => {
+  const reads = [], gates = [];
+  let hidden = false;
+  const lines = threadLines((environmentId, threadIds) => {
+    reads.push([environmentId, threadIds.length]);
+    const gate = Promise.withResolvers();
+    gates.push(() => gate.resolve(threadIds.map(threadId => ({ threadId, line: "Works" }))));
+    return gate.promise;
+  }, () => {}, () => hidden);
+  const list = time => Array.from({ length: 40 }, (_, i) => ({ environmentId: i % 2 ? "a" : "b", threadId: "t" + i, status: "running", time }));
+  for (let i = 0; i < 12; i++) lines.sync(list(i));
+  assert.deepEqual(reads, [["b", 20], ["a", 20]]);
+  gates.splice(0).forEach(open => open());
+  await settled();
+  assert.equal(reads.length, 4, "all changes in between are one more round");
+  gates.splice(0).forEach(open => open());
+  await settled();
+  assert.equal(reads.length, 4);
+  hidden = true;
+  lines.sync(list(99));
+  lines.refresh();
+  await settled();
+  assert.equal(reads.length, 4);
+  hidden = false;
+  lines.refresh();
+  assert.equal(reads.length, 6);
 });

@@ -104,7 +104,7 @@ function quietHours(settings, call) {
     input.required = true;
     return input;
   };
-  const { input: on, row } = choice("quiet", t("Quiet hours", "Godziny ciszy"),
+  const { input: on, row } = choice("quiet", t("Keep quiet between these times", "Nie odzywaj się w tych godzinach"),
     t("Tet's suggestions and phone notifications wait until quiet hours end. Reminders you set for that time still arrive.",
       "Propozycje Teta i powiadomienia na telefon czekają do końca ciszy. Przypomnienia ustawione na ten czas przychodzą normalnie."));
   const from = time(t("Quiet from", "Cisza od")), to = time(t("Quiet until", "Cisza do"));

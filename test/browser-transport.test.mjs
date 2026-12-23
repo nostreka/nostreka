@@ -499,8 +499,26 @@ test("an agent keeps a field and only the owner in control reveals it", { timeou
   assert.equal((await service.client.call({ op: "command", worker: "boot", tab: "one", generation: mine.epoch,
     command: { op: "keep", kind: "code" } })).meta.refused, "request");
 
-  const older = await attach(t, browser().connect);
-  assert.equal(older.info.keptFields, undefined);
+});
+
+// Seszat asks for help without a field when this refusal arrives, so an older worker must never see the command.
+test("a worker that cannot keep fields is never asked to", { timeout: 10000 }, async t => {
+  for (const features of [{}, { keptFields: "yes" }]) {
+    const { connect, jobs } = browser(features);
+    const agent = await attach(t, connect, random(), "executor"), service = await attach(t, connect);
+    assert.deepEqual([agent.info.keptFields, service.info.keptFields], [undefined, undefined]);
+    const scope = { environment: "work", thread: "thread", run: "active" };
+    const { meta } = await agent.client.call({ op: "run", ...scope });
+    const target = { op: "command", worker: "boot", tab: "one" };
+    for (const command of [{ op: "keep", kind: "code" }, { op: "keep", id: 1, rev: 1, y: 0 }]) {
+      const reply = await agent.client.call({ ...target, ...scope, execution: meta.generation, generation: 1, command });
+      assert.equal(reply.meta.refused, "request");
+    }
+    const { meta: { record } } = await service.client.call({ op: "control", worker: "boot", tab: "one", generation: 1, controller: "owner" });
+    const reply = await service.client.call({ ...target, generation: record.generation, command: { op: "reveal", kept: "field" } });
+    assert.equal(reply.meta.refused, "request");
+    assert.equal(jobs.length, 0);
+  }
 });
 
 // A page counts as handed back only when Browser confirms this viewer's own release.

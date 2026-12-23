@@ -22,6 +22,8 @@ export function browserBroker(worker, manage) {
     const owner = assignment.scope === "owner";
     // An older worker cannot keep, list or clear sign-ins. Never offer it.
     const keptSignIns = owner && worker.hello.keptSignIns === true;
+    // Seszat asks without a field when this is refused.
+    const keptFields = worker.hello.keptFields === true;
     const runs = new Map();
     const session = { channel, owner, ready: false };
     // Each tab of a web session has its own channel. Together they are one device.
@@ -65,7 +67,7 @@ export function browserBroker(worker, manage) {
           ...(owner && worker.hello.describe && { describe: true }),
           ...(owner && worker.hello.signIn && { signIn: true }),
           ...(keptSignIns && { keptSignIns }),
-          ...(worker.hello.keptFields && { keptFields: true }) } };
+          ...(keptFields && { keptFields }) } };
       }
       if (!session.ready) return refused("incompatible");
       if (!owner && (!name(environment) || !name(thread))) return refused("request");
@@ -141,6 +143,7 @@ export function browserBroker(worker, manage) {
             : ["go", "point", "mouseDrag", "hover", "edit", "insert", "key", "sync", "inspect", "snapshot", "select", "dialog", "wheel", "download", "upload",
               "resize", "scheme", "keep"];
           if (!command || !allowed.includes(command.op)) return refused("request");
+          if (["keep", "reveal"].includes(command.op) && !keptFields) return refused("request");
           const data = command.op === "upload" && command.step === "data";
           if (data ? !contents?.length || contents.length > uploadChunk : contents) return refused("request");
           if (data) command.data = Buffer.from(contents.buffer, contents.byteOffset, contents.length).toString("base64");

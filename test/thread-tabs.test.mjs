@@ -39,7 +39,7 @@ function sidebar(restored = new Promise(() => {})) {
   context.createTetBrowser = runInNewContext(chrome("Tet") + "\ncreateTetBrowser", { pl: false });
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, forget, viewFor, mark, tabSpaceId, topLevelSpaces, moveTabToSpace, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
     " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, canStopOnSettle, canClearThread, clearThread, closeSettled, showWork, refreshWork, tetView, persist, sessions," +
-    " handle, bound, page, release, threadTabDescriptor, decorateState," +
+    " handle, bound, page, release, threadTabDescriptor, decorateState, receive, listen(next) { bridge = next; }," +
     " sharedReference, sharedDestination, bindReference, canAutoOpenThread })", context);
   const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
     callbacks: { ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
@@ -1179,6 +1179,42 @@ test("the desktop tells only the requested page about a request and never saves 
   api.remember(tab, api.viewFor(tab));
   assert.ok(tab.saved);
   assert.ok(!tab.saved.includes("Enter the code"));
+});
+
+// A page's view may be loading, open already or reloaded. Each request must arrive exactly once.
+test("an open desktop page hears of a request at once and a reloaded one does not hear it again", async () => {
+  const { api, context, owner, parent, add } = sidebar();
+  const row = owner.threads.get("parent"), remoteBrowser = { tab: "page", worker: "boot" };
+  row.tabs = [{ kind: "preview", tabId: "page", remoteBrowser }];
+  const win = parent.ownerDocument.defaultView;
+  win.document.defaultView = win;
+  const tab = add({ id: "page", parentThreadId: row.id, threadTab: { kind: "preview", tabId: "page" } });
+  win.gBrowser.getTabForBrowser = browser => [parent, tab].find(t => t.linkedBrowser === browser);
+  for (const item of [parent, tab]) Object.assign(item.linkedBrowser, { focus() {}, ownerDocument: win.document });
+  const sent = [];
+  api.listen({ send: message => sent.push(JSON.parse(JSON.stringify(message))) });
+  context.broker = async method => method === "open" ? { mode: "thread", threadId: row.id, threadTabs: row.tabs } : undefined;
+  async function load() {
+    const principal = { originNoSuffix: "local", originAttributes: {}, equals: other => other === principal };
+    const browsingContext = { embedderElement: tab.linkedBrowser,
+      currentWindowGlobal: { documentPrincipal: principal, documentURI: { specIgnoringRef: api.page(api.viewFor(tab)) } } };
+    browsingContext.top = browsingContext;
+    tab.linkedBrowser.browsingContext = browsingContext;
+    sent.length = 0;
+    api.receive(null, { requestId: "ready", method: "ready", params: {} }, { browsingContext, principal });
+    for (let i = 0; i < 10 && !sent.length; i++) await setImmediate();
+    assert.equal(sent[0]?.value?.threadTab?.tabId, "page", JSON.stringify(sent));
+  }
+  const helps = () => sent.filter(({ event }) => event?.type === "pageHelp").map(({ event }) => event.help.id);
+  const follow = id => api.handle({ win, tab: parent, view: api.viewFor(parent) }, "openThreadTab",
+    { tab: row.tabs[0], help: { id, instruction: "Enter the code", page: { tabId: "page" } } }, () => true);
+  await follow("before it loaded");
+  await load();
+  assert.deepEqual(helps(), ["before it loaded"]);
+  await follow("while open");
+  assert.deepEqual(helps(), ["before it loaded", "while open"]);
+  await load();
+  assert.deepEqual(helps(), []);
 });
 
 function mediaStream(overrides) {

@@ -90,8 +90,8 @@
   .thread-media .media-bar.wrap small { flex-basis: 100%; }
   .thread-media .media-bar.wrap:not(:last-child) button:not(.tool) { flex: 1; }
   /* The request already has the main button. Leave the height to the page. */
-  .thread-media .media-help ~ .media-bar.wrap small { flex-basis: 78px; }
-  .thread-media .media-help ~ .media-bar.wrap:not(:last-child) button:not(.tool) { flex: none; }
+  .thread-media .media-help ~ .media-bar.wrap:not(:has(button + button)) small { flex-basis: 78px; }
+  .thread-media .media-help ~ .media-bar.wrap:not(:last-child, :has(button + button)) button { flex: none; }
 }
 @media (pointer: coarse) {
   .thread-media .media-bar .tool { width: 38px; }

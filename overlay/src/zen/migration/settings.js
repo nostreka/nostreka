@@ -2733,7 +2733,7 @@ export function start(mark) {
       const preview = element("div");
       preview.className = "tier-preview";
       const selection = element("div");
-      selection.append(element("strong", winner?.model || (tier?.enabled === false ? states.disabled :
+      selection.append(element("strong", winner?.model || (tier?.enabled === false ? t("Disabled", "Wyłączony") :
         tier?.status === "waiting" ? t("Waiting", "Oczekuje") : t("No available model", "Brak dostępnego modelu"))));
       if (winner) {
         const controls = catalogEntry(winner)?.controls ?? [];

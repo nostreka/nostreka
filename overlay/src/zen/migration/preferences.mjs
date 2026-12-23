@@ -37,6 +37,10 @@ SettingGroupManager.get = id => {
   const group = get.call(SettingGroupManager, id);
   useSwitches(group.items);
   if (group.card !== "never") {
+    // Firefox puts the only fieldset's title inside the card. Every other title is above it.
+    const [only, second] = group.items;
+    if (!group.l10nId && only?.control === "moz-fieldset" && !second)
+      Object.assign(group, { l10nId: only.l10nId, supportPage: only.supportPage, items: only.items, headingLevel: 2 });
     group.card = "never";
     group.iconSrc = undefined;
     group.controlAttrs = { ...group.controlAttrs, class: "nostreka-rows" };

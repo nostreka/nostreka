@@ -167,7 +167,9 @@ section { display: block; }
 button, input, select, textarea { margin: 0; min-width: 0; max-width: 100%; }
 button { padding: var(--button-padding-block) var(--button-padding-inline); }
 input, select, textarea { border: 1px solid var(--border-color-interactive); }
-select { font-weight: var(--button-font-weight); }
+:scope select { font-weight: var(--button-font-weight); min-height: var(--button-min-height); padding-block: var(--button-padding-block); }
+.usage-access > [role=switch] { order: 1; margin-inline-start: auto; }
+.guidance-entry > svg:last-child { width: 15px; transform: rotate(-90deg); }
 button, select, summary, .choice, #servers label { cursor: pointer; }
 summary:hover { background-color: var(--hover); }
 button:disabled, input:disabled, button[aria-busy="true"] { opacity: .58; cursor: default; }
@@ -219,15 +221,15 @@ ul, .rows { padding: 0; list-style: none; margin: 8px 0 0; border: 1px solid var
 li, .rows > * { padding: 11px 14px; }
 li + li, .rows > * + *:not(:empty) { border-top: 1px solid var(--line); }
 /* Rows that stand in a section without a list of their own make the same card. */
-:scope :is(.role-switch, .guidance-entry, .dictation-option, .scheduled-task, .usage-group, .integrations:not(.scheduled-tasks) > div > details):not(.box *, .detail *) {
+:scope :is(.role-switch, .guidance-entry, .dictation-option, .scheduled-task, .usage-group, #usageDetails .usage-access:has([role=switch]), .integrations:not(.scheduled-tasks) > div > details):not(.box *, .detail *) {
   margin: 0;
   padding: 11px 14px;
   border: 1px solid var(--line);
   border-radius: 0;
   background: var(--background-color-box);
-  &:not(:nth-last-child(1 of .role-switch, .guidance-entry, .dictation-option, .scheduled-task, .usage-group, details)) { border-bottom: 0; }
-  &:nth-child(1 of .role-switch, .guidance-entry, .dictation-option, .scheduled-task, .usage-group, details) { margin-top: 8px; border-start-start-radius: 10px; border-start-end-radius: 10px; }
-  &:nth-last-child(1 of .role-switch, .guidance-entry, .dictation-option, .scheduled-task, .usage-group, details) { border-end-start-radius: 10px; border-end-end-radius: 10px; }
+  &:not(:nth-last-child(1 of .role-switch, .guidance-entry, .dictation-option, .scheduled-task, .usage-group, .usage-access, details)) { border-bottom: 0; }
+  &:nth-child(1 of .role-switch, .guidance-entry, .dictation-option, .scheduled-task, .usage-group, .usage-access, details) { margin-top: 8px; border-start-start-radius: 10px; border-start-end-radius: 10px; }
+  &:nth-last-child(1 of .role-switch, .guidance-entry, .dictation-option, .scheduled-task, .usage-group, .usage-access, details) { border-end-start-radius: 10px; border-end-end-radius: 10px; }
 }
 :scope .guidance-entry:hover { background: linear-gradient(var(--hover), var(--hover)), var(--background-color-box); }
 :scope .threads-storage > section:first-child { margin-top: 24px; }
@@ -238,6 +240,9 @@ li + li, .rows > * + *:not(:empty) { border-top: 1px solid var(--line); }
 :scope :is(#managementRevoke, .usage-page) > :is(.plain, .accent) { margin-inline-start: calc(-1 * var(--button-padding-inline)); }
 :scope .row > :is(.plain, .accent):last-child { margin-inline-end: calc(-1 * var(--button-padding-inline)); }
 #providerList .limits { align-items: center; }
+#providerList .usage-access { flex: 1 0 100%; }
+#usageDetails { margin-top: 16px; }
+#providerTools:not([hidden]) + dialog + ul { margin-top: 12px; }
 #guidanceSync > *, .guidance-source { padding: 14px 0; border-bottom: 1px solid var(--line); }
 summary { display: flex; align-items: center; gap: 9px; list-style: none; padding: 5px 0; border-radius: 5px; }
 summary::-webkit-details-marker { display: none; }
@@ -342,7 +347,7 @@ details[open] > summary::before { transform: rotate(45deg); }
 #tiers li { padding-block: 9px; }
 .tier-preview { display: grid; align-items: center; grid-template-columns: 1fr 1.6fr 1.3fr; width: 100%; gap: 8px; }
 .tier-preview > :last-child { text-align: right; font-variant-numeric: tabular-nums; }
-#tiers summary { padding: 8px; }
+#tiers summary { padding: 8px 0; }
 #tiers details[open] h3 { color: var(--blue); }
 .tier-edit { padding: 6px 8px 10px 24px; }
 .tier-edit label { margin: 0; }

@@ -69,8 +69,8 @@ function chooseAccess(gate, client, signal) {
       }
       const remember = button(t("Remember this browser", "Zapamiętaj tę przeglądarkę"), () => allow(true), "primary");
       gate(t("Remember access?", "Zapamiętać dostęp?"),
-        t("Anyone using this profile can open Tet and conversations and read or change Space files. On a shared computer, choose Don’t remember to keep access only until you close this tab.",
-          "Każdy, kto używa tego profilu, może otwierać Teta i rozmowy oraz czytać i zmieniać pliki Spaces. Na wspólnym komputerze wybierz „Nie zapamiętuj”. Dostęp wygaśnie po zamknięciu karty."),
+        t("Anyone using this profile can open Tet and conversations, edit Space files, change computer settings, install providers and run MCP servers. On a shared computer, choose Don’t remember and close the tab when done.",
+          "Każdy, kto używa tego profilu, może otwierać Teta i rozmowy, edytować pliki Spaces, zmieniać ustawienia komputerów, instalować dostawców i uruchamiać serwery MCP. Na wspólnym komputerze wybierz „Nie zapamiętuj” i zamknij kartę po pracy."),
         remember, button(t("Don’t remember", "Nie zapamiętuj"), () => allow(false), "secondary"), cancel);
       remember.focus();
     } catch (e) {
@@ -177,10 +177,7 @@ export async function device(gate, signal) {
       approved = true;
       signal.throwIfAborted();
       hosts = client.webProfile().hosts;
-      const routes = await client.routes(state);
-      if (!hosts.every(h => h.services.every(s => routes.some(r => r.web && r.host === h.id && r.service === s)))) {
-        throw Object.assign(new Error(), { status: 403 });
-      }
+      await client.approvedWebRoutes(state);
       await saveDevice(client, choice.trusted, signal);
       trusted = choice.trusted;
       approved = false;

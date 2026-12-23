@@ -94,7 +94,11 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     : null;
   gitSources?.start();
   const timeZone = config.timeZone ?? config.quietHours?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const integrations = createIntegrations(config.integrations, { db, now, timeZone, changed, ...(builtins && { builtins }) });
+  const integrations = createIntegrations(config.integrations, { db, now, timeZone, changed, ...(builtins && { builtins }),
+    seesPersonal(id) {
+      const spaces = lib.spaces(), space = spaces.find(row => row.id === id), personal = spaces.find(row => row.id === "personal");
+      return !!space && !!personal && sees(space, personal);
+    } });
   const kata = tasks ? createKata(tasks) : null;
   const taskReviews = kata && createTaskReviews(db, { home, kata, spaces: lib.spaces, changed });
   const localTime = new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "full", timeStyle: "long" });
@@ -817,7 +821,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       call("startWork", s, { targetEnvironmentId: environmentId, text, files: [], commandId, requireResult: true, onReserved }, signal),
     // A work host known to predate matters cannot take a write. One not seen yet may still be current.
     supports: id => id === home.environmentId || work.list().find(row => row.environmentId === id)?.result !== false,
-    jobInSpace: (s, ref) => lib.spaceOf(ref) === s && spaceExists(s),
+    jobInSpace: (s, ref) => lib.spaceOf(ref) === s && spaceExists(s), keep: lib.keep,
     dormant: s => !!lib.spaces().find(space => space.id === s)?.archived,
     backgroundWork,
     settings: s => ({ ...skills.snapshot(s).context, memory: pages.view(s).pages }), updateWake: () => watches.updateWake(),

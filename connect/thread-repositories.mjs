@@ -17,9 +17,9 @@ const root = ({ lineage, delegatedFrom, applicationAgent, archivedAt, deletedAt,
 
 // `place(threadId, repositories)` answers true once the thread needs no more reports. An older home refuses the
 // request with 401 or 403, which ends this watch until the next connection.
-export async function watchRepositories(host, place, { signal, every = 15_000 }) {
+export async function watchRepositories(host, place, { signal, every = 15_000, again = 10 * 60_000 }) {
   const { client } = host;
-  const placed = new Set(), waiting = new Set(), reported = new Map();
+  const placed = new Set(), waiting = new Set(), reported = new Map(); // thread → { key, until }
   let seen = new Map();
   const over = new AbortController();
   const active = AbortSignal.any([signal, over.signal]);
@@ -30,6 +30,7 @@ export async function watchRepositories(host, place, { signal, every = 15_000 })
           const threads = state.snapshot?.threads ?? [], previous = seen;
           // The SDK replaces only the shells that changed.
           seen = new Map(threads.map(thread => [thread.id, thread]));
+          for (const known of [placed, waiting, reported]) for (const id of known.keys()) if (!seen.has(id)) known.delete(id);
           for (const thread of threads) {
             if (previous.get(thread.id) !== thread && !placed.has(thread.id) && root(thread) && ownsThread(host, thread)) waiting.add(thread.id);
           }
@@ -40,6 +41,8 @@ export async function watchRepositories(host, place, { signal, every = 15_000 })
   }
   async function report() {
     while (!active.aborted) {
+      // No project knew these repositories, or the thread was changing computers. Ask again after a while.
+      for (const [id, { until }] of reported) if (Date.now() >= until && root(seen.get(id))) waiting.add(id);
       const batch = [...waiting];
       waiting.clear();
       for (const id of batch) {
@@ -47,12 +50,17 @@ export async function watchRepositories(host, place, { signal, every = 15_000 })
         try {
           const { attachments } = await client.locations.read(id);
           const repositories = workedIn(attachments), key = JSON.stringify(repositories);
-          if (!repositories.length || reported.get(id) === key) continue;
-          if (await place(id, repositories) === true) placed.add(id);
-          reported.set(id, key);
+          const last = reported.get(id);
+          if (last?.key === key && Date.now() < last.until) continue;
+          reported.delete(id);
+          if (!repositories.length) continue;
+          const done = await place(id, repositories) === true;
+          if (!seen.has(id)) continue; // The thread was closed in the meantime.
+          if (done) placed.add(id);
+          else reported.set(id, { key, until: Date.now() + again });
         } catch (error) {
           if (error?.status === 401 || error?.status === 403) return over.abort();
-          waiting.add(id); // The home or the engine is away. Try again.
+          if (seen.has(id)) waiting.add(id); // The home or the engine is away. Try again.
         }
       }
       await delay(every, undefined, { signal: active }).catch(() => {});

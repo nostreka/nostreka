@@ -170,6 +170,12 @@ test("a thread in another Space keeps the integrations connected in Personal whi
   assert.deepEqual(await names(), ["forecast", "open_gate"]);
   const forecast = { integration: "house", tool: "forecast", args: { city: "Jasionna" } };
   assert.equal(parsed(await call("call_integration", forecast)).sky, "clear");
+  // What it does there belongs to the thread's own Space, so a hidden one does not show through Personal.
+  await home.call("editSpace", "personal", { id: space.id, visibleToOthers: false }, t.signal, true);
+  const { actionId } = parsed(await call("call_integration", { integration: "house", tool: "open_gate", args: { gate: "front" } }));
+  const action = async from => (await home.call("catalog", from, {}, t.signal, true)).integrationActions.find(row => row.id === actionId);
+  assert.deepEqual([(await action("personal")).spaceId, (await action("personal")).summary], [space.id, undefined]);
+  assert.match((await action(space.id)).summary, /front/);
   await home.call("editSpace", "personal", { id: space.id, seesOthers: false }, t.signal, true);
   assert.deepEqual(await names(), []);
   assert.equal((await call("call_integration", forecast)).isError, true);

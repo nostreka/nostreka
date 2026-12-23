@@ -381,7 +381,7 @@ impl LocalHost {
         let deadline = self
             .managed
             .is_none()
-            .then(|| Instant::now() + Duration::from_secs(60));
+            .then(|| Instant::now() + Duration::from_secs(45));
         while !sys::is_stopping() && deadline.is_none_or(|d| Instant::now() < d) {
             if let Some(proc) = self.process.as_mut()
                 && proc.try_wait()?.is_some()

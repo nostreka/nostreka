@@ -540,7 +540,7 @@ process.stdin.on("data", (chunk) => {{
       res.end(JSON.stringify({{ orchestrationProtocolVersion: 2, environmentId: "{env_id}" }}));
     }}
   }}).listen(port, "127.0.0.1", () => fs.writeFileSync(runtime, JSON.stringify(
-    {{ origin: `http://127.0.0.1:${{port}}`, pid: process.pid, port }}))), 31000);
+    {{ origin: `http://127.0.0.1:${{port}}`, pid: process.pid, port }}))), 46000);
 }});
 "#
         ),
@@ -585,11 +585,19 @@ process.stdin.on("data", (chunk) => {{
     let started = Instant::now();
     let mut running = service();
     let mut line = String::new();
-    BufReader::new(running.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    assert!(line.starts_with("Nostreka host ready at"), "{line:?}");
-    assert!(started.elapsed() > Duration::from_secs(30));
+    if cfg!(target_os = "macos") {
+        // launchd would discard the output, so the service writes its own log.
+        while !line.contains("ready at") && started.elapsed() < Duration::from_secs(90) {
+            thread::sleep(Duration::from_millis(200));
+            line = fs::read_to_string(base.join("supervisor.log")).unwrap_or_default();
+        }
+    } else {
+        BufReader::new(running.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+    }
+    assert!(line.contains("Nostreka host ready at"), "{line:?}");
+    assert!(started.elapsed() > Duration::from_secs(45));
     stop(&running);
     assert!(wait_exit(&mut running, Duration::from_secs(15)).success());
 }

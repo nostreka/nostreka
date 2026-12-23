@@ -345,8 +345,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       const threadIds = [...host.threads.values()].filter(row => {
         const ref = liveRef(environmentId, row.id);
         const source = placement.get(threadKey(ref)) || "personal";
-        return !row.nested && !contactRef(ref) && (source === spaceId ||
-          (knownSpaces.has(spaceId) && knownSpaces.has(source) && sees(knownSpaces.get(spaceId), knownSpaces.get(source))));
+        // Only a home that answers now can say which other Spaces are visible.
+        return !row.nested && !contactRef(ref) && (source === spaceId || (home && catalog && !homeOffline &&
+          knownSpaces.has(spaceId) && knownSpaces.has(source) && sees(knownSpaces.get(spaceId), knownSpaces.get(source))));
       }).map(row => row.id);
       const matches = await searchThreads(host, threadIds, query);
       return { host, generation, synced, hits: matches };
@@ -2652,7 +2653,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         // Rewinding past a retry makes the original turn eligible for a new attempt.
         const id = hash([v.ref.threadId, runId, v.stream.projection().thread.rollbackRequestId]);
         const { text, files, quote, quoteSource: source, reply, point } = row;
-        return deliver(v, { text, files, quote, source, reply, point }, false, transfer?.signal,
+        return deliver(v, { text, files, quote, source, reply, point, excludePersonalGuidance: params.excludePersonalGuidance }, false, transfer?.signal,
           { method, ref: v.ref, commandId: "retry:" + id, messageId: "retried:" + id });
       }
       case "limitRecovery": {

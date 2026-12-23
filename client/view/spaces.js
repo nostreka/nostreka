@@ -24,8 +24,11 @@ function archive(space) {
   t("Archive", "Archiwizuj"), () => request("editSpace", { id, archived: true }));
 }
 
-function restore({ id }) {
-  return button(t("Restore", "Przywróć"), () => request("editSpace", { id, archived: false }));
+function restore({ id }, done) {
+  return button(t("Restore", "Przywróć"), async () => {
+    await request("editSpace", { id, archived: false });
+    done?.();
+  });
 }
 
 // Spaces that can hold this project. An older project is still a Space of its own.
@@ -46,8 +49,8 @@ function editProject(state, project) {
   const description = field(t("Description (optional)", "Opis (opcjonalnie)"), true, project.description);
   description.maxLength = 500;
   const space = holderChoice(state, project);
-  confirm(name, [el("label", "stack", "Space", space), description,
-    !holder?.archived && el("div", "row", project.archived ? restore(project) : button(t("Archive…", "Archiwizuj…"), () => archive(project)))],
+  const box = confirm(name, [el("label", "stack", "Space", space), description,
+    !holder?.archived && el("div", "row", project.archived ? restore(project, () => box.close()) : button(t("Archive…", "Archiwizuj…"), () => archive(project)))],
   t("Save changes", "Zapisz zmiany"), () => request("editSpace", { id, description: description.value.trim(),
     ...(space.value !== parentId && { parentId: space.value }) }));
 }

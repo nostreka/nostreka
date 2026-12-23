@@ -912,7 +912,8 @@ function renderNav(data) {
     threadSignature = signature;
     listSignature = undefined;
     const spaces = new Map(data.spaces.map(space => [space.id, space]));
-    for (const id of selectedSpaces) if (!spaces.has(id)) selectedSpaces.delete(id);
+    // A project that moved into a Space is no longer a choice.
+    for (const id of selectedSpaces) if (!spaces.has(id) || spaces.get(id).parentId) selectedSpaces.delete(id);
     if (search) { search.abort(); search = null; }
     const rows = data.threads.map(row => ({ ...row, space: spaces.get(row.spaceId),
       timestamp: Date.parse(row.date) || 0,

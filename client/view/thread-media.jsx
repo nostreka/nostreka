@@ -155,7 +155,8 @@ function menuItem({ type, url, name, kind, bytes }) {
 }
 
 // What the agent asked for stays above the page until the person hands it back.
-function HelpBar({ help, origin, changed, children }) {
+// The viewer has its own address bar. Without a page, `site` names the one the agent asked about.
+function HelpBar({ help, site, changed, children }) {
   const bar = useRef(), text = useId();
   useLayoutEffect(() => {
     if (once(help, "focus")) bar.current.focus({ preventScroll: true });
@@ -165,7 +166,7 @@ function HelpBar({ help, origin, changed, children }) {
     <div>
       <strong role="status">{changed && t("This page has changed", "Ta strona się zmieniła")}</strong>
       <p id={text} dir="auto">{help.instruction}</p>
-      {origin && <small><bdi>{origin}</bdi></small>}
+      {site && help.page.origin && <small><bdi>{help.page.origin}</bdi></small>}
     </div>
     {children}
   </section>;
@@ -478,11 +479,12 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
     control?.controller === "another-viewer" ? watching : t("Waiting for the screen…", "Czekam na obraz…");
   const place = separate ? t("Return to thread", "Przenieś do wątku") :
     t("Keep as separate tab", "Zachowaj jako osobną kartę");
+  const framed = gecko && !error && !pending && (!control.private || locked && !readOnly);
   // One button gives the page back, or takes it over from somebody else in the mode asked for.
   const actionButton = !readOnly && <button className={help ? "primary" : mine ? "secondary" : "accent"} disabled={!enabled}
     onClick={() => !mine ? take(wantsPrivate) : device || control.private === false ? release() : setConfirm("release")}>{action}</button>;
   return <>
-    {help && <HelpBar help={help} origin={control?.origin ?? address} changed={changed}>{!error && actionButton}</HelpBar>}
+    {help && <HelpBar help={help} site={gecko && !framed && (error || !pending)} changed={changed}>{!error && actionButton}</HelpBar>}
     {device ? <DeviceBar tab={tab} enabled={act} send={send} native={native} /> :
       !gecko && <BrowserBar key={String(locked)} url={page?.url ?? address} navigation={page} send={send} enabled={act} />}
     <div className="media-bar row wrap">
@@ -541,7 +543,7 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
           }} />
         <span ref={pointer} hidden className="media-pointer"><MousePointer2 /></span>
       </div>
-      {gecko && !error && !pending && (!control.private || locked && !readOnly) ?
+      {framed ?
         <GeckoFrame key={`${control.epoch}:${!!act}`} session={session.current} epoch={control.epoch}
           interactive={!!act} uploads={control.uploads} title={screenLabel} inert={!!confirm}
           fields={control.keptFields} seek={seek}
@@ -690,7 +692,7 @@ export function ThreadMedia({ tab, state, open, close, comment, help: followed, 
   const gone = expired || state.nativeTabs && current?.remoteBrowserState === "expired";
   const away = gone || desktop || !current || state.offline;
   return <section ref={container} className="thread-media" aria-label={tab.title} tabIndex={-1}>
-    {visible && help && away && <HelpBar help={help} />}
+    {visible && help && away && <HelpBar help={help} site />}
     {visible && (gone && current && !state.offline && !state.readOnly && !state.archived ?
       <Expired threadId={state.threadId} tab={current} openRow={openRow} close={close} help={help} /> :
       away ? <div className="preview-message" role="status">

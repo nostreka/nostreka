@@ -464,8 +464,7 @@ test("a sign-in passes beside the viewer and ends with its control", { timeout: 
 
 // An agent may name the field it needs help with. Only the person in control can be led there.
 test("an agent keeps a field and only the owner in control reveals it", { timeout: 10000 }, async t => {
-  const { connect, jobs, tabs } = browser({ keptFields: true });
-  tabs[0].origin = "https://shop.example";
+  const { connect, jobs } = browser({ keptFields: true });
   const agent = await attach(t, connect, random(), "executor");
   assert.equal(agent.info.keptFields, true);
   const scope = { environment: "work", thread: "thread", run: "active" };
@@ -485,7 +484,6 @@ test("an agent keeps a field and only the owner in control reveals it", { timeou
   t.after(() => viewer.close());
   const watching = await viewer.read();
   assert.equal(watching.keptFields, undefined);
-  assert.equal(watching.origin, "https://shop.example");
   const reveal = epoch => viewer.send({ type: "gecko", epoch, id: 1, command: { op: "reveal", kept: "field" } });
   await assert.rejects(reveal(watching.epoch), { status: 403 });
   await viewer.send({ type: "takeControl", private: true });

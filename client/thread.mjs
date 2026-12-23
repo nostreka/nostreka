@@ -49,7 +49,7 @@ export function follow(host, threadId, focusId, update, resume, parentThreadId) 
   let suggestion;
   let trouble, shown = !!base.projection;
 
-  // The stream often fails just before the connection does, and usually the next attempt works. Once there
+  // A read often fails just before the connection does, and usually the next attempt works. Once there
   // is something to read, only a lasting problem is worth a message.
   function warn(values) {
     if (!shown) return update(values);
@@ -163,7 +163,7 @@ export function follow(host, threadId, focusId, update, resume, parentThreadId) 
       const read = host.config?.environment.capabilities.threadVisitedTracking &&
         reading(host, projection, mapped.messages, state.historyCursor, pages.size);
       recovered();
-      update({ ...mapped, ...threadStatus(projection, personalState(host, projection.thread)), error: undefined, reading: read, hasOlder: !!state.historyCursor, focusId: located ? focus : undefined });
+      update({ ...mapped, ...threadStatus(projection, personalState(host, projection.thread)), error: undefined, reconnecting: undefined, reading: read, hasOlder: !!state.historyCursor, focusId: located ? focus : undefined });
       if (located) focus = undefined;
       if (focus && !latest && state.historyCursor) await older();
       else if (focus && !state.historyCursor) {
@@ -246,7 +246,7 @@ export function follow(host, threadId, focusId, update, resume, parentThreadId) 
       }
       invalidate(true);
       base = { ...base, synchronized: false };
-      warn({ error: "Reconnecting to the conversation…", readOnly: true });
+      update({ reconnecting: true });
       await delay(backoff, undefined, { signal }).catch(() => {});
       backoff = Math.min(10000, backoff * 2);
     }

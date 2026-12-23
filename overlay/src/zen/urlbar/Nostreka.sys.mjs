@@ -740,7 +740,7 @@ function mark(tab) {
       source ? archive?.title || t("History", "Historia") : t("New thread", "Nowy wątek"));
     if (view.mode === "tet") title = "Tet";
     else if (view.threadId && !thread?.title && view.offlineLabel) title = view.offlineLabel;
-    else if (!thread && view.sealedDraft) title = t("Draft · ", "Szkic · ") + hostName;
+    else if (!thread && !view.mode && view.sealedDraft) title = t("Draft · ", "Szkic · ") + hostName;
     if (hidden) title = state === "offline" ? t("Unavailable", "Niedostępne") : description ||
       t("Finished", "Zakończone");
     if (tab.label !== title && (!tab.zenStaticLabel || hidden)) {
@@ -1911,7 +1911,11 @@ async function listedThread(win, owner, threadId, spaceId, method, params) {
     if (params.settled === false) {
       await dispatch(owner, { type: "thread.unsettle", threadId, reason: "user" });
       const closed = params.tab && SessionStore.getClosedTabDataForWindow(win).find(row => row.state.zenSyncId === params.tab);
-      if (closed && !openTabFor(win, owner, threadId)) SessionStore.undoCloseById(closed.closedId, false, win);
+      if (!closed || openTabFor(win, owner, threadId)) return;
+      // The person stays on the page. Restoring a tab also selects it.
+      const { selectedTab } = win.gBrowser;
+      SessionStore.undoCloseById(closed.closedId, false, win);
+      win.gBrowser.selectedTab = selectedTab;
       return;
     }
     if (!canSettle(owner, thread) || hasWork(thread)) throw new Error("Thread is working");

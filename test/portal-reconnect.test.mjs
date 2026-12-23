@@ -152,6 +152,10 @@ async function placedPage(t, { ids = ["thread", "open", "hidden", "closed"], mod
     }
     if (action === "search") return { hits: host === "mac" ? ids.map(threadId =>
       ({ ref: { source: "seszat", environmentId: "env", threadId }, title: "Title " + threadId, text: "Words" })) : [] };
+    if (action === "reserve") {
+      page.reserved = [...page.reserved ?? [], data.spaceId];
+      return { source: "seszat", environmentId: data.environmentId, threadId: "reserved" };
+    }
     if (action === "peekThreads") return data.threadIds.map(threadId => ({ threadId, line: "Said" }));
     if (action === "call") {
       sent.push([data.method, data.id, data.params.excludePersonalGuidance === true]);
@@ -379,6 +383,23 @@ test("a pending navigation read does not restore the old Space after a move", { 
   });
   await delay(20);
   assert.equal(portal.navigation().threads.find(r => r.threadId === "open").spaceId, "personal");
+});
+
+// Catches a thread started from the page of a Space that lands in Personal, or takes Personal's rules into a closed Space.
+test("a thread started off screen is reserved in its own Space", { timeout: 10_000 }, async t => {
+  const { page, portal, sent, open, known } = await placedPage(t);
+  await known(true);
+  await open("open");
+  const start = async (spaceId, starts = true) => {
+    const route = { environmentId: "env", spaceId };
+    portal.target(route);
+    const { value } = await portal.post("open", { ...route, starts });
+    for (const method of ["prepareSend", "send"]) await portal.post("call", { id: value.id, method, params: { text: "Hello" } });
+  };
+  await start("closed");
+  await start("open");
+  assert.deepEqual(page.reserved, ["closed", "open"]);
+  assert.deepEqual(sent.filter(([method]) => method === "send").map(([, , closed]) => closed), [true, false]);
 });
 
 // Catches an uncertain move (lost reply / 5xx) or a closed view aborting move and keeping the old placement.

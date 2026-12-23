@@ -136,6 +136,12 @@ test("a project that left the Space takes its tasks and documents along", async 
   await tick();
   await tick();
   assert.equal(pages.boxes.length, 1);
+  pages.document.activeElement = pages.document.body;
+  pages.boxes[0].dispatchEvent(new Event("close"));
+  assert.equal(pages.document.activeElement.textContent, "s1");
+  page.find("button", "s1").click();
+  await tick();
+  await tick();
   page.find("button", "s1").click();
   for (const gone of [spaces.map(s => s.id === "shop" ? { ...s, parentId: "other" } : s), spaces.map(s => s.id === "shop" ? { ...s, archived: true } : s)]) {
     page.set({ spaces: gone });
@@ -144,9 +150,9 @@ test("a project that left the Space takes its tasks and documents along", async 
     assert.equal(select.value, "");
     assert.ok(page.rows().some(row => row.startsWith("p1")));
   }
-  assert.equal(pages.boxes[0].closed, true);
+  assert.equal(pages.boxes[1].closed, true);
   await tick();
-  assert.equal(pages.boxes.length, 1, "a task that was still loading does not open");
+  assert.equal(pages.boxes.length, 2, "a task that was still loading does not open");
 });
 
 // Catches the page starting over after a visit to a project, and one that shows remembered titles after access changed.
@@ -283,7 +289,7 @@ test("the desktop starts a thread off screen and undoes only its own close", asy
     Services: { prefs: { getStringPref: (_, value) => value } }, canSettle: () => true, hasWork: () => false, openTabFor: () => tab,
     openThread: async (_, __, id) => { calls.push(["shown", id]); },
     SessionStore: { getClosedTabDataForWindow: () => [{ closedId: 7, state: { zenSyncId: "tab-0" } }, { closedId: 8, state: { zenSyncId: "tab-1" } }],
-      undoCloseById: id => restored.push(id) },
+      undoCloseById(id) { restored.push(id); win.gBrowser.selectedTab = "restored"; } },
     async dispatch(_, command) { if (refuse) throw new Error("Busy"); calls.push([command.type]); },
     async broker(action, { method, params }) {
       if (action === "open") return {};
@@ -306,6 +312,7 @@ test("the desktop starts a thread off screen and undoes only its own close", asy
   tab = undefined;
   await close({ settled: false, tab: offer.tab });
   assert.deepEqual(restored, [8]);
+  assert.equal(win.gBrowser.selectedTab, "page");
   // This time the thread had no tab, so there is none to bring back.
   await close({ settled: false, ...await close({}) });
   assert.deepEqual(restored, [8]);

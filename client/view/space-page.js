@@ -301,7 +301,7 @@ export function spacePage(main) {
       opened = { box, project: task.project };
       box.addEventListener("close", () => {
         opened = undefined;
-        if (document.activeElement === document.body) focusLeft();
+        focusLeft();
       });
     } catch (error) { if (current()) throw error; }
   }
@@ -488,6 +488,8 @@ export function spacePage(main) {
 
   const resume = () => {
     if (document.hidden) return;
+    // On the desktop the page waits in its own tab. A click does not focus a button everywhere.
+    if (document.activeElement === document.body) focusLeft();
     lines.refresh();
     void load();
   };

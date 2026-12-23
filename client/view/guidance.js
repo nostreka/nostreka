@@ -403,7 +403,7 @@ export async function guidance(state, settings, intent, page) {
     } else if (!grants.length) settings.append(el("p", "muted", t("Connect a computer with Codex or Claude Code to Tet.",
       "Połącz z Tetem komputer z Codexem lub Claude Code.")));
     content.append(el("p", "muted", t("Tet includes the latest version of the selected entries in each new task sent to this agent from this Space.",
-      "Gdy Tet z tej przestrzeni zleci agentowi zadanie, dołączy aktualną wersję wybranych wpisów.")), settings);
+      "Gdy Tet z tego Space zleci agentowi zadanie, dołączy aktualną wersję wybranych wpisów.")), settings);
   }
 
   async function syncOptions(panel, revision) {

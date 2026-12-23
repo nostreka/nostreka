@@ -81,7 +81,7 @@ window.addEventListener(
       } catch {
         setSaving(false);
         status.textContent =
-          "Couldn’t switch projects. Check the folder and try again when the conversation is idle.";
+          "Couldn’t switch projects. Check the folder and try again when the thread is idle.";
         window.resizeDialog?.();
       }
     });

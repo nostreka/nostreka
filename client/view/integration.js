@@ -38,8 +38,8 @@ export function describeAction(action, t) {
   const deadline = new Date(expiresAt);
   const status = action.status === "pending" && !(deadline > Date.now()) ? "expired" : action.status;
   const label = {
-    pending: t("Waiting for you", "Czeka na Ciebie"), running: t("Running…", "W toku…"),
-    done: t("Done", "Gotowe"), failed: t("Failed", "Nie udało się"),
+    pending: t("Waiting for you", "Czeka na Ciebie"), running: t("Working…", "W toku…"),
+    done: t("Finished", "Zakończone"), failed: t("Failed", "Nieudane"),
     declined: t("Declined", "Odrzucono"), expired: t("Expired", "Wygasło"),
     continued: t("Continued", "Kontynuowano"),
     unknown: t("Outcome unknown", "Wynik nieznany"),

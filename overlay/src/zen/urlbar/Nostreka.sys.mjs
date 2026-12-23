@@ -33,6 +33,7 @@ import {
 import { createTetBrowser, installTet } from "./NostrekaTet.sys.mjs";
 import { installConversations, keepSectionOrder, showUndo } from "./NostrekaConversations.sys.mjs";
 export { sortSidebarRows, sidebarInsertionPoint } from "./NostrekaConversations.sys.mjs";
+import { remoteSignIn } from "./NostrekaRemoteSignIn.sys.mjs";
 import { installScreenshots } from "./NostrekaScreenshots.sys.mjs";
 import { installShortcuts } from "./NostrekaShortcuts.sys.mjs";
 import { installMenu, menuAction } from "./NostrekaMenu.sys.mjs";
@@ -69,6 +70,7 @@ let bridge;
 const sessions = new Map();
 const panels = new WeakMap();
 const panelViews = new WeakMap();
+const t = (en, polish) => /^pl\b/i.test(Services.locale.requestedLocale) ? polish : en;
 const uuid = () => Services.uuid.generateUUID().toString().slice(1, -1);
 
 function ownerOf(view) {
@@ -147,7 +149,9 @@ function remember(tab, view) {
 function saveView(tab, view) {
   // Keep the host identity, never a credential or plaintext draft.
   const { environmentId, threadId, projectId, sourceId, attachmentId } = view;
-  view.hostName = ownerOf(view)?.name || view.hostName;
+  // The session file must not reveal a name from Fleet.
+  const owner = ownerOf(view);
+  view.hostName = owner?.ownName || owner?.name || view.hostName;
   SessionStore.setCustomTabValue(
     tab,
     sessionKey,
@@ -341,10 +345,10 @@ function notice(tab, owner, offline) {
   const pl = /^pl\b/i.test(Services.locale.requestedLocale);
   const t = (en, polish) => pl ? polish : en;
   let heading = view.threadTab ? t("View unavailable", "Widok niedostępny") : file
-    ? t("File unavailable", "Plik niedostępny") : t("Conversation unavailable", "Rozmowa niedostępna");
+    ? t("File unavailable", "Plik niedostępny") : t("Thread unavailable", "Wątek niedostępny");
   if (missingDraftProject(view, owner)) heading = t("Project unavailable", "Projekt niedostępny");
-  else if (owner?.setup) heading = t("Set up local conversations", "Skonfiguruj rozmowy lokalne");
-  else if (reconnect) heading = t(owner.name + " is offline", (owner === host ? "Ten komputer" : owner.name) + " jest offline");
+  else if (owner?.setup) heading = t("Set up local threads", "Skonfiguruj lokalne wątki");
+  else if (reconnect) heading = t(owner.name + " is offline", owner.name + " jest offline");
   else if (owner?.denied) heading = owner.account ? t("Access denied", "Brak dostępu")
     : t("Pair with " + owner.name + " again", "Sparuj ponownie z " + owner.name);
   else if (hasDraft) heading = t("Saved draft", "Zapisany szkic");
@@ -356,16 +360,16 @@ function notice(tab, owner, offline) {
   title.textContent = heading;
   const text = element("p");
   if (owner?.setup) {
-    text.textContent = t(owner.setup, "Ten host jest już połączony zdalnie.") +
+    text.textContent = t(owner.setup, "Ten komputer jest już połączony zdalnie.") +
       (view.sealedDraft ? t("\nYour draft stays here.", "\nSzkic pozostanie tutaj.") : "");
   } else if (hasDraft) {
     text.textContent = owner?.ready
-      ? t("This project is no longer available. Copy the text into a new conversation.",
-        "Ten projekt jest już niedostępny. Skopiuj tekst do nowej rozmowy.")
-      : t("Your draft is saved on this computer. You can edit it when the host reconnects.",
-        "Szkic jest zapisany na tym komputerze. Możesz go edytować po ponownym połączeniu z hostem.");
+      ? t("This project is no longer available. Copy the text into a new thread.",
+        "Ten projekt jest już niedostępny. Skopiuj tekst do nowego wątku.")
+      : t("Your draft is saved on this computer. You can edit it when the computer reconnects.",
+        "Szkic jest zapisany na tym komputerze. Możesz go edytować po ponownym połączeniu z komputerem.");
   } else if (view.threadTab && owner?.ready) {
-    text.textContent = t("This item is no longer available in the conversation.", "Ten element nie jest już dostępny w rozmowie.");
+    text.textContent = t("This item is no longer available in the thread.", "Ten element nie jest już dostępny w wątku.");
   } else if (view.threadTab && reconnect) {
     text.textContent = t("This tab will reconnect automatically.", "Ta karta połączy się ponownie automatycznie.");
   } else if (reconnect) {
@@ -376,11 +380,11 @@ function notice(tab, owner, offline) {
   } else if (owner?.ready) {
     text.textContent = file
       ? t("This version is unavailable on the connected computer.", "Ta wersja jest niedostępna na połączonym komputerze.")
-      : t("The host hasn’t made this conversation available to your account.", "Twoje konto nie ma dostępu do tej rozmowy na hoście.");
+      : t("The computer hasn’t made this thread available to your account.", "Twoje konto nie ma dostępu do tego wątku na tym komputerze.");
   } else {
     text.textContent = file
       ? t("Connect to the computer that holds this file to open it here.", "Aby otworzyć plik, połącz się z komputerem, na którym jest zapisany.")
-      : t("Connect to the computer that owns this conversation to open it here.", "Aby otworzyć rozmowę, połącz się z komputerem, na którym jest zapisana.");
+      : t("Connect to the computer that owns this thread to open it here.", "Aby otworzyć wątek, połącz się z komputerem, na którym jest zapisany.");
   }
   const button = element("button");
   button.textContent = reconnect ? t("Reconnect now", "Połącz ponownie") : t("This computer & Sync", "Ten komputer i Sync");
@@ -405,7 +409,7 @@ function notice(tab, owner, offline) {
     const parent = threadParent(win, view);
     if (parent) {
       const back = element("button");
-      back.textContent = t("Back to conversation", "Wróć do rozmowy");
+      back.textContent = t("Back to thread", "Wróć do wątku");
       back.addEventListener("click", () => focusTab(win, parent).catch(unavailable));
       panel.append(back);
     }
@@ -413,6 +417,11 @@ function notice(tab, owner, offline) {
   browser.setAttribute("inert", "true");
   if (old) old.replaceWith(panel);
   else stack.append(panel);
+}
+
+// A computer without a connection. Fleet can still know its name.
+function computerName(view) {
+  return sync.computerNames[view.lastPlacement?.routeId] || view.hostName || t("Computer", "Komputer");
 }
 
 function threadFor(view) {
@@ -492,7 +501,7 @@ function sidebarPlacement(view, owner) {
 }
 
 const placeholderLabels = new Set(["", "Conversation", "Nostreka", "about:blank", placeholder,
-  "Offline", "Unavailable", "New conversation", "Finished", "Zakończono", "Zakończone"]);
+  "Offline", "Unavailable", "New conversation", "New thread", "Nowy wątek", "Finished", "Zakończono", "Zakończone"]);
 
 function sidebarState(tab, view, owner, thread, item) {
   const saved = view.lastPlacement;
@@ -555,7 +564,7 @@ function mark(tab) {
     !view.attachmentId && !view.item && !view.fileRef && !view.originRef);
   const item = view.threadTab && threadTabDescriptor(view);
   const { space, hidden, offline } = sidebarState(tab, view, owner, thread, item);
-  const hostName = owner?.name || view.hostName || "Host";
+  const hostName = owner?.name || computerName(view);
   if (offline && !owner?.offlineTimer && !owner?.setup && !view.attachmentId && !view.mode) {
     tab.setAttribute("nostreka-offline-host", hostName);
   } else tab.removeAttribute("nostreka-offline-host");
@@ -630,7 +639,7 @@ function mark(tab) {
         ? "Project unavailable"
         : owner
           ? owner.name + (owner.denied ? " · Access denied" : " · Offline. Reconnecting…")
-          : offline ? hostName + " · Offline. Open Fleet to reconnect." : "Host unavailable. Open Fleet to pair.")));
+          : offline ? hostName + " · Offline. Open Fleet to reconnect." : t("Computer unavailable. Open Fleet to pair.", "Komputer niedostępny. Otwórz Flotę, żeby go sparować."))));
   const content = tab.querySelector(".tab-content");
   let marker = content?.querySelector(".nostreka-space");
   if (hidden || view.mode || !content || !space || space.id === "personal") marker?.remove();
@@ -648,7 +657,7 @@ function mark(tab) {
     const archive = source && catalog?.history.find(row => row.ref.source === source.source &&
       row.ref.threadId === source.threadId && row.ref.environmentId === source.environmentId);
     let title = thread?.title || (view.mode === "space" ? view.title || listedSpace(view.spaceId)?.name || "Space" : view.mode === "spaces" ? "Spaces" :
-      source ? archive?.title || "History" : "New conversation");
+      source ? archive?.title || "History" : t("New thread", "Nowy wątek"));
     if (view.mode === "tet") title = "Tet";
     else if (view.threadId && !thread?.title && view.offlineLabel) title = view.offlineLabel;
     else if (!thread && view.sealedDraft) title = "Draft · " + hostName;
@@ -689,7 +698,7 @@ export function hostLabel(browser, uri) {
   if (!item) return null;
   const { view } = item;
   const owner = ownerOf(view);
-  if (uri?.spec === placeholder) return view.attachmentId ? "File" : "Conversation";
+  if (uri?.spec === placeholder) return view.attachmentId ? t("File", "Plik") : t("Thread", "Wątek");
   const current = browser.browsingContext?.currentWindowGlobal;
   if (!current || !uri?.equals(current.documentURI) ||
       !authorized(browser.browsingContext, current.documentPrincipal, owner)) return null;
@@ -1284,13 +1293,19 @@ async function handle(entry, method, params, current = () => valid(entry)) {
         if (!params.ref?.fileId) throw new Error("Missing file");
         break;
       case "threadMediaOpen": case "threadMediaSend": case "threadMediaRead":
-      case "threadMediaClose": case "threadSessionClose": case "threadSessionReopen":
+      case "threadMediaClose": case "threadSessionClose": case "threadSessionReopen": case "remoteSignIn":
         if (!["preview", "device"].includes(view.threadTab.kind)) throw new Error("Inactive media");
         break;
       default: throw new Error("Read-only thread tab");
     }
   }
   switch (method) {
+    case "remoteSignIn": {
+      const { id: viewer, epoch, login, passkey, open, visible, host, ended, hidden } = params;
+      return remoteSignIn(win, tab ?? win.gBrowser.selectedTab, { viewer, ended, hidden, login, passkey,
+        open: open === true, visible: visible === true, host,
+        reply: command => call("remoteSignIn", { id: viewer, epoch, command }) });
+    }
     case "openThreadTab": return openThreadTab(entry, params);
     case "threadTabComment": return threadTabComment(entry, params);
     case "threadDeviceOpen": {
@@ -2202,7 +2217,7 @@ function taskTabs(view, thread, space) {
     if (!rows.has(spaceId)) rows.set(spaceId, { kind: "tasks", spaceId, threads: [...ids], open: 0 });
     if (!closed) rows.get(spaceId).open++;
   }
-  const label = /^pl\b/i.test(Services.locale.requestedLocale) ? "Zadania" : "Tasks";
+  const label = t("Tasks", "Zadania");
   return Array.from(rows.values(), row => ({ ...row, title: [label,
     row.spaceId !== id && catalog.spaces.find(s => s.id === row.spaceId)?.name, row.open].filter(Boolean).join(" · ") }));
 }
@@ -2256,7 +2271,7 @@ function markThreadTab(tab, view, owner, item, hidden, space) {
     else hidden = true;
   }
   describeThread(tab, state, child, !hidden && !view.shared && (!space || space.id === "personal"), false,
-    unavailable && (owner?.name || view.hostName || "Host") +
+    unavailable && (owner?.name || computerName(view)) +
       (owner?.denied ? " · Access denied" : owner?.ready || hidden ? " · Unavailable" : " · Offline"));
   if (item?.kind === "changes") {
     if (/^pl\b/i.test(Services.locale.requestedLocale) && title === "Changes") title = "Zmiany";
@@ -2560,7 +2575,7 @@ function threadSources() {
   for (const route of sync.services) {
     if (!hostRoutes?.has(route.id) || known.has(route.id) || sync.hasLocalHost(route.id)) continue;
     if (online.has(route.id)) loading = true;
-    else offline.add(sync.fleet?.hosts.find(h => h.id === route.host)?.name || "Host");
+    else offline.add(sync.computerNames[route.id] || t("Computer", "Komputer"));
   }
   return { loading, offline: [...offline] };
 }
@@ -3871,12 +3886,12 @@ function installBrowserAccess(win, locale, pickThread) {
   const doc = win.document;
   const headingText = pl ? "Karty agenta" : "Agent tabs";
   const reasons = {
-    offline: pl ? "Host jest offline." : "The host is offline.",
+    offline: pl ? "Komputer jest offline." : "The computer is offline.",
     idle: pl ? "Rozpocznij turę, aby zezwolić na karty." : "Start a turn to allow tabs.",
     subagents: pl ? "Pracują tylko subagenci." : "Only subagents are working.",
-    child: pl ? "Dostęp do kart ustawisz w głównej rozmowie." : "Manage tab access in the parent conversation.",
+    child: pl ? "Dostęp do kart ustawisz w głównym wątku." : "Manage tab access in the parent thread.",
     background: pl ? "Trwają tylko zadania w tle." : "Only background tasks are running.",
-    "no-route": pl ? "Brak połączenia z tym hostem we Flocie." : "Fleet has no connection to this host.",
+    "no-route": pl ? "Brak połączenia z tym komputerem we Flocie." : "Fleet has no connection to this computer.",
     stale: pl ? "Lokalny dostęp wygasł. Odblokuj Flotę ponownie." : "Local access expired. Unlock Fleet again.",
   };
 
@@ -3974,7 +3989,7 @@ function installBrowserAccess(win, locale, pickThread) {
       actions.push([pl ? "Zakończ dostęp" : "End access", access.end]);
     } else {
       destination = !reason || reason === "no-route" || reason === "stale"
-        ? (pl ? "Chromium na hoście" : "Host Chromium") : (pl ? "Niedostępne" : "Unavailable");
+        ? (pl ? "Chromium na komputerze" : "Chromium on the computer") : (pl ? "Niedostępne" : "Unavailable");
       if (reason) destination += " · " + reasons[reason];
       else {
         const row = target(tab);
@@ -4352,7 +4367,7 @@ const archiveAfter = 30 * 24 * 60 * 60 * 1000;
 
 function threadGroup(thread, cutoff) {
   if (thread.archivedAt) return "Archived";
-  if (!thread.settledAt || busy(thread)) return "Conversation";
+  if (!thread.settledAt || busy(thread)) return "Thread";
   return Date.parse(thread.settledAt) <= cutoff && Date.parse(thread.updatedAt) <= cutoff
     ? "Archived"
     : "Settled";
@@ -4408,7 +4423,7 @@ function localMatches(query, win) {
         matches.push({
           label: thread.title,
           icon,
-          current: group === "Conversation",
+          current: group === "Thread",
           archived: group === "Archived",
           recent: Date.parse(thread.lastMessageAt),
           thread,
@@ -4419,7 +4434,7 @@ function localMatches(query, win) {
               : openThread(window, owner, thread.id).catch(unavailable),
           extraPayload: {
             prettyName:
-              (away(owner) ? "Offline" : group) +
+              (away(owner) ? "Offline" : group === "Thread" ? t("Thread", "Wątek") : group) +
               (owner === host && owners.length === 1 ? "" : " · " + owner.name),
           },
         });
@@ -4539,8 +4554,8 @@ function formatDates(actions) {
 
 function newThreadLabel() {
   const owner = defaultHost();
-  if (!owner) return "Choose a host";
-  if (owner.setup) return "Set up local conversations";
+  if (!owner) return t("Choose a computer", "Wybierz komputer");
+  if (owner.setup) return t("Set up local threads", "Skonfiguruj lokalne wątki");
   if (away(owner)) return owner.name + " · Offline";
   const project = projectFor(owner);
   return owner.name + " · " + (project?.title || "No project");
@@ -4565,7 +4580,7 @@ export function conversationActions(context, win) {
   }
   const actions = [
     {
-      label: "New conversation",
+      label: t("New thread", "Nowy wątek"),
       icon,
       command: (window) => openDraft(window, query).catch(unavailable),
       extraPayload: { prettyName: newThreadLabel() },
@@ -4573,7 +4588,7 @@ export function conversationActions(context, win) {
   ];
   if (!query.trim()) {
     actions.push({
-      label: "Threads",
+      label: t("Threads", "Wątki"),
       icon,
       command: (window) => {
         window.gZenUIManager.handleNewTab(false, false, "tab", true);
@@ -4592,7 +4607,7 @@ export function conversationActions(context, win) {
     }
   }
   if (catalog) {
-    actions.push({ label: query.trim() ? "Search conversation history" : "Spaces",
+    actions.push({ label: query.trim() ? t("Search threads and messages", "Szukaj w wątkach i wiadomościach") : "Spaces",
       icon, command: window => openSpaces(window, "personal", "history", query.trim()),
       extraPayload: { prettyName: query.trim() ? "Search in Spaces" : "History, notes and files" } });
   }

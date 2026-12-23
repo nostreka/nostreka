@@ -104,7 +104,7 @@ function safeError(err) {
   const status = SAFE_STATUSES.has(err?.status) ? err.status : 502;
   const message = SAFE_STATUSES.has(err?.status) && typeof err?.message === "string" && err.message
     ? err.message
-    : "Storage host could not complete this request.";
+    : "The computer with these files could not complete this request.";
   const payload = { status, error: message };
   if (err?.code && typeof err.code === "string") payload.code = err.code;
   if (Number.isSafeInteger(err?.offset)) payload.offset = err.offset;
@@ -636,7 +636,7 @@ export function storageClient(channel, {
   function disconnectedError() {
     const revoked = closeCode === 4003;
     return Object.assign(
-      new Error(revoked ? "Storage access ended." : "Storage host is offline."),
+      new Error(revoked ? "Storage access ended." : "The computer with these files is offline."),
       { status: revoked ? 401 : 503, revoked },
     );
   }
@@ -676,7 +676,7 @@ export function storageClient(channel, {
       let timer;
       const resetTimer = () => {
         clearTimeout(timer);
-        timer = setTimeout(() => finish(null, Object.assign(new Error("Storage host timed out."), { status: 503 })), activityTimeoutMs);
+        timer = setTimeout(() => finish(null, Object.assign(new Error("The computer with these files did not answer in time."), { status: 503 })), activityTimeoutMs);
       };
       function cleanup() {
         clearTimeout(timer);

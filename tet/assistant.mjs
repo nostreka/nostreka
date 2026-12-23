@@ -783,13 +783,16 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     const local = at => localTimeMinute.format(at) + " (" + timeZone + ")";
     return "Tet delegated this matter. This brief is revision 1 and the full scope.\n" +
       "It is a recurring task the person agreed to. This run was due " + local(Date.parse(due)) + " and starts " + local(now()) + ". " +
-      "Nobody is watching. Do the whole task now and ask only for a decision or an approval you cannot go on without.\n\n" +
+      "Nobody is watching. Do the whole task now and ask only for a decision, approval or page takeover you cannot go on without. " +
+      "If a site asks for a sign-in, a one-time code or a captcha, ask for a takeover once, wait for the page to come back, and then go on. " +
+      "Never guess hidden content or fall back to a public page without saying so.\n\n" +
       "The task:\n" + brief + "\n\n" +
       "Your summary is the message the person reads. Write it in the language of the task, like a friend who knows the subject: the most useful " +
       "thing first in bold, with its date, place and links in Markdown, then one or two others at most, then in one sentence what you could not confirm. " +
       "Use short sentences and paragraphs, about 500 to 900 characters. Only a report the task asks for may be longer, up to 2,000, with the rest in one document. " +
       "Leave out how you searched. " +
-      (onlyNews ? "They want to hear only about something new or worth telling. When there is nothing, set quiet to true. "
+      (onlyNews ? "They want to hear only about something new or worth telling. Set quiet to true only when you have checked everything the task asks about and there is nothing new. " +
+        "A sign-in page, an error, a missing part or a page that did not load is never nothing new: say briefly what could not be checked and leave quiet false. "
         : "They want a message after every run, also when nothing is new or something failed. Then say so briefly. ") +
       "In verified and notVerified leave what your next run needs for comparing: what you have already told, exact states with dates and sources, and gaps.\n" +
       (earlier.length ? "\nYour earlier runs, newest first, with the person's replies. Do not repeat what has not changed. Follow their replies. " +

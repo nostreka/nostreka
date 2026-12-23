@@ -55,7 +55,7 @@ export async function scheduledTasks(host, { op, id, ...params }, cancel) {
   try {
     const result = await run();
     signal.throwIfAborted();
-    if (!granted(host)) fail(403, "Host access ended.");
+    if (!granted(host)) fail(403, "Access to this computer ended.");
     // Changes answer with the whole task, including a webhook's address.
     return ["list", "deliveries"].includes(op) ? result : null;
   } catch (error) {

@@ -6,7 +6,7 @@ import { request, run, t } from "./ui.js";
 function status(pr) {
   const state = pr.state === "merged" ? t("Merged", "Scalony") : pr.state === "closed" ? t("Closed", "Zamknięty") :
     !pr.state ? t("Unknown", "Brak danych") : pr.isDraft ? t("Draft", "Szkic") : t("Open", "Otwarty");
-  const checks = { failing: t("Failed", "Błąd"), passing: t("Passed", "OK"), pending: t("Running", "W toku") };
+  const checks = { failing: t("Failed", "Nieudane"), passing: t("Passed", "OK"), pending: t("Running", "W toku") };
   return [state, pr.state === "open" && pr.conflict && t("Conflict", "Konflikt"),
     checks[pr.checksState] && "CI " + checks[pr.checksState]].filter(Boolean).join(" · ");
 }

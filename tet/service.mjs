@@ -1120,7 +1120,8 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         const find = () => [...reminders(), ...monitors()].find(row => row.id === args.id);
         available(find());
         const updated = await assistant.background.manage(s, args.id, args.action, args.reminder, p.revision);
-        return find() ?? updated;
+        const current = find();
+        return current ? { ...current, ...(updated?.waiting && { waiting: true }) } : updated;
       }
       case "stopWork": return assistant.background.stop(s, p, undefined, signal);
     }

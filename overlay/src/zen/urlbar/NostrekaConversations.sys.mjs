@@ -468,7 +468,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
   input.placeholder = pl ? "Szukaj w wątkach i wiadomościach" : "Search threads and messages";
   input.setAttribute("aria-label", input.placeholder);
   const select = element("select");
-  select.setAttribute("aria-label", pl ? "Przestrzeń" : "Space");
+  select.setAttribute("aria-label", "Space");
   const heading = element("h1", "", title);
   const choicesBox = element("div", "space-choices");
   choicesBox.hidden = true;

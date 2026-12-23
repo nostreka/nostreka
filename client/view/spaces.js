@@ -58,7 +58,7 @@ export function chooseSpace(state, item, onMoved) {
     const { readers, unavailable } = await request("previewMove", { spaceId: space.id, id: item?.id });
     if (!chooser?.isConnected || !chooser.open) return;
     const warnings = [el("p", "", item ? t(`Move “${item.title}” and all its versions?`, `Przenieść „${item.title}” i wszystkie wersje?`) :
-      t("The whole conversation moves with its attachments. Saved files stay in their Spaces.", "Przeniesiesz całą rozmowę z załącznikami. Zapisane pliki zostaną w swoich Spaces."))];
+      t("The whole thread moves with its attachments. Saved files stay in their Spaces.", "Przeniesiesz cały wątek z załącznikami. Zapisane pliki zostaną w swoich Spaces."))];
     if (readers.length) warnings.push(el("p", "warning", readers.join(", ") + (item ?
       t(" will be able to find all versions.", " — dostęp do wszystkich wersji.") : t(" will be able to find the full history, including quotes.", " — dostęp do pełnej historii wraz z cytatami."))));
     if (unavailable.length) warnings.push(el("p", "warning", t("No longer available here: ", "Tu nie będą już dostępne: ") + unavailable.join(", ")));
@@ -233,9 +233,11 @@ function reminderRows(rows) {
       task && el("details", "", el("summary", "", t("What Tet does", "Co robi Tet")), el("div", "passage", task)),
       el("div", "row wrap",
         task && button(t("Do it now", "Zrób teraz"), async () => {
-          await request("changeReminder", { id, action: "run", revision: row.revision });
+          const updated = await request("changeReminder", { id, action: "run", revision: row.revision });
           item.append(started);
-          started.textContent = t("Started. The result will arrive in your conversation with Tet.", "Rozpoczęte. Wynik przyjdzie w rozmowie z Tetem.");
+          started.textContent = updated?.waiting
+            ? t("An earlier run is waiting for you in your conversation with Tet.", "Poprzednie wykonanie czeka na Ciebie w rozmowie z Tetem.")
+            : t("Started. The result will arrive in your conversation with Tet.", "Rozpoczęte. Wynik przyjdzie w rozmowie z Tetem.");
         }),
         button(pause ? t("Pause", "Wstrzymaj") : t("Resume", "Wznów"), () => change(pause ? "pause" : "resume")),
         button(t("Edit", "Edytuj"), () => editReminder(row, change)),
@@ -313,8 +315,8 @@ function backgroundSettings(settings) {
       t("Tet keeps short notes about you and uses them in conversation. What you write while this is off stays out of them.",
         "Tet prowadzi krótkie notatki o Tobie i korzysta z nich w rozmowie. To, co napiszesz przy wyłączonej pamięci, do nich nie trafi.")),
     typeof settings.ideas === "boolean" && toggle("ideas", t("Ideas", "Pomysły"),
-      t("Tet suggests things on its own, based on your conversations and connected sources.",
-        "Tet sam podsuwa propozycje na podstawie rozmów i podłączonych źródeł.")),
+      t("Tet suggests things on its own, based on your threads and connected sources.",
+        "Tet sam podsuwa propozycje na podstawie wątków i podłączonych źródeł.")),
     saved);
   update();
   return section;
@@ -506,7 +508,7 @@ function searchScope(state) {
   const space = currentSpace(state);
   const sources = names(searchable(state, space));
   return t("Search ", "Przeszukaj ") + space.name + (sources ? t(" and ", " i ") + sources : "") +
-    t(" on connected hosts.", " na połączonych komputerach.");
+    t(" on connected computers.", " na połączonych komputerach.");
 }
 
 function library(state, value) {
@@ -522,8 +524,8 @@ function library(state, value) {
         () => request("openSaved", { id: item.id, versionId: v.id }), "choice", "open"));
     }
     body.push(el("div", "row wrap", button(t("Move to…", "Przenieś do…"), () => chooseSpace(state, item, load)),
-      button(t("Undo save", "Cofnij zapis"), () => confirm(t("Undo save?", "Cofnąć zapis?"), [el("p", "", t(`Undo the latest save of “${item.title}”? The conversation stays in place.`,
-        `Cofnąć ostatni zapis „${item.title}”? Rozmowa pozostanie bez zmian.`))],
+      button(t("Undo save", "Cofnij zapis"), () => confirm(t("Undo save?", "Cofnąć zapis?"), [el("p", "", t(`Undo the latest save of “${item.title}”? The thread stays in place.`,
+        `Cofnąć ostatni zapis „${item.title}”? Wątek pozostanie bez zmian.`))],
         t("Undo save", "Cofnij zapis"), async () => {
           await request("undoSave", { id: item.id, revisionId: item.revisionId });
           load();

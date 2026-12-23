@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { ArrowLeft, ArrowRight, Copy, Crosshair, House, Keyboard, LockKeyhole, Minus, MousePointer2, PanelsTopLeft, Plus, Power, RotateCw, Trash, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Copy, Crosshair, House, Keyboard, KeyRound, LockKeyhole, Minus, MousePointer2, PanelsTopLeft, Plus, Power, RotateCw, Trash, X } from "lucide-react";
 import { Tool } from "./controls.jsx";
 import { flash, request, run, t } from "./ui.js";
 import { bindInput, screenPoint } from "./thread-media-input.js";
@@ -90,7 +90,7 @@ function BrowserPrompt({ dialog, send, locked, privateAvailable }) {
       <input name="username" required aria-label={t("Username", "Nazwa użytkownika")} placeholder={t("Username", "Nazwa użytkownika")} />
       <input name="password" type="password" aria-label={t("Password", "Hasło")} placeholder={t("Password", "Hasło")} /></> :
       <small>{privateAvailable ? t("Choose Private sign-in above to enter your credentials.", "Aby podać dane, wybierz wyżej Prywatne logowanie.") :
-        t("Sign-in requires a newer host.", "Logowanie wymaga nowszej wersji hosta.")}</small>)}
+        t("Sign-in requires an update on the computer.", "Logowanie wymaga aktualizacji na komputerze.")}</small>)}
     {dialog.type === "prompt" && <input name="promptText" defaultValue={dialog.defaultValue} aria-label={dialog.message} />}
     <div className="row end">
       <button type="button" onClick={() => answer(false)}>{cancel}</button>
@@ -175,6 +175,9 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
   const shared = input && !device && control.private === false && Number.isSafeInteger(control.generation);
   const picking = gesture?.type === "element";
   const [pickerEpoch, setPickerEpoch] = useState();
+  // The sign-in fields and the passkey request of the remote page.
+  const [asked, setAsked] = useState(null);
+  const [visible, setVisible] = useState(!document.hidden);
   const canPoint = gecko && act && control.describe && control.private === false &&
     pickerEpoch === control.epoch && !!comment && !confirm;
   const [pointing, setPointing] = useState(false);
@@ -212,7 +215,7 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
     let hide;
     const cursor = pointer.current;
     session.current = stream(threadId, tab, canvas.current, {
-      viewer: device ? undefined : send => geckoViewer(send, setPickerEpoch), expired, desktop,
+      viewer: device ? undefined : send => geckoViewer(send, setPickerEpoch, setAsked), expired, desktop,
       stage: stage.current, viewport, ready: setPainted, waiting: () => setDelayed(true), retry, menu: setMenu, reply: setReply,
       // Paint the address and canvas together, including redirects during sign-in.
       origin: value => flushSync(() => setOrigin(value)),
@@ -263,6 +266,27 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
   useLayoutEffect(() => {
     if (input && !picking) return bindInput(canvas.current, device, viewport, send);
   }, [input, picking, shared, device, origin, navigation?.url, control?.generation]);
+
+  const wanted = gecko && act && asked?.epoch === control.epoch ? asked : null;
+  function signIn(open) {
+    return request("remoteSignIn", { id: session.current.id, epoch: control.epoch, host, open, visible,
+      login: wanted?.login, passkey: wanted?.passkey });
+  }
+  useEffect(() => {
+    if (!native || device) return;
+    const changed = () => setVisible(!document.hidden);
+    document.addEventListener("visibilitychange", changed);
+    return () => document.removeEventListener("visibilitychange", changed);
+  }, []);
+  // The window opens a page that this device can sign in on, and closes it
+  // when the remote page moves on. Before the first report nothing is known.
+  useEffect(() => {
+    if (native && gecko && control.signIn && (wanted || !act)) signIn(false).catch(() => {});
+  }, [wanted, visible, act, gecko && control?.epoch]);
+  useEffect(() => () => {
+    const { id } = session.current;
+    if (native && !device) request("remoteSignIn", { id, ended: true, hidden: document.hidden }).catch(() => {});
+  }, []);
 
   useLayoutEffect(() => gesture?.write?.cancel, [gesture]);
 
@@ -381,11 +405,13 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
           onChange={event => session.current.viewer.profile(control.epoch, event.target.checked ? "shared" : "thread")} />
           {t("Share logins across threads for new tabs", "W nowych kartach współdziel logowania między wątkami")}</label>
       </>}
+      {native && wanted?.login && <button className="secondary" onClick={event => run(event.currentTarget, () => signIn(true))}>
+        <KeyRound />{t("Sign in from this computer", "Zaloguj z tego komputera")}</button>}
       {native && locked && <button className="secondary" disabled={!act} onClick={event => run(event.currentTarget, () =>
         request("separateThreadTab", { id: session.current.id, separate: !separate }))}>{place}</button>}
       {!device && !locked && !readOnly && <button className="secondary" disabled={!enabled || !privateAvailable}
         title={privateAvailable ? t("Hide this tab from agents and other viewers", "Ukryj kartę przed agentami i innymi osobami") :
-          t("Private sign-in requires a newer host", "Prywatne logowanie wymaga nowszej wersji hosta")}
+          t("Private sign-in requires an update on the computer", "Prywatne logowanie wymaga aktualizacji na komputerze")}
         onClick={() => take(true)}><LockKeyhole />{privateLogin}</button>}
       {device && control && !control.canOperate ? <button className="accent" onClick={retry}>{retryLabel}</button> :
         !readOnly && <button className={mine ? "secondary" : "accent"} disabled={!enabled}
@@ -396,6 +422,14 @@ function Surface({ threadId, tab, host, close, retry, expired, desktop, readOnly
       {t("Hidden from agents and other viewers until you share again.",
         "Karta pozostanie ukryta przed agentami i innymi osobami, dopóki jej ponownie nie udostępnisz.")}
     </span></small>}
+    {gecko && !error && asked?.passkey && !asked.passkey.conditional && (!act || !native) && <div className="media-bar row wrap">
+      <small className="grow" role="status">{act ?
+        t("This page asks for a passkey or a security key. Only the Nostreka browser on a computer can answer.",
+          "Strona prosi o passkey lub klucz bezpieczeństwa. Odpowiedzieć może tylko przeglądarka Nostreka na komputerze.") :
+        t("This page asks for a passkey or a security key. Take over to use yours.",
+          "Strona prosi o passkey lub klucz bezpieczeństwa. Przejmij sterowanie, żeby użyć swojego.")}</small>
+      {act && <button onClick={() => session.current.viewer.refusePasskey(control.epoch, asked.passkey.id)}>{cancel}</button>}
+    </div>}
     {keyboard && input && <KeyboardInput key={String(locked)} send={send} locked={locked} device={device} />}
     <div ref={stage} className="media-stage">
       <div className={"media-display" + (!painted ? " waiting" : "")} hidden={gecko || !!error}>

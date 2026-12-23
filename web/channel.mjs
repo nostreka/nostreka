@@ -53,7 +53,7 @@ function servePage(channel, device, host, tet, current, hostClient) {
     if (host && ["navigation", "open", "search", "resolve", "hostLoad", "usageLimits", "stopListedThread", "scheduledTasks"].includes(action)) {
       const ready = await Promise.race([app.firstShell, delay(12_000, false, { signal })]);
       signal.throwIfAborted();
-      if (!ready) fail(503, "This host is offline.");
+      if (!ready) fail(503, "This computer is offline.");
     }
     if (tet && ["navigation", "open", "search", "resolve"].includes(action)) await app.ensureHome();
     if (!authorized(client)) return channel.close();
@@ -76,11 +76,11 @@ function servePage(channel, device, host, tet, current, hostClient) {
     }
     if (action === "hostLoad") {
       if ((!host && !(tet && hostClient)) || !data || typeof data !== "object" || Array.isArray(data) || Object.keys(data).length) {
-        fail(403, "Host access unavailable.");
+        fail(403, "Access to this computer is unavailable.");
       }
       if (host) return app.hostLoad(client, signal);
       const sample = await readHostLoad(hostClient, signal);
-      if (!authorized(client)) fail(403, "Host access ended.");
+      if (!authorized(client)) fail(403, "Access to this computer ended.");
       return sample;
     }
     if (action === "usageLimits" && host) return app.usageLimits(client, signal);

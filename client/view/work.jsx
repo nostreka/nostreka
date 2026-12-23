@@ -65,16 +65,17 @@ export const icons = { command_execution: Terminal, dynamic_tool: Wrench, file_c
 const labels = new Map(Object.entries({
   "File change": "Zmiana pliku", "Tool call": "Wywołanie narzędzia",
   "File search": "Wyszukiwanie plików", "Web search": "Wyszukiwanie w sieci", Checkpoint: "Punkt kontrolny",
-  Subagent: "Podagent", "Task list": "Lista zadań", "Context compaction": "Skracanie kontekstu",
+  Subagent: "Subagent", "Task list": "Lista zadań", "Context compaction": "Skracanie kontekstu",
   "Secret request": "Prośba o sekret", "Link request": "Prośba o połączenie", "Move request": "Prośba o przeniesienie",
   Handoff: "Przekazanie", Fork: "Odgałęzienie", "New thread": "Nowy wątek",
   "Background command": "Polecenie w tle", "Delegated task": "Zlecone zadanie", Notification: "Powiadomienie",
   "System notification": "Powiadomienie systemowe", "Background task": "Zadanie w tle",
   add: "Dodano", delete: "Usunięto", update: "Zmieniono", rename: "Przeniesiono",
   added: "Dodano", deleted: "Usunięto", modified: "Zmieniono", renamed: "Przeniesiono",
-  running: "W toku", waiting: "Oczekuje", queued: "W kolejce", pending: "Oczekuje",
-  cancelled: "Anulowano", interrupted: "Przerwano", declined: "Odrzucono",
 }));
+const states = { running: t("Working", "W toku"), waiting: t("Waiting", "Oczekuje"),
+  queued: t("Queued", "W kolejce"), pending: t("Queued", "W kolejce"), cancelled: t("Stopped", "Zatrzymane"),
+  interrupted: t("Stopped", "Zatrzymane"), declined: t("Declined", "Odrzucono") };
 
 function translated(label) {
   const [name, count] = label.split(" · ");
@@ -91,12 +92,12 @@ function Path({ path }) {
 
 function Status({ item }) {
   if (failure(item)) return <span className="step-state danger"><CircleAlert />
-    {item.exitCode ? t("Exit ", "Kod ") + item.exitCode : t("Failed", "Błąd")}
+    {item.exitCode ? t("Exit ", "Kod ") + item.exitCode : t("Failed", "Nieudane")}
   </span>;
-  if (item.status === "completed") return <Check className="done" aria-label={t("Completed", "Ukończono")} />;
+  if (item.status === "completed") return <Check className="done" aria-label={t("Finished", "Zakończone")} />;
   if (!item.status) return null;
   return <span className={"step-state " + (item.status === "running" ? "accent" : "warning")}>
-    <Clock />{t(item.status[0].toUpperCase() + item.status.slice(1), translated(item.status))}
+    <Clock />{states[item.status] ?? item.status[0].toUpperCase() + item.status.slice(1)}
   </span>;
 }
 

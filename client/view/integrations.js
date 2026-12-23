@@ -9,7 +9,7 @@ const sources = {
 const states = {
   not_connected: t("Not connected", "Nie połączono"), needs_client: t("Client required", "Wymagany klient OAuth"),
   needs_sign_in: t("Sign in required", "Wymagane logowanie"), connected: t("Connected", "Połączono"),
-  listed: t("Tools available", "Pobrano narzędzia"), working: t("Working", "Działa"), failed: t("Failed", "Błąd"),
+  listed: t("Tools available", "Pobrano narzędzia"), working: t("Available", "Dostępne"), failed: t("Unavailable", "Niedostępne"),
 };
 const toolClasses = [
   ["read", t("Read", "Odczyt")], ["act", t("Run directly", "Od razu")],
@@ -83,7 +83,7 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
     if (busy || signal.aborted) return;
     busy = content.inert = true;
     status.className = "muted";
-    status.textContent = t("Working…", "Proszę czekać…");
+    status.textContent = t("Working…", "W toku…");
     try {
       const notice = await action();
       status.textContent = notice ?? "";
@@ -222,7 +222,7 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
     const approved = await decision.promise;
     signal.throwIfAborted();
     status.className = "muted";
-    status.textContent = t("Working…", "Proszę czekać…");
+    status.textContent = t("Working…", "W toku…");
     return approved;
   }
 

@@ -61,10 +61,10 @@ export function routes(open, down) {
       if (!current()) return;
       const errors = {
         relay_limited: [429, "Relay limit reached. Try a direct connection on another network."],
-        upgrade_required: [426, "Update Nostreka on this computer and its host."],
+        upgrade_required: [426, "Update Nostreka here and on the connected computer."],
         expired: [503, "Reconnect to renew access."],
         overloaded: [503, "Connect is busy. Try again shortly."],
-        offline: [503, "The selected host is offline."],
+        offline: [503, "The selected computer is offline."],
       };
       const [status, message] = Object.hasOwn(errors, reason) ? errors[reason] : [503, "Service disconnected."];
       const error = Object.assign(new Error(message), { status, reason, retryAt });

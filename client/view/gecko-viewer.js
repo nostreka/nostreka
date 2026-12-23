@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 // A new document can start numbering requests at 1 again. Keep wire IDs
 // unique for the entire media session so late patches never cross grants.
-export function geckoViewer(send, ready) {
+export function geckoViewer(send, ready, signIn) {
   let next = 0, port, packet, pick, token = 0;
   const pending = new Map();
   function detach() {
     port?.close();
     port = packet = pick = null;
     pending.clear();
+    signIn?.(null);
   }
   function request(epoch, command, id, bytes) {
     const wire = ++next;
@@ -21,6 +22,7 @@ export function geckoViewer(send, ready) {
     port.onmessage = ({ data }) => {
       if (port !== port1) return;
       if (data?.type === "pickerReady" && interactive) return ready?.(epoch);
+      if (data?.type === "signIn") return signIn?.({ epoch, login: data.login, passkey: data.passkey });
       if (data?.type === "picked") {
         if (interactive && pick && data.token === token) {
           const finish = pick;
@@ -37,7 +39,7 @@ export function geckoViewer(send, ready) {
       request(epoch, command, id, bytes instanceof ArrayBuffer && command.op === "upload" ? bytes : undefined);
     };
     target.postMessage({ type: "remote-tabs", interactive, ...(uploads && { uploads }),
-      ...(interactive && ready && { describe: true }) }, "*", [port2]);
+      ...(interactive && ready && { describe: true }), ...(signIn && { signIn: true }) }, "*", [port2]);
   }
   function expire(wire) {
     if (packet?.wire === wire) packet = null;
@@ -72,5 +74,6 @@ export function geckoViewer(send, ready) {
     },
     refresh: () => port?.postMessage({ type: "refresh" }),
     profile: (epoch, scope) => request(epoch, { op: "profile", scope }),
+    refusePasskey: (epoch, id) => request(epoch, { op: "passkey", id, error: "NotAllowedError" }),
   };
 }

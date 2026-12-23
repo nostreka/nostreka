@@ -1846,7 +1846,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const requestSignal = transfer?.signal;
     const viewer = v.viewer;
     const attached = viewer?.tab.remoteBrowser && viewer.id === params.id &&
-      ["threadMediaRead", "threadMediaSend", "threadMediaClose", "separateThreadTab"].includes(method);
+      ["threadMediaRead", "threadMediaSend", "threadMediaClose", "separateThreadTab", "remoteSignIn"].includes(method);
     const reopening = method === "threadMediaOpen" && heldBrowser(v, hosts.get(v.environmentId));
     const host = attached || reopening ? hosts.get(v.environmentId) : online(hosts, v.environmentId);
     const threadId = v.ref?.threadId;
@@ -1872,6 +1872,12 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
           !matchMediaTab(tabs, viewer.tab) || typeof params.separate !== "boolean")
         fail(403, "Take private control before moving this tab.");
       return true;
+    }
+    if (method === "remoteSignIn") {
+      const { command } = params;
+      if (!viewer || viewer.id !== params.id || !matchMediaTab(tabs, viewer.tab) || !viewer.session?.signIn ||
+          !["login", "passkey"].includes(command?.op)) fail(409, "Viewer unavailable.");
+      return viewer.session.signIn(params.epoch, command);
     }
     if (method === "threadMediaRead" || method === "threadMediaSend") {
       if (!viewer || viewer.id !== params.id || !matchMediaTab(tabs, viewer.tab))
@@ -2045,7 +2051,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (v.threadTab && method === "reference" && params.ref?.fileId)
       return { ref: visibleFile(v, params.ref).ref, spaceId: currentSpace(v) };
     if (v.threadTab && !["inspectThread", "readThreadResource", "previewFile", "workDetail", "resolveTask", "threadMediaOpen",
-      "threadMediaSend", "threadMediaRead", "threadMediaClose", "threadSessionClose", "threadSessionReopen", "separateThreadTab"].includes(method))
+      "threadMediaSend", "threadMediaRead", "threadMediaClose", "threadSessionClose", "threadSessionReopen", "separateThreadTab", "remoteSignIn"].includes(method))
       fail(403, "Use the conversation to perform this action.");
     const { signal } = v.cancel;
     const space = currentSpace(v);
@@ -2067,7 +2073,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     let result;
     switch (method) {
       case "threadMediaOpen": case "threadMediaSend": case "threadMediaRead": case "threadMediaClose":
-      case "threadDeviceOpen": case "threadSessionClose": case "threadSessionReopen": case "separateThreadTab":
+      case "threadDeviceOpen": case "threadSessionClose": case "threadSessionReopen": case "separateThreadTab": case "remoteSignIn":
         return media(v, method, params, transfer);
       case "visit": {
         // Never accept a client-selected thread or an arbitrary timestamp.

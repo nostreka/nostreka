@@ -153,18 +153,22 @@
       </article>
       <article id="panel-providers" hidden="hidden">
         <h1></h1>
-        <div id="providerHosts" class="actions"></div>
-        <p id="providerHint"></p>
-        <button id="providerSetup" data-go="computer" data-pl="Ten komputer i Sync">This computer &amp; Sync</button>
-        <div id="providerAccess" class="actions"></div>
+        <div id="managementHeader">
+          <div id="managementHosts" class="actions"></div>
+          <p id="managementHint"></p>
+          <button id="managementSetup" data-go="computer" data-pl="Ten komputer i Sync">This computer &amp; Sync</button>
+          <div id="managementAccess" class="actions"></div>
+        </div>
         <div id="providerDetails" hidden="hidden">
           <ul id="providerList"></ul>
-          <div class="actions">
-            <button id="refreshProviders"></button>
-            <p id="providerStatus" role="status"></p>
-          </div>
           <p id="providerModel"></p>
-          <div id="providerRevoke" class="actions"></div>
+        </div>
+        <div id="managementFooter" hidden="hidden">
+          <div class="actions">
+            <button id="refreshManagement"></button>
+            <p id="managementStatus" role="status"></p>
+          </div>
+          <div id="managementRevoke" class="actions"></div>
         </div>
       </article>
       <article id="panel-models" hidden="hidden">

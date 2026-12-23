@@ -29,7 +29,11 @@ const PREVIOUS_TET_GRACE: Duration = Duration::from_secs(30);
 pub const SCOPES: [&str; 2] = ["orchestration:read", "orchestration:operate"];
 pub(crate) const VIEW_SCOPES: [&str; 3] = [SCOPES[0], SCOPES[1], "preview:operate"];
 
-pub(crate) const MANAGE_SCOPES: [&str; 2] = [SCOPES[0], "providers:manage"];
+// Installed desktop clients verify both arrays exactly. Keep --manage on its original pair.
+const PROVIDER_SCOPES: [&str; 2] = [SCOPES[0], "providers:manage"];
+pub(crate) const MANAGE_SCOPES: [&str; 4] = [
+    SCOPES[0], "providers:manage", "settings:write", "diagnostics:read",
+];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ManagedConfig {
@@ -745,7 +749,7 @@ impl LocalHost {
         let exp_ok = expires_from_value(&grant)?
             == expires_from_value(expires_at.ok_or_else(|| AppError::msg("Invalid local Tet authorization"))?)?;
         if !authenticated || !sid_ok || !scopes_match(grant.get("scopes"), scopes) || !exp_ok
-            || (scopes == MANAGE_SCOPES && !scopes_match(grant.get("permissions"), scopes))
+            || (scopes.contains(&"providers:manage") && !scopes_match(grant.get("permissions"), scopes))
         {
             return Err(AppError::msg("Invalid local Tet authorization"));
         }
@@ -801,7 +805,7 @@ impl LocalHost {
         native: bool,
         owner_library: bool,
         owner_session: bool,
-        manage: bool,
+        management: Option<&[&str]>,
     ) -> AppResult<()> {
         let mut watched = vec![pidfd];
         if let Some(fd) = tet_fd {
@@ -814,7 +818,7 @@ impl LocalHost {
         // Internal --owner-library attaches (daemon/listener only) use SCOPES + owner subject.
         // Owner conversation sessions (native browser, approved local web, or Connect `host`
         // routes — never Connect `tools` routes) carry VIEW_SCOPES + matching owner subject.
-        let expected_scopes: &[&str] = if manage { &MANAGE_SCOPES } else if owner_library { &SCOPES } else { &VIEW_SCOPES };
+        let expected_scopes = management.unwrap_or(if owner_library { &SCOPES } else { &VIEW_SCOPES });
         let mut args: Vec<_> = expected_scopes.iter().flat_map(|s| ["--scope", *s]).collect();
         let owner_subject = if self.scoped_guidance {
             "local-home-owner"
@@ -841,7 +845,7 @@ impl LocalHost {
         drop(launch_lock);
 
         let result = (|| -> AppResult<()> {
-            if manage {
+            if management.is_some() {
                 self.check_grant(Some(&session_id), Some(&session), Some(token), expected_scopes)?;
             }
             if !scopes_match(session.get("scopes"), expected_scopes)
@@ -866,7 +870,7 @@ impl LocalHost {
             frame.insert("access".to_string(), json!(token));
             frame.insert("expiresAt".to_string(), json!(expires_at));
             frame.insert("tet".to_string(), tet_json);
-            if !manage && !owner_library
+            if management.is_none() && !owner_library
                 && tet.is_none()
                 && self.host_only
                 && let Some(standalone) = self.probe_standalone_library(host)
@@ -1572,7 +1576,16 @@ pub fn run_session(
     if owner_session {
         args.remove(0);
     }
-    let manage = mode == SessionMode::Attach && !owner_library && !owner_session && args.first().copied() == Some("--manage");
+    let management: Option<&[&str]> = if mode == SessionMode::Attach && !owner_library && !owner_session {
+        match args.first().copied() {
+            Some("--manage") => Some(&PROVIDER_SCOPES),
+            Some("--manage-settings") => Some(&MANAGE_SCOPES),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let manage = management.is_some();
     if manage {
         args.remove(0);
     }
@@ -1859,7 +1872,7 @@ pub fn run_session(
             native,
             owner_library,
             owner_session,
-            manage,
+            management,
         );
     }
     let (device, tet_pid) = LocalTet::new(&service, &host, attach_only)?.connect(pidfd.raw_fd())?;
@@ -1873,7 +1886,7 @@ pub fn run_session(
         native,
         owner_library,
         owner_session,
-        false,
+        None,
     )
 }
 

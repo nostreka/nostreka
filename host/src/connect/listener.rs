@@ -416,7 +416,7 @@ impl Listener {
                 // cannot count as the owner's own words.
                 let flag = match route.service.as_str() {
                     "host" => Some("--owner-session"),
-                    "manage" => Some("--manage"),
+                    "manage" => Some("--manage-settings"),
                     _ => None,
                 };
                 let Ok(link) = attach(&self.root, &self.home, self.environment_id(), flag, move || closing.close()).await else {

@@ -96,6 +96,11 @@ try {
     server = spawn(join(staged, "nostreka-ai"), ["serve", "--host-only", join(base, "project")],
       { cwd: base, env: { HOME: base, PATH: process.env.PATH, NOSTREKA_HOME: operatorHome }, stdio: "ignore" });
   } else {
+    mkdirSync(join(seszat, "userdata"));
+    writeFileSync(join(seszat, "userdata/oidc.json"), JSON.stringify({
+      issuer: "https://issuer.example.org", audience: "test", clientIds: ["test"],
+      ownerSubjects: ["owner", "visitor"], environmentOwnerSubject: "owner", sessionSubjectPrefix: "test:",
+    }));
     server = spawn(join(staged, "node"), [join(staged, "node_modules/@seszat/server/dist/bin.mjs"), "serve",
       "--mode", "web", "--host", "127.0.0.1", "--port", String(await freePort()), "--base-dir", seszat],
     { cwd: seszat, env, stdio: "ignore" });
@@ -156,15 +161,17 @@ try {
         `fleet/1/route/${guide.id}/${home.id}/${operator.id}/guidance/device`,
         { secret: guide.secret, token: guide.token, guidance: scope }) });
   }
-  await operator.status();
-  writeFileSync(join(operatorHome, "userdata/secrets", own ? "connect.json" : "seszat.json"), JSON.stringify({
-    hostOnly: true, ...(!own && { home: seszat }), environmentId, managerId: owner.id, credentials: operator.credentials(),
-  }), { mode: 0o600 });
-
-  step("listener");
-  const listener = spawn(join(staged, "nostreka-ai"), ["listen", operatorHome, ...(own ? [] : ["--seszat"])],
-    { cwd: base, env: { HOME: base, PATH: process.env.PATH }, stdio: ["ignore", "ignore", "inherit"] });
-  cleanups.push(() => listener.kill());
+  const { accountId } = await operator.status();
+  function listen(subject) {
+    writeFileSync(join(operatorHome, "userdata/secrets", own ? "connect.json" : "seszat.json"), JSON.stringify({
+      hostOnly: true, ...(!own && { home: seszat, accountId, person: { accountId, subject, prefix: "test:" } }),
+      environmentId, managerId: owner.id, credentials: operator.credentials(),
+    }), { mode: 0o600 });
+    const child = spawn(join(staged, "nostreka-ai"), ["listen", operatorHome, ...(own ? [] : ["--seszat"])],
+      { cwd: base, env: { HOME: base, PATH: process.env.PATH }, stdio: ["ignore", "ignore", "inherit"] });
+    cleanups.push(() => child.kill());
+    return child;
+  }
   const control = await attachControl(srv.origin, await post("/v2/attach", ownerCredentials.access), {});
   cleanups.push(() => control.close());
   const replies = new Map();
@@ -181,10 +188,45 @@ try {
   });
   const call = (channel, message) => new Promise((resolve, reject) => {
     const key = message.id ?? message.request;
-    const timer = setTimeout(() => reject(new Error("No reply to " + JSON.stringify(message))), 30_000);
+    const timer = setTimeout(() => reject(new Error("No reply to " + (message.method ?? key))), 30_000);
     replies.set(key, reply => { clearTimeout(timer); resolve(reply); });
     channel.send(message).catch(reject);
   });
+  const manage = await grant(owner.id, "manage");
+  await post("grant", ownerCredentials.access, manage.route);
+  if (!own) {
+    step("a shared host admits the visitor for conversations only");
+    const visitor = listen("visitor");
+    const ordinary = await waitFor(() => open(), "visitor conversation", 60_000);
+    assert.equal((await call(ordinary, { id: 70, hello: true })).host.environmentId, environmentId);
+    const denied = await open(manage.device);
+    await waitFor(async () => !denied.active, "refusal of non-owner management");
+    assert.ok(ordinary.active && !(await sessions()).some(s => s.scopes.includes("providers:manage")));
+    ordinary.close();
+    const exit = new Promise(resolve => visitor.once("exit", resolve));
+    visitor.kill();
+    await exit;
+    closed = null;
+  } else {
+    step("local browser attach across versions");
+    const { attach } = await import(pathToFileURL(join(staged, "web/host.mjs")));
+    for (const manage of [true, "settings"]) {
+      const link = await attach(operatorHome, true, environmentId, () => {}, { manage });
+      try {
+        const response = await fetch(link.frame.origin + "/api/auth/session", {
+          headers: { Authorization: "Bearer " + link.frame.access },
+        });
+        const { scopes, permissions } = await response.json();
+        const expected = ["orchestration:read", "providers:manage"];
+        if (manage === "settings") expected.push("settings:write", "diagnostics:read");
+        assert.deepEqual(scopes.sort(), expected.sort());
+        assert.deepEqual(permissions.sort(), expected);
+      } finally { link.close(); }
+    }
+    await waitFor(async () => !(await sessions()).length, "local management logout");
+  }
+  step("owner listener");
+  const listener = listen("owner");
   const channel = await waitFor(() => open(), "the operator to accept a channel", 60_000);
 
   step("native browser proxy");
@@ -211,12 +253,60 @@ try {
   assert.doesNotMatch(tree, /listener\.mjs/);
 
   // A management grant must never upgrade, expose or revoke the native conversation session.
-  step("independent provider management");
+  step("independent host management");
   const ordinary = JSON.parse(session.body);
-  assert.ok(!ordinary.scopes.some(s => s === "settings:write" || s === "providers:manage"));
-  const manage = await grant(owner.id, "manage");
-  await post("grant", ownerCredentials.access, manage.route);
+  assert.ok(!ordinary.scopes.some(s => ["settings:write", "providers:manage", "diagnostics:read"].includes(s)));
   const settings = await waitFor(() => open(manage.device), "provider management");
+  const scopes = ["orchestration:read", "providers:manage", "settings:write", "diagnostics:read"];
+  let sequence = 100;
+  const management = async (method, input) => {
+    const reply = await call(settings, { id: ++sequence, method, input });
+    assert.ok(!reply.error, method);
+    return reply.value;
+  };
+  const capabilities = await management("capabilities");
+  assert.deepEqual((await sessions()).find(s => s.scopes.includes("providers:manage")).scopes.sort(), scopes.sort());
+  assert.ok(capabilities.methods.includes("server.getUsageSummary"));
+  assert.ok(capabilities.settingsKeys.includes("storageCleanup"));
+  const before = await management("getHostSettings");
+  assert.ok((await call(settings, { id: ++sequence, method: "setHostSettings",
+    input: { promptSuggestionsEnabled: !before.promptSuggestionsEnabled, worktreesDirectory: "/tmp" } })).error);
+  assert.deepEqual(await management("getHostSettings"), before);
+  const key = opaque();
+  const source = { kind: "http", enabled: false, url: "https://example.org/quota" };
+  const transport = { type: "stdio", command: "example", env: [{ name: "TOKEN", sensitive: true, value: key }] };
+  await management("setHostSettings", { promptSuggestionsEnabled: !before.promptSuggestionsEnabled,
+    usageLimitSources: { sample: { ...source, managementKey: key }, public: source },
+    mcpServers: { sample: { enabled: false, transport } } });
+  const changed = await management("getHostSettings");
+  assert.ok(!JSON.stringify(changed).includes(key));
+  assert.equal(changed.promptSuggestionsEnabled, !before.promptSuggestionsEnabled);
+  assert.equal(changed.usageLimitSources.sample.managementKeySet, true);
+  assert.equal(changed.usageLimitSources.public.managementKeySet, false);
+  assert.equal(changed.mcpServers.sample.transport.env[0].valueRedacted, true);
+  await management("setHostSettings", { usageLimitSources: { sample: { ...source, label: "Renamed" } },
+    mcpServers: { sample: changed.mcpServers.sample } });
+  const renamed = await management("getHostSettings");
+  assert.ok(renamed.usageLimitSources.sample.managementKeySet && renamed.mcpServers.sample.transport.env[0].valueRedacted);
+  await management("setHostSettings", { promptSuggestionsEnabled: before.promptSuggestionsEnabled,
+    usageLimitSources: { sample: null, public: null }, mcpServers: { sample: null } });
+  assert.deepEqual(await management("getHostSettings"), before);
+  const day = new Date().toISOString().slice(0, 10);
+  const usage = await management("server.getUsageSummary", { sinceDay: day, untilDay: day, timeZone: "UTC" });
+  assert.ok(Array.isArray(usage.buckets));
+  assert.ok(Array.isArray((await management("getUsageLimits")).sources));
+  assert.ok(Array.isArray((await management("tools.agentMcpServers")).servers));
+  const cleanup = await management("server.runStorageCleanup");
+  assert.equal(cleanup.trigger, "manual");
+  assert.deepEqual(await management("server.getStorageCleanupReport"), cleanup);
+  await management("server.getDatabaseStorage");
+  const created = await management("createProviderInstance", { driver: "codex", displayName: "Second" });
+  await waitFor(async () => (await management("listProviders")).some(p => p.instanceId === created.instanceId), "new instance");
+  await management("renameProviderInstance", { ...created, displayName: "Renamed" });
+  await management("setProviderUsageAccess", { ...created, usageAccess: "denied" });
+  assert.deepEqual(await management("listProviderThreads", created), []);
+  await management("removeProviderInstance", created);
+  await waitFor(async () => !(await management("listProviders")).some(p => p.instanceId === created.instanceId), "removed instance");
   const list = await call(settings, { id: 10, method: "listProviders" });
   const { instanceId, enabled } = list.value.find(p => p.driver === "codex");
   assert.ok((await call(settings, { id: 11, method: "server.updateSettings", input: {} })).error);
@@ -228,6 +318,7 @@ try {
   await post("revoke", ownerCredentials.access, { id: manage.route.id });
   await waitFor(async () => !settings.active && !(await sessions()).some(s => s.scopes.includes("providers:manage")),
     "management session revocation");
+  await assert.rejects(settings.send({ id: 71, method: "getHostSettings" }));
   assert.ok(channel.active);
   assert.equal((await call(channel, { id: 14, fetch: { method: "GET", path: "/api/auth/session", headers: {} } })).status, 200);
 
@@ -247,6 +338,10 @@ try {
   cleanups.push(() => apply([]));
   const route = { ...next.device, fleetUnlocked: true };
   const directory = { origin: srv.origin, device: owner.id, info: await post("/v2/attach", ownerCredentials.access) };
+  for (const rejected of [{ ...route, fleetUnlocked: false }, { ...route, web: true }, { ...route, service: "host" }]) {
+    await apply([rejected], null, null, directory);
+    assert.throws(() => apply.openProviders(route.id, () => {}, new AbortController()), { status: 403 });
+  }
   assert.ok(await apply([route], null, null, directory));
   const stop = new AbortController();
   let state;
@@ -257,7 +352,8 @@ try {
   await waitFor(async () => state?.phase === "idle", "provider auth subscription");
   await apply([]);
   assert.ok(stop.signal.aborted);
-  await assert.rejects(panel.request("listProviders"));
+  await assert.rejects(panel.request("getHostSettings"));
+  await assert.rejects(panel.request("setHostSettings", { autoUpdateProviders: true }));
   await waitFor(async () => !(await sessions()).some(s => s.scopes.includes("providers:manage")), "management logout");
 
   step("web page");
@@ -267,6 +363,8 @@ try {
   const navigation = await call(page, { request: 1, action: "navigation" });
   assert.equal(navigation.status, 200, JSON.stringify(navigation));
   assert.equal(navigation.value.environments[0].environmentId, environmentId);
+
+  assert.notEqual((await call(page, { request: 2, action: "getHostSettings" })).status, 200);
 
   step("Tet work");
   const guidance = Promise.withResolvers();

@@ -6,11 +6,11 @@ import { setImmediate } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 
 const settings = readFileSync(new URL("../overlay/src/zen/migration/settings.js", import.meta.url), "utf8");
-const source = settings.slice(settings.indexOf('  const providers = get("providerDetails")'), settings.indexOf("  function renderLocalHost()"));
+const source = settings.slice(settings.indexOf('  const providerDetails = get("providerDetails")'), settings.indexOf("  function renderLocalHost()"));
 
 function element(tag, textContent) {
   return {
-    tag, textContent, children: [], setAttribute() {},
+    tag, textContent, children: [], setAttribute() {}, before() {}, after() {},
     append(...items) { for (const item of items) { item.parent = this; this.children.push(item); } },
     replaceChildren(...items) { this.children = []; this.append(...items); },
     remove() { this.parent.children = this.parent.children.filter(c => c !== this); },
@@ -22,7 +22,7 @@ function element(tag, textContent) {
   };
 }
 
-async function providers() {
+async function providers(legacy = false) {
   const elements = {};
   const get = id => elements[id] ??= element(id);
   const pairFleet = { recipient: "browser", hosts: [{ id: "a", name: "One", services: ["tet"] },
@@ -34,6 +34,10 @@ async function providers() {
   const panel = {
     close() { closes++; },
     async request(method, input) {
+      if (method === "capabilities") {
+        if (legacy) throw new Error("Unknown provider action.");
+        return { methods: ["getHostSettings"] };
+      }
       if (method === "listProviders") return input.refresh ? refresh.promise : rows;
       if (method === "provider.auth.subscribe") notify({ phase: "idle" });
       if (method === "provider.auth.respond") keys.push(input.response.data);
@@ -45,7 +49,7 @@ async function providers() {
     notify = state => listener({ instanceId: "test", ...state });
     return panel;
   } };
-  const render = runInNewContext(source + '\nproviderId = "a"; renderProviders', {
+  const { render, pages } = runInNewContext(source + '\nselectedComputer = "a"; ({ render: renderManagement, pages: managedPages })', {
     get, element, pairFleet, sync, Hosts, URL, signedIn: () => true, offline: () => false, t: en => en,
     message: (id, value) => { get(id).textContent = value; },
     button: (label, click) => Object.assign(element("button", label), { click }),
@@ -54,14 +58,14 @@ async function providers() {
   await setImmediate();
   const list = get("providerList");
   const button = label => list.querySelectorAll("button").find(b => b.textContent === label);
-  return { get, list, button, render, refresh, pairFleet, sync, keys, notify, closes: () => closes };
+  return { get, list, button, render, pages, refresh, pairFleet, sync, keys, notify, closes: () => closes };
 }
 
 // A slow refresh must disable sign-in and cannot detach a form opened by an already queued click.
 test("Check again cannot overwrite an active sign-in", async () => {
   const ui = await providers();
   const login = ui.button("Sign in");
-  const pending = ui.get("refreshProviders").click();
+  const pending = ui.get("refreshManagement").click();
   assert.ok(login.disabled);
   await login.click();
   const proceed = ui.button("Continue");
@@ -87,7 +91,7 @@ test("another host changing cannot restart sign-in or clear the redirect field",
   ui.sync.devices[0].online = false;
   ui.render();
   ui.notify(structuredClone(state));
-  assert.equal(ui.get("providerHosts").children.at(-1).textContent, "Renamed");
+  assert.equal(ui.get("managementHosts").children.at(-1).textContent, "Renamed");
   assert.equal(ui.closes(), 0);
   assert.equal(ui.list.querySelectorAll("label")[0], field);
   assert.equal(field.children[0].value, "partial");
@@ -104,7 +108,7 @@ test("stream failure resets sign-in, and a retried PTY accepts raw keys", async 
     }
     ui.notify({ phase: "failed" });
     assert.equal(ui.button("Sign in").disabled, false);
-    assert.match(ui.get("providerStatus").textContent, /failed/);
+    assert.match(ui.get("managementStatus").textContent, /failed/);
   }
   await ui.button("Sign in").click();
   await ui.button("Continue").click();
@@ -132,4 +136,31 @@ test("terminal auth preserves prompts and applies PTY cursor and erase commands"
   assert.equal(terminalText("Old\x1b[?1049habc\x1b[2D!\x1b[2C?"), "a!c ?");
   assert.equal(terminalText("1234\x1b[2G\x1b[1K\x1b[Esecond\x1b[F!"), "! 34\nsecond");
   assert.equal(terminalText("Old\x1b[3J\x1b[2;3fY\x1b[BZ"), "\n  Y\n   Z");
+});
+
+// A new page must follow the selected computer and an old host must keep its working Providers page.
+test("per-computer sections share selection, handle old hosts and drop stale panels", async () => {
+  for (const legacy of [false, true]) {
+    const { get, pages, button, render, closes, sync } = await providers(legacy);
+    assert.ok(button("Sign in"));
+    let reads = 0;
+    pages.storage = { details: element("div"), requires: ["getHostSettings"], read: () => reads++, clear() {} };
+    get("panel-providers").hidden = true;
+    render();
+    await setImmediate();
+    assert.equal(reads, legacy ? 0 : 1);
+    assert.equal(pages.storage.details.hidden, legacy);
+    if (legacy) assert.match(get("managementHint").textContent, /Update Nostreka AI/);
+    assert.equal(closes(), legacy ? 2 : 1);
+    sync.devices.push({ id: "a", online: false });
+    render();
+    assert.match(get("managementStatus").textContent, /offline/);
+    get("managementHosts").children.at(-1).click();
+    assert.equal(get("managementAccess").children[0].textContent, "Allow management");
+    get("panel-storage").hidden = true;
+    get("panel-providers").hidden = false;
+    render();
+    assert.equal(get("managementAccess").children[0].textContent, "Allow management");
+    assert.equal(get("providerDetails").hidden, true);
+  }
 });

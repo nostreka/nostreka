@@ -1,20 +1,29 @@
 // SPDX-License-Identifier: MPL-2.0
-import { PROVIDER_DISPLAY_NAMES } from "@seszat/contracts";
+import { CLIENT_CAPABILITIES_QUERY_PARAM, HTTP_USAGE_LIMIT_SOURCES_CAPABILITY, PROVIDER_DISPLAY_NAMES } from "@seszat/contracts";
 import { createSeszatClient } from "@seszat/sdk";
+import { hostManagement } from "./management.mjs";
 import { requireManagement } from "./seszat.mjs";
 
 function check(valid) {
   if (!valid) throw new Error("Invalid provider request.");
 }
 
-function providerRow({ instanceId, driver, displayName, enabled, installed, auth, status, availability, usageLimits, setup }) {
+function providerRow({ instanceId, driver, displayName, enabled, installed, auth, status, availability, usageLimits, setup,
+    version, installedVersion, versionAdvisory, updateState, applicationOnly, mcpStartupFailures, usageAccounts }) {
   const url = URL.parse(auth.endpoint);
   const origin = url && ["http:", "https:"].includes(url.protocol) ? url.origin : undefined;
   return {
-    instanceId, driver, enabled, installed, status, availability, origin,
+    instanceId, driver, enabled, installed, status, availability, origin, version, installedVersion,
+    applicationOnly, mcpStartupFailures, usageAccounts,
+    setup: setup && { canInstall: setup.canInstall, documentationUrl: setup.documentationUrl },
+    versionAdvisory: versionAdvisory && { status: versionAdvisory.status, canUpdate: versionAdvisory.canUpdate,
+      latestVersion: versionAdvisory.latestVersion, currentVersion: versionAdvisory.currentVersion },
+    updateState: updateState && { status: updateState.status, message: updateState.message },
     displayName: displayName && displayName !== instanceId ? displayName : PROVIDER_DISPLAY_NAMES[driver] ?? instanceId,
-    auth: { status: auth.status, canLogout: auth.canLogout, canAuthenticate: setup?.canAuthenticate === true },
+    auth: { status: auth.status, action: auth.action, canLogout: auth.canLogout, canAuthenticate: setup?.canAuthenticate === true },
     usageLimits: usageLimits && {
+      checkedAt: usageLimits.checkedAt,
+      resetCredits: driver === "codex" ? usageLimits.resetCredits : undefined,
       zeroSpendCap: usageLimits.zeroSpendCap,
       needsUsageAccess: usageLimits.needsUsageAccess,
       unavailable: usageLimits.unavailable ? { reason: usageLimits.unavailable.reason } : undefined,
@@ -24,11 +33,15 @@ function providerRow({ instanceId, driver, displayName, enabled, installed, auth
   };
 }
 
-// A manager owns one sign-in at a time. Settings and saved credentials never leave this process.
-export function providerManager(client, notify, local = false) {
+const providerMethods = ["listProviders", "provider.auth.subscribe", "provider.auth.start",
+  "provider.auth.logout", "provider.auth.cancel", "provider.auth.respond", "provider.auth.complete"];
+
+// A manager owns one sign-in at a time. The raw settings and engine session stay on the host.
+export function providerManager(client, notify, local = false, legacy = false) {
   const lifetime = new AbortController();
   const { signal } = lifetime;
   const rpc = (method, input) => client.rpc(method, input, signal);
+  const management = hostManagement(client, rpc, signal, providerRow);
   let subscription, flow, starting;
   const active = state => state.flowId && ["starting", "waiting", "verifying"].includes(state.phase);
   function observe(state) {
@@ -56,28 +69,23 @@ export function providerManager(client, notify, local = false) {
   }
   async function request(method, input = {}) {
     signal.throwIfAborted();
-    const { instanceId, enabled, refresh, flowId, interactionId, response, methodId, callbackUrl } = input;
+    if (method === "capabilities") {
+      check(!Object.keys(input).length);
+      return { methods: ["capabilities", ...providerMethods, ...(legacy ? ["setProviderEnabled"] : management.methods)],
+        settingsKeys: legacy ? [] : management.settingsKeys };
+    }
+    if (!providerMethods.includes(method)) {
+      check(!legacy || method === "setProviderEnabled");
+      return management.request(method, input);
+    }
+    const { instanceId, refresh, flowId, interactionId, response, methodId, callbackUrl } = input;
     if (method === "listProviders") {
-      check(refresh === undefined || typeof refresh === "boolean");
+      check(Object.keys(input).every(k => k === "refresh") && (refresh === undefined || typeof refresh === "boolean"));
       const config = refresh ? await rpc("server.refreshProviders", { fresh: true }) : await rpc("server.getConfig", {});
       return config.providers.map(providerRow);
     }
     check(typeof instanceId === "string" && instanceId.trim() && Object.hasOwn(input, "instanceId"));
     switch (method) {
-      case "setProviderEnabled": {
-        check(typeof enabled === "boolean" && Object.keys(input).length === 2);
-        const { providers, settings } = await rpc("server.getConfig", {});
-        const row = providers.find(p => p.instanceId === instanceId);
-        check(row);
-        const previous = Object.hasOwn(settings.providerInstances, instanceId) ?
-          settings.providerInstances[instanceId] : { driver: row.driver };
-        check(previous.driver === row.driver);
-        signal.throwIfAborted();
-        await rpc("server.updateSettings", { patch: {}, providerInstanceMutation: {
-          operation: "upsert", instanceId, instance: { ...previous, enabled },
-        } });
-        return true;
-      }
       case "provider.auth.subscribe": {
         check(!flow && !starting);
         subscription?.abort();
@@ -125,14 +133,23 @@ export function providerManager(client, notify, local = false) {
   };
 }
 
-export async function openProviders(host, notify, signal, local = false) {
-  const client = createSeszatClient({ url: host.url, auth: host.auth, expectedEnvironmentId: host.environmentId,
-    reconnect: { enabled: false } });
+export async function openProviders(host, notify, signal, local = false, legacy = false) {
+  const client = createSeszatClient({
+    url: host.url, auth: host.auth, expectedEnvironmentId: host.environmentId,
+    // The pinned SDK advertises secret references but omits HTTP sources by default.
+    webSocketConstructor(address) {
+      const url = new URL(address);
+      const capabilities = url.searchParams.get(CLIENT_CAPABILITIES_QUERY_PARAM)?.split(",") ?? [];
+      url.searchParams.set(CLIENT_CAPABILITIES_QUERY_PARAM, [...capabilities, HTTP_USAGE_LIMIT_SOURCES_CAPABILITY].join(","));
+      return new WebSocket(url);
+    },
+    reconnect: { enabled: false },
+  });
   try {
     await client.connect();
-    await requireManagement({ ...host, client }, signal);
+    await requireManagement({ ...host, client }, signal, legacy);
     signal.throwIfAborted();
-    return providerManager(client, notify, local);
+    return providerManager(client, notify, local, legacy);
   } catch {
     await client.close();
     throw new Error("Provider management unavailable.");
@@ -163,6 +180,9 @@ export async function serveProviders(channel, host, current, release, hostUpdate
     try {
       const value = hostUpdate && typeof method === "string" && method.startsWith("hostUpdate.")
         ? await hostUpdate(method, input) : await manager.request(method, input);
+      if (method === "capabilities" && hostUpdate) {
+        value.methods.push("hostUpdate.status", "hostUpdate.now", "hostUpdate.rollback");
+      }
       await send({ id, value });
     } catch { await send({ id, error: true }); }
   };

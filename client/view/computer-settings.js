@@ -499,13 +499,30 @@ export function computerSettings({
   async function signIn(item, { instanceId, auth: { action } }) {
     if (setup && action) {
       const url = URL.parse(action.url);
-      if (url && ["https:", "http:"].includes(url.protocol) && !url.username && !url.password &&
-          window.confirm(t(`Open ${url.origin} to sign in?`, `Otworzyć ${url.origin}, żeby się zalogować?`))) {
-        const current = panel;
-        if (current.authorize && !await current.authorize()) return;
-        if (current !== panel) return;
+      if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password) return;
+      const current = panel;
+      const accept = () => providerAction("server.acceptAcpRegistryUrlAuth", { instanceId, elicitationId: action.elicitationId });
+      if (current.authorize) {
+        // A passphrase prompt or a network round trip can consume browser user activation.
+        if (!await current.authorize() || current !== panel || !providerList.contains(item)) return;
+        const link = element("a", t(`Sign in at ${url.origin}`, `Zaloguj się na ${url.origin}`));
+        Object.assign(link, { href: url.href, target: "_blank", rel: "noopener noreferrer" });
+        const box = element("div");
+        box.className = "auth actions";
+        box.append(link, button(t("Cancel", "Anuluj"), endAuth));
+        item.append(box);
+        auth = { box };
+        configureActions();
+        link.addEventListener("click", event => {
+          if (current !== panel || auth?.box !== box) return event.preventDefault();
+          auth = null;
+          box.hidden = true;
+          void accept();
+        });
+        link.focus();
+      } else if (window.confirm(t(`Open ${url.origin} to sign in?`, `Otworzyć ${url.origin}, żeby się zalogować?`))) {
         openSignIn(url.href);
-        await providerAction("server.acceptAcpRegistryUrlAuth", { instanceId, elicitationId: action.elicitationId });
+        await accept();
       }
       return;
     }

@@ -41,7 +41,7 @@ function unlockFleet(computers, parent, signal) {
       result.resolve();
       box.close();
     } catch (e) {
-      error.textContent = e.status === 403 ? t("Check the passphrase and try again.", "Sprawdź frazę i spróbuj ponownie.")
+      error.textContent = e.status === 403 ? t("Check the passphrase and try again.", "Sprawdź hasło i spróbuj ponownie.")
         : t("Couldn’t refresh access. Try again.", "Nie udało się odświeżyć dostępu. Spróbuj ponownie.");
       submit.disabled = false;
       input.focus();

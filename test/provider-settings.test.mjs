@@ -23,11 +23,11 @@ function element(tag, textContent) {
     querySelectorAll(tags) {
       return this.children.flatMap(c => [...(tags.split(", ").includes(c.tag) ? [c] : []), ...c.querySelectorAll(tags)]);
     },
-    addEventListener(event, callback) { this[event] = callback; },
+    focus() {}, addEventListener(event, callback) { this[event] = callback; },
   };
 }
 
-async function providers(legacy = false, request) {
+async function providers(legacy = false, request, authorize) {
   const elements = {};
   const get = id => elements[id] ??= element(id);
   get("panel-usage").hidden = true;
@@ -39,6 +39,7 @@ async function providers(legacy = false, request) {
   const refresh = Promise.withResolvers(), keys = [];
   let notify, closes = 0;
   const panel = {
+    authorize,
     close() { closes++; },
     async request(method, input) {
       if (method === "capabilities") {
@@ -72,6 +73,31 @@ async function providers(legacy = false, request) {
   const button = label => list.querySelectorAll("button").find(b => b.textContent === label);
   return { get, list, button, render, pages, refresh, pairFleet, sync, keys, notify, closes: () => closes };
 }
+
+// Browser activation can expire during authorization. A cancelled or unclicked link must never accept the registry prompt.
+test("registry sign-in waits for a direct click after web authorization", async () => {
+  const pending = Promise.withResolvers();
+  const accepted = [];
+  const row = { enabled: true, instanceId: "test", displayName: "Agent", installed: true,
+    auth: { action: { url: "https://example.org/sign-in", elicitationId: "prompt" } } };
+  const ui = await providers(false, async (method, input) => {
+    if (method === "listProviders") return [row];
+    if (method === "getHostSettings") return {};
+    if (method === "server.acceptAcpRegistryUrlAuth") accepted.push(input.elicitationId);
+  }, () => pending.promise);
+  const signIn = ui.button("Sign in").click();
+  assert.equal(ui.list.querySelectorAll("a").length, 0);
+  pending.resolve(true);
+  await signIn;
+  ui.button("Cancel").click();
+  await ui.button("Sign in").click();
+  const [link] = ui.list.querySelectorAll("a");
+  assert.equal(link.href, row.auth.action.url);
+  assert.equal(link.rel, "noopener noreferrer");
+  assert.deepEqual(accepted, []);
+  link.click();
+  assert.deepEqual(accepted, ["prompt"]);
+});
 
 // A slow refresh must disable sign-in and cannot detach a form opened by an already queued click.
 test("Check again cannot overwrite an active sign-in", async () => {

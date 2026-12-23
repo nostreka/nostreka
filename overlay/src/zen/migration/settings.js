@@ -2294,6 +2294,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
   function renderLocalHost() {
     get("local").hidden = Hosts.managed;
+    get("setupLocal").hidden = Hosts.managed || Hosts.host.enabled;
     renderProviders();
     if (Hosts.managed) return;
     const { enabled, ready } = Hosts.host;
@@ -2308,6 +2309,7 @@ window.addEventListener("DOMContentLoaded", () => {
         "Aktualizacja Nostreka AI została zweryfikowana. Zacznie działać po ponownym uruchomieniu.") : "");
     get("enableLocal").hidden = !Hosts.localAvailable || enabled || loopback;
     get("disableLocal").hidden = !enabled;
+    get("localProviders").hidden = !enabled || !ready;
     get("addLocal").hidden = !enabled || !ready || sync.canSetupFleet;
     get("linkHost").hidden = !enabled || !ready || !signedIn() || !sync.canSetupFleet || !!pair;
     get("localPair").hidden = !pair;

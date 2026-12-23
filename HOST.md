@@ -257,6 +257,8 @@ For a user installation use `nostreka-ai-browser repair` to repair setup or `nos
 
 The Browser service keeps pages alive when you switch tabs or disconnect. Pages opened by the agent appear under the conversation without changing your current view. Select one to watch it. A page opened by a subagent carries its name. Each agent can access only its own thread's remote tabs.
 
+An agent can click, double-click and drag on a canvas, including in a frame from another site. It uses the visible page’s CSS pixels. A screenshot can have twice as many pixels in each direction. Native HTML drag and drop, such as dragging a link, is unsupported.
+
 An open tab reconnects automatically when Browser comes back. After an update it loads its address again. If Firefox itself crashes or you restart it from Fleet, the page expires. Ask the agent to open a new page and check whether any pending action succeeded before repeating it. Browser never resubmits a form on reconnect.
 
 Choose **Take over** to use the page and **Hand back** to return control. Wait for confirmation before typing. The agent stays paused across turns and reconnects until you hand control back. A second owner device can watch or explicitly take over. Closing the remote tab ends the session for everyone.

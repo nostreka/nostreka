@@ -39,7 +39,7 @@ function useStopPhase(input) {
 const preventPointerFocus = event => event.preventDefault();
 
 export function ComposerPrimaryActions({ isRunning, canInterrupt, runId, canOperateThread,
-  canSteer, canQueue, hasSendableContent, disabled, unavailable, isSendBusy, onSubmitMessage, onInterrupt }) {
+  canSteer, canQueue, hasSendableContent, disabled, reason, unavailable, isSendBusy, onSubmitMessage, onInterrupt }) {
   const [stopPhase, setStopPhase] = useStopPhase({ runId, canInterrupt, canOperateThread });
   const [alternate, setAlternate] = useState(false);
   useEffect(() => {
@@ -68,7 +68,7 @@ export function ComposerPrimaryActions({ isRunning, canInterrupt, runId, canOper
     {(!isRunning || (hasSendableContent && (canSteer || canQueue))) &&
       <button type="button" className="tool primary" data-composer-send=""
         disabled={disabled || !hasSendableContent || (isQueuing && unavailable)}
-        aria-label={submitLabel} title={submitTooltip} aria-busy={isSendBusy || undefined}
+        aria-label={submitLabel} title={reason || submitTooltip} aria-busy={isSendBusy || undefined}
         onPointerDown={preventPointerFocus}
         onClick={event => {
           if (stopPhase !== "landed") onSubmitMessage(event.ctrlKey || event.metaKey);

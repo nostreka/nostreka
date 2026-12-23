@@ -4,7 +4,7 @@ import { Check, Copy } from "lucide-react";
 import { request, run, t } from "./ui.js";
 
 // Only defer the notice after a live connection. A restarting host needs up to 45 seconds.
-export function useGrace(disconnected) {
+export function useGrace(disconnected, ms = 45_000) {
   const [expired, setExpired] = useState(disconnected);
   useLayoutEffect(() => {
     if (!disconnected) {
@@ -12,9 +12,9 @@ export function useGrace(disconnected) {
       return;
     }
     if (expired) return;
-    const timer = setTimeout(() => setExpired(true), 45_000);
+    const timer = setTimeout(() => setExpired(true), ms);
     return () => clearTimeout(timer);
-  }, [disconnected, expired]);
+  }, [disconnected, expired, ms]);
   return disconnected && !expired;
 }
 

@@ -5,7 +5,7 @@ import { flushSync } from "react-dom";
 import { ArrowDown, ArrowLeft, ChevronDown, Ellipsis, Eye, Folder, Layers, MessageSquare, MessagesSquare, Minimize2, PanelRight, SquareArrowOutUpRight, Server, SquareTerminal, X } from "lucide-react";
 import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
 import { useTimelineFollow } from "../t3/useTimelineFollow";
-import { report, request, run, t } from "./ui.js";
+import { hostError, report, request, run, sendLater, t } from "./ui.js";
 import { chooseSpace, currentSpace, notifications } from "./spaces.js";
 import { withGuidance } from "./guidance-data.js";
 import { BackgroundCommands } from "./background-commands.jsx";
@@ -31,8 +31,18 @@ import { DraftPermissions } from "./permissions.jsx";
 import { canPreview, fileKey, Preview } from "./artifacts.jsx";
 import { changesLabel, fileTab, openFileTab, tabsLabel, useFileTabs } from "./thread-tabs.jsx";
 
+// The computer is named only when it is the part that doesn't answer.
+function connectionText(state) {
+  const { mode, offline, homeOffline, remoteHost, platform, host } = state.away ?? state;
+  const line = t("Reconnecting…", "Łączę ponownie…");
+  if (!offline || !navigator.onLine || !(remoteHost || platform === "web")) return line;
+  return line + " " + (homeOffline || mode === "tet" ?
+    t("Tet’s computer is asleep or unreachable.", "Komputer Teta jest uśpiony lub nieosiągalny.") :
+    t(host + " is asleep or unreachable.", "Komputer " + host + " jest uśpiony lub nieosiągalny."));
+}
+
 function Header({ state, details, select, canDetail, preview, toggle, focus, panel, togglePanel, links, composer, helpersOpen, toggleHelpers, waiting, working, background }) {
-  const { mode, title, recordKind, host, offline, tetPopover } = state;
+  const { mode, title, recordKind, host, offline, lost, tetPopover } = state;
   const tet = mode === "tet";
   const web = state.platform === "web";
   const splitLabel = t("Open in Split View", "Otwórz w podzielonym widoku");
@@ -49,7 +59,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
   const name = tet ? "Tet" : !state.threadId && !recordKind ? t("New thread", "Nowy wątek") :
     title || t("Untitled", "Bez tytułu");
   const source = { "group-chat": "ChatGPT group chat", page: "ChatGPT page", library: "ChatGPT library" }[recordKind];
-  const subtitle = tet ? offline ? "Offline" : state.loading && !state.quiet ? t("Connecting…", "Łączenie…") :
+  const subtitle = lost ? connectionText(state) : tet ? state.loading && !state.quiet ? t("Connecting…", "Łączenie…") :
     state.requests.length ? t("Waiting for you", "Czeka na Ciebie") :
     state.running ? t("Working…", "Pracuję…") : t("Online", "Dostępny") : [source || host,
     details && state.readOnly && state.model,
@@ -78,7 +88,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
           <span className="truncate">{name}</span><ChevronDown />
         </button> : name}</h1>
       <div className="subtitle row">
-        {tet || offline ? <span className={offline ? "connection offline" : "connection"} /> : <Server />}
+        {tet || lost ? <span className={lost ? "connection offline" : "connection"} /> : <Server />}
         {chooseHost ? <label className="draft-host row" title={t("Choose computer", "Wybierz komputer")}>
           <span className="truncate">{host}</span><ChevronDown />
           <select aria-label={t("Computer for this thread", "Komputer dla tego wątku")}
@@ -92,13 +102,14 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
               {h.name}{!h.ready && !h.quiet && " · Offline"}
             </option>)}
           </select>
-        </label> : <span className="truncate" title={subtitle}>{subtitle}</span>}
-        {space && <button title={space.name + (state.threadId ? t(" · Move to…", " · Przenieś do…") : t(" · Choose Space", " · Wybierz przestrzeń"))}
+        </label> : null}
+        {(!chooseHost || lost) && <span className="truncate" title={subtitle} role={lost ? "status" : undefined}>{subtitle}</span>}
+        {!lost && space && <button title={space.name + (state.threadId ? t(" · Move to…", " · Przenieś do…") : t(" · Choose Space", " · Wybierz przestrzeń"))}
           disabled={offline || !!state.parentThreadId || state.readOnly || (!!state.threadId && busy)}
           onClick={e => run(e.currentTarget, () => chooseSpace(state))}>
           <Layers /><span className="truncate">{space.name}</span>
         </button>}
-        {!tet && details && !recordKind && (!web || state.threadId || state.projectId) && (!state.readOnly || state.projectId) &&
+        {!lost && !tet && details && !recordKind && (!web || state.threadId || state.projectId) && (!state.readOnly || state.projectId) &&
           <button className="thread-project" title={state.project + t(" · Choose project", " · Wybierz projekt")} disabled={offline || busy || !!state.parentThreadId || state.readOnly}
             onClick={e => run(e.currentTarget, () => request("chooseProject"))}>
             <Folder /><span className="truncate">{state.projectId ? state.project : t("No project", "Bez projektu")}</span>
@@ -143,7 +154,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
 }
 
 function Status({ state, isDocument, focus, live }) {
-  const { offline, homeOffline, host, error, readOnly, requests, running, activity } = state;
+  const { lost, error, readOnly, requests, running, activity } = state;
   const model = state.currentModel;
   const label = { running: t("Working…", "Pracuję…"), queued: t("Queued…", "W kolejce…"),
     starting: t("Starting…", "Uruchamianie…"), preparing: t("Preparing…", "Przygotowywanie…"),
@@ -157,8 +168,8 @@ function Status({ state, isDocument, focus, live }) {
     "Waiting for background work to finish": t("Waiting for background work to finish…", "Czekam na koniec zadania w tle…"),
     waiting: t("Waiting…", "Czekam…") }[activity] || activity || t("Working…", "Pracuję…");
   return <div className="status" role="status">
-    {error && <p className="warning">{error}</p>}
-    {offline ? <p className="warning">{homeOffline ? "Tet" : host}{t(" is offline.", " jest offline.")}{!readOnly && t(" Your draft stays here.", " Szkic zostaje tutaj.")}</p> :
+    {error && <p className="warning">{hostError(error)}</p>}
+    {lost ? !readOnly && <p className="warning">{sendLater}</p> :
       state.handoff ? <HandoffNotice state={state} /> :
       readOnly ? !error && !state.loading && <p className="muted">{state.providerNative ?
         t("This subagent is read-only. Message the parent thread.", "Ten subagent jest tylko do odczytu. Napisz w wątku głównym.") :
@@ -167,7 +178,7 @@ function Status({ state, isDocument, focus, live }) {
           running ? <p className="working truncate">{label}</p> :
             state.backgroundWork && !state.backgroundCommands?.length && !error ? <p className="muted truncate" title={state.backgroundWork.description}>
               {t("Running in the background", "Działa w tle")}{state.backgroundWork.description && `: ${state.backgroundWork.description}`}</p> :
-            !state.loading && !error && !state.limit && state.modelRequired && !model?.available ? <p className="warning">
+            !state.loading && !error && !state.limit && state.modelRequired && state.modelOptions && !model?.available ? <p className="warning">
               {model ? t("The selected model is unavailable.", "Wybrany model jest niedostępny.") :
                 state.modelOptions?.length ? t("Choose a model.", "Wybierz model.") :
                 t("No models available here.", "Brak dostępnych modeli w tym wątku.")}{" "}
@@ -714,7 +725,10 @@ function Conversation({ ref, state }) {
 
 function ConversationView({ state, ref }) {
   const quiet = useGrace(!!state.loading);
-  if (quiet) state = { ...state, quiet };
+  const dropped = !!(state.away || state.reconnecting);
+  const brief = useGrace(dropped, 3000);
+  const lost = state.offline || (dropped && !brief);
+  if (quiet || lost) state = { ...state, quiet, lost };
   return state.nativeTabs === true && state.threadTab ?
     <NativeThreadTab state={state} /> : <Conversation state={state} ref={ref} />;
 }
@@ -745,7 +759,7 @@ export function conversation(main) {
       if (prepend) ref.current?.capture();
       if (!previous || prepend || state.focusId || state.requests.length || previous.requests.length ||
           (previous.messages.at(-1)?.streaming && !state.messages.at(-1)?.streaming) ||
-          ["threadId", "accessRevision", "readRevision", "readOnly", "loading", "offline", "running", "steerRunId", "error"]
+          ["threadId", "accessRevision", "readRevision", "readOnly", "loading", "offline", "away", "reconnecting", "running", "steerRunId", "error"]
             .some(key => previous[key] !== state[key])) return flush();
       frame ??= requestAnimationFrame(render);
     },

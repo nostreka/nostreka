@@ -634,7 +634,6 @@ export function computerSettings({
     badge.className = "badge " + (state === "ready" ? "online" : state === "error" ? "error" : "");
     const toggle = element("input");
     toggle.type = "checkbox";
-    toggle.className = "toggle";
     toggle.setAttribute("role", "switch");
     toggle.setAttribute("aria-label", displayName);
     toggle.checked = enabled;

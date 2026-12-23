@@ -19,10 +19,7 @@
 #providerList .badge.online { display: inline-flex; margin-left: 0; gap: 5px; }
 #providerList .badge.online::before { flex: none; }
 #providerList .badge { display: inline-block; padding: 2px 8px; border-radius: 6px; background: var(--hover); }
-#providerList .toggle { appearance: none; margin-left: auto; width: 36px; height: 21px; border-radius: 12px; background: var(--sub); cursor: pointer; }
-#providerList .toggle:checked { background: #245aea; }
-#providerList .toggle::before { content: ""; display: block; margin: 2px; width: 15px; height: 15px; border-radius: 50%; background: white; }
-#providerList .toggle:checked::before { transform: translateX(15px); }
+#providerList li > input[role=switch] { margin-inline-start: auto; }
 #providerList .limits, #providerList .auth { flex: 1 0 100%; }
 #providerList .limits { display: flex; flex-wrap: wrap; gap: 5px 22px; }
 #providerList .limits > div { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }

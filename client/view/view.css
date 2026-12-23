@@ -136,12 +136,17 @@ input:not([type=checkbox],[type=radio]), select, textarea {
 .row > input[type=time] { width: auto; }
 input:is([type=checkbox],[type=radio]) { margin: 0; width: 16px; height: 16px; flex: none; }
 input[role=switch] {
-  appearance: none; width: 34px; height: 20px; border-radius: 12px; cursor: pointer;
-  background: var(--muted); padding: 3px;
+  appearance: none; width: 36px; height: 21px; border: 0; border-radius: 12px; cursor: pointer;
+  /* Off stays 3:1 or more from every surface, in both themes. The Settings page uses the same colors. */
+  background: #7b8498; padding: 3px;
 }
-input[role=switch]::before { content: ""; display: block; width: 14px; height: 14px; border-radius: 50%; background: var(--paper); }
-input[role=switch]:checked { background: var(--blue); }
-input[role=switch]:checked::before { transform: translateX(14px); }
+input[role=switch]::before { content: ""; display: block; width: 15px; height: 15px; border-radius: 50%; background: #fff; }
+input[role=switch]:checked { background: light-dark(#245aea, #3f73f2); }
+input[role=switch]:checked::before { margin-inline-start: auto; }
+@media (forced-colors: active) {
+  input[role=switch] { appearance: auto; }
+  input[role=switch]::before { display: none; }
+}
 textarea { resize: vertical; display: block; }
 fieldset { padding: 0; border: 0; min-inline-size: 0; }
 legend { padding: 0 0 8px; }

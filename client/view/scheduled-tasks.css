@@ -5,24 +5,7 @@
 .scheduled-tasks .scheduled-task > details { border: 0; padding: 0; }
 .scheduled-task summary { align-items: flex-start; }
 .scheduled-task summary::before { margin-top: 8px; }
-.scheduled-tasks .scheduled-task > input {
-  appearance: none;
-  width: 34px;
-  height: 20px;
-  padding: 3px;
-  margin: 6px 3px 0 0;
-  border: 0;
-  border-radius: 12px;
-  background: light-dark(#596276, #b0b7c5);
-  cursor: pointer;
-}
-.scheduled-task > input::before { content: ""; display: block; width: 14px; height: 14px; border-radius: 50%; background: white; }
-.scheduled-tasks .scheduled-task > input:checked { background: #245aea; }
-.scheduled-task > input:checked::before { transform: translateX(14px); }
-@media (forced-colors: active) {
-  .scheduled-tasks .scheduled-task > input { appearance: auto; }
-  .scheduled-task > input::before { display: none; }
-}
+.scheduled-task > input { margin: 6px 3px 0 0; }
 .scheduled-task .scheduled-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .scheduled-task details[open] .scheduled-line { display: none; }
 .scheduled-task .warning { color: var(--danger); }

@@ -37,6 +37,7 @@ import { remoteSignIn } from "./NostrekaRemoteSignIn.sys.mjs";
 import { installScreenshots } from "./NostrekaScreenshots.sys.mjs";
 import { installShortcuts } from "./NostrekaShortcuts.sys.mjs";
 import { installMenu, menuAction } from "./NostrekaMenu.sys.mjs";
+import { sees } from "./NostrekaIntegration.sys.mjs";
 import { updateNotifications } from "./NostrekaNotifications.sys.mjs";
 import { guidanceRevokedTopic, statusTopic, sync } from "./NostrekaSync.sys.mjs";
 import { guidanceAccess } from "./NostrekaGuidance.sys.mjs";
@@ -459,9 +460,9 @@ function blocksSettlement(thread) {
     (thread.holdsCompletion ?? thread.pendingBackgroundTasks?.length);
 }
 
-function backgroundLabel(thread, personal, pl) {
+function backgroundLabel(thread, open, pl) {
   const parts = [pl ? "W tle" : "In the background"];
-  if (personal && thread.backgroundDescription) parts.push(thread.backgroundDescription);
+  if (open && thread.backgroundDescription) parts.push(thread.backgroundDescription);
   if (thread.lastRunEnded) {
     const minutes = Math.max(0, Math.floor((Date.now() - thread.lastRunEnded) / 60000));
     const elapsed = new Intl.RelativeTimeFormat(pl ? "pl" : "en", { numeric: "auto" })
@@ -471,9 +472,9 @@ function backgroundLabel(thread, personal, pl) {
   return parts.join(" · ");
 }
 
-function describeThread(tab, state, thread, personal, unread, offline) {
+function describeThread(tab, state, thread, open, unread, offline) {
   const pl = /^pl\b/i.test(Services.locale.requestedLocale);
-  const label = state === "background" ? backgroundLabel(thread, personal, pl) :
+  const label = state === "background" ? backgroundLabel(thread, open, pl) :
     state === "waiting" ? (pl ? "Czeka na Ciebie" : "Waiting for you") :
     state === "running" ? (pl ? "W toku" : "Working") :
     state === "failed" ? (pl ? "Nieudane" : "Failed") :
@@ -626,14 +627,14 @@ function mark(tab) {
   notice(tab, owner, state === "offline" && (!viewOrigin || !owner || owner.denied || owner.setup || missingDraftProject(view, owner)));
   if (state) tab.setAttribute("nostreka-status", state);
   else tab.removeAttribute("nostreka-status");
-  const personal = !hidden && !view.shared && (!space || space.id === "personal");
+  const open = !hidden && !view.shared && (!space || space.open);
   const commands = !view.sending && !view.mode && !hidden && thread?.backgroundCommands;
   const count = commands && !thread.workState && !thread.activeRunId && !thread.pendingRuntimeRequest &&
     !thread.runningSubagentCount && !thread.holdsCompletion && commands.filter(item => !item.awaited).length;
   commandBadge(tab, count);
   setCloseHeld(tab, keepVisible(tab) && (view.sending || (canSettle(owner, thread) && hasWork(thread))), state,
-    !view.sending && thread, personal);
-  const description = describeThread(tab, state, thread, personal, unread,
+    !view.sending && thread, open);
+  const description = describeThread(tab, state, thread, open, unread,
     state === "offline" && (owner?.setup ||
       (missingDraftProject(view, owner)
         ? "Project unavailable"
@@ -1263,7 +1264,9 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     }
     if (method.startsWith("spaceFiles") || ["projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method))
       return call(method, params);
-    if (method === "openSpace") return openSpace(win, spaceId, params.document);
+    // The page of a Space links to its projects.
+    if (method === "openSpace") return openSpace(win, view.threadTab ? spaceId : params.spaceId, params.document);
+    if (method === "newThread" && view.mode === "space") { await openDraft(win, "", {}, spaceId); return; }
     if (method !== "openLink" && method !== "openTask") throw new Error("Unavailable in project view");
   }
   if (view.attachmentId) throw new Error("Inactive file view");
@@ -1344,7 +1347,8 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "openTetSettings":
       return openSettings(win, "tet");
     case "openGuidanceSettings":
-      return openSettings(win, "guidance", { spaceId: spaceOf(view), work: entry.work });
+      // A thread follows the Rules & Skills of Personal, whichever open Space it is in.
+      return openSettings(win, "guidance", { spaceId: view.mode === "tet" ? spaceOf(view) : "personal", work: entry.work });
     case "openDictationSettings":
       if (!owner || (!tab && !view.tetParent)) break;
       return openSettings(win, "dictation", { providerEnvironmentId: owner.environmentId });
@@ -2122,6 +2126,8 @@ const spaceAddress = id => "nostreka://space/" + id;
 // A host that just dropped keeps its last known state for a moment. See deferOffline.
 const away = owner => !owner?.ready && !owner?.offlineTimer;
 const listedSpace = id => catalog?.spaces.find(s => s.id === id);
+// Threads belong to Spaces, so one started from a project goes to the Space that holds it.
+const holder = id => listedSpace(id)?.parentId ?? id;
 
 function openSpace(win, spaceId, position) {
   const owner = homeHost();
@@ -2200,7 +2206,7 @@ function taskThreads(spaceId, ids) {
       if (!threads.has(root) || threads.get(root).nested || isContactThread(owner, root)) return [];
       const id = catalog.threadSpaces[JSON.stringify([environmentId, root])];
       const space = catalog.spaces.find(s => s.id === id);
-      if (!space || (id !== spaceId && !(project.seesOthers && space.visibleToOthers))) return [];
+      if (!space || !sees(project, space)) return [];
       return [{ environmentId, threadId, parentThreadId: row.parentId, title: row.title }];
     });
   });
@@ -2216,8 +2222,8 @@ function taskTabs(view, thread, space) {
   // One row per Space lists the tasks this conversation and its subagents touched, open ones counted.
   const rows = new Map();
   for (const { spaceId, title, threadIds, closed } of catalog.taskLinks) {
-    if (!threadIds?.some(key => ids.has(key)) || (id !== spaceId &&
-        !(space.seesOthers && title && catalog.spaces.find(s => s.id === spaceId)?.visibleToOthers))) continue;
+    const project = listedSpace(spaceId);
+    if (!threadIds?.some(key => ids.has(key)) || (id !== spaceId && !(title && project && sees(space, project)))) continue;
     if (!rows.has(spaceId)) rows.set(spaceId, { kind: "tasks", spaceId, threads: [...ids], open: 0 });
     if (!closed) rows.get(spaceId).open++;
   }
@@ -2274,7 +2280,7 @@ function markThreadTab(tab, view, owner, item, hidden, space) {
     if (task) title = task.title;
     else hidden = true;
   }
-  describeThread(tab, state, child, !hidden && !view.shared && (!space || space.id === "personal"), false,
+  describeThread(tab, state, child, !hidden && !view.shared && (!space || space.open), false,
     unavailable && (owner?.name || computerName(view)) +
       (owner?.denied ? " · Access denied" : owner?.ready || hidden ? " · Unavailable" : " · Offline"));
   if (item?.kind === "changes") {
@@ -2648,7 +2654,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
         prAttention: thread.pullRequests?.some(pr => pr.attention),
         stoppable: !away(owner) && !!(busy(thread) || thread.runningSubagentCount),
         background: thread.workState === "background" &&
-          backgroundLabel(thread, spaceId === "personal", /^pl\b/i.test(Services.locale.requestedLocale)),
+          backgroundLabel(thread, !homes || listedSpace(spaceId)?.open, /^pl\b/i.test(Services.locale.requestedLocale)),
         async open(hit) {
           if (hit?.source === "seszat") await broker("resolve", { ref: hit, spaceId: contactSpace });
           if (hostFor(owner.environmentId) !== owner || owner.denied || !owner.threads.has(thread.id)) return;
@@ -2926,7 +2932,7 @@ async function openDraft(win, text = "", selection = {}, spaceId = "personal") {
   }
   if (!owner || owner.denied) return openSettings(win, "computer");
   const projectId = projectFor(owner)?.id ?? null;
-  return openView(win, { environmentId: owner.environmentId, projectId, spaceId,
+  return openView(win, { environmentId: owner.environmentId, projectId, spaceId: holder(spaceId),
     sourceId: selection.quote ? source.id : undefined, sealedDraft: protectLocal({ text, ...selection }) });
 }
 
@@ -3167,7 +3173,7 @@ function commandBadge(tab, count) {
   button.textContent = count + (pl ? " w tle" : " in background");
 }
 
-function setCloseHeld(tab, held, state, thread, personal) {
+function setCloseHeld(tab, held, state, thread, open) {
   const button = tab.closeButton;
   if (!button || (!held && !button.hasAttribute("aria-disabled"))) return;
   if (held) {
@@ -3184,7 +3190,7 @@ function setCloseHeld(tab, held, state, thread, personal) {
       return;
     }
     if (thread && canStopOnSettle(thread)) {
-      const name = (personal && thread.backgroundDescription) || (pl ? "Polecenie" : "A command");
+      const name = (open && thread.backgroundDescription) || (pl ? "Polecenie" : "A command");
       button.setAttribute("tooltiptext", pl
         ? `${name} nadal działa. Aby je zatrzymać, kliknij prawym przyciskiem i wybierz „Dokończ wątek i zatrzymaj polecenie”.`
         : `${name} is still running. To stop it, right-click and choose “Settle thread and stop its command”.`);
@@ -3302,7 +3308,7 @@ function screenshotTargets(win, browser) {
   let destination = ownerOf(source);
   const allowed = owner => canDraft(owner) && accounts.has(owner) && accounts.get(owner) === owner.account &&
     (!destination || destination === owner) && (!source || ownerOf(source) === owner);
-  const spaces = () => catalog?.spaces.filter(s => !s.archived) || [{ id: "personal", name: "Personal" }];
+  const spaces = () => catalog?.spaces.filter(s => !s.archived && !s.parentId) || [{ id: "personal", name: "Personal" }];
 
   function list(spaceId) {
     const rows = [];
@@ -3416,7 +3422,7 @@ function screenshotTargets(win, browser) {
       },
     };
   }
-  return { list, attach, spaces, space: spaceOf(source || {}), page: !source };
+  return { list, attach, spaces, space: holder(spaceOf(source || {})), page: !source };
 }
 
 function addToDraft(tab, view, quote, source) {
@@ -4211,11 +4217,11 @@ export function initWindow(win) {
       clearThread: tab => clearThread(win, tab),
       hasHome: () => !!homeHost(),
       openSpaces: () => openSpaces(win, "personal", "spaces"),
-      space: () => spaceOf(viewFor(win.gBrowser.selectedTab) || {}),
+      space: () => holder(spaceOf(viewFor(win.gBrowser.selectedTab) || {})),
       shortcutSpace(browser) {
         if (browser !== win.gBrowser.selectedBrowser && browser !== panels.get(win)?.browser) return;
         const view = bound(browser)?.view;
-        if (view && !view.attachmentId && view.mode !== "spaces" && valid(sessions.get(view.id))) return spaceOf(view);
+        if (view && !view.attachmentId && view.mode !== "spaces" && valid(sessions.get(view.id))) return holder(spaceOf(view));
       },
       spaces: () => catalog?.spaces ?? [],
       decide: params => broker("resolveIntegrationAction", params),

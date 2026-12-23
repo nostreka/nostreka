@@ -81,6 +81,27 @@ test("search shows each conversation once before repeating any", async t => {
   assert.ok(searchTerms("wydania nostreka").every(term => title.includes(term)));
 });
 
+// Catches a search that still reaches a Space another device has hidden since the home was last heard from.
+test("search leaves its own Space only while the Tet home answers", async t => {
+  const ids = ["personal", "open"], asked = [];
+  const host = { environmentId: "work", generation: 1, catalogSynced: Promise.resolve(true), ready: true,
+    threads: new Map(ids.map(id => [id, { id, title: id }])), config: { environment: { capabilities: { scopedThreadSearch: true } } },
+    client: { threads: { async search({ threadIds }) { asked.push(threadIds); return { matches: [] }; } } } };
+  const app = workspace({ hosts: new Map([["work", host]]), emit() {} });
+  t.after(() => app.dispose());
+  app.setHome({ remote: true, homeEnvironmentId: "home", async request({ method }) {
+    if (method === "changes") return new Promise(() => {});
+    return { status: 200, data: { value: method === "catalog" ? { owner: "me", homeEnvironmentId: "home", tetOnly: true, available: true,
+      spaces: ids.map(id => ({ id, name: id, seesOthers: true, visibleToOthers: true })),
+      assignments: [{ ref: { source: "seszat", environmentId: "work", threadId: "open" }, spaceId: "open" }] } : { hits: [] } } };
+  } });
+  await app.refresh();
+  await app.searchConversations({ query: "wydanie" });
+  app.suspendHome();
+  await app.searchConversations({ query: "wydanie" });
+  assert.deepEqual(asked, [ids, ["personal"]]);
+});
+
 // Repeated panels may skip a settled run's snapshot only within its original grant and access generation.
 test("job summaries reuse verified runs and refresh them after access or run changes", async t => {
   const environmentId = "host";

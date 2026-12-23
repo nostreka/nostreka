@@ -13,13 +13,7 @@ const tetIcon = "chrome://browser/content/zen-images/tet-small.svg";
 
 // Our strings exist in both languages although the browser ships only English.
 const language = /^pl\b|-PL$/i.test(navigator.language) ? "pl" : "en";
-const registry = L10nRegistry.getInstance();
-const source = "nostreka-" + language;
-if (!registry.hasSource(source)) {
-  registry.registerSources([new L10nFileSource(source, "app", ["en-US"],
-    `chrome://browser/content/nostreka/l10n/${language}/`)]);
-}
-document.l10n.addResourceIds(["nostreka/preferences.ftl"]);
+document.l10n.addResourceIds([`browser/nostreka-settings-${language}.ftl`]);
 
 // Firefox's groups in the shape every section has: a heading above one card of rows, with a switch for each yes or no.
 // settings.css draws the card. A group that draws its own stays as it is. Only the list of sections has icons.

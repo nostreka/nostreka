@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
-import { freshNotices, noticeDefault, noticeKinds, waitingAction, waitingCount } from "./integration.js";
+import { freshNotices, noticeDefault, noticeKinds, sees, waitingAction, waitingCount } from "./integration.js";
 import { jobPages, normalize, searchTerms, waitingRows } from "./exchange.js";
 import { button, confirm, dialog, el, icon, noConfirmation, notSent, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
@@ -355,7 +355,7 @@ function marker(space) {
 }
 
 function chooseSpaces() {
-  const choices = nav.spaces.map(space => {
+  const choices = nav.spaces.filter(s => !s.parentId).map(space => {
     const check = Object.assign(el("input"), { type: "checkbox", checked: selectedSpaces.has(space.id) });
     check.onchange = () => {
       waiting = false;
@@ -384,7 +384,7 @@ function taskThreads(ids) {
     const { environmentId, spaceId, space, title } = row;
     const threadId = row.threadId || row.liveThreadId;
     if (!nav.environments.some(h => h.environmentId === environmentId && h.ready)) return [];
-    if (!threadId || !space || !project || (spaceId !== project.id && !(project.seesOthers && space.visibleToOthers))) return [];
+    if (!threadId || !space || !project || !sees(project, space)) return [];
     const result = ids.includes(threadId) ? [{ environmentId, threadId, spaceId, title }] : [];
     for (const agent of row.agents ?? []) {
       if (ids.includes(agent.threadId)) result.push({ ...agent, environmentId, spaceId, parentThreadId: threadId });
@@ -399,7 +399,7 @@ function recent() {
     if (!listSignature) get("recent").replaceChildren();
     return;
   }
-  spaceFilter.hidden = nav.spaces.length < 2;
+  spaceFilter.hidden = nav.spaces.filter(s => !s.parentId).length < 2;
   if (!waiting) selectedActions.clear();
   clearTimeout(expiryTimer);
   const pending = waitingCount(nav.waiting, window, () => {
@@ -517,7 +517,7 @@ function appendThreads(list, rows) {
       else if (row.background) b.append(el("span", "clock", icon("background"), row.unread && el("span", "dot")));
       else if (row.date) b.append(el("time", "", age(row.timestamp)));
       const info = [(row.waiting || row.running || row.background || row.outcome) && status,
-        row.background && spaceId === "personal" && row.backgroundDescription,
+        row.background && space?.open && row.backgroundDescription,
         row.background && !!row.lastRunEnded && t("Last run ended ", "Ostatni przebieg zakończony ") +
           new Intl.RelativeTimeFormat(document.documentElement.lang || "en", { numeric: "auto" })
             .format(-Math.max(0, Math.floor((Date.now() - row.lastRunEnded) / 60000)), "minute"),
@@ -534,7 +534,7 @@ function appendThreads(list, rows) {
         const linked = new Map();
         for (const task of nav.taskLinks ?? []) {
           if (!ids.some(id => task.threadIds.includes(id)) ||
-              (task.spaceId !== spaceId && !(space?.seesOthers && task.title))) continue;
+              (task.spaceId !== spaceId && !(space && task.title && sees(space, nav.spaces.find(s => s.id === task.spaceId) ?? {})))) continue;
           linked.set(task.spaceId, (linked.get(task.spaceId) ?? 0) + (task.closed ? 0 : 1));
         }
         for (const [taskSpace, count] of linked) {
@@ -588,7 +588,7 @@ function showSearch(query) {
   const { id } = view;
   const thread = current.mode === "thread" && current.threadId && nav.threads.find(row =>
     row.environmentId === current.environmentId && row.threadId === (current.parentThreadId || current.threadId));
-  const spaceId = thread?.spaceId || current.spaceId || "personal";
+  const spaceId = thread?.spaceId || holder(current.spaceId) || "personal";
   // Navigation also refreshes on ordinary polls. Keep the results and keyboard focus then.
   const scope = JSON.stringify([id, view.route.grant, spaceId, current.accessRevision, nav.threads.length, waiting, [...selectedSpaces],
     nav.home, nav.homeId, nav.split, nav.contact?.threadId,
@@ -750,7 +750,11 @@ function saveDefaultHost(environmentId) {
   else localStorage.setItem(slot + ".defaultHost", environmentId);
 }
 
+// Threads belong to Spaces, so one started from a project goes to the Space that holds it.
+const holder = id => nav.spaces.find(s => s.id === id)?.parentId ?? id;
+
 function newConversation(spaceId) {
+  spaceId = holder(spaceId);
   if (!nav.environments.length) return dialog(t("Connect a computer", "Podłącz komputer"), el("p", "", executorHelp()));
   const id = defaultHost() || (nav.defaultEnvironmentId === undefined ?
     nav.environments.length === 1 && nav.environments[0].environmentId : nav.defaultEnvironmentId);
@@ -908,7 +912,8 @@ function renderNav(data) {
     threadSignature = signature;
     listSignature = undefined;
     const spaces = new Map(data.spaces.map(space => [space.id, space]));
-    for (const id of selectedSpaces) if (!spaces.has(id)) selectedSpaces.delete(id);
+    // A project that moved into a Space is no longer a choice.
+    for (const id of selectedSpaces) if (!spaces.has(id) || spaces.get(id).parentId) selectedSpaces.delete(id);
     if (search) { search.abort(); search = null; }
     const rows = data.threads.map(row => ({ ...row, space: spaces.get(row.spaceId),
       timestamp: Date.parse(row.date) || 0,
@@ -1732,7 +1737,7 @@ bind(async (method, params) => {
       window.open(url.href, "_blank", "noopener,noreferrer");
       return;
     }
-    case "newThread": return newConversation(nav.split ? undefined : params.spaceId);
+    case "newThread": return newConversation(params.spaceId);
     case "openHandoff": {
       if (current.handoff?.state !== "departed") throw uncertain();
       const { environmentId, threadId } = current.handoff;
@@ -1755,7 +1760,7 @@ bind(async (method, params) => {
       if (!nav.environments.some(h => h.environmentId === environmentId && h.ready))
         throw new Error(t("Computer offline.", "Komputer jest offline."));
       if (current.environmentId === environmentId) return;
-      const route = { environmentId, spaceId: nav.split ? undefined : current.spaceId };
+      const route = { environmentId, spaceId: nav.split ? active.route.spaceId : current.spaceId };
       portal?.target(route);
       const key = draftKey(route);
       publish({ type: "flushDraft" });

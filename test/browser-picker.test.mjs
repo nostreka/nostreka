@@ -58,7 +58,7 @@ function picker(history = []) {
   draft.isConnected = true;
   draft.focus();
   const waiting = nodes.find(n => n.className === "sheet-header").children.find(n => n.className === "waiting-filter");
-  return { nextWaiting, waitingList, owner, open, picked, errors, waiting, pending, threads: nodes.find(n => n.className === "threads"),
+  return { nodes, spaces, nextWaiting, waitingList, owner, open, picked, errors, waiting, pending, threads: nodes.find(n => n.className === "threads"),
     draftFocused: () => win.document.activeElement === draft,
     show: () => access(source, tab => picked.push(tab)),
     results: () => list.querySelectorAll(".sheet-row"), key: key => input.keydown({ key, preventDefault() {} }),
@@ -153,4 +153,19 @@ test("a stale host account cannot receive the source tab", async () => {
   await p.key("Enter");
   assert.deepEqual(p.errors, ["Wątek jest niedostępny."]);
   assert.equal(p.open.length + p.picked.length, 0);
+});
+
+// Catches a filter that keeps hiding threads after its Space became a project, when nothing is left to turn it off with.
+test("the Space filter lets go of a project that moved into a Space", () => {
+  const p = picker();
+  p.threads.click();
+  p.nodes.find(n => n.className === "sheet-header").children[3].click();
+  const check = p.nodes.filter(n => n.type === "checkbox").at(-1);
+  check.checked = true;
+  check.onchange();
+  assert.equal(p.results().length, 1);
+  p.spaces[1].parentId = "personal";
+  p.threads.click();
+  p.threads.click();
+  assert.equal(p.results().length, 2);
 });

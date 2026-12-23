@@ -27,7 +27,7 @@ function portalPage(t, { routes, names = new Map(), reply }) {
       close: () => channel.stop(4000),
       async send({ request, action, data }) {
         await delay(1);
-        channel.onmessage({ request, status: 200, value: reply(host, action, data) });
+        channel.onmessage({ request, status: 200, value: await reply(host, action, data) });
       } };
     channels.push(channel);
     setTimeout(() => options.onopen(channel), 1);
@@ -124,4 +124,127 @@ test("the portal calls every computer by its Fleet name", { timeout: 10_000 }, a
   assert.deepEqual(Array.from(requests[0].machines, row => row.label), ["Athena", "Zeus"]);
   const options = await portal.post("call", { id: value.id, method: "handoffOptions", params: {} });
   assert.deepEqual(Array.from(options.value.machines, row => row.label), ["Athena", "Zeus"]);
+});
+
+// A computer with one thread in Personal and in each kind of Space, and the Tet home that placed them.
+async function placedPage(t, { ids = ["thread", "open", "hidden", "closed"], mode = "control", home = () => {}, computer = () => {} } = {}) {
+  const sent = [];
+  const tet = { id: "grant-home", host: "home", service: "tet", web: true, mode, expires: Date.now() + 60_000 };
+  const mac = hostRoute("mac"), routes = [mac, tet];
+  const space = (id, seesOthers, visibleToOthers) => ({ id, name: id, open: seesOthers && visibleToOthers, seesOthers, visibleToOthers });
+  const nav = { home: true, homeId: "home-env", environments: [], threads: [],
+    spaces: [space("personal", true, true), space("open", true, true), space("hidden", true, false), space("closed", false, true)],
+    history: [{ ref: { source: "chatgpt", environmentId: "home-env", threadId: "chat" }, spaceId: "hidden", live: { environmentId: "env", threadId: "hidden" } }],
+    assignments: ["open", "hidden", "closed"].map(id => ({ ref: { environmentId: "env", threadId: id }, spaceId: id })) };
+  const page = portalPage(t, { routes, async reply(host, action, data) {
+    if (action === "navigation") return host === "mac" ? { environments: [{ environmentId: "env", ready: true }],
+      threads: ids.map(threadId => ({ environmentId: "env", threadId })) } : await home() ?? nav;
+    if (action === "call") {
+      sent.push([data.method, data.id, data.params.excludePersonalGuidance === true]);
+      return { ref: { environmentId: "env", threadId: "started" } };
+    }
+    return { id: data.threadId ?? "draft", version: 1, state: { environmentId: "env", threadId: data.threadId } };
+  } });
+  const { portal, show } = page;
+  await page.start();
+  const open = async (threadId, parentThreadId, archive) => {
+    const route = { mode: "thread", environmentId: "env", threadId, parentThreadId, archive };
+    portal.target(route);
+    const { value } = await portal.post("open", route);
+    page.view = { route, id: value.id };
+    return value.id;
+  };
+  return { page, portal, routes, tet, mac, sent, open,
+    call: (id, method = "send") => portal.post("call", { id, method, params: { text: "Hello" } }),
+    // The page rereads its grants when it comes back.
+    refresh() { show(false); show(true); },
+    async known(is) { while (portal.navigation().home !== is) await delay(5); } };
+}
+
+// Catches the hosted page sending to a hidden Space, or refusing an open one, once the Tet home goes offline.
+test("without the Tet home only threads in open Spaces take messages, and only Personal ones fork", { timeout: 10_000 }, async t => {
+  const { tet, sent, open, call, refresh, known } = await placedPage(t);
+  await known(true);
+  const views = {};
+  for (const id of ["thread", "open", "hidden", "closed"]) views[id] = await open(id);
+  const child = await open("agent", "hidden");
+  const continued = await open("hidden", undefined, { source: "chatgpt", environmentId: "home-env", threadId: "chat" });
+  await call(views.closed);
+  assert.deepEqual(sent.splice(0), [["send", "closed", true]]);
+  tet.mode = "offline";
+  refresh();
+  await known(false);
+  for (const method of ["send", "askMemory", "retryMessage"]) {
+    await call(views.thread, method);
+    await call(views.open, method);
+    for (const id of [views.hidden, views.closed, child, continued]) await assert.rejects(call(id, method), { status: 503 });
+    assert.deepEqual(sent.splice(0), [[method, "thread", false], [method, "open", false]]);
+  }
+  // A fork copies the whole history, and only the home can put the copy in a Space.
+  for (const id of ["open", "hidden"]) await assert.rejects(call(await open(id), "forkThread"), { status: 503, message: /^Tet must be online/ });
+  await call(await open("thread"), "forkThread");
+  assert.deepEqual(sent, [["forkThread", "thread", false]]);
+});
+
+// Catches a message that overtakes a connecting home and leaves without the rules of its Space.
+test("a message waits for a home that has not yet placed its thread", { timeout: 10_000 }, async t => {
+  const answer = Promise.withResolvers();
+  const { sent, open, call, known } = await placedPage(t, { home: () => answer.promise });
+  const id = await open("closed");
+  const sending = call(id);
+  await delay(150);
+  assert.deepEqual(sent, []);
+  answer.resolve();
+  await sending;
+  assert.deepEqual(sent, [["send", "closed", true]]);
+  await known(true);
+});
+
+// Catches a placement lost because the computer was away when the home spoke, a thread nobody placed, and one this page started.
+test("an offline home still decides by everything it said and by what this page started", { timeout: 10_000 }, async t => {
+  const ids = ["thread"];
+  const { page, tet, sent, open, call, refresh, known, portal } = await placedPage(t, { ids });
+  await known(true);
+  tet.mode = "offline";
+  refresh();
+  await known(false);
+  const listed = await open("open"), hidden = await open("hidden"), unseen = await open("unseen");
+  await call(listed);
+  for (const id of [hidden, unseen]) await assert.rejects(call(id), { status: 503 });
+  assert.deepEqual(sent.splice(0), [["send", "open", false]]);
+  const draft = await open(undefined);
+  await call(draft, "prepareSend");
+  page.view = null;
+  await call(await open("started"));
+  assert.deepEqual(sent.map(([method, id]) => [method, id]), [["prepareSend", "draft"], ["send", "started"]]);
+});
+
+// Catches the word of one home deciding for another that took its place.
+test("a new Tet grant starts without the placements of the previous one", { timeout: 10_000 }, async t => {
+  const { routes, tet, sent, open, call, refresh, known } = await placedPage(t);
+  await known(true);
+  const id = await open("open");
+  routes.splice(routes.indexOf(tet), 1, { ...tet, id: "grant-other", host: "other", mode: "offline" });
+  refresh();
+  await known(false);
+  await assert.rejects(call(id), { status: 503 });
+  assert.deepEqual(sent, []);
+  // Without any Tet home there is nothing to wait for.
+  routes.pop();
+  refresh();
+  await delay(50);
+  await call(await open("open"));
+  assert.deepEqual(sent, [["send", "open", false]]);
+});
+
+// Catches Rules & Skills offered in a Space whose threads do not follow Personal, unlike in the desktop browser.
+test("the portal offers Rules & Skills only for threads in open Spaces", { timeout: 10_000 }, async t => {
+  const { portal, open, known } = await placedPage(t);
+  await known(true);
+  const access = {};
+  for (const threadId of ["open", "hidden", "closed"]) {
+    await open(threadId);
+    access[threadId] = portal.guidanceAccess({ mode: "thread", environmentId: "env", threadId })?.spaceId;
+  }
+  assert.deepEqual(access, { open: "personal", hidden: undefined, closed: undefined });
 });

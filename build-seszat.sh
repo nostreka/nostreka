@@ -7,7 +7,7 @@ set -euo pipefail
 unset CDPATH
 cd "$(dirname "$0")"
 root=$PWD
-release=1.2.57
+release=1.2.58
 tasks_release=0.1.1
 lab=$root/build/packlab
 mode=${1-}
@@ -253,7 +253,7 @@ if [[ $mode == --client ]]; then
   cp "$host_bin_dir/nostreka-install" "$stage/nostreka-install"
   cp ai-release.mjs "$stage/ai-release.mjs"
   cp "${NOSTREKA_AI_UPDATE_KEY:-updates/nostreka-ai.pub.pem}" "$stage/nostreka-ai.pub.pem"
-  cp shared/{seszat,providers,management,answer,remote,notify,media,routes,transport,control,channel,storage-protocol,browser-protocol,dictation}.mjs "$stage/shared/"
+  cp shared/{seszat,providers,management,answer,remote,notify,media,routes,transport,control,channel,storage-protocol,browser-protocol,dictation,spaces}.mjs "$stage/shared/"
   bash seszat/inputs.sh --client > "$stage/inputs.sha256"
 else
   bash seszat/inputs.sh --engine | cmp - "$stage/engine.sha256" || {

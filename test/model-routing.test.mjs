@@ -281,7 +281,7 @@ test("Tet model_routing inspects live catalogs, rejects invalid slugs, saves val
     home,
     hosts: new Map([["home", home]]),
     lib,
-    config: {},
+    config: { allowBackgroundInference: false },
     changed() {},
     work: { list: () => [], routingHosts: async () => [], syncRouting: async () => { synced++; } },
     conversation: { contact: () => ref },
@@ -632,7 +632,7 @@ test("Tet seeds work-host model baselines automatically and surfaces new work-ho
   const work = workHosts(null, home, () => {}, null, null, null, null, open => { connect = open; });
   const lib = { spaces: () => [{ id: "personal", name: "Personal" }], spaceOf: () => "personal" };
   const agent = createAssistant(db, {
-    home, hosts: new Map([["athena", home]]), lib, config: {}, changed() {}, work,
+    home, hosts: new Map([["athena", home]]), lib, config: { allowBackgroundInference: false }, changed() {}, work,
     conversation: { contact: () => ref },
   });
   agent.attach({ feeds: [], list: async () => [] });

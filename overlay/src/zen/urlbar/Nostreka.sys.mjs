@@ -1465,7 +1465,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "checkProviders": case "previewFile": case "readThreadResource": case "inspectThread": case "changePermissions": case "editQueued": case "workDetail":
     case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
     case "resolveIntegrationAction":
-    case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "changeReminder": case "quietHours":
+    case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "changeReminder": case "quietHours": case "backgroundSettings":
     case "stop": case "cancelQueued": case "focusMessage": case "react": case "older": case "watch": case "pause":
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
     case "steerWork": case "stopWork": case "editSpace": case "deleteSpace": case "createSpace":

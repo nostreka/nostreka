@@ -16,7 +16,7 @@ test("the private check stays in its opted-in contact and rechecks the read befo
   let now = Date.parse("2026-07-01T10:00:00Z");
   let reads = 0, checks = 0, delivered = 0, archived = false;
   const hooks = {
-    now: () => now, allowBackgroundInference: true, changed() {}, settings: () => ({}), dormant: () => archived,
+    now: () => now, backgroundWork: { enabled: true }, changed() {}, settings: () => ({}), dormant: () => archived,
     quietHours: { start: "22:00", end: "06:00", timeZone: "UTC" },
     initiativeSpaces: [{ spaceId: "home", integration: "forecast", tool: "weather", args: { days: 2 }, heartbeat: true }],
     integrations: {
@@ -89,7 +89,7 @@ test("conversation and heartbeat checks rotate Spaces within one durable allowan
   let now = Date.parse("2026-07-01T08:00:00Z");
   const checks = [], lookups = [], deliveries = [];
   const hooks = {
-    now: () => now, allowBackgroundInference: true, settings: () => ({}), updateWake: async () => {},
+    now: () => now, backgroundWork: { enabled: true }, settings: () => ({}), updateWake: async () => {},
     quietHours: { start: "22:00", end: "06:00", timeZone: "UTC" },
     initiativeSpaces: ["a", "b"].map(spaceId => ({ spaceId, heartbeat: true })),
     integrations: { list: () => [] },
@@ -164,7 +164,7 @@ test("the ledger holds snoozes and refusals and keeps only references", async t 
     feeder, { ...feeder, evidence: [1] }, { ...feeder, evidence: [1, 2, 3] },
     input => ({ message: "A może budka lęgowa dla ptaków?", evidence: [2], hypothesis: "Staś lubi ptaki.", repeats: number(input) })];
   const hooks = {
-    now: () => now, allowBackgroundInference: true, settings: () => ({}), updateWake: async () => {},
+    now: () => now, backgroundWork: { enabled: true }, settings: () => ({}), updateWake: async () => {},
     initiativeSpaces: [{ spaceId: "home" }], integrations: { list: () => [] },
     allowed: () => true, readable: (s, evidence) => evidence.every(item => !hidden.has(item.id)),
     // The history search finds, in full, a message the recent conversation holds only in part.
@@ -284,7 +284,7 @@ test("observers share a check and every change waits until one considers it", as
   const version = { mail: 0, calendar: 0, weather: 0 }, considered = [], told = [];
   let answer = { message: "" }, warning, input, changes;
   const matters = createMatters(db, {
-    now: () => now, allowBackgroundInference: true, changed() {}, settings: () => ({ memory: { "O tobie": ["Masz działkę."] } }),
+    now: () => now, backgroundWork: { enabled: true }, changed() {}, settings: () => ({ memory: { "O tobie": ["Masz działkę."] } }),
     quietHours: { start: "22:00", end: "06:00", timeZone: "UTC" }, initiativeSpaces: [{ spaceId: "home" }],
     integrations: {
       list: () => Object.keys(version).map(id => ({ id, revision: "a", observer: true, tools: {}, ...(id === "weather" && { alerts: true }) })),

@@ -82,7 +82,7 @@ const failure = (reason, rejected = false) => Object.assign(Error(reason), { rea
 // A restored backup imports the same messages under another source.
 const origin = ({ ref }) => JSON.stringify(ref.messageId ? [ref.environmentId, ref.threadId, ref.messageId] : [ref.source, ref.id]);
 
-export function createPages(db, { home, hosts, lib, conversation, timeZone, now, changed, invalidateSession, enabled, ideas, ideaReadable }) {
+export function createPages(db, { home, hosts, lib, conversation, timeZone, now, changed, invalidateSession, backgroundWork, ideas, ideaReadable }) {
   const sql = db.createTagStore();
   db.exec(`
     CREATE TABLE IF NOT EXISTS tet_memory (
@@ -94,12 +94,7 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
     CREATE TABLE IF NOT EXISTS tet_memory_corrections (messageId TEXT PRIMARY KEY, claimId TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS tet_memory_seen (version TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS tet_memory_withdrawn (claimId TEXT PRIMARY KEY, claim TEXT NOT NULL, position INTEGER NOT NULL);
-  `);
-  if (enabled) db.exec(`
-    CREATE TRIGGER IF NOT EXISTS tet_memory_import AFTER INSERT ON lib_messages
-    WHEN new.body->>'role'='user' BEGIN
-      UPDATE tet_memory SET requested=requested+1;
-    END;
+    CREATE TABLE IF NOT EXISTS tet_memory_off (since INTEGER PRIMARY KEY, until INTEGER);
   `);
   const clock = new Intl.DateTimeFormat("sv-SE", { timeZone, dateStyle: "short", timeStyle: "short" });
   const stop = new AbortController();
@@ -112,6 +107,10 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
   // carries over to the next pass, so narrowing continues there.
   let width = Infinity;
   let updates = 0;
+
+  // The person can switch memory off. What they write in such a period stays out of the pages for good.
+  const enabled = () => !sql.get`SELECT 1 FROM tet_memory_off WHERE until IS NULL`;
+  const updating = () => backgroundWork.enabled && enabled();
 
   function read() {
     const row = sql.get`SELECT * FROM tet_memory`;
@@ -194,7 +193,8 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
   function view(reader, { forOwner = false } = {}) {
     const { claims, revision } = read();
     const visible = [];
-    for (const claim of claims) {
+    // While memory is off, only the person sees the saved entries.
+    for (const claim of forOwner || enabled() ? claims : []) {
       if (!claim.sources.every(s => valid(s) && allowed(s.spaceId, reader))) continue;
       if (claim.sources.some(offline)) {
         if (!forOwner) continue;
@@ -251,6 +251,8 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
     const rows = [];
     function add(source, data) {
       if (sql.get`SELECT 1 FROM tet_memory_seen WHERE version=${source.version}`) return;
+      const at = Date.parse(source.createdAt);
+      if (sql.get`SELECT 1 FROM tet_memory_off WHERE since<=${at} AND until>${at}`) return;
       const corrects = source.ref.source === "seszat" && conversation.isContact(source.ref)
         ? sql.get`SELECT claimId FROM tet_memory_corrections WHERE messageId=${source.ref.messageId}`?.claimId : undefined;
       rows.push({ source, data, corrects });
@@ -336,7 +338,7 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
     const { revision, claims } = read();
     // A claim whose source is offline stays as it is, out of the reader's sight, and never holds up new messages.
     const shown = claims.filter(c => c.sources.every(readable));
-    const complete = () => shown.every(c => c.sources.every(readable)) && batch.every(row => readable(row.source));
+    const complete = () => updating() && shown.every(c => c.sources.every(readable)) && batch.every(row => readable(row.source));
     if (!complete()) throw failure("sources unavailable");
     const evidence = [...shown.map(c => c.sources), ...batch.map(row => [row.source])];
     const withdrawn = sql.all`SELECT claim FROM tet_memory_withdrawn`.map(row => JSON.parse(row.claim));
@@ -479,8 +481,13 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
   }
 
   function sync() {
-    if (!enabled || stop.signal.aborted || !home.ready || !granted(home)) return;
-    timer ??= setInterval(sync, minute).unref();
+    if (!updating() || stop.signal.aborted || !home.ready || !granted(home)) return;
+    if (!timer) {
+      // An import wakes the reader.
+      db.exec(`CREATE TRIGGER IF NOT EXISTS tet_memory_import AFTER INSERT ON lib_messages
+        WHEN new.body->>'role'='user' BEGIN UPDATE tet_memory SET requested=requested+1; END`);
+      timer = setInterval(sync, minute).unref();
+    }
     if (now() < retryAt) return;
     running ??= maintain().then(() => { backoff = 5 * minute; }).catch(error => {
       retryAt = now() + backoff;
@@ -491,11 +498,22 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
     return running;
   }
 
-  return { view, prune, sync, canCorrect: spaceId => enabled && allowed(spaceId),
+  return { view, prune, sync, canCorrect: spaceId => updating() && allowed(spaceId),
+    get enabled() { return enabled(); },
+    set(next) {
+      if (typeof next !== "boolean") fail(400, "Turn memory on or off.");
+      if (next === enabled()) return;
+      if (next) {
+        sql.run`UPDATE tet_memory_off SET until=${now()} WHERE until IS NULL`;
+        retryAt = 0;
+      } else sql.run`INSERT OR REPLACE INTO tet_memory_off VALUES (${now()},NULL)`;
+      invalidateSession();
+      updates++;
+    },
     // What happens now to a request to remember in this Space. Tet words its reply from this. A turn can start
     // before its own message is counted, so a message that wakes the reader means writing.
     state(spaceId, text) {
-      if (!enabled || !allowed(spaceId)) return "off";
+      if (!updating() || !allowed(spaceId)) return "off";
       if (now() < retryAt) return "delayed";
       const waking = !!text && (asks.test(text) || introduces.test(text));
       return waking || sql.get`SELECT requested FROM tet_memory`.requested ? "writing" : "current";
@@ -549,7 +567,7 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
       }
       // A correction, a request to remember or forget, or the person's name only wakes the reader early.
       // The nightly pass sees every message.
-      if (!enabled || !text || !asks.test(text) && !introduces.test(text)) return;
+      if (!updating() || !text || !asks.test(text) && !introduces.test(text)) return;
       sql.run`UPDATE tet_memory SET requested=requested+1`;
       // The person's new request gets an attempt at once, even while an earlier failure waits for its retry.
       retryAt = 0;

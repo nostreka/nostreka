@@ -12,7 +12,7 @@ const day = 86_400_000;
 const digest = value => hash("sha256", value);
 const key = (environmentId, threadId) => digest(JSON.stringify([environmentId, threadId]));
 
-export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib, conversation, changed }) {
+export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib, conversation, changed, patience = 10 * 60_000 }) {
   const destination = JSON.stringify([storageHostId, rootId]);
   const file = join(dir, "backup.json");
   let state;
@@ -23,8 +23,30 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
   // Files the backup root holds, by content hash, with their size once the storage host has confirmed it.
   let sent = new Map([...state.files ?? [], ...Object.values(state.threads).flatMap(thread => thread.files)].map(sha => [sha, null]));
   const stop = new AbortController();
-  const { signal } = stop;
-  let timer, running, error;
+  // Each export has its own signal. It ends when the home closes, the storage host goes away or nothing moves.
+  let timer, running, error, retryAt, attempt, signal, ended, watchdog;
+  function interrupt(reason = new Error("Backup interrupted.")) { attempt?.abort(reason); }
+  function touch() {
+    clearTimeout(watchdog);
+    watchdog = setTimeout(interrupt, patience).unref();
+  }
+  // A step fails with its export, even when the other side never answers.
+  function live(promise) {
+    touch();
+    return Promise.race([promise, ended]);
+  }
+  async function write(store, path, source, size) {
+    async function* moving() {
+      for await (const bytes of source) { touch(); yield bytes; }
+    }
+    try {
+      await live(store.writeBackup(rootId, path, moving(), { size, signal }));
+    } catch (e) {
+      // Without its storage host the export has nowhere to write the remaining conversations.
+      if (e.status === 401 || e.status === 503) interrupt(e);
+      throw e;
+    }
+  }
   // Asynchronous, because a rename can wait for a disk busy with large files.
   async function save() {
     await writeFile(file + ".tmp", JSON.stringify(state), { mode: 0o600 });
@@ -33,7 +55,7 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
 
   async function sendFile(store, sha256, bytes) {
     if ([null, bytes.length].includes(sent.get(sha256))) return;
-    await store.writeBackup(rootId, "files/" + sha256, [bytes], { size: bytes.length, signal });
+    await write(store, "files/" + sha256, [bytes], bytes.length);
     sent.set(sha256, bytes.length);
     state.files = [...sent.keys()];
   }
@@ -46,7 +68,7 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
       [path, path + "-wal"].map(name => statSync(name, { bigint: true, throwIfNoEntry: false })?.mtimeNs?.toString()));
     if (JSON.stringify(stamp) === JSON.stringify(state.stamp)) return;
     // Sync can delete files on the storage host. An older host has no list, so the record stands.
-    const held = await store.backupFiles(rootId, signal);
+    const held = await live(store.backupFiles(rootId, signal));
     if (held) {
       sent = new Map(held);
       state.files = [...sent.keys()];
@@ -70,7 +92,7 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
         try {
           // Storage can refuse at once. Closing a stream that is still opening would fail outside this block.
           await once(stream, "open");
-          await store.writeBackup(rootId, "home/" + name, stream, { size: statSync(path).size, signal });
+          await write(store, "home/" + name, stream, statSync(path).size);
         } finally { stream.destroy(); }
       }
       state.snapshotAt = Date.now();
@@ -114,7 +136,7 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
     const record = { environmentId, threadId, title, createdAt, archived, space, messages };
     const bytes = Buffer.from(JSON.stringify(record, null, 2) + "\n");
     const sha = digest(bytes);
-    if (sha !== last?.sha) await store.writeBackup(rootId, "threads/" + id + ".json", [bytes], { size: bytes.length, signal });
+    if (sha !== last?.sha) await write(store, "threads/" + id + ".json", [bytes], bytes.length);
     state.threads[id] = { stamp, sha, files: [...files] };
   }
 
@@ -128,8 +150,8 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
       if (!status) state.hosts.push(status = { environmentId });
       status.name = host.name || environmentId;
       const read = hosts.has(environmentId)
-        ? (action, params) => readBackup(host, action, params, signal, conversation)
-        : (action, params) => work.call(environmentId, action, params, signal);
+        ? (action, params) => live(readBackup(host, action, params, signal, conversation))
+        : (action, params) => live(work.call(environmentId, action, params, signal));
       try {
         const rows = await read("backupThreads", {});
         for (const row of rows) parents.set(key(environmentId, row.id), row.parent);
@@ -154,7 +176,11 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
           }
           const spaceId = lib.spaceOf(ref) ?? "personal";
           await exportThread(store, environmentId, row, spaceId, read);
-        } catch { status.failed = true; }
+        } catch {
+          status.failed = true;
+          // Every further read of an unreachable computer would wait for its own timeout.
+          if (work.list().some(host => host.environmentId === environmentId && host.ready === false)) break;
+        }
       }
       if (!status.failed) status.at = Date.now();
       await save();
@@ -162,37 +188,45 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
   }
 
   async function run() {
+    attempt = new AbortController();
+    signal = AbortSignal.any([stop.signal, attempt.signal]);
+    ended = new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    ended.catch(() => {});
     try {
       const local = lib.spaceFiles.isLocalHost(storageHostId);
-      const write = async store => {
+      const exportTo = async store => {
         if (local) {
           if (!store.hasBackupRoot(rootId)) throw Object.assign(new Error(), { status: 404 });
-        } else await store.backupRoot(rootId, signal);
-        error = null;
+        } else await live(store.backupRoot(rootId, signal));
+        error = retryAt = null;
         await exportThreads(store);
         signal.throwIfAborted();
         await snapshot(store);
       };
-      if (local) await write(lib.spaceFiles);
-      else await work.storage.call(storageHostId, write);
+      if (local) await exportTo(lib.spaceFiles);
+      else await work.storage.call(storageHostId, exportTo);
     } catch (e) {
-      error = e.status === 404 || e.status === 400 ? "Backup root not configured." : "Backup unavailable.";
-    }
-    if (!signal.aborted) changed();
+      const route = work.storage.list().find(host => host.hostId === storageHostId)?.transport;
+      retryAt = route?.relayLimited ? route.retryAt : null;
+      error = e.status === 404 || e.status === 400 ? "Backup root not configured."
+        : retryAt ? "Transfer limit reached." : "Backup unavailable.";
+    } finally { clearTimeout(watchdog); }
+    if (!stop.signal.aborted) changed();
   }
 
   function start() {
-    if (running || signal.aborted) return running;
+    if (running || stop.signal.aborted) return running;
     clearTimeout(timer);
     running = run().finally(() => {
       running = null;
-      if (!signal.aborted) timer = setTimeout(start, 15 * 60_000).unref();
+      if (!stop.signal.aborted) timer = setTimeout(start, 15 * 60_000).unref();
     });
     return running;
   }
   return {
     start,
-    status: () => ({ hosts: state.hosts, snapshotAt: state.snapshotAt, error }),
+    interrupt,
+    status: () => ({ hosts: state.hosts, snapshotAt: state.snapshotAt, error, retryAt }),
     close() { stop.abort(); clearTimeout(timer); return running; },
   };
 }

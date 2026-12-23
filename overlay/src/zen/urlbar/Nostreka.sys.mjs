@@ -1363,7 +1363,6 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return call(method, params);
     // The page of a Space links to its projects.
     if (method === "openSpace") return openSpace(win, view.threadTab ? spaceId : params.spaceId, params.document);
-    if (method === "newThread" && view.mode === "space") { await openDraft(win, "", {}, spaceId); return; }
     if (method === "startThread" && view.mode === "space") {
       const draftTab = await openDraft(win, params.text, {}, spaceId);
       // Without a computer the text stays on the page.

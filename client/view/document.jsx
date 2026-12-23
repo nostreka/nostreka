@@ -111,7 +111,7 @@ function ProjectDocument({ state }) {
         <button className="secondary" onClick={event => run(event.currentTarget, () => request("openSpaceFile"))}>
           {t("Open locally", "Otwórz lokalnie")}
         </button>}
-      {available && file && !revisionId && !file.separate &&
+      {available && file && !canEdit && !revisionId && !file.separate &&
         <Tool icon={Download} label={t("Download", "Pobierz")} action={() => download(file)} />}
       {!busy && <Tool icon={RefreshCw} label={t("Reload file", "Odśwież plik")} action={reload} />}
     </header>;

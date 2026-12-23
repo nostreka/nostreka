@@ -401,7 +401,7 @@ test("external edit triggers 409, invalidates search and embeddings, and restore
   const recreated = await lib.spaceFiles.write(personal, nfcName, { text: "Fresh file at old path", baseRevisionId: null });
   assert.notEqual(recreated.itemId, nfdUpdated.itemId);
 
-  // Undoing the first Nostreka edit on a pre-existing disk file refuses with 409 instead of deleting it.
+  // Undoing the first edit must recover the original external text.
   const preExistingPath = join(tetDir, "spaces", personal.folderName, "preexisting.md");
   fs.writeFileSync(preExistingPath, "Created outside Nostreka");
   const preRead = lib.spaceFiles.read(personal, "preexisting.md");
@@ -412,8 +412,8 @@ test("external edit triggers 409, invalidates search and embeddings, and restore
     text: "First Nostreka edit",
     baseRevisionId: preRead.revisionId,
   });
-  assert.throws(() => lib.undo("personal", preItemId, firstEdit.revisionId), { status: 409 });
-  assert.equal(fs.readFileSync(preExistingPath, "utf8"), "First Nostreka edit");
+  assert.equal(lib.undo("personal", preItemId, firstEdit.revisionId), true);
+  assert.equal(fs.readFileSync(preExistingPath, "utf8"), "Created outside Nostreka");
 
   // Restore previous Nostreka after-image (v2) from text undo using current disk revision.
   const current = lib.spaceFiles.stat(personal, "plan.md");

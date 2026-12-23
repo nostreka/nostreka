@@ -194,6 +194,35 @@ test("ordinary Spaces transfer large files, separate sync copies and undo extern
   const result = await call("spaceFilesRemove", { path: note.path, baseRevisionId: note.revisionId });
   await call("spaceFilesUndoRestore", { path: note.path, revisionId: result.undoRevisionId, baseRevisionId: null });
   assert.equal((await call("spaceFilesRead", { path: note.path })).text, "edited on disk");
+  // An accepted overwrite must keep the external text, even when a second upload in the batch goes stale.
+  const original = await call("spaceFilesRead", { path: note.path });
+  writeFileSync(join(dir, "note.md"), "synced");
+  const save = baseRevisionId => call("spaceFilesWrite", { path: note.path, baseRevisionId, text: "my edits" });
+  await assert.rejects(save(original.revisionId), { status: 409 });
+  const latest = await call("spaceFilesRead", { path: note.path });
+  const saved = await save(latest.revisionId);
+  await call("spaceFilesUndoRestore", { path: note.path, revisionId: latest.revisionId, baseRevisionId: saved.revisionId });
+  assert.equal((await call("spaceFilesRead", { path: note.path })).text, "synced");
+  // A change during the last range must abort the destination before it closes.
+  const stored = await call("spaceFilesStat", { path: note.path });
+  const stream = downloadStream(async (method, params) => {
+    const result = await call(method, params);
+    if (method === "spaceFilesDownloadChunk") writeFileSync(join(dir, "note.md"), "newest");
+    return result;
+  }, stored);
+  await assert.rejects(new Response(stream).text(), /File changed/);
+  const upload = (path, base) => uploadFile(send, path, new Blob(["uploaded"]), () => {}, base);
+  writeFileSync(join(dir, "other.md"), "outside");
+  const other = await upload("nested/other.md");
+  const stale = await upload(note.path);
+  writeFileSync(join(dir, "note.md"), "changed again");
+  await assert.rejects(upload(note.path, stale.revisionId), { status: 409 });
+  await upload(other.path, other.revisionId);
+  assert.equal((await call("spaceFilesRead", { path: note.path })).text, "changed again");
+  const history = await call("spaceFilesUndoList", { path: other.path });
+  assert.equal(history.length, 2);
+  assert.equal((await call("spaceFilesUndoRead", { path: other.path, revisionId: history[1].revisionId })).text, "outside");
+  assert.equal((await call("spaceFilesRead", { path: other.path })).text, "uploaded");
   // A text extension must not turn invalid UTF-8 or NUL bytes into a lossy editable draft.
   for (const bytes of [Buffer.from([0xff]), Buffer.from([0])]) {
     writeFileSync(join(dir, "note.md"), bytes);

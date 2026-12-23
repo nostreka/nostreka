@@ -1184,17 +1184,21 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       file.launch();
       return;
     }
-    if (method === "downloadSpaceFile") {
-      const file = await call("spaceFilesStat", { path: params.path });
-      if (!current() || file.kind !== "file") return;
+    if (method === "downloadSpaceFile" || method === "downloadSpaceText") {
+      const local = method === "downloadSpaceText";
+      const file = local ? { name: params.path.split("/").at(-1), text: params.text }
+        : await call("spaceFilesStat", { path: params.path });
+      if (!current()) return;
       const picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
       const pl = /^pl\b/i.test(Services.locale.requestedLocale);
+      if (!local && (file.kind !== "file" || file.revisionId !== params.revisionId))
+        throw Object.assign(new Error(pl ? "Plik się zmienił. Odśwież widok." : "File changed. Refresh the view."), { userSafe: true, status: 409 });
       picker.init(win.browsingContext, pl ? "Zapisz plik" : "Save file", Ci.nsIFilePicker.modeSave);
       picker.defaultString = file.name;
       const result = await new Promise(resolve => picker.open(resolve));
       if (!current() || ![Ci.nsIFilePicker.returnOK, Ci.nsIFilePicker.returnReplace].includes(result)) return;
       // Only the native picker supplies a filesystem destination to the broker.
-      return broker("downloadSpaceFile", { id, file, destination: picker.file.path, replace: result === Ci.nsIFilePicker.returnReplace });
+      return broker(method, { id, file, destination: picker.file.path, replace: result === Ci.nsIFilePicker.returnReplace });
     }
     if (method.startsWith("spaceFiles") || ["projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method))
       return call(method, params);

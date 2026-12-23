@@ -297,13 +297,19 @@ async function command(method, args, transfer) {
         fail(400, "Binary streaming requires a dedicated transfer command.");
       }
       return app.call(args.id, args.method, args.params, transfer);
+    case "downloadSpaceText":
     case "downloadSpaceFile": {
       const { id, file, destination, replace } = args;
       const staging = join(dirname(destination), "." + randomUUID() + ".partial");
       const handle = await open(staging, "wx", 0o600);
       try {
-        const stream = downloadStream((method, params) => app.call(id, method, params), file);
-        await pipeline(stream, handle.createWriteStream());
+        if (method === "downloadSpaceText") {
+          await handle.writeFile(file.text);
+          await handle.close();
+        } else {
+          const stream = downloadStream((method, params) => app.call(id, method, params), file);
+          await pipeline(stream, handle.createWriteStream());
+        }
         if (replace) await rename(staging, destination);
         else await link(staging, destination);
       } finally {

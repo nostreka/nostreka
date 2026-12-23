@@ -1523,7 +1523,7 @@ export function createSpaceFiles(db, options = {}) {
   }
 
   function extRevision(st) {
-    return `ext:${st.mtimeNs}:${st.size}:${st.ino}`;
+    return `ext:${diskStamp(st)}:${st.size}`;
   }
 
   function checkAndPrepareConflict(space, spaceDir, relPath, fullPath, currentStat, baseRevisionId, preHashedSha = null) {
@@ -1607,7 +1607,7 @@ export function createSpaceFiles(db, options = {}) {
     // the same inode, size and mtime arrived at the destination.
     const before = pre?.fromStat;
     const statUnchanged = Boolean(existing && !existing.deleted && !existing.dataless && existing.diskSize === size &&
-      (before ? existing.diskMtimeNs === diskStamp(before) && extRevision(before) === extRevision(st)
+      (before ? existing.diskMtimeNs === diskStamp(before) && before.ino === st.ino && before.mtimeNs === st.mtimeNs && before.size === st.size
         : existing.diskMtimeNs === stamp));
     const textEligible = isSearchableText(relPath, mime) && size <= MAX_TEXT_BYTES;
     // Never reuse a deleted tombstone's itemId (e.g. a new file created at a moved item's old path).
@@ -1685,7 +1685,7 @@ export function createSpaceFiles(db, options = {}) {
     return true;
   }
 
-  function canUndoDelete(relPath, size, dataless) {
+  function canPreserveText(relPath, size, dataless) {
     return !!undoDir && !dataless && size <= MAX_TEXT_BYTES && isTextMime(mimeForPath(relPath)) && writablePath(relPath);
   }
 
@@ -1731,7 +1731,7 @@ export function createSpaceFiles(db, options = {}) {
           mtimeMs,
           mime: mimeForPath(relPath),
           dataless,
-          canUndoDelete: canUndoDelete(relPath, st.size, dataless),
+          canUndoDelete: canPreserveText(relPath, st.size, dataless),
           revisionId,
           ...(row?.itemId ? { itemId: row.itemId } : {}),
         });
@@ -1841,6 +1841,18 @@ export function createSpaceFiles(db, options = {}) {
       : { ...base, base64: bytes.toString("base64") };
   }
 
+  // External writers bypass recordUndo. Capture their bytes under the same item before replacement.
+  function preserveDiskText(space, relPath, fullPath, st, existing, itemId) {
+    if (!st || !canPreserveText(relPath, st.size, isDataless(fullPath, st))) return;
+    if (existing?.diskMtimeNs === diskStamp(st) && existing.diskSize === Number(st.size) &&
+        sql.get`SELECT 1 FROM lib_space_undo WHERE revisionId=${existing.revisionId}`) return existing.revisionId;
+    const { bytes, stat } = readFileNoFollow(fs, fullPath, { maxBytes: MAX_TEXT_BYTES });
+    check(diskStamp(stat) === diskStamp(st), 409, "File changed on disk.");
+    const revisionId = existing?.sha256 === sha256Buffer(bytes) ? existing.revisionId : randomUUID();
+    recordUndo(space.id, relPath, itemId, revisionId, bytes, mimeForPath(relPath));
+    return revisionId;
+  }
+
   function writeSync(space, rawPath, { text, base64, bytes: rawBytes, baseRevisionId = null, preserveItemId = null } = {}) {
     const relPath = normalizeRelPath(rawPath, { forWrite: true });
     const { stagingDir, spaceDir } = resolveSpaceDir(space, { requireWritable: true });
@@ -1862,8 +1874,10 @@ export function createSpaceFiles(db, options = {}) {
     }
 
     const { existingRow } = checkAndPrepareConflict(space, spaceDir, relPath, fullPath, currentStat, baseRevisionId);
+    const itemId = preserveItemId ?? existingRow?.itemId ?? randomUUID();
     const tempPath = writeTempBytes(stagingDir, bytes);
     try {
+      preserveDiskText(space, relPath, fullPath, currentStat, existingRow, itemId);
       let beforeCommit = null;
       try { beforeCommit = fs.lstatSync(fullPath, { bigint: true }); } catch { /* not present */ }
       if (baseRevisionId === null) {
@@ -1883,7 +1897,6 @@ export function createSpaceFiles(db, options = {}) {
     const kind = mime === "text/markdown" ? "note" : "document";
     const textEligible = isSearchableText(relPath, mime) && bytes.length <= MAX_TEXT_BYTES;
     const words = textEligible ? fold(`${relPath}\n${bytes.toString("utf8")}`) : fold(relPath);
-    const itemId = preserveItemId ?? (existingRow && !existingRow.deleted ? existingRow.itemId : randomUUID());
     const revisionId = randomUUID();
     const timestamp = new Date(now()).toISOString();
 
@@ -1932,7 +1945,7 @@ export function createSpaceFiles(db, options = {}) {
     }
     if (baseRevisionId === undefined) return;
     if (isDataless(fullPath, st)) {
-      check(baseRevisionId === extRevision(st), 409, "Cloud file changed on disk.");
+      check(baseRevisionId === stat(space, relPath).revisionId, 409, "Cloud file changed on disk.");
     } else checkAndPrepareConflict(space, spaceDir, relPath, fullPath, st, baseRevisionId);
   }
 
@@ -2047,17 +2060,7 @@ export function createSpaceFiles(db, options = {}) {
     }
     check(st.isFile(), 404, "File not found.");
     const existing = sql.get`SELECT itemId, revisionId, sha256 FROM lib_space_files WHERE spaceId=${space.id} AND relPath=${relPath}`;
-    // A sync client can replace a text file without ever going through writeSync.
-    // Preserve the actual bytes being removed, including a previously unseen revision.
-    let undoRevisionId;
-    const mime = mimeForPath(relPath);
-    if (canUndoDelete(relPath, st.size, isDataless(fullPath, st))) {
-      const { bytes, stat } = readFileNoFollow(fs, fullPath, { maxBytes: MAX_TEXT_BYTES });
-      check(diskStamp(stat) === diskStamp(st), 409, "File changed on disk.");
-      const sha256 = sha256Buffer(bytes);
-      undoRevisionId = existing?.sha256 === sha256 ? existing.revisionId : randomUUID();
-      recordUndo(space.id, relPath, existing?.itemId ?? randomUUID(), undoRevisionId, bytes, mime);
-    }
+    const undoRevisionId = preserveDiskText(space, relPath, fullPath, st, existing, existing?.itemId ?? randomUUID());
     fs.unlinkSync(fullPath);
     if (existing) {
       sql.run`UPDATE lib_space_files SET deleted=1, words='', updatedAt=${timestamp}, changeSeq=${bumpSeq()}
@@ -2331,12 +2334,18 @@ export function createSpaceFiles(db, options = {}) {
         const mime = mimeForPath(row.relPath);
         const textEligible = isSearchableText(row.relPath, mime) && stagedStat.size <= MAX_TEXT_BYTES;
         const textBytes = textEligible ? fs.readFileSync(row.tempPath) : null;
+        const itemId = existingRow?.itemId ?? randomUUID();
+        if (freshStat) {
+          check(currentStat && diskStamp(currentStat) === diskStamp(freshStat), 409, "File changed during upload.");
+          preserveDiskText(space, row.relPath, fullPath, freshStat, existingRow, itemId);
+          const { stat } = resolveTargetPath(spaceDir, row.relPath, { mustExist: false });
+          check(stat && diskStamp(stat) === diskStamp(freshStat), 409, "File changed during upload.");
+        }
         placeStagedFileAtomic(row.tempPath, fullPath, { exclusive: effectiveBase === null });
 
         const committedStat = fs.lstatSync(fullPath, { bigint: true });
         const kind = mime === "text/markdown" ? "note" : "document";
         const words = textBytes ? fold(`${row.relPath}\n${textBytes.toString("utf8")}`) : fold(row.relPath);
-        const itemId = existingRow && !existingRow.deleted ? existingRow.itemId : randomUUID();
         const revisionId = randomUUID();
         const timestamp = new Date(now()).toISOString();
 

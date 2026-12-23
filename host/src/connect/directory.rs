@@ -152,7 +152,9 @@ pub type Reconcile = Arc<dyn Fn(Vec<Route>) -> BoxFuture<'static, Result<(), Api
 // Do not acknowledge a withdrawal until the engine has stopped the linked
 // work and removed the grant from its private session store.
 fn peer_retired(file: &Path, id: &str) -> bool {
-    let path = file.with_file_name("peers.sqlite");
+    let mut path = file.as_os_str().to_owned();
+    path.push(".peers.sqlite");
+    let path = PathBuf::from(path);
     if !path.exists() {
         return true;
     }
@@ -165,7 +167,7 @@ fn peer_retired(file: &Path, id: &str) -> bool {
 
 pub struct Options {
     pub services: Vec<String>,
-    pub peer: bool,
+    pub peer: Arc<AtomicBool>,
     pub select: Arc<dyn Fn(&Route) -> bool + Send + Sync>,
     pub reconcile: Option<Reconcile>,
     pub observer: Option<Arc<dyn Observer>>,
@@ -676,7 +678,8 @@ impl Directory {
                         let directory = Arc::downgrade(&self.0);
                         Arc::new(move || directory.upgrade().is_some_and(|d| Directory(d).can_open()))
                     };
-                    let next = Control::attach(&self.0.client.origin, &info, &self.0.options.services, self.0.options.peer, events_tx, Some(can_open))
+                    let peer = self.0.options.peer.load(Ordering::SeqCst);
+                    let next = Control::attach(&self.0.client.origin, &info, &self.0.options.services, peer, events_tx, Some(can_open))
                         .await
                         .map_err(|e| internal(e.0))?;
                     if !current() {

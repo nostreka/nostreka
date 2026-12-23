@@ -1,24 +1,30 @@
 // SPDX-License-Identifier: MPL-2.0
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import * as http2 from "node:http2";
 import { createServer } from "node:net";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { run } from "@seszat/server/dist/bin.mjs";
 import { inspectSeszat } from "../shared/host-grant.mjs";
-import { peerSocket } from "./peer.mjs";
+import { binding, bindingPath, requireBinding } from "./pair.mjs";
 import { descriptor, forward, request } from "./peer-http.mjs";
 
 const warn = () => console.error("Could not reconcile Connect peer sessions. Will retry.");
 const renewBefore = 60_000;
 
-export function peerHost(home, origin) {
-  const directory = join(home, "userdata/secrets");
-  const history = join(directory, "connect.json.fleet.sqlite");
+export function peerOwner(saved, { environmentId, environmentOwnerSubject, people }) {
+  if (environmentId !== saved.environmentId) return false;
+  if (!environmentOwnerSubject) return !saved.person && !people.length;
+  return !!saved.accountId && saved.person?.accountId === saved.accountId &&
+    saved.person.subject === environmentOwnerSubject && people.some(p => p.subject === environmentOwnerSubject);
+}
+
+export function peerHost(home, origin, file = bindingPath(home)) {
+  const directory = dirname(file);
+  const history = file + ".fleet.sqlite";
   const links = new Map(), connections = new Map(), pending = new Map(), issuing = new Set();
-  let db, api, personal, stopped = false;
+  let db, api, inspecting, stopped = false;
 
   // Both operator implementations commit withdrawals here before retiring a
   // grant. A missing database or an unavailable listener proves no withdrawal.
@@ -63,11 +69,15 @@ export function peerHost(home, origin) {
     const runtime = JSON.parse(readFileSync(join(home, "userdata/server-runtime.json"), "utf8"));
     if (runtime.pid !== process.pid || runtime.origin !== origin ||
         readFileSync(join(home, "userdata/environment-id"), "utf8").trim() !== environmentId) return socket.destroy();
-    // Only owned, personal engines are embedded. Do not expose a previously
-    // shared environment or a different person's installation through Fleet.
-    personal ??= inspectSeszat(home).catch(error => { personal = undefined; throw error; });
-    const check = await personal;
-    if (check.environmentOwnerSubject || check.environmentId !== environmentId ||
+    // Both ends check their own pinned account against the current roster.
+    // Concurrent channels may share a probe, never cache a previous owner.
+    inspecting ??= inspectSeszat(home).finally(() => { inspecting = undefined; });
+    const check = await inspecting;
+    const saved = binding(file);
+    requireBinding(saved);
+    const operator = createHash("sha256").update(saved.credentials.publicKey).digest("base64url");
+    if (operator !== (side === "host" ? route.host : route.device) || saved.managerId !== route.managerId ||
+        (saved.home ?? home) !== home || saved.environmentId !== environmentId || !peerOwner(saved, check) ||
         socket.destroyed || stopped || state(route) !== "active") return socket.destroy();
     if (issuing.has(id)) return socket.destroy();
     close(id);
@@ -156,7 +166,7 @@ export function peerHost(home, origin) {
 
   async function start() {
     mkdirSync(directory, { mode: 0o700, recursive: true });
-    const database = join(directory, "peers.sqlite");
+    const database = file + ".peers.sqlite";
     db = new DatabaseSync(database);
     chmodSync(database, 0o600);
     db.exec("CREATE TABLE IF NOT EXISTS peers (id TEXT PRIMARY KEY, grant_json TEXT NOT NULL)");
@@ -185,10 +195,10 @@ export function peerHost(home, origin) {
     });
     server.listen(path);
     await once(server, "listening");
-    writeFileSync(peerSocket(home), path, { mode: 0o600 });
     const check = () => { if (!stopped) void reconcile().catch(warn); };
-    watcher = watch(directory, (_, name) => { if (name?.startsWith("connect.json.fleet.sqlite")) check(); });
+    watcher = watch(directory, (_, name) => { if (name?.startsWith(basename(history))) check(); });
     watcher.on("error", warn);
+    writeFileSync(file + ".peer", JSON.stringify({ path, pid: process.pid }), { mode: 0o600 });
     timer = setInterval(() => {
       check();
       for (const grant of links.values()) if (grant.session?.expiresAt <= Date.now() + renewBefore) close(grant.id);
@@ -208,25 +218,17 @@ export function peerHost(home, origin) {
 
   async function peerSessions(sessions) {
     api = sessions;
-    // The local engine must still start if the Fleet store or socket is
-    // temporarily unavailable. Nothing is offered while startup is pending.
-    async function attempt() {
-      try { await start(); }
-      catch {
-        warn();
-        cleanup();
-        if (!stopped) timer = setTimeout(attempt, 5000);
-      }
+    const stop = () => {
+      stopped = true;
+      try { cleanup(); } catch { links.clear(); }
+    };
+    try { await start(); }
+    catch {
+      stop();
+      console.error("Starting Seszat without Connect links.");
+      return () => {};
     }
-    await attempt();
-    return () => { stopped = true; cleanup(); };
+    return stop;
   }
   return { peerLinks, peerSessions };
-}
-
-if (import.meta.main) {
-  const arg = name => process.argv[process.argv.indexOf(name) + 1];
-  const home = arg("--base-dir");
-  if (arg("--host") !== "127.0.0.1" || !home.startsWith("/") || !/^\d+$/.test(arg("--port"))) throw new Error("Invalid local host.");
-  await run(async () => peerHost(home, "http://127.0.0.1:" + arg("--port")));
 }

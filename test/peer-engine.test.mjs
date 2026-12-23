@@ -16,7 +16,7 @@ test("restart finishes recorded peer withdrawals and leaves disconnected grants 
   using history = new DatabaseSync(join(dir, "connect.json.fleet.sqlite"));
   history.exec("CREATE TABLE routes (id, operator, retired); CREATE TABLE blocked (id);" +
     "INSERT INTO routes VALUES ('inbound','here',1), ('outbound','here',0)");
-  using store = new DatabaseSync(join(dir, "peers.sqlite"));
+  using store = new DatabaseSync(join(dir, "connect.json.peers.sqlite"));
   store.exec("CREATE TABLE peers (id TEXT PRIMARY KEY, grant_json TEXT NOT NULL)");
   function record(id, value) {
     store.prepare("INSERT INTO peers VALUES (?,?)").run(id, JSON.stringify({ id, managerId: "owner", ...value }));

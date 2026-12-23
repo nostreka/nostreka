@@ -383,7 +383,7 @@ async function handle(message) {
     case "peer-open": {
       const { ch, route } = message;
       const channel = shim(ch);
-      openPeer(init.home, init.saved, route, channel, () => channel.active && !init.external)
+      openPeer(init.home, init.saved, route, channel, () => channel.active)
         .then(() => post({ t: "opened", ch, ok: channel.active }), () => channel.close());
       break;
     }

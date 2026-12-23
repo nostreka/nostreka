@@ -108,6 +108,14 @@ async function reply(viewer) {
   }
 }
 
+// The view's own module needs only a document to know the language.
+async function pageRequests(t) {
+  globalThis.document ??= { documentElement: { dataset: {} } };
+  globalThis.window ??= new EventTarget();
+  t.after(() => { delete globalThis.window; delete globalThis.document; });
+  return import("../client/view/page-request.js");
+}
+
 test("an executor can hit-test and drag without using a viewer's text selection", async t => {
   const { connect, jobs } = browser();
   const { client } = await attach(t, connect, random(), "executor");
@@ -538,9 +546,44 @@ test("losing control to another device is not handing the page back", { timeout:
   await other.client.call({ op: "control", tab: "one", worker: "boot", generation: meta.record.generation, controller: "executor" });
   assert.equal((await next(m => m.controller === "agent")).released, undefined);
   await viewer.send({ type: "takeControl" });
-  await next(m => m.controller === "you");
+  const mine = await next(m => m.controller === "you");
   await viewer.send({ type: "releaseControl" });
-  assert.equal((await next(m => m.controller === "agent")).released, true);
+  assert.equal((await next(m => m.released !== undefined)).released, mine.epoch);
+});
+
+// Browser tells every device about a hand-back, so the news can overtake the reply to the viewer that did it.
+test("a hand-back is confirmed whether the catalog or the reply comes first", { timeout: 10000 }, async t => {
+  const { returned } = await pageRequests(t);
+  for (const late of [false, true]) {
+    const { connect, tabs } = browser();
+    const service = await attach(t, connect), reply = Promise.withResolvers(), { client } = service;
+    const viewer = await remoteViewer({ ...service, client: { ...client, async call(body, ...rest) {
+      const result = await client.call(body, ...rest);
+      if (late && body.controller === "executor") await reply.promise;
+      return result;
+    } } }, descriptor("one"), "work", new AbortController().signal);
+    t.after(() => viewer.close());
+    await viewer.send({ type: "takeControl" });
+    let control;
+    const next = async check => {
+      do control = await viewer.read() ?? control; while (!check(control));
+      return control;
+    };
+    const back = { epoch: (await next(m => m.controller === "you")).epoch };
+    assert.equal(returned(back, control), false);
+    const sent = viewer.send({ type: "releaseControl" });
+    if (late) {
+      assert.equal(returned(back, await next(m => m.controller === "agent")), false);
+      // Another window of this device has the page again by the time the reply arrives.
+      const held = await service.client.call({ op: "control", tab: "one", worker: "boot", generation: tabs[0].generation, controller: "owner" });
+      assert.ok(held.meta.record);
+      await next(m => m.controller === "you");
+      reply.resolve();
+    }
+    await sent;
+    await next(m => returned(back, m));
+    assert.equal(control.controller, late ? "you" : "agent");
+  }
 });
 
 // A sign-in window must appear by itself, and closing itself must lead back instead of reporting a lost tab.

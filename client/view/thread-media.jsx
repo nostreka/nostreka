@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ArrowLeft, ArrowRight, Copy, Crosshair, House, Keyboard, KeyRound, LockKeyhole, Minus, MousePointer2, PanelsTopLeft, Plus, Power, RotateCw, Trash, X } from "lucide-react";
 import { Tool } from "./controls.jsx";
 import { flash, noBrowserAccess, report, request, run, t } from "./ui.js";
 import { bindInput, screenPoint } from "./thread-media-input.js";
 import { geckoViewer } from "./gecko-viewer.js";
-import { did, once, reopenedHelp, repeat } from "./page-request.js";
+import { choose, comeBack, did, leave, once, otherMode, privately, reopenedHelp, repeat, returned } from "./page-request.js";
 import { stream } from "./thread-media-stream.js";
 
 const privateLogin = t("Private sign-in", "Prywatne logowanie");
@@ -206,7 +206,10 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
   const [direct, setDirect] = useState(false);
   const [reply, setReply] = useState();
   const gecko = control?.renderer === "gecko-v1";
-  const mine = control?.controller === "you" && control.canOperate && (device || control.interactive);
+  const held = control?.controller === "you" && control.canOperate && (device || control.interactive);
+  // Another window can hold the page in another mode. Nothing is typed here until the person takes it over.
+  const elsewhere = !!help && held && otherMode(help, control);
+  const mine = held && !elsewhere;
   const locked = mine && control.private === true;
   const granted = device ? control?.canOperate : !control?.interactive || control.canOperate;
   const available = !!control && !error && !readOnly && granted && (control.remoteBrowser || control.controller !== "another-viewer");
@@ -244,11 +247,19 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
     });
   }
   const canTake = enabled && !mine;
-  const wantsPrivate = help?.page.private === true;
-  const arrived = !!help && mine && (locked || !wantsPrivate);
+  const wantsPrivate = !!help && privately(help);
+  const arrived = !!help && mine;
+  const [, chosen] = useReducer(n => n + 1, 0);
   const privateAvailable = typeof control?.private === "boolean";
-  const returning = useRef(false), latest = useRef();
-  latest.current = { help, handedBack };
+  // The request this view is handing back. That outlasts the view, see part() in thread-media-stream.js.
+  const returning = useRef(null);
+  function confirmed(next) {
+    const back = returning.current;
+    if (!back || !returned(back, next)) return false;
+    returning.current = null;
+    back.handedBack(back.help);
+    return true;
+  }
   function send(data) {
     if (shared && data.type === "key" && data.action === "down" && /^[cx]$/i.test(data.key) &&
         [2, 4].includes(data.modifiers & 7)) {
@@ -274,7 +285,6 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
       navigation: setNavigation,
       error(message) { setPending(""); setError(message); },
       control(next) {
-        const returned = returning.current && next.controller !== "you";
         // Unmount the old document and close its port before another reply
         // can be delivered, including when a private grant is revoked.
         if (next.renderer === "gecko-v1") flushSync(() => setControl(next));
@@ -294,11 +304,7 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
           if (next.controller !== "you" || before === "private" && !next.private) return before;
           return "";
         });
-        if (!returned) return;
-        returning.current = false;
-        // A lost connection or another device taking over is not an answer. Browser confirms its own tabs.
-        const { help, handedBack } = latest.current;
-        if (help && (next.remoteBrowser ? next.released : next.controller !== "another-viewer")) handedBack(help);
+        confirmed(next);
       },
       pointer({ x, y, phase }) {
         const size = viewport.current;
@@ -311,7 +317,11 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
         hide = setTimeout(() => { cursor.hidden = true; }, 1200);
       },
     });
-    return () => { clearTimeout(hide); session.current.close(); };
+    return () => {
+      clearTimeout(hide);
+      if (returning.current) session.current.part(confirmed);
+      else session.current.close();
+    };
   }, []);
 
   useEffect(() => {
@@ -426,16 +436,22 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
   }, [act, device, gecko]);
 
   function take(privateMode) {
+    if (help) choose(help, privateMode);
     setPending(privateMode ? "private" : "take");
     send({ type: "takeControl", private: privateMode });
   }
   // Following a request asks for control once. Whatever happens to it later is the person's own choice.
   useEffect(() => {
-    if (!help || !control || error || readOnly) return;
-    const held = control.controller === "another-viewer";
-    if (!held && !arrived && !enabled) return;
-    if (once(help, "control") && !held && !arrived && (!wantsPrivate || privateAvailable)) take(wantsPrivate);
-  }, [help, control, error, enabled, arrived]);
+    if (!help || !control || pending || error || readOnly) return;
+    const taken = control.controller === "another-viewer";
+    if (!taken && !arrived && !enabled) return;
+    if (!once(help, "control") || taken || arrived) return;
+    // A page this person already has in private stays so. Sharing it would show what is on it.
+    if (held && control.private) {
+      choose(help, true);
+      chosen();
+    } else if (!help.passive && (!wantsPrivate || privateAvailable)) take(wantsPrivate);
+  }, [help, control, pending, error, enabled, arrived]);
   function seek() {
     session.current.viewer.reveal(help.page.field, found => {
       once(help, "field");
@@ -452,7 +468,7 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
   }
   function release() {
     setConfirm("");
-    returning.current = true;
+    returning.current = help && { help, handedBack, epoch: control.epoch };
     setPending("release");
     send({ type: "releaseControl" });
   }
@@ -464,7 +480,7 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
   const action = mine || arriving ? releaseLabel : device ? t("Enable input", "Włącz sterowanie") : t("Take over", "Przejmij sterowanie");
   const screenLabel = device ? t("Device screen", "Ekran urządzenia") : t("Browser page", "Strona przeglądarki");
   const keyboardLabel = t("Text input", "Wprowadzanie tekstu");
-  const watching = ownerLabel(control, device);
+  const watching = elsewhere ? t("You have this page in another window", "Masz tę stronę w innym oknie") : ownerLabel(control, device);
   // The catalog intentionally freezes during private sign-in. Only the
   // origin attached to the displayed frame belongs in the privacy strip.
   const address = !painted || locked || pending === "private" ? undefined : origin === undefined ? tab.origin : origin;
@@ -476,7 +492,7 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
   const awaiting = tab.remoteBrowser && !control ? t("Connecting to Browser…", "Łączenie z usługą Browser…") :
     !device && canTake && (control.controller === "unclaimed" || delayed) ?
     t("If this tab is private, take control to see it.", "Jeśli karta jest prywatna, przejmij sterowanie, żeby ją zobaczyć.") :
-    control?.controller === "another-viewer" ? watching : t("Waiting for the screen…", "Czekam na obraz…");
+    elsewhere || control?.controller === "another-viewer" ? watching : t("Waiting for the screen…", "Czekam na obraz…");
   const place = separate ? t("Return to thread", "Przenieś do wątku") :
     t("Keep as separate tab", "Zachowaj jako osobną kartę");
   const framed = gecko && !error && !pending && (!control.private || locked && !readOnly);
@@ -505,7 +521,7 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
         <KeyRound />{t("Sign in from this computer", "Zaloguj z tego komputera")}</button>}
       {native && locked && <button className="secondary" disabled={!act} onClick={event => run(event.currentTarget, () =>
         request("separateThreadTab", { id: session.current.id, separate: !separate }))}>{place}</button>}
-      {!device && !locked && !readOnly && (!help || mine) && <button className="secondary" disabled={!enabled || !privateAvailable}
+      {!device && !locked && !readOnly && (!help || help.passive || mine) && <button className="secondary" disabled={!enabled || !privateAvailable}
         title={privateAvailable ? t("Hide this tab from agents and other viewers", "Ukryj kartę przed agentami i innymi osobami") :
           t("Private sign-in requires an update on the computer", "Prywatne logowanie wymaga aktualizacji na komputerze")}
         onClick={() => take(true)}><LockKeyhole />{privateLogin}</button>}
@@ -669,11 +685,24 @@ export function ThreadMedia({ tab, state, open, close, comment, help: followed, 
   // Another set of Browser routes is a reason to try again.
   const [refused, setRefused] = useState();
   const desktop = refused?.access === state.browserAccess && refused?.reason;
+  const followedNow = useRef({});
   useLayoutEffect(() => {
-    let onScreen = false;
+    followedNow.current = { help, since: Date.now() };
+    return () => { if (help) leave(help); };
+  }, [help]);
+  useLayoutEffect(() => {
+    let onScreen = false, left;
     const visibility = () => {
-      if (onScreen && !document.hidden) show(true);
-      else flushSync(() => show(false));
+      if (onScreen && !document.hidden) {
+        // The tab may have been in the background long before the person followed a request to it.
+        const { help, since } = followedNow.current;
+        if (left && help) comeBack(help, Date.now() - Math.max(left, since));
+        left = null;
+        show(true);
+      } else {
+        left ??= Date.now();
+        flushSync(() => show(false));
+      }
     };
     const observer = new IntersectionObserver(([entry]) => {
       onScreen = entry.isIntersecting && entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0;
@@ -707,10 +736,10 @@ export function ThreadMedia({ tab, state, open, close, comment, help: followed, 
       expired={() => setExpired(true)} desktop={reason => setRefused({ reason, access: state.browserAccess })}
       close={close} openRow={openRow} separate={state.separateThreadTab === true} comment={comment} retry={() => retry(value => value + 1)}
       help={help} changed={!!help && changed === help.id} setChanged={missing => setChanged(missing ? help.id : null)}
-      handedBack={help => {
-        // The button that had the focus goes away with the request.
-        container.current?.focus({ preventScroll: true });
-        handedBack?.(help);
+      handedBack={done => {
+        // The button that had the focus goes away with the request, unless the person has followed another one.
+        if (followedNow.current.help === done) container.current?.focus({ preventScroll: true });
+        handedBack?.(done);
       }} />)}
   </section>;
 }

@@ -2867,9 +2867,9 @@ function splitBeside(win, parent, tab) {
 
 // The person followed an agent's request to this page. Its view hears of that once. A restored
 // tab or a reload only shows the page, because taking control has to be somebody's choice.
-function helpOnPage(tab, { id, page, instruction }) {
+function helpOnPage(tab, { id, page, instruction, passive }) {
   const view = viewFor(tab);
-  const event = { type: "pageHelp", help: { id, page, instruction } };
+  const event = { type: "pageHelp", help: { id, page, instruction, passive } };
   const entry = sessions.get(view.id);
   if (entry?.ready && valid(entry)) push(entry, event);
   else view.pendingHelp = event;

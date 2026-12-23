@@ -364,19 +364,29 @@ test("only a viewer in control looks for a kept field", { timeout: 3000 }, async
   assert.equal(first.reveal, undefined);
   viewer.reveal("field", result => found.push(result));
   port.postMessage({ type: "revealReady" });
+  port.postMessage({ type: "revealed", kept: "field", found: true });
   assert.deepEqual(await received(), []);
 
   attach(true);
   assert.equal(first.reveal, true);
   viewer.reveal("field", result => found.push(result));
+  // Nothing was sent yet, so nothing can have been found.
+  port.postMessage({ type: "revealed", kept: "field", found: true });
   assert.deepEqual(await received(), []);
   port.postMessage({ type: "revealReady" });
-  assert.deepEqual(await received(), [{ type: "reveal", kept: "field" }]);
-  port.postMessage({ type: "revealed", kept: "other", found: true });
-  port.postMessage({ type: "revealed", kept: "field", found: false });
+  assert.deepEqual(await received(), [{ type: "reveal", kept: "field", attempt: 1 }]);
+  // The person follows another request for the same field before the first search ends.
+  viewer.reveal("field", result => found.push(["second", result]));
+  assert.deepEqual((await received()).at(-1), { type: "reveal", kept: "field", attempt: 2 });
+  port.postMessage({ type: "revealed", kept: "field", found: true, attempt: 1 });
   port.postMessage({ type: "revealed", kept: "field", found: true });
+  port.postMessage({ type: "revealed", kept: "other", found: true, attempt: 2 });
   await delay(20);
-  assert.deepEqual(found, [false]);
+  assert.deepEqual(found, []);
+  port.postMessage({ type: "revealed", kept: "field", found: false, attempt: 2 });
+  port.postMessage({ type: "revealed", kept: "field", found: true, attempt: 2 });
+  await delay(20);
+  assert.deepEqual(found, [["second", false]]);
 });
 
 // Expiry must overtake delayed reads, credit unread bytes and leave the next watch request usable.

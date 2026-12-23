@@ -2,7 +2,7 @@
 // A new document can start numbering requests at 1 again. Keep wire IDs
 // unique for the entire media session so late patches never cross grants.
 export function geckoViewer(send, ready, signIn, menu) {
-  let next = 0, port, packet, pick, token = 0, reveals = false, sought;
+  let next = 0, port, packet, pick, token = 0, reveals = false, sought, attempt = 0;
   const pending = new Map();
   function detach() {
     port?.close();
@@ -16,8 +16,11 @@ export function geckoViewer(send, ready, signIn, menu) {
     if (id !== undefined) pending.set(wire, id);
     send({ type: "gecko", epoch, id: wire, command, ...(bytes && { base64: new Uint8Array(bytes).toBase64() }) });
   }
+  // The viewer repeats the number, so a late result never ends a newer search for the same field.
   function seek() {
-    if (reveals && sought) port.postMessage({ type: "reveal", kept: sought.kept });
+    if (!reveals || !sought) return;
+    sought.attempt = ++attempt;
+    port.postMessage({ type: "reveal", kept: sought.kept, attempt });
   }
   function attach(target, epoch, interactive, uploads, fields) {
     detach();
@@ -34,7 +37,7 @@ export function geckoViewer(send, ready, signIn, menu) {
         return seek();
       }
       if (data?.type === "revealed") {
-        if (interactive && sought && data.kept === sought.kept) {
+        if (sought?.attempt && data.attempt === sought.attempt && data.kept === sought.kept) {
           const { finish } = sought;
           sought = null;
           finish(data.found === true);

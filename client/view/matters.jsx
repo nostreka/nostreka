@@ -11,7 +11,7 @@ import { ComposerPendingApprovalActions } from "../t3/ComposerPendingApprovalAct
 import { needsReply } from "./details.js";
 import { CopyText, PartialJobs, Record, Tool } from "./controls.jsx";
 import { addToChatsLabel, work } from "./actions.js";
-import { followPage, pageTab } from "./page-request.js";
+import { followPage, pageTab, showPage } from "./page-request.js";
 import { Pending } from "./requests.jsx";
 import { flash, report as showError, request, run, t } from "./ui.js";
 
@@ -325,9 +325,7 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
       {t("Open", "Otwórz")}</button>
   </article>;
   const pages = state.threadTabs?.filter(t => t.job?.threadId === thread.threadId && t.job.environmentId === thread.environmentId);
-  // An older host leaves the page out of its question.
-  const page = pending?.page ?? (pages?.[0] && { tabId: pages[0].tabId, remoteBrowser: pages[0].remoteBrowser });
-  const tab = page && pageTab(page, pages);
+  const tab = pending?.page ? pageTab(pending.page, pages) : pages?.[0];
   const takeover = pending?.questions?.find(q => q.header === "Takeover")?.question;
   const { adopted } = matter;
   const editor = adopted ? agentEditor : helperEditor;
@@ -365,7 +363,8 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
         <p dir="auto">{takeover}</p>
         <div className="row wrap">
           <button className="primary" disabled={!tab || disabled}
-            onClick={e => run(e.currentTarget, () => followPage(page, takeover, { tabs: pages, open: openTab }))}>
+            onClick={e => run(e.currentTarget, () => pending.page ?
+              followPage(pending.page, takeover, { tabs: pages, open: openTab }) : showPage(tab, takeover, openTab))}>
             <Globe />{t("Take over page", "Przejmij stronę")}</button>
           {!tab && <small>{t("Page unavailable", "Strona niedostępna")}</small>}
           {tab && <button className="secondary" disabled={disabled}

@@ -16,6 +16,7 @@ import { HandoffNotice } from "./request-cards.jsx";
 import { Requests } from "./requests.jsx";
 import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
+import { parted } from "./thread-media-stream.js";
 import { conversationContent, foldWork, followTab, helperAuthors, switchView, withWorkLog } from "./details.js";
 import { linkedFile } from "./file-links.js";
 import { openReference, PartialJobs, Record, Tool, useGrace } from "./controls.jsx";
@@ -242,13 +243,13 @@ function NativeThreadTab({ state, ref }) {
   const visible = useVisible();
   const current = useRef();
   current.current = state;
-  const close = () => request("closeThreadTab").catch(report);
+  const close = () => parted().then(() => request("closeThreadTab")).catch(report);
   const links = { ...tabLinks(state, openThreadTab, current), openFile: file => request("openFile", { ref: file.ref }) };
   const comment = !state.readOnly && !state.offline && !state.archived ?
     (path, line, pick) => request("threadTabComment", { path, line, pick }).catch(report) : null;
   return <div className="conversation native-tab">
     {state.inspectable ? <Panel key={state.accessRevision} state={state} active={visible} tab={tab} links={links}
-      close={close} comment={comment} help={help} handedBack={() => setHelp(null)} pin={() => openThreadTab(tab, { pinned: true })} /> :
+      close={close} comment={comment} help={help} handedBack={done => setHelp(help => help === done ? null : help)} pin={() => openThreadTab(tab, { pinned: true })} /> :
       <p className="empty" role="status">{state.error || (state.offline ? "Offline" : state.loading ?
         t("Loading…", "Wczytywanie…") : t("Tab unavailable.", "Karta niedostępna."))}</p>}
   </div>;
@@ -417,7 +418,7 @@ function Conversation({ ref, state }) {
   const overlay = panelOpen && !preview && (full || !wide);
   useLayoutEffect(() => {
     // A followed request takes the focus itself.
-    if (overlay && help?.page.tabId !== tab?.tabId) container.current.querySelector(".pro-panel .panel-bar button:enabled:not(.maximize)")?.focus();
+    if (overlay && !(help && help.page.tabId === tab?.tabId)) container.current.querySelector(".pro-panel .panel-bar button:enabled:not(.maximize)")?.focus();
   }, [overlay, panel]);
   function closePanel(restore = true) {
     const origin = panelOrigin.current;
@@ -732,7 +733,7 @@ function Conversation({ ref, state }) {
         remove={tab => setFiles(items => items.filter(item => item !== tab))}
         pin={() => setFiles(items => openFileTab(items, tab, true))}
         full={full} maximize={() => setFull(!full)} close={closePanel}
-        comment={comment} help={help} handedBack={() => setHelp(null)} />}
+        comment={comment} help={help} handedBack={done => setHelp(help => help === done ? null : help)} />}
     </div>
     {drag && <div className="drop-target" role="status"><span>{t("Drop files to attach", "Upuść pliki, aby je dołączyć")}</span></div>}
   </div>;

@@ -314,6 +314,7 @@ test("unavailable IMGW feed reports unknown coverage and does not falsely clear 
     fetchImpl: async () => {
       if (mode === "error") return new Response("Service Unavailable", { status: 503 });
       if (mode === "invalid") return jsonResponse({ status: false, message: "unexpected" });
+      if (mode === "none") return jsonResponse({ message: "Brak ostrzeżeń meteorologicznych" });
       return jsonResponse([]);
     },
   });
@@ -343,6 +344,13 @@ test("unavailable IMGW feed reports unknown coverage and does not falsely clear 
   const empty = await client.callTool({ name: "warnings", arguments: {} });
   assert.equal(empty.structuredContent.coverage, "known");
   assert.deepEqual(empty.structuredContent.warnings, []);
+
+  // With no warning in force anywhere IMGW sends this message instead of an empty array.
+  mode = "none";
+  const none = await client.callTool({ name: "warnings", arguments: {} });
+  assert.equal(none.structuredContent.coverage, "known");
+  assert.deepEqual(none.structuredContent.warnings, []);
+  assert.equal((await client.callTool({ name: "change_token", arguments: {} })).isError, undefined);
 });
 
 // Catches the weather built-in missing from the home's registry, or its forecast not reaching Tet as a read.

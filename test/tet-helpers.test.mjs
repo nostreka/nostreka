@@ -112,7 +112,7 @@ test("run_skill checks the offer and approval before applying a sandboxed append
     { question: "Record this", evidence: [{ text: "sample", source: "person" }], helpers: [name] },
     t.signal, { helpers, space, beforeCall() {} });
   await assert.rejects(approve({ ...draft, code: "while (true) {}" }), { status: 400 });
-  await assert.rejects(approve({ ...draft, code: "return false;" }), /sample 1 failed/);
+  await assert.rejects(approve({ ...draft, code: "return false;" }), /sample 1: the returned value differs. Expected true, got false/);
   await approve(draft);
   await assert.rejects(run(), { status: 403 });
   await approve({ ...draft, microagents: true });

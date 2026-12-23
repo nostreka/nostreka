@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { sentences } from "../build/seszat/tet/events.mjs";
 import { createMatters } from "../build/seszat/tet/matters.mjs";
 
 // A heartbeat must not reuse a past command, disclose changed evidence or run after a pause and restart.
@@ -341,4 +342,11 @@ test("observers share a check and every change waits until one considers it", as
   await pass(12 * hour);
   assert.equal(considered.at(-1).length, 100);
   assert.equal(told.length, 3);
+});
+
+// A ticket link has a question mark in its address, so two sentences with one were refused as three.
+test("a link does not add sentences to what Tet says about a matter", () => {
+  assert.equal(sentences("Gotowe, szczegóły są w [Czy to działa?](https://work.example/kata?issue=01A). Zajrzyj na kartę."), 2);
+  assert.equal(sentences("Zobacz https://work.example/kata?issue=01A. Potem daj znać."), 2);
+  assert.equal(sentences("Zobacz https://work.example/kata?issue=01A. Dwa. Trzy."), 3);
 });

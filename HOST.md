@@ -247,7 +247,7 @@ On a shared Seszat server, only the environment owner's pairing can use Browser.
 
 Run `nostreka-ai-browser status` for service and update state. A healthy service can briefly pause new tabs during an update. Wait for `ready: true` and `draining: false` before opening a page.
 
-`nostreka-ai-browser update` checks for verified updates. Normal restarts wait for live pages and pending opens, including pages with a disconnected viewer. A page closes by itself after four hours without a command or a viewer, so a forgotten one cannot hold back updates. In Fleet, check the affected tabs before requesting an immediate restart. This discards live pages and unsaved input. A managed image started with `serve --browser-only` uses its deployment system for updates.
+`nostreka-ai-browser update` checks for verified updates. Normal restarts wait for pending opens and until every page has gone 10 minutes without a command or a viewer. A page also holds the update while you control it, while an agent run that uses it is active, or while it has edited fields, waits for an answer, came from a submitted form, or is loading or transferring a file. After the update the pages load again at the same addresses, in the same threads and with the same storage. Their history, scroll position and unsaved state are lost. A page closes by itself after four hours without a command or a viewer, unless you control it or it has edited fields. In Fleet, check the affected tabs before requesting an immediate restart. This discards live pages and unsaved input. A managed image started with `serve --browser-only` uses its deployment system for updates.
 
 To let Browser update itself in a container, mount a private volume at `/data/nostreka-browser`, set `XDG_DATA_HOME=/data` and start `./nostreka-ai setup --role browser --foreground` with a restart policy that always restarts it. The first start installs the release and its signed runtime on the volume. The image then only supplies system libraries, `bwrap` and `bsdtar`. Pair it once from a shell in the container with `./nostreka-ai connect pair --browser --origin URL`.
 
@@ -257,7 +257,7 @@ For a user installation use `nostreka-ai-browser repair` to repair setup or `nos
 
 The Browser service keeps pages alive when you switch tabs or disconnect. Pages opened by the agent appear under the conversation without changing your current view. Select one to watch it. A page opened by a subagent carries its name. Each agent can access only its own thread's remote tabs.
 
-An open tab reconnects automatically when Browser comes back. If Firefox itself restarts, the page expires. Ask the agent to open a new page and check whether any pending action succeeded before repeating it. Browser never resubmits a form on reconnect.
+An open tab reconnects automatically when Browser comes back. After an update it loads its address again. If Firefox itself crashes or you restart it from Fleet, the page expires. Ask the agent to open a new page and check whether any pending action succeeded before repeating it. Browser never resubmits a form on reconnect.
 
 Choose **Take over** to use the page and **Hand back** to return control. Wait for confirmation before typing. The agent stays paused across turns and reconnects until you hand control back. A second owner device can watch or explicitly take over. Closing the remote tab ends the session for everyone.
 

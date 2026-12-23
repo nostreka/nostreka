@@ -134,8 +134,8 @@ export function mcpServers(root, { call, authorize, openIntegrations, signal }) 
   const add = button(t("Add server", "Dodaj serwer"), () => openEditor({}), "primary");
   root.classList.add("mcp-servers");
   root.replaceChildren(
-    el("p", "", t("These servers are for coding agents. Tet has its own in ", "Z tych serwerów korzystają agenci programujący. Tet ma własne w sekcji "),
-      button(t("Integrations", "Integracje"), openIntegrations, "mcp-link"), "."),
+    ...(openIntegrations ? [el("p", "", t("These servers are for coding agents. Tet has its own in ", "Z tych serwerów korzystają agenci programujący. Tet ma własne w sekcji "),
+      button(t("Integrations", "Integracje"), openIntegrations, "mcp-link"), ".")] : []),
     el("div", "row", el("h2", "", t("Servers for every agent", "Serwery dla wszystkich agentów")), add),
     status, editor, empty, list, othersSection,
     el("section", "", el("h2", "", t("From the agents’ own configuration", "Z konfiguracji samych agentów")),
@@ -234,7 +234,13 @@ export function mcpServers(root, { call, authorize, openIntegrations, signal }) 
         box.replaceChildren(form);
         active.addEventListener("abort", () => returned.reject(active.reason), { once: true });
         // Closing the tab leaves the field, so the sign-in can still finish from another browser.
-        authorize(authorizationUrl, active).then(returned.resolve, () => {});
+        if (authorize) authorize(authorizationUrl, active).then(returned.resolve, () => {});
+        else {
+          const url = URL.parse(authorizationUrl);
+          if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password) throw new Error();
+          form.prepend(Object.assign(el("a", "", t("Open sign-in page", "Otwórz stronę logowania")),
+            { href: url.href, target: "_blank", rel: "noopener noreferrer" }));
+        }
         const callbackUrl = await returned.promise;
         address.value = "";
         box.replaceChildren(el("p", "", t("Finishing the sign-in…", "Kończę logowanie…")));

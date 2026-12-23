@@ -4,8 +4,47 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { workHosts } from "../build/seszat/tet/work-hosts.mjs";
 import { serve, serveHost } from "../build/seszat/connect/listener.mjs";
-import { providerManager, remoteProviders } from "../build/seszat/shared/providers.mjs";
+import { remoteProviders } from "../build/seszat/client/remote-providers.mjs";
+import { webPanel } from "../client/view/web-panel.js";
+import { providerManager } from "../build/seszat/shared/providers.mjs";
 import { MANAGE_SCOPES, requireManagement } from "../build/seszat/shared/seszat.mjs";
+
+// A restored tab must read and edit settings without prompting, then prove once per channel and never reuse an expired proof.
+test("web sign-in renews a spent channel only when another critical change is requested", async t => {
+  let now = Date.now(), deadline = 0, opened = 0, prompts = 0, proofs = 0;
+  t.mock.method(Date, "now", () => now);
+  const computers = {
+    get authorized() { return deadline > now; },
+    async open(id, signal) {
+      const challenge = ++opened;
+      const channel = {
+        active: true,
+        async send({ id, method, proof }) {
+          if (proof) { assert.equal(proof, challenge); proofs++; }
+          channel.onmessage({ id, value: method === "capabilities"
+            ? proof ? { criticalUntil: deadline } : { challenge } : method });
+        },
+      };
+      signal.addEventListener("abort", () => { channel.active = false; channel.onclose?.(); });
+      return channel;
+    },
+    proof(id, challenge) { assert.ok(this.authorized); return challenge; },
+  };
+  const panel = webPanel(computers, () => { prompts++; deadline = now + 30 * 60_000; }, "grant", () => {}, () => {});
+  t.after(() => panel.close());
+  for (const method of ["capabilities", "getHostSettings", "setHostSettings", "provider.mcpSignIn.start"]) {
+    await panel.request(method);
+  }
+  assert.deepEqual([opened, prompts, proofs], [1, 0, 0]);
+  await panel.request("provider.auth.subscribe", { instanceId: "test" });
+  await panel.request("provider.auth.start");
+  await panel.request("server.acceptAcpRegistryUrlAuth");
+  now = deadline;
+  assert.equal(await panel.request("listProviders"), "listProviders");
+  assert.deepEqual([opened, prompts, proofs], [1, 1, 1]);
+  await panel.request("provider.auth.logout");
+  assert.deepEqual([opened, prompts, proofs], [2, 2, 2]);
+});
 
 // A valid conversation bearer or a shared host's non-owner must never satisfy the management boundary.
 test("management checks both effective scope lists and the environment owner", async t => {

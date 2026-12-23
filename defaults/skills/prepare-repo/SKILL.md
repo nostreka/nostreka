@@ -42,10 +42,11 @@ variables or secret sources without printing values. Avoid writable links or
 absolute paths into another checkout. Give concurrent worktrees distinct ports
 and operation-owned containers or databases where needed.
 
-Where the repository is tracked in Nostreka Work, verify that its Tasks
-project and Space documents are connected cleanly (`nostreka-work`). Respect
-repository ownership: in external or shared team repositories, keep personal
-work bindings out of tracked files and retain repository confirmation rules.
+Where the repository is tracked in Nostreka Work, check that its remote
+resolves to the intended Tasks project and that you can read that project's
+documents (`nostreka-work`). A Space can hold several projects. In external
+or shared repositories, keep personal bindings out of tracked files and
+retain repository confirmation rules.
 
 ### Generated data
 

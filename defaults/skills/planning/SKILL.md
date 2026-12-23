@@ -59,8 +59,8 @@ Split documents only when the topics have useful independent scope.
 
 Return a proposal in the conversation unless the request or standing workflow
 calls for publication. Use the project's documentation system for durable
-plans (`nostreka-work` for Space documents). Use `ticketing` when the settled
-work needs independently executable assignments.
+plans (`nostreka-work` for Nostreka documents). Use `ticketing` when the
+settled work needs independently executable assignments.
 
 Use the project's established language. Resolve overloaded terms when they
 obscure a real decision, and update an existing glossary when the newly settled

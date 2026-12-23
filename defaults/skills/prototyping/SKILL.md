@@ -41,4 +41,4 @@ available unless deletion was requested. When production implementation is
 already authorized, carry the validated decision into the real code, remove
 experimental controls you own, and verify the production result. Record a
 substantial decision in the project's documentation when that falls within
-scope (`nostreka-work` for Space documents).
+scope (`nostreka-work` for Nostreka documents).

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { test } from "node:test";
 import { extract, stage, validate } from "../../browser/runtime.mjs";
+import { nextRuntime } from "../../browser/runtime-release.mjs";
 
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const release = { build: 53, key: publicKey.export({ type: "spki", format: "pem" }) };
@@ -83,4 +84,19 @@ test("worker extraction rejects escaping links", t => {
   writeFileSync(file, archive(base, "worker"));
   assert.throws(() => extract(file, dest, "worker"));
   assert.equal(readFileSync(join(dest, "outside"), "utf8"), "unchanged");
+});
+
+// Detects an AI release that strands Browser hosts, publishes an unreleased worker or reuses a number.
+test("an AI release extends the public runtime and every manifest gets a new number", () => {
+  const worker = { url: "worker-6" }, firefox = { version: "162.0" };
+  const current = { component: "browser", build: 19, ai: { min: 875, max: 1132 }, worker, firefox };
+  const pins = { build: 21, minAiBuild: 900, worker: { url: "worker-7" }, firefox };
+  assert.equal(nextRuntime(current, 1132), null);
+  const first = nextRuntime(current, 1202);
+  assert.deepEqual(first, { ...current, build: 20, ai: { min: 875, max: 1202 } });
+  assert.equal(nextRuntime(first, 1250, pins).build, 21);
+  const second = nextRuntime(first, 1222);
+  const next = nextRuntime(second, 1210, pins);
+  assert.deepEqual([second.build, next.build, next.worker.url, next.ai], [21, 22, "worker-7", { min: 900, max: 1222 }]);
+  assert.throws(() => nextRuntime(current, NaN));
 });

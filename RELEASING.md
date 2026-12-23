@@ -85,7 +85,10 @@ changing the host archive.
    runtime and secure timestamps, notarizes them via Apple `notarytool`,
    repacks `nostreka-ai-darwin-arm64.tar.gz` deterministically, and smoke-tests
    the repacked binaries and native addons under `com.apple.quarantine`.
-3. In the `publish` job (`ubuntu-latest`, `environment: release`), the workflow
+3. The `browser-runtime` job (`environment: release`) signs and publishes the
+   public Browser runtime for the new build, unless its range already includes it.
+   See [Browser runtime](#browser-runtime-for-remote-tabs).
+4. In the `publish` job (`ubuntu-latest`, `environment: release`), the workflow
    downloads the signed `nostreka-ai-darwin-signed` artifact and `nostreka-ai-linux`,
    signs `nostreka-ai.json` (covering both `.tar.gz` archives) in one
    secret-bearing step via `ai-release.mjs sign`, verifies it without the
@@ -107,11 +110,19 @@ The optional Linux x86-64 Browser runtime has its own build sequence. Before ena
 
 Keep the runtime compatible with the installed AI builds as well as the new one. Test the oldest supported pair jumping directly to the new feeds, since offline hosts can miss releases. A host updates one component at a time. If neither candidate works with the installed counterpart, the host keeps the running pair until a compatible release appears.
 
-**Qualify Firefox for Browser** looks for a new stable Firefox every day. It checks the release against Mozilla's pinned key, runs the release fixture and Remote Tabs' own test suites with the published worker, and pushes the branch `firefox-VERSION` with an updated `browser/qualified.json`. An issue holds the results and a link that opens the pull request. A failure opens an issue that names the failing check. Later runs try the same version again and close that report once it passes. The job never opens a pull request, signs, publishes or merges. If `browser/qualified.json` changes on `main` before you merge the branch, run the check again as described in [browser/README.md](browser/README.md#try-a-new-firefox) and raise the build number by hand.
+**Qualify Firefox for Browser** looks for a new stable Firefox every day. It checks the release against Mozilla's pinned key, runs the release fixture and Remote Tabs' own test suites with the published worker, and pushes the branch `firefox-VERSION` with an updated `browser/qualified.json`. An issue holds the results and a link that opens the pull request. A failure opens an issue that names the failing check. Later runs try the same version again and close that report once it passes. The job never opens a pull request, signs, publishes or merges. If `browser/qualified.json` changes on `main` before you merge the branch, run the check again as described in [browser/README.md](browser/README.md#try-a-new-firefox).
 
-For a new worker, qualify with a throwaway key. In `browser/qualified.json`, set `minAiBuild` to the oldest AI build tested with this runtime. Commit it with the Browser build number and the worker and Firefox records. Increment the Browser build even when only the compatibility range changes. Publish the exact worker archive with its notices at the pinned Remote Tabs release URL. Firefox remains hosted by Mozilla.
+For a new worker, qualify with a throwaway key. In `browser/qualified.json`, set `minAiBuild` to the oldest AI build tested with this runtime. Commit it with the Browser build number and the worker and Firefox records. Publish the exact worker archive with its notices at the pinned Remote Tabs release URL. Firefox remains hosted by Mozilla.
 
-Dispatch **Sign Browser runtime** and **Release Nostreka AI** from `main` together, so both take the same commit. Both wait for its CI, and merges that land on `main` meanwhile do not stop them. If one fails, re-run it instead of dispatching it again, because a re-run keeps the commit. The signing run checks both downloads against the pins and signs for the range from `minAiBuild` through the successful AI build on that commit. Download the `browser-manifest` artifact and repeat `runtime-release.mjs verify` with those bounds and the production public key. Publish the monotonically newer manifest to `updates/browser/latest.json` on `browser-updates`. Read it back and verify the signature before promoting the matching AI feed. After a gap, **Update when idle** checks both feeds again.
+**Release Nostreka AI** keeps the public runtime usable by itself. Before it publishes anything else, it signs the runtime that is already public for a range that includes the new build and publishes it. It never publishes a newer worker or Firefox pinned on `main`. If this step fails, nothing is released. Fix the cause and re-run the failed jobs.
+
+To publish a new worker or Firefox:
+
+1. Release the desktop with the matching viewer first.
+2. Dispatch **Sign Browser runtime** from `main`. It waits for the commit's CI, checks both downloads against the pins and signs them for AI builds from `minAiBuild` through the newest one covered.
+3. Download the `browser-manifest` artifact and run `node browser/runtime-release.mjs publish latest.json`. This verifies the signature, publishes to `updates/browser/latest.json` on `browser-updates` and reads it back.
+
+Each manifest needs a higher number than the public one, or hosts ignore it. Signing always counts on from the public number, and `build` in `browser/qualified.json` is only the lowest number to use. If an AI release published a runtime after you signed, `publish` refuses yours. Dispatch the signing again. After a gap, **Update when idle** checks both feeds again.
 
 For managed images, stage the exact signed manifest with `node browser/runtime.mjs stage-pinned DEST AI_BUILD SIGNED_MANIFEST_FILE` from the signed AI package. Run `node browser/runtime.mjs qualify DEST AI_BUILD TEMP_PARENT` as an unprivileged user on the target platform. Set `NOSTREKA_BROWSER_RUNTIME` to the absolute runtime directory and `NOSTREKA_HOME` to a private per-person persistent volume. Use `nostreka-ai serve --browser-only` and pair the installation once with `nostreka-ai connect pair --browser --origin https://connect.example.org`, substituting the deployment's Connect origin.
 

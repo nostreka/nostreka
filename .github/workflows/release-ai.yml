@@ -116,8 +116,43 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  publish:
+  # A host takes a new AI only if its Browser runtime is signed for that build.
+  # This comes first, so nothing is released if it fails and the run can repeat it.
+  browser-runtime:
     needs: sign-darwin
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Extend the public Browser runtime to this build and verify both archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AI_BUILD: ${{ needs.sign-darwin.outputs.build }}
+        shell: bash
+        run: node browser/runtime-release.mjs prepare public | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Sign the extended runtime
+        if: hashFiles('runtime.json') != ''
+        env:
+          NOSTREKA_AI_SIGNING_KEY_B64: ${{ secrets.NOSTREKA_AI_SIGNING_KEY_B64 }}
+        run: node browser/runtime-release.mjs sign-prepared
+      - name: Verify, publish and read back the runtime
+        if: hashFiles('latest.json') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: node browser/runtime-release.mjs publish latest.json | tee -a "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: [sign-darwin, browser-runtime]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     environment: release

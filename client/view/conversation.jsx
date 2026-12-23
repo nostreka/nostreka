@@ -26,6 +26,7 @@ import { ReplySelection } from "./replies.jsx";
 import { Panel, ProResults, withTurnChanges } from "./panel.jsx";
 import { ThreadStatus } from "./thread-status.jsx";
 import { Composer, GuidanceButton, Queue } from "./composer.jsx";
+import { DraftPermissions } from "./permissions.jsx";
 import { canPreview, fileKey, Preview } from "./artifacts.jsx";
 import { changesLabel, fileTab, openFileTab, tabsLabel, useFileTabs } from "./thread-tabs.jsx";
 
@@ -101,6 +102,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
             onClick={e => run(e.currentTarget, () => request("chooseProject"))}>
             <Folder /><span className="truncate">{state.projectId ? state.project : t("No project", "Bez projektu")}</span>
           </button>}
+        {state.permissions && <DraftPermissions permissions={state.permissions} disabled={offline || busy} />}
         {tet && <GuidanceButton state={state} />}
       </div>
     </div>

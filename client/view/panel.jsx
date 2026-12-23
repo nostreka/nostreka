@@ -7,6 +7,7 @@ import { Tool } from "./controls.jsx";
 import { splitFilePathPosition } from "../t3/fileLinks";
 import { Markdown } from "./markdown.jsx";
 import { Counts, Diff, Output, Plan } from "./work.jsx";
+import { permissionModes as modes } from "./permission-modes.js";
 import { request, t } from "./ui.js";
 import { DevicePicker, PanelTabs, ThreadTabs, changesLabel as changes, tabTitle, tabsLabel } from "./thread-tabs.jsx";
 import { ThreadMedia } from "./thread-media.jsx";
@@ -15,13 +16,6 @@ import { HostPreview } from "./artifacts.jsx";
 const locations = t("Locations", "Lokalizacje");
 const closeLabel = t("Close panel", "Zamknij panel");
 const unavailable = t("Unavailable", "Niedostępne");
-const modes = {
-  "approval-required": [t("Supervised", "Z nadzorem"), t("Ask before sensitive actions.", "Pytaj przed wrażliwymi działaniami.")],
-  "auto-accept-edits": [t("Auto-accept edits", "Akceptuj zmiany"), t("Allow file edits automatically.", "Zezwalaj na edycję plików bez pytania.")],
-  auto: ["Auto", t("The host evaluates actions.", "Host ocenia działania.")],
-  "full-access": [t("Full access", "Pełny dostęp"), t("The agent can run commands without your approval.",
-    "Agent może wykonywać polecenia bez Twojej zgody.")],
-};
 
 function status(a) {
   if (a.request) return [MessageCircleQuestion, a.request === "user_input" ? t("Question", "Pytanie") :

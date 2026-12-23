@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-import { AuthOrchestrationOperateScope, managedRuntimeModeDenial, sessionGrantsScope, WS_METHODS } from "@seszat/contracts";
+import { AuthOrchestrationOperateScope, sessionGrantsScope, WS_METHODS } from "@seszat/contracts";
 import { controls, fail } from "../shared/seszat.mjs";
+import { offeredModes } from "./models.mjs";
 
-const modes = ["approval-required", "auto-accept-edits", "auto", "full-access"];
 export const childOf = (thread, parent) => thread.lineage?.relationshipToParent === "subagent" &&
   thread.lineage.parentThreadId === parent && !thread.deletedAt && !thread.lineage.sideChat && !thread.lineage.workflowStep;
 
@@ -42,8 +42,7 @@ export async function allowedModes(host, thread, signal) {
   const cwd = thread.workspaceRoot;
   const { limits } = cwd ? await client.rpc(WS_METHODS.serverGetProviderRuntimeModeLimits,
     { instanceId, cwd }, signal) : { limits: [] };
-  return modes.filter(mode => (!provider.supportedRuntimeModes || provider.supportedRuntimeModes.includes(mode)) &&
-    !managedRuntimeModeDenial(config.managedPolicy, mode) && !limits.some(limit => limit.mode === mode));
+  return offeredModes(config, provider).filter(mode => !limits.some(limit => limit.mode === mode));
 }
 
 function agents(host, projection, children) {

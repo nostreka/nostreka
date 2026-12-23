@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
-import { picker } from "../build/seszat/client/models.mjs";
+import { draftPermissions, picker } from "../build/seszat/client/models.mjs";
 import { send } from "../build/seszat/shared/seszat.mjs";
 
 function setup() {
@@ -41,4 +41,26 @@ test("a model switch respects the thread mode even on a more permissive host", a
   };
   await send(host, ref, { text: "hello" }, { modelSelection: selection });
   assert.deepEqual(calls, [[ref.threadId, "auto-accept-edits"], [ref.threadId, selection]]);
+});
+
+// A draft must start its thread in the mode it showed, or not at all.
+test("a new thread starts in the permissions its draft shows", async () => {
+  const { host, ref, provider } = setup();
+  const start = () => {
+    const v = { live: {}, runtimeMode: "full-access" };
+    const { selection } = picker(host, v, true);
+    const { mode, modes } = draftPermissions(host, v, selection, true);
+    return { mode, modes, sent: () => send(host, ref, { text: "hello" }, { create: true, modelSelection: selection, runtimeMode: mode }) };
+  };
+  const chosen = start();
+  assert.equal(chosen.mode, "full-access");
+  assert.equal((await chosen.sent()).runtimeMode, "full-access");
+  // The same draft on a computer whose administrator allows less.
+  host.config.managedPolicy = { organization: "Example", lockedSettings: [], limits: { maxRuntimeMode: "auto" } };
+  const limited = start();
+  assert.equal(limited.mode, "auto-accept-edits");
+  assert.deepEqual(limited.modes, ["approval-required", "auto-accept-edits"]);
+  assert.equal((await limited.sent()).runtimeMode, "auto-accept-edits");
+  provider.supportedRuntimeModes = ["approval-required"];
+  await assert.rejects(limited.sent(), { status: 409 });
 });

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash } from "node:crypto";
-import { accepts, controls, matches, models, routingPreviewKey, validOptions } from "../shared/seszat.mjs";
+import { clampManagedRuntimeMode, managedRuntimeModeDenial, RuntimeMode } from "@seszat/contracts";
+import { accepts, controls, matches, models, providerMode, routingPreviewKey, validOptions } from "../shared/seszat.mjs";
 
 const key = value => createHash("sha256").update(JSON.stringify(value)).digest("base64url");
 const modelId = ({ provider, entry }) => key([provider.instanceId, entry.slug]);
@@ -61,15 +62,32 @@ function applyOptions(entry, base, changes) {
   if (validOptions(entry, selection)) return selection;
 }
 
+export function offeredModes(config, provider) {
+  return RuntimeMode.literals.filter(mode => (!provider?.supportedRuntimeModes || provider.supportedRuntimeModes.includes(mode)) &&
+    !managedRuntimeModeDenial(config.managedPolicy, mode));
+}
+
+// A mode chosen for a draft can come from another computer, which allowed more.
+const chosenMode = ({ config }, v) => v.runtimeMode && clampManagedRuntimeMode(config.managedPolicy, v.runtimeMode);
+
+// What the draft shows is also what its first run gets.
+export function draftPermissions(host, v, selection, canChoose) {
+  const { config } = host;
+  const provider = config.providers.find(p => p.instanceId === selection?.instanceId);
+  const requested = chosenMode(host, v) ?? config.settings.defaultRuntimeMode;
+  return { mode: (provider && providerMode(provider, requested)) ?? requested, modes: canChoose ? offeredModes(config, provider) : [] };
+}
+
 // Only the broker needs provider instance IDs or raw option keys. A restored
 // draft carries the same opaque choices as a click in the picker.
 export function picker(host, v, creating, choice) {
   const projectId = creating ? v.projectId ?? null : v.live.projectId;
-  const runtimeMode = v.live.workspace?.runtimeMode;
+  const threadMode = v.live.workspace?.runtimeMode;
+  const runtimeMode = threadMode ?? chosenMode(host, v);
   const inherited = v.live.modelSelection;
   const { chatModes, autoTiers, spaceId } = v;
   const preferred = host.projectModels?.get(projectId) ?? host.config.settings.defaultModelSelection;
-  const routingPreview = host.routingPreviews?.get(routingPreviewKey(projectId, runtimeMode, false)) ?? null;
+  const routingPreview = host.routingPreviews?.get(routingPreviewKey(projectId, threadMode, false)) ?? null;
   const inputs = [host.config, host.pools, routingPreview, projectId, runtimeMode, preferred, inherited, creating, choice, chatModes, autoTiers, spaceId, v.live.activeModel];
   const cached = v.picker;
   if (cached && Date.now() < cached.expires && inputs.every((value, i) => value === cached.inputs[i])) return cached.result;

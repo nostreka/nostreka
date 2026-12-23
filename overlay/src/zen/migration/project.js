@@ -14,8 +14,8 @@ window.addEventListener(
     const status = get("status");
     const accept = dialog.getButton("accept");
     let saving = false;
-    document.title = t("Choose project", "Wybierz projekt");
-    accept.label = t("Use project", "Użyj projektu");
+    document.title = t("Choose folder", "Wybierz folder");
+    accept.label = t("Use folder", "Użyj folderu");
     for (const node of document.querySelectorAll("[data-pl]")) node.textContent = t(node.textContent, node.dataset.pl);
 
     get("computer").textContent = name;
@@ -51,7 +51,7 @@ window.addEventListener(
 
     browse.addEventListener("click", async () => {
       const picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
-      picker.init(window.browsingContext, t("Choose project folder", "Wybierz folder projektu"), Ci.nsIFilePicker.modeGetFolder);
+      picker.init(window.browsingContext, t("Choose folder", "Wybierz folder"), Ci.nsIFilePicker.modeGetFolder);
       if ((await new Promise((resolve) => picker.open(resolve))) !== Ci.nsIFilePicker.returnOK)
         return;
       const file = picker.file;
@@ -86,7 +86,7 @@ window.addEventListener(
       } catch {
         setSaving(false);
         status.textContent =
-          t("Couldn’t switch projects. Check the folder and try again when the thread is idle.", "Nie udało się zmienić projektu. Sprawdź folder i spróbuj ponownie, gdy wątek nic nie robi.");
+          t("Couldn’t switch folders. Check the path and try again when the thread is idle.", "Nie udało się zmienić folderu. Sprawdź ścieżkę i spróbuj ponownie, gdy wątek nic nie robi.");
         window.resizeDialog?.();
       }
     });

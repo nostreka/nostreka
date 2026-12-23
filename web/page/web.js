@@ -1687,12 +1687,12 @@ function showFile(file) {
 
 function chooseProject() {
   const select = el("select");
-  select.ariaLabel = t("Project", "Projekt");
+  select.ariaLabel = t("Folder", "Folder");
   const host = nav.environments.find(h => h.environmentId === current.environmentId);
-  select.append(new Option(t("No project", "Bez projektu"), ""), ...host.projects.map(p => new Option(p.title, p.id)));
+  select.append(new Option(t("No folder", "Bez folderu"), ""), ...host.projects.map(p => new Option(p.title, p.id)));
   select.value = current.projectId || "";
   const active = view;
-  confirm(t("Choose project", "Wybierz projekt"), [select], t("Use project", "Użyj projektu"), async () => {
+  confirm(t("Choose folder", "Wybierz folder"), [select], t("Use folder", "Użyj folderu"), async () => {
     if (active !== view) throw new Error(t("Thread changed.", "Wątek się zmienił."));
     const projectId = select.value || null;
     await post("call", { id: view.id, method: "project", params: { projectId } });

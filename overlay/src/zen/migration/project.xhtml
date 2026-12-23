@@ -3,15 +3,15 @@
 <?csp default-src chrome:; style-src chrome: 'unsafe-inline'; ?>
 <window xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
         xmlns:html="http://www.w3.org/1999/xhtml"
-        title="Choose project" style="width: 34em">
-  <dialog id="project" buttons="accept,cancel" buttonlabelaccept="Use project">
+        title="Choose folder" style="width: 34em">
+  <dialog id="project" buttons="accept,cancel" buttonlabelaccept="Use folder">
     <linkset>
       <html:link rel="stylesheet" href="chrome://global/skin/global.css"/>
       <html:link rel="stylesheet" href="chrome://browser/content/nostreka/connect.css"/>
     </linkset>
     <script src="chrome://browser/content/nostreka/project.js"/>
     <html:main>
-      <html:h1 data-pl="Wybierz projekt">Choose project</html:h1>
+      <html:h1 data-pl="Wybierz folder">Choose folder</html:h1>
       <html:p data-pl="Agent zacznie pracować w tym folderze od następnej wiadomości.">The agent will work in this folder on your next message.</html:p>
       <html:label for="projects" id="computer"/>
       <html:div class="row">

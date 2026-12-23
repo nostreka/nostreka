@@ -110,9 +110,9 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
           <Layers /><span className="truncate">{space.name}</span>
         </button>}
         {!lost && !tet && details && !recordKind && (!web || state.threadId || state.projectId) && (!state.readOnly || state.projectId) &&
-          <button className="thread-project" title={state.project + t(" · Choose project", " · Wybierz projekt")} disabled={offline || busy || !!state.parentThreadId || state.readOnly}
+          <button className="thread-project" title={state.project + t(" · Choose folder", " · Wybierz folder")} disabled={offline || busy || !!state.parentThreadId || state.readOnly}
             onClick={e => run(e.currentTarget, () => request("chooseProject"))}>
-            <Folder /><span className="truncate">{state.projectId ? state.project : t("No project", "Bez projektu")}</span>
+            <Folder /><span className="truncate">{state.projectId ? state.project : t("No folder", "Bez folderu")}</span>
           </button>}
         {state.permissions && <DraftPermissions permissions={state.permissions} disabled={offline || busy} />}
         {tet && <GuidanceButton state={state} />}

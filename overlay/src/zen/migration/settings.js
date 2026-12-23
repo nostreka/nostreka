@@ -2338,9 +2338,9 @@ export function start(mark) {
       block.append(label, element("p", description + source));
       if (owner !== Hosts.host && owner.ready && radio.checked && owner.projects.size > 1) {
         const pick = element("select");
-        const project = element("label", t("Project", "Projekt"));
+        const project = element("label", t("Folder", "Folder"));
         const current = Hosts.projectFor(owner);
-        if (!current) pick.append(option(t("Choose a project…", "Wybierz projekt…"), ""));
+        if (!current) pick.append(option(t("Choose a folder…", "Wybierz folder…"), ""));
         for (const p of owner.projects.values()) {
           if (p.archivedAt) continue;
           const item = option(p.title, p.id);

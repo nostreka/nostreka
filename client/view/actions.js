@@ -180,7 +180,7 @@ export function menu(state, focus, more = []) {
   }
   if (!tet && !state.parentThreadId && !state.readOnly && !state.recordKind && !state.offline && !active) {
     if (state.modelRequired) add(connectProvider, "panel", () => providers(state, focus));
-    add(state.projectId ? t("Change project…", "Zmień projekt…") : t("Choose project…", "Wybierz projekt…"), "folder", () => request("chooseProject"));
+    add(state.projectId ? t("Change folder…", "Zmień folder…") : t("Choose folder…", "Wybierz folder…"), "folder", () => request("chooseProject"));
   }
   const box = dialog(tet ? "Tet" : t("Thread", "Wątek"), actions);
 }

@@ -1329,12 +1329,25 @@ function threadSpaceMove(data, state) {
 }
 
 // The page of a Space cannot see the list of threads. It gets the ones it shows with every change of the list.
-function activity(state) {
+function spaceThreads(state) {
   if (state.mode !== "space" || state.document || state.threadTasks) return;
   const waiting = nav.waiting.flatMap((row, index) => row.action ? [{ spaceId: row.spaceId, title: row.title, key: "action/" + row.action.id }] :
     row.integration ? [{ spaceId: row.spaceId, title: row.title, key: "integration/" + row.integration }] :
     row.tet ? [{ spaceId: row.spaceId, title: row.title, key: "tet/" + index }] : []);
   return spaceActivity(state.spaceId, nav.spaces, nav.threads, { decisions: nav.decisions, waiting, loading: !!portal?.threadSources().loading });
+}
+
+function refreshActivity() {
+  const activity = spaceThreads(current);
+  if (!activity || JSON.stringify(activity) === JSON.stringify(current.activity)) return false;
+  current = { ...current, activity };
+  return true;
+}
+
+// The portal follows its computers on its own, between the updates of the view.
+function showNavigation(data) {
+  renderNav(data);
+  if (refreshActivity() && opened) publish({ type: "state", state: current });
 }
 
 // Work on a thread that is not on screen, through a view of its own.
@@ -1438,9 +1451,7 @@ function update(data, opening) {
     if (data.state) syncJobPages();
     if (opening) refreshSelection();
   }
-  const shown = activity(current);
-  const moved = !!shown && JSON.stringify(shown) !== JSON.stringify(current.activity);
-  if (shown) current = { ...current, activity: shown };
+  const moved = refreshActivity();
   if ((data.state || moved) && opened) publish({ type: opening ? "open" : "state", state: current });
 }
 
@@ -2232,7 +2243,7 @@ if (callback) {
   get("heading").textContent = t("Return to Nostreka", "Wróć do Nostreki");
 } else if (isPortal) {
   const { connectPortal } = await import("./portal.js");
-  portal = connectPortal({ gate, resetView, renderNav, open, active: () => view, guidanceChanged, modes, notifying,
+  portal = connectPortal({ gate, resetView, renderNav: showNavigation, open, active: () => view, guidanceChanged, modes, notifying,
     browsersChanged() {
       if (!current) return;
       current = { ...current, browserAccess: portal.browserAccess() };

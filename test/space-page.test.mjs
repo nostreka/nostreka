@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import fs from "node:fs";
+import fs, { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
+import { peekThread } from "../build/seszat/client/notices.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
+import { spaceActivity } from "../client/view/integration.js";
 
 const uid = n => "01H" + String(n).padStart(23, "0");
 const kata = n => "kata-" + uid(n).toLowerCase();
@@ -103,4 +106,65 @@ test("one request returns the latest documents of a Space and its projects", { t
   for (let i = 0; i < 25; i++) write(kata(1), `d${i}.md`, 10 + i);
   assert.deepEqual((await ask("spaceDocuments", "personal")).documents.map(row => row.name),
     Array.from({ length: 20 }, (_, i) => `d${24 - i}.md`));
+});
+
+const source = path => readFileSync(new URL("../" + path, import.meta.url), "utf8");
+const spaces = [{ id: "home" }, { id: "p", parentId: "home", name: "plan" }, { id: "case", visibleToOthers: false }];
+const row = (threadId, more) => ({ environmentId: "pc", threadId, title: threadId, spaceId: "home", date: "2026-12-23T10:00:00Z", ...more });
+
+// Catches a thread shown in the wrong Space or twice, a hidden Space that leaks what was said, a close button on a
+// thread that still runs something, and a second question that the page never reads.
+test("the page of a Space lists its threads by whose turn it is", () => {
+  const { threads, decisions, waiting } = spaceActivity("home", spaces, [
+    row("read"), row("new", { unread: true }), row("works", { running: true, stoppable: true }), row("command", { stoppable: true }),
+    row("broken", { outcome: "failed", background: true, stoppable: true }), row("limit", { outcome: "limit" }),
+    row("asks", { waiting: true, stoppable: true, notices: [{ id: "asks:question:2", kind: "question" }] }),
+    row("later", { background: true, backgroundDescription: "CI", spaceId: "p" }),
+    row("settled", { settled: true, unread: true }), row("old", { archived: true }), row("helper", { hiddenHelper: true }),
+    row("elsewhere", { spaceId: "case" }),
+  ], { decisions: [{ spaceId: "p", issue: "ab", title: "Choose" }, { spaceId: "case", issue: "cd" }],
+    waiting: [{ spaceId: "home", key: "action/1", title: "Mail" }, { spaceId: "case", key: "action/2" }] });
+  assert.deepEqual(threads.slice(0, 4).map(t => t.threadId), ["asks", "broken", "limit", "new"]);
+  assert.deepEqual(threads.slice(4).map(t => t.threadId).sort(), ["command", "later", "read", "works"]);
+  assert.deepEqual(threads.filter(t => t.closable).map(t => t.threadId), ["limit", "new", "read"]);
+  assert.equal(threads[0].ask, "asks:question:2");
+  assert.equal(threads.find(t => t.threadId === "later").line, "CI");
+  assert.deepEqual(decisions, [{ project: "p", issue: "ab", title: "Choose", name: "plan" }]);
+  assert.deepEqual(waiting, [{ key: "action/1", title: "Mail" }]);
+  const [hidden] = spaceActivity("case", spaces, [row("secret", { spaceId: "case", background: true, backgroundDescription: "secret" })]).threads;
+  assert.deepEqual([hidden.hidden, hidden.title, hidden.line], [true, undefined, undefined]);
+});
+
+// Catches an open page that keeps an answered question, because the hosted page refreshes its list between view updates.
+test("a change in the list of threads reaches the open page of a Space", () => {
+  const web = source("web/page/web.js");
+  const take = name => web.match(new RegExp(`^function ${name}\\([\\s\\S]*?^}`, "m"))[0];
+  const published = [];
+  const run = runInNewContext(`let current = { mode: "space", spaceId: "home" }, nav, opened = true, portal;
+    function renderNav(data) { nav = { ...data, waiting: [] }; }
+    ${["spaceThreads", "refreshActivity", "showNavigation"].map(take).join("\n")}; showNavigation`, { spaceActivity, publish: event => published.push(event) });
+  for (const waiting of [true, true, false]) run({ spaces, threads: [row("asks", { waiting })] });
+  assert.deepEqual(published.map(event => event.state.activity.threads[0].status), ["waiting", ""]);
+  assert.match(web, /connectPortal\(\{[^}]*renderNav: showNavigation/);
+});
+
+// Catches a line taken from an earlier answer while the agent works on something new, and a lost question.
+test("a listed thread says what it does or asks", async () => {
+  const at = minute => new Date(Date.UTC(2026, 11, 23, 10, minute)).toISOString();
+  const client = projection => ({ threads: { async getSnapshot(id, options) {
+    assert.deepEqual([id, options], ["t", { bounded: true }]);
+    return { projection: { thread: { id: "t" }, runtimeRequests: [], turnItems: [], messages: [], ...projection } };
+  } } });
+  const said = (text, minute) => ({ id: text, threadId: "t", role: "assistant", text, createdAt: at(minute) });
+  const run = (id, minute, status) => ({ id, threadId: "t", status, requestedAt: at(minute) });
+  const command = { id: "c", threadId: "t", runId: "b", type: "command_execution", input: "bash -lc 'npm test'" };
+  const runs = [run("a", 1, "completed"), run("b", 5, "running")];
+  assert.equal((await peekThread(client({ runs, turnItems: [command], messages: [said("Old answer", 2)] }), "t")).line, "npm test");
+  assert.equal((await peekThread(client({ runs, turnItems: [command], messages: [said("## Now\n**Fixing** `it`", 6)] }), "t")).line, "Now Fixing it");
+  const error = { id: "e", threadId: "t", runId: "b", type: "error", failure: { message: "Disconnected" } };
+  assert.equal((await peekThread(client({ runs: [run("b", 5, "failed")], turnItems: [error], messages: [said("Halfway", 6)] }), "t")).line, "Disconnected");
+  const { question } = await peekThread(client({ runs, turnItems: [{ id: "q", threadId: "t", runId: "b", type: "user_input_request", requestId: "r", title: "Pick",
+    questions: [{ id: "v", question: "Which?", options: [{ label: "A" }] }] }],
+  runtimeRequests: [{ id: "r", kind: "user_input", status: "pending", responseCapability: { type: "message" } }] }), "t");
+  assert.deepEqual([question.id, question.kind, question.questions[0].question], ["r", "question", "Which?"]);
 });

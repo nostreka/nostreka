@@ -14,7 +14,7 @@ import { limits } from "./usage.js";
 import { tetModel } from "./tet-model.js";
 import { spacesView } from "./spaces.js";
 import { projectView } from "./project.js";
-import { spacePage } from "./space-page.js";
+import { forgetSpacePages, spacePage } from "./space-page.js";
 import { documentView } from "./document.jsx";
 import { forgetFileDrafts, warnBeforeLeaving } from "./space-edit-session.js";
 import { button, dialog, el, report, request, reset, t } from "./ui.js";
@@ -178,6 +178,7 @@ subscribe(event => {
     clearFileTabs();
     pendingState = pendingDraft = pendingComment = null;
     replace();
+    forgetSpacePages();
     clearTimelinePositions();
     document.title = "Nostreka";
     main.append(el("p", "empty", t("Access ended. Reopen this view to continue.", "Dostęp wygasł. Otwórz ten widok ponownie.")));

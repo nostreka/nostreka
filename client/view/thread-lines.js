@@ -7,8 +7,8 @@ const versionOf = ({ status, ask, time }) => [status, ask, time].join();
 // Each computer answers one read at a time. Whatever changes meanwhile waits for its next read, and a slow computer
 // holds back only its own threads. Nothing is read while the page is hidden.
 export function threadLines(read, changed, hidden) {
-  let rows = [];
-  const known = new Map(), reading = new Set();
+  let rows = [], known = new Map();
+  const reading = new Set();
   const entryOf = row => known.get(threadKey(row));
 
   async function follow(environmentId) {
@@ -55,9 +55,14 @@ export function threadLines(read, changed, hidden) {
       start();
     },
     forget(row) { known.delete(threadKey(row)); },
-    clear() {
+    // Hands over what was read, so a page that comes back shows it at once.
+    stop() {
       rows = [];
-      known.clear();
+      return known;
+    },
+    restart(saved = new Map()) {
+      rows = [];
+      known = saved;
     },
   };
 }

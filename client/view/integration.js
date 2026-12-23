@@ -271,3 +271,7 @@ export function spaceActivity(spaceId, spaces, rows, { decisions = [], waiting =
       return space?.parentId ? [{ project, issue, title, name: space.name }] : [];
     }) };
 }
+
+// The Space and the projects it holds now. An answer of the ledger or of a folder may still name one that has left.
+export const heldSpaces = (spaces, space) =>
+  new Set([space.id, ...spaces.filter(s => s.parentId === space.id && !s.archived).map(s => s.id)]);

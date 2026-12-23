@@ -51,6 +51,7 @@ export async function details({ ref, message, project }, current, reload) {
     ...(task.links ?? []), el("p", "passage", task.body), message && el("section", "stack",
       el("h3", "", t("Closing message", "Potwierdzenie zamknięcia")), el("p", "passage", message)));
   box.classList.add("task-details");
+  return box;
 }
 
 function row(group, { title, ref }, open) {

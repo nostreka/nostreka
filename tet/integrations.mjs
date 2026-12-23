@@ -768,7 +768,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     const digest = actionDigest(bank, SEND, json);
     // An event that is repeated may word its mail differently. Whoever already got one because of it needs a card.
     const repeated = () => event && sql.get`SELECT 1 FROM tet_integration_actions, json_each(input,'$.to') recipient
-      WHERE messageId=${origin.messageId} AND tool=${SEND} AND status IN ('running','unknown','done')
+      WHERE integration=${bank.id} AND messageId=${origin.messageId} AND tool=${SEND} AND status IN ('running','unknown','done')
         AND recipient.value IN (SELECT value FROM json_each(${JSON.stringify(recipients)}))`;
     const ruled = () => standing && !repeated() && recipients.every(recipient => store.rules.has(bank.id, SEND, recipient));
     // requested is when the person asked for it in their own words, or 0 when only rules can allow it.
@@ -777,7 +777,8 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     let requested = 0;
     if (!allowed(0)) {
       expire();
-      const cards = sql.all`SELECT * FROM tet_integration_actions WHERE status='pending' AND tool=${SEND}
+      // Any other card waiting here, a mail or not, could be what a plain yes means.
+      const cards = sql.all`SELECT * FROM tet_integration_actions WHERE status='pending'
         AND environmentId=${origin?.environmentId ?? null} AND threadId=${origin?.threadId ?? null}`;
       const shown = cards.length === 1 && cards[0].digest === digest && cards[0].spaceId === spaceId;
       requested = await asked?.(draft, shown && cards[0].createdAt, signal);
@@ -801,8 +802,8 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
 
   // use is "read", "act" or "any". A read or act tool runs now; a confirm tool only records a pending action for
   // the person. So does a server's question on a call from a conversation; a call without origin runs in the
-  // background, where a question fails. grant says what may send a draft without a card (see sendDraft). In an event
-  // turn nobody asked, so even a tool set to run directly needs a rule or a card.
+  // background, where a question fails. grant says what may send a draft without a card (see sendDraft). With
+  // grant.ask, even sending set to run directly needs that or a card.
   async function run(spaceId, id, tool, args, origin, signal, show, use, grant) {
     const bank = find(spaceId, id);
     preset(bank, tool, use);
@@ -817,7 +818,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       permit(kind, use);
       if (transfers(latest, tool)) return { content: [{ type: "text", text: found.description }] };
       const mail = latest.kind === "mail" && tool === SEND;
-      if (kind === "confirm" || (mail && grant?.event)) {
+      if (kind === "confirm" || (mail && grant?.ask)) {
         if (mail) {
           const { id, draftVersion, ...extra } = JSON.parse(json);
           if (Object.keys(extra).length) fail(400, "Send only the saved draft id and draftVersion.");
@@ -837,20 +838,21 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       const result = await call(tool, JSON.parse(json));
       // Only Nostreka's own servers may say what kind of failure it was.
       const status = latest.module && result._meta?.["nostreka/error"];
-      // A replaced or deleted draft takes its card along, so only the current text waits for the person.
-      if (latest.kind === "mail" && ["draft_mail", "delete_draft"].includes(tool) && !result.isError) {
+      // A replaced, deleted or sent draft takes its card along, so only the current text waits for the person.
+      if (latest.kind === "mail" && ["draft_mail", "delete_draft", SEND].includes(tool) && !result.isError &&
         sql.run`DELETE FROM tet_integration_actions WHERE integration=${id} AND tool=${SEND} AND status='pending'
-          AND args->>'id'=${JSON.parse(json).id ?? null}`;
-      }
+          AND args->>'id'=${JSON.parse(json).id ?? null}`.changes) changed();
       if (result.resultType !== "input_required" || !origin) return readResult(result, show, status || undefined);
       return propose(latest, spaceId, found, json, origin, hide, asked(result, 1));
     });
     if (!sending) return result;
     // Checking a request takes a model call, too long for the session that read the draft.
     const { latest, found, hide, draft } = sending;
-    if (spent(actionDigest(latest, SEND, json))) fail(409, SPENT);
+    const unspent = () => { if (spent(actionDigest(latest, SEND, json))) fail(409, SPENT); };
+    unspent();
     const sent = await sendDraft(latest, spaceId, json, origin, draft, grant, signal);
     if (sent) return sent;
+    unspent();
     signal?.throwIfAborted();
     if (!stillCurrent(latest, deps).spaces.includes(spaceId)) fail(403, "This integration is unavailable here.");
     return propose(latest, spaceId, found, json, origin, hide, { to: draft.recipients, card: draft.card });

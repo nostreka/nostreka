@@ -1259,7 +1259,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
             messageId: sending.messageId }, signal,
           images => showImages(s, ref, args.integration, args.tool, images, signal),
           // Without send, the person sees the draft on a card first. In an event turn nobody is there to look.
-          { event: sending.event, ...((event || args.send) && sending), check() { check(s, ref, signal); checkLatest(ref); } });
+          { event: sending.event, ask: !!event || !args.send || !sending.standing, ...((event || args.send) && sending), check() { check(s, ref, signal); checkLatest(ref); } });
         if (result.actionId) changed?.();
         const saved = args.tool === "draft_mail" && result.structuredContent?.id;
         if (saved && turns.has(ref.messageId)) (turns.get(ref.messageId).drafts ??= new Set()).add(saved);

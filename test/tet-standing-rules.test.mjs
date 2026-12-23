@@ -53,13 +53,13 @@ function mailbox(t, clock) {
 
 // Tet's conversation over that account. The model that checks a request always says yes and claims that the message
 // names everyone, so only the home's own checks can refuse.
-function conversation(t, entry = managed()) {
+function conversation(t, ...integrations) {
   const db = new DatabaseSync(":memory:"), clock = { at: NOON };
   const ref = { source: "seszat", environmentId: "home", threadId: "tet" };
   createConversations(db, {});
   const mail = mailbox(t, clock), signal = AbortSignal.timeout(10_000);
   const messages = [], checks = [];
-  const h = { db, clock, mail, messages, checks, signal,
+  const h = { db, clock, mail, messages, checks, signal, changes: 0,
     judge: ({ message, draft }) => ({ send: true, recipients: draft.recipients.map(address => ({ address, words: message })) }) };
   let invoke;
   const home = { environmentId: "home", ready: true, generation: 1, model: { async current() {} }, usage: { add() {} },
@@ -76,10 +76,10 @@ function conversation(t, entry = managed()) {
           target: { ...messages.find(row => row.id === messageId), messageId } }),
       },
     } };
-  const agent = createAssistant(db, { home, hosts: new Map([["home", home]]), changed() {}, work: { list: () => [] },
+  const agent = createAssistant(db, { home, hosts: new Map([["home", home]]), changed() { h.changes++; }, work: { list: () => [] },
     lib: createLibrary(db),
     conversation: { contact: () => ref, deliver: async (s, id, stop, send) => send(ref) },
-    config: { allowBackgroundInference: false, now: () => clock.at, integrations: [entry] } });
+    config: { allowBackgroundInference: false, now: () => clock.at, integrations: integrations.length ? integrations : [managed()] } });
   agent.attach({ feeds: [], list: async () => [], updateWake() {} });
   t.after(async () => { await agent.close(); db.close(); });
 
@@ -107,9 +107,9 @@ function conversation(t, entry = managed()) {
     await new Promise(setImmediate);
     return (name, args) => invoke({ threadId: "tet", runId: eventId, event: { eventId, kind: "matter" }, name, arguments: args, signal });
   };
-  h.send = async (use, id, send = true) => {
-    const { structuredContent } = await agent.integrations.read("personal", "poczta", "read_mail", { id });
-    return use("act_integration", { integration: "poczta", tool: "send_mail", ...(send && { send }),
+  h.send = async (use, id, send = true, integration = "poczta") => {
+    const { structuredContent } = await agent.integrations.read("personal", integration, "read_mail", { id });
+    return use("act_integration", { integration, tool: "send_mail", ...(send && { send }),
       args: { id, draftVersion: structuredContent.message.draftVersion } });
   };
   h.write = async (use, args) => (await use("act_integration", { integration: "poczta", tool: "draft_mail",
@@ -117,6 +117,16 @@ function conversation(t, entry = managed()) {
   h.approve = (id, always) => agent.resolveIntegrationAction("personal", id, true, signal, undefined, always);
   return h;
 }
+
+// Catches a card that nobody can approve, left behind when the draft goes out while a request for it is being checked.
+test("a draft sent during the check leaves no second card", async t => {
+  const h = conversation(t), id = h.mail.draft();
+  const card = await h.send(await h.say("Pokaż"), id, false);
+  h.judge = async () => { await h.approve(card.actionId); return { send: true, recipients: [{ address: ANIA, words: "Ani" }] }; };
+  await assert.rejects(h.send(await h.say("Wyślij do Ani"), id), /already sent/);
+  assert.deepEqual(h.mail.sent, [id]);
+  assert.deepEqual(h.actions().map(row => row.status), ["done"]);
+});
 
 // Catches a clear request still ending on a card, a card left behind after sending, a second send, or the receipt's
 // subject reaching the model.
@@ -182,16 +192,18 @@ test("only the owner's own words about an unchanged draft replace the card", asy
 });
 
 // Catches a bare "yes" sending a draft that was not the one card in front of the person when they wrote, an old version
-// kept as a second card, or a rule sending one that Tet did not mark as meant to go out.
+// kept as a second card or on screen, or a rule sending one that Tet did not mark as meant to go out.
 test("a plain yes sends the one draft that waits on a card", async t => {
-  const h = conversation(t);
+  const h = conversation(t, managed({ tools: { flag_mail: "confirm" } }));
   // Nobody is named, so only the card can carry the request.
   h.judge = ({ shown }) => ({ send: shown, recipients: [] });
   const yes = async id => (h.clock.at += 1000, (await h.send(await h.say("Tak, wyślij"), id)).status);
   const first = await h.write(await h.say("Napisz do Ani, że będę o 17"));
   assert.equal(await yes(first), "pending", "written, but never on a card");
   const edit = await h.say("Zmień na 18");
+  const before = h.changes;
   const second = await h.write(edit, { id: first, body: "Będę o 18." });
+  assert.ok(h.changes > before, "clients keep showing the old card");
   assert.equal(h.actions().length, 0, "the replaced draft left its card behind");
   await h.send(edit, second, false);
   // A message written in the same moment as the card, or before it, answers something else.
@@ -209,6 +221,22 @@ test("a plain yes sends the one draft that waits on a card", async t => {
   h.db.exec("DELETE FROM tet_integration_actions");
   await h.send(await h.say("Pokaż ten do Bartka"), h.mail.draft({ to: [BARTEK] }));
   assert.equal(await yes(h.mail.draft()), "pending", "the card shows another draft");
+  h.db.exec("DELETE FROM tet_integration_actions");
+  const last = h.mail.draft(), look = await h.say("Pokaż ten do Ani i oznacz tamten");
+  await h.send(look, last, false);
+  await look("act_integration", { integration: "poczta", tool: "flag_mail", args: { id: "x", seen: true } });
+  assert.equal(await yes(last), "pending", "the yes may mean the other card");
+});
+
+// Catches a draft the person only wanted to see going out because sending is set to run directly, or its card staying
+// after they had it sent.
+test("sending set to run directly still shows an unmarked draft first", async t => {
+  const h = conversation(t, managed({ tools: { send_mail: "act" } })), id = h.mail.draft();
+  assert.equal((await h.send(await h.say("Napisz do Ani i pokaż"), id, false)).status, "pending");
+  assert.deepEqual(h.mail.sent, []);
+  await h.send(await h.say("Tak, wyślij"), id);
+  assert.deepEqual(h.mail.sent, [id]);
+  assert.deepEqual(h.actions(), []);
 });
 
 // Catches a one-time code, a password, a sign-in link or the account's own token reaching Tet's model with the subject.
@@ -258,12 +286,14 @@ test("always to this person works for a managed integration in event turns and h
 
 // Catches a second mail to the same person when an event turn runs again and words its draft differently.
 test("a repeated event sends without a card only once to the same person", async t => {
-  const h = conversation(t);
+  const h = conversation(t, managed(), managed({ id: "druga", name: "Druga" }));
   await h.approve((await h.send(await h.wake("matter/1"), h.mail.draft())).actionId, ANIA);
+  await h.approve((await h.send(await h.wake("matter/1a"), h.mail.draft(), true, "druga")).actionId, ANIA);
   const first = await h.wake("matter/2"), again = await h.wake("matter/3", "matter/2"), other = await h.wake("matter/4");
   assert.equal((await h.send(first, await h.write(first, { body: "Raport gotowy." }), false)).status, "done", "nobody is there to look");
   assert.equal((await h.send(again, await h.write(again, { body: "Raport jest gotowy." }))).status, "pending");
   assert.equal((await h.send(other, await h.write(other, { body: "Nowy raport." }))).status, "done");
+  assert.equal((await h.send(first, h.mail.draft(), true, "druga")).status, "done", "another account was held back");
 });
 
 // Catches a rule or a request that takes a lookalike or invisible character for somebody the person allowed.

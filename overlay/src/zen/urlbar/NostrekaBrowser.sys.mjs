@@ -919,6 +919,8 @@ async function send(item, actor, q) {
     if (actor.manager?.isCurrentGlobal) throw error;
     return {};
   });
+  if (item.tab.closing || !item.tab.isConnected) failure(null, "PreviewAutomationExecutionError",
+    "This tab closed during the action, as a finished sign-in window does. The action may have worked. Read preview_status before repeating it.");
   // The next page may be loading already. That does not end the agent's control.
   if (!attached(item) || item.held) handedOver(item);
   return result ?? refused("changed");

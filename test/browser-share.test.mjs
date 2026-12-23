@@ -346,6 +346,20 @@ test("a late control checkpoint cannot change a newly shared read-only tab", asy
 });
 
 // An app inside a frame used to look like an empty page, and one permission has to cover every process.
+test("an action that closes its own tab is reported as one that may have worked", async () => {
+  const { drop, choose, look, click, actor, tab } = windowWithTab();
+  drop();
+  await setImmediate();
+  await choose("Give control");
+  await look();
+  const answer = actor.sendQuery;
+  actor.sendQuery = async (name, data) => {
+    if (data.request?.op === "point") tab.closing = true;
+    return answer.call(actor, name, data);
+  };
+  await assert.rejects(click(), /may have worked/);
+});
+
 test("a shared tab reads and controls visible frames under one revocable permission", async () => {
   const { api, drop, choose, look, click, request, browser, actor: top } = windowWithTab(false);
   const document = browser.browsingContext.currentWindowGlobal;

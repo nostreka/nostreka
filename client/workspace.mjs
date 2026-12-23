@@ -2,11 +2,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import { aborted } from "node:util";
 import { open as openFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES, WS_METHODS } from "@seszat/contracts";
+import { isEnvironmentAuthorizationError } from "@seszat/sdk";
 import { readHosts, storageRoute } from "../shared/transport.mjs";
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, refreshModelRoutingPreview, routingPreviewKey, send } from "../shared/seszat.mjs";
 import { findFile, forkableRuns, readAsset, readAttachment, outgoing, pendingRequests, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
+import { answerCard, cardChoices, cardReads } from "./cards.mjs";
 import { chunkSize } from "./space-download.mjs";
 import { connectHome, followContact, spaceFileMethods, spaceFileReads, tetRequest } from "./home.mjs";
 import { allowedModes, inspect, modelLabel } from "./inspection.mjs";
@@ -392,6 +395,29 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       isDocument(v.prefix) || (imported(v) && !v.prefix) ||
       (pairedArchive(v) && !(canContinue(v) && granted(hosts.get(v.environmentId)))));
   }
+  // Some cards offer choices only the host knows. Read them once per connection. A refusal is final,
+  // an interrupted read repeats while the view is open.
+  function withChoices(v, host, card) {
+    const read = cardReads[card.kind];
+    if (!read || !host?.ready || !hasThread(v)) return card;
+    const { generation } = host;
+    v.cardReads ??= new Map();
+    let entry = v.cardReads.get(card.id);
+    if (entry?.generation !== generation) {
+      entry = { generation };
+      v.cardReads.set(card.id, entry);
+      read(host, v.ref.threadId).catch(async error => {
+        if (error._tag === "ThreadHandoffError" || isEnvironmentAuthorizationError(error)) return { error: error.message };
+        await delay(5000, undefined, { signal: v.cancel.signal });
+      }).then(value => {
+        if (v.cardReads.get(card.id) !== entry || !active(v)) return;
+        if (value) entry.value = value;
+        else v.cardReads.delete(card.id);
+        push(v);
+      }).catch(() => {});
+    }
+    return cardChoices(card, entry.value, hosts, host);
+  }
   // The home cannot run threads. A client with its own work host may still reply there and take this chat along.
   function continuable(v) {
     return pairedArchive(v) && canContinue(v) && !v.live.readOnly &&
@@ -644,7 +670,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       pageRevision: v.mode === "tet" ? catalog?.pageRevision : undefined,
       memoryRevision: memoryRevision(v), guidanceHome: guidanceHome(v),
       requests: v.contactOnly && !catalog?.tetQuestions ? [] :
-        v.childApprovals?.length ? [...live.requests, ...v.childApprovals] : live.requests,
+        [...live.requests.map(card => withChoices(v, host, card)), ...v.childApprovals ?? []],
       mode: v.mode, section: v.section, query: v.query, accessRevision,
       watches: v.panel.watches?.filter(visible),
       jobs: v.panel.jobs?.filter(job => visible(job) && !matters?.some(m => same(m.thread, job.ref))),
@@ -1642,6 +1668,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         fail(409, "This approval changed.");
       await host.client.threads.respondToRequest(row.childId ?? threadId, { requestId, decision, feedback });
       return;
+    }
+    if (["secret", "link", "handoff"].includes(row.kind)) {
+      if (!host || decision || answers || files.length) fail(409, "This request changed.");
+      return answerCard(withChoices(v, host, row), threadId, params, hosts, host);
     }
     if (decision || row.kind !== "question" || (dismiss && (!row.dismissible || files.length || answers)) ||
         questionIds.some(id => !row.questions.some(q => q.id === id)))

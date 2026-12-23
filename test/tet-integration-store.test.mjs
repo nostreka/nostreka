@@ -199,6 +199,7 @@ test("a successful read clears a transient sign-in failure", async () => {
   for (const failure of [401, 500]) {
     status = failure;
     assert.equal((await home.rpc({ op: "test", id })).status.state, failure === 401 ? "needs_sign_in" : "failed");
+    assert.deepEqual(home.signIns().map(row => row.id), failure === 401 ? [id] : []);
     status = 200;
     await home.read("personal", id, "echo");
     assert.equal((await home.rpc({ op: "list" })).entries[0].status.state, "listed");

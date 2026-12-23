@@ -42,6 +42,21 @@ function TurnChanges({ changes, time, links }) {
   </button>;
 }
 
+// The engine explains a failed turn in its own words, so they stay behind a disclosure.
+function Failure({ message, flags }) {
+  const { id, text, createdAt, error: { cause, resetAt, retryMessageId } } = message;
+  const label = cause === "usage_limit" ? t("Usage limit reached", "Limit wykorzystany") : t("Something went wrong", "Coś poszło nie tak");
+  return <article className="system-card failure stack" tabIndex={-1} data-message={id} aria-label={label}>
+    <div className="row wrap">
+      <TriangleAlert size={16} aria-hidden="true" /><strong>{label}</strong><TimelineRowTimestamp createdAt={createdAt} />
+    </div>
+    {resetAt && <div>{t("Renews ", "Odnowi się: ") + new Date(resetAt).toLocaleString(t("en", "pl"), { dateStyle: "medium", timeStyle: "short" })}</div>}
+    <details><summary>{t("Details", "Szczegóły")}</summary><div dir="auto">{text}</div></details>
+    {retryMessageId && !flags.readOnly && <button className="secondary" disabled={flags.offline}
+      onClick={e => run(e.currentTarget, () => request("retryTet", { messageId: id }))}>{t("Try again", "Spróbuj ponownie")}</button>}
+  </article>;
+}
+
 const editLabel = t("Edit from here", "Wróć i popraw");
 
 function editFromHere(message, links) {
@@ -77,6 +92,7 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
       <div dir="auto">{text}</div>
     </article>;
   }
+  if (message.error) return <Failure message={message} flags={flags} />;
   const { group } = message;
   const active = !historical && !flags.isDocument;
   const kind = flags.isDocument ? "document-part" : group ? "participant" :

@@ -48,6 +48,16 @@ export const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBo
   </div>;
 });
 
+// An answer to a question reads as the question asked and what the person said to it.
+function MessageText({ message, links }) {
+  const { answers, text, streaming, ref } = message;
+  if (!answers) return <Markdown text={text} streaming={streaming} links={links} source={ref} user />;
+  return <div className="stack">{answers.map(({ question, answer }, index) => <div className="stack" key={index}>
+    <blockquote>{question}</blockquote>
+    {answer && <Markdown text={answer} links={links} source={ref} user />}
+  </div>)}</div>;
+}
+
 function PeerMessage({ message, links, focus, before, media, after }) {
   const { agentRef, fromTet, scheduled, text } = message;
   const author = scheduled ? t("Scheduled task", "Zadanie cykliczne") : message.author;
@@ -64,7 +74,7 @@ function PeerMessage({ message, links, focus, before, media, after }) {
     </div>
     <div className="body" dir="auto">
       {media}{before}
-      {text && fold.body(<Markdown text={text} streaming={message.streaming} links={links} source={message.ref} user />)}
+      {text && fold.body(<MessageText message={message} links={links} />)}
       {after}
     </div>
   </div>;
@@ -80,7 +90,7 @@ export function UserTimelineRow({ message, links, focus, before, media, after, s
       (text || before || after) && <div className="body" data-user-message-bubble="" dir="auto">
         {before}
         {text && <CollapsibleUserMessageBody focus={focus}>
-          <Markdown text={message.text} streaming={message.streaming} links={links} source={message.ref} user />
+          <MessageText message={message} links={links} />
         </CollapsibleUserMessageBody>}
         {after}
       </div>}

@@ -226,6 +226,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     const waiting = thread?.workState == null ? thread?.pendingRuntimeRequest : thread.workState === "waiting";
     const inbox = { unread: catalog?.unread ?? 0, notices: catalog?.notices, waitingJobs: catalog?.waitingJobs,
       integrationActions: catalog?.integrationActions?.filter(a => a.origin && a.origin.threadId !== contact?.threadId),
+      integrationSignIns: catalog?.integrationSignIns,
       taskLinks: catalog?.taskLinks, decisions: catalog?.decisions, decisionsPartial: catalog?.decisionsPartial,
       contactWaiting: waiting ?? catalog?.contactWaiting, contactPresence: catalog?.contactPresence };
     if (homeOnly) return { environments: [], threads: [], home: !!catalog, homeId: catalog?.homeEnvironmentId, ...inbox,
@@ -477,7 +478,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
           fail(403, "Git repository sources are unavailable.");
         }
         return call(method, params);
-      case "handoffOptions": case "respond": case "reference": case "stop": case "cancelQueued": case "focusMessage": case "forkThread":
+      case "handoffOptions": case "respond": case "reference": case "stop": case "cancelQueued": case "retryTet": case "focusMessage": case "forkThread":
       case "backgroundCommand": case "threadCommand": case "retryMessage": case "rewindMessage": case "limitRecovery": case "skills":
       case "visit": case "older": case "inspectThread": case "changePermissions": case "editQueued": case "refreshPullRequests": case "workDetail": case "previewFile":
       case "checkProviders": case "chooseModel": case "curateModels": case "react": case "search": case "library": case "startWork":

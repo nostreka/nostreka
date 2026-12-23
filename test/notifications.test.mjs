@@ -892,3 +892,34 @@ test("a computer announces each current event once and drops what was handled el
   assert.equal(host.threads.get("asks").notices, undefined);
   assert.equal(host.threads.get("failed").notices, undefined);
 });
+
+// A mail waiting an hour for approval was silent, and one held overnight must not be announced once it expired.
+test("a pending integration action is announced once, privately, and never after it ends", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "nostreka-tet-action-"));
+  let notifier;
+  t.after(() => { notifier.close(); rmSync(dir, { recursive: true, force: true }); });
+  const threadId = "tet-contact-1", sent = [], a = phone();
+  const later = ms => new Date(Date.now() + ms).toISOString();
+  const action = (id, spaceId, rest) => ({ id, spaceId, status: "pending", createdAt: later(1000), expiresAt: later(3600_000),
+    summary: 'Poczta · Send mail {"id":"d1"}', args: { id: "d1", subject: "Faktura" }, ...rest });
+  let quiet = false;
+  let actions = [action("mail", "personal"), action("secret", "hidden"), action("done", "personal", { status: "done" })];
+  notifier = tetNotifier({ file: join(dir, "n.sqlite"), home: fakeTetHome(), contact: () => ({ environmentId: "home-env", threadId }),
+    actions: () => actions, visible: id => id === "personal", quiet: () => quiet, retryEvery: 20,
+    send: async message => { sent.push(openBox(a.privateKey, message.eventId, message.recipients[0].box)); return true; } });
+  notifier.register("phone", { publicKey: a.publicKey, kinds: ["tet-card"] });
+  notifier.start();
+  notifier.sync();
+  await until(() => sent.length === 2);
+  assert.deepEqual(sent.map(({ kind, title, body, requestId }) => [kind, title, body, requestId]),
+    [["tet-card", "Poczta", "Send mail\nFaktura", "mail"], ["tet-card", "Tet", "Approval needed.", undefined]]);
+  quiet = true;
+  actions = [action("night", "personal", { expiresAt: later(150) })];
+  notifier.sync();
+  assert.deepEqual(notifier.notices().map(row => [row.requestId, row.later]), [["night", true]]);
+  await delay(250);
+  assert.deepEqual(notifier.notices(), [], "the computer drops it too");
+  quiet = false;
+  await delay(100);
+  assert.equal(sent.length, 2);
+});

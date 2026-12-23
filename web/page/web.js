@@ -478,7 +478,7 @@ function appendThreads(list, rows) {
         }, selectedActions, report));
         continue;
       }
-      const b = button("", () => open(row.tet ? { mode: "tet", spaceId } :
+      const b = button("", () => row.integration ? openIntegrations(row.integration) : open(row.tet ? { mode: "tet", spaceId } :
         row.issue ? { mode: "space", spaceId, section: { issue: row.issue } } : rowRoute(row)));
       if ((threadId && threadId === (current.parentThreadId || current.threadId) && environmentId === current.environmentId) ||
           (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
@@ -490,7 +490,7 @@ function appendThreads(list, rows) {
         row.background ? t("In the background", "W tle") : t("Finished", "Zakończone");
       if (space?.visibleToOthers === false) {
         b.append(el("span", "truncate", status));
-        b.title = t("Open private thread", "Otwórz prywatny wątek");
+        b.title = row.integration ? t("Open integrations", "Otwórz integracje") : t("Open private thread", "Otwórz prywatny wątek");
         const line = el("div", "row private-thread", b);
         const target = threadId || row.liveThreadId;
         if ((row.stoppable ?? row.running) && target && host?.ready && !space.archived) {
@@ -502,7 +502,7 @@ function appendThreads(list, rows) {
       }
       const title = el("span", "truncate grow", row.title || t("Untitled", "Bez tytułu"));
       b.title = title.textContent + (space ? " · " + space.name : "") + (row.date ? " · " + new Date(row.timestamp).toLocaleString() : "");
-      const source = row.tet && space ? "Tet" : row.issue ? "Kata" : originRef?.source === "backup" ? "Nostreka" : originRef ? "ChatGPT" : nav.environments.length > 1 && host?.name;
+      const source = row.tet && space ? "Tet" : row.issue ? "Kata" : row.integration ? t("Sign in required", "Wymagane logowanie") : originRef?.source === "backup" ? "Nostreka" : originRef ? "ChatGPT" : nav.environments.length > 1 && host?.name;
       if (space || source) title.append(el("small", "truncate", space && marker(space), space && source && " · ", source));
       b.append(title);
       if (row.unread) {
@@ -901,7 +901,7 @@ function renderNav(data) {
   if (!portal) pruneDrafts(data);
   const hosts = data.environments.map(host => [host.environmentId, host.name]);
   const signature = JSON.stringify([hosts, data.spaces, data.threads, data.taskLinks, data.decisions, data.decisionsPartial,
-    data.contactWaiting, data.waitingJobs, data.integrationActions]);
+    data.contactWaiting, data.waitingJobs, data.integrationActions, data.integrationSignIns]);
   if (threadSignature !== signature) {
     threadSignature = signature;
     listSignature = undefined;

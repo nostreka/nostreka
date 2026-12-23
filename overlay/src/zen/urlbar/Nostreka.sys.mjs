@@ -1581,7 +1581,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "resolveIntegrationAction":
     case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "watches": case "changeReminder": case "quietHours": case "backgroundSettings": case "tetModel":
     case "backgroundCommand": case "threadCommand": case "retryMessage": case "rewindMessage": case "limitRecovery": case "skills": case "dictate":
-    case "stop": case "cancelQueued": case "focusMessage": case "react": case "older": case "watch": case "pause":
+    case "stop": case "cancelQueued": case "retryTet": case "focusMessage": case "react": case "older": case "watch": case "pause":
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
     case "steerWork": case "stopWork": case "editSpace": case "deleteSpace": case "createSpace":
     case "previewMove": case "move": case "search": case "library": case "saveFile":
@@ -2660,6 +2660,11 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
       if (owner && !owner.denied && owner.threads.has(job.threadId)) continue;
       rows.push({ spaceId: job.spaceId, title: job.title, source: "Tet", refs: [], status: "waiting", time: 0,
         open: () => openTet(win, job.spaceId) });
+    }
+    for (const { id, spaceId, name } of catalog.integrationSignIns ?? []) {
+      rows.push({ spaceId, title: name, integration: id, refs: [], status: "waiting", time: 0,
+        source: /^pl\b/i.test(Services.locale.requestedLocale) ? "Wymagane logowanie" : "Sign in required",
+        open: () => openSettings(win, "integrations", { integrationId: id }) });
     }
     for (const { spaceId, title, issue } of catalog.decisions ?? []) {
       rows.push({ spaceId, title, issue, source: "Kata", refs: [], status: "waiting", time: 0,

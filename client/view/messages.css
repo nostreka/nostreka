@@ -21,6 +21,10 @@
   font-size: 14px; line-height: 1.5; overflow-wrap: anywhere;
 }
 .system-card > .row { color: var(--system-card-heading); font-size: 13px; gap: 6px; margin-bottom: 5px; }
+.messages .system-card.failure { --system-card-heading: var(--danger); background: none; border-color: color-mix(in srgb, var(--danger) 35%, var(--line)); }
+.system-card.failure details { color: var(--muted); }
+.system-card.failure details > div { white-space: pre-wrap; margin-top: 6px; }
+.system-card.failure button { justify-self: start; }
 .system-card time { margin-inline-start: 10px; }
 .system-card > [dir] { white-space: pre-wrap; }
 .messages article.assistant { padding: 2px 4px; }

@@ -89,6 +89,7 @@ test("an answer keeps its message ID and file without exposing a provider path",
   const { messages } = transcript(projection, "host");
   assert.equal(messages.length, 1);
   assert.equal(messages[0].text, "Color?\nRed");
+  assert.deepEqual(messages[0].answers, [{ question: "Color?", answer: "Red", fileIds: [file.id] }]);
   assert.equal(messages[0].files[0].ref.messageId, message.messageId);
   assert.equal(messages[0].files[0].id, file.id);
   projection.visibleTurnItems.shift();
@@ -231,6 +232,29 @@ test("offline toggles preserve the saved rule and its base revision", async () =
   await queue.reconcile(async edit => sent.push(edit));
   assert.deepEqual(sent, [{ ...rule, action: "save", instructions: "ISO", enabled: false,
     purpose: undefined, files: undefined, baseRevision: 4 }]);
+});
+
+// The engine's raw error used to look like Tet's reply, and only the last failed turn may send the person's message again.
+test("a failed Tet turn is marked with its cause and offers only the last message again", () => {
+  const thread = { id: "tet", applicationAgent: { agentId: "tet" }, modelSelection: { model: "test" } };
+  const at = "2026-01-01T00:00:00Z";
+  const turn = n => ({
+    run: { id: "run-" + n, threadId: "tet", status: "failed", userMessageId: "ask-" + n },
+    items: [{ type: "user_message", messageId: "ask-" + n, text: "Hi", attachments: [] },
+      { type: "error", status: "failed", failure: { class: "usage_limit", message: "Raw " + n, code: null, resetAt: at } }]
+      .map((item, i) => ({ sourceThreadId: "tet", sourceItemId: `item-${n}-${i}`, item: { ...item, threadId: "tet", runId: "run-" + n, updatedAt: at } })),
+  });
+  const turns = [turn(1), turn(2)];
+  const show = (extra = [], target = thread) => {
+    const visibleTurnItems = turns.flatMap(t => t.items);
+    return transcript({ thread: target, runs: [...turns.map(t => t.run), ...extra], messages: [], runtimeRequests: [],
+      visibleTurnItems, turnItems: visibleTurnItems.map(row => row.item) }, "home").messages.filter(m => m.role === "system");
+  };
+  const error = { runId: "run-1", cause: "usage_limit", resetAt: at };
+  assert.deepEqual(show().map(m => [m.text, m.error]),
+    [["Raw 1", error], ["Raw 2", { ...error, runId: "run-2", retryMessageId: "ask-2" }]]);
+  assert.equal(show([{ id: "run-3", threadId: "tet", status: "running", userMessageId: "ask-3" }])[1].error.retryMessageId, undefined);
+  assert.equal(show([], { ...thread, applicationAgent: undefined })[1].error, undefined);
 });
 
 // Rewinding a second time must skip discarded turns without crossing another person's prompt.

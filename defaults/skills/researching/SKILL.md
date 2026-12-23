@@ -18,5 +18,5 @@ observations from inference.
 Answer the question with links to the decisive evidence and any uncertainty
 that could change the conclusion. A reply is enough unless a durable record
 is in scope. In that case use the project's documentation system and link
-the result from the requesting ticket when authorized. For Space documents
-use `nostreka-work`.
+the result from the requesting ticket when authorized. For Nostreka project
+or Space documents, use `nostreka-work`.

@@ -1,6 +1,6 @@
 ---
 name: nostreka-work
-description: "Use for Nostreka Tasks tickets, projects and metaprojects, or for reading and maintaining Space documents."
+description: "Use for Nostreka Tasks tickets and projects, or for reading and maintaining project and Space documents."
 for: work
 ---
 
@@ -11,18 +11,19 @@ or propose tickets can be answered in the conversation. Follow the owner's
 request and standing workflow for publication. An external issue stays in
 its tracker unless the owner wants it tracked here too.
 
-Read the relevant guide when using Nostreka Work:
+A Space is a broad area for the person, with conversations, files and any
+number of projects. Each project belongs to one Space and keeps its own
+tickets, documents and decisions. A conversation's Space alone cannot
+identify which project owns the work.
 
-- [Tasks](tasks.md) for projects, claims, dependencies, decision maps and
-  closing tickets with evidence.
-- [Space documents](documents.md) for reading and updating plans, research,
-  specs and durable decisions.
-- [Metaprojects](metaprojects.md) for grouping work across projects and
-  following links to their documents and repositories.
+- Read [Tasks](tasks.md) to select a project, coordinate work across
+  projects, claim tickets, link dependencies or close work with evidence.
+- Read [Documents](documents.md) to find or update plans, research, specs
+  and durable decisions.
 
-Keep execution state and evidence on the ticket, durable decisions in the
-project's Space and code-adjacent material such as READMEs and glossaries
-in the repository. Link to the owning record instead of copying it.
+Keep execution state and evidence on the ticket and code-adjacent material
+such as READMEs and glossaries in the repository. Link to the owning
+record instead of copying it.
 
 ## When a service is unavailable
 

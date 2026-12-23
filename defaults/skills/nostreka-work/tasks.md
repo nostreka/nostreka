@@ -6,14 +6,22 @@ its title or qualified reference changes.
 
 ## Projects
 
-Use the repository remote or an explicit `--project <name>` to identify
-the project. Ask if the target is ambiguous. Keep unrelated repositories
-out of catch-all projects. When creating a project is in scope,
-`ntsk projects create <name>` creates the project and the home discovers
-its Space. Check that the Space is available before writing to it.
+`ntsk` can resolve a project from the repository remote. Use
+`ntsk --project <name>` to select a Tasks project explicitly. If the binding
+is unclear, check the project's Git aliases. Where `list_spaces` is available,
+match the remote against `repositories` and use the row's `project` value.
+Its optional `space` field names the containing area. Ask only if the
+target is still ambiguous.
 
-In a shared repository, use `ntsk --project <name>` to keep personal
-workspace bindings out of tracked files.
+In shared repositories, use `--project` to keep personal bindings out of
+tracked files. When project creation is in scope, use
+`ntsk projects create <name>`. The home handles placement. Leave the
+person's organization of Spaces and threads intact unless asked to change it.
+
+For a tracked effort spanning projects, use an ordinary parent ticket in
+the project that owns the outcome. Link the relevant tickets in their
+own projects. Keep claims, status and evidence on those tickets. Record
+actual blockers separately from the links that group the work.
 
 ## Taking and closing work
 
@@ -39,7 +47,7 @@ and link the governing decisions.
 Refer to tickets by name and qualified reference, as in *Keep thread links
 after a restart* (`project#5y81`). Use the project name, `#` and
 `.issue.short_id` from `ntsk --project <project> show <ref> --json`.
-The user opens the ticket in the project's Space. Never invent a web URL.
+The user opens the ticket in its project. Never invent a web URL.
 
 ## Decision maps
 

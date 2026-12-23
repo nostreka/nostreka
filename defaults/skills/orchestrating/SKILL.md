@@ -14,9 +14,10 @@ must hold before the next step.
 ## Establish or resume the work
 
 Start from the request and its existing source of truth. For Tasks, use
-`nostreka-work` and stable task UIDs to check dependencies and claims. A
-linked project provides context without authorizing its entire backlog.
-Keep external dependencies visible without expanding the scope.
+`nostreka-work` and stable task UIDs to check dependencies and claims.
+When a parent ticket spans projects, follow its links to the relevant
+work. Sharing a Space does not bring other projects or their backlogs
+into scope. Keep external dependencies visible without expanding the request.
 
 When resuming, compare the handoff with current branches, open and merged
 PRs, active assignments and the relevant deployed state. Check which

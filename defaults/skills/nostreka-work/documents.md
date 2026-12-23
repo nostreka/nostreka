@@ -1,8 +1,15 @@
-# Space documents
+# Project and Space documents
 
-Use the document tools of the `nostreka` MCP server (some hosts name it
-`nostreka-documents`). For a project Space, use the exact Tasks project
-name as `space`.
+For a project's plans, research and decisions, pass the **exact Tasks
+project name** as `space`, preserving case. This works with both `nostreka`
+and `nostreka-documents`. The project keeps its documents when it moves
+between Spaces.
+
+For material that belongs to the whole area, use the Space's own folder
+through `nostreka`. In `list_spaces`, take the `id` of the Space row without
+a `project` field. A Space and a project can share a name, and the exact
+project name selects the project's folder. The `nostreka-documents` server
+can only address project documents.
 
 - `list_documents({space})` — document names and revision IDs.
 - `read_document({space, name})` — the text and its current `revisionId`.
@@ -11,9 +18,9 @@ name as `space`.
   read. On conflict, read again, merge both edits and write against the new
   revision. Never overwrite a document you have not read.
 
-Refer to a document as `<project>/<name>`, such as `myapp/decisions.md`.
+Refer to a project document as `<project>/<name>`, such as `myapp/decisions.md`.
 Follow the project's existing organization. For new topics, prefer stable
-names such as `plan.md` or `mockup.html`. Use relative links within a Space,
+names such as `plan.md` or `mockup.html`. Use relative links within a folder,
 such as `[Plan](plan.md)`.
 
 Rewrite the affected section to keep one coherent, current account. The

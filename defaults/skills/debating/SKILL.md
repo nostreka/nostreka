@@ -25,7 +25,7 @@ change the decision. Consensus is unnecessary; preserve material minority
 objections. Ask the user at the actual consequential or irreversible decision
 boundary, not as a routine roster or closing gate.
 
-Record the debate in the project's Space documents through `nostreka-work` when
+Record the debate in the project's documents through `nostreka-work` when
 durable project evidence is in scope. Present a concise recommendation and
 clearly identify any decision still requiring the user. A debate request ends
 with that synthesis; implementation continues only when authorized by the

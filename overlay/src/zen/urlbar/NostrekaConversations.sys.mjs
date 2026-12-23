@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { waitingAction, waitingCount } from "./NostrekaIntegration.sys.mjs";
+import { matchesShortcut, shortcutTooltip } from "./NostrekaShortcuts.sys.mjs";
 
 const icons = {
   clear: "M4 20h16M7 16l9-12 4 3-9 12c-2 1-5 1-7-1 1-1 2-1 3-2Z",
@@ -43,6 +44,7 @@ function calendar({ clock, date, month }, polish) {
   };
 }
 
+const newestFirst = (a, b) => b.time - a.time;
 const rowOf = tab => tab.closest("tab-group[split-view-group]") || tab;
 
 // Only sort disposable navigation lists. SessionStore, Sync and tab positions
@@ -110,15 +112,13 @@ function threadRows(strip, parentOf, disclosure) {
   for (const [row, { parent, rows, ended }] of families) {
     const children = [...rows, ...ended];
     const visible = children.filter(child => !child.hasAttribute("nostreka-fold-hidden") || child.selected);
-    row.toggleAttribute("nostreka-family", visible.length > 0 && !parent.hasAttribute("nostreka-helper"));
+    row.toggleAttribute("nostreka-family", visible.length > 0);
     for (const child of children) {
       child.toggleAttribute("nostreka-nested", true);
       child.toggleAttribute("nostreka-family-end", child === visible.at(-1));
     }
     const local = children.filter(child => child.hasAttribute("nostreka-child")).length;
     disclosure(parent, Math.max(children.length, Number(parent.getAttribute("nostreka-has-tabs") || 0) + local), ended.length);
-    // An explicitly opened helper remains accessible under Tabs, with its children.
-    if (parent.hasAttribute("nostreka-helper")) continue;
     (pinnedRows.has(row) ? pinned : waiting.has(row) ? first : rest).push(row, ...rows, ...ended);
   }
   return new Set([...pinned, ...first, ...rest, ...unbound]);
@@ -198,7 +198,7 @@ export function showUndo(win, undo) {
 }
 
 
-export function installConversations(win, { locale, parentOf, expand, canClearThread, clearThread, hasHome, openSpaces, space, shortcutSpace, spaces, entries, sources, waitingRows, decide, wake, search, similar, create, stop, onError }) {
+export function installConversations(win, { locale, parentOf, expand, canClearThread, clearThread, hasHome, openSpaces, space, shortcutSpace, spaces, entries, sources, selected: selectedView, waitingRows, decide, wake, search, similar, create, stop, onError }) {
   const doc = win.document;
   const workspaces = win.gZenWorkspaces;
   const area = doc.getElementById("zen-tabbox-wrapper");
@@ -313,6 +313,10 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
   const tabbar = element("div", "nostreka-tabbar", element("span", "", pl ? "Karty" : "Tabs"), clearPages, newTab);
   for (const type of ["mousedown", "click", "dblclick"]) tabbar.addEventListener(type, e => e.stopPropagation());
 
+  const jumpNote = element("div");
+  jumpNote.id = "nostreka-jump-note";
+  jumpNote.setAttribute("role", "status");
+  area.append(jumpNote);
   const door = element("div", "", element("div", "sky", tetButton, spacesButton),
     element("div", "threadbar", toggle, clearThreads, waitingButton, find, button("create", "plus", compose, () => start())));
   door.id = "nostreka-conversations";
@@ -583,12 +587,46 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     for (const b of [waitingButton, waitingToggle]) {
       b.replaceChildren(icon("waiting"), b === waitingButton && pending.count > 9 ? "9+" : count);
       b.setAttribute("aria-label", waitingLabel + " · " + count);
-      b.setAttribute("tooltiptext", waitingLabel + " · " + count);
+      shortcutTooltip(b, "nostreka-next-waiting", waitingLabel + " · " + count);
       b.setAttribute("aria-pressed", waiting);
     }
     return rows;
   }
   updateCount();
+
+  // Each press goes one further down the list that Waiting for you shows, and from its end to the top.
+  let jumped, noteTimer;
+  async function nextWaiting() {
+    const rows = waitingRows(new Set()).rows.sort(newestFirst)
+      .filter(({ action }) => !action || Date.parse(action.expiresAt) > Date.now());
+    if (!rows.length) {
+      jumpNote.style.top = Math.max(8, toggle.getBoundingClientRect().top - area.getBoundingClientRect().top) + "px";
+      jumpNote.textContent = emptyNote("", true);
+      win.clearTimeout(noteTimer);
+      noteTimer = win.setTimeout(() => { jumpNote.textContent = ""; }, 4000);
+      return;
+    }
+    const keyFor = row => JSON.stringify([row.action?.id, row.refs[0], row.issue, row.spaceId, row.title]);
+    const { environmentId, threadId } = selectedView();
+    let at = -1;
+    if (jumped?.tab !== win.gBrowser.selectedTab) {
+      at = rows.findIndex(({ refs }) => refs.some(ref => threadId && ref.threadId === threadId && ref.environmentId === environmentId));
+    }
+    if (at < 0 && jumped) {
+      at = rows.findIndex(row => keyFor(row) === jumped.key);
+      // An answered thread leaves the list, and the one after it takes its place.
+      if (at < 0) at = jumped.position - 1;
+    }
+    const position = (at + 1) % rows.length;
+    const row = rows[position];
+    const jump = jumped = { key: keyFor(row), position };
+    hide(false);
+    jumpNote.textContent = "";
+    // An approval whose thread is out of reach can still be answered in the list.
+    if (!row.open) return toggleWaiting();
+    try { await row.open(); } catch { onError(); }
+    jump.tab = win.gBrowser.selectedTab;
+  }
 
   function refresh(id = select.value, preserve = false) {
     const pending = updateCount();
@@ -626,7 +664,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
       !all.length || byId.has(row.spaceId) && (!selected.size || selected.has(row.spaceId)));
     index.sort((a, b) => {
       if (picking && a.tet !== b.tet) return a.tet ? -1 : 1;
-      return b.time - a.time;
+      return newestFirst(a, b);
     });
     const current = new Map();
     for (const row of index) {
@@ -736,12 +774,12 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     }
   }
 
-  function emptyNote(query) {
+  function emptyNote(query, waitingOnly = waiting) {
     const { loading, offline } = sources();
     if (loading) return pl ? "Wczytuję wątki…" : "Loading threads…";
-    if (query) return !waiting ? (pl ? "Brak wątków" : "No threads") :
+    if (query) return !waitingOnly ? (pl ? "Brak wątków" : "No threads") :
       pl ? "Brak wyników wśród czekających na Ciebie" : "No matches in Waiting for you";
-    const note = waiting ? (pl ? "Nic na Ciebie nie czeka" : "Nothing is waiting for you") : (pl ? "Brak wątków" : "No threads");
+    const note = waitingOnly ? (pl ? "Nic na Ciebie nie czeka" : "Nothing is waiting for you") : (pl ? "Brak wątków" : "No threads");
     return note + (offline.length ? ". Offline: " + offline.join(", ") : "");
   }
 
@@ -882,8 +920,14 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     rows[active].scrollIntoView({ block: "nearest" });
   });
   win.addEventListener("keydown", e => {
-    const accel = win.AppConstants.platform === "macosx" ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-    if (shade.hidden && accel && !e.altKey && !e.shiftKey && !e.isComposing && e.key.toLowerCase() === "k" &&
+    // On macOS the message field would take this for selecting a paragraph. Pages get the key first.
+    if (matchesShortcut(e, "nostreka-next-waiting") && shortcutSpace(doc.activeElement)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) nextWaiting();
+      return;
+    }
+    if (shade.hidden && matchesShortcut(e, "nostreka-thread-search") &&
         !doc.documentElement.matches("[inDOMFullscreen], [customizing]")) {
       const id = shortcutSpace(doc.activeElement);
       if (!id) return;
@@ -945,5 +989,5 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     newThread.hidden = true;
     show("");
   }
-  return { pickSelection, pickThread, tetButton };
+  return { pickSelection, pickThread, tetButton, nextWaiting };
 }

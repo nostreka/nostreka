@@ -2,6 +2,8 @@
 import { html, nothing, repeat } from "chrome://global/content/vendor/lit.all.mjs";
 import { ZenLibrarySearchSection } from "moz-src:///zen/library/sections/ZenLibrarySearchSection.mjs";
 
+const { t } = ChromeUtils.importESModule("resource:///modules/NostrekaLanguage.sys.mjs");
+
 export class NostrekaFiles extends ZenLibrarySearchSection {
   static id = "files";
   static label = "library-files-section-title";
@@ -68,7 +70,7 @@ export class NostrekaFiles extends ZenLibrarySearchSection {
                 @click=${() => this.#open(file.openThread)}
                 title=${file.conversation}
               >
-                Open thread
+                ${t("Open thread", "Otwórz wątek")}
               </button>
             `
           : nothing
@@ -76,7 +78,7 @@ export class NostrekaFiles extends ZenLibrarySearchSection {
       ${versions.map(
         (version) => html`
           <button ?disabled=${file.offline} @click=${() => this.#open(() => file.open(version))}>
-            Version ${version}${version === file.versions ? " · Latest" : ""}
+            ${t("Version", "Wersja")} ${version}${version === file.versions ? t(" · Latest", " · Najnowsza") : ""}
           </button>
         `
       )}
@@ -87,7 +89,7 @@ export class NostrekaFiles extends ZenLibrarySearchSection {
     const expanded = this.expanded === file.key;
     const context = file.offline
       ? `${file.host} · Offline`
-      : [file.host, `Version ${file.versions}`, file.conversation].filter(Boolean).join(" · ");
+      : [file.host, t("Version ", "Wersja ") + file.versions, file.conversation].filter(Boolean).join(" · ");
     return html`
       <div class="nostreka-file">
         <button
@@ -103,8 +105,8 @@ export class NostrekaFiles extends ZenLibrarySearchSection {
         </button>
         <button
           class="nostreka-file-more"
-          title="Versions and thread"
-          aria-label=${`Versions and thread for ${file.title}`}
+          title=${t("Versions and thread", "Wersje i wątek")}
+          aria-label=${t("Versions and thread for ", "Wersje i wątek: ") + file.title}
           aria-expanded=${String(expanded)}
           @click=${() => {
             this.expanded = expanded ? null : file.key;
@@ -128,7 +130,7 @@ export class NostrekaFiles extends ZenLibrarySearchSection {
           this.expanded = null;
         }}
     >
-      ${all ? "All files" : "This sidebar"}
+      ${all ? t("All files", "Wszystkie pliki") : t("This sidebar", "Ten pasek boczny")}
     </button>`;
   }
 
@@ -140,7 +142,7 @@ export class NostrekaFiles extends ZenLibrarySearchSection {
       )
     );
     return html`
-      <div class="zen-library-filter-options" role="group" aria-label="Show files in">
+      <div class="zen-library-filter-options" role="group" aria-label=${t("Show files in", "Pokaż pliki z")}>
         ${this.#scope(false)} ${this.#scope(true)}
       </div>
       ${
@@ -152,7 +154,8 @@ export class NostrekaFiles extends ZenLibrarySearchSection {
             )
           : html`
               <div class="zen-library-empty">
-                ${query ? "No files found" : this.allFiles ? "Saved results will appear here" : "No files in this sidebar yet"}
+                ${query ? t("No files found", "Nie znaleziono plików") : this.allFiles ? t("Saved results will appear here", "Tu pojawią się zapisane wyniki")
+                  : t("No files in this sidebar yet", "Ten pasek boczny nie ma jeszcze plików")}
               </div>
             `
       }

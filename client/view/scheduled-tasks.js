@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-import { date, el, t } from "./ui.js";
+import { date, el, locale, t } from "./ui.js";
 
-const locale = t("en", "pl");
 const units = [["day", 86_400_000], ["hour", 3_600_000], ["minute", 60_000]];
 const weekday = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" });
 const weekdays = [1, 2, 3, 4, 5, 6, 0];

@@ -3,18 +3,18 @@
 export const sees = (reader, source) => (reader.parentId ?? reader.id) === (source.parentId ?? source.id) ||
   !!(reader.seesOthers && source.visibleToOthers);
 
-function attachmentSize(bytes, t) {
+function attachmentSize(bytes, t, locale) {
   if (typeof bytes !== "number") return "";
   const units = ["B", "KB", "MB", "GB"];
   let unit = 0;
   while (bytes >= 1024 && unit < units.length - 1) { bytes /= 1024; unit++; }
-  return bytes.toLocaleString(t("en", "pl"), { maximumFractionDigits: bytes < 10 ? 1 : 0 }) + " " + units[unit];
+  return bytes.toLocaleString(locale, { maximumFractionDigits: bytes < 10 ? 1 : 0 }) + " " + units[unit];
 }
 
-function mailDraft(args, t) {
+function mailDraft(args, t, locale) {
   const addresses = list => list?.map(({ name, email }) => name ? name + " <" + email + ">" : email).join(", ");
   const files = args.attachments?.map(({ name, size }) => [name || t("Attachment", "Załącznik"),
-    attachmentSize(size, t)].filter(Boolean).join(" · ")).join("\n");
+    attachmentSize(size, t, locale)].filter(Boolean).join(" · ")).join("\n");
   const fields = [
     [t("From", "Od"), addresses(args.from)],
     [t("To", "Do"), addresses(args.to)],
@@ -29,7 +29,7 @@ function mailDraft(args, t) {
 
 // The home appends compact JSON to the tool title and truncates long summaries.
 // Always show the complete bound arguments, including nested values.
-export function describeAction(action, t) {
+export function describeAction(action, t, locale = t("en", "pl")) {
   const { summary, args, integration, tool, expiresAt, outcome } = action;
   const [name, ...parts] = summary.split(" · ");
   // Mail the home sent without a card. A finished one is a quiet line; anything else needs the whole card.
@@ -37,7 +37,7 @@ export function describeAction(action, t) {
   const title = receipt ? t("Sending without asking", "Wysyłka bez pytania") : parts.join(" · ").split(" {")[0] || tool;
   const recipients = receipt?.recipients.join(", ");
   const subject = receipt && (receipt.subject || t("No subject", "Bez tematu"));
-  const draft = tool === "send_mail" && typeof args.body === "string" && Array.isArray(args.from) ? mailDraft(args, t) : null;
+  const draft = tool === "send_mail" && typeof args.body === "string" && Array.isArray(args.from) ? mailDraft(args, t, locale) : null;
   const details = draft ? [] : receipt ? [t("To", "Do") + ": " + recipients, t("Subject", "Temat") + ": " + subject] : Object.entries(args).map(([key, value]) => key + ": " + JSON.stringify(value));
   const deadline = new Date(expiresAt);
   const status = action.status === "pending" && !(deadline > Date.now()) ? "expired" : action.status;
@@ -68,7 +68,7 @@ export function describeAction(action, t) {
     to: (status === "done" ? t("Sent", "Wysłano") : t("Sending…", "Wysyłanie…")) + " → " + recipients, subject };
   return { name, title, status, label, result, source, buttons, draft, sent,
     details: (receipt ? details : [[integration, tool].join(" · "), ...details]).join("\n"),
-    expiry: t("Expires ", "Wygasa ") + deadline.toLocaleString(t("en", "pl"), { dateStyle: "short", timeStyle: "short" }) };
+    expiry: t("Expires ", "Wygasa ") + deadline.toLocaleString(locale, { dateStyle: "short", timeStyle: "short" }) };
 }
 
 // A quiet catalog can outlive the deadline. Redraw once when the next decision expires.
@@ -91,6 +91,15 @@ export const noticeKinds = t => [["question", t("Questions", "Pytania")], ["appr
   ["tet-message", t("Messages from Tet", "Wiadomości od Teta")], ["tet-card", t("Tet’s cards", "Karty Teta")],
   ["tet-reminder", t("Reminders", "Przypomnienia")]];
 export const noticeDefault = kind => kind !== "finished";
+
+// The home describes an event without its content in English. Translate that where the notification is shown.
+const plainNotices = {
+  "Waiting for your answer.": "Czeka na Twoją odpowiedź.",
+  "Approval needed.": "Potrzebna jest Twoja zgoda.",
+  "The agent run failed.": "Przebieg agenta się nie udał.",
+  "The agent finished.": "Agent skończył pracę.",
+};
+export const noticeText = (body, t) => t(body, plainNotices[body] ?? body);
 
 // `rows` always lists everything current, so each notice counts once and only if it came up after `since`.
 // Tet's messages that arrive together after a break end with the newest one.
@@ -118,14 +127,14 @@ export function draftPreview(box) {
 
 // Both conversation pickers rebuild their rows on catalog changes. Keep the receipt
 // for a decision made in this list until the person leaves the waiting filter.
-export function waitingAction(action, link, el, t, decide, selected, report) {
+export function waitingAction(action, link, el, t, decide, selected, report, locale) {
   const box = el("div", "integration-row", link);
   const info = el("div", "integration-details");
   const controls = el("div", action.input || action.always ? "integration-buttons choices" : "integration-buttons");
   controls.setAttribute("role", "status");
   box.append(info, controls);
   function render(row) {
-    const { name, title, status, label, details, expiry, result, source, buttons, draft } = describeAction(row, t);
+    const { name, title, status, label, details, expiry, result, source, buttons, draft } = describeAction(row, t, locale);
     if (draft) {
       const body = el("div", "mail-clipped", draft.body);
       if (draft.htmlText) body.append("\n\n", el("strong", "", draft.note), "\n", draft.htmlText);
@@ -162,4 +171,77 @@ export function waitingAction(action, link, el, t, decide, selected, report) {
   }
   render(action);
   return box;
+}
+
+// Variant 2a: Spaces with at least two unpinned open threads get headings in catalog order;
+// single-thread Spaces follow below a separator with inline names. Hidden Spaces stay unlabelled.
+export function groupOpenThreads(rows, spaces = [], {
+  spaceOf = row => row.spaceId,
+  waitingOf = row => !!row.waiting,
+  pinnedOf = row => !!row.pinned,
+} = {}) {
+  const topSpaces = spaces.filter(s => !s.parentId);
+  const allById = new Map(spaces.map(s => [s.id, s]));
+  const topById = new Map(topSpaces.map(s => [s.id, s]));
+  const fallback = topById.has("personal") ? "personal" : topSpaces[0]?.id;
+  const waitingFirst = list => [...list].sort((a, b) => (waitingOf(b) ? 1 : 0) - (waitingOf(a) ? 1 : 0));
+  const pinned = [], unpinned = [], spaceOfRow = new Map(), activeSpaceIds = new Set();
+  for (const row of rows) {
+    let space = null;
+    if (topSpaces.length) {
+      const rawId = spaceOf(row);
+      if (rawId !== null) {
+        const raw = allById.get(rawId);
+        const target = topById.get(raw?.parentId || rawId) || (fallback && topById.get(fallback)) || null;
+        if (target && target.visibleToOthers !== false) space = target;
+      }
+    }
+    spaceOfRow.set(row, space);
+    if (space) activeSpaceIds.add(space.id);
+    (pinnedOf(row) ? pinned : unpinned).push(row);
+  }
+  const multiSpace = topSpaces.length > 1 && activeSpaceIds.size > 1;
+  const showPinnedSpace = row => {
+    const space = spaceOfRow.get(row);
+    return !!space && (multiSpace || (topSpaces.length > 1 && space.id !== "personal"));
+  };
+  if (!topSpaces.length || activeSpaceIds.size <= 1) {
+    return {
+      topSpaces, pinned, groups: [], singles: waitingFirst(unpinned), spaceOfRow, showPinnedSpace, multiSpace,
+      showSingleSpace: topSpaces.length > 1 && activeSpaceIds.size === 1 && !activeSpaceIds.has("personal"),
+    };
+  }
+  const buckets = new Map(), hidden = [];
+  for (const row of unpinned) {
+    const space = spaceOfRow.get(row);
+    if (!space) { hidden.push(row); continue; }
+    const list = buckets.get(space.id);
+    if (list) list.push(row);
+    else buckets.set(space.id, [row]);
+  }
+  const openSpaces = topSpaces.filter(s => (buckets.get(s.id)?.length ?? 0) > 0);
+  const groups = openSpaces.filter(s => buckets.get(s.id).length >= 2)
+    .map(space => ({ space, rows: waitingFirst(buckets.get(space.id)) }));
+  const singles = waitingFirst([
+    ...openSpaces.filter(s => buckets.get(s.id).length === 1).flatMap(s => buckets.get(s.id)),
+    ...hidden,
+  ]);
+  return { topSpaces, pinned, groups, singles, spaceOfRow, showPinnedSpace, showSingleSpace: true, multiSpace };
+}
+
+export function spaceFoldSummary(rows, waitingOf, t) {
+  const waiting = rows.filter(waitingOf).length;
+  return { waiting, text: waiting ? t(waiting + " waiting", "czeka " + waiting) : String(rows.length) };
+}
+
+export const workingMoveNote = t => t("Wait for the thread to finish before moving it.", "Poczekaj, aż wątek skończy pracę, zanim go przeniesiesz.");
+export const tetOfflineMoveNote = t => t("Tet must be online to move a thread.", "Tet musi być online, żeby przenieść wątek.");
+export const isWorkingMoveError = error => error?.status === 409 && /finish before moving|not ready to move/i.test(error.message || "");
+
+// What a move changes about access. Dropping a thread on a Space is the choice, so without changes there is nothing to ask.
+export function moveReviewLines({ readers = [], unavailable = [] } = {}, t) {
+  return [
+    readers.length && readers.join(", ") + t(" will be able to find the full history, including quotes.", " — dostęp do pełnej historii wraz z cytatami."),
+    unavailable.length && t("No longer available here: ", "Tu nie będą już dostępne: ") + unavailable.join(", "),
+  ].filter(Boolean);
 }

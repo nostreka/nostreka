@@ -170,7 +170,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
   const disabled = blocked || state.lost || choosing || !!adding || state.loading || (!steer && ((busy && !canQueue) || unavailable));
   const hasContext = !!(draft.reply || draft.quote || files.length || (draft.source && include));
   const empty = !draft.text.trim() && !hasContext;
-  const problem = fileError(files, web) || (draft.text.length > 120000 && "Shorten your message to 120,000 characters.");
+  const problem = fileError(files, web) || (draft.text.length > 120000 && t("Shorten your message to 120,000 characters.", "Skróć wiadomość do 120 000 znaków."));
   const focus = useCallback(() => prompt.current?.focus(), []);
   const pending = useRef(null);
   // Only errors marked `offline` are out of date once the connection returns. An unknown outcome still needs checking.

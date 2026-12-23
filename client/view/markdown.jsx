@@ -39,9 +39,9 @@ function MissingFile({ position, links, close }) {
 
 export async function imageSource(position) {
   const entry = await request("spaceFilesStat", { path: position.name });
-  if (entry.dataless || entry.size > 16 * 1024 * 1024) throw new Error("Image unavailable.");
+  if (entry.dataless || entry.size > 16 * 1024 * 1024) throw new Error(t("Image unavailable.", "Obraz niedostępny."));
   const { mime, base64 } = await request("spaceFilesRead", { path: position.name, asBase64: true });
-  if (!mime.startsWith("image/")) throw new Error("Invalid image.");
+  if (!mime.startsWith("image/")) throw new Error(t("Invalid image.", "Nieprawidłowy obraz."));
   return "data:" + mime + ";base64," + base64;
 }
 

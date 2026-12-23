@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-import { button, el, t } from "./ui.js";
+import { button, el, locale, t } from "./ui.js";
 import { collectLimits, usageRange, usageTotals } from "./usage-data.js";
 
-const locale = t("en", "pl");
 const row = (...nodes) => el("div", "usage-row", ...nodes);
 const note = text => el("small", "muted", text);
 const heading = text => el("h2", "", text);

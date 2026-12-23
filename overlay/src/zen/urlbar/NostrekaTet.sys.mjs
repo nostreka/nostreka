@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { matchesShortcut, shortcutTooltip } from "./NostrekaShortcuts.sys.mjs";
+import { polish as pl } from "./NostrekaLanguage.sys.mjs";
 import { Tet } from "./NostrekaTetAvatar.sys.mjs";
 
 const topics = new Map([
@@ -23,10 +24,9 @@ export function createTetBrowser(doc, label) {
   return browser;
 }
 
-export function installTet(win, button, { locale, created, removed, opened, currentTab, focusFull, closeBar }) {
+export function installTet(win, button, { created, removed, opened, currentTab, focusFull, closeBar }) {
   const doc = win.document;
   const area = doc.getElementById("zen-tabbox-wrapper");
-  const pl = /^pl\b|-PL$/i.test(locale);
   const face = button.querySelector(".avatar");
   const say = button.querySelector(".say");
   const toolbox = button.closest("#navigator-toolbox") ?? button;

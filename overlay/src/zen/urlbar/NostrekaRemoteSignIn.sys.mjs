@@ -7,6 +7,7 @@
 // but its document comes from here and nothing goes to the network. The result
 // travels to the remote page outside of the thread's view.
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
+import { polish as pl, t } from "./NostrekaLanguage.sys.mjs";
 
 ChromeUtils.registerWindowActor("NostrekaRemoteSignIn", {
   parent: { esModuleURI: "resource:///modules/NostrekaRemoteSignIn.sys.mjs" },
@@ -18,8 +19,6 @@ ChromeUtils.registerWindowActor("NostrekaRemoteSignIn", {
 // Only this module talks to the actor, and only in a tab it opened itself.
 export class NostrekaRemoteSignInParent extends JSWindowActorParent {}
 
-const pl = /^pl\b/i.test(Services.locale.requestedLocale) || /-PL$/i.test(Services.locale.regionalPrefsLocales[0]);
-const t = (en, polish) => pl ? polish : en;
 // No service worker, cache or cookie of the person's own tabs takes part. The
 // number belongs to no container that Firefox or the person can create.
 const container = 0x7ffffe00;

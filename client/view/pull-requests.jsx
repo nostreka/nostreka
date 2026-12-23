@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useId, useRef, useState } from "react";
 import { GitPullRequest, RefreshCw, SquareArrowOutUpRight } from "lucide-react";
-import { request, run, t } from "./ui.js";
+import { locale, request, run, t } from "./ui.js";
 
 function status(pr) {
   const state = pr.state === "merged" ? t("Merged", "Scalony") : pr.state === "closed" ? t("Closed", "Zamknięty") :
@@ -48,8 +48,8 @@ export function PullRequests({ state: { threadId, pullRequests } }) {
         <span className="row"><b className="truncate">{pr.repository} #{pr.number}</b><SquareArrowOutUpRight /></span>
         {pr.title && <span className="truncate">{pr.title}</span>}
         <span className="row"><strong>{status(pr)}</strong>
-          <time title={pr.readAt ? new Date(pr.readAt).toLocaleString() : undefined}>
-            {pr.readAt ? t("Read ", "Odczyt ") + new Date(pr.readAt).toLocaleTimeString() : t("Not read yet", "Brak odczytu")}
+          <time title={pr.readAt ? new Date(pr.readAt).toLocaleString(locale) : undefined}>
+            {pr.readAt ? t("Read ", "Odczyt ") + new Date(pr.readAt).toLocaleTimeString(locale) : t("Not read yet", "Brak odczytu")}
           </time></span>
       </button>)}
     </div>

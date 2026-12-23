@@ -6,6 +6,7 @@ import { PrivateBrowsingUtils } from "resource://gre/modules/PrivateBrowsingUtil
 import { ContextualIdentityService } from "moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs";
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import { activeBrowserRun, browserThread, startBrowserAccess } from "./Nostreka.sys.mjs";
+import { polish as pl } from "./NostrekaLanguage.sys.mjs";
 import { host, allHosts, hostFor, broker } from "./NostrekaHost.sys.mjs";
 import { devServerURI, isDevServerURI, releaseDevServer } from "./NostrekaDevServer.sys.mjs";
 import { diagnose, supportsDiagnostic } from "./NostrekaDiagnostics.sys.mjs";
@@ -50,7 +51,6 @@ function revokePending({ owner, threadId, runId }) {
 
 const requestByTab = new WeakMap();
 const byTab = new WeakMap();
-const pl = /^pl\b/i.test(Services.locale.requestedLocale) || /-PL$/i.test(Services.locale.regionalPrefsLocales[0]);
 const containersPref = "nostreka.agentContainers";
 const containers = new Set(Services.prefs.getStringPref(containersPref, "").split(",")
   .map(Number).filter(id => Number.isSafeInteger(id) && id > 0));
@@ -1297,7 +1297,7 @@ function sharingMenu(win, pickThread) {
   stop.id = "nostreka-stop-sharing";
   const visible = (parent, children) => !parent.hasAttribute("nostreka-folded") &&
     children.some(p => !p.tab.hasAttribute("nostreka-collapsed"));
-  const collapse = action(context, "Hide agent tabs", () => {
+  const collapse = action(context, pl ? "Ukryj karty agenta" : "Hide agent tabs", () => {
     const parent = win.TabContextMenu.contextTab;
     const group = childrenOf(parent);
     const hide = visible(parent, group);

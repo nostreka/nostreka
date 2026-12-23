@@ -86,7 +86,7 @@ test("Space conflict banner keeps cloud placeholders and backup copies unopened"
       replaceChildren(...items) { this.children = items; },
       toString() { return this.children.join(" "); } };
   }
-  globalThis.document = { createElement: node, createElementNS: node, documentElement: {} };
+  globalThis.document = { createElement: node, createElementNS: node, documentElement: { dataset: {} } };
   globalThis.window = new EventTarget();
   t.after(() => { delete globalThis.window; delete globalThis.document; });
   const calls = [];

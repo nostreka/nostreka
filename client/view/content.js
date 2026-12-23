@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
-import { button, confirm, date, dialog, el, field, icon, notice, request, tool } from "./ui.js";
+import { button, confirm, date, dialog, el, field, icon, notice, request, t, tool } from "./ui.js";
 
 export function saved(item) {
-  const open = button("Open", () => request("openSaved", { id: item.id }));
-  const undo = button("Undo", async () => {
+  const open = button(t("Open", "Otwórz"), () => request("openSaved", { id: item.id }));
+  const undo = button(t("Undo", "Cofnij"), async () => {
     await request("undoSave", { id: item.id, revisionId: item.revisionId });
-    notice("Save undone");
+    notice(t("Save undone", "Cofnięto zapis"));
   });
-  notice("Saved “" + item.title + "”", open, undo);
+  notice(t("Saved “", "Zapisano „") + item.title + "”", open, undo);
 }
 
 export function note(text = "", ref) {
-  const title = field("Note title");
-  const content = field("Note", true, text);
+  const title = field(t("Note title", "Tytuł notatki"));
+  const content = field(t("Note", "Notatka"), true, text);
   content.rows = 7;
-  confirm("Save a note", [title, content], "Save note", async () => {
-    if (!title.value.trim() || !content.value.trim()) throw new Error("Enter a title and a note.");
+  confirm(t("Save a note", "Zapisz notatkę"), [title, content], t("Save note", "Zapisz"), async () => {
+    if (!title.value.trim() || !content.value.trim()) throw new Error(t("Enter a title and a note.", "Wpisz tytuł i treść notatki."));
     saved(await request("saveNote", { title: title.value.trim(), text: content.value, ref }));
   });
 }
@@ -27,8 +27,8 @@ export function fileLabel(file) {
 export function saveVersion(file, ref, messages) {
   const statements = messages.filter(m => m.role === "user" && m.text).reverse();
   const select = el("select");
-  select.ariaLabel = "Keep a message with this version";
-  select.add(new Option("File only"));
+  select.ariaLabel = t("Keep a message with this version", "Zachowaj wiadomość razem z tą wersją");
+  select.add(new Option(t("File only", "Sam plik")));
   for (const message of statements) {
     select.add(new Option(date(message.createdAt) + " · " + message.text.slice(0, 80)));
   }
@@ -41,7 +41,7 @@ export function saveVersion(file, ref, messages) {
   });
   const fields = [el("p", "", fileLabel(file))];
   if (statements.length) fields.push(el("label", "stack", select.ariaLabel, select), quote);
-  confirm("Save this version to Files", fields, "Save", async () => {
+  confirm(t("Save this version to Files", "Zapisz tę wersję w Plikach"), fields, t("Save", "Zapisz"), async () => {
     saved(await request("saveFile", { ref, statement: selected()?.ref }));
   });
 }
@@ -51,9 +51,9 @@ export function files(items, parent, getMessages) {
     const ref = file.ref || { ...parent, fileId: file.id };
     const open = button(fileLabel(file), () => request("openFile", { ref }), "file grow", "file");
     open.disabled = !!file.missing;
-    if (file.missing) open.append(" · Unavailable");
+    if (file.missing) open.append(t(" · Unavailable", " · Niedostępny"));
     else open.append(icon("open"));
-    const save = getMessages && !file.missing && tool("Save this version to Files", "bookmark",
+    const save = getMessages && !file.missing && tool(t("Save this version to Files", "Zapisz tę wersję w Plikach"), "bookmark",
       () => saveVersion(file, ref, getMessages()));
     return el("div", "row attachment", open, save);
   });
@@ -67,12 +67,12 @@ export function result(hit) {
 }
 
 const reactions = [
-  ["👍", "I agree. This works for me."],
-  ["👎", "Let's skip this direction."],
-  ["❤️", "I love this idea."],
-  ["👀", "I've seen this and I'm looking into it."],
-  ["🤔", "I have doubts."],
-  ["😂", "That made me laugh."],
+  ["👍", t("I agree. This works for me.", "Zgoda. Pasuje mi to.")],
+  ["👎", t("Let's skip this direction.", "Odpuśćmy ten kierunek.")],
+  ["❤️", t("I love this idea.", "Świetny pomysł.")],
+  ["👀", t("I've seen this and I'm looking into it.", "Widzę to i sprawdzam.")],
+  ["🤔", t("I have doubts.", "Mam wątpliwości.")],
+  ["😂", t("That made me laugh.", "Rozbawiło mnie to.")],
 ];
 
 export function react(message) {
@@ -86,32 +86,35 @@ export function react(message) {
     choice.ariaPressed = String(selected);
     return choice;
   });
-  const box = dialog("React to this message", el("div", "choices", ...choices),
-    el("small", "", "Reactions give feedback. Approvals require a separate reply."));
+  const box = dialog(t("React to this message", "Zareaguj na tę wiadomość"), el("div", "choices", ...choices),
+    el("small", "", t("Reactions give feedback. Approvals require a separate reply.", "Reakcja to tylko opinia. Zgoda wymaga osobnej odpowiedzi.")));
 }
 
 export function addWatch(state, message) {
   const feed = el("select");
-  feed.ariaLabel = "Release feed";
+  feed.ariaLabel = t("Release feed", "Źródło wydań");
   for (const source of state.feeds) feed.add(new Option(source.name, source.id));
-  const reminder = field("Reminder text", true);
+  const reminder = field(t("Reminder text", "Treść przypomnienia"), true);
   reminder.rows = 4;
-  const details = el("small", "", "Tet checks recent GitHub releases. It may miss older drafts or prereleases that become stable outside that list.");
+  const details = el("small", "", t("Tet checks recent GitHub releases. It may miss older drafts or prereleases that become stable outside that list.", "Tet sprawdza ostatnie wydania na GitHubie. Może pominąć starszy szkic lub wersję wstępną, która stanie się stabilna poza tą listą."));
   function fill() {
     const source = state.feeds[feed.selectedIndex];
     details.hidden = !source.github;
-    const kind = source.github ? "stable GitHub release" : "public release";
-    reminder.value = `Bring me back to this message when the next ${kind} of ${source.name} ships.`;
+    reminder.value = source.github
+      ? t(`Bring me back to this message when the next stable GitHub release of ${source.name} ships.`,
+        `Wróć ze mną do tej wiadomości, gdy na GitHubie wyjdzie następne stabilne wydanie ${source.name}.`)
+      : t(`Bring me back to this message when the next public release of ${source.name} ships.`,
+        `Wróć ze mną do tej wiadomości, gdy wyjdzie następne publiczne wydanie ${source.name}.`);
   }
   feed.addEventListener("change", fill);
   fill();
-  confirm("Watch the next release", [
+  confirm(t("Watch the next release", "Obserwuj następne wydanie"), [
     el("p", "snippet", message.text), feed, reminder, details,
-    el("p", "", "You’ll get a reminder in your conversation with Tet, with a link to this message. If Tet’s computer sleeps, checks resume when it wakes."),
-  ], "Start watching", async () => {
-    if (!reminder.value.trim()) throw new Error("Enter the reminder text.");
+    el("p", "", t("You’ll get a reminder in your conversation with Tet, with a link to this message. If Tet’s computer sleeps, checks resume when it wakes.", "Przypomnienie z linkiem do tej wiadomości dostaniesz w rozmowie z Tetem. Gdy komputer Teta śpi, sprawdzanie wraca po wybudzeniu.")),
+  ], t("Start watching", "Obserwuj"), async () => {
+    if (!reminder.value.trim()) throw new Error(t("Enter the reminder text.", "Wpisz treść przypomnienia."));
     const watch = await request("watch", { ref: message.ref, feedId: feed.value, agreement: reminder.value, confirmed: true });
-    notice("Watching for the next release. " + watch.timing,
-      button("Watches", () => request("openSpaces", { spaceId: state.spaceId, section: "watches" })));
+    notice(t("Watching for the next release. ", "Tet obserwuje następne wydanie. ") + watch.timing,
+      button(t("Watches", "Obserwowane"), () => request("openSpaces", { spaceId: state.spaceId, section: "watches" })));
   });
 }

@@ -11,9 +11,7 @@ const groupsModule = "chrome://browser/content/nostreka/preferences-groups.mjs";
 const icons = "chrome://browser/skin/zen-icons/";
 const tetIcon = "chrome://browser/content/zen-images/tet-small.svg";
 
-// Our strings exist in both languages although the browser ships only English.
-const language = /^pl\b|-PL$/i.test(navigator.language) ? "pl" : "en";
-document.l10n.addResourceIds([`browser/nostreka-settings-${language}.ftl`]);
+document.l10n.addResourceIds(["browser/nostreka-settings.ftl"]);
 
 // Firefox's groups in the shape every section has: a heading above one card of rows, with a switch for each yes or no.
 // settings.css draws the card. A group that draws its own stays as it is. Only the list of sections has icons.
@@ -46,7 +44,7 @@ SettingGroupManager.get = id => {
 const browserPanes = {
   general: {
     l10nId: "nostreka-general-section", iconSrc: icons + "settings.svg", module: groupsModule,
-    groupIds: ["nostrekaDefaultBrowser", "startupHome", "homepage", "browserLanguage", "websiteLanguage", "translations",
+    groupIds: ["nostrekaDefaultBrowser", "startupHome", "homepage", "nostrekaLanguage", "websiteLanguage", "translations",
       "spellCheck", "downloads", "applications", "importBrowserData", "profiles", "backup", "updates"],
   },
   appearance: {

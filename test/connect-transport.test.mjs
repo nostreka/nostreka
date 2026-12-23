@@ -330,7 +330,7 @@ test("remote scopes signed assets, uploads and bounded project and diff requests
 const browserWindow = new EventTarget();
 async function guidanceBrowser(t) {
   globalThis.window = browserWindow;
-  globalThis.document = { documentElement: {} };
+  globalThis.document = { documentElement: { dataset: {} } };
   const storage = globalThis.sessionStorage = {
     getItem(key) { return this[key]; },
     setItem(key, value) { this[key] = value; },

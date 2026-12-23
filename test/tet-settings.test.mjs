@@ -23,7 +23,7 @@ function element(tag) {
 test("Tet's settings say when the home is away, silent, too old or did not save", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   globalThis.window = new EventTarget();
-  globalThis.document = { body: {}, createElement: element, createElementNS: (_, tag) => element(tag) };
+  globalThis.document = { body: {}, documentElement: { dataset: {} }, createElement: element, createElementNS: (_, tag) => element(tag) };
   t.after(() => { delete globalThis.window; delete globalThis.document; });
   const { tetSettings } = await import("../client/view/tet-settings.js");
   // In the desktop's Settings, errors come from the browser's own global.

@@ -72,10 +72,6 @@ const ALLOWED_ROUTES = [
   { methods: ["GET"], pattern: /^\/api\/v1\/(?:issues|ready|digest|audit\/closes|events)$/ },
   { methods: ["GET"], pattern: /^\/api\/v1\/issues\/[^/]+$/ },
   { methods: ["GET", "HEAD"], pattern: /^\/api\/v1\/events\/stream$/ },
-  { methods: ["GET", "POST"], pattern: /^\/api\/v1\/metaprojects$/ },
-  { methods: ["GET", "PATCH", "DELETE"], pattern: /^\/api\/v1\/metaprojects\/[^/]+$/ },
-  { methods: ["POST", "DELETE"], pattern: /^\/api\/v1\/metaprojects\/[^/]+\/members$/ },
-  { methods: ["GET"], pattern: /^\/api\/v1\/metaprojects\/[^/]+\/issues$/ },
 ];
 
 function secretForms(secret) {

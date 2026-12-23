@@ -1,0 +1,363 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { runInNewContext } from "node:vm";
+import { groupOpenThreads, isWorkingMoveError, moveReviewLines, spaceFoldSummary, tetOfflineMoveNote, waitingCount, workingMoveNote } from "../client/view/integration.js";
+import { threadNavigation } from "../build/seszat/web/host.mjs";
+
+// Catches wrong heading thresholds, project rows shown as Spaces, lost catalog order, leaked hidden Spaces, or broken pinned/waiting/unknown placement.
+test("groups open threads by Space with variant 2a rules and ignores projects and hidden Spaces", () => {
+  const spaces = [
+    { id: "nostreka", name: "Nostreka" },
+    { id: "kata-app", name: "App Project", parentId: "nostreka" },
+    { id: "infra", name: "Infra" },
+    { id: "personal", name: "Personal" },
+    { id: "home", name: "Home" },
+    { id: "client", name: "Secret Client", visibleToOthers: false },
+  ];
+
+  // Missing catalog: never flash headings or inline Space names.
+  const pending = groupOpenThreads([
+    { threadId: "a", spaceId: "nostreka" },
+    { threadId: "b", spaceId: "nostreka", waiting: true },
+  ], []);
+  assert.deepEqual(pending.groups, []);
+  assert.equal(pending.showSingleSpace, false);
+  assert.deepEqual(pending.singles.map(r => r.threadId), ["b", "a"]);
+
+  // One Space in use (Personal or filtered to one non-Personal Space): no headings.
+  const oneSpace = groupOpenThreads([
+    { threadId: "a", spaceId: "personal" },
+    { threadId: "b", spaceId: "personal", waiting: true },
+  ], spaces);
+  assert.deepEqual(oneSpace.groups, []);
+  assert.equal(oneSpace.showSingleSpace, false);
+  assert.deepEqual(oneSpace.singles.map(r => r.threadId), ["b", "a"]);
+
+  const filteredOne = groupOpenThreads([
+    { threadId: "n1", spaceId: "nostreka" },
+    { threadId: "n2", spaceId: "nostreka", waiting: true },
+  ], spaces);
+  assert.deepEqual(filteredOne.groups, []);
+  assert.equal(filteredOne.showSingleSpace, true);
+  assert.deepEqual(filteredOne.singles.map(r => r.threadId), ["n2", "n1"]);
+
+  // Multiple Spaces: >= 2 threads get headings in catalog order, project maps to its Space,
+  // unknown/missing maps to Personal, hidden Space stays unlabelled with no heading, pinned stays on top, waiting comes first.
+  const rows = [
+    { threadId: "pin", spaceId: "infra", pinned: true },
+    { threadId: "n1", spaceId: "nostreka" },
+    { threadId: "n2", spaceId: "kata-app", waiting: true },
+    { threadId: "i1", spaceId: "infra" },
+    { threadId: "h1", spaceId: "home", waiting: true },
+    { threadId: "u1", spaceId: "unknown-space" },
+    { threadId: "m1" },
+    { threadId: "c1", spaceId: "client" },
+    { threadId: "c2", spaceId: "client" },
+  ];
+  const multi = groupOpenThreads(rows, spaces);
+  assert.deepEqual(multi.pinned.map(r => r.threadId), ["pin"]);
+  assert.equal(multi.showPinnedSpace(multi.pinned[0]), true);
+  assert.deepEqual(multi.groups.map(g => [g.space.id, g.rows.map(r => r.threadId)]), [
+    ["nostreka", ["n2", "n1"]],
+    ["personal", ["u1", "m1"]],
+  ]);
+  assert.deepEqual(multi.singles.map(r => [r.threadId, multi.spaceOfRow.get(r)?.id ?? null]), [
+    ["h1", "home"],
+    ["i1", "infra"],
+    ["c1", null],
+    ["c2", null],
+  ]);
+  assert.equal(multi.showSingleSpace, true);
+});
+
+// Catches threadNavigation dropping pinned or settled flags needed to keep pinned threads on top and settled threads out of open Space groups.
+test("threadNavigation preserves pinned and settled flags for open-thread Space grouping", () => {
+  const hosts = new Map([["h1", {
+    environmentId: "h1",
+    name: "Laptop",
+    ready: true,
+    projects: [],
+    threads: new Map([
+      ["t-pin", { id: "t-pin", title: "Pinned", pinned: true, lastMessageAt: "2026-12-23T10:00:00Z" }],
+      ["t-open", { id: "t-open", title: "Open", lastMessageAt: "2026-12-23T11:00:00Z" }],
+      ["t-settled", { id: "t-settled", title: "Settled", settledAt: "2026-12-23T09:00:00Z", lastMessageAt: "2026-12-23T09:00:00Z" }],
+    ]),
+  }]]);
+  const catalog = {
+    spaces: [{ id: "personal", name: "Personal" }],
+    threadSpaces: {
+      '["h1","t-pin"]': "personal",
+      '["h1","t-open"]': "personal",
+      '["h1","t-settled"]': "personal",
+    },
+  };
+  const nav = threadNavigation(hosts, "h1", catalog, true);
+  const byId = new Map(nav.threads.map(row => [row.threadId, row]));
+  assert.equal(byId.get("t-pin").pinned, true);
+  assert.equal(byId.get("t-open").pinned, undefined);
+  assert.equal(byId.get("t-open").settled, undefined);
+  assert.equal(byId.get("t-settled").settled, true);
+});
+
+// Catches an ordinary tab keeping nostreka-space-hidden after dissolving a folded split view,
+// and TabSelect running layout or updateClear twice on normal tab switches.
+test("dissolving a folded split clears hidden pages and TabSelect skips unnecessary layouts", () => {
+  const src = readFileSync(new URL("../overlay/src/zen/urlbar/NostrekaConversations.sys.mjs", import.meta.url), "utf8")
+    .replace(/^import [\s\S]*?;$/gm, "").replace(/^export /gm, "");
+  const { installConversations } = runInNewContext(src + "\n({ installConversations })", {
+    pl: false, t: en => en, groupOpenThreads, spaceFoldSummary, waitingCount, waitingAction() {}, matchesShortcut: () => false, shortcutTooltip() {},
+  });
+
+  function mkEl(tag, cls = "") {
+    const attrs = new Map(), styles = new Map(), listeners = new Map(), classes = new Set(cls ? cls.split(/\s+/) : []);
+    const node = {
+      tagName: tag.toUpperCase(), id: "", dataset: {}, hidden: false, children: [], parentElement: null,
+      get firstElementChild() { return this.children[0] ?? null; },
+      get nextElementSibling() { const a = this.parentElement?.children; return a ? a[a.indexOf(this) + 1] ?? null : null; },
+      get previousElementSibling() { const a = this.parentElement?.children; return a ? a[a.indexOf(this) - 1] ?? null : null; },
+      get className() { return [...classes].join(" "); },
+      set className(v) { classes.clear(); for (const c of String(v).split(/\s+/).filter(Boolean)) classes.add(c); },
+      classList: {
+        add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c),
+        toggle: (c, on) => on === undefined ? (classes.has(c) ? (classes.delete(c), false) : (classes.add(c), true)) : (on ? classes.add(c) : classes.delete(c), !!on),
+      },
+      style: {
+        setProperty: (k, v) => styles.set(k, String(v)), getPropertyValue: k => styles.get(k) || "",
+        removeProperty: k => styles.delete(k),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)), getAttribute: k => attrs.get(k) ?? null,
+      hasAttribute: k => attrs.has(k), removeAttribute: k => attrs.delete(k),
+      toggleAttribute: (k, on) => on ? attrs.set(k, "") : attrs.delete(k),
+      addEventListener(t, fn) { (listeners.get(t) ?? listeners.set(t, []).get(t)).push(fn); },
+      dispatch(t, ev = {}) { for (const fn of listeners.get(t) ?? []) fn({ target: node, stopPropagation() {}, preventDefault() {}, ...ev }); },
+      click() { this.dispatch("click"); },
+      append(...items) { for (const it of items) if (it && typeof it === "object") { it.remove?.(); it.parentElement = node; node.children.push(it); } },
+      prepend(...items) { for (const it of items.reverse()) if (it && typeof it === "object") { it.remove?.(); it.parentElement = node; node.children.unshift(it); } },
+      replaceChildren(...items) { for (const c of [...node.children]) c.parentElement = null; node.children.length = 0; node.append(...items); },
+      before(other) { other.remove?.(); const a = node.parentElement.children; other.parentElement = node.parentElement; a.splice(a.indexOf(node), 0, other); },
+      after(other) { other.remove?.(); const a = node.parentElement.children; other.parentElement = node.parentElement; a.splice(a.indexOf(node) + 1, 0, other); },
+      remove() { const a = node.parentElement?.children; if (a) { const i = a.indexOf(node); if (i >= 0) a.splice(i, 1); } node.parentElement = null; },
+      matches(sel) {
+        if (sel.includes("tab-group[split-view-group]")) return node.tagName === "TAB-GROUP" && attrs.has("split-view-group");
+        if (sel.includes(".tabbrowser-tab")) return classes.has("tabbrowser-tab");
+        return false;
+      },
+      closest(sel) {
+        for (let cur = node; cur; cur = cur.parentElement) if (cur.matches(sel)) return cur;
+        return null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = el => {
+          for (const c of el.children) {
+            if (sel === "[nostreka-space-hidden]" ? c.hasAttribute("nostreka-space-hidden") :
+              sel.includes("[nostreka-offline-host]") ? c.hasAttribute("nostreka-offline-host") :
+              sel.includes(".tabbrowser-tab") ? c.classList.contains("tabbrowser-tab") && !c.hasAttribute("hidden") && !c.hasAttribute("closing") :
+              false) out.push(c);
+            walk(c);
+          }
+        };
+        walk(node);
+        return out;
+      },
+      querySelector(sel) {
+        if (sel === "#tabbrowser-arrowscrollbox-periphery") return node.children.find(c => c.id === "tabbrowser-arrowscrollbox-periphery") ?? null;
+        return null;
+      },
+      getBoundingClientRect: () => ({ top: 0 }),
+    };
+    return node;
+  }
+
+  const root = mkEl("box"), strip = mkEl("vbox"), periphery = mkEl("vbox"), pinned = mkEl("vbox"), area = mkEl("box");
+  periphery.id = "tabbrowser-arrowscrollbox-periphery";
+  strip.append(periphery);
+  root.append(strip);
+
+  const mkTab = (spaceId, isThread = true) => {
+    const tab = mkEl("tab", "tabbrowser-tab");
+    if (isThread) tab.setAttribute("nostreka-thread", "");
+    tab._space = spaceId;
+    return tab;
+  };
+  const split = mkEl("tab-group");
+  split.setAttribute("split-view-group", "");
+  const t1 = mkTab("nostreka"), pageTab = mkTab(null, false), t2 = mkTab("nostreka"), p1 = mkTab("personal");
+  split.append(t1, pageTab);
+  strip.append(split, t2, p1);
+
+  const winListeners = new Map(), observers = [];
+  let invalidated = 0, groupLookups = 0, clearChecks = 0, activeSpace = null;
+  const spaces = [{ id: "nostreka", name: "Nostreka" }, { id: "personal", name: "Personal" }];
+  const win = {
+    document: {
+      documentElement: mkEl("window"),
+      getElementById: id => id === "zen-tabbox-wrapper" ? area : null,
+      createElementNS: (_, tag) => mkEl(tag),
+    },
+    gZenWorkspaces: {
+      activeWorkspaceElement: { tabsContainer: strip },
+      pinnedTabsContainer: pinned,
+      closableTabs: [],
+      addChangeListeners() {}, removeChangeListeners() {},
+    },
+    gBrowser: {
+      tabContainer: { addEventListener() {}, _invalidateCachedVisibleTabs() { invalidated++; }, tabDragAndDrop: { clearDragOverVisuals() {} } },
+    },
+    MutationObserver: class { constructor(cb) { observers.push(cb); } observe() {} disconnect() {} },
+    addEventListener(t, fn) { (winListeners.get(t) ?? winListeners.set(t, []).get(t)).push(fn); },
+    setTimeout: () => 1, clearTimeout() {},
+  };
+
+  installConversations(win, {
+    locale: "en", parentOf: () => null, expand() {},
+    canClearThread: () => { clearChecks++; return false; }, clearThread() {},
+    hasHome: () => true, openSpaces() {}, openSpace() {}, space: () => "personal", shortcutSpace: () => null,
+    spaces: () => spaces, groupSpaces: () => { groupLookups++; return spaces; },
+    spaceOfTab: tab => tab._space, selectedSpaceMode: () => activeSpace,
+    entries: () => [], sources: () => ({}), selected: () => ({}), waitingRows: () => ({ rows: [] }),
+    decide() {}, wake() {}, search() {}, similar() {}, create() {}, stop() {}, onError() {},
+  });
+
+  // Fold Nostreka (contains split view of t1 + ordinary pageTab, plus t2).
+  const groupsBox = root.children.find(c => c.id === "nostreka-space-groups");
+  const head = groupsBox.children.find(c => c.dataset.spaceId === "nostreka");
+  head.children[0].click(); // .fold button
+  assert.equal(split.hasAttribute("nostreka-space-hidden"), true);
+  assert.equal(t1.hasAttribute("nostreka-space-hidden"), true);
+  assert.equal(pageTab.hasAttribute("nostreka-space-hidden"), true);
+
+  // Dissolve split while Nostreka stays folded: ordinary pageTab must NOT stay hidden.
+  split.remove();
+  strip.append(t1, pageTab);
+  observers[0]([{ target: strip }]);
+  assert.equal(t1.hasAttribute("nostreka-space-hidden"), true, "folded thread stays hidden");
+  assert.equal(pageTab.hasAttribute("nostreka-space-hidden"), false, "ordinary tab loses stale hidden attr");
+
+  // Splitting them again while Nostreka stays folded hides both.
+  t1.remove(); pageTab.remove();
+  split.append(t1, pageTab);
+  strip.prepend(split);
+  observers[0]([{ target: strip }]);
+  assert.deepEqual([split, t1, pageTab].map(tab => tab.hasAttribute("nostreka-space-hidden")), [true, true, true]);
+  split.remove();
+  strip.append(t1, pageTab);
+  observers[0]([{ target: strip }]);
+
+  // TabSelect between two visible tabs: updateClear runs once (not twice), layout is skipped, heading active updates.
+  groupLookups = 0; clearChecks = 0; invalidated = 0;
+  activeSpace = "nostreka";
+  for (const fn of winListeners.get("TabSelect") ?? []) fn({ target: p1, detail: { previousTab: pageTab } });
+  assert.equal(groupLookups, 0, "normal TabSelect must not re-run layout");
+  assert.equal(clearChecks, 3, "updateClear checks the 3 ordered thread tabs once, not twice");
+  assert.equal(head.classList.contains("active"), true, "Space heading active class updates without full layout");
+
+  // TabSelect into a folded tab DOES re-run layout and invalidate cached visible tabs.
+  groupLookups = 0; invalidated = 0;
+  for (const fn of winListeners.get("TabSelect") ?? []) fn({ target: t1, detail: { previousTab: p1 } });
+  assert.equal(groupLookups, 1, "TabSelect on folded tab re-runs layout");
+  assert.ok(invalidated >= 1, "TabSelect on folded tab invalidates visible tabs");
+});
+
+// Catches portal rows being draggable, dropping while Tet is offline missing the offline notice,
+// and folding one Space group resetting "Show more" paging in another group.
+test("web list disables drag on portal, refuses drops when Tet is offline, and preserves Show more across folds", async () => {
+  const src = readFileSync(new URL("../web/page/web.js", import.meta.url), "utf8");
+  const slice = src.slice(src.indexOf("async function moveRowToSpace("), src.indexOf("\nlet release;"));
+  assert.ok(slice.includes("function recent(") && slice.includes("function appendThreads("));
+
+  function makeHarness(isPortal) {
+    function mkEl(tag, cls = "", ...kids) {
+      const listeners = new Map(), classes = new Set(cls ? cls.split(/\s+/) : []);
+      const node = {
+        tagName: tag.toUpperCase(), className: cls, dataset: {}, hidden: false, children: [], parentElement: null,
+        get childElementCount() { return this.children.length; },
+        get textContent() { return this.children.map(c => typeof c === "string" ? c : c.textContent).join(""); },
+        set textContent(v) { this.children = [String(v)]; },
+        classList: { add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c) },
+        addEventListener(t, fn) { (listeners.get(t) ?? listeners.set(t, []).get(t)).push(fn); },
+        append(...items) {
+          for (const it of items) {
+            if (it == null || it === false) continue;
+            if (typeof it === "object") { it.remove?.(); it.parentElement = node; }
+            node.children.push(it);
+          }
+        },
+        replaceChildren(...items) { for (const c of [...node.children]) if (c && typeof c === "object") c.parentElement = null; node.children.length = 0; node.append(...items); },
+        remove() { const a = node.parentElement?.children; if (a) { const i = a.indexOf(node); if (i >= 0) a.splice(i, 1); } node.parentElement = null; },
+        querySelector(sel) {
+          if (sel === "h2") return h2;
+          return null;
+        },
+        click() { this.onclick?.(); for (const fn of listeners.get("click") ?? []) fn({}); },
+      };
+      node.append(...kids);
+      return node;
+    }
+    const h2 = mkEl("h2"), desk = mkEl("div"), recentEl = mkEl("div"), filterEl = Object.assign(mkEl("input"), { value: "" });
+    const head = mkEl("div", "", h2), spaceFilter = mkEl("button"), waitingFilter = mkEl("button");
+    const reported = [], posted = [];
+    const spaces = [{ id: "nostreka", name: "Nostreka" }, { id: "personal", name: "Personal" }];
+    const rows = [
+      ...Array.from({ length: 45 }, (_, i) => ({ environmentId: "h1", threadId: "n" + i, spaceId: "nostreka", space: spaces[0], title: "N" + i })),
+      { environmentId: "h1", threadId: "p1", spaceId: "personal", space: spaces[1], title: "P1" },
+      { environmentId: "h1", threadId: "p2", spaceId: "personal", space: spaces[1], title: "P2" },
+    ];
+    const ctx = {
+      isPortal, portal: isPortal ? { threadSources: () => ({ loading: false, offline: [] }) } : null,
+      get: id => ({ desk, recent: recentEl, filter: filterEl, "thread-head": head }[id]),
+      narrow: { matches: false }, listSignature: undefined, spaceFilter, waitingFilter,
+      nav: { home: true, spaces, environments: [{ environmentId: "h1", name: "Studio", ready: true }], threads: rows, waiting: [] },
+      waiting: false, selectedActions: new Set(), expiryTimer: null, clearTimeout() {}, window: { setTimeout() { return 1; } },
+      waitingCount, waitingLabel: "Waiting", selectedSpaces: new Set(), search: null, clearSearch() {}, showSearch() {},
+      current: { mode: "thread" }, view: { id: "v1", route: {} }, document: { activeElement: null, documentElement: { lang: "en" } },
+      threads: "Threads", included: () => true, groupOpenThreads, lastTopSpaces: spaces,
+      foldedSpaces: new Set(), listLimits: new Map(), groupVisibility: new Map(),
+      shownGroupHeadIds: new Set(), currentTopSpaces: [], settledLabel: "Settled", archived: "Archived",
+      el: mkEl, chevronIcon: () => mkEl("svg"), icon: () => mkEl("svg"),
+      button: (label, fn, cls = "") => Object.assign(mkEl("button", cls, ...(label ? [label] : [])), { onclick: fn }),
+      tool: (title, _ic, fn) => Object.assign(mkEl("button"), { title, onclick: fn }),
+      t: en => en, spaceFoldSummary, open() {}, newConversation() {}, startRowDrag() {},
+      post: async (...args) => { posted.push(args); return { value: {} }; },
+      report: err => reported.push(err.message), confirm() { return { addEventListener() {} }; },
+      tetOfflineMoveNote, workingMoveNote, isWorkingMoveError, moveReviewLines,
+      CSS: { escape: s => s },
+    };
+    const api = runInNewContext(slice + "\n({ moveRowToSpace, recent })", ctx);
+    return { ctx, api, recentEl, reported, posted, rows };
+  }
+
+  // Portal: rows are not draggable and moveRowToSpace is a no-op.
+  const p = makeHarness(true);
+  p.api.recent();
+  const portalGroups = p.recentEl.children.filter(c => c.className === "space-group");
+  const portalRowButtons = portalGroups.flatMap(g => g.children.filter(c => c.tagName === "BUTTON"));
+  assert.ok(portalRowButtons.length > 0);
+  assert.equal(portalRowButtons.some(b => b.draggable), false, "portal rows must not be draggable");
+  await p.api.moveRowToSpace(p.rows[0], "personal");
+  assert.equal(p.posted.length, 0, "portal moveRowToSpace must not post");
+
+  // Standalone: rows are draggable, Show more persists across folding another Space, and offline Tet refuses drops.
+  const w = makeHarness(false);
+  w.api.recent();
+  const findGroup = id => w.recentEl.children.find(c => c.className === "space-group" && c.children[0].dataset.spaceDrop === id);
+  let nostrGroup = findGroup("nostreka");
+  assert.equal(nostrGroup.children.filter(c => c.tagName === "BUTTON" && c.draggable).length, 40);
+  const showMore = nostrGroup.children.find(c => c.tagName === "BUTTON" && c.textContent === "Show more");
+  assert.ok(showMore, "initial render caps at 40 and shows Show more");
+  showMore.click();
+  assert.equal(nostrGroup.children.filter(c => c.tagName === "BUTTON" && c.draggable).length, 45);
+
+  // Fold Personal: Nostreka must stay expanded at 45 rows, not reset to 40.
+  findGroup("personal").children[0].children[0].click(); // .fold button
+  nostrGroup = findGroup("nostreka");
+  assert.equal(nostrGroup.children.filter(c => c.tagName === "BUTTON" && c.draggable).length, 45, "Show more limit must persist across folding another group");
+
+  // Offline Tet refuses dropping with a clear message.
+  w.ctx.nav.home = false;
+  await w.api.moveRowToSpace(w.rows[0], "personal");
+  assert.deepEqual(w.reported, ["Tet must be online to move a thread."]);
+  assert.equal(w.posted.length, 0);
+});

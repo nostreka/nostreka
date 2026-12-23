@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { ShortcutUtils } from "resource://gre/modules/ShortcutUtils.sys.mjs";
+import { polish as pl } from "./NostrekaLanguage.sys.mjs";
 
 // Nostreka's group in the browser's shortcut settings. The keys without the nostreka prefix are Firefox's own.
 const group = [
@@ -12,7 +13,6 @@ const group = [
 ];
 
 export function addNostrekaKeys(actor, keys) {
-  const pl = /^pl\b/i.test(Services.locale.requestedLocale);
   const own = {};
   for (const [id, en, polish] of group) {
     const data = actor.getKeyData(id);

@@ -30,3 +30,16 @@ add_task(async function test_old_address_opens_the_same_section() {
     BrowserTestUtils.removeTab(tab);
   }
 });
+
+// Firefox translates its own screens as soon as the preference changes, and ours would stay in the old language.
+add_task(async function test_a_new_language_waits_for_the_restart() {
+  const { chooseLanguage, languageChoice, languageNeedsRestart, polish } =
+    ChromeUtils.importESModule("resource:///modules/NostrekaLanguage.sys.mjs");
+  const before = languageChoice(), next = polish ? "en" : "pl";
+  chooseLanguage(next);
+  Assert.equal(languageChoice(), next, "Settings shows the choice");
+  ok(languageNeedsRestart(), "Settings offers the restart");
+  ok(!Services.prefs.prefHasUserValue("intl.locale.requested"), "The screens keep one language until then");
+  chooseLanguage(before);
+  ok(!languageNeedsRestart(), "Going back needs no restart");
+});

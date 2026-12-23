@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { button, confirm, el, request, size, t, tool } from "./ui.js";
+import { button, confirm, el, hostError, locale, request, size, t, tool } from "./ui.js";
 
 export const storageTitle = t("Storage", "Dysk");
 const recreate = t("Recreate", "Utwórz ponownie");
@@ -50,7 +50,7 @@ function relayNotice(transport) {
 function when(at) {
   const date = new Date(at);
   const today = date.toDateString() === new Date().toDateString();
-  return date.toLocaleString(t("en", "pl"), { timeStyle: "short", dateStyle: today ? undefined : "short" });
+  return date.toLocaleString(locale, { timeStyle: "short", dateStyle: today ? undefined : "short" });
 }
 
 function rootFor(snapshot, binding) {
@@ -126,7 +126,7 @@ function settings(snapshot, state, save, restore, refresh) {
         ? t(error, "Nie skonfigurowano lokalizacji kopii zapasowej.") : t(error, "Kopia zapasowa niedostępna.")));
     for (const { name, at, failed } of [{ name: t("Home databases", "Bazy danych domu"), at: snapshotAt }, ...hosts]) {
       list.append(el("div", "storage-row", el("strong", "", name), el("small", failed ? "warning" : "",
-        (at ? new Date(at).toLocaleString(t("en", "pl")) : t("Never", "Nigdy")) +
+        (at ? new Date(at).toLocaleString(locale) : t("Never", "Nigdy")) +
         (failed ? t(" · Last attempt failed", " · Ostatnia próba nieudana") : ""))));
     }
   }
@@ -253,7 +253,7 @@ export function storageView(open) {
     } catch (error) {
       if (current !== generation || error.name === "AbortError") return;
       snapshot = null;
-      render(error.message);
+      render(hostError(error.message));
     }
   }
 

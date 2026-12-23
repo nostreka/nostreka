@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
-import { freshNotices, noticeDefault, noticeKinds, sees, waitingAction, waitingCount } from "./integration.js";
+import { freshNotices, groupOpenThreads, isWorkingMoveError, moveReviewLines, noticeDefault, noticeKinds, noticeText, sees, spaceFoldSummary, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
 import { jobPages, normalize, searchTerms, waitingRows } from "./exchange.js";
-import { button, confirm, dialog, el, icon, noConfirmation, notSent, openSpaceButton, report, reset, t, tool } from "./ui.js";
+import { button, confirm, dialog, el, icon, locale, noConfirmation, notSent, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
 const query = new URLSearchParams(location.search);
 const callback = query.has("state") && (query.has("code") || query.has("error"));
@@ -20,8 +20,18 @@ const get = id => document.getElementById(id);
 const narrow = matchMedia("(width < 670px)");
 const threads = t("Threads", "Wątki");
 const compose = t("New thread", "Nowy wątek");
+const settledLabel = t("Settled", "Dokończone");
 const archived = t("Archived", "Archiwum");
 const groupVisibility = new Map();
+const listLimits = new Map();
+const foldedSpaces = new Set();
+let lastTopSpaces = [];
+let shownGroupHeadIds = new Set();
+let currentTopSpaces = [];
+let draggedRow = null;
+let spaceTray = null;
+let spaceDropTarget = null;
+let trayTimer;
 let slot = "nostreka.web";
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const isPortal = !!document.querySelector('meta[name="portal"]');
@@ -117,6 +127,12 @@ function resetView() {
   document.title = "Nostreka AI";
   get("recent").replaceChildren();
   groupVisibility.clear();
+  listLimits.clear();
+  foldedSpaces.clear();
+  lastTopSpaces = [];
+  shownGroupHeadIds = new Set();
+  currentTopSpaces = [];
+  endRowDrag();
   get("shortcuts").replaceChildren();
   get("account").querySelector("small").textContent = "";
   get("actions").replaceChildren();
@@ -393,6 +409,94 @@ function taskThreads(ids) {
   });
 }
 
+function chevronIcon() {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  path.setAttribute("d", "m9 6 6 6-6 6");
+  svg.append(path);
+  return svg;
+}
+
+function clearSpaceDrop() {
+  spaceDropTarget?.classList.remove("drop");
+  spaceDropTarget = null;
+}
+
+function endRowDrag() {
+  clearTimeout(trayTimer);
+  trayTimer = undefined;
+  clearSpaceDrop();
+  spaceTray?.remove();
+  spaceTray = null;
+  draggedRow = null;
+}
+
+function showSpaceTray(row) {
+  if (draggedRow !== row) return;
+  const rest = currentTopSpaces.filter(s => !s.archived && !shownGroupHeadIds.has(s.id) && s.id !== row.spaceId);
+  if (!rest.length) return;
+  spaceTray?.remove();
+  const chips = rest.map(space => {
+    const chip = el("span", "", space.name);
+    chip.dataset.spaceDrop = space.id;
+    return chip;
+  });
+  spaceTray = el("div", "space-tray", el("small", "", t("Drop on a Space", "Upuść na Space")), el("div", "", ...chips));
+  get("side").append(spaceTray);
+}
+
+function startRowDrag(event, row) {
+  draggedRow = row;
+  event.dataTransfer.effectAllowed = "move";
+  event.dataTransfer.setData("text/plain", row.title || "");
+  clearTimeout(trayTimer);
+  trayTimer = setTimeout(() => showSpaceTray(row), 0);
+}
+
+async function moveRowToSpace(row, targetSpaceId) {
+  if (isPortal) return;
+  const target = currentTopSpaces.find(s => s.id === targetSpaceId && !s.archived);
+  if (!target || row.spaceId === targetSpaceId) return;
+  if (!nav?.home) return report(new Error(tetOfflineMoveNote(t)));
+  const workingNote = workingMoveNote(t);
+  if (row.running || row.waiting || row.stoppable) return report(new Error(workingNote));
+  const isCurrent = current?.mode === "thread" &&
+    ((row.threadId && row.threadId === (current.parentThreadId || current.threadId) && row.environmentId === current.environmentId) ||
+     (row.originRef && row.originRef.threadId === view?.route.originRef?.threadId));
+  let moveViewId = isCurrent ? view.id : null, tempId = null, keepTemp = false;
+  const closeTemp = () => { if (tempId) { const id = tempId; tempId = null; post("close", { id }).catch(() => {}); } };
+  try {
+    if (!moveViewId) {
+      const route = rowRoute(row);
+      tempId = moveViewId = (await post("open", route)).value.id;
+    }
+    const { value: preview } = await post("call", { id: moveViewId, method: "previewMove", params: { spaceId: targetSpaceId } });
+    const move = async () => {
+      try {
+        await post("call", { id: moveViewId, method: "move", params: { spaceId: targetSpaceId } });
+        foldedSpaces.delete(targetSpaceId);
+        listSignature = undefined;
+        recent();
+      } catch (error) {
+        if (isWorkingMoveError(error)) throw new Error(workingNote);
+        if (error?.status === 503 && /tet/i.test(error.message || "")) throw new Error(tetOfflineMoveNote(t));
+        throw error;
+      }
+    };
+    const changes = moveReviewLines(preview, t);
+    if (!changes.length) return await move();
+    const box = confirm(t("Move to ", "Przenieść do ") + target.name + "?", changes.map(text => el("p", "warning", text)), t("Move", "Przenieś"), move);
+    if (tempId) { keepTemp = true; box.addEventListener("close", closeTemp, { once: true }); }
+  } catch (error) {
+    if (isWorkingMoveError(error)) report(new Error(workingNote));
+    else if (error?.status === 503 && /tet/i.test(error.message || "")) report(new Error(tetOfflineMoveNote(t)));
+    else report(error);
+  }
+  finally { if (!keepTemp) closeTemp(); }
+}
+
 function recent() {
   const desk = get("desk");
   if (desk.hidden || (narrow.matches ? !desk.classList.contains("browse") : desk.classList.contains("compact"))) {
@@ -419,34 +523,67 @@ function recent() {
   const list = get("recent");
   const { loading, offline } = portal?.threadSources() ??
     { offline: nav.environments.filter(host => !host.ready).map(host => host.name) };
-  const signature = JSON.stringify([loading, offline, waiting, [...selectedSpaces], current.threadId, current.parentThreadId, current.environmentId, view.route.originRef?.threadId]);
+  const signature = JSON.stringify([loading, offline, waiting, [...selectedSpaces], [...foldedSpaces],
+    current.mode, current.spaceId, current.threadId, current.parentThreadId, current.environmentId, view.route.originRef?.threadId]);
   if (listSignature === signature && list.childElementCount) return;
   listSignature = signature;
+  const focusedFold = document.activeElement?.closest?.("#recent .space-head .fold")?.dataset.fold;
   get("thread-head").querySelector("h2").textContent = threads;
   list.replaceChildren();
   if (waiting) {
-    appendThreads(list, nav.waiting.filter(row => !row.action || row.action.status === "pending" || selectedActions.has(row.action.id)));
+    shownGroupHeadIds = new Set();
+    currentTopSpaces = [];
+    appendThreads(list, nav.waiting.filter(row => !row.action || row.action.status === "pending" || selectedActions.has(row.action.id)), { key: "waiting" });
   } else {
-    const pending = t("Waiting for you", "Czeka na Ciebie");
-    const running = t("Working", "W toku");
-    const background = t("In the background", "W tle");
-    const latest = t("Recent", "Ostatnie");
-    const groups = new Map([pending, running, background, latest, archived].map(label => [label, []]));
+    const openRows = [], settledRows = [], archivedRows = [];
     for (const row of nav.threads.filter(included)) {
       if (row.hiddenHelper) continue;
-      groups.get(row.waiting ? pending : row.archived ? archived : row.running ? running : row.background ? background : latest).push(row);
+      if (row.archived) archivedRows.push(row);
+      else if (row.settled && !row.pinned && !row.waiting && !row.running && !row.background && !row.unread) settledRows.push(row);
+      else openRows.push(row);
     }
-    for (const [label, rows] of groups) {
+    const { topSpaces, pinned, groups, singles, spaceOfRow, showPinnedSpace, showSingleSpace } =
+      groupOpenThreads(openRows, nav.spaces?.length ? nav.spaces : lastTopSpaces);
+    const groupIds = new Set(groups.map(g => g.space.id));
+    for (const id of [...foldedSpaces]) if (!groupIds.has(id)) foldedSpaces.delete(id);
+    shownGroupHeadIds = groupIds;
+    currentTopSpaces = topSpaces;
+    for (const row of pinned) {
+      const inlineSpace = showPinnedSpace(row);
+      appendThreads(list, [row], { grouped: !inlineSpace, inlineSpace, spaceOfRow });
+    }
+    groups.forEach(({ space, rows }, idx) => {
+      const shut = foldedSpaces.has(space.id);
+      const fold = el("button", "fold", chevronIcon());
+      fold.type = "button";
+      fold.dataset.fold = space.id;
+      fold.ariaExpanded = String(!shut);
+      fold.title = fold.ariaLabel = (shut ? t("Expand ", "Rozwiń ") : t("Collapse ", "Zwiń ")) + space.name;
+      fold.onclick = () => { foldedSpaces.has(space.id) ? foldedSpaces.delete(space.id) : foldedSpaces.add(space.id); recent(); };
+      const name = button(space.name, () => open({ mode: "space", spaceId: space.id }), "name");
+      name.title = space.name;
+      const summary = shut && spaceFoldSummary(rows, r => !!r.waiting, t);
+      const sum = summary ? el("span", "sum" + (summary.waiting ? " ask" : ""), summary.text) : null;
+      const plus = !space.archived ? Object.assign(tool(t("New thread · ", "Nowy wątek · ") + space.name, "add", () => newConversation(space.id)), { className: "plus" }) : null;
+      const head = el("div", "space-head" + (current.mode === "space" && current.spaceId === space.id ? " on" : ""), fold, name, sum, plus);
+      head.dataset.spaceDrop = space.id;
+      if (!pinned.length && !idx) head.dataset.first = "";
+      const groupEl = el("div", "space-group", head);
+      if (!shut) appendThreads(groupEl, rows, { grouped: true, spaceOfRow, key: "space:" + space.id });
+      list.append(groupEl);
+    });
+    if (groups.length && singles.length) list.append(Object.assign(el("div", "space-gap"), { role: "separator" }));
+    if (singles.length) appendThreads(list, singles, { grouped: !showSingleSpace, inlineSpace: showSingleSpace, spaceOfRow, key: "singles" });
+    for (const [label, rows] of [[settledLabel, settledRows], [archived, archivedRows]]) {
       if (!rows.length) continue;
       const group = el("details", "", el("summary", "", icon("down"), label));
-      appendThreads(group, rows);
-      group.open = groupVisibility.get(label) ?? (label !== archived || !!group.querySelector("[aria-current=page]"));
-      group.ontoggle = () => {
-        if (group.isConnected) groupVisibility.set(label, group.open);
-      };
+      appendThreads(group, rows, { inlineSpace: topSpaces.length > 1, grouped: topSpaces.length <= 1, key: "details:" + label });
+      group.open = groupVisibility.get(label) ?? !!group.querySelector("[aria-current=page]");
+      group.ontoggle = () => { if (group.isConnected) groupVisibility.set(label, group.open); };
       list.append(group);
     }
   }
+  if (focusedFold) list.querySelector(`.space-head .fold[data-fold="${CSS.escape(focusedFold)}"]`)?.focus({ preventScroll: true });
   if (waiting && nav.decisionsPartial) list.append(el("p", "muted", t("Some Kata tasks may be missing.", "Może brakować części zadań z Kata.")));
   if (!list.childElementCount) {
     const note = loading ? t("Loading threads…", "Wczytuję wątki…") :
@@ -460,11 +597,14 @@ function rowRoute({ environmentId, threadId, originRef, spaceId }) {
   return threadId ? { environmentId, threadId, archive: originRef, spaceId } : { environmentId, originRef, spaceId };
 }
 
-function appendThreads(list, rows) {
+function appendThreads(list, rows, { grouped = false, inlineSpace = false, spaceOfRow, key } = {}) {
   let offset = 0;
-  function more() {
-    for (const row of rows.slice(offset, offset + 40)) {
-      const { environmentId, threadId, originRef, spaceId, space } = row;
+  const initial = key ? listLimits.get(key) || 40 : 40;
+  function more(count = 40) {
+    const end = offset + count;
+    for (const row of rows.slice(offset, end)) {
+      const { environmentId, threadId, originRef, spaceId } = row;
+      const space = spaceOfRow ? spaceOfRow.get(row) ?? row.space : row.space;
       if (row.action) {
         const link = button(row.title || t("Open thread", "Otwórz wątek"), () =>
           open(row.tet ? { mode: "tet", focusId: "integration/" + row.action.id } :
@@ -483,6 +623,10 @@ function appendThreads(list, rows) {
         row.issue ? { mode: "space", spaceId, section: { issue: row.issue } } : rowRoute(row)));
       if ((threadId && threadId === (current.parentThreadId || current.threadId) && environmentId === current.environmentId) ||
           (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
+      if (!isPortal && currentTopSpaces.length > 1 && !waiting && !row.tet && !row.issue && !row.integration && (threadId || originRef)) {
+        b.draggable = true;
+        b.addEventListener("dragstart", event => startRowDrag(event, row));
+      }
       const host = nav.environments.find(h => h.environmentId === environmentId);
       const status = row.waiting ? t("Waiting for you", "Czeka na Ciebie") :
         row.running ? t("Working", "W toku") :
@@ -502,9 +646,13 @@ function appendThreads(list, rows) {
         continue;
       }
       const title = el("span", "truncate grow", row.title || t("Untitled", "Bez tytułu"));
-      b.title = title.textContent + (space ? " · " + space.name : "") + (row.date ? " · " + new Date(row.timestamp).toLocaleString() : "");
+      b.title = title.textContent + (space ? " · " + space.name : "") + (row.date ? " · " + new Date(row.timestamp).toLocaleString(locale) : "");
       const source = row.tet && space ? "Tet" : row.issue ? "Kata" : row.integration ? t("Sign in required", "Wymagane logowanie") : originRef?.source === "backup" ? "Nostreka" : originRef ? "ChatGPT" : nav.environments.length > 1 && host?.name;
-      if (space || source) title.append(el("small", "truncate", space && marker(space), space && source && " · ", source));
+      if (!grouped && !inlineSpace && (space || source)) {
+        title.append(el("small", "truncate", space?.name, space && source && " · ", source));
+      } else if (source) {
+        title.append(el("small", "truncate", source));
+      }
       b.append(title);
       if (row.unread) {
         title.classList.add("unread");
@@ -515,7 +663,8 @@ function appendThreads(list, rows) {
       else if (row.running) b.append(el("span", "working-ring"));
       else if (row.outcome) b.append(el("span", "outcome " + row.outcome, icon(row.outcome)));
       else if (row.background) b.append(el("span", "clock", icon("background"), row.unread && el("span", "dot")));
-      else if (row.date) b.append(el("time", "", age(row.timestamp)));
+      else if (row.date && !inlineSpace) b.append(el("time", "", age(row.timestamp)));
+      if (inlineSpace && space && space.visibleToOthers !== false) b.append(el("span", "space-name", space.name));
       const info = [(row.waiting || row.running || row.background || row.outcome) && status,
         row.background && space?.open && row.backgroundDescription,
         row.background && !!row.lastRunEnded && t("Last run ended ", "Ostatni przebieg zakończony ") +
@@ -545,13 +694,17 @@ function appendThreads(list, rows) {
         }
       }
     }
-    offset += 40;
+    offset = end;
     if (offset < rows.length) {
-      const next = button(t("Show more", "Pokaż więcej"), () => { next.remove(); more(); }, "accent");
+      const next = button(t("Show more", "Pokaż więcej"), () => {
+        next.remove();
+        if (key) listLimits.set(key, offset + 40);
+        more(40);
+      }, "accent");
       list.append(next);
     }
   }
-  more();
+  more(initial);
 }
 
 let release;
@@ -862,7 +1015,7 @@ function announce(data) {
     setTimeout(() => {
       if (onScreen.has(id)) return;
       // Tabs share the tag, so the browser keeps one notification.
-      const notification = new Notification(title, { body, tag: id });
+      const notification = new Notification(title, { body: noticeText(body, t), tag: id });
       notification.onclick = () => {
         window.focus();
         notification.close();
@@ -911,6 +1064,8 @@ function renderNav(data) {
   if (threadSignature !== signature) {
     threadSignature = signature;
     listSignature = undefined;
+    if (data.home && data.spaces?.length) lastTopSpaces = data.spaces.filter(s => !s.parentId);
+    else if (!data.home && !portal?.connecting?.()) lastTopSpaces = [];
     const spaces = new Map(data.spaces.map(space => [space.id, space]));
     // A project that moved into a Space is no longer a choice.
     for (const id of selectedSpaces) if (!spaces.has(id) || spaces.get(id).parentId) selectedSpaces.delete(id);
@@ -1887,6 +2042,38 @@ get("search").prepend(icon("search"));
 get("search").querySelector("kbd").textContent = /Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
 get("shelf").querySelector(".brand").append(tool(t("Close thread list", "Zamknij listę wątków"), "close", () => browse(false)));
 get("outside").onclick = () => browse(false);
+get("side").addEventListener("dragover", event => {
+  if (!draggedRow) return;
+  const target = event.target.closest?.("[data-space-drop]");
+  if (!target) {
+    clearSpaceDrop();
+    return;
+  }
+  const spaceId = target.dataset.spaceDrop;
+  if (spaceId === draggedRow.spaceId || !currentTopSpaces.some(s => s.id === spaceId && !s.archived)) {
+    clearSpaceDrop();
+    return;
+  }
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "move";
+  if (spaceDropTarget !== target) {
+    clearSpaceDrop();
+    spaceDropTarget = target;
+    target.classList.add("drop");
+  }
+});
+get("side").addEventListener("drop", event => {
+  if (!draggedRow) return;
+  const target = event.target.closest?.("[data-space-drop]");
+  const row = draggedRow;
+  endRowDrag();
+  if (!target) return;
+  const spaceId = target.dataset.spaceDrop;
+  if (spaceId === row.spaceId || !currentTopSpaces.some(s => s.id === spaceId && !s.archived)) return;
+  event.preventDefault();
+  void moveRowToSpace(row, spaceId);
+});
+window.addEventListener("dragend", endRowDrag);
 narrow.addEventListener("change", () => { browse(false); if (nav && current) recent(); });
 window.addEventListener("keydown", event => {
   if (!nav || event.isComposing || event.defaultPrevented || document.querySelector("dialog[open], .previewing") || get("desk").hidden) return;

@@ -17,6 +17,8 @@ import { Preferences } from "chrome://global/content/preferences/Preferences.mjs
 const { AppConstants } = ChromeUtils.importESModule("resource://gre/modules/AppConstants.sys.mjs");
 const { gZenSpaceRoutingManager: routing } =
   ChromeUtils.importESModule("resource:///modules/zen/spacerouting/ZenSpaceRoutingManager.sys.mjs");
+const { chooseLanguage, languageChoice, languageNeedsRestart } =
+  ChromeUtils.importESModule("resource:///modules/NostrekaLanguage.sys.mjs");
 const { SearchService } = ChromeUtils.importESModule("moz-src:///toolkit/components/search/SearchService.sys.mjs");
 const mac = AppConstants.platform === "macosx", windows = AppConstants.platform === "win";
 const browserWindow = () => window.browsingContext.topChromeWindow;
@@ -45,6 +47,29 @@ itemsOf("startupHome").push(row("nostrekaContinue", "zen.workspaces.continue-whe
 for (const { options = [] } of itemsOf("homepage")) {
   for (const option of options) if (option.l10nId === "home-mode-choice-default-fx") option.l10nId = "nostreka-home-default";
 }
+Preferences.addSetting({
+  id: "nostrekaLanguage",
+  get: languageChoice,
+  set(value, _, setting) {
+    chooseLanguage(value);
+    setting.onChange();
+  },
+});
+Preferences.addSetting({
+  id: "nostrekaLanguageRestart",
+  deps: ["nostrekaLanguage"],
+  visible: languageNeedsRestart,
+  onUserClick() {
+    const cancel = Cc["@mozilla.org/supports-PRBool;1"].createInstance(Ci.nsISupportsPRBool);
+    Services.obs.notifyObservers(cancel, "quit-application-requested", "restart");
+    if (!cancel.data) Services.startup.quit(Services.startup.eAttemptQuit | Services.startup.eRestart);
+  },
+});
+register("nostrekaLanguage", [
+  { id: "nostrekaLanguage", l10nId: "nostreka-language-choice", control: "moz-select",
+    options: ["system", "pl", "en"].map(value => ({ value, l10nId: "nostreka-language-" + value })) },
+  { id: "nostrekaLanguageRestart", l10nId: "nostreka-language-restart", control: "moz-button" },
+]);
 itemsOf("translations").unshift(row("nostrekaTranslate", "browser.translations.enable"));
 Preferences.addSetting({
   id: "nostrekaImport",

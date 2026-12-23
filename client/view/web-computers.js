@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { button, dialog, el, request, t } from "./ui.js";
+import { button, dialog, el, locale, request, t } from "./ui.js";
 import { computerSettings } from "./computer-settings.js";
 import { limits } from "./usage.js";
 import { webPanel } from "./web-panel.js";
@@ -137,7 +137,7 @@ export function webComputers({ computers, operator, section, openIntegrations })
   }
 
   const { renderManagement, closeManagement } = computerSettings({
-    get, message, button, t, show, selection, select(id) { selectedComputer = id; },
+    get, message, button, t, locale, show, selection, select(id) { selectedComputer = id; },
     element: (tag, text) => el(tag, "", text), option: (label, value) => new Option(label, value),
     openPanel: (...args) => webPanel(computers, unlock, ...args),
     otherComputers(signal) {

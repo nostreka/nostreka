@@ -58,7 +58,7 @@ function description(current) {
   return current && [short(current), current.effortLabel || current.effort].filter(Boolean).join(" · ");
 }
 
-const tierLabels = { standard: "Standard", complex: "Complex", all_in: "All in" };
+const tierLabels = { standard: t("Standard", "Standardowe"), complex: t("Complex", "Złożone"), all_in: t("All in", "Maksymalne") };
 
 function AutoModels({ state, tier, selectTier, choose, more, dismiss }) {
   const { currentModel, autoRouting, threadId } = state;
@@ -164,9 +164,9 @@ function Settings({ current, choose, loading }) {
   return <div className="model-settings" data-model-picker-effort="" onKeyDown={event => {
     if (event.target.tagName !== "SELECT") moveBetweenRows(event);
   }}>
-    <div className="model-caption row"><span className="truncate">{reasoning?.label || "Options"}</span>
+    <div className="model-caption row"><span className="truncate">{reasoning?.label || t("Options", "Opcje")}</span>
       <small className="truncate" title={current.model}>{short(current)}</small></div>
-    {reasoning && <div className="model-effort" role="radiogroup" aria-label={reasoning.label || "Reasoning"}>
+    {reasoning && <div className="model-effort" role="radiogroup" aria-label={reasoning.label || t("Reasoning", "Rozumowanie")}>
       {reasoning.options.map((o, index) => <button key={o.id} role="radio" aria-checked={reasoning.value === o.id}
         tabIndex={(reasoning.value === o.id || (!reasoning.value && index === 0)) ? 0 : -1}
         data-effort-row="" data-effort-level={o.label} disabled={loading || !current.available} onClick={() => set(reasoning.id, o.id)}>
@@ -197,7 +197,7 @@ function Settings({ current, choose, loading }) {
 function Speed({ current, choose, loading }) {
   const control = current?.controls?.find(c => c.speed);
   if (!control) return null;
-  const options = control.type === "boolean" ? [{ id: false, label: "Standard" }, { id: true, label: "Fast" }] : control.options;
+  const options = control.type === "boolean" ? [{ id: false, label: t("Standard", "Standardowo") }, { id: true, label: t("Fast", "Szybko") }] : control.options;
   if (options.length < 2) return null;
   return <div className="speed row" role="group" aria-label={control.label}>
     {options.map(o => <button key={o.id} disabled={loading || !current.available} aria-pressed={control.value === o.id}

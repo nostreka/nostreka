@@ -72,6 +72,7 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
   function publish(always = true) {
     const next = { type: "control", renderer: "gecko-v1", remoteBrowser: true,
       epoch: record.generation, generation: record.generation, private: record.private,
+      ...(service.info.describe && mine() && !record.private && { describe: true }),
       controller: mine() ? "you" : record.controller === "owner" ? "another-viewer" : "agent",
       interactive: mine(), canOperate: mine(), uploads: service.info.uploads === true, loginScope: record.partition === "shared" ? "shared" : "thread",
       newTabScope: settings.scope, transport: service.channel.path };

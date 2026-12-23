@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 // A new document can start numbering requests at 1 again. Keep wire IDs
 // unique for the entire media session so late patches never cross grants.
-export function geckoViewer(send) {
-  let next = 0, port, packet;
+export function geckoViewer(send, ready) {
+  let next = 0, port, packet, pick, token = 0;
   const pending = new Map();
   function detach() {
     port?.close();
-    port = packet = null;
+    port = packet = pick = null;
     pending.clear();
   }
   function request(epoch, command, id, bytes) {
@@ -20,6 +20,15 @@ export function geckoViewer(send) {
     port = port1;
     port.onmessage = ({ data }) => {
       if (port !== port1) return;
+      if (data?.type === "pickerReady" && interactive) return ready?.(epoch);
+      if (data?.type === "picked") {
+        if (interactive && pick && data.token === token) {
+          const finish = pick;
+          pick = null;
+          finish(data.item);
+        }
+        return;
+      }
       const { id, command, bytes } = data ?? {};
       if (!Number.isSafeInteger(id) || id < 1 || typeof command?.op !== "string" || command.op === "profile" ||
           !interactive && !(command.op === "attach" || command.op === "sync" && !command.scroll)) {
@@ -27,7 +36,8 @@ export function geckoViewer(send) {
       }
       request(epoch, command, id, bytes instanceof ArrayBuffer && command.op === "upload" ? bytes : undefined);
     };
-    target.postMessage({ type: "remote-tabs", interactive, ...(uploads && { uploads }) }, "*", [port2]);
+    target.postMessage({ type: "remote-tabs", interactive, ...(uploads && { uploads }),
+      ...(interactive && ready && { describe: true }) }, "*", [port2]);
   }
   function expire(wire) {
     if (packet?.wire === wire) packet = null;
@@ -55,6 +65,11 @@ export function geckoViewer(send) {
   }
   return {
     attach, detach, expire, receive,
+    pick(finish) {
+      if (!pick && !finish) return;
+      pick = finish;
+      port?.postMessage({ type: "pick", token: finish ? ++token : null });
+    },
     refresh: () => port?.postMessage({ type: "refresh" }),
     profile: (epoch, scope) => request(epoch, { op: "profile", scope }),
   };

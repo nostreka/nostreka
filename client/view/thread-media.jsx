@@ -174,6 +174,31 @@ function Surface({ threadId, tab, host, close, retry, expired, readOnly, native,
   const input = !gecko && act && painted && !confirm && !menu && !control.dialog;
   const shared = input && !device && control.private === false && Number.isSafeInteger(control.generation);
   const picking = gesture?.type === "element";
+  const [pickerEpoch, setPickerEpoch] = useState();
+  const canPoint = gecko && act && control.describe && control.private === false &&
+    pickerEpoch === control.epoch && !!comment && !confirm;
+  const [pointing, setPointing] = useState(false);
+  useLayoutEffect(() => {
+    if (!canPoint) setPointing(false);
+    return () => session.current?.viewer?.pick(null);
+  }, [canPoint, control?.epoch]);
+
+  function pointInFirefox() {
+    setPointing(true);
+    session.current.viewer.pick(item => {
+      setPointing(false);
+      if (!item || document.hidden) return;
+      const { url, frames, selector, tag, text, x, y, scroll, width, height, selection, thumbnail } = item;
+      const path = [...frames, selector].join(" → ");
+      const label = selection ? t("Selection", "Zaznaczenie") : tag;
+      const target = label + (text ? " “" + text + "”" : "");
+      const scope = t("One-time copy", "Jednorazowa kopia");
+      const note = thumbnail ? "" : t(" · Thumbnail omitted to protect sensitive data.",
+        " · Pominięto miniaturę, żeby chronić poufne dane.");
+      comment("Preview " + tab.tabId + " · " + url, target + " · " + path + " · (" + x + ", " + y +
+        ") · " + width + "×" + height + " · scrollY " + scroll + " · " + scope + note, { thumbnail });
+    });
+  }
   const canTake = enabled && !mine;
   function send(data) {
     if (shared && data.type === "key" && data.action === "down" && /^[cx]$/i.test(data.key) &&
@@ -187,7 +212,7 @@ function Surface({ threadId, tab, host, close, retry, expired, readOnly, native,
     let hide;
     const cursor = pointer.current;
     session.current = stream(threadId, tab, canvas.current, {
-      viewer: device ? undefined : geckoViewer, expired,
+      viewer: device ? undefined : send => geckoViewer(send, setPickerEpoch), expired,
       stage: stage.current, viewport, ready: setPainted, waiting: () => setDelayed(true), retry, menu: setMenu, reply: setReply,
       // Paint the address and canvas together, including redirects during sign-in.
       origin: value => flushSync(() => setOrigin(value)),
@@ -412,7 +437,11 @@ function Surface({ threadId, tab, host, close, retry, expired, readOnly, native,
         </div>
       </div>}
     </div>
-    {shared && (picking || gesture?.text) ? <div className="media-bar row">
+    {canPoint && pointing ? <div className="media-bar row">
+      <small className="grow" role="status">{t("Click an element or drag across text to add it to your draft.",
+        "Kliknij element lub zaznacz tekst, żeby dodać go do szkicu.")}</small>
+      <button onClick={() => { session.current.viewer.pick(null); setPointing(false); }}>{cancel}</button>
+    </div> : shared && (picking || gesture?.text) ? <div className="media-bar row">
       {gesture.text ? <button className="accent grow" onClick={event => run(event.currentTarget, async () => {
         await navigator.clipboard.writeText(gesture.text);
         setGesture(null);
@@ -422,6 +451,7 @@ function Surface({ threadId, tab, host, close, retry, expired, readOnly, native,
           t("Click the element to quote", "Kliknij element do zacytowania") : t("Finding element…", "Szukam elementu…")}</small>}
       <button onClick={() => setGesture(null)}>{cancel}</button>
     </div> : <div className="media-bar row wrap">
+      {canPoint && <Tool icon={Crosshair} label={t("Point out a change", "Wskaż zmianę")} action={pointInFirefox} />}
       {shared && comment && origin && <Tool icon={Crosshair} label={t("Point out a change", "Wskaż zmianę")}
         action={() => setGesture({ type: "element", generation: control.generation, origin })} />}
       {shared && <Tool icon={Copy} disabled={!!gesture} label={t("Copy selected text", "Kopiuj zaznaczony tekst")} onClick={event => {

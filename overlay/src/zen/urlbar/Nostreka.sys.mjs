@@ -2414,7 +2414,7 @@ async function updateThreadTab(tab, ref, pinned) {
   }
 }
 
-async function threadTabComment({ win, view }, { path, line }) {
+async function threadTabComment({ win, view }, { path, line, pick }) {
   const parent = threadParent(win, view);
   if (!parent || !["changes", "file", "preview"].includes(view.threadTab?.kind) ||
       typeof path !== "string" || typeof line !== "string") throw new Error("Invalid comment");
@@ -2422,7 +2422,7 @@ async function threadTabComment({ win, view }, { path, line }) {
   await focusTab(win, parent);
   if (parent.closing || viewFor(parent) !== root || !ownerOf(root)?.ready) throw new Error("Thread unavailable");
   const entry = sessions.get(root.id);
-  const comment = { type: "threadTabComment", path, line };
+  const comment = { type: "threadTabComment", path, line, pick };
   if (entry?.ready && valid(entry)) push(entry, comment);
   else root.pendingComment = comment; // A discarded parent reloads on selection.
 }

@@ -148,7 +148,7 @@ test("Browser delivers Gecko frames directly and fences the previous controller"
   const operator = random(), worker = "boot", environment = "work", thread = "thread", tab = randomUUID();
   const settings = { scope: "thread", revision: 0 };
   const record = { tab, environment, thread, version: 1, generation: 1, partition: "thread", controller: "executor", private: false };
-  const connect = browserBroker({ id: worker, hello: { settings }, async call(q) {
+  const connect = browserBroker({ id: worker, hello: { settings, describe: true }, async call(q) {
     if (q.op === "catalog") return { meta: { catalog: { tabs: [record] } } };
     if (q.op === "control") {
       Object.assign(record, { owner: q.as.peer, controller: q.controller, generation: 2, version: 2 });
@@ -169,6 +169,7 @@ test("Browser delivers Gecko frames directly and fences the previous controller"
   t.after(() => viewer.close());
   const before = await viewer.read();
   assert.equal(before.controller, "agent");
+  assert.equal(before.describe, undefined);
   await viewer.send({ type: "gecko", epoch: before.epoch, id: 1, command: { op: "attach" } });
   const frame = await viewer.read(undefined, true);
   assert.equal(frame.gecko, 1);
@@ -176,6 +177,7 @@ test("Browser delivers Gecko frames directly and fences the previous controller"
   await viewer.send({ type: "takeControl" });
   const after = await viewer.read();
   assert.equal(after.controller, "you");
+  assert.equal(after.describe, true);
   assert.notEqual(after.epoch, before.epoch);
   await viewer.send({ type: "gecko", epoch: before.epoch, id: 2, command: { op: "point" } });
   assert.equal((await client.call({ op: "run", run: "x", thread, environment })).meta.refused, "request");

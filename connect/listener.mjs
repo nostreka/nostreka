@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { join } from "node:path";
 import { createSeszatClient } from "@seszat/sdk";
+import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
 import { connectHome } from "../client/home.mjs";
 import { openBrowserChannel } from "../client/browser-channel.mjs";
 import { readResource, threadReadSocket } from "../client/thread-read.mjs";
@@ -49,12 +50,21 @@ export async function serveHost({ home, saved, route, channel, current, host, te
   gitSources, notifications, tetNotifications }) {
   const { environmentId } = saved;
   if (route.service === "manage") {
-    if (!current() || route.side !== "host" || route.web || route.expires !== undefined || route.tetRouteId !== undefined ||
+    const { sessionManager, id, device, web } = route;
+    if (!current() || route.side !== "host" || (sessionManager ? typeof web !== "boolean" : web !== undefined) ||
+        route.expires !== undefined || route.tetRouteId !== undefined ||
         host.environmentId !== environmentId) {
       release?.();
       throw new Error("Invalid management grant.");
     }
-    return serveProviders(channel, host, current, release, hostUpdate);
+    // Both directory implementations pin this public key before passing the grant to the listener.
+    const verify = sessionManager && (async (challenge, box) => {
+      const operator = await Connect.restore(saved.credentials);
+      const purpose = `fleet/1/critical/${id}/${route.host}/${device}/manage/${challenge}`;
+      const { until } = await operator.unwrap({ sender: sessionManager, box }, purpose);
+      return until;
+    });
+    return serveProviders(channel, host, current, release, hostUpdate, verify);
   }
   const access = new AbortController();
   let probe;

@@ -494,6 +494,31 @@ test("enrollment waits for a verified content host in the roster", async t => {
   assert.equal(setup.box, box);
 });
 
+// A relay must not relabel an owner-sealed session as a desktop grant, swap recipients or supply the web flag.
+test("the operator authenticates the session management envelope separately from desktop grants", async t => {
+  const { owner, host, devices, phrase } = await fleet(t);
+  await owner.unlockFleet(phrase);
+  await owner.allowFleet({ recipient: owner.id, manage: host.id });
+  const status = await host.status(undefined, { sessionManage: 1 });
+  const read = row => host.routes({ ...status, routes: [row] }, owner.id);
+  const desktop = status.routes.find(r => r.service === "manage");
+  assert.equal((await read(desktop))[0].sessionManager, undefined);
+  await assert.rejects(read({ ...desktop, sessionManage: 1 }));
+  const random = () => randomBytes(32).toString("base64url");
+  const id = random(), device = random();
+  const purpose = `fleet/1/session-manage/${id}/${host.id}/${device}/manage/host`;
+  const wrap = web => owner.wrap(devices.find(d => d.id === host.id), purpose, { secret: random(), token: random(), web });
+  for (const web of [true, false]) {
+    const row = { ...desktop, device, id, sessionManage: 1, box: await wrap(web) };
+    const [grant] = await read(row);
+    assert.ok(grant.sessionManager === owner.credentials().publicKey && grant.web === web);
+    await assert.rejects(read({ ...row, sessionManage: undefined }));
+    await assert.rejects(read({ ...row, device: random() }));
+    await assert.rejects(read({ ...row, web: !web }));
+    await assert.rejects(read({ ...row, box: await wrap(undefined) }));
+  }
+});
+
 // Desktop unlock must restore provider and update controls without granting management to web sessions or storage-only hosts.
 test("Fleet unlock grants management once per eligible operator on an approved desktop", async t => {
   const { owner, origin, phrase, pins: [host, tet] } = await fleet(t, ["host"], [["tet"], ["storage"]]);

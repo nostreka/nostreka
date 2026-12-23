@@ -99,6 +99,9 @@ pub struct Route {
     pub side: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<bool>,
+    /// Owner public key authenticated against the operator pin for session management.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_manager: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guidance: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

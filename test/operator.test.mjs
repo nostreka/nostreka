@@ -32,7 +32,10 @@ function setup(t) {
     constructor() {
       socket = this;
       const ready = { type: "ready", wire: 2, version: 1, leaseMs: 15000, maxFrame: 65536 };
-      queueMicrotask(() => this.onmessage({ data: JSON.stringify(ready) }));
+      queueMicrotask(() => {
+        this.onopen();
+        this.onmessage({ data: JSON.stringify(ready) });
+      });
     }
     close() { this.readyState = 3; }
   });
@@ -54,7 +57,10 @@ test("an operator remembers withdrawals across restarts, including outbound tool
   const { managerId } = saved;
   async function restart(routes, peers = devices, change = false) {
     let version = 1, accepted, authorized;
-    client.status = async () => ({ ...status, version, devices: peers, routes });
+    client.status = async (_signal, options) => {
+      assert.equal(options.sessionManage, 1);
+      return { ...status, version, devices: peers, routes };
+    };
     const update = (list, _control, policy) => { accepted = list; authorized = policy?.authorized; };
     update.prune = () => {};
     const directory = operator(saved, client, update, {
@@ -62,6 +68,7 @@ test("an operator remembers withdrawals across restarts, including outbound tool
     });
     try {
       await directory.tick();
+      assert.equal(socket().sent[0].sessionManage, 1);
       if (change) {
         // Pairing another device must not interrupt any already verified channel.
         socket().onmessage({ data: JSON.stringify({ type: "changed", version: ++version, sequence: 1 }) });

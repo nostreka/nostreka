@@ -90,6 +90,38 @@ test("local and remote provider panels use the same narrow operations", async ()
   }
 });
 
+// The deadline must stop a pending sign-in and further auth calls without locking ordinary settings or desktop grants.
+test("session sign-in ends at minute 30 even if the owner sends a later deadline", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const calls = [], input = { instanceId: "test" };
+  const client = {
+    async rpc(method) {
+      if (method === "server.getConfig") return { providers: [] };
+      calls.push(method);
+      return { ...input, flowId: "pending", phase: "waiting" };
+    },
+    async close() {},
+  };
+  const duration = 30 * 60_000;
+  const manager = providerManager(client, null, false, false, async () => Date.now() + 2 * duration);
+  const denied = { code: "passphrase" };
+  await assert.rejects(manager.request("provider.auth.start", input), denied);
+  await assert.rejects(manager.request("server.acceptAcpRegistryUrlAuth", {}), denied);
+  const { criticalUntil } = await manager.request("capabilities", {}, "proof");
+  assert.equal(criticalUntil, Date.now() + duration);
+  t.mock.timers.tick(duration - 1);
+  await manager.request("provider.auth.start", input);
+  await assert.rejects(manager.request("capabilities", {}, "proof"));
+  t.mock.timers.tick(1);
+  assert.deepEqual(calls, ["provider.auth.start", "provider.auth.cancel"]);
+  await assert.rejects(manager.request("provider.auth.logout", input), denied);
+  assert.deepEqual(await manager.request("listProviders"), []);
+  await manager.close();
+  const desktop = providerManager(client, null);
+  assert.equal((await desktop.request("provider.auth.start", input)).phase, "waiting");
+  await desktop.close();
+});
+
 // A slow update must survive another request timing out, and closing the panel must still settle pending work.
 test("remote management isolates timeouts from long operations", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });

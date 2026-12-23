@@ -49,6 +49,7 @@ const reasons = [
 ];
 function why(reason) {
   if (reason === "Contains a project checkout") return t("Contains the repository's main folder", "Zawiera główny folder repozytorium");
+  if (reason === "Project is unavailable") return t("The repository's main folder is unavailable", "Główny folder repozytorium jest niedostępny");
   if (reason === "Project branch is unavailable") return t("The branch in the main folder is unavailable", "Gałąź w głównym folderze jest niedostępna");
   if (reason === "Has commits beyond the project branch") return t("Has commits beyond the branch in the main folder", "Ma commity spoza gałęzi w głównym folderze");
   if (reason === "No commits beyond the project branch") return t("No commits beyond the branch in the main folder", "Nie ma commitów spoza gałęzi w głównym folderze");

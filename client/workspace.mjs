@@ -803,7 +803,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       host: host?.name || "Seszat", spaceId, spaces: catalog?.spaces ?? [personal],
       activeProjects: v.mode === "spaces" ? activeProjects() : undefined,
       environmentId: v.environmentId, threadId: v.ref?.threadId ?? v.originRef?.threadId,
-      projectId, project: host?.projects.find(p => p.id === projectId)?.title || (v.originRef?.source === "backup" ? "Nostreka" : archive ? "ChatGPT" : "No project"),
+      projectId, project: host?.projects.find(p => p.id === projectId)?.title || (v.originRef?.source === "backup" ? "Nostreka" : archive ? "ChatGPT" : "No folder"),
       contactOnly: v.contactOnly, guidanceTargets: guidanceTargets(v, host),
       offline: (v.contactOnly ? !catalog?.available || v.contactOffline :
         !connectedTab && !(homeConfig?.remote && (v.mode === "spaces" || archive)) && !host?.ready) ||

@@ -31,6 +31,13 @@ const errors = new Map([
 export function cardError(message) {
   if (message === "Adding a project requires a full-access link.") return reasons.full_access_required;
   if (message === "Choose the destination project for this thread.") return reasons.choose_project;
+  if (message === "The No project folder is unavailable.") {
+    return t("This thread’s working folder is unavailable.", "Folder roboczy tego wątku jest niedostępny.");
+  }
+  if (message === "Update Seszat on the other machine before moving a No project thread.") {
+    return t("Update Nostreka AI on the other computer to move a thread without a folder.",
+      "Zaktualizuj Nostreka AI na drugim komputerze, żeby przenieść wątek bez folderu.");
+  }
   const missing = /^No project there has this repository \((.+)\)\. Add it there first\.$/.exec(message);
   if (missing) return t(`No folder there contains this repository (${missing[1]}). Add it there first.`,
     `Na tym komputerze w żadnym folderze nie ma tego repozytorium (${missing[1]}). Najpierw je dodaj.`);

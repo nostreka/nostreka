@@ -439,7 +439,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
         if (!host?.ready || mode !== "thread" || v.state.parentThreadId || readOnly || v.state.running ||
             (threadId && (!row || busy(row) || row.settledAt || row.archivedAt || row.worktreePath)) ||
             (projectId !== null && !host.projects.some(p => p.id === projectId && !p.archivedAt))) {
-          fail(409, "Cannot change the project in this thread.");
+          fail(409, "Cannot change the folder in this thread.");
         }
         if (!threadId) return app.update({ id, projectId });
         const target = projectId ? { type: "project", projectId } : { type: "scratch" };

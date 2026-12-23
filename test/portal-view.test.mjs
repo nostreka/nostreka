@@ -405,7 +405,7 @@ test("Tet forwards browser input only through the current job's work-host view",
   await assert.rejects(views.call("threadMediaRead", viewer), { status: 403 });
 });
 
-// A Connect view must keep Tet decisions out of the inbox and route only the bound ID and decision to the home.
+// Tet's own request is one row that opens Tet, once and apart from Tet's other questions. A Connect view routes only the bound ID and decision to the home.
 test("integration confirmations follow their origin and use the home grant", async t => {
   const ref = { source: "seszat", environmentId: "home", threadId: "tet" };
   const action = { id: "gate", spaceId: "personal", status: "pending", origin: { threadId: "tet" },
@@ -422,7 +422,8 @@ test("integration confirmations follow their origin and use the home grant", asy
     if (method === "history") return ok({ messages: [], live: ref });
     if (method === "panel") return ok({ notifications: [] });
     if (method === "contactWork") return ok({ files: [] });
-    if (method === "contact" && !params.after) return ok({ ref, version: 1, messages: [], requests: [] });
+    if (method === "contact" && !params.after) return ok({ ref, version: 1, requests: [], messages: [
+      { id: "ask", ref: { ...ref, messageId: "ask" }, role: "user", text: "Open the gate", files: [], createdAt: "2026-01-01T00:00:00Z" }] });
     if (method === "resolveIntegrationAction") {
       calls.push(params);
       return ok({ status: params.approve ? "done" : "declined" });
@@ -435,7 +436,12 @@ test("integration confirmations follow their origin and use the home grant", asy
   const host = { route: {}, nav: { environments: [], threads: [
     { environmentId: "work", threadId: "parent", agents: [{ threadId: "child" }] }] } };
   const rows = waitingRows(portalNavigation([host], [{ nav, route: {} }], new Map()));
-  assert.deepEqual(rows.slice(0, -1).map(row => [row.action.id, row.threadId, row.parentThreadId]), [["job", "child", "parent"]]);
+  assert.deepEqual(rows.slice(0, -1).map(row => [row.action.id, !!row.tet, row.threadId, row.parentThreadId]),
+    [["gate", true, undefined, undefined], ["job", false, "child", "parent"]]);
+  const card = "integration/gate";
+  const focused = await request("open", { mode: "tet", focusId: card, seen: nav.revision });
+  const landed = focused.state.focusId ? focused.state : (await request("poll", { id: focused.id, after: focused.version, seen: nav.revision })).state;
+  assert.deepEqual([landed.focusId, landed.messages.length, landed.error], [card, 1, undefined]);
   assert.deepEqual(rows.at(-1), { integration: "i-mail", spaceId: "personal", title: "Mail", waiting: true });
   const call = params => request("call", { id, method: "resolveIntegrationAction", params });
   await assert.rejects(call({ id: "hidden", approve: true }));

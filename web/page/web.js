@@ -467,8 +467,9 @@ function appendThreads(list, rows) {
       const { environmentId, threadId, originRef, spaceId, space } = row;
       if (row.action) {
         const link = button(row.title || t("Open thread", "Otwórz wątek"), () =>
-          open({ environmentId, threadId, spaceId, parentThreadId: row.parentThreadId }), "accent");
-        if (!environmentId) {
+          open(row.tet ? { mode: "tet", focusId: "integration/" + row.action.id } :
+            { environmentId, threadId, spaceId, parentThreadId: row.parentThreadId }), "accent");
+        if (!environmentId && !row.tet) {
           link.disabled = true;
           link.textContent = t("Thread unavailable", "Wątek niedostępny");
         }
@@ -838,7 +839,8 @@ function noticeChoices() {
 const notifying = () => noticeChoices().on === true && window.Notification?.permission === "granted";
 
 function announce(data) {
-  const rows = (data.notices ?? []).map(notice => ({ ...notice, route: { mode: "tet" } }));
+  const rows = (data.notices ?? []).map(notice => ({ ...notice,
+    route: { mode: "tet", focusId: notice.requestId && "integration/" + notice.requestId } }));
   for (const { environmentId, threadId, liveThreadId, spaceId, title, notices, hiddenHelper } of data.threads) {
     // A thread Tet started speaks through Tet's card.
     if (!notices || hiddenHelper !== undefined) continue;

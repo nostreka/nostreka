@@ -152,6 +152,7 @@ async function placedPage(t, { ids = ["thread", "open", "hidden", "closed"], mod
     }
     if (action === "search") return { hits: host === "mac" ? ids.map(threadId =>
       ({ ref: { source: "seszat", environmentId: "env", threadId }, title: "Title " + threadId, text: "Words" })) : [] };
+    if (action === "peekThreads") return data.threadIds.map(threadId => ({ threadId, line: "Said" }));
     if (action === "call") {
       sent.push([data.method, data.id, data.params.excludePersonalGuidance === true]);
       return { ref: { environmentId: "env", threadId: "started" } };
@@ -487,6 +488,8 @@ test("a thread the home does not find where the page expects it stays closed unt
     const guidance = () => portal.guidanceAccess({ mode: "thread", environmentId: "env", threadId: "open" })?.spaceId;
     assert.equal(await found(), true);
     assert.equal(guidance(), "personal");
+    const peek = () => portal.post("call", { id: viewId, method: "peekThreads", params: { environmentId: "env", threadIds: ["open"] } });
+    assert.deepEqual((await peek()).value, [{ threadId: "open", line: "Said" }]);
     // Another device moved it into a hidden Space. This page still believes in "open" and moves it on.
     holdNav = true;
     if (refusedAction === "move") await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "personal" } });
@@ -495,6 +498,7 @@ test("a thread the home does not find where the page expects it stays closed unt
     assert.equal(row().title, undefined);
     assert.equal(await found(), false);
     assert.equal(guidance(), undefined);
+    await assert.rejects(peek(), { status: 410 });
     await call(viewId);
     assert.deepEqual(sent.splice(0), [["send", "open", true]]);
     tet.mode = "offline";

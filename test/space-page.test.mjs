@@ -112,7 +112,8 @@ const source = path => readFileSync(new URL("../" + path, import.meta.url), "utf
 const spaces = [{ id: "home" }, { id: "p", parentId: "home", name: "plan" }, { id: "case", visibleToOthers: false }];
 const row = (threadId, more) => ({ environmentId: "pc", threadId, title: threadId, spaceId: "home", date: "2026-12-23T10:00:00Z", ...more });
 
-// Catches a thread shown in the wrong Space or twice, a hidden Space that leaks what was said, a close button on a
+// Catches a thread shown in the wrong Space or twice, one that the home no longer finds there, a closed failure that
+// returns after a reload, a hidden Space that leaks what was said, a close button on a
 // thread that still runs something, and a second question that the page never reads.
 test("the page of a Space lists its threads by whose turn it is", () => {
   const { threads, decisions, waiting } = spaceActivity("home", spaces, [
@@ -120,7 +121,8 @@ test("the page of a Space lists its threads by whose turn it is", () => {
     row("broken", { outcome: "failed", background: true, stoppable: true }), row("limit", { outcome: "limit" }),
     row("asks", { waiting: true, stoppable: true, notices: [{ id: "asks:question:2", kind: "question" }] }),
     row("later", { background: true, backgroundDescription: "CI", spaceId: "p" }),
-    row("settled", { settled: true, unread: true }), row("old", { archived: true }), row("helper", { hiddenHelper: true }),
+    row("settled", { settled: true, unread: true }), row("settled failure", { settled: true, outcome: "failed" }),
+    row("settled limit", { settled: true, outcome: "limit" }), row("unplaced", { unplaced: true, waiting: true }), row("old", { archived: true }), row("helper", { hiddenHelper: true }),
     row("elsewhere", { spaceId: "case" }),
   ], { decisions: [{ spaceId: "p", issue: "ab", title: "Choose" }, { spaceId: "case", issue: "cd" }],
     waiting: [{ spaceId: "home", key: "action/1", title: "Mail" }, { spaceId: "case", key: "action/2" }] });
@@ -131,6 +133,9 @@ test("the page of a Space lists its threads by whose turn it is", () => {
   assert.equal(threads.find(t => t.threadId === "later").line, "CI");
   assert.deepEqual(decisions, [{ project: "p", issue: "ab", title: "Choose", name: "plan" }]);
   assert.deepEqual(waiting, [{ key: "action/1", title: "Mail" }]);
+  // Settled or not, a thread that still does something or asks is on the page.
+  assert.deepEqual(spaceActivity("home", spaces, [row("a", { settled: true, background: true, outcome: "failed", stoppable: true }),
+    row("b", { settled: true, waiting: true }), row("c", { settled: true, running: true })]).threads.map(t => t.threadId).sort(), ["a", "b", "c"]);
   const [hidden] = spaceActivity("case", spaces, [row("secret", { spaceId: "case", background: true, backgroundDescription: "secret" })]).threads;
   assert.deepEqual([hidden.hidden, hidden.title, hidden.line], [true, undefined, undefined]);
 });

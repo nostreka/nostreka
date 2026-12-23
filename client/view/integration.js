@@ -254,8 +254,10 @@ export function spaceActivity(spaceId, spaces, rows, { decisions = [], waiting =
   const threads = rows.flatMap(row => {
     const { environmentId, threadId, title, unread } = row;
     const status = row.waiting ? "waiting" : row.running ? "running" : row.outcome || (row.background ? "background" : "");
-    // A settled thread is done even when nobody read its result.
-    if (!threadId || !inside.has(row.spaceId) || row.hiddenHelper || row.archived || (row.settled && !status)) return [];
+    // A settled thread is done, however its last run ended and whether or not anybody read the result.
+    const over = row.settled && !row.waiting && !row.running && !row.background;
+    // An unplaced one has left its Space, and the home has yet to say where it went.
+    if (!threadId || !inside.has(row.spaceId) || row.unplaced || row.hiddenHelper || row.archived || over) return [];
     const hidden = inside.get(row.spaceId).visibleToOthers === false;
     // A second question on a thread that already waited has its own notice.
     const ask = status === "waiting" ? row.notices?.find(notice => ["question", "approval"].includes(notice.kind))?.id : undefined;

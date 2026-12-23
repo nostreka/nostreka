@@ -318,7 +318,7 @@ export function threadsStorage(root, { call, methods, signal }) {
   }
 
   function renderDatabase(state) {
-    database.replaceChildren(el("h2", "", t("Conversation database", "Baza rozmów")),
+    database.replaceChildren(el("h2", "", t("Thread database", "Baza wątków")),
       el("p", "", !state ? t("Its size isn’t known yet.", "Jej rozmiar nie jest jeszcze znany.") :
         t("Takes ", "Zajmuje ") + size(state.databaseBytes) + ". " + t("Could be reclaimed: ", "Można odzyskać: ") +
         size(state.reclaimableBytes) + "."),

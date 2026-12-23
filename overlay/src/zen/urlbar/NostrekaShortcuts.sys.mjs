@@ -6,7 +6,7 @@ import { ShortcutUtils } from "resource://gre/modules/ShortcutUtils.sys.mjs";
 const group = [
   ["nostreka-next-waiting", "Next thread waiting for you", "Następny wątek, który czeka na Ciebie"],
   ["key_newNavigatorTab", "New tab or thread", "Nowa karta lub wątek"],
-  ["nostreka-thread-search", "Search threads from a conversation", "Szukaj wątków z rozmowy"],
+  ["nostreka-thread-search", "Search threads from an open thread", "Szukaj wątków z otwartego wątku"],
   ["nostreka-tet", "Open or close Tet", "Otwórz lub zamknij Teta"],
   ["key_screenshot", "Take a screenshot", "Zrób zrzut"],
 ];

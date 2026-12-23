@@ -19,16 +19,16 @@ const unavailable = t("Unavailable", "Niedostępne");
 
 function status(a) {
   if (a.request) return [MessageCircleQuestion, a.request === "user_input" ? t("Question", "Pytanie") :
-    t("Decision needed", "Potrzebna decyzja"), "warning"];
+    t("Approval", "Zgoda"), "warning"];
   if (a.workState === "waiting") return [MessageCircleQuestion, t("Waiting for you", "Czeka na Ciebie"), "warning"];
-  if (a.workState === "background") return [Clock, t("Waiting in the background", "Czeka w tle"), "muted"];
+  if (a.workState === "background") return [Clock, t("In the background", "W tle"), "muted"];
   if (a.workState === "running") return [CircleDashed, t("Working", "W toku"), "accent"];
   if (a.live && a.workState === "") return [Circle, t("Idle", "Bezczynny"), "muted"];
   switch (a.status) {
     case "pending": case "queued": return [Circle, t("Queued", "W kolejce"), "muted"];
-    case "completed": return [CircleCheck, t("Completed", "Gotowe"), "done"];
-    case "failed": return [CircleAlert, t("Failed", "Błąd"), "danger"];
-    case "interrupted": case "cancelled": case "rolled_back": return [CirclePause, t("Stopped", "Zatrzymano"), "muted"];
+    case "completed": return [CircleCheck, t("Finished", "Zakończone"), "done"];
+    case "failed": return [CircleAlert, t("Failed", "Nieudane"), "danger"];
+    case "interrupted": case "cancelled": case "rolled_back": return [CirclePause, t("Stopped", "Zatrzymane"), "muted"];
     case "idle": return [Circle, t("Idle", "Bezczynny"), "muted"];
     case "waiting": return [CirclePause, t("Waiting", "Oczekuje"), "muted"];
     default: return a.live === false ? [Circle, t("Finished", "Zakończone"), "muted"] :

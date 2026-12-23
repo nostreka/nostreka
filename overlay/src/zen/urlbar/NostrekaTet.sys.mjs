@@ -36,7 +36,7 @@ export function installTet(win, button, { locale, created, removed, opened, curr
   prompt.id = "nostreka-tet-prompt";
   prompt.hidden = true;
   const review = doc.createElement("button");
-  review.textContent = pl ? "Tet potrzebuje Twojej uwagi" : "Tet needs your attention";
+  review.textContent = pl ? "Tet czeka na Ciebie" : "Tet is waiting for you";
   const close = doc.createElement("button");
   close.textContent = "×";
   close.setAttribute("aria-label", pl ? "Zamknij powiadomienie" : "Dismiss notification");
@@ -79,7 +79,7 @@ export function installTet(win, button, { locale, created, removed, opened, curr
       word.textContent = expression === "trouble" ? (pl ? "Nie wyszło" : "Failed") :
         topics.get(emoji.textContent)?.[pl ? 1 : 0] ?? (pl ? "Pracuję" : "Working");
       say.append(emoji, word);
-    } else if (expression === "asking") say.textContent = pl ? "Twój ruch" : "Your turn";
+    } else if (expression === "asking") say.textContent = pl ? "Czeka na Ciebie" : "Waiting for you";
     else if (expression === "offline") say.textContent = "Offline";
   });
 
@@ -115,7 +115,7 @@ export function installTet(win, button, { locale, created, removed, opened, curr
     else if (working) labels.push(pl ? "Pracuję" : "Working");
     else if (state.failed) labels.push(pl ? "Ostatnia odpowiedź się nie udała" : "The last reply failed");
     if (state.unread) labels.push((pl ? "Nieprzeczytane powiadomienia: " : "Unread notifications: ") + state.unread);
-    if (state.waiting) labels.push(pl ? "Potrzebuje uwagi" : "Needs attention");
+    if (state.waiting) labels.push(pl ? "Czeka na Ciebie" : "Waiting for you");
     button.setAttribute("aria-label", labels.join(", "));
     shortcutTooltip(button, "nostreka-tet", labels.join(" · "));
     truth = { offline: state.offline, waiting: !!state.waiting, unread: state.unread, working,

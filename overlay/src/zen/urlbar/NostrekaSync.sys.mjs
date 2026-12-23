@@ -102,6 +102,12 @@ class SidebarSync {
       e.guidance.spaceId === spaceId);
     return { home, route: homes[0].id, grant: editor?.id };
   }
+  // Names stay with this unlocked Fleet. Locking it takes them back from the client and the tabs.
+  get computerNames() {
+    const { fleet } = this;
+    return fleet ? Object.fromEntries(this.#routes.map(({ id, host }) =>
+      [id, fleet.devices?.[host]?.name ?? fleet.hosts.find(h => h.id === host)?.name])) : {};
+  }
   get canSetupFleet() {
     const credentials = this.#client?.credentials();
     return this.connected && this.status !== "denied" && this.#local.manager && !credentials.sealed &&
@@ -511,7 +517,7 @@ class SidebarSync {
           await this.#save();
         }
         const directory = await this.#endpoint(result, this.#attached);
-        const snapshot = { ...await this.initialRoutes(), routes, directory };
+        const snapshot = { ...await this.initialRoutes(), routes, names: this.computerNames, directory };
         if (this.#stopping || this.fleet !== fleet) return;
         this.#editors = snapshot.routes.filter(r => r.side === "device" && r.service === "guidance" &&
           r.guidance?.access === "edit" && r.fleetUnlocked && r.expires === undefined)
@@ -704,6 +710,7 @@ class SidebarSync {
         row.name = devices[id].name;
         row.kind = devices[id].kind;
       }
+      if (!managed) await broker("computerNames", { names: this.computerNames }).catch(() => {});
       this.#status(this.status);
       return this.fleet;
     });

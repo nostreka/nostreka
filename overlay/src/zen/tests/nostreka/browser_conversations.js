@@ -31,7 +31,7 @@ add_task(async function test_conversation_ranking() {
       await provider.startQuery(context, (_, result) => results.push(result));
       const titles = results.map(result => result.payload.title);
       if (searchString === "Plan") {
-        is(titles.shift(), "New conversation", "A normal query also offers a new conversation");
+        is(titles.shift(), "New thread", "A normal query also offers a new thread");
       }
       Assert.deepEqual(titles, ["Plan", "Plan B", "Plan A", "Plan archive"],
                        "Exact match first, then recent conversations, then archives");

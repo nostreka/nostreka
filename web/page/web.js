@@ -143,8 +143,8 @@ function clear(message = "") {
   key = null;
   drafts.clear();
   const start = button("Request access", () => signIn(true), "primary");
-  gate(message || "Open this host",
-    "Approve this browser on the host to read conversations and run agents.", start);
+  gate(message || "Open this computer",
+    "Approve this browser on the computer to read threads and run agents.", start);
 }
 
 async function post(action, data = {}, signal, keepalive = false) {
@@ -217,7 +217,7 @@ async function signIn(begin) {
         await navigator.clipboard.writeText(command);
         copy.textContent = "Copied";
       }, "secondary");
-      gate("Approve this browser", "On the host, run this command to allow conversations and agent work for 24 hours.",
+      gate("Approve this browser", "On the computer, run this command to allow threads and agent work for 24 hours.",
         el("div", "command row", el("code", "grow", command), copy),
         el("small", "", "Waiting for approval until " + new Date(session.expires).toLocaleTimeString([], {
           hour: "2-digit", minute: "2-digit",
@@ -228,7 +228,7 @@ async function signIn(begin) {
   } catch (error) {
     if (error.name === "AbortError") return;
     delete get("actions").dataset.request;
-    gate("Couldn’t open this host", error.status ? error.message : "Check the connection to your private network.",
+    gate("Couldn’t open this computer", error.status ? error.message : "Check the connection to your private network.",
       button("Try again", () => signIn(false), "primary"), button("Start over", () => clear()));
   }
 }
@@ -1026,8 +1026,9 @@ function saveSend(active, pending) {
   sealReply(active);
 }
 
-const uncertain = () => new Error(t("No confirmation received. Check the conversation before sending again.",
-  "Brak potwierdzenia. Sprawdź rozmowę przed ponownym wysłaniem."));
+const uncertain = () => new Error(current?.mode === "tet" ?
+  t("No confirmation received. Check the conversation before sending again.", "Brak potwierdzenia. Sprawdź rozmowę przed ponownym wysłaniem.") :
+  t("No confirmation received. Check the thread before sending again.", "Brak potwierdzenia. Sprawdź wątek przed ponownym wysłaniem."));
 
 // This is a read on the original view's host. Even a successful reservation
 // leaves the draft in place until the original message or run is visible.
@@ -1164,7 +1165,7 @@ function manageGuidance(active, grant) {
   const box = dialog(title, el("strong", "", access.host, " · ", access.space),
     el("p", "muted", grant ? t("You can still talk to Tet in this tab.", "Nadal możesz rozmawiać z Tetem w tej karcie.") :
       t("Only this tab can read and change entries in this Space for up to 30 minutes. Your passphrase stays here.",
-        "Tylko ta karta będzie mogła czytać i zmieniać wpisy w tej przestrzeni przez maksymalnie 30 minut. Hasło zostaje tutaj.")),
+        "Tylko ta karta będzie mogła czytać i zmieniać wpisy w tym Space przez maksymalnie 30 minut. Hasło zostaje tutaj.")),
     input, el("div", "row end", button(t("Cancel", "Anuluj"), () => box.close()), accept));
   box.className = "guidance";
   if (input) {
@@ -1524,7 +1525,7 @@ function chooseProject() {
   select.value = current.projectId || "";
   const active = view;
   confirm(t("Choose project", "Wybierz projekt"), [select], t("Use project", "Użyj projektu"), async () => {
-    if (active !== view) throw new Error(t("Conversation changed.", "Rozmowa się zmieniła."));
+    if (active !== view) throw new Error(t("Thread changed.", "Wątek się zmienił."));
     const projectId = select.value || null;
     await post("call", { id: view.id, method: "project", params: { projectId } });
     if (!current.threadId) {

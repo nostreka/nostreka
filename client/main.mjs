@@ -196,7 +196,7 @@ async function command(method, args, transfer) {
     case "prepareBrowserTabs":
     case "startBrowserTabs": {
       const tabs = pool.hosts.get(args.environmentId)?.tabs;
-      if (!tabs) throw Object.assign(new Error("No connected browser host for this thread."), { status: 403 });
+      if (!tabs) throw Object.assign(new Error("No connected computer has a browser for this thread."), { status: 403 });
       return method === "prepareBrowserTabs" ? tabs.prepare(args) : tabs.start(args);
     }
     case "stopBrowserTabs": return pool.hosts.get(args.environmentId)?.tabs?.stop(args);
@@ -223,10 +223,12 @@ async function command(method, args, transfer) {
       return checkRoutes(managed, args.routes, args.directory);
     case "routes":
       if (managed) throw new Error();
+      pool.setNames(args.names);
       // The privileged client only moves a pin to this computer's new route.
       verified = args.verified ?? verified;
       selectedHome = verified?.tet?.routeId ?? args.tetRouteId;
       return updateRoutes(args.routes, verified, selectedHome, args.directory, args.local, args.root, args.personalHome, args.languages);
+    case "computerNames": return pool.setNames(args.names);
     case "usageLimits": return readLimits(pool.hosts);
     case "modelRouting": {
       const host = online(pool.hosts, args.environmentId);
@@ -234,7 +236,7 @@ async function command(method, args, transfer) {
       const { signal } = host.controller;
       const tiers = await modelRouting(host.client, args.projectId, signal, host.config);
       signal.throwIfAborted();
-      if (online(pool.hosts, args.environmentId) !== host) fail(409, "Host changed.");
+      if (online(pool.hosts, args.environmentId) !== host) fail(409, "The computer changed.");
       return tiers;
     }
     case "integrations":

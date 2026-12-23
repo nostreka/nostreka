@@ -161,7 +161,7 @@ export async function manageGuidance({ view, win }, method, params, call, valid,
   const message = removing ? t("Stop sharing for future tasks? Content already delivered may remain with the provider.",
     "Zakończyć udostępnianie dla kolejnych zadań? Dostawca może zachować wcześniej przekazaną treść.") :
     t("Share the current and future versions of these entries when Tet sends this agent a task from this Space?",
-      "Udostępnić obecne i przyszłe wersje tych wpisów, gdy Tet przekaże temu agentowi zadanie z tej przestrzeni?");
+      "Udostępnić obecne i przyszłe wersje tych wpisów, gdy Tet przekaże temu agentowi zadanie z tego Space?");
   if (!confirm(t("Rules & Skills", "Zasady i umiejętności"),
     [message, "", computer(source) + " · " + label(space.name), "→ " + row.label, "", ...names].join("\n"))) return false;
   return apply(() => removing ? sync.revokeGuidance(fleet, { host: source.id, device: row.device, id: row.id })

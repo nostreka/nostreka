@@ -191,6 +191,21 @@ export function draftAccount({ environmentId, url, person }) {
 export function connections({ emit, native, changed, openHost = connectHost }) {
   const hosts = new Map();
 
+  // What Fleet calls the computers, by route. Empty while Fleet is locked. Every other computer has its own name.
+  let names = new Map();
+  const computerName = (routeId, own) => names.get(routeId) ?? own;
+  function rename(host) {
+    const name = computerName(host.routeId ?? host.browserRouteId, host.ownName);
+    if (host.name === name) return;
+    host.name = name;
+    emit("renamed", { environmentId: host.environmentId, routeId: host.routeId, name });
+    changed(host, []);
+  }
+  function setNames(next = {}) {
+    names = new Map(Object.entries(next));
+    for (const host of hosts.values()) rename(host);
+  }
+
   let localBrowser, staleBrowserRoute = false;
   function setLocalBrowser(route, stale = false) {
     if (localBrowser === route && staleBrowserRoute === stale) return;
@@ -470,6 +485,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
             void serveTabs(host, { proof: browserProof }, native, emit, AbortSignal.any([signal, direct.signal]));
           }
           emit("localBrowser", { environmentId, browserRouteId: host.browserRouteId, stale: staleBrowserRoute || (!!route && !match) });
+          rename(host);
         };
         host.bindLocalBrowser();
       } else if (!browserProof && routeId && spec.browserSocket && spec.browserAllowed) {
@@ -522,6 +538,8 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
     });
     host.threads = resuming ? existing.threads : new Map();
     host.routeId = routeId;
+    host.ownName = name;
+    host.name = computerName(routeId, name);
     host.browserOperator = spec.browserOperator;
     host.loopback = spec.loopback;
     host.onReady = spec.onReady;
@@ -532,7 +550,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
     // Managed profiles have no local grant record. Keep their saved drafts
     // separate across people, even when they use the same host and thread.
     const account = spec.draftAccount ?? draftAccount(host);
-    emit("registered", { environmentId, url, name, account, routeId, loopback: spec.loopback });
+    emit("registered", { environmentId, url, name: host.name, ownName: name, account, routeId, loopback: spec.loopback });
   }
 
   // Keep the summary and draft namespace while the remote SDK is idle.
@@ -596,5 +614,5 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
     }
     return result;
   }
-  return { hosts, register, park, suspend, detach, dispatch, setLocalBrowser };
+  return { hosts, computerName, setNames, register, park, suspend, detach, dispatch, setLocalBrowser };
 }

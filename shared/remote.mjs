@@ -739,7 +739,7 @@ export async function remote(channel) {
   function openMedia(input, signal) {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) return reject(signal.reason);
-      if (closed || !host.media) return reject(Object.assign(new Error("Media is unavailable on this host."), { status: 503 }));
+      if (closed || !host.media) return reject(Object.assign(new Error("Media is unavailable on this computer."), { status: 503 }));
       const id = ++next;
       let view, message, filled = 0, kind = 0, pending = 0;
       const stop = () => void send({ id, close: true }).catch(() => {});
@@ -798,7 +798,7 @@ export async function remote(channel) {
     });
   }
   async function screenshot(input, signal) {
-    if (!host.media) fail(503, "Screenshots are unavailable on this host.");
+    if (!host.media) fail(503, "Screenshots are unavailable on this computer.");
     return exchange({ screenshot: input }, signal).catch(() => {
       signal?.throwIfAborted();
       fail(503, "The screenshot is unavailable.");
@@ -812,7 +812,7 @@ export async function remote(channel) {
       fail(403, "File access unavailable.");
     });
     signal.throwIfAborted();
-    if (!channel.active) fail(403, "Host disconnected.");
+    if (!channel.active) fail(403, "Computer disconnected.");
     return value;
   }
   async function dictate(message, signal, samples) {

@@ -22,7 +22,7 @@ function Command({ threadId, item, index, available, refresh }) {
   const label = {
     checking: t("Checking…", "Sprawdzam…"),
     stopping: t("Stopping…", "Zatrzymuję…"),
-    stopped: t("Stopped", "Zatrzymano"),
+    stopped: t("Stopped", "Zatrzymane"),
     finished: t("Already finished", "Już zakończone"),
     failed: result.action === "stop"
       ? t("Stop wasn’t confirmed. Refresh to check.", "Nie potwierdzono zatrzymania. Odśwież, żeby sprawdzić.")
@@ -37,7 +37,7 @@ function Command({ threadId, item, index, available, refresh }) {
       <strong>{name || t("Command", "Polecenie")} · {index + 1}</strong>
       <small aria-live="polite">{awaited ? t("The agent is waiting for this command", "Agent czeka na to polecenie") :
         !available ? null : label || (result.ports?.length ? t("Ports ", "Porty ") + result.ports.join(", ") :
-          t("Running", "Działa"))}</small>
+          t("Working", "W toku"))}</small>
     </div>
     {available && !awaited && result.status === "running" &&
       <button className="secondary danger" onClick={() => control("stop")}>{t("Stop", "Zatrzymaj")}</button>}

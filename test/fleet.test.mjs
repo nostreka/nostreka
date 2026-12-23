@@ -326,6 +326,9 @@ test("personal Fleet tabs work in either startup order and stop on local revocat
     assert.equal(events.at(-1).browserRouteId, profile.id);
     assert.equal(shell.peerStatus, "update");
     assert.equal(pool.hosts.get(environmentId), shell);
+    // This computer has its Fleet name too.
+    pool.setNames({ [profile.id]: "Hephaistos" });
+    assert.equal(shell.name, "Hephaistos");
     const input = { threadId: "work", runId: "run", access: "control", routeId: profile.id };
     assert.throws(() => shell.tabs.prepare({ ...input, runId: "old" }));
     // An unreadable registry must suspend the opening immediately without starting a launcher stream.

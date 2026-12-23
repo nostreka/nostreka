@@ -10,7 +10,7 @@ import { button, date, t } from "./ui.js";
 const failure = (status, message) => Object.assign(new Error(message), { status });
 const offline = () => failure(503, t("This computer is offline. Try again when it reconnects.",
   "Ten komputer jest offline. Spróbuj ponownie, gdy się połączy."));
-const ended = () => failure(410, "Reopen this conversation.");
+const ended = () => failure(410, "Reopen this thread.");
 const navigable = route => route.service === "tet" || route.service === "host";
 const loadLimit = 20_000;
 const storageEnded = () => failure(401, "Storage access ended.");
@@ -93,7 +93,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     stop();
     if (client) forget();
     gate(t("Access ended", "Dostęp zakończony"),
-      t("Sign in again to open your conversations.", "Zaloguj się ponownie, żeby otworzyć rozmowy."),
+      t("Sign in again to open your threads.", "Zaloguj się ponownie, żeby otworzyć wątki."),
       button(t("Start again", "Zacznij ponownie"), () => location.reload(), "primary"));
   }
   async function leave() {
@@ -119,7 +119,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     host.retry = null;
     readNavigation(host);
   }, "primary");
-  const available = () => button(t("Open available conversations", "Otwórz dostępne rozmowy"), () => {
+  const available = () => button(t("Open available threads", "Otwórz dostępne wątki"), () => {
     if (opening) resetView();
     forgetSaved();
     refresh();
@@ -135,10 +135,16 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
 
   function executor(environmentId) {
     const matches = grants("host").filter(h => h.nav?.environments.some(e => e.environmentId === environmentId));
-    if (matches.length !== 1) throw failure(403, "Host access is unavailable.");
+    if (matches.length !== 1) throw failure(403, "Access to this computer is unavailable.");
     if (!matches[0].request) throw offline();
     return matches[0];
   }
+
+  // Another computer or the home knows a computer by its own name. Fleet's name is the same everywhere.
+  function computer(environmentId, own) {
+    return names.get(grants("host").find(h => h.nav?.environments.some(e => e.environmentId === environmentId))?.route.host) ?? own;
+  }
+  const renamed = row => ({ ...row, label: computer(row.environmentId, row.label) });
 
   const noTetAccess = () => t("This browser has no access to Tet. Unlock Fleet with your passphrase to add access.",
     "Ta przeglądarka nie ma dostępu do Teta. Odblokuj Fleet hasłem, żeby go dodać.");
@@ -269,7 +275,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (!ready) {
       const name = host && (names.get(host.route.host) ?? environment?.name);
       throw failure(503, (name ? name + t(" is offline.", " jest offline.") :
-        live ? t("The computer with this conversation is offline or access has ended.", "Komputer z tą rozmową jest offline lub dostęp wygasł.") :
+        live ? t("The computer with this thread is offline or access has ended.", "Komputer z tym wątkiem jest offline lub dostęp wygasł.") :
           t("Your default computer is offline or access has ended.", "Domyślny komputer jest offline lub dostęp wygasł.")) + draftStays());
     }
     return environment.environmentId;
@@ -291,7 +297,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     } catch (error) {
       void post("close", { id }).catch(() => {});
       if (!limit.aborted || signal?.aborted) throw error;
-      throw failure(503, t("This conversation didn’t load in time. Try again.", "Rozmowa nie wczytała się na czas. Spróbuj ponownie.") + draftStays());
+      throw failure(503, t("This thread didn’t load in time. Try again.", "Wątek nie wczytał się na czas. Spróbuj ponownie.") + draftStays());
     }
     return id;
   }
@@ -351,8 +357,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         return await post("call", { id, method, operationId, params: { ...params, files: [...files, ...params.files] } }, signal);
       } catch (error) {
         if (error.message !== "This conversation already continues in another window.") throw error;
-        throw Object.assign(failure(409, t("This chat already continues in another window. Send again to add your message.",
-          "Ta rozmowa trwa już w innym oknie. Wyślij ponownie, żeby dodać wiadomość.")), { refused: true });
+        throw Object.assign(failure(409, t("This thread already continues in another window. Send again to add your message.",
+          "Ten wątek trwa już w innym oknie. Wyślij ponownie, żeby dodać wiadomość.")), { refused: true });
       } finally { closeReply(view); }
     }
     const id = await openReply(view, params.ref.environmentId, undefined, signal);
@@ -366,7 +372,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
 
   function storageOffline(host, id) {
-    return failure(503, `${host?.storageMeta?.name || names.get(host?.route.host) || host?.storageHostId || id} is offline`);
+    return failure(503, `${names.get(host?.route.host) || host?.storageMeta?.name || host?.storageHostId || id} is offline`);
   }
 
   function storageService(host) {
@@ -441,6 +447,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
 
   async function storageStatus(snapshot, signal) {
     const remotes = new Map();
+    snapshot.hostName = names.get(grants("tet")[0]?.route.host) ?? snapshot.hostName;
     function unavailable({ hostId, name = hostId }, revoked, retryAt) {
       const limited = retryAt > Date.now();
       remotes.set(hostId, { ...remotes.get(hostId), hostId, name, online: false, revoked,
@@ -449,8 +456,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }
     // The home's connection to storage does not prove that this browser has a live route.
     for (const row of snapshot.remoteHosts ?? []) {
-      remotes.set(row.hostId, row);
-      unavailable(row, false);
+      const named = { ...row, name: computer(row.hostId, row.name) };
+      remotes.set(row.hostId, named);
+      unavailable(named, false);
     }
     for (const meta of revokedStorage.values()) if (meta) unavailable(meta, true);
     await Promise.all(grants("storage").map(async host => {
@@ -694,6 +702,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       value = await storageStatus(value, signal);
       if (views.get(data.id) !== view) throw ended();
     }
+    if (body.method === "handoffOptions") value = { ...value, machines: value.machines.map(renamed) };
     if (action === "open") {
       const id = crypto.randomUUID();
       views.set(id, { host, id: value.id, spaceId: data.spaceId || "personal",
@@ -724,6 +733,11 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (fields?.threadId) current.threadId = fields.threadId;
       if (fields?.environmentId) current.environmentId = fields.environmentId;
       if (fields?.host !== undefined) fields.host = names.get(host.route.host) ?? fields.host;
+      if (fields?.handoff) fields.handoff = renamed(fields.handoff);
+      if (fields?.requests) fields.requests = fields.requests.map(card =>
+        card.machines ? { ...card, machines: card.machines.map(renamed) } : card);
+      if (fields?.matters) fields.matters = fields.matters.map(matter => matter.adopted ?
+        { ...matter, adopted: { ...matter.adopted, host: computer(matter.thread?.environmentId, matter.adopted.host) } } : matter);
       if (value.navigation) {
         host.nav = { ...value.navigation, revision: value.revision };
         reconcileMoves();
@@ -767,8 +781,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }
     if (owner && (!owner.request || !owner.nav)) {
       return gate(t("Waiting for your computer", "Czekam na połączenie z komputerem"),
-        t("Your conversation will open when it connects. Your draft stays in this tab.",
-          "Rozmowa otworzy się po połączeniu. Szkic zostaje w tej karcie."), ...(ready ? [available()] : []), exit());
+        t("Your thread will open when it connects. Your draft stays in this tab.",
+          "Wątek otworzy się po połączeniu. Szkic zostaje w tej karcie."), ...(ready ? [available()] : []), exit());
     }
     if (saved.mode === "space" && !grants("tet").length) {
       return gate(t("No access to Tet", "Brak dostępu do Teta"), noTetAccess(), available(), exit());
@@ -782,14 +796,14 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const route = saved.operator || (nav.home && saved.mode === "space") ? saved : initial;
       const request = opening = open(route, { reconnect: !!saved.operator, background: true }).catch(() => {
         if (opening !== request || signal.aborted || active()) return;
-        gate(t("Conversation unavailable", "Rozmowa niedostępna"),
+        gate(t("Thread unavailable", "Wątek niedostępny"),
           t("We’ll keep trying. Your draft stays in this tab.", "Spróbujemy ponownie. Szkic zostaje w tej karcie."),
           available(), exit());
       }).finally(() => { if (opening === request) opening = null; });
     } else if (hosts.size) {
       gate(t("Waiting for your computers", "Czekam na połączenie z komputerami"),
-        t("Your conversations will open when a computer comes online.",
-          "Rozmowy otworzą się, gdy któryś z komputerów będzie dostępny."), exit());
+        t("Your threads will open when a computer comes online.",
+          "Wątki otworzą się, gdy któryś z komputerów będzie dostępny."), exit());
     } else {
       // Losing the last host does not prove that the device was removed.
       denied();
@@ -905,10 +919,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
                 host.storageHostId && host.storageHostId !== meta.hostId ||
                 grants("storage").some(h => h !== host && h.storageHostId === meta.hostId)) {
               host.invalid = true;
-              throw failure(403, "Storage host could not be verified.");
+              throw failure(403, "The computer with these files could not be verified.");
             }
             host.storageHostId = meta.hostId;
-            host.storageMeta = { ...meta, name: meta.name || names.get(host.route.host) || meta.hostId };
+            host.storageMeta = { ...meta, name: names.get(host.route.host) || meta.name || meta.hostId };
             return exchange;
           }).catch(error => {
             c.close();
@@ -947,8 +961,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         if (reason === "upgrade_required") host.blockedUntil = Infinity;
         if (reason === "upgrade_required" && !active()) {
           gate(t("Update required", "Wymagana aktualizacja"),
-            t("Update Nostreka on this computer and its host. Your draft stays in this tab.",
-              "Zaktualizuj Nostrekę na tym komputerze i na hoście. Szkic zostaje w tej karcie."), retry(host), exit());
+            t("Update Nostreka here and on the connected computer. Your draft stays in this tab.",
+              "Zaktualizuj Nostrekę tutaj i na połączonym komputerze. Szkic zostaje w tej karcie."), retry(host), exit());
         } else if (reason === "relay_limited" && !active()) {
           gate(t("Relay limit reached", "Wyczerpano limit transferu"),
             t("Try a direct connection on another network. Your draft stays in this tab.",
@@ -1202,9 +1216,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       }
       if (error.status === 403) {
         stop();
-        return gate(t("Host not verified", "Host niezweryfikowany"),
-          t("Check the host key and your access before trying again.",
-            "Sprawdź klucz hosta i uprawnienia przed ponowną próbą."), retry());
+        return gate(t("Computer not verified", "Komputer niezweryfikowany"),
+          t("Check the computer’s key and your access before trying again.",
+            "Sprawdź klucz komputera i uprawnienia przed ponowną próbą."), retry());
       }
       gate(t("Couldn’t open Nostreka AI", "Nie udało się otworzyć Nostreki AI"),
         t("Check your connection and try again.", "Sprawdź połączenie z siecią i spróbuj ponownie."), retry(), exit());

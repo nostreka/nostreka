@@ -289,6 +289,8 @@ test("thread activity separates work, background waits and requests for a person
     [task("subagent"), "background", blocked],
     [{ activityRunStatus: "running" }, "running"],
     [active, "waiting", task("monitor", { needsUserAction: true })],
+    [{}, "background", { status: "waiting" }], [active, "running", { status: "waiting" }],
+    [{}, "waiting", { status: "waiting", pendingRuntimeRequest: {} }],
   ]) {
     const rows = [{ ...row, id: "parent" }];
     if (child) rows.push({ id: "child", status: "running", pendingRuntimeRequest: null,

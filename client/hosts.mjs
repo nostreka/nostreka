@@ -102,7 +102,8 @@ export function threadStates(threads) {
     } else if (active || childStates.includes("background") || tasks.some(holdsCompletion)) {
       state = "background";
     } else if (row.lineage?.relationshipToParent === "subagent" && !tasks.length && isLiveSubagentShell(row)) {
-      state = row.status === "waiting" ? "waiting" : "running";
+      // The engine's own "waiting" is a run that closes or an agent that waits for another. A question comes as a request.
+      state = row.status === "waiting" ? "background" : "running";
     }
     states.set(row.id, state);
     return state;

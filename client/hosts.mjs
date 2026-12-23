@@ -122,8 +122,11 @@ function summary(thread, host, workState) {
   // The compact shell omits message bodies. A visit, title edit or settlement
   // also updates the thread, so updatedAt is not evidence of a new reply.
   const message = time(latestVisibleMessage?.updatedAt);
-  const reply = Math.max(latestVisibleMessage?.role === "assistant" ? message : 0, time(thread.latestRunCompletedAt));
-  const last = Math.max(message, reply, time(thread.latestUserAuthoredMessageAt));
+  const ended = time(thread.latestRunCompletedAt);
+  const reply = Math.max(latestVisibleMessage?.role === "assistant" ? message : 0, ended);
+  // A new run clears the end of the previous one, so it counts from its own request and start.
+  const last = Math.max(message, reply, time(thread.latestUserAuthoredMessageAt),
+    time(thread.latestRunRequestedAt), time(thread.latestRunStartedAt));
   const child = !thread.deletedAt && !thread.delegatedFrom && !thread.lineage?.sideChat &&
     !thread.lineage?.workflowStep && thread.lineage?.relationshipToParent === "subagent";
   const personal = personalState(host, thread);
@@ -155,6 +158,8 @@ function summary(thread, host, workState) {
       ...(approval && { approval: pendingRuntimeRequest.id + ":" + time(updatedAt) }),
       status: thread.activityRunStatus || thread.latestRunStatus || thread.status }),
     runningSubagentCount, unread: reply > time(personal?.lastVisitedAt),
+    ...(thread.status === "failed" && ended > time(personal?.lastVisitedAt) &&
+      { outcome: thread.lastErrorClass === "usage_limit" ? "limit" : "failed" }),
     pendingRuntimeRequest: !!pendingRuntimeRequest,
     workState,
     ...(tasks.length && { holdsCompletion: tasks.some(holdsCompletion), hasPendingAgents: tasks.some(t => t.kind === "subagent") }),

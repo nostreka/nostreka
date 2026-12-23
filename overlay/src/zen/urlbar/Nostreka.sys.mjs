@@ -13,6 +13,7 @@ import {
   viewOrigin,
   catalog,
   catalogPending,
+  homeOffline,
   selectedHome,
   host,
   hostFor,
@@ -431,6 +432,12 @@ function status(thread) {
   return thread.workState ?? (busy(thread) || thread.runningSubagentCount ? "running" : "");
 }
 
+// A failure the person has not seen gives way only to work in progress and questions.
+function shownStatus(thread) {
+  const state = status(thread);
+  return thread?.outcome && (!state || state === "background") ? thread.outcome : state;
+}
+
 // Settling detaches the provider. Unawaited commands and monitors do not hold it,
 // but still protect the thread from bulk Clear, moves and archival.
 function blocksSettlement(thread) {
@@ -439,7 +446,7 @@ function blocksSettlement(thread) {
 }
 
 function backgroundLabel(thread, personal, pl) {
-  const parts = [pl ? "Czeka w tle" : "Waiting in the background"];
+  const parts = [pl ? "W tle" : "In the background"];
   if (personal && thread.backgroundDescription) parts.push(thread.backgroundDescription);
   if (thread.lastRunEnded) {
     const minutes = Math.max(0, Math.floor((Date.now() - thread.lastRunEnded) / 60000));
@@ -454,7 +461,9 @@ function describeThread(tab, state, thread, personal, unread, offline) {
   const pl = /^pl\b/i.test(Services.locale.requestedLocale);
   const label = state === "background" ? backgroundLabel(thread, personal, pl) :
     state === "waiting" ? (pl ? "Czeka na Ciebie" : "Waiting for you") :
-    state === "running" ? (pl ? "W toku" : "Working") : offline;
+    state === "running" ? (pl ? "W toku" : "Working") :
+    state === "failed" ? (pl ? "Nieudane" : "Failed") :
+    state === "limit" ? (pl ? "Limit osiągnięty" : "Limit reached") : offline;
   const text = [label, unread && (pl ? "Nieprzeczytane" : "Unread")].filter(Boolean).join(" · ");
   if (text) tab.setAttribute("aria-description", text);
   else tab.removeAttribute("aria-description");
@@ -478,7 +487,7 @@ function sidebarPlacement(view, owner) {
 }
 
 const placeholderLabels = new Set(["", "Conversation", "Nostreka", "about:blank", placeholder,
-  "Offline", "Unavailable", "New conversation", "Finished", "Zakończono"]);
+  "Offline", "Unavailable", "New conversation", "Finished", "Zakończono", "Zakończone"]);
 
 function sidebarState(tab, view, owner, thread, item) {
   const saved = view.lastPlacement;
@@ -598,7 +607,7 @@ function mark(tab) {
       : view.sending
         ? "running"
         : view.threadId
-          ? status(thread)
+          ? shownStatus(thread)
           : "";
   notice(tab, owner, state === "offline" && (!viewOrigin || !owner || owner.denied || owner.setup || missingDraftProject(view, owner)));
   if (state) tab.setAttribute("nostreka-status", state);
@@ -639,7 +648,7 @@ function mark(tab) {
     else if (view.threadId && !thread?.title && view.offlineLabel) title = view.offlineLabel;
     else if (!thread && view.sealedDraft) title = "Draft · " + hostName;
     if (hidden) title = state === "offline" ? "Unavailable" : description ||
-      (/^pl\b/i.test(Services.locale.requestedLocale) ? "Zakończono" : "Finished");
+      (/^pl\b/i.test(Services.locale.requestedLocale) ? "Zakończone" : "Finished");
     if (tab.label !== title && (!tab.zenStaticLabel || hidden)) {
       tab.ownerDocument.defaultView.gBrowser._setTabLabel(tab, title, {
         isContentTitle: true,
@@ -806,6 +815,10 @@ function updateGuidanceAccess(_subject, topic, grant) {
   }
 }
 Services.obs.addObserver(updateGuidanceAccess, statusTopic);
+// An empty thread list says whether Connect is still connecting or unreachable.
+Services.obs.addObserver(() => {
+  for (const win of windows) win.dispatchEvent(new win.CustomEvent("NostrekaFilesChanged"));
+}, statusTopic);
 Services.obs.addObserver(updateGuidanceAccess, guidanceRevokedTopic);
 
 // The popup and full view share Tet's draft. Each helper has a separate recipient.
@@ -2434,6 +2447,31 @@ function reopenDraft(win, closedId) {
   });
 }
 
+// Why the list can be empty: threads are still on their way, or their computer cannot be reached.
+function threadSources() {
+  const online = new Set(sync.fleet?.onlineRoutes);
+  const offline = new Set();
+  // The list of computers itself arrives a moment after the browser starts.
+  let loading = catalogPending ? !homeOffline :
+    !hostRoutes && (sync.status === "connecting" || (sync.status === "ready" && !!sync.fleet));
+  if (!hostRoutes && sync.status === "offline") offline.add("Connect");
+  if (catalogPending && homeOffline) offline.add("Tet");
+  const known = new Set();
+  for (const owner of allHosts()) {
+    known.add(owner.routeId);
+    if (owner.ready || owner.denied || owner.setup) continue;
+    if (owner === host || owner.offlineTimer || online.has(owner.routeId)) loading = true;
+    else offline.add(owner.name);
+  }
+  // A computer that has slept since this browser started has no connection yet, only a grant.
+  for (const route of sync.services) {
+    if (!hostRoutes?.has(route.id) || known.has(route.id) || sync.hasLocalHost(route.id)) continue;
+    if (online.has(route.id)) loading = true;
+    else offline.add(sync.fleet?.hosts.find(h => h.id === route.host)?.name || "Host");
+  }
+  return { loading, offline: [...offline] };
+}
+
 // Never persist the list. The latest tab state is authoritative even when the
 // user already sent or cleared a draft from an earlier close of that thread.
 function conversationRows(win, scope, contactSpace = scope, waiting = false, selectedActions) {
@@ -2494,7 +2532,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
         time: Date.parse(thread.lastMessageAt) || 0, preview: thread.preview, draft: saved?.draft,
         shareUnavailable: !!(thread.archivedAt || thread.settledAt),
         closedId: saved?.closedId,
-        status: away(owner) ? "offline" : status(thread), unread: thread.unread,
+        status: away(owner) ? "offline" : shownStatus(thread), unread: thread.unread,
         prAttention: thread.pullRequests?.some(pr => pr.attention),
         stoppable: !away(owner) && !!(busy(thread) || thread.runningSubagentCount),
         background: thread.workState === "background" &&
@@ -4065,6 +4103,7 @@ export function initWindow(win) {
         ensureClient();
         return catalogPending ? [] : conversationRows(win, scope, contactSpace);
       },
+      sources: threadSources,
       stop: (ref, spaceId) => broker("stopListedThread", { ...ref, spaceId }),
       wake: () => broker("wakeHosts"),
       search: (spaceId, query, wait) => broker("searchConversations", { spaceId, query, wait }),

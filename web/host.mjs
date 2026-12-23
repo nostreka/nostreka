@@ -103,6 +103,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
     const stoppable = busy(row) || !!row.runningSubagentCount;
     const state = row.workState ?? (row.pendingRuntimeRequest ? "waiting" : stoppable ? "running" : "");
     return { prAttention: row.pullRequests?.some(pr => pr.attention), waiting: state === "waiting", running: state === "running", stoppable,
+      outcome: !state || state === "background" ? row.outcome : undefined,
       ...(state === "background" && { background: true, lastRunEnded: row.lastRunEnded,
         backgroundDescription: spaceId === "personal" ? row.backgroundDescription : undefined }) };
   }

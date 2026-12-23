@@ -1230,6 +1230,12 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     saveDefaultHost: environmentId => saveDefaultHost(client.id, trusted, environmentId),
     // Until its first reply, a granted computer can still turn out to be the chosen one.
     connecting: () => grants("host").some(host => host.request && !host.nav),
+    threadSources() {
+      const all = [...grants("tet"), ...grants("host")];
+      return { loading: all.some(host => host.request && !host.nav),
+        offline: [...new Set(all.filter(host => !host.request).map(({ route, nav }) =>
+          names.get(route.host) || nav?.environments[0]?.name || route.host))] };
+    },
     readSpaceFileStream: (id, params, signal) => spaceFiles(id, "spaceFilesReadStream", params, signal),
     uploadSpaceFileChunk: (id, params, signal) => spaceFiles(id, "spaceFilesUploadChunk", params, signal),
     guidanceAccess, changeGuidance, contactGuidance };

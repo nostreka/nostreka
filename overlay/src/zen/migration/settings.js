@@ -53,14 +53,6 @@ function option(label, value) {
 function icon(kind) {
   const paths = {
     fleet: "M4 3h16v6H4zM4 15h16v6H4zM8 6h1m-1 12h1M12 9v6",
-    providers: "M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v4",
-    integrations: "M9 15l6-6m-5-3 2-2a5 5 0 0 1 7 7l-2 2m-3 5-2 2a5 5 0 0 1-7-7l2-2",
-    usage: "M4 20V4m0 16h16M9 16v-4m5 4V6m5 10V9",
-    models: "M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5",
-    guidance: "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",
-    mcp: "M3 8h18v12H3zM9 8V4h6v4M3 13h6m6 0h6M9 11h6v4H9z",
-    scheduled: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2",
-    storage: "M3 5h18v6H3zM3 13h18v6H3zM7 8h.2M7 16h.2",
     computer: "M2 4h20v13H2zM12 17v4m-5 0h10",
     browser: "M4 5h16v12H4zM2 20h20",
     globe: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20",

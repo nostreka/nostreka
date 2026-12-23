@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { sees } from "./library.mjs";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { fail, granted } from "../shared/seszat.mjs";
@@ -33,8 +34,7 @@ export function createTaskReviews(db, { home, kata, spaces, changed }) {
   const projects = s => {
     const all = spaces();
     const reader = all.find(space => space.id === s && !space.archived);
-    return all.filter(space => space.kataProject && !space.archived &&
-      (space.id === s || (reader?.seesOthers && space.visibleToOthers)));
+    return all.filter(space => space.kataProject && !space.archived && (space.id === s || (reader && sees(reader, space))));
   };
 
   let lastProject, nextPending = 0;

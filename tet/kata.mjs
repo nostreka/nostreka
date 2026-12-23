@@ -166,6 +166,12 @@ export function createKata(tasks) {
         }];
       })));
     },
+    // The project a repository is bound to, as its Space ID.
+    async projectOf(repository, signal) {
+      const { data } = await tasks.request("POST", "/api/v1/projects/resolve",
+        { body: { alias: { identity: repository, kind: "git" } }, signal });
+      return data?.project?.uid ? spaceId(data.project.uid) : null;
+    },
     async rename(space, name, signal) {
       const project = await resolveProject(space, signal);
       if ((await activeProjects(signal)).some(p => p.id !== project.id && p.name === name)) {

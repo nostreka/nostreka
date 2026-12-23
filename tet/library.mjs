@@ -69,6 +69,13 @@ function attachment(ref, file) {
 
 export const MAX_DESCRIPTION = 500;
 
+// A project follows the switches of the Space that holds it and is always reachable from work there.
+export const sees = (reader, source) => (reader.parentId ?? reader.id) === (source.parentId ?? source.id) ||
+  !!(reader.seesOthers && source.visibleToOthers);
+// Work in an open Space is treated like work in Personal.
+export const isOpen = space => space.id === 'personal' || !!(space.seesOthers && space.visibleToOthers && !space.archived);
+const isProject = id => id.startsWith('kata-');
+
 export function createLibrary(db, sourceThread = ref => ref, options = {}) {
   const sql = db.createTagStore();
   atomic(() => {
@@ -89,9 +96,6 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
         id TEXT PRIMARY KEY, name TEXT NOT NULL, archived INTEGER DEFAULT 0,
         seesOthers INTEGER NOT NULL DEFAULT 1, visibleToOthers INTEGER NOT NULL DEFAULT 1);
       INSERT OR IGNORE INTO lib_spaces(id,name) VALUES ('personal','Personal');
-      CREATE VIEW IF NOT EXISTS lib_access AS
-        SELECT r.id reader, s.id source FROM lib_spaces r JOIN lib_spaces s
-        ON r.id=s.id OR (r.seesOthers AND s.visibleToOthers);
     `);
     const spaceCols = new Set(db.prepare('PRAGMA table_info(lib_spaces)').all().map(col => col.name));
     if (!spaceCols.has('folderName')) db.exec('ALTER TABLE lib_spaces ADD COLUMN folderName TEXT');
@@ -99,6 +103,31 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     if (!spaceCols.has('storageRootId')) db.exec('ALTER TABLE lib_spaces ADD COLUMN storageRootId TEXT');
     if (!spaceCols.has('folderCreated')) db.exec('ALTER TABLE lib_spaces ADD COLUMN folderCreated INTEGER NOT NULL DEFAULT 0');
     if (!spaceCols.has('description')) db.exec("ALTER TABLE lib_spaces ADD COLUMN description TEXT NOT NULL DEFAULT ''");
+    if (!spaceCols.has('parentId')) db.exec('ALTER TABLE lib_spaces ADD COLUMN parentId TEXT REFERENCES lib_spaces');
+    // The same rule as `sees`. A project's row repeats the switches of its Space. An older release reads this view but
+    // changes one row at a time, so a project whose switches differ stands apart at once.
+    db.exec(`
+      DROP VIEW IF EXISTS lib_access;
+      CREATE VIEW lib_access AS WITH own AS (SELECT c.id, c.seesOthers, c.visibleToOthers,
+          IIF(c.seesOthers=p.seesOthers AND c.visibleToOthers=p.visibleToOthers, p.id, c.id) home
+          FROM lib_spaces c LEFT JOIN lib_spaces p ON p.id=c.parentId)
+        SELECT r.id reader, s.id source FROM own r JOIN own s ON r.home=s.home OR (r.seesOthers AND s.visibleToOthers);
+    `);
+    if (spaceCols.has('parentId')) {
+      // An older release changes switches one row at a time. A project it closed stands apart. Any other follows its Space.
+      db.exec(`
+        UPDATE lib_spaces AS c SET parentId=NULL FROM lib_spaces p
+          WHERE p.id=c.parentId AND (c.seesOthers<p.seesOthers OR c.visibleToOthers<p.visibleToOthers);
+        UPDATE lib_spaces AS c SET seesOthers=p.seesOthers, visibleToOthers=p.visibleToOthers FROM lib_spaces p WHERE p.id=c.parentId;
+      `);
+      return;
+    }
+    // Every project used to be a Space of its own. One that nobody set apart moves into Personal, where
+    // the threads about it already are. Any other stays as it is, so nothing becomes easier to find.
+    const threads = sql.get`SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lib_threads'`;
+    db.exec(`UPDATE lib_spaces SET parentId='personal' WHERE id LIKE 'kata-%' AND seesOthers AND visibleToOthers
+      AND EXISTS (SELECT 1 FROM lib_spaces WHERE id='personal' AND seesOthers AND visibleToOthers)
+      ${threads ? 'AND id NOT IN (SELECT spaceId FROM lib_threads WHERE spaceId IS NOT NULL)' : ''}`);
   });
   db.exec(`
     CREATE TABLE IF NOT EXISTS lib_threads(
@@ -161,6 +190,19 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     }
   }
 
+  // Who chose a thread's Space: 'person', the ID of the project it works on, or nobody yet for one that only started in Personal.
+  if (!db.prepare('PRAGMA table_info(lib_threads)').all().some(col => col.name === 'placedBy')) {
+    db.exec(`ALTER TABLE lib_threads ADD COLUMN placedBy TEXT;
+      UPDATE lib_threads SET placedBy='person' WHERE spaceId<>'personal';`);
+  }
+  // In an older release the person can also move a thread into a project itself.
+  db.exec(`UPDATE lib_threads SET spaceId=p.parentId, placedBy='person' FROM lib_spaces p
+    WHERE p.id=lib_threads.spaceId AND p.parentId IS NOT NULL`);
+  // A thread that is no longer where its project is stays where it is from now on.
+  const settle = () => db.exec(`UPDATE lib_threads SET placedBy='person' FROM lib_spaces p
+    WHERE p.id=lib_threads.placedBy AND lib_threads.spaceId<>COALESCE(p.parentId,p.id)`);
+  settle();
+
   function atomic(action) {
     db.exec('SAVEPOINT library_write');
     try {
@@ -180,13 +222,17 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     if (projects.size === rows.length && rows.every(({ id, name }) => projects.get(id) === name)) return false;
     const insertedIds = [];
     atomic(() => {
-      for (const { id, name } of rows) {
+      const { seesOthers, visibleToOthers } = space('personal');
+      const personal = seesOthers && visibleToOthers ? 'personal' : null;
+      const switches = id => id ? space(id) : { seesOthers: true, visibleToOthers: true };
+      for (const { id, name, parentId = personal } of rows) {
         const existing = sql.get`SELECT id, name FROM lib_spaces WHERE id=${id}`;
         if (existing) {
           if (existing.name !== name) sql.run`UPDATE lib_spaces SET name=${name} WHERE id=${id}`;
         } else {
           const folderName = allocateFolderName(name, null);
-          sql.run`INSERT INTO lib_spaces(id,name,folderName,folderCreated) VALUES (${id},${name},${folderName},0)`;
+          sql.run`INSERT INTO lib_spaces(id,name,folderName,folderCreated,parentId,seesOthers,visibleToOthers) VALUES (${id},${name},${folderName},0,
+            ${parentId},${Number(switches(parentId).seesOthers)},${Number(switches(parentId).visibleToOthers)})`;
           insertedIds.push(id);
         }
       }
@@ -216,14 +262,15 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
   const validDescription = value => typeof value === 'string' && value.trim().length <= MAX_DESCRIPTION;
 
   function spaceInfo(row) {
-    const { folderCreated: _folderCreated, ...rest } = row;
-    return { ...rest, archived: Boolean(row.archived), seesOthers: Boolean(row.seesOthers),
-      ...(projects.has(row.id) && { kataProject: projects.get(row.id) }),
-      visibleToOthers: Boolean(row.visibleToOthers) };
+    const { folderCreated: _folderCreated, parentId, ...rest } = row;
+    const archived = row.archived || (parentId && sql.get`SELECT archived FROM lib_spaces WHERE id=${parentId}`.archived);
+    return { ...rest, ...(parentId && { parentId }), archived: Boolean(archived), seesOthers: Boolean(row.seesOthers),
+      ...(projects.has(row.id) && { kataProject: projects.get(row.id) }), visibleToOthers: Boolean(row.visibleToOthers) };
   }
 
   function hasContents(id) {
-    if (sql.get`SELECT 1 FROM lib_threads WHERE spaceId=${id}
+    if (sql.get`SELECT 1 FROM lib_spaces WHERE parentId=${id}
+      UNION ALL SELECT 1 FROM lib_threads WHERE spaceId=${id}
       UNION ALL SELECT 1 FROM lib_revisions WHERE spaceId=${id} LIMIT 1`) return true;
     if (spaceFiles?.enabled) {
       if (sql.get`SELECT 1 FROM lib_space_files WHERE spaceId=${id} AND deleted=0 LIMIT 1`) return true;
@@ -252,8 +299,10 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
   function updateSpace(id, changes) {
     return atomic(() => {
       const current = space(id);
-      const { name = current.name, archived = current.archived, seesOthers = current.seesOthers,
-        visibleToOthers = current.visibleToOthers, description = current.description,
+      // A project in an archived Space reads as archived. Save only its own state.
+      const own = Boolean(sql.get`SELECT archived FROM lib_spaces WHERE id=${id}`.archived);
+      const { name = current.name, archived = own, seesOthers = current.seesOthers,
+        visibleToOthers = current.visibleToOthers, description = current.description, parentId = current.parentId,
         storageHostId = current.storageHostId, storageRootId = current.storageRootId } = changes;
       check(valid(name) && typeof archived === 'boolean' && !(id === 'personal' && archived));
       check(!current.kataProject || name === current.name);
@@ -262,9 +311,23 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       check(storageRootId === null || valid(storageRootId));
       conflict(storageHostId === current.storageHostId && storageRootId === current.storageRootId,
         "Changing a Space's storage location requires moving its files.");
+      conflict(!current.parentId || (seesOthers === current.seesOthers && visibleToOthers === current.visibleToOthers),
+        'Change these switches on the Space that holds this project.');
+      const to = parentId === current.parentId ? null : space(parentId);
+      if (to) {
+        check(isProject(id) && !isProject(parentId) && !to.archived);
+        // Its threads come along unless more Spaces could then find them. One the person moved elsewhere stays there.
+        const follow = current.visibleToOthers || !to.visibleToOthers;
+        conflict(follow || !sql.get`SELECT 1 FROM lib_threads WHERE spaceId=${id}`, "Move this project's threads to another Space first.");
+        if (follow) sql.run`UPDATE lib_threads SET spaceId=${parentId}
+          WHERE spaceId=${id} OR (placedBy=${id} AND spaceId=${current.parentId ?? id})`;
+        sql.run`UPDATE lib_spaces SET parentId=${parentId} WHERE id=${id}`;
+        settle();
+      }
       // Display-name updates never rename or move the Space's immutable folderName.
-      sql.run`UPDATE lib_spaces SET name=${name.trim()}, archived=${Number(archived)},
-        seesOthers=${Number(seesOthers)}, visibleToOthers=${Number(visibleToOthers)}, description=${description.trim()} WHERE id=${id}`;
+      sql.run`UPDATE lib_spaces SET name=${name.trim()}, archived=${Number(archived)}, description=${description.trim()} WHERE id=${id}`;
+      sql.run`UPDATE lib_spaces SET seesOthers=${Number((to ?? { seesOthers }).seesOthers)},
+        visibleToOthers=${Number((to ?? { visibleToOthers }).visibleToOthers)} WHERE id=${id} OR parentId=${id}`;
       return space(id);
     });
   }
@@ -340,12 +403,46 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
   }
   const canRead = (s, ref) => allowed(s, spaceOf(ref));
 
+  // A thread belongs to the Space that holds a project, never to the project.
+  const holder = s => space(s).parentId ?? s;
+
+  // Only a root thread that merely started in Personal still looks for its Space.
+  function unplaced(ref) {
+    const thread = threadRef(ref);
+    return thread.source === 'seszat' && sourceThread(thread, removed) === thread && spaceOf(thread) === 'personal' &&
+      !sql.get`SELECT 1 FROM lib_threads WHERE key=${json(thread)} AND placedBy IS NOT NULL`;
+  }
+
+  // The first project an agent works in decides, and the thread then follows that project until the person moves it.
+  // Returns the Space the thread moved to.
+  function place(ref, project) {
+    return atomic(() => {
+      if (!unplaced(ref)) return null;
+      const to = space(holder(project));
+      const key = json(threadRef(ref));
+      // Leaving a hidden Personal would let other Spaces find the thread. A thread changing computers waits until it is there.
+      if (to.archived || !space('personal').visibleToOthers ||
+        sql.get`SELECT 1 FROM lib_handoffs WHERE source=${key} OR target=${key}`) return null;
+      sql.run`INSERT OR IGNORE INTO lib_threads(key,spaceId) VALUES (${key},'personal')`;
+      sql.run`UPDATE lib_threads SET spaceId=${to.id}, placedBy=${project} WHERE key=${key} OR continuation=${key}`;
+      return to.id === 'personal' ? null : to;
+    });
+  }
+
+  // Work the person handed to Tet stays in the Space where they agreed on it.
+  function keep(ref) {
+    const thread = threadRef(ref), source = sourceThread(thread, removed) || thread, key = json(source);
+    sql.run`INSERT OR IGNORE INTO lib_threads(key,spaceId) VALUES (${key},${spaceOf(source)})`;
+    sql.run`UPDATE lib_threads SET placedBy='person' WHERE key=${key} OR continuation=${key}`;
+  }
+
   function assign(ref, s) {
     const thread = threadRef(ref);
     check(thread.source === 'seszat');
-    space(s);
+    s = holder(s);
     found(!removed(thread));
-    sql.run`INSERT OR IGNORE INTO lib_threads(key,spaceId) VALUES (${json(thread)},${s})`;
+    sql.run`INSERT OR IGNORE INTO lib_threads(key,spaceId,placedBy)
+      VALUES (${json(thread)},${s},${s === 'personal' ? null : 'person'})`;
     conflict(spaceOf(thread) === s, 'Thread already assigned');
     return s;
   }
@@ -361,7 +458,8 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       const handoffId = randomUUID().replaceAll('-', '');
       const hash = createHash('sha256').update([source.environmentId, source.threadId, handoffId].join('\n')).digest('hex');
       const ref = threadRef({ source: 'seszat', environmentId, threadId: 'thread:import:' + hash.slice(0, 32) });
-      sql.run`INSERT INTO lib_threads(key,spaceId) VALUES (${json(ref)},${s})`;
+      sql.run`INSERT INTO lib_threads(key,spaceId,placedBy)
+        SELECT ${json(ref)},spaceId,placedBy FROM lib_threads WHERE key=${json(source)}`;
       sql.run`INSERT INTO lib_handoffs VALUES (${handoffId},${json(source)},${json(ref)},${Date.now() + 7 * 86400000})`;
       return { ...ref, handoffId, ...(!current.seesOthers && { excludePersonalGuidance: true }) };
     });
@@ -451,8 +549,8 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
         && (project === undefined || typeof project === 'string'));
       if (removed(ref)) return { ref, spaceId: null, messages: 0, files: 0, missing: 0,
         skipped: messages.length, deleted: true };
-      spaceId = spaceOf(ref) ?? spaceId;
-      space(spaceId);
+      // A backup can name a project that was still a Space of its own.
+      spaceId = spaceOf(ref) ?? holder(spaceId);
       const { recordKind, createdAt, updatedAt } = snapshot;
       check(recordKind === undefined || ['conversation', 'group-chat', 'page', 'library'].includes(recordKind));
       const info = json({ ref, title, archived, project, recordKind, originalCreatedAt: createdAt, updatedAt,
@@ -963,6 +1061,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
         ? sql.get`SELECT spaceId FROM lib_space_files WHERE itemId=${target} AND deleted=0 LIMIT 1` : null;
       const from = isItem ? (sfRow?.spaceId ?? sql.get`SELECT spaceId FROM lib_revisions WHERE id=${target}`?.spaceId) : spaceOf(ref);
       found(from);
+      if (ref) to = holder(to);
       check(!space(to).archived);
       const gained = sql.all`SELECT id,name FROM lib_spaces WHERE id IN (
         SELECT reader FROM lib_access WHERE source=${to} EXCEPT SELECT reader FROM lib_access WHERE source=${from})`;
@@ -987,7 +1086,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
         }
         if (commit && from !== to) {
           if (ref.source === 'seszat') assign(ref, from);
-          sql.run`UPDATE lib_threads SET spaceId=${to} WHERE key=${key} OR continuation=${key}`;
+          sql.run`UPDATE lib_threads SET spaceId=${to}, placedBy='person' WHERE key=${key} OR continuation=${key}`;
         }
       }
       return { from, to, gained, unavailable: [...unavailable.values()], committed: commit };
@@ -1190,7 +1289,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return { space: space(id), status: storageStatus(id, { all: true }) };
   }
 
-  return { spaces, space, allSpaces, assignments, reserveHandoff, finishHandoff, handoffs, linkProjects, renameProject, createSpace, updateSpace, deleteSpace, move, assign, spaceOf, canRead, page,
+  return { spaces, space, allSpaces, assignments, reserveHandoff, finishHandoff, handoffs, linkProjects, renameProject, createSpace, updateSpace, deleteSpace, move, assign, keep, unplaced, place, spaceOf, canRead, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file, fileSize,
     search, readHit, items, item, documents, versions, versionHistory, note, save, undo,
     spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage, recreateSpaceFolder, uncreatedSpaces, markSpaceFolderCreated };

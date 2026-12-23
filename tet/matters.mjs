@@ -205,7 +205,7 @@ function recentEntries(entries, budget, compact) {
 
 export function createMatters(db, {
   home, quietHours, backgroundWork, integrations, updateWake, changed, initiativeSpaces = [], lookup, taskReviews,
-  recent, settings, jobResult: readResult, respondJob, jobInSpace, recoverJob, taskHost, taskBrief, startTask, control, deliver, storeFiles, forgetFiles, startEvent, eventResult, allowed, readable, contact, dormant = () => false, now = Date.now,
+  recent, settings, jobResult: readResult, respondJob, jobInSpace, keep = () => {}, recoverJob, taskHost, taskBrief, startTask, control, deliver, storeFiles, forgetFiles, startEvent, eventResult, allowed, readable, contact, dormant = () => false, now = Date.now,
   supports = () => true,
 }) {
   const sql = db.createTagStore();
@@ -816,7 +816,18 @@ export function createMatters(db, {
 
   // Adoption is a receipt for the existing thread, not a launch. Serialize concurrent
   // requests by thread until there is a matter, then use its ordinary command queue.
-  async function adopt(s, origin, ref, host, tellResult, signal, register) {
+  const adopting = new Set();
+  async function adopt(s, origin, ref, ...rest) {
+    const started = { ...ref };
+    adopting.add(started);
+    try {
+      return await adoptThread(s, origin, ref, ...rest);
+    } finally {
+      adopting.delete(started);
+    }
+  }
+
+  async function adoptThread(s, origin, ref, host, tellResult, signal, register) {
     const id = jobRow(s, ref)?.id ?? hash(["adopt", ref]);
     return serial(id, async () => {
       if (!await allowed(s, origin) || !jobInSpace(s, ref)) fail(403, "Agent thread unavailable.");
@@ -852,6 +863,7 @@ export function createMatters(db, {
         record(data, { ...result, runs: [result.runId] }, result);
         if (settled(result.status)) data.runs[0].delivered = true;
       }
+      keep(ref);
       const row = put(id, "job", s, origin, data, now() + (result.status === "idle" ? day : jobInterval), pendingCard(id, data, result));
       changed();
       await confirmWake();
@@ -1817,6 +1829,20 @@ export function createMatters(db, {
     }));
   }
 
+  // Whether Tet is still taking this thread over. That can fail, so it settles nothing yet.
+  const adopts = ({ environmentId, threadId }) => [...adopting].some(ref => ref.environmentId === environmentId && ref.threadId === threadId);
+
+  // Whether Tet runs a matter in this thread, from the moment the host reserves it.
+  const holds = ({ environmentId, threadId }) => !!sql.get`SELECT 1 FROM tet_matters WHERE kind='job' AND (
+    (data->>'$.work.ref.environmentId'=${environmentId} AND data->>'$.work.ref.threadId'=${threadId}) OR
+    (data->>'$.reservedRef.environmentId'=${environmentId} AND data->>'$.reservedRef.threadId'=${threadId}))`;
+
+  // Once a project joins a Space, its threads live there, and so do the work and the reminders agreed in it.
+  function joinSpaces() {
+    db.exec(`UPDATE tet_matters SET spaceId=p.parentId FROM lib_spaces p
+      WHERE p.id=tet_matters.spaceId AND p.parentId IS NOT NULL AND kind IN ('job','reminder')`);
+  }
+
   function agentMatter(id) {
     const row = get(id);
     if (row?.kind !== "job") return;
@@ -1824,7 +1850,7 @@ export function createMatters(db, {
     if (added(data) && data.work) return { space: row.spaceId, ref: data.work.ref };
   }
 
-  return { list, reminders, monitors, add, launch, adopt, agentMatter, threadMatters, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, setIdeas, ideasOn, ideas,
+  return { list, reminders, monitors, add, launch, adopt, agentMatter, threadMatters, adopts, holds, joinSpaces, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, setIdeas, ideasOn, ideas,
     onCard, contactWork, labelHelpers,
     cardStates(since = 0) {
       const result = [];

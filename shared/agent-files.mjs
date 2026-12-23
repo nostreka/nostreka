@@ -123,7 +123,7 @@ const HOME_ROUTES = new Map([
   ["/integrations/call", ["integrationsCall", ["integration", "tool", "args"]]],
   ["/integrations/transfer", ["integrationsTransfer", ["integration", "tool", "args"]]],
   ["/spaces/list", ["agentListSpaces", ["includeArchived"]]],
-  ["/spaces/edit", ["agentEditSpace", ["space", "name", "description", "archived"]]],
+  ["/spaces/edit", ["agentEditSpace", ["space", "name", "description", "archived", "moveTo"]]],
 ]);
 
 export function createAgentFilesBackend({

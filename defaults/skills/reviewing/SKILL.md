@@ -33,6 +33,11 @@ For changes to permissions or safeguards, does the product honor the scope
 and duration the person chose? Flag unnecessary friction and silent changes
 to access with a concrete user journey.
 
+When a change also alters tests or CI, check whether the original failure
+would still be caught. A weaker assertion, narrower fixture or skipped job
+needs a reason grounded in the requirement. On another review round, focus
+on the new changes, their effects and unresolved findings.
+
 Read the cited lines before reporting a finding. Distinguish defects from
 uncertain concerns and optional suggestions. A stylistic preference does not
 block a sound result.
@@ -50,7 +55,11 @@ original scope except for corrections allowed by the Good scout rule in
 
 Fix accepted in-scope defects when implementation is part of the request, then
 run the smallest check that supports the combined result. A review-only request
-ends with findings and evidence. Independent review of work produced in this
-session uses a fresh Seszat child as required by `parallel-agents`; a leaf
-returns the request to its parent. Report what was examined, findings by
-priority, verification gaps, and the resulting disposition.
+ends with findings and evidence.
+
+An independent review is especially useful for shared contracts and changes
+that are hard to reverse. For work produced in this session, use a fresh
+Seszat reviewer through `parallel-agents` when independent review is needed.
+A leaf returns that request to its parent. Review advice does not grant
+approval to merge. Report the scope, prioritized findings, verification
+gaps and disposition.

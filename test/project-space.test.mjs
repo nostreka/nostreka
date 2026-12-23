@@ -98,7 +98,10 @@ test("Tasks projects open as read-only Spaces through the Tet grant", { timeout:
   assert.equal((await call("projectDocuments", first)).text, "# Decisions");
   assert.equal((await call("projectDocuments", html)).text, "<h1>Preview</h1>");
   await assert.rejects(call("write_document", latest), { status: 403 });
-  await home.call("editSpace", space.id, { ...space, visibleToOthers: false }, t.signal);
+  // A project follows the switches of the Space that holds it, and an older client cannot set them on the project.
+  await assert.rejects(home.call("editSpace", space.id, { ...space, visibleToOthers: false }, t.signal), { status: 409 });
+  const studio = await home.call("createSpace", "personal", { name: "Studio", visibleToOthers: false }, t.signal);
+  await home.call("editSpace", "personal", { id: space.id, parentId: studio.id }, t.signal);
   const hidden = await home.call("catalog", "personal", {}, t.signal);
   assert.equal(hidden.decisions.length, 1);
   assert.equal(hidden.decisions[0].title, undefined);
@@ -252,13 +255,14 @@ test("project document passages respect Space access, including during generatio
   const old = documents.write({ name, text: "Obsolete limestone plan", baseRevisionId: null });
   const { revisionId } = documents.write({ name, text, baseRevisionId: old.revisionId });
   documents.write({ name: "preview.html", text: "<h1>Atrium</h1>", baseRevisionId: null });
+  const hidden = lib.createSpace({ name: "Private", visibleToOthers: false });
   let hide = false;
   const home = { environmentId: "home", ready: true,
     model: { async current() {} }, usage: { add() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } },
     client: { rpc(_, { prompt, outputSchema }) {
       if (outputSchema.properties.queries) return { output: { queries: ["sandstone"] } };
       assert.ok(prompt.includes("sandstone for the lobby"));
-      if (hide) lib.updateSpace(id, { visibleToOthers: false });
+      if (hide) lib.updateSpace(id, { parentId: hidden.id });
       return { output: { answer: "Sandstone", citations: [1] } };
     } } };
   const memory = createMemory({ lib, home, hosts: new Map([["home", home]]) });
@@ -274,11 +278,11 @@ test("project document passages respect Space access, including during generatio
   assert.deepEqual((await search("personal")).hits, []);
   assert.deepEqual((await ask()).citations, []);
   assert.deepEqual((await memory.search("personal", "atrium", { visibleThreads: [] })).hits, []);
-  const [html] = (await memory.search(id, "atrium", { visibleThreads: [] })).hits;
+  const [html] = (await memory.search(hidden.id, "atrium", { visibleThreads: [] })).hits;
   assert.equal(html.title, "preview.html:1");
   assert.match(html.text, /Atrium/);
   assert.deepEqual((await search(id)).hits, [hit]);
-  lib.updateSpace(id, { visibleToOthers: true });
+  lib.updateSpace(hidden.id, { visibleToOthers: true });
   lib.updateSpace("personal", { seesOthers: false });
   assert.deepEqual((await search("personal")).hits, []);
 });

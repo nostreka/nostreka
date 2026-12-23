@@ -335,6 +335,16 @@ The encrypted `manage` channel accepts `{ id, method, input }` and replies with 
 - `tools.agentMcpServers` discovers agent configuration. `provider.mcpSignIn.start` and `provider.mcpSignIn.complete` use the thread and provider session from a startup failure.
 - `server.getStorageCleanupReport` and `server.getDatabaseStorage` return the latest snapshots. `server.runStorageCleanup` runs the configured cleanup. Database repair requires separate maintenance access.
 
+### Give agents MCP servers
+
+Open **Settings → MCP & Tools** in the desktop browser and choose a computer. Every coding agent on it gets the servers you add, starting with its next session. A command runs there with your account's access. Tet's own connections are under [Integrations](#personal-integrations).
+
+Paste the JSON from a server's documentation to fill in the form. Nothing is saved or started until you select **Add server**. Values from the JSON are marked secret and can't be read back once saved. Arguments and addresses are stored as plain text. `${NAME}` takes a value from the computer's environment, and agents don't get the server if it isn't set there.
+
+Servers from an agent's own configuration are listed separately. Copying one asks for its secret values again and leaves the file as it is.
+
+A failed start or a missing or expired sign-in shows up after an agent has tried to use the server. Sign in while that conversation's agent session is still open. Each agent keeps its own sign-in.
+
 ### Assign a managed browser
 
 An operator with access to a trusted computer can configure one browser profile directly. Set the profile’s `nostreka.hostConfig` string preference to an absolute path, or set `NOSTREKA_CONFIG` for one launch. The environment variable takes precedence. Store the file outside the browser installation and version control, in a private directory (`0700`), as a regular file owned by the person running Nostreka (`0600`).

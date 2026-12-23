@@ -125,8 +125,9 @@ test("an executor can hit-test and drag without using a viewer's text selection"
   const drag = send(command);
   await until(() => jobs.length === 2);
   assert.deepEqual(jobs[1].q.command, { ...command, metadataOnly: true });
-  jobs[1].resolve({ meta: { refused: "htmlDrag" } });
-  assert.equal((await drag).meta.refused, "htmlDrag");
+  const interrupted = { refused: "htmlDrag", outcome: "unknown" };
+  jobs[1].resolve({ meta: interrupted });
+  assert.deepEqual((await drag).meta, interrupted);
   assert.equal((await send({ ...command, op: "drag" })).meta.refused, "request");
 });
 

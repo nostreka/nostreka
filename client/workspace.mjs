@@ -4,7 +4,7 @@ import { aborted } from "node:util";
 import { open as openFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { managedCapabilityDenial, PROVIDER_SEND_TURN_MAX_FILE_BYTES, RuntimeMode, WS_METHODS } from "@seszat/contracts";
-import { isEnvironmentAuthorizationError } from "@seszat/sdk";
+import { isEnvironmentAuthorizationError, isRpcClientError, isSeszatConnectionError } from "@seszat/sdk";
 import { readHosts, storageRoute, reconcileHandoffs } from "../shared/transport.mjs";
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, refreshModelRoutingPreview, routingPreviewKey, send } from "../shared/seszat.mjs";
 import { findFile, forkableRuns, rewindTargets, readAsset, readAttachment, outgoing, pendingRequests, replySelection, validPoint } from "./transcript.mjs";
@@ -775,6 +775,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         !!(needsHome(v) && (!catalog || homeOffline)), readOnly: readOnly(v), continuable: continuable(v) || undefined,
       // Only another computer can be asleep. This one is restarting its host.
       remoteHost: !!(v.contactOnly || (homeOffline && needsHome(v)) ? homeConfig?.remote : host?.routeId && !host.loopback),
+      unconfirmed: v.outbox.pending?.unconfirmed,
       homeOffline: !!(homeOffline && needsHome(v)), guidanceOffline: homeOffline || !!editorFor(v)?.offline,
       canManageStorage: v.mode === "spaces" && canManageStorage(v),
       storageTransport: v.mode === "spaces" && homeOffline ? home?.transport() : undefined,
@@ -1578,7 +1579,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         v.ref = ref;
         subscribe(v);
       }
-      push(v);
+      // Tet's popover and tab share one outbox, and so its warning.
+      for (const other of views.values()) if (other.outbox === v.outbox) push(other);
     } catch { /* The unconfirmed draft remains local. */ }
     finally { v.outbox.checking = false; }
   }
@@ -1640,6 +1642,23 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         fail(409, "The thread changed. Review your message.");
       }
     };
+    let posted = false, checkpointed = false;
+    // Once the message left, an error alone does not say whether it arrived. Only a refusal does, or the host.
+    async function settle(error) {
+      if (!posted || !native || retry || error.name === "AbortError") throw error;
+      if (error.status >= 400 && error.status < 500 && error.status !== 410) {
+        posted = false;
+        throw error;
+      }
+      const found = pending.kind ? await sendOutcome(v, pending).catch(() => undefined) : undefined;
+      if (found) return found;
+      if (found === null && error._tag && !isRpcClientError(error) && !isSeszatConnectionError(error)) {
+        posted = pending.unconfirmed = false;
+        throw new Error("Refused");
+      }
+      pending.unconfirmed = true;
+      fail(502, `No confirmation received. Check the ${contact ? "conversation" : "thread"} before sending again.`);
+    }
     v.outbox.sending = true;
     if (!retry) v.outbox.pending = pending;
     if (asking || contact) {
@@ -1654,7 +1673,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         Object.assign(pending, await reserveThread(v, spaceId, signal));
       }
       check();
-      if (!retry) await native?.("checkpoint", { id: v.id, pending });
+      if (!retry) {
+        await native?.("checkpoint", { id: v.id, pending });
+        checkpointed = true;
+      }
       const attachments = [];
       // The first reply takes the recent files of an imported chat along. Without them it would only name the photos.
       if (pairedArchive(v) && pending.create) {
@@ -1667,10 +1689,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       check();
       let ref;
       if (contact || archive) {
+        posted = true;
         const result = await library(contact ? "sendTet" : "continueArchive", spaceId, {
           text, quote, reply, source, preview, modelSelection, targetRunId, queue, files: attachments, origin: v.originRef,
           commandId: pending.commandId, askMemory: asking,
-        }, signal);
+        }, signal).catch(async error => ({ ref: await settle(error) }));
         ref = result.ref;
       } else {
         ref = pending.ref;
@@ -1699,11 +1722,12 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         check();
         try {
           await send(host, ref, message, { ...pending, title: v.prefix?.title, projectId: v.projectId ?? null, modelSelection, routedComplexity, runtimeMode, freshContext,
-            delivery: steering ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
+            delivery: steering ? "steer" : queue ? "queue" : "auto", targetRunId, signal,
+            posting: () => { posted = true; } });
         } catch (error) {
           if (error?.threadIdTaken) fail(409, "This conversation already continues in another window.");
           if (routedComplexity) loadRoutingPreview(v, host, true);
-          throw error;
+          ref = await settle(error);
         }
         if (routedComplexity) {
           host.routingPreviews = undefined;
@@ -1718,6 +1742,16 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       v.outbox.pending = null;
       subscribe(v);
       scheduleRefresh();
+    } catch (error) {
+      if (posted || retry || error.name === "AbortError") throw error;
+      // This message never left, but the one before it may still arrive.
+      if (previous?.unconfirmed && previous !== pending) {
+        if (checkpointed) await native?.("checkpoint", { id: v.id, pending: { ...previous, edited: true } });
+        v.outbox.pending = previous;
+      }
+      // The web page reads any other status as an unknown outcome.
+      if (error.status && (native || error.status < 500)) throw error;
+      fail(409, error.status ? error.message : "The message wasn’t sent. Send it again.");
     } finally {
       v.outbox.sending = false;
       v.pendingRun = null;

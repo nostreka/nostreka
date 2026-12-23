@@ -912,7 +912,7 @@ export function start(mark) {
 
   let reviewedFleet, reviewedHosts;
   function renderRoleReview() {
-    const ids = pairFleet?.hosts.map(h => h.id).join() + "/" + pairFleet?.roles?.reviewPeers?.join();
+    const ids = JSON.stringify([pairFleet?.hosts.map(h => h.id), pairFleet?.roles]);
     if (reviewedFleet === pairFleet && reviewedHosts === ids) return;
     const fleet = reviewedFleet = pairFleet;
     reviewedHosts = ids;
@@ -926,7 +926,7 @@ export function start(mark) {
         element("p", t("Agents on each computer can start work and read threads on the others. You can turn this off for each computer in Fleet.",
           "Agenci na każdym z tych komputerów będą mogli uruchamiać zadania i czytać wątki na pozostałych. Możesz to wyłączyć dla każdego komputera we Flocie.")));
       const list = element("ul");
-      for (const host of fleet.hosts.filter(h => review.includes(h.id) || h.roles?.peer))
+      for (const host of fleet.hosts.filter(h => review.includes(h.id) || fleet.roles.linkedPeers.includes(h.id)))
         list.append(element("li", fleet.devices[host.id]?.name ?? host.name));
       const decide = enabled => saveRoles(fleet, { reviewPeers: review, enabled });
       const accept = button(t("Link computers", "Połącz komputery"), () => decide(true));

@@ -887,6 +887,72 @@ test("host roles wait for unlisted pins to return", async t => {
   assert.ok(tools.pending);
 });
 
+// A remembered unlock must offer linking without opening the manager or granting routes.
+test("an installed browser can review peer links before entering the Fleet passphrase", async t => {
+  const { origin, owner, phrase, pins, routes, info } = await fleet(t, ["host"], [["host"]]);
+  info.peer = 1;
+  await owner.unlockFleet(phrase);
+  await owner.saveFleetRoles({ home: null, agents: [] });
+  const laptop = await Connect.begin(origin, "Laptop");
+  let remembered;
+  await laptop.unlockFleet(phrase, undefined, { installed: true, remember: value => { remembered = value; } });
+  await laptop.allowFleet({ recipient: laptop.id });
+  const restored = await Connect.restore(laptop.credentials());
+  await restored.unlockFleet(undefined, undefined, { installed: true, remembered });
+  const { reviewPeers } = await restored.reconcileFleetRoles();
+  assert.deepEqual(reviewPeers, pins.map(h => h.id));
+  const decision = { reviewPeers, enabled: true };
+  await assert.rejects(restored.saveFleetRoles(decision), { code: "passphrase" });
+  assert.ok(!routes.some(r => r.service === "peer"));
+  await restored.confirmFleet(phrase);
+  await restored.saveFleetRoles(decision);
+  await restored.unlockFleet(undefined, undefined, { installed: true, remembered });
+  assert.deepEqual(await restored.reconcileFleetRoles(), { peer: true });
+});
+
+// An operator returning between review and confirmation must trigger a new question, never a partial grant.
+test("peer review excludes unavailable computers and refreshes after a stale choice", async t => {
+  const { owner, phrase, devices, pins, routes, info } = await fleet(t, ["host"], [["host"], ["host"], ["host"], ["host"]]);
+  info.peer = 1;
+  let remembered;
+  await owner.unlockFleet(phrase, undefined, { installed: true, remember: value => { remembered = value; } });
+  await owner.saveFleetRoles({ home: null, agents: [] });
+  await owner.saveFleetRoles({ peer: pins[2].id, enabled: true });
+  const [, , pending, blocked, other] = devices;
+  pending.pending = true;
+  blocked.blocked = true;
+  other.approvedBy = blocked.id;
+  const unlisted = devices.pop();
+  await owner.unlockFleet(undefined, undefined, { installed: true, remembered });
+  const { reviewPeers, linkedPeers } = await owner.reconcileFleetRoles();
+  assert.deepEqual(reviewPeers, [pins[0].id]);
+  assert.deepEqual(linkedPeers, []);
+  devices.push(unlisted);
+  await owner.confirmFleet(phrase);
+  await assert.rejects(owner.saveFleetRoles({ reviewPeers, enabled: true }), { status: 409 });
+  assert.deepEqual((await owner.refreshFleet()).roles.reviewPeers, [pins[0].id, unlisted.id]);
+  assert.equal(routes.length, 0);
+});
+
+// Refreshing the list must not dismiss a failed grant before a manager retries it.
+test("a Fleet grant error survives refresh until the routes have been applied", async t => {
+  const { owner, phrase, pins, routes, info } = await fleet(t, ["host"], [["host"]]);
+  info.peer = 1;
+  await owner.unlockFleet(phrase);
+  await owner.saveFleetRoles({ home: null, agents: [] });
+  await owner.saveFleetRoles({ reviewPeers: pins.map(h => h.id), enabled: true });
+  const request = globalThis.fetch;
+  const offline = t.mock.method(globalThis, "fetch", (url, options) =>
+    url.endsWith("/grant") ? new Response(null, { status: 503 }) : request(url, options));
+  await assert.rejects(owner.reconcileFleetRoles(), { status: 503 });
+  offline.mock.restore();
+  assert.equal((await owner.refreshFleet()).roles.error, true);
+  assert.equal(routes.length, 0);
+  assert.deepEqual(await owner.reconcileFleetRoles(), { peer: true });
+  assert.equal(routes.length, 2);
+  assert.deepEqual((await owner.refreshFleet()).roles, { peer: true });
+});
+
 // A declined migration stays declined and either switch must withdraw both directions.
 test("host links need one decision for existing computers and follow both vault switches", async t => {
   const { owner, phrase, pins: [a, b], routes, info, host } = await fleet(t, ["host"], [["host"]]);

@@ -419,6 +419,8 @@ async function automaticModel(host, projectId, signal) {
 export async function send(host, ref, message, {
   create = false, projectId = null, modelSelection, routedComplexity, automatic = false, title, commandId, messageId, delivery = "auto", targetRunId, signal,
   applicationAgentId, freshContext = false, runtimeMode: shownMode,
+  // Called right before the message itself leaves. An earlier error means that nothing was sent.
+  posting,
 } = {}) {
   const { threadId } = ref;
   if (ref.environmentId !== host.environmentId) fail(503, "Reconnect to the computer.");
@@ -445,6 +447,7 @@ export async function send(host, ref, message, {
       modelSelection && routedComplexity && host.config?.environment.capabilities.threadModelRouting
         ? { complexity: routedComplexity, pin: modelSelection }
         : modelSelection;
+    posting?.();
     return threads.create({
       threadId, commandId, projectId,
       title: explicitTitle || message.text.trim().split("\n")[0].slice(0, 100) || "Conversation",
@@ -467,6 +470,7 @@ export async function send(host, ref, message, {
     await threads.setRuntimeMode(threadId, runtimeMode);
     check();
   }
+  posting?.();
   return threads.send(threadId, {
     ...message, ...(modelSelection && { modelSelection }), ...(freshContext && { freshContext: true }),
     commandId, messageId, delivery, targetRunId, retryOnLostAck: false,

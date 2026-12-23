@@ -90,6 +90,8 @@ jobs:
             ./node --input-type=module -e 'import "@seszat/contracts"; import { createSeszatClient } from "@seszat/sdk"'
           )
           (cd "$smoke/nostreka-client" && ./node --input-type=module -e 'import "@seszat/contracts"; import { createSeszatClient } from "@seszat/sdk"')
+          # Outside the browser the desktop client stops at its pipe check, after loading every module it needs.
+          (cd "$smoke/nostreka-client" && ./node client/main.mjs </dev/null 2>&1 || true) | tee /dev/stderr | grep -F "requires a private browser pipe"
       - name: Upload the verified macOS browser client
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -185,6 +187,8 @@ jobs:
             ./node --input-type=module -e 'import "@seszat/contracts"; import { createSeszatClient } from "@seszat/sdk"'
           )
           (cd "$smoke/nostreka-client" && ./node --input-type=module -e 'import "@seszat/contracts"; import { createSeszatClient } from "@seszat/sdk"')
+          # Outside the browser the desktop client stops at its pipe check, after loading every module it needs.
+          (cd "$smoke/nostreka-client" && ./node client/main.mjs </dev/null 2>&1 || true) | tee /dev/stderr | grep -F "requires a private browser pipe"
           mapfile -t tests < <(find . -path ./build -prune -o -path ./.git -prune -o -path '*/node_modules' -prune -o \
             \( -name '*.test.mjs' -o -name '*.test.js' \) -type f -print | sort)
           if [ "${#tests[@]}" -gt 0 ]; then node --test "${tests[@]}"; fi

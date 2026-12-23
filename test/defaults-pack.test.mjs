@@ -24,6 +24,7 @@ const EXPECTED_SKILLS = [
   "debugging",
   "grilling",
   "implementing",
+  "migrating",
   "nostreka-work",
   "orchestrating",
   "parallel-agents",
@@ -222,6 +223,10 @@ test("bundled defaults/ pack loads cleanly through shared library-parser and lib
     assert.equal(work.instructions.length, EXPECTED_RULES.length);
     assert.equal(work.skills.length, EXPECTED_SKILLS.length);
     assert.ok(work.readSkill("planning", "technical-design.md")?.length > 0);
+    assert.ok(work.readSkill("researching", "tracing-code.md")?.length > 0);
+    for (const guide of ["tasks.md", "documents.md", "metaprojects.md"]) {
+      assert.ok(work.readSkill("nostreka-work", guide)?.length > 0, guide);
+    }
   } finally {
     db.close();
   }

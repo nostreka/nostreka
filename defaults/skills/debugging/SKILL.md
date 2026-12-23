@@ -65,8 +65,8 @@ Remove temporary instrumentation you added and exercise the original affected
 behavior at the scale needed for the claim. Use `verifying` for evidence and
 `implementing` for the authorized delivery path. An investigation-only request
 ends with findings and the next action; a fix request continues through its
-requested result. Record a durable follow-up through `nostreka-work` when
-recurring tooling or architectural friction cannot be corrected within scope.
+requested result. For recurring tooling or architectural friction outside
+the fix, follow the Good scout guidance in `implementing`.
 
 Keep secret values out of diagnostics. Shared-process ownership, destructive
 actions, repository confirmation rules, and release freezes retain their

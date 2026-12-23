@@ -110,11 +110,20 @@ function vectorIndex(sql, width, hasSpaceFiles) {
   for (const { thread, messageId, post, vector } of sql.iterate`SELECT thread,messageId,post,vector FROM tet_vectors`) {
     if (vector.byteLength === width * 4) put(thread, messageId, post, new Float32Array(vector.buffer, vector.byteOffset, width));
   }
-  function scan(space, query, readable, canReadPost) {
+  // With `perThread`, each conversation counts once, by its closest message.
+  function scan(space, query, readable, canReadPost, perThread) {
     evict();
     const hits = [];
+    function add(hit) {
+      if (hits.length === 30 && hit.score <= hits[29].score) return;
+      let at = hits.length;
+      while (at && hit.score > hits[at - 1].score) --at;
+      hits.splice(at, 0, hit);
+      if (hits.length > 30) hits.pop();
+    }
     for (const [thread, { ref, rows }] of threads) {
       let revision;
+      if (perThread && ["library", "tet"].includes(ref.source)) continue;
       if (ref.source === "seszat") {
         if (!readable(ref)) continue;
       } else if (ref.source === "library") {
@@ -134,16 +143,17 @@ function vectorIndex(sql, width, hasSpaceFiles) {
         if (!revision) continue;
       } else if (!sql.get`SELECT 1 FROM lib_threads WHERE key=${thread}
         AND spaceId IN (SELECT source FROM lib_access WHERE reader=${space})`) continue;
+      let best;
       for (const { id, offset, post } of rows.values()) {
         if ((revision && revision !== id) || (post && !canReadPost?.(post))) continue;
         let score = 0;
         for (let i = 0; i < width; ++i) score += query[i] * matrix[offset + i];
-        if (hits.length === 30 && score <= hits[29].score) continue;
-        let at = hits.length;
-        while (at && score > hits[at - 1].score) --at;
-        hits.splice(at, 0, { ref: { ...ref, messageId: id }, score });
-        if (hits.length > 30) hits.pop();
+        if (perThread ? best && score <= best.score : hits.length === 30 && score <= hits[29].score) continue;
+        const hit = { ref: { ...ref, messageId: id }, score };
+        if (perThread) best = hit;
+        else add(hit);
       }
+      if (best) add(best);
     }
     return hits;
   }
@@ -535,7 +545,7 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
     }
   }
 
-  async function search(space, question, readable, canReadPost, signal) {
+  async function search(space, question, readable, canReadPost, signal, perThread) {
     if (!ready) return;
     lib?.reconcileSpaceFiles?.(space);
     resident.evict();
@@ -544,7 +554,7 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
     const [query] = await engine.embed([question], { query: true, signal });
     engine.signal.throwIfAborted();
     signal?.throwIfAborted();
-    return resident.scan(space, query, readable, canReadPost);
+    return resident.scan(space, query, readable, canReadPost, perThread);
   }
   async function close() {
     clearTimeout(timer);

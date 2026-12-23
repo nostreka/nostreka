@@ -334,6 +334,32 @@ test("library vectors follow deletion and provider selection without returning t
   assert.equal(count(), 0);
 });
 
+// Catches one long conversation filling the closest matches, and private, deleted or non-thread sources joining them.
+test("similar threads name each readable conversation once by its closest message", async t => {
+  using db = new DatabaseSync(":memory:");
+  const lib = createLibrary(db);
+  lib.note("personal", { name: "Release", text: "release" });
+  const importThread = (threadId, texts) => lib.importConversation({ source: "chatgpt", environmentId: "archive", threadId, title: threadId,
+    messages: texts.map((text, i) => ({ id: threadId + i, role: "user", author: "me", text, createdAt: new Date().toISOString() })) });
+  importThread("long", Array(40).fill("release"));
+  importThread("short", ["unrelated", "nearly release"]);
+  importThread("gone", ["release"]);
+  const angle = { release: 0, "nearly release": 0.3, unrelated: 1.5 };
+  t.mock.method(globalThis, "fetch", async (_, { body }) => ({ ok: true, json: async () => ({ data: JSON.parse(body).input.map((text, index) => {
+    const a = angle[text] ?? 0;
+    return { index, embedding: [Math.cos(a), Math.sin(a), ...Array(1022).fill(0)] };
+  }) }) }));
+  const embeddings = createEmbeddings(db, { lib, hosts: new Map(), home: {}, config: {} });
+  t.after(() => embeddings.close());
+  await embeddings.settings({ provider: "openai", apiKey: "test" });
+  await embeddings.sync();
+  lib.remove({ source: "chatgpt", environmentId: "archive", threadId: "gone" });
+  const memory = createMemory({ lib, hosts: new Map(), home: {}, embeddings });
+  const refs = await memory.similar("personal", "release");
+  assert.deepEqual(refs.map(ref => ref.threadId), ["long", "short"]);
+  assert.equal(refs[1].messageId, "short1");
+});
+
 // One thread whose snapshot or embedding keeps failing must not keep the index unready forever.
 test("a failing thread does not block search readiness and is retried after its backoff", async t => {
   using db = new DatabaseSync(":memory:");

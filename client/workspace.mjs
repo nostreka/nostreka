@@ -339,6 +339,13 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     return { partial: partial || groups.partial, ...(truncated && { truncated: true }), ...(missed.size && { missed: [...missed] }),
       hits: threadsFirst(hits.filter(hit => hit.contact ? hit.ref.source === "tet" || contactRef(hit.ref) : visible(hit))) };
   }
+  // Tet names the threads closest in meaning only by ID. The list shows those it can already open.
+  async function similarThreads({ spaceId = "personal", query }, cancel) {
+    query = searchQuery(query);
+    if (!home || !catalog || homeOffline) return { refs: [] };
+    return home.call("similarThreads", spaceId, { query },
+      AbortSignal.any([access.signal, AbortSignal.timeout(12000), ...(cancel ? [cancel] : [])]));
+  }
   async function resolveConversation({ ref, spaceId = "personal", contact }) {
     if (!ref?.messageId || ref.fileId !== undefined) fail(400, "Invalid message.");
     if (catalog && (["chatgpt", "backup"].includes(ref.source) || (!homeConfig.remote && !catalog.tetOnly && (contact || ref.source === "tet")))) {
@@ -2372,5 +2379,5 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     for (const id of editors.keys()) setGuidance(id, null);
     home?.close();
   }
-  return { routingSettings, setHome, setBrowserHost, browserAdmin, setStorageHost, suspendStorageHost, setStandalone, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, stopListedThread, resolveIntegrationAction, dispose };
+  return { routingSettings, setHome, setBrowserHost, browserAdmin, setStorageHost, suspendStorageHost, setStandalone, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, similarThreads, stopListedThread, resolveIntegrationAction, dispose };
 }

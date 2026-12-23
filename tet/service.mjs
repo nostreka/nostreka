@@ -985,6 +985,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       }
       case "search": return memory.search(s, p.query, { thread: p.thread, visibleThreads: p.visibleThreads,
         meaning: p.meaning === true, signal });
+      case "similarThreads": return { refs: await memory.similar(s, p.query, signal) };
       case "askMemory": return memoryContext(await memory.ask(s, p.question, { thread: p.thread, visibleThreads: p.visibleThreads, signal }));
       case "library": return catalog.library(s);
       case "openFile": return catalog.file(s, p.ref);

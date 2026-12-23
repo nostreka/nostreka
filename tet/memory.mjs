@@ -501,6 +501,17 @@ export function createMemory({ lib, hosts, home, embeddings }) {
     return { hits, gaps, partial, ...(missed.length && { missed }) };
   }
 
+  // The threads closest in meaning, best first, for a list that already shows word matches.
+  // Refs only: a device names and opens the threads it can already see.
+  async function similar(spaceId, query, signal) {
+    query = checkQuery(query);
+    const readable = ref => {
+      const host = hosts.get(ref.environmentId);
+      return granted(host) && listed(host, ref.threadId) && !host.lineage.parents.get(ref.threadId) && lib.canRead(spaceId, ref);
+    };
+    return (await embeddings?.search(spaceId, query, readable, undefined, signal, true) ?? []).map(({ ref }) => ref);
+  }
+
   async function history(spaceId, input, options) {
     // Both indexes already fold accents and match substrings.
     const queries = [...new Set(input.map(word => stem(checkQuery(word))))];
@@ -565,5 +576,5 @@ export function createMemory({ lib, hosts, home, embeddings }) {
     return { answer: answer.trim(), citations: [...new Set(citations)].map(id => originals[id - 1]),
       gaps, modelSelection: result.modelSelection };
   }
-  return { search, history, ask, requireGeneration };
+  return { search, similar, history, ask, requireGeneration };
 }

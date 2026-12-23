@@ -321,7 +321,11 @@ To use an existing Seszat installation, [pair the running host](connect/OWNER.md
 
 ### Manage a computer
 
-Choose a computer under **Providers**. The personal local host works without Fleet. For a remote computer, unlock Fleet in an installed desktop browser. On a shared installation only the environment owner's pairing can manage the host. Existing management grants keep working after an update. Revoke management in Fleet or Providers to close the channel immediately. The next Fleet unlock with the passphrase restores access. To end access permanently, remove the device from Fleet.
+On the desktop, open **Settings → Providers**. The personal local host works without Fleet. For a remote computer, unlock Fleet. On the Connect web app, sign in, enter the Fleet passphrase and open **Account → Computer settings**. Choose a computer under **Providers**, **Limits & usage**, **MCP & Tools** or **Threads & storage**. On a shared installation only the environment owner's pairing can manage the host.
+
+The web app remembers access to those computers for the lifetime of the browser or tab session you chose. Choose **Refresh Fleet access** to include newly paired computers, or **Unlock Fleet** if the saved session predates computer settings. Entering the passphrase allows provider sign-in and sign-out for 30 minutes in this tab. Reloading the tab ends that window. Other settings keep working. On a shared computer, choose **Don’t remember** and close the tab when done.
+
+Revoke management in desktop Fleet or Providers to close the channel immediately. The next Fleet unlock with the passphrase restores access. To end access permanently, remove the device from Fleet.
 
 A management grant lets the owner see usage history, configure providers and sign in, install or update CLIs, change thread defaults, run storage cleanup and configure MCP servers that can run commands on the host. The host opens its own engine session with exactly `orchestration:read`, `providers:manage`, `settings:write` and `diagnostics:read`. The client never receives that remote session. Conversation, tools and temporary grants do not confer management. Locking Fleet closes remote management channels and cancels their open provider sign-ins.
 
@@ -342,7 +346,7 @@ On a session channel, `capabilities` returns a random `challenge`. For provider 
 
 ### Choose thread defaults and clean up storage
 
-Open **Settings → Threads & storage** in the desktop browser and choose a computer. Set the permissions for new threads, whether a thread resumes when a limit renews, and whether agents compact idle threads and suggest the next message. Existing threads keep their permissions.
+Open **Threads & storage** in computer settings and choose a computer. Set the permissions for new threads, whether a thread resumes when a limit renews, and whether agents compact idle threads and suggest the next message. Existing threads keep their permissions.
 
 Enter after how many days worktrees, browser artifacts and logs are removed. Leave a field empty to keep everything. Saving starts a cleanup right away, and it then runs every hour. **Clean up now** first lists what would go and waits for you to confirm.
 
@@ -350,7 +354,7 @@ A worktree with uncommitted changes, or commits that are on no branch, is never 
 
 ### Give agents MCP servers
 
-Open **Settings → MCP & Tools** in the desktop browser and choose a computer. Every coding agent on it gets the servers you add, starting with its next session. A command runs there with your account's access. Tet's own connections are under [Integrations](#personal-integrations).
+Open **MCP & Tools** in computer settings and choose a computer. Every coding agent on it gets the servers you add, starting with its next session. A command runs there with your account's access. Tet's own connections are under [Integrations](#personal-integrations).
 
 Paste the JSON from a server's documentation to fill in the form. Nothing is saved or started until you select **Add server**. Values from the JSON are marked secret and can't be read back once saved. Arguments and addresses are stored as plain text. `${NAME}` takes a value from the computer's environment, and agents don't get the server if it isn't set there.
 

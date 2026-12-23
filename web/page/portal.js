@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { device, leaveDevice } from "./device.js";
-import { browserSlot, defaultHost, forgetDevice, saveDefaultHost, signInSlot } from "./profile.js";
+import { browserSlot, defaultHost, forgetDevice, saveDefaultHost, saveDevice, signInSlot } from "./profile.js";
 import { connectRoute, readHosts, reconcileHandoffs, storageRoute } from "./transport.mjs";
 import { attachControl } from "./control.mjs";
 import { binaryExchange, excludesPersonalGuidance, guidanceSpace, portalNavigation, searchResults, storageExchange } from "./exchange.js";
@@ -18,6 +18,10 @@ const serviceFor = route => ["tet", "spaces", "space"].includes(route.mode) || r
 
 export function connectPortal({ gate, resetView, renderNav, open, active, restore, forget, pause, guidanceChanged, modes }) {
   const hosts = new Map();
+  const management = new Map();
+  const panels = new Map();
+  const settings = new Set();
+  let sessionManage;
   const views = new Map();
   const revokedStorage = new Map();
   const controller = new AbortController();
@@ -30,6 +34,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
 
   function disconnect() {
     ++revision;
+    syncManagement([]);
     clearTimeout(timer);
     clearTimeout(waitForHome);
     clearTimeout(slow);
@@ -978,7 +983,69 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     };
   }
 
+  // Settings channels never enter navigation, search or the conversation request path.
+  function syncManagement(routes) {
+    management.clear();
+    for (const route of routes) {
+      if (route.service === "manage" && route.web && route.sessionManage === 1) management.set(route.id, route);
+    }
+    for (const [channel, id] of panels) {
+      if (management.get(id)?.mode !== "control") channel.close();
+    }
+    if (!signal.aborted) for (const update of settings) update();
+  }
+
+  const computers = {
+    signal,
+    subscribe(update, signal) {
+      settings.add(update);
+      signal.addEventListener("abort", () => settings.delete(update), { once: true });
+    },
+    get supported() { return sessionManage === 1; },
+    list() {
+      return client.webProfile().hosts.filter(h => h.manage || h.services.some(s => s === "host" || s === "tet"))
+        .map(({ id, name, manage }) => {
+          const route = management.get(manage);
+          return { id, name, route: route && { id: route.id, offline: route.mode !== "control" } };
+        });
+    },
+    async confirm(phrase, attempt) {
+      const stop = AbortSignal.any([signal, attempt]);
+      const routes = await client.confirmWeb(phrase, stop);
+      stop.throwIfAborted();
+      ++revision;
+      names = new Map(client.webProfile().hosts.map(h => [h.id, h.name]));
+      syncManagement(routes);
+      verify();
+      await saveDevice(client, trusted, signal, true);
+    },
+    get authorized() { return client.authorized; },
+    proof(id, challenge) {
+      const route = management.get(id);
+      if (!route) throw ended();
+      return client.managementProof(route, challenge);
+    },
+    open(id, stop, lost) {
+      return new Promise((resolve, reject) => {
+        stop.throwIfAborted();
+        const route = management.get(id);
+        if (!route || !control?.active) throw offline();
+        const channel = connectRoute(route, {
+          control, background: true, onopen: resolve,
+          onclose() {
+            panels.delete(channel);
+            reject(offline());
+            if (!stop.aborted) lost();
+          },
+        });
+        panels.set(channel, id);
+        stop.addEventListener("abort", () => channel.close(), { once: true });
+      });
+    },
+  };
+
   function sync(routes, refreshAll) {
+    syncManagement(routes);
     const granted = routes.filter(r => navigable(r) || (r.service === "storage" && !revokedStorage.has(r.id)) ||
       (r.service === "guidance" && r.guidance?.access === "edit"))
       .map(route => ({ ...route, grant: route.id }));
@@ -1023,7 +1090,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     let delay = 3000;
     try {
       if (trusted && localStorage.getItem(browserSlot) !== client.id) return end();
-      const status = await client.status(signal);
+      const status = await client.status(signal, { sessionManage: 1 });
       if (signal.aborted || current !== revision) return;
       const routes = await client.routes(status).catch(() => { if (current === revision) end(); });
       if (signal.aborted || current !== revision) return;
@@ -1034,7 +1101,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         const info = await client.attach(signal);
         if (signal.aborted || current !== revision) return;
         const endpoint = await attachControl(location.origin, info, {
-          signal, web: true, onchange: changed,
+          signal, web: true, sessionManage: 1, onchange: changed,
           onhint(id, source) {
             const host = hosts.get(id);
             if (source !== control || !host || !navigable(host.route) || selected(host)) return;
@@ -1053,6 +1120,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         attached.resolve();
       }
       if (control && control.version !== status.version) dirty = true;
+      sessionManage = status.sessionManage;
       sync(routes, initial);
       delay = Math.min(20_000, ...routes.filter(r => r.expires).map(r => r.expires - Date.now()));
     } catch (error) {
@@ -1224,7 +1292,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (status !== 200) throw failure(status, data.error);
     return data.value;
   }
-  return { start, post, wake, target, leave, lockLabel, unavailable, navigation, hostLoad, guidance,
+  return { start, post, wake, target, leave, lockLabel, unavailable, navigation, hostLoad, guidance, computers,
     replyHost, homeGrant: () => grants("tet")[0]?.route.grant, spaceOf: archive => historyRow(archive)?.spaceId,
     defaultHost: () => defaultHost(client.id, trusted),
     saveDefaultHost: environmentId => saveDefaultHost(client.id, trusted, environmentId),

@@ -69,16 +69,30 @@ async function tabKey() {
 
 const newKey = () => crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 
-export async function saveDevice(client, trusted, signal) {
+export async function saveDevice(client, trusted, signal, renew = false) {
   const slot = trusted ? browserSlot : signInSlot;
   const name = slot + client.id;
   const profile = trusted || client.unlocked ? client.webProfile() : { credentials: client.credentials() };
   const tab = !trusted && !!profile.hosts;
-  const key = tab ? await tabKey() : await newKey();
+  // An existing browser key also protects unsent file drafts.
+  const key = tab ? await tabKey() : renew ? await fileDraftKey(client.id) : await newKey();
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const box = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: utf8.encode(name) },
     key, utf8.encode(JSON.stringify(profile)));
   signal.throwIfAborted();
+  if (renew) {
+    const storage = trusted ? localStorage : sessionStorage;
+    if (storage.getItem(slot) !== client.id) throw new DOMException("Sign-in changed.", "AbortError");
+    if (tab) storage.setItem(name, JSON.stringify({ iv: iv.toBase64(), box: new Uint8Array(box).toBase64() }));
+    else await access(store => {
+      const request = store.get(name);
+      request.onsuccess = () => {
+        if (request.result && !signal.aborted && storage.getItem(slot) === client.id) store.put({ key, iv, box }, name);
+      };
+      return request;
+    });
+    return;
+  }
   if (tab) await access(store => store.delete(name)); // Discard the pending credential.
   else await access(store => store.put({ key, iv, box, expires: trusted ? undefined : profile.credentials.expires }, name));
   try {

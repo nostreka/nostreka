@@ -1094,7 +1094,8 @@ function update(data, opening) {
     const environments = (data.navigation || nav)?.environments;
     current = guidanceState({ ...data.state, ...withArchive(view.archive?.state, data.state), platform: "web", multipleHosts: environments?.length > 1,
       backToTet: view.fromTet && !data.state.parentThreadId,
-      ...(portal && { helper: threadHelper(data.navigation || nav, data.state), guidanceAccess: opening ? undefined : current?.guidanceAccess }),
+      ...(portal && { computerSettings: true, helper: threadHelper(data.navigation || nav, data.state),
+        guidanceAccess: opening ? undefined : current?.guidanceAccess }),
       draftHosts: data.state.mode === "thread" && !data.state.threadId && !view.route.originRef && !view.pending ? environments : undefined });
     rememberThread(current);
     current.draftScope = view.draft;
@@ -1475,6 +1476,9 @@ bind(async (method, params) => {
   };
   switch (method) {
     case "ready": return current;
+    case "openProviderSettings":
+      if (portal) return computerSettings("providers");
+      return;
     case "openTetUsage":
       if (current.mode !== "tet" || current.spaceId !== "personal") {
         if (!await open({ mode: "tet", spaceId: "personal" })) return;
@@ -1716,9 +1720,17 @@ function openScheduledTasks() {
     } });
 }
 
+function computerSettings(section) {
+  browse(false);
+  publish({ type: "computerSettings", section, computers: portal.computers,
+    operator: view?.route?.operator, openIntegrations: nav.home && (() => openIntegrations()) });
+}
+
 const profile = button("", () => dialog(account,
+  portal && button(t("Computer settings", "Ustawienia komputerów"), () => computerSettings("providers"), "secondary", "terminal"),
   nav.home && button(t("Integrations", "Integracje"), () => openIntegrations(), "secondary", "spaces"),
   nav.environments.length > 0 && button(t("Limits & usage", "Limity i zużycie"), () => {
+    if (portal) return computerSettings("usage");
     browse(false);
     publish({ type: "usageSettings", home: !!nav.home });
   }, "secondary", "filter"),

@@ -187,6 +187,11 @@ subscribe(event => {
     if (event.type === "threadTabComment") pendingComment = event;
   } else if (event.type === "state") receive(event.state);
   else if (event.type === "helperUnavailable") report(new Error(t("Couldn’t open this conversation.", "Nie udało się otworzyć rozmowy.")));
+  else if (event.type === "computerSettings") {
+    import("./web-computers.js").then(({ webComputers }) => {
+      if (!cleared && !event.computers.signal.aborted) webComputers(event);
+    }).catch(report);
+  }
   else if (event.type === "usageSettings") {
     const root = el("div");
     const box = dialog(t("Limits & usage", "Limity i zużycie"), root);

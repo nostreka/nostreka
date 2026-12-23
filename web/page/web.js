@@ -312,7 +312,8 @@ function storeDraft(next) {
   } else sessionStorage.removeItem(view.draft + ".context");
 }
 
-// An unsent reply to an imported chat survives a reload of a trusted browser, sealed like a Space document.
+// An unsent reply to an imported chat and the text in the field of a Space survive a reload of a trusted browser, sealed
+// like a Space document.
 // Only an answer from the engine that this exact text arrived removes it and its unconfirmed send.
 function sealReply({ sealed, draft, pending }) {
   if (!sealed) return;
@@ -909,30 +910,56 @@ function saveDefaultHost(environmentId) {
 // Threads belong to Spaces, so one started from a project goes to the Space that holds it.
 const holder = id => nav.spaces.find(s => s.id === id)?.parentId ?? id;
 
-// With `text` the thread starts at once. Every way out before that leaves the text where the person wrote it.
-function newConversation(spaceId, text) {
-  spaceId = holder(spaceId);
+function newConversation(spaceId, start = environmentId => open({ environmentId, spaceId: holder(spaceId) })) {
   if (!nav.environments.length) return dialog(t("Connect a computer", "Podłącz komputer"), el("p", "", executorHelp()));
   const id = defaultHost() || (nav.defaultEnvironmentId === undefined ?
     nav.environments.length === 1 && nav.environments[0].environmentId : nav.defaultEnvironmentId);
-  if (!id) return chooseComputer(spaceId, text);
+  if (!id) return chooseComputer(start);
   const host = nav.environments.find(h => h.environmentId === id);
   if (!host?.ready) return dialog(t("Computer unavailable", "Komputer niedostępny"),
     el("p", "", t("The default computer is offline or access has ended. Your drafts are still here.",
       "Domyślny komputer jest offline lub dostęp wygasł. Szkice zostają tutaj.")),
-    nav.environments.some(h => h.ready) && button(t("Choose a computer", "Wybierz komputer"), () => chooseComputer(spaceId, text)));
-  return startThread({ environmentId: id, spaceId }, text);
+    nav.environments.some(h => h.ready) && button(t("Choose a computer", "Wybierz komputer"), () => chooseComputer(start)));
+  return start(id);
 }
 
-// The composer sends the text itself, with its own checks, and keeps it when it cannot.
-async function startThread(route, text) {
-  if (!await open(route) || !text) return;
-  const earlier = draft();
-  // An unfinished message for this Space is not ours to send.
-  const kept = filled(earlier);
-  const next = kept ? { ...earlier, text: [earlier.text, text].filter(Boolean).join("\n\n") } : { text };
-  edit(next);
-  publish({ type: "draft", draft: { ...next, send: !kept } });
+// Starts a thread with exactly this text, through a view that is not on screen. The draft of a new thread in this
+// Space stays as it is, and the text leaves the page only once the computer has it.
+async function startThread(environmentId, spaceId, text) {
+  const from = view;
+  const signal = AbortSignal.timeout(120_000);
+  const route = { environmentId, spaceId: holder(spaceId) };
+  portal?.target(route);
+  const { value } = await post("open", { ...route, starts: true, ...modes(environmentId) }, signal);
+  const { id } = value;
+  const call = async (method, params, operationId) => (await post("call", { id, method, params, operationId }, signal)).value;
+  const active = { route, draft: from.draft + ".start", checkpoint: value.checkpoint === true };
+  let sent;
+  try {
+    await loadedState(value, signal);
+    sent = await submit(active, "send", { text, files: [] }, call);
+  } catch (error) {
+    const checkpoint = active.pending?.checkpoint;
+    saveSend(active, null);
+    if (error.refused || (error.status >= 400 && error.status < 500 && error.status !== 410)) throw error;
+    // The reply may have been lost after the message arrived.
+    sent = checkpoint && await call("sendOutcome", checkpoint).catch(() => undefined);
+    if (!sent) throw new Error(checkpoint || !active.checkpoint ? noConfirmation(false) : notSent);
+  } finally { post("close", { id }).catch(() => {}); }
+  if (draft(from.draft).text?.trim() === text) {
+    clearDraft(from.draft);
+    if (from.sealed) void replyDraft(from.draft, null);
+  }
+  await openStarted(from, { environmentId: sent.environmentId, threadId: sent.threadId, spaceId: route.spaceId });
+}
+
+// A computer announces a new thread shortly after it accepts the message.
+async function openStarted(active, route) {
+  for (const until = Date.now() + 10_000; ; await pause(200)) {
+    if (view !== active) return;
+    try { return await open({ ...route }); }
+    catch (error) { if (error.status !== 404 || Date.now() > until) throw error; }
+  }
 }
 
 // Without a default, ask once where imported chats and new threads run.
@@ -949,7 +976,7 @@ function chooseReplyHost() {
   });
 }
 
-function chooseComputer(spaceId, text) {
+function chooseComputer(start) {
   const select = el("select");
   select.ariaLabel = t("Computer", "Komputer");
   for (const host of nav.environments) {
@@ -965,7 +992,7 @@ function chooseComputer(spaceId, text) {
   confirm(t("Choose a computer", "Wybierz komputer"), [select, label], compose, () => {
     if (!nav.environments.some(h => h.ready && h.environmentId === select.value)) throw new Error(t("Computer offline.", "Komputer jest offline."));
     const environmentId = select.value;
-    return startThread({ environmentId, spaceId }, text).then(() => {
+    return Promise.resolve(start(environmentId)).then(() => {
       if (remember.checked && current.environmentId === environmentId) saveDefaultHost(environmentId);
     });
   });
@@ -977,7 +1004,7 @@ function pruneDrafts(data) {
   for (const name of new Set([...drafts.keys(), ...sessionKeys()])) {
     if (!name.startsWith(slot + ".draft.")) continue;
     const [mode, environment] = JSON.parse(name.slice((slot + ".draft.").length).replace(/\.context$/, ""));
-    if (mode === "tet" && environment === data.homeId) continue;
+    if (["tet", "space"].includes(mode) && environment === data.homeId) continue;
     if (allowed.has(environment)) continue;
     drafts.delete(name);
     sessionStorage.removeItem(name);
@@ -1260,12 +1287,7 @@ async function openContinuation(active, { environmentId, threadId }) {
   const { originRef: archive, spaceId } = active.route;
   edit({ text: "" });
   publish({ type: "draft", draft: draft() });
-  // The host announces a new thread shortly after it accepts the message.
-  for (const until = Date.now() + 10_000; ; await pause(200)) {
-    if (view !== active) return;
-    try { return await open({ environmentId, threadId, archive, spaceId }); }
-    catch (error) { if (error.status !== 404 || Date.now() > until) throw error; }
-  }
+  return openStarted(active, { environmentId, threadId, archive, spaceId });
 }
 
 async function submit(active, method, params, call) {
@@ -1350,6 +1372,12 @@ function showNavigation(data) {
   if (refreshActivity() && opened) publish({ type: "state", state: current });
 }
 
+async function loadedState(value, signal) {
+  const { id } = value;
+  for (let { state } = value; state.loading; state = value.state ?? state)
+    ({ value } = await post("poll", { id, after: value.version, seen: value.revision }, signal));
+}
+
 // Work on a thread that is not on screen, through a view of its own.
 async function inThread({ environmentId, threadId }, run) {
   const row = nav.threads.find(row => row.environmentId === environmentId && row.threadId === threadId);
@@ -1357,14 +1385,10 @@ async function inThread({ environmentId, threadId }, run) {
   const signal = AbortSignal.any([view.controller.signal, AbortSignal.timeout(20_000)]);
   const route = { environmentId, threadId, spaceId: row.spaceId };
   portal?.target(route);
-  let { value } = await post("open", route, signal);
+  const { value } = await post("open", route, signal);
   const { id } = value;
   try {
-    let { state } = value;
-    while (state.loading) {
-      ({ value } = await post("poll", { id, after: value.version, seen: value.revision }, signal));
-      if (value.state) ({ state } = value);
-    }
+    await loadedState(value, signal);
     return await run(async (method, params) => (await post("call", { id, method, params }, signal)).value);
   } finally { post("close", { id }).catch(() => {}); }
 }
@@ -1520,7 +1544,9 @@ async function open(route, { reconnect = false, background = reconnect, runtimeM
   }
   const imported = !!importedChat(route);
   const key = draftKey(route);
-  const kept = imported && !drafts.has(key) && await replyDraft(key);
+  // On the hosted page these two outlive a reload of a trusted browser.
+  const sealed = imported || (!!portal && route.mode === "space");
+  const kept = sealed && !drafts.has(key) && await replyDraft(key);
   if (imported && !kept && !filled(drafts.get(key)?.content)) {
     // While the home was away, the same thread opened as an ordinary one. Its draft belongs to the chat.
     const plain = draftKey({ ...route, archive: undefined });
@@ -1573,7 +1599,7 @@ async function open(route, { reconnect = false, background = reconnect, runtimeM
     !m.added && !m.adopted && m.thread?.environmentId === route.environmentId && m.thread?.threadId === rootThreadId) :
     last?.fromTet && current.environmentId === route.environmentId && (current.parentThreadId || current.threadId) === rootThreadId);
   view = { route, id: value.id, controller: new AbortController(), draft: draftKey(route), choice: saved.choice, runtimeMode,
-    fromTet, sealed: imported, repeats: imported,
+    fromTet, sealed, repeats: imported,
     binary: value.binary === true, checkpoint: value.checkpoint === true, archive };
   if (view.checkpoint) view.pending = JSON.parse(sessionStorage.getItem(sendKey(view)) || "null");
   if (kept) {
@@ -1918,7 +1944,7 @@ bind(async (method, params) => {
       if (params.tab) return open({ environmentId, threadId: params.tab.childId, parentThreadId: threadId, spaceId });
       return open({ environmentId, threadId: parentThreadId, spaceId });
     }
-    case "newOnComputer": return chooseComputer();
+    case "newOnComputer": return chooseComputer(environmentId => open({ environmentId }));
     case "draft": if (active) edit(params); return;
     case "timelineDetails":
       if (!params.threadOnly) localStorage.setItem(slot + ".timelineDetails", params.details);
@@ -2020,7 +2046,7 @@ bind(async (method, params) => {
       return;
     }
     case "newThread": return newConversation(params.spaceId);
-    case "startThread": await newConversation(params.spaceId, params.text); return;
+    case "startThread": await newConversation(params.spaceId, environmentId => startThread(environmentId, params.spaceId, params.text)); return;
     case "openHandoff": {
       if (current.handoff?.state !== "departed") throw uncertain();
       const { environmentId, threadId } = current.handoff;

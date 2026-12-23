@@ -138,12 +138,7 @@ export function GuidanceButton({ state, disabled, editor = guidanceAction(state)
 export function Composer({ ref, state, pro, history, sent, preview, onPoint, jump }) {
   const prompt = useRef(null);
   const models = useRef(null);
-  const [draft, showDraft] = useState(() => {
-    const { send: _send, ...saved } = state.draft || { text: "" };
-    return saved;
-  });
-  // A thread started from the page of a Space. The message waits here until the composer may send it.
-  const [starting, setStarting] = useState(!!state.draft?.send);
+  const [draft, showDraft] = useState(state.draft || { text: "" });
   // Enter or another edit can come before React renders the last one.
   const latest = useRef(draft);
   function setDraft(next) {
@@ -196,8 +191,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
     };
   }, [flushDraft]);
 
-  function replace({ send, ...next }) {
-    setStarting(!!send);
+  function replace(next) {
     // A native attachment or quote can arrive while the editor has newer text. So can the news that
     // the message sent before it arrived, which clears the draft.
     if (pending.current && (next.files?.length || next.quote || next.source || !next.text)) {
@@ -211,7 +205,6 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
     setError("");
   }
   function change(patch) {
-    setStarting(false);
     const next = { ...latest.current, ...patch };
     setDraft(next);
     setError("");
@@ -343,12 +336,6 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       requestAnimationFrame(focus);
     }
   }
-
-  useLayoutEffect(() => {
-    if (!starting || disabled || problem) return;
-    setStarting(false);
-    void submit();
-  }, [starting, disabled, problem]);
 
   useImperativeHandle(ref, () => ({
     currentDraft: () => draft, replace, add, restore, focus, flushDraft,

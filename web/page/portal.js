@@ -785,7 +785,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
 
   async function post(action, data, signal) {
-    const { operator, contact, grant, background, archive, ...body } = data;
+    const { operator, contact, grant, background, archive, starts, ...body } = data;
     const view = views.get(data.id);
     if (action === "call" && /^thread(Media|Session|TabOpened)/.test(body.method)) {
       const result = await browserTab(data.id, view, body, signal);
@@ -914,12 +914,15 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }
     let started;
     if (action === "call" && host.route.service === "host" &&
-        (fork || body.method === "prepareSend" && !view.reserved && !active()?.route.threadId)) {
-      if (active()?.id !== data.id) throw ended();
-      const reservedThreadId = await reserveThread(active().route, fork, signal);
-      if (request !== host.request || active()?.id !== data.id) throw ended();
+        (fork || body.method === "prepareSend" && !view.reserved && (view.starts || !active()?.route.threadId))) {
+      // The page of a Space starts a thread through a view that is not on screen. Any other must still be the open one.
+      const current = () => view.starts ? views.get(data.id) === view : active()?.id === data.id;
+      if (!current()) throw ended();
+      const route = view.starts ?? active().route;
+      const reservedThreadId = await reserveThread(route, fork, signal);
+      if (request !== host.request || !current()) throw ended();
       body.params = { ...body.params, reservedThreadId };
-      started = fork ? lastSpace(view)?.id : active().route.spaceId || "personal";
+      started = fork ? lastSpace(view)?.id : route.spaceId || "personal";
     }
     if (action === "call" && host.route.service === "host" && view.archive && messages.includes(body.method)) {
       const space = chatSpace(view);
@@ -932,7 +935,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (space === null || (space && excludesPersonalGuidance({ home: true, spaces: [space] }, { spaceId: space.id }))) {
         body.params = { ...body.params, excludePersonalGuidance: true };
       } else if (!space) {
-        const spaceId = view.threadId ? view.spaceId : (active()?.id === data.id ? active().route.spaceId : view.spaceId);
+        const spaceId = view.threadId ? view.spaceId : (view.starts ?? (active()?.id === data.id ? active().route : view)).spaceId;
         if (excludesPersonalGuidance({ home: true, spaces: grants("tet").flatMap(home => home.known?.spaces ?? []) }, { spaceId })) {
           body.params = { ...body.params, excludePersonalGuidance: true };
         }
@@ -974,6 +977,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (action === "open") {
       const id = crypto.randomUUID();
       views.set(id, { host, id: value.id, spaceId: data.spaceId || "personal", parentThreadId: data.parentThreadId,
+        starts: starts && { environmentId: data.environmentId, spaceId: data.spaceId },
         archive: archive ?? (["chatgpt", "backup"].includes(data.originRef?.source) ? data.originRef : undefined) });
       value.id = id;
       // Later sends keep these rules even if the home goes away first. A missing Space is reported then.

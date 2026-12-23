@@ -6,9 +6,11 @@ import { createContext, memo, useContext, useEffect, useMemo, useRef, useState }
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import highlight from "rehype-highlight";
-import { Code2Icon, EyeIcon, InfoIcon, LightbulbIcon, MessageSquareWarningIcon, OctagonAlertIcon, TriangleAlertIcon, WrapTextIcon } from "lucide-react";
+import { Code2Icon, EyeIcon, InfoIcon, LightbulbIcon, MessageSquareWarningIcon, OctagonAlertIcon, TriangleAlertIcon, WorkflowIcon, WrapTextIcon } from "lucide-react";
 import { t } from "../view/ui.js";
 import { Tool } from "../view/controls.jsx";
+import { FORMULA, formula, markFormulas } from "../view/math-source.js";
+import { Diagram, Formula, useDiagram } from "../view/rich-blocks.jsx";
 import { githubHeadingSlug, splitMarkdownBlocks } from "./markdownStreamBlocks";
 import { MESSAGE_HEADING_LEVEL } from "./TimelineRowParts.jsx";
 import { MessageCopyButton } from "./MessageCopyButton.jsx";
@@ -55,7 +57,28 @@ function orderedListGutterStyle(itemValues, start) {
   return { "--list-gutter": `${markerWidth + 2}ch` };
 }
 
-function MarkdownCodeBlock({ node, children }) {
+function MarkdownCode({ node, children, ...props }) {
+  const { isStreaming } = useContext(ChatMarkdownRendererContext);
+  const text = typeof children === "string" && children.startsWith(FORMULA) && children.slice(1).trimEnd();
+  if (!text) return <code {...props}>{children}</code>;
+  return isStreaming ? <span className="formula tex">{formula(text).source}</span> : <Formula {...formula(text)} />;
+}
+
+function MarkdownPre(props) {
+  const { isStreaming } = useContext(ChatMarkdownRendererContext);
+  const language = props.node.children[0]?.properties?.className?.find(c => c.startsWith("language-"))?.slice(9);
+  if (!isStreaming && /^math$/i.test(language)) {
+    const tex = textOf(props.node).trim();
+    if (tex) return <p><Formula tex={tex} display source={"$$\n" + tex + "\n$$"} /></p>;
+  }
+  return !isStreaming && /^mermaid$/i.test(language) ? <MermaidBlock {...props} /> : <MarkdownCodeBlock {...props} />;
+}
+
+function MermaidBlock(props) {
+  return <MarkdownCodeBlock {...props} diagram={useDiagram(textOf(props.node))} />;
+}
+
+function MarkdownCodeBlock({ node, children, diagram }) {
   const { components, isStreaming, previewMarkdownFences } = useContext(ChatMarkdownRendererContext);
   const [wrapped, setWrapped] = useState(() => matchMedia("(max-width: 580px)").matches);
   const [showPreview, setShowPreview] = useState(false);
@@ -65,20 +88,24 @@ function MarkdownCodeBlock({ node, children }) {
   const code = textOf(node);
   const canPreview = previewMarkdownFences && /^(?:markdown|md)$/i.test(language) && !isStreaming;
   const rendered = showPreview && canPreview;
+  const [showSource, setShowSource] = useState(false);
+  const drawn = diagram && !showSource;
+  const diagramLabel = drawn ? t("Show source", "Pokaż źródło") : t("Show diagram", "Pokaż diagram");
   const label = rendered ? t("Show markdown source", "Pokaż źródło Markdown") : t("Show rendered markdown", "Pokaż podgląd Markdown");
   const wrapLabel = wrapped ? t("Disable line wrap", "Wyłącz zawijanie wierszy") : t("Wrap lines", "Zawijaj wiersze");
   return <div dir="ltr" className="code-block chat-markdown-codeblock" data-language={language} data-wrap={wrapped && !rendered}>
     <div className="row chat-markdown-codeblock-header" data-thread-find-ignore="">
       <span className="grow truncate" title={fenceTitle || language}>{fenceTitle || language}</span>
       <span className="row" role="toolbar" aria-label={t("Code block actions", "Akcje bloku kodu")}>
-        {!rendered && <Tool icon={WrapTextIcon} label={wrapLabel} aria-pressed={wrapped} action={() => setWrapped(!wrapped)} />}
+        {diagram && <Tool icon={drawn ? Code2Icon : WorkflowIcon} label={diagramLabel} action={() => setShowSource(drawn)} />}
+        {!rendered && !drawn && <Tool icon={WrapTextIcon} label={wrapLabel} aria-pressed={wrapped} action={() => setWrapped(!wrapped)} />}
         {canPreview && <Tool icon={rendered ? Code2Icon : EyeIcon} label={label} aria-pressed={rendered}
           action={() => setShowPreview(!showPreview)} />}
         <MessageCopyButton label={t("Copy code", "Kopiuj kod")} timeout={1200}
           text={code.endsWith("\n") ? code.slice(0, -1) : code} />
       </span>
     </div>
-    {rendered ? <ChatMarkdown text={maskMarkdownFrontmatter(code)} components={components} /> :
+    {drawn ? <div data-source={code}><Diagram diagram={diagram} /></div> : rendered ? <ChatMarkdown text={maskMarkdownFrontmatter(code)} components={components} /> :
       <pre tabIndex={0}>{children}</pre>}
   </div>;
 }
@@ -139,7 +166,8 @@ export const CHAT_MARKDOWN_COMPONENTS = {
     const itemValues = node.children.flatMap(child => child.tagName === "li" ? [child.properties.value] : []);
     return <ol {...props} start={start} style={orderedListGutterStyle(itemValues, start)} />;
   },
-  pre: MarkdownCodeBlock,
+  pre: MarkdownPre,
+  code: MarkdownCode,
   table: MarkdownTable,
 };
 
@@ -201,8 +229,10 @@ function hasCode(source) {
 }
 
 export const ChatMarkdown = memo(function ChatMarkdown({
-  text, components, streaming: isStreaming, streamingId, user, previewMarkdownFences,
+  text: message, components, streaming: isStreaming, streamingId, user, previewMarkdownFences,
 }) {
+  // People type dollars for prices and variables. Only replies and documents have formulas.
+  const text = useMemo(() => user ? message : markFormulas(message), [message, user]);
   const root = useRef(null);
   const [textAtMount] = useState(() => isStreaming ? text : null);
   const [remounted] = useState(() => streamingId !== undefined && shownStreamingIds.has(streamingId));

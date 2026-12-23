@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { openPeer } from "../connect/peer.mjs";
+import { openPeer, peerStatus } from "../connect/peer.mjs";
 import { lstatSync, watch } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
@@ -347,6 +347,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
         selfDeviceId = client.id;
         directory = operator(saved, client, update, {
           file, people, services: local ? ["host", "tet"] : ["tet"], signal: stop.signal, reconcile,
+          peerAvailable: () => local && peerStatus(local, saved) === "ready",
           // Runs only once the listing matches the live control version, unlike `reconcile`.
           onStatus(status, id, routes) {
             if (browser && !routes.some(r => r.side === "device" && r.service === "browser")) forgetBrowser(local, id, true);
@@ -362,7 +363,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
               after = data.revision;
             }
           },
-          select: r => r.service === "peer" ? !!local : r.side === "device" ? (r.service === "tools" || r.service === "storage" || (browser && r.service === "browser"))
+          select: r => r.side === "device" ? (r.service === "tools" || r.service === "storage" || (browser && r.service === "browser"))
             : ["tet", "guidance", "manage"].includes(r.service) || (local && r.service === "host"),
           onHint(routeId) {
             const target = storageTargets.get(routeId);

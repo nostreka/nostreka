@@ -73,13 +73,14 @@ function peerRetired(file, id) {
   } catch { return false; }
 }
 
-export function operator(saved, client, update, { file, services, select, reconcile, observe, onHint, onStatus, signal, people }) {
+export function operator(saved, client, update, { file, services, select, reconcile, observe, onHint, onStatus, signal, people, peerAvailable }) {
   requireBinding(saved);
   const local = history(file, client.id);
   const expected = JSON.stringify(saved);
   const lifetime = new AbortController();
   const stopped = AbortSignal.any([lifetime.signal, signal]);
   let control, version, dirty = true, task, terminal, retryAt = 0, backoff = 500;
+  let peer;
   const watchers = new Map();
   let generation = 0, requested = [], allowed = [], checked = 0, mono = 0, lastSubscribed = "", marked = -Infinity;
   let attemptController = new AbortController();
@@ -224,7 +225,7 @@ export function operator(saved, client, update, { file, services, select, reconc
       const list = await client.routes(status, saved.managerId);
       const pairs = people && await client.people(status, saved.managerId);
       if (!current()) return;
-      const wanted = list.filter(route => select(route, status)).filter(route => {
+      const wanted = list.filter(route => route.service === "peer" ? peer : select(route, status)).filter(route => {
         if (!["control", "offline"].includes(route.mode)) throw new Error("Unsupported route.");
         return local.allow(route);
       });
@@ -244,7 +245,7 @@ export function operator(saved, client, update, { file, services, select, reconc
         if (!current()) return;
         if (info.instance !== status.instance) throw new Error("Connect installation changed.");
         const next = await attachControl(client.origin, info, {
-          services, sessionManage: 1, signal: attemptSignal, onchange: changed, onoffer: incoming, canOpen,
+          services, sessionManage: 1, peer, signal: attemptSignal, onchange: changed, onoffer: incoming, canOpen,
           onhint: id => onHint?.(id),
           onlost(_code, source) { if (control === source) reset(); },
           onwatch(list, source) {
@@ -300,7 +301,9 @@ export function operator(saved, client, update, { file, services, select, reconc
     if (terminal) return Promise.reject(terminal);
     if (stopped.aborted) return;
     try { checkBinding(); } catch (error) { reset(); return Promise.reject(error); }
-    if (version != null && !authorized()) reset();
+    const available = peerAvailable?.() ? 1 : undefined;
+    if (peer !== available || version != null && !authorized()) reset();
+    peer = available;
     if (task || Date.now() < retryAt) return task;
     if (Date.now() - checked >= 6000 || performance.now() - mono >= 6000) dirty = true;
     if (!dirty) return;

@@ -1875,6 +1875,7 @@ window.addEventListener("DOMContentLoaded", () => {
     login: t("Sign in required", "Wymaga logowania"),
     disabled: t("Disabled", "Wyłączony"),
     missing: t("Not installed", "Niezainstalowany"),
+    missingSdk: t("Needs setup", "Wymaga konfiguracji"),
     unavailable: t("Unavailable", "Niedostępny"),
     warning: t("Needs attention", "Wymaga uwagi"),
     error: t("Error", "Błąd"),
@@ -2013,8 +2014,9 @@ window.addEventListener("DOMContentLoaded", () => {
   });
 
   function providerItem(row) {
-    const { instanceId, displayName, origin, enabled, installed, status, availability } = row;
-    const state = !enabled || status === "disabled" ? "disabled" : !installed ? "missing"
+    const { instanceId, driver, displayName, origin, enabled, installed, status, availability } = row;
+    const missingSdk = driver === "claudeAgent" && availability === "unavailable";
+    const state = missingSdk ? "missingSdk" : !enabled || status === "disabled" ? "disabled" : !installed ? "missing"
       : row.auth.status === "unauthenticated" ? "login" : availability === "unavailable" ? "unavailable"
       : status === "ready" ? "ready" : status === "warning" ? "warning" : "error";
     const item = element("li");
@@ -2050,7 +2052,14 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     if (enabled && row.auth.canLogout) item.append(button(t("Sign out", "Wyloguj"), () =>
       providerAction("provider.auth.logout", { instanceId })));
-    item.append(toggle);
+    if (missingSdk) {
+      const hint = element("div");
+      hint.className = "limits";
+      hint.append(element("p", t("Claude Code needs its SDK. Run this command on the selected computer, then restart the host.",
+        "Claude Code potrzebuje swojego SDK. Uruchom to polecenie na wybranym komputerze, a potem zrestartuj hosta.")),
+        element("code", "~/.local/share/nostreka/ai/nostreka-ai claude-sdk"));
+      item.append(hint);
+    } else item.append(toggle);
     const usage = row.usageLimits;
     if (usage) {
       const limits = element("div");

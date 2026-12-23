@@ -78,6 +78,10 @@ PY
   mkdir -p "$temp/src"
   tar -xzf "$input_dir/seszat-$ver-source.tar.gz" -C "$temp/src" --strip-components=1
   patch -d "$temp/src" -p1 -F 0 --dry-run < "$root/seszat/standalone.patch" >/dev/null
+  sdk=$(sed -n 's|.*"\(@anthropic-ai/claude-agent-sdk\)": "\([0-9.]*\)".*|\1@\2|p' "$temp/src/apps/server/package.json")
+  if [[ -z $sdk ]] || ! grep -Fq "\"$sdk\"" "$root/host/src/claude_sdk.rs"; then
+    echo "Seszat $ver uses ${sdk:-an unknown Claude Agent SDK}. Update PACKAGES in host/src/claude_sdk.rs." >&2; exit 1
+  fi
   echo "Pinned Seszat $ver and verified seszat/standalone.patch applies cleanly."
   exit 0
 fi

@@ -36,8 +36,8 @@ export function binaryExchange(channel) {
       if (!pending.delete(request)) return;
       signal?.removeEventListener("abort", abort);
       if (signal?.aborted) return reject(signal.reason);
-      if (!reply && action === "call") return reject(failure(503,
-        "No confirmation received. Check the thread before repeating this action."));
+      if (!reply && action === "call") return reject(Object.assign(failure(503,
+        "No confirmation received. Check the thread before repeating this action."), { unanswered: true }));
       if (!reply) return reject(action === "poll" ? failure(410, "Reopen this thread.") :
         failure(503, "This computer is offline. Try again when it reconnects."));
       if (reply.status !== 200) return reject(failure(reply.status, reply.error || "Couldn’t complete the request."));

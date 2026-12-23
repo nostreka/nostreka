@@ -729,3 +729,50 @@ test("retry reuses the same command and message after a lost acknowledgement", a
   assert.equal(sent[0].commandId, sent[1].commandId);
   assert.ok(!writes.includes("checkpoint") && !writes.includes("ack"));
 });
+
+// The desktop used to say "check your connection" for a message that had arrived, so an edited copy went out as a second one.
+test("a send without an answer stays unconfirmed until the host has the message", async t => {
+  const { workspace } = await import("../build/seszat/client/workspace.mjs");
+  const modelSelection = { instanceId: "local-codex", model: "astra-6.3" };
+  const thread = { id: "thread", modelSelection };
+  const config = { providers: [codexProvider], environment: { capabilities: {} },
+    settings: { defaultRuntimeMode: "auto", providerInstances: { "local-codex": { driver: "codex", enabled: true } }, projectSettingsOverrides: {} } };
+  const checkpoints = [], acks = [];
+  let reads, arrived;
+  const client = { getConfig: async () => config, threads: {
+    async get() {
+      if (reads === "lost") throw new Error("Connection lost");
+      return { thread, runs: [] };
+    },
+    async send(_, message) { arrived = message; reads = "lost"; throw new Error("Connection lost"); },
+    async readMessageContext({ messageId }) {
+      if (reads === "lost") throw new Error("Connection lost");
+      return { thread, target: { role: "user", messageId: arrived.messageId === messageId && messageId } };
+    },
+  } };
+  const host = { environmentId: "host", ready: true, config, projects: [], client, threads: new Map([[thread.id, thread]]) };
+  let update, state;
+  const app = workspace({ hosts: new Map([["host", host]]),
+    emit(type, data) { if (type === "view" && data.update.state) state = data.update.state; },
+    async native(action, data) { (action === "checkpoint" ? checkpoints : acks).push(structuredClone(data)); },
+    followThread(_, threadId, focus, handle) {
+      update = handle;
+      return { threadId, stop() {}, projection: () => ({ thread }) };
+    } });
+  t.after(() => app.dispose());
+  await app.open({ id: "view", environmentId: "host", threadId: thread.id });
+  update({ modelSelection, messages: [] });
+
+  await assert.rejects(app.call("view", "send", { text: "First" }), /^Error: No confirmation received\. Check the thread/);
+  assert.equal(state.unconfirmed, true);
+  // The edited message never left, so only the first one still needs checking.
+  await assert.rejects(app.call("view", "send", { text: "First, edited" }), /^Error: The message wasn’t sent/);
+  assert.equal(state.unconfirmed, true);
+  assert.deepEqual([checkpoints.at(-1).pending.messageId, checkpoints.at(-1).pending.edited], [arrived.messageId, true]);
+
+  reads = "back";
+  app.changed(host);
+  for (let i = 0; i < 20 && state.unconfirmed; i++) await new Promise(setImmediate);
+  assert.equal(state.unconfirmed, undefined);
+  assert.equal(acks[0].recovered, arrived.commandId);
+});

@@ -311,3 +311,27 @@ test("management adapts install progress, ACP, accounts, Codex resets and MCP si
   await assert.rejects(request("removeProviderInstance", { instanceId }));
   await assert.rejects(request("provider.consumeResetCredit", { instanceId }));
 });
+
+// New days start the engine's own cleanup. Running another would report "nothing removed" after files were deleted.
+test("a cleanup with new days reports the run that removed things, and old engines offer no preview", async () => {
+  const saved = { worktreeAfterDays: null, logsAfterDays: 14 }, calls = [], capabilities = {};
+  const report = (offset, bytesFreed) => ({ startedAt: new Date(Date.now() + offset).toISOString(), bytesFreed });
+  const { request } = providerManager({
+    async rpc(method, input) {
+      calls.push(method);
+      if (method === "server.getSettings") return { storageCleanup: saved };
+      if (method === "server.getConfig") return { environment: { capabilities } };
+      if (method === "server.updateSettings") Object.assign(saved, input.patch.storageCleanup);
+      return report(0, 0);
+    },
+    async *subscribe() { yield null; yield report(-60_000, 1); yield report(1000, 2); },
+  });
+  const storageCleanup = { worktreeAfterDays: 30, logsAfterDays: 14 };
+  assert.equal((await request("server.runStorageCleanup", { storageCleanup })).bytesFreed, 2);
+  assert.ok(!calls.includes("server.runStorageCleanup"));
+  await request("server.runStorageCleanup", { storageCleanup });
+  assert.equal(calls.at(-1), "server.runStorageCleanup");
+  assert.ok(!(await request("capabilities")).methods.includes("server.previewStorageCleanup"));
+  capabilities.storageCleanupPreview = true;
+  assert.ok((await request("capabilities")).methods.includes("server.previewStorageCleanup"));
+});

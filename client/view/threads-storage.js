@@ -1,0 +1,375 @@
+// SPDX-License-Identifier: MPL-2.0
+import { date, el, size, t } from "./ui.js";
+
+const pl = t(false, true);
+const kinds = [
+  { kind: "worktree", field: "worktreeAfterDays", label: t("Worktrees", "Worktree"),
+    hint: t("Counted from the last activity in the thread.", "Liczone od ostatniej aktywności w wątku.") },
+  { kind: "browser-artifacts", field: "browserArtifactsAfterDays", label: t("Browser artifacts", "Pliki z przeglądarki"),
+    hint: t("Screenshots and recordings made by agents.", "Zrzuty ekranu i nagrania zrobione przez agentów.") },
+  { kind: "logs", field: "logsAfterDays", label: t("Logs", "Logi"),
+    hint: t("Files still being written to stay.", "Pliki, które są jeszcze zapisywane, zostają.") },
+];
+const modes = {
+  auto: [t("Automatic approval", "Automatyczna zgoda"),
+    t("The computer approves safe actions and asks about the rest.", "Komputer zatwierdza bezpieczne działania, a o resztę pyta.")],
+  "approval-required": [t("Ask", "Pytaj"),
+    t("Agents ask before sensitive actions.", "Agenci pytają przed wrażliwymi działaniami.")],
+  "full-access": [t("Full access", "Pełny dostęp"),
+    t("Agents can run any command and change any file your account can, without asking.",
+      "Agenci mogą bez pytania wykonać każde polecenie i zmienić każdy plik, do którego ma dostęp Twoje konto.")],
+  // Not offered, but the settings file can hold it.
+  "auto-accept-edits": [t("Auto-accept edits", "Akceptuj zmiany"),
+    t("Agents edit files without asking.", "Agenci edytują pliki bez pytania.")],
+};
+
+// The engine explains itself in English. A reason missing here stays in English.
+const reasons = [
+  [/^Inactive for (\d+) of (\d+) days?$/, "Bez aktywności od $1 z $2 dni"],
+  [/^Inactive for (\d+) days?$/, "Dni bez aktywności: $1"],
+  [/^Has uncommitted changes \((\d+) files?\)$/, "Ma niezapisane w commicie zmiany (pliki: $1)"],
+  [/^Has commits that are not merged or pushed$/, "Ma commity, których nie scalono ani nie wypchnięto"],
+  [/^No rules apply$/, "Nie dotyczy go żadna reguła"],
+  [/^No thread uses this (?:worktree|folder)(, and it isn't a git worktree)?$/, "Nie używa go żaden wątek"],
+  [/^Workspace is in use$/, "Jest w użyciu"],
+  [/^Shared by (\d+) threads$/, "Wspólny dla wątków: $1"],
+  [/^Thread is running or has pending work$/, "Wątek działa albo ma zaległą pracę"],
+  [/^Thread has no branch$/, "Wątek nie ma gałęzi"],
+  [/^Open terminal$/, "Otwarty terminal"],
+  [/^Provider session is still open$/, "Sesja agenta jest jeszcze otwarta"],
+  [/^Repository or branch changed$/, "Zmieniło się repozytorium albo gałąź"],
+  [/^Contains a project checkout$/, "Zawiera główny katalog projektu"],
+  [/^Pull request was merged$/, "Pull request został scalony"],
+  [/^Thread was deleted$/, "Wątek został usunięty"],
+  [/^Not checked in time; a cleanup takes the time it needs$/, "Zabrakło czasu na sprawdzenie"],
+  [/^The default branch has commits this computer has not fetched; a cleanup fetches them first$/,
+    "Główna gałąź ma commity, których nie ma jeszcze na tym komputerze"],
+  [/^Its commit is on no branch this computer knows; a cleanup fetches first$/, "Jego commita nie ma na żadnej znanej gałęzi"],
+  [/^This computer lacks commits or files needed to compare the branches$/, "Na tym komputerze brakuje danych do porównania gałęzi"],
+  [/^Has commits beyond the (?:default|project) branch$/, "Ma commity spoza głównej gałęzi"],
+  [/^No commits beyond the (?:default|project) branch$/, "Nie ma własnych commitów"],
+  [/^Not settled$/, "Wątek nie jest zakończony"],
+  [/^Worktree could not be fully inspected$/, "Nie udało się go w pełni sprawdzić"],
+  [/^Not every (?:worktree was listed|file was checked) in time$/, "Zabrakło czasu, żeby sprawdzić wszystko"],
+  [/^Older than (\d+) days?$/, "Starsze niż (dni): $1"],
+  [/^In a subfolder, or not older than (\d+) days?$/, "W podfolderze albo nie starsze niż (dni): $1"],
+  [/^Rotated or from a deleted thread, and older than (\d+) days?$/, "Zamknięte albo z usuniętego wątku, starsze niż (dni): $1"],
+  [/^Still written to, or not older than (\d+) days?$/, "Jeszcze zapisywane albo nie starsze niż (dni): $1"],
+  [/^Cleanup is off$/, "Czyszczenie jest wyłączone"],
+  [/^No expired files$/, "Nie ma wystarczająco starych plików"],
+  [/^Removed (\d+) .+$/, "Usunięte pliki: $1"],
+];
+function why(reason) {
+  const known = pl && reasons.find(([pattern]) => pattern.test(reason));
+  return known ? reason.replace(...known) : reason;
+}
+
+const failed = () => t("Couldn’t save. Check the connection and try again.",
+  "Nie udało się zapisać. Sprawdź połączenie i spróbuj ponownie.");
+const space = ({ bytes, bytesComplete }) => (bytesComplete === false ? t("at least ", "co najmniej ") : "") + size(bytes);
+
+function button(label, action, className = "") {
+  const control = el("button", className, label);
+  control.type = "button";
+  control.addEventListener("click", action);
+  return control;
+}
+
+function entryRow({ kind, reason, path, threadTitle, bytes, bytesComplete, files }) {
+  const name = kind === "worktree" ? threadTitle || path?.split("/").pop() || kinds[0].label :
+    kinds.find(k => k.kind === kind).label + (files ? t(" · files: ", " · pliki: ") + files.toLocaleString(t("en", "pl")) : "");
+  return el("li", "", el("div", "row", el("strong", "", name), bytes !== null && el("small", "", space({ bytes, bytesComplete }))),
+    path && el("code", "", path), el("small", "", why(reason)));
+}
+
+/** What a preview says, split by outcome. `more` is how many worktrees the engine left out of the list. */
+export function previewGroups({ entries, categories }) {
+  const counts = categories.find(c => c.kind === "worktree")?.counts;
+  return Object.fromEntries(["remove", "unknown", "keep"].map(outcome => {
+    const listed = entries.filter(entry => entry.outcome === outcome);
+    const worktrees = listed.filter(entry => entry.kind === "worktree").length;
+    return [outcome, { listed, more: Math.max(0, (counts?.[outcome] ?? 0) - worktrees) }];
+  }));
+}
+
+const list = ({ listed, more }) => el("ul", "storage-list", ...listed.map(entryRow),
+  more > 0 && el("li", "", t("More worktrees not listed here: ", "Pozostałe worktree, których tu nie widać: ") + more));
+
+/** One computer's thread defaults and storage. `call` reaches the management methods named in `methods`. */
+export function threadsStorage(root, { call, methods, signal }) {
+  const canPreview = methods.includes("server.previewStorageCleanup");
+  const status = el("p"), cleanupStatus = el("p"), saveHint = el("small"), safety = el("p"), custom = el("p");
+  for (const node of [status, cleanupStatus]) node.setAttribute("role", "status");
+  const say = (node, text, error = false) => {
+    node.className = error ? "error" : "";
+    node.textContent = text;
+  };
+  let saved, checking, working = false, latest = 0;
+
+  // Every choice above the cleanup saves as soon as it changes.
+  async function save(control, patch, undo) {
+    control.disabled = true;
+    say(status, "");
+    try {
+      await call("setHostSettings", patch);
+      Object.assign(saved, patch);
+    } catch {
+      if (signal.aborted) return;
+      undo();
+      say(status, failed(), true);
+    } finally { control.disabled = false; }
+  }
+
+  const mode = el("select"), modeHint = el("small");
+  const describeMode = () => { modeHint.textContent = modes[mode.value]?.[1] ?? ""; };
+  mode.addEventListener("change", () => {
+    describeMode();
+    save(mode, { defaultRuntimeMode: mode.value }, () => { mode.value = saved.defaultRuntimeMode; describeMode(); });
+  });
+
+  function toggle(key, title, hint, on = true, off = false) {
+    const input = el("input");
+    input.type = "checkbox";
+    input.setAttribute("role", "switch");
+    input.addEventListener("change", () =>
+      save(input, { [key]: input.checked ? on : off }, () => { input.checked = saved[key] === on; }));
+    return { show: () => { input.checked = saved[key] === on; },
+      node: el("label", "choice role-switch", el("span", "", title, el("small", "", hint)), input) };
+  }
+  const toggles = [
+    toggle("autoResumeLimitedThreads", t("Resume after a limit", "Wznawiaj po limicie"),
+      t("A thread stopped by a limit continues when the limit renews. When off, it waits for you.",
+        "Wątek zatrzymany przez limit rusza dalej, gdy limit się odnowi. Po wyłączeniu czeka na Ciebie.")),
+    // Off is the engine's default: it offers to compact when the person comes back.
+    toggle("idleCompaction", t("Compact idle threads", "Kompaktuj nieużywane wątki"),
+      t("Shortens the context of long Claude Code threads while you’re away. Uses your limit.",
+        "Skraca kontekst długich wątków Claude Code, gdy z nich nie korzystasz. Zużywa Twój limit."), "beforeCacheExpires", "onReturn"),
+    toggle("promptSuggestionsEnabled", t("Suggest the next message", "Podpowiadaj następną wiadomość"),
+      t("Agents propose what to write next. Uses your limit.", "Agenci proponują, co napisać dalej. Zużywa Twój limit.")),
+  ];
+
+  const rows = kinds.map(({ kind, field, label, hint }) => {
+    const input = el("input"), usage = el("small");
+    input.type = "number";
+    input.min = 1;
+    input.max = 3650;
+    input.placeholder = t("Never", "Nigdy");
+    input.ariaLabel = label + t(": remove after days", ": usuń po dniach");
+    input.addEventListener("input", edited);
+    return { kind, field, input, usage, node: el("li", "storage-days",
+      el("div", "", el("strong", "", label), usage, el("small", "", hint)), el("span", "", input, t("days", "dni"))) };
+  });
+  const saveDays = button(t("Save", "Zapisz"), storeDays);
+  const cleanUp = button(t("Clean up now", "Wyczyść teraz"), showPreview);
+  const preview = el("div"), last = el("div"), database = el("section");
+  root.classList.add("threads-storage");
+  root.replaceChildren(
+    el("section", "", el("h2", "", t("New threads", "Nowe wątki")),
+      el("label", "", t("Permissions", "Uprawnienia"), mode), modeHint,
+      el("p", "", t("Existing threads keep their permissions.", "Istniejące wątki zachowują swoje uprawnienia.")),
+      ...toggles.map(item => item.node), status),
+    el("section", "", el("h2", "", t("Cleanup", "Czyszczenie")),
+      el("p", "", t("Remove after this many days. Leave empty to keep everything.",
+        "Usuwaj po tylu dniach. Zostaw puste, żeby niczego nie usuwać.")), safety, custom,
+      el("ul", "", ...rows.map(row => row.node)), el("div", "actions", saveDays, canPreview && cleanUp), saveHint,
+      !canPreview && el("p", "", t("Update Nostreka AI on this computer to see the space used and clean up now.",
+        "Zaktualizuj Nostreka AI na tym komputerze, żeby zobaczyć zajęte miejsce i wyczyścić je teraz.")),
+      cleanupStatus, preview, last),
+    database);
+
+  const typed = ({ input }) => input.validity.badInput ? NaN : input.value === "" ? null : Number(input.value);
+  const values = () => Object.fromEntries(rows.map(row => [row.field, typed(row)]));
+  const valid = () => rows.every(({ input }) => input.validity.valid);
+  const changed = () => rows.some(row => typed(row) !== saved.storageCleanup[row.field]);
+  // Removing earlier than before is what makes a save delete something.
+  const stricter = () => rows.some(row => {
+    const days = typed(row), before = saved.storageCleanup[row.field];
+    return days !== null && (before === null || days < before);
+  });
+
+  function update() {
+    const dirty = changed();
+    saveDays.hidden = !dirty;
+    saveDays.disabled = cleanUp.disabled = working || !valid();
+    for (const { input } of rows) input.disabled = working;
+    saveHint.textContent = !valid() ? t("Enter whole days from 1 to 3650.", "Wpisz pełne dni od 1 do 3650.") :
+      dirty && stricter() ? t("Saving also cleans up right away. To see what goes first, use Clean up now.",
+        "Zapisanie od razu uruchamia czyszczenie. Żeby najpierw zobaczyć, co zniknie, użyj Wyczyść teraz.") : "";
+  }
+  function edited() {
+    preview.className = "";
+    preview.replaceChildren();
+    say(cleanupStatus, "");
+    update();
+  }
+
+  async function busy(text, action) {
+    working = true;
+    update();
+    say(cleanupStatus, text);
+    try {
+      return await action();
+    } finally {
+      working = false;
+      if (!signal.aborted) update();
+    }
+  }
+
+  async function storeDays() {
+    const storageCleanup = values();
+    await busy(t("Saving…", "Zapisuję…"), async () => {
+      try {
+        await call("setHostSettings", { storageCleanup });
+        saved.storageCleanup = storageCleanup;
+        preview.replaceChildren();
+        preview.className = "";
+        say(cleanupStatus, Object.values(storageCleanup).some(days => days !== null) ?
+          t("Saved. Cleanup runs now and then every hour.", "Zapisano. Czyszczenie działa teraz, a potem co godzinę.") :
+          t("Saved.", "Zapisano."));
+      } catch { if (!signal.aborted) say(cleanupStatus, failed(), true); }
+    });
+  }
+
+  // The space comes from the same check as the list, so an unfinished check for these days serves both.
+  function check(storageCleanup) {
+    const key = JSON.stringify(storageCleanup);
+    if (checking?.key === key) return checking.result;
+    const current = checking = { key, result: call("server.previewStorageCleanup", { storageCleanup }) };
+    for (const { usage } of rows) usage.textContent ||= t("Checking space…", "Sprawdzam miejsce…");
+    current.result.then(({ categories }) => {
+      if (checking !== current || signal.aborted) return;
+      for (const { kind, usage } of rows) {
+        const category = categories.find(c => c.kind === kind);
+        usage.textContent = category ? t("Takes ", "Zajmuje ") + space(category) : "";
+      }
+    }, () => {
+      if (checking !== current || signal.aborted) return;
+      for (const { usage } of rows) usage.textContent = t("Couldn’t check the space.", "Nie udało się sprawdzić miejsca.");
+    }).finally(() => { if (checking === current) checking = null; });
+    return current.result;
+  }
+
+  async function showPreview() {
+    const storageCleanup = values();
+    preview.replaceChildren();
+    preview.className = "";
+    await busy(t("Checking what would go. This can take a few minutes. Nothing is removed yet.",
+      "Sprawdzam, co zniknie. Może to potrwać kilka minut. Na razie nic nie jest usuwane."), async () => {
+      try {
+        const result = await check(storageCleanup);
+        if (signal.aborted) return;
+        say(cleanupStatus, "");
+        renderPreview(result, storageCleanup);
+      } catch {
+        if (!signal.aborted) say(cleanupStatus, t("Couldn’t check. Nothing was removed. Try again.",
+          "Nie udało się sprawdzić. Nic nie usunięto. Spróbuj ponownie."), true);
+      }
+    });
+  }
+
+  function renderPreview(result, storageCleanup) {
+    const { remove, unknown, keep } = previewGroups(result);
+    const some = group => group.listed.length + group.more > 0;
+    const freed = result.categories.reduce((sum, { removable }) => ({ bytes: sum.bytes + removable.bytes,
+      bytesComplete: sum.bytesComplete && removable.bytesComplete }), { bytes: 0, bytesComplete: true });
+    const close = () => { preview.replaceChildren(); preview.className = ""; cleanUp.focus(); };
+    const run = button(changed() ? t("Save and clean up", "Zapisz i wyczyść") : t("Clean up", "Wyczyść"),
+      () => runCleanup(storageCleanup), "danger");
+    const canRun = some(remove) || some(unknown);
+    preview.className = "box";
+    preview.replaceChildren(...[
+      el("h3", "", some(remove) ? t("Will be removed · ", "Do usunięcia · ") + space(freed) : t("Nothing to remove", "Nie ma czego usunąć")),
+      some(remove) && list(remove),
+      some(unknown) && el("h3", "", t("Can’t tell yet", "Jeszcze nie wiadomo")),
+      some(unknown) && el("p", "", t("The cleanup checks these again and may remove them.",
+        "Czyszczenie sprawdzi to jeszcze raz i może to usunąć.")),
+      some(unknown) && list(unknown),
+      some(keep) && el("details", "", el("summary", "", t("Stays", "Zostaje")), list(keep)),
+      canRun && changed() && el("p", "", t("These days are saved too. Cleanup then runs every hour.",
+        "Zapisze to też podane dni. Potem czyszczenie działa co godzinę.")),
+      el("div", "actions", canRun && run, button(canRun ? t("Cancel", "Anuluj") : t("Close", "Zamknij"), close)),
+    ].filter(Boolean));
+    preview.scrollIntoView({ block: "nearest" });
+  }
+
+  async function runCleanup(storageCleanup) {
+    preview.inert = true;
+    await busy(t("Cleaning up…", "Czyszczę…"), async () => {
+      try {
+        const report = await call("server.runStorageCleanup", { storageCleanup });
+        if (signal.aborted) return;
+        saved.storageCleanup = storageCleanup;
+        preview.replaceChildren();
+        preview.className = "";
+        say(cleanupStatus, t("Cleaned up. Freed ", "Wyczyszczono. Zwolniono ") + size(report.bytesFreed) + ".");
+        renderLast(report);
+        check(storageCleanup).catch(() => {});
+      } catch {
+        if (!signal.aborted) say(cleanupStatus, t("Couldn’t confirm the cleanup. Check again to see what the last one did.",
+          "Nie udało się potwierdzić czyszczenia. Sprawdź ponownie, żeby zobaczyć, co zrobiło ostatnie."), true);
+      }
+    });
+    preview.inert = false;
+  }
+
+  function renderLast(report) {
+    if (!report) return last.replaceChildren(el("p", "", t("No cleanup since this computer’s engine started.",
+      "Od uruchomienia silnika na tym komputerze nie było czyszczenia.")));
+    const { removed, failed: errors } = report.counts;
+    const group = outcome => {
+      const entries = report.entries.filter(entry => entry.outcome === outcome);
+      return entries.length > 0 && el("div", "", el("strong", "", outcome === "removed" ? t("Removed", "Usunięto") :
+        t("Couldn’t remove", "Nie udało się usunąć")), list({ listed: entries, more: 0 }));
+    };
+    const line = t("Last cleanup: ", "Ostatnie czyszczenie: ") + date(report.finishedAt) + " · " +
+      (removed ? t("freed ", "zwolniono ") + size(report.bytesFreed) : t("nothing removed", "nic nie usunięto")) +
+      (errors ? t(" · failed: ", " · nieudane: ") + errors : "");
+    last.replaceChildren(removed || errors ? el("details", "", el("summary", "", line), group("failed"), group("removed")) :
+      el("p", "", line));
+  }
+
+  function renderDatabase(state) {
+    database.replaceChildren(el("h2", "", t("Conversation database", "Baza rozmów")),
+      el("p", "", !state ? t("Its size isn’t known yet.", "Jej rozmiar nie jest jeszcze znany.") :
+        t("Takes ", "Zajmuje ") + size(state.databaseBytes) + ". " + t("Could be reclaimed: ", "Można odzyskać: ") +
+        size(state.reclaimableBytes) + "."),
+      state?.incrementalVacuumEnabled && el("p", "", t("Free space returns to the disk by itself.",
+        "Wolne miejsce samo wraca na dysk.")));
+  }
+
+  function renderSettings(dirty) {
+    mode.replaceChildren(...Object.entries(modes).filter(([id]) => id !== "auto-accept-edits" || id === saved.defaultRuntimeMode)
+      .map(([id, [label]]) => Object.assign(el("option", "", label), { value: id })));
+    mode.value = saved.defaultRuntimeMode;
+    describeMode();
+    for (const item of toggles) item.show();
+    if (!dirty) for (const { field, input } of rows) input.value = saved.storageCleanup[field] ?? "";
+    const { custom: other, removesUntracked } = saved.worktreeRules ?? {};
+    safety.textContent = removesUntracked ?
+      t("The settings file on this computer allows removing worktrees with new files Git doesn’t track.",
+        "Plik ustawień na tym komputerze pozwala usuwać worktree z nowymi plikami, których Git nie śledzi.") :
+      t("A worktree with work that exists nowhere else, such as uncommitted changes, is never removed. Files ignored by Git go with the worktree.",
+        "Worktree z pracą, której nie ma nigdzie indziej, na przykład ze zmianami bez commita, nigdy nie jest usuwany. Pliki ignorowane przez Gita znikają razem z worktree.");
+    custom.textContent = other ? t("The settings file on this computer has more worktree rules. They can remove or keep worktrees regardless of the days here.",
+      "Plik ustawień na tym komputerze ma dodatkowe reguły dla worktree. Mogą je usuwać lub zachowywać niezależnie od podanych tu dni.") : "";
+    update();
+  }
+
+  async function load() {
+    const read = ++latest;
+    const settings = await call("getHostSettings", {});
+    if (signal.aborted || read !== latest) return;
+    // Days someone is still editing survive a refresh.
+    const dirty = !!saved && changed();
+    saved = settings;
+    renderSettings(dirty);
+    const fresh = render => value => { if (!signal.aborted && read === latest) render(value); };
+    const missing = node => fresh(() => node.replaceChildren(el("p", "", t("Couldn’t read this. Check again.",
+      "Nie udało się tego odczytać. Sprawdź ponownie."))));
+    call("server.getStorageCleanupReport", {}).then(fresh(renderLast), missing(last));
+    call("server.getDatabaseStorage", {}).then(fresh(renderDatabase), missing(database));
+    if (canPreview && !working) check(values()).catch(() => {});
+  }
+
+  return { load };
+}

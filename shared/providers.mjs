@@ -71,7 +71,7 @@ export function providerManager(client, notify, local = false, legacy = false) {
     signal.throwIfAborted();
     if (method === "capabilities") {
       check(!Object.keys(input).length);
-      return { methods: ["capabilities", ...providerMethods, ...(legacy ? ["setProviderEnabled"] : management.methods)],
+      return { methods: ["capabilities", ...providerMethods, ...(legacy ? ["setProviderEnabled"] : await management.available())],
         settingsKeys: legacy ? [] : management.settingsKeys };
     }
     if (!providerMethods.includes(method)) {

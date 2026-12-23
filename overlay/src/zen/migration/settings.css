@@ -237,7 +237,7 @@ li + li, .rows > * + *:not(:empty) { border-top: 1px solid var(--line); }
 #providerTools { border: 0; }
 #providerTools .actions { margin-top: 12px; }
 /* A button without a border lines up with the text around it. */
-:scope :is(#managementRevoke, .usage-page) > :is(.plain, .accent) { margin-inline-start: calc(-1 * var(--button-padding-inline)); }
+:scope :is(#managementRevoke, #syncSettings, .usage-page) > :is(.plain, .accent) { margin-inline-start: calc(-1 * var(--button-padding-inline)); }
 @container (min-width: 561px) { :scope .row > :is(.plain, .accent):last-child { margin-inline-end: calc(-1 * var(--button-padding-inline)); } }
 #providerList .limits { align-items: center; }
 /* The rows of a card touch, so the stack leaves its gap to what follows them. */
@@ -313,7 +313,7 @@ details[open] > summary::before { transform: rotate(45deg); }
   background: light-dark(#16875a, #54ca96);
 }
 .offline::before { background: var(--sub); }
-.load { width: 160px; text-align: right; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.load { width: 196px; text-align: right; font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .load span { display: block; }
 .load progress { appearance: none; width: 52px; height: 4px; border: 0; vertical-align: middle; margin-left: 7px; background: var(--line); border-radius: 4px; overflow: hidden; }
 .load progress::-webkit-progress-bar { background: var(--line); }
@@ -333,7 +333,8 @@ details[open] > summary::before { transform: rotate(45deg); }
 #missingHosts > .row { margin-top: 24px; padding: 13px 4px; border-top: 1px solid var(--line); }
 #roster #missingHosts summary { padding: 3px 4px 0 0; color: var(--sub); font-size: 12px; width: fit-content; }
 #hostRoles > button { margin-top: 16px; }
-#homeChoice h2 { font: 600 14px/1.5 system-ui, sans-serif; letter-spacing: normal; }
+#homeChoice { flex-direction: row; padding: 11px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--background-color-box); }
+#homeChoice h2 { font: inherit; letter-spacing: normal; }
 #chooseHome:disabled { display: none; }
 #devices li.row { padding: 8px 14px; }
 #hostRoles .role-switch { border-bottom: 1px solid var(--line); }

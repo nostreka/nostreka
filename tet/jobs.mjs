@@ -95,7 +95,9 @@ export function workBrief(text, messageId, files, consultation = false) {
     "bookings, orders and form submissions with outside effects that cost nothing, deleting the person's data, and changing " +
     "account access or sharing. Reading public pages and price lists and searching never need permission. " +
     "The price in a list of results is enough: compare more dates and single legs there, and never press buy to see more. " +
-    "For browser work use preview_open with open=true and no profileId on this work host. Keep the shared tab open. " +
+    "Open every page, from the first one, in the shared browser: preview_open with open=true and no profileId on this work host. Keep the shared tab open. " +
+    "The person's sign-ins are kept there, so this never counts as background browsing. Don't use agent-browser or another browser or profile, even to look first " +
+    "and even if other rules or skills prefer one, unless the person asked for it. " +
     "When a page needs the person, for example to sign in, enter a one-time code or pass a captcha, ask through a pending request whose question starts with the " +
     "line Takeover, followed by what they should do there in plain words, such as signing in to the operator's site. " +
     "When they want to stay signed in to a site, bring them to that page the same way: the choice is there. " +

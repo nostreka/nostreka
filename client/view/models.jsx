@@ -6,7 +6,8 @@ import { prepareModelSearch, rankModelPickerSearch } from "../t3/modelSearch";
 import { modelShortName } from "../t3/modelShortName";
 import { AnthropicIcon, AntigravityIcon, ClaudeAI, OllamaIcon, OpenAI, OpenRouterIcon } from "../t3/modelIcons.jsx";
 import { permissionModes as modes } from "./permission-modes.js";
-import { date, report, request, t } from "./ui.js";
+import { connectProvider, providers as openProviders } from "./actions.js";
+import { date, report, request, run, t } from "./ui.js";
 
 const icons = { codex: OpenAI, openai: OpenAI, claudeAgent: ClaudeAI, antigravity: AntigravityIcon,
   ollama: OllamaIcon, anthropic: AnthropicIcon, openrouter: OpenRouterIcon };
@@ -354,6 +355,7 @@ function ModelPickerContent({ state, choose, box, loading }) {
             provider={all || searching} pick={pick} favorite={favorites.has(row.id)} star={star} />)}
         {!items.length && <small role="status">{searching ? t("No matching models", "Brak pasujących modeli") :
           all ? t("Star a model to add it here.", "Oznacz model gwiazdką, żeby go tu dodać.") : t("No models available", "Brak dostępnych modeli")}</small>}
+        {!state.modelOptions.length && <button className="accent" onClick={event => run(event.currentTarget, () => openProviders(state, () => {}))}>{connectProvider}</button>}
       </div>
     </div>
     <Settings loading={loading} current={current} choose={choose} />

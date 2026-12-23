@@ -75,7 +75,7 @@ The host includes the Claude driver for ordinary conversations and jobs. The dri
 ~/.local/share/nostreka/ai/nostreka-ai claude-sdk
 ```
 
-The command puts the version this release expects under `claude/` in the engine data directory, `~/.local/share/nostreka/host` by default. Set `NOSTREKA_HOME` if your host uses another one. Only use a private directory you control. Then restart the host when no agent is working: use the command it prints for a service registered by `setup`, or choose **Disable** and then **Use this computer as a host** in **Fleet → This computer & Sync**. Until then **Providers** in the same settings tab lists Claude Code as **Needs setup**. After the restart, use **Providers** to install the Claude Code CLI and sign in.
+The command puts the version this release expects under `claude/` in the engine data directory, `~/.local/share/nostreka/host` by default. Set `NOSTREKA_HOME` if your host uses another one. Only use a private directory you control. Then restart the host when no agent is working: use the command it prints for a service registered by `setup`, or choose **Disable** and then **Use this computer for threads and agents** in **Fleet → This computer & Sync**. Until then **Providers** in the same settings tab lists Claude Code as **Needs setup**. After the restart, use **Providers** to install the Claude Code CLI and sign in.
 
 Keep the same OS user and CLI to resume existing conversations. If you keep Claude Code's data outside `~/.claude`, set `CLAUDE_CONFIG_DIR` in [`agent.env`](#set-the-agent-environment): a host started from the desktop does not read the exports in your shell profile. The host's routing policy determines which jobs can use Claude. [Tet can talk on Claude Code too](#tet-as-a-personal-assistant).
 
@@ -93,7 +93,7 @@ Choose **Add another agent** to search the [ACP registry](https://agentclientpro
 
 ## Start a conversation
 
-Open **Fleet** at the bottom of the sidebar or from the **☰** menu beside it. In **This computer & Sync**, choose **Use this computer as a host**. Nostreka starts or reconnects to the local service at each launch. A previous local host keeps its projects and history. You can also run this first computer without signing in to Connect.
+Open **Fleet** at the bottom of the sidebar or from the **☰** menu beside it. In **This computer & Sync**, choose **Use this computer for threads and agents**. Nostreka starts or reconnects to the local service at each launch. If it cannot start, the same section says why and offers **Try again**. A previous local host keeps its projects and history. You can also run this first computer without signing in to Connect.
 
 Press Ctrl+T or ⌘T and then Enter to open an empty draft. On the [web](#open-conversations-on-the-web), select **Threads** and then **+**. If several computers are available, select the computer under the title before the first send. Your text and attachments move with the draft. Check the project and model before sending. A new draft uses your project or personal default. If neither is available, choose a model.
 

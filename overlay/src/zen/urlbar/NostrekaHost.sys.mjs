@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { Subprocess } from "resource://gre/modules/Subprocess.sys.mjs";
+import { FileUtils } from "resource://gre/modules/FileUtils.sys.mjs";
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 
 const env = Cc["@mozilla.org/process/environment;1"].getService(Ci.nsIEnvironment);
@@ -702,34 +703,61 @@ function receive(frame) {
   }
 }
 
+// The installer keeps a release it already has, so a damaged one has to make room for a fresh copy.
+async function setDamagedAside() {
+  const link = await IOUtils.exists(root) && new FileUtils.File(root);
+  if (!link || !link.isSymlink() || await hasFile(PathUtils.join(data, "nostreka", "hosting.json"))) return;
+  const path = link.target;
+  if (PathUtils.parent(path) !== PathUtils.parent(root)) return;
+  await IOUtils.remove(path + "-damaged", { recursive: true, ignoreAbsent: true });
+  await IOUtils.move(path, path + "-damaged");
+  return path;
+}
+
 let installingLocal;
-export async function installLocalHost() {
+export async function installLocalHost(again = false) {
   if (!canInstallLocalHost) return false;
-  if (await refreshLocalHost()) {
+  const complete = await refreshLocalHost();
+  if (complete && !again) {
     enableLocalHost();
     return true;
   }
   if (installingLocal) return installingLocal;
   installingLocal = (async () => {
-    const installer = await Subprocess.call({
-      command: PathUtils.join(runtime, "nostreka-install"),
-      arguments: [],
-    });
-    while (await installer.stdout.readString()) {}
-    const { exitCode } = await installer.wait();
-    if (exitCode === 3) {
-      throw Object.assign(new Error("Nostreka AI needs the system library libatomic.so.1."), { needsLibatomic: true });
+    clearTimeout(retryLocal);
+    retryLocal = null;
+    const damaged = await setDamagedAside();
+    try {
+      await runInstaller();
+    } catch (e) {
+      if (damaged && !(await IOUtils.exists(damaged))) await IOUtils.move(damaged + "-damaged", damaged);
+      throw e;
     }
-    if (exitCode !== 0 || !(await refreshLocalHost())) {
-      throw new Error("Couldn’t download or install Nostreka AI. Check your connection and try again.");
-    }
-    enableLocalHost();
-    scheduleLocalUpdate();
-    return true;
+    if (damaged) IOUtils.remove(damaged + "-damaged", { recursive: true }).catch(() => {});
   })().finally(() => {
     installingLocal = null;
+  }).then(() => {
+    if (host.enabled) retryLocalHost();
+    else enableLocalHost();
+    scheduleLocalUpdate();
+    return true;
   });
   return installingLocal;
+}
+
+async function runInstaller() {
+  const installer = await Subprocess.call({
+    command: PathUtils.join(runtime, "nostreka-install"),
+    arguments: [],
+  });
+  while (await installer.stdout.readString()) {}
+  const { exitCode } = await installer.wait();
+  if (exitCode === 3) {
+    throw Object.assign(new Error("Nostreka AI needs the system library libatomic.so.1."), { needsLibatomic: true });
+  }
+  if (exitCode !== 0 || !(await refreshLocalHost())) {
+    throw new Error("Couldn’t download or install Nostreka AI. Check your connection and try again.");
+  }
 }
 
 const updateIntervalMs = 6 * 60 * 60 * 1000;
@@ -782,7 +810,7 @@ export function enableLocalHost() {
   Services.prefs.setBoolPref(localPref, true);
   host.enabled = true;
   host.denied = false;
-  host.setup = null;
+  host.setup = host.problem = null;
   ensureClient();
   notify();
   if (viewOrigin && loaded) loaded.then(() => connect(host)).catch(() => {});
@@ -797,7 +825,7 @@ export async function disableLocalHost() {
   monitor = null;
   const envId = host.environmentId;
   host.enabled = false;
-  host.setup = null;
+  host.setup = host.problem = null;
   host.ready = false;
   host.denied = false;
   delete host.threadMenu;
@@ -850,6 +878,7 @@ async function start(ready) {
       if (client !== processHandle) return;
       // Bind saved drafts to the encrypted registry even when the SDK is offline.
       clientConnectedAt = Date.now();
+      host.problem = null;
       ready.resolve(true);
       callbacks.listening();
       if (host.enabled) connect(host);
@@ -890,7 +919,12 @@ function launch() {
   starting = ready.promise;
   clientConnectedAt = null;
   start(ready).catch(() => {
-    if (!stopped) console.warn("Nostreka: conversation client disconnected");
+    if (stopped) return;
+    console.warn("Nostreka: conversation client disconnected");
+    if (host.enabled && !clientConnectedAt) {
+      host.problem = { kind: "client" };
+      notify();
+    }
   }).finally(() => {
     ready.resolve(false);
     starting = null;
@@ -952,6 +986,52 @@ export function startHost(listeners) {
   initialized = initialize();
 }
 
+// The program that took local AI's port, if any. Our own engine answers with this home's identity.
+async function takenPort() {
+  const { port } = await IOUtils.readJSON(PathUtils.join(home, "service.json")).catch(() => ({}));
+  if (!port) return;
+  const socket = Cc["@mozilla.org/network/server-socket;1"].createInstance(Ci.nsIServerSocket);
+  try {
+    socket.init(port, true, -1);
+    socket.close();
+    return;
+  } catch {}
+  const id = await IOUtils.readUTF8(PathUtils.join(home, "userdata", "environment-id")).catch(() => "");
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 3000);
+  const answer = await fetch(`http://127.0.0.1:${port}/.well-known/seszat/environment`, { signal: abort.signal })
+    .then(response => response.json()).catch(() => null);
+  clearTimeout(timer);
+  if (!id || answer?.environmentId !== id.trim()) return port;
+}
+
+// The helper explains only some failures, so look for the usual reasons on this computer first.
+async function findProblem(reason, startedAt) {
+  if (!(await refreshLocalHost())) return { kind: "missing" };
+  const port = await takenPort();
+  if (port) return { kind: "port", detail: String(port) };
+  if (reason.includes("Unsafe local service directory")) return { kind: "shared", detail: home };
+  const folder = [home, project, PathUtils.parent(home)].map(path => new FileUtils.File(path)).find(dir => dir.exists());
+  if (folder && !folder.isWritable()) return { kind: "folder", detail: folder.path };
+  if (folder && folder.diskSpaceAvailable < 100 * 1024 * 1024) return { kind: "disk" };
+  if (reason.includes("No running local service")) return { kind: "service" };
+  if (reason.includes("Local service failed to start")) return { kind: "stopped" };
+  if (Date.now() - startedAt > 44_000) return { kind: "slow" };
+  return { kind: "unknown", detail: reason.includes("Nostreka local service unavailable") ? "" : reason.trim() };
+}
+
+/** Starts local AI now instead of waiting for the next automatic attempt. */
+export function retryLocalHost() {
+  if (!host.enabled || host.ready || installingLocal) return;
+  clearTimeout(retryLocal);
+  retryLocal = null;
+  localDelay = 3000;
+  host.problem = null;
+  notify();
+  if (viewOrigin) return connect(host);
+  return ensureClient();
+}
+
 export async function connect(owner) {
   if (stopped || !owner || !viewOrigin) return;
   if (managed) return;
@@ -962,8 +1042,9 @@ export async function connect(owner) {
     return broker("register", { host: { environmentId: owner.environmentId, name: owner.name,
       url: owner.origin, auth: { type: "bearer", token }, person: owner.person, personal: !owner.person } });
   }
-  if (startingLocal || retryLocal || !host.enabled) return;
-  let connectedAt;
+  if (startingLocal || retryLocal || installingLocal || !host.enabled) return;
+  const startedAt = Date.now();
+  let connectedAt, reason = "";
   startingLocal = true;
   const process = processHandle;
   try {
@@ -972,8 +1053,17 @@ export async function connect(owner) {
     if (useDefaultProject) await IOUtils.makeDirectory(project, { permissions: 0o700 });
     monitor = await Subprocess.call({
       command: helper, arguments: ["session", ...(selectedHome ? ["--host-only"] : []), home, binary, project],
+      stderr: "pipe",
     });
-    const length = await monitor.stdout.readUint32();
+    const { stderr } = monitor;
+    const explained = (async () => {
+      for (let text; (text = await stderr.readString()); ) reason = (reason + text).slice(-2000);
+    })().catch(() => {});
+    const length = await monitor.stdout.readUint32().catch(async e => {
+      // A helper that gave up says why just before it exits.
+      await Promise.race([explained, new Promise(resolve => setTimeout(resolve, 1000))]);
+      throw e;
+    });
     if (!length || length > 65536) throw new Error("Unexpected host");
     const { access, origin, environmentId, browserProof, tet, standaloneLibrary } = await monitor.stdout.readJSON(length);
     if (!access || !environmentId || !/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw new Error("Invalid local session");
@@ -988,9 +1078,13 @@ export async function connect(owner) {
       host: { environmentId, url: origin, name: host.ownName, auth: { type: "bearer", token: access }, browserProof, personal: true }, tet, standaloneLibrary, home, root,
     });
     connectedAt = Date.now();
+    host.problem = null;
     await monitor.stdout.readString();
   } catch {
-    if (!stopped && host.enabled) console.warn("Nostreka: local service unavailable");
+    if (!stopped && host.enabled) {
+      console.warn("Nostreka: local service unavailable", reason.trim());
+      host.problem = await findProblem(reason, startedAt).catch(() => ({ kind: "unknown" }));
+    }
   } finally {
     monitor?.stdin.close().catch(() => {});
     monitor = null;

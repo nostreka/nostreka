@@ -44,6 +44,9 @@ main > label {
   margin: 0;
   white-space: nowrap;
 }
+#zen-data > label[hidden] {
+  display: none;
+}
 #zen-data > label {
   padding-block: 13px;
   cursor: pointer;

@@ -73,7 +73,7 @@ export function waitingCount(rows, win, refresh) {
 export function draftPreview(box) {
   const [body, button] = box.children;
   const measure = () => { button.hidden = body.scrollHeight <= body.clientHeight; };
-  const observer = new ResizeObserver(measure);
+  const observer = new box.ownerDocument.defaultView.ResizeObserver(measure);
   observer.observe(body);
   measure();
   button.onclick = () => {

@@ -11,6 +11,7 @@ import {
 } from "@seszat/contracts";
 import { spaceFileMethods, tetRequest } from "../client/home.mjs";
 import { loadSample, readHostLoad } from "../client/inspection.mjs";
+import { hostDictation, maxRecording } from "./dictation.mjs";
 import { deviceScreenshot, mediaSocket, openMedia } from "./media.mjs";
 import { hostNotificationKinds, notificationKey, tetNotificationKinds } from "./notify.mjs";
 import { endpoint, fail } from "./seszat.mjs";
@@ -225,6 +226,7 @@ export function homeGrant(tet, native = false, guidance) {
 // `guidance(call, signal)` edits the owner's Rules & Skills (connect/guidance.mjs).
 // Only a permanent host or Tet route offers them.
 export function serveRemote(channel, { host, tet, client, current, notifications, guidance }) {
+  const dictation = host && client && (!host.person || host.person.subject === host.environmentOwnerSubject) && hostDictation(host, client);
   if (Boolean(host) === Boolean(tet)) throw new Error("Serve exactly one host or Tet home.");
   const active = new Map();
   const uploads = new Map();
@@ -235,7 +237,7 @@ export function serveRemote(channel, { host, tet, client, current, notifications
     if (!environmentId || !name || auth?.type !== "bearer" || !auth.token) throw new Error("Missing host grant.");
     target = endpoint(host.url, host.local);
     token = auth.token;
-    hello = { host: { environmentId, name, threadRead: !!host.readThreadResource, media: channel.binary === true,
+    hello = { host: { environmentId, name, threadRead: !!host.readThreadResource, dictation: !!dictation, media: channel.binary === true,
       person: person && { subject: person.subject, expiresAt: person.expiresAt },
       ...(notifications && { notifications: true }) } };
   } else {
@@ -462,6 +464,17 @@ export function serveRemote(channel, { host, tet, client, current, notifications
       if (!host?.readThreadResource || !current?.() || !channel.active) return reply({ error: true });
       void request(id, reply, async signal => {
         const value = await host.readThreadResource(message.readThreadResource, signal);
+        if (channel.active && current() && !signal.aborted) reply({ value });
+        else reply({ error: true });
+      });
+    } else if (message.dictation !== undefined || message.transcribe !== undefined) {
+      if (!dictation || !current?.() || !channel.active) return reply({ error: true });
+      void request(id, reply, async signal => {
+        const size = message.transcribe?.size;
+        if (message.transcribe && !(size > 0 && size <= maxRecording)) throw new Error();
+        const value = message.transcribe ? await dictation.transcribe(binary
+          ? await readBody(receive(id, [{ size }], signal)[0].stream, maxRecording) : await upload(id, size, signal), signal)
+          : await dictation.state(signal);
         if (channel.active && current() && !signal.aborted) reply({ value });
         else reply({ error: true });
       });
@@ -801,12 +814,24 @@ export async function remote(channel) {
     if (!channel.active) fail(403, "Host disconnected.");
     return value;
   }
+  async function dictate(message, signal, samples) {
+    const { value } = await exchange(message, signal, samples && (binary ? new Blob([samples]).stream() : samples)).catch(() => {
+      signal.throwIfAborted();
+      fail(503, "Dictation is unavailable.");
+    });
+    signal.throwIfAborted();
+    return value;
+  }
   // A fresh placeholder per channel makes pool.register replace the previous connection.
   // It never leaves this process: the relay sends only the headers listed above.
   return { host: { environmentId, name, url: origin, auth: { type: "bearer", token: randomUUID() },
     person, personal: !person, fetch, webSocketConstructor: address => connectSocket(address), hostLoad,
     openMedia, deviceScreenshot: screenshot,
     readThreadResource: host.threadRead === true ? readThreadResource : undefined,
+    dictation: host.dictation === true ? {
+      state: signal => dictate({ dictation: true }, signal),
+      transcribe: (samples, signal) => dictate({ transcribe: { size: samples.length } }, signal, samples),
+    } : undefined,
     browserSocket(grant) {
       if (!channel.active || !opening) fail(403, "Browser access requires a permanent host connection.");
       const browser = { ...grant, opening };

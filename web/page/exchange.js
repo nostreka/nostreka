@@ -20,7 +20,7 @@ export function binaryExchange(channel) {
     const hostFile = method === "readThreadResource" && data.params.kind === "download";
     const download = hostFile || ["previewFile", "openFile", "openSaved", "spaceFilesDownloadChunk"].includes(method);
     const preview = method === "threadMediaRead" && data.params.pipelined;
-    const files = ["send", "respond", "spaceFilesUploadChunk"].includes(method) && data.params.files;
+    const files = ["send", "respond", "dictate", "spaceFilesUploadChunk"].includes(method) && data.params.files;
     const parts = [];
     let size = 0;
     function abort() {

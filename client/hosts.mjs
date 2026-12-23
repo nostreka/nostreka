@@ -9,6 +9,7 @@ import { applyShellStreamItem, initialShellStreamState, isEnvironmentAuthorizati
 import { linkedRequests, pullRequest } from "./pull-requests.mjs";
 import { browserTabs, serveTabs } from "./browser.mjs";
 import { threadTabs } from "./thread-tabs.mjs";
+import { hostDictation } from "../shared/dictation.mjs";
 import { deviceScreenshot, openMedia } from "../shared/media.mjs";
 import { bindThreadReads, readResource } from "./thread-read.mjs";
 import { backgroundCommands } from "./background-commands.mjs";
@@ -427,6 +428,8 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
       const { capabilities } = host.config.environment;
       host.openMedia = spec.openMedia ?? ((input, signal) => openMedia(spec, input, signal));
       host.deviceScreenshot = spec.deviceScreenshot ?? ((input, signal) => deviceScreenshot(spec, input, signal));
+      // A remote host says itself whether it takes dictation from this person.
+      host.dictation = spec.fetch ? spec.dictation : viewer(host) ? undefined : hostDictation(spec, host.client);
       host.mediaAllowed = spec.readAllowed;
       host.threadTabs = threadTabs(host, threads => {
         emit("delta", { environmentId, threads, removed: [], projects: host.projects });

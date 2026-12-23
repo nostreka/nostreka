@@ -459,6 +459,9 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       case "threadMediaOpen": case "threadMediaRead": case "threadMediaSend": case "threadMediaClose":
       case "threadDeviceOpen": case "threadSessionClose":
         return call(method, params);
+      case "dictation": case "dictate":
+        if (!host?.dictation) fail(403, "Dictation is unavailable.");
+        return call(method, params);
       case "readThreadResource":
         if (!host?.readThreadResource) fail(403, "File access unavailable.");
         return call(method, params);

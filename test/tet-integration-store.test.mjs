@@ -70,7 +70,7 @@ test("personal entries reload, survive restart, and disconnect immediately", asy
   const result = await home.read("personal", id, "echo");
   assert.equal(result.content[0].text, "Bearer [redacted]");
   const next = await home.rpc({ op: "update", id, revision, spaces: ["work"], name: "Studio", tools: { send: "off" } });
-  assert.equal(next.revision, revision);
+  assert.equal(next.connection, added.connection);
   assert.deepEqual(next.toolDescriptions, listed.toolDescriptions);
   assert.equal(next.tools.send, "off");
   assert.deepEqual(home.list("personal"), []);
@@ -100,7 +100,7 @@ test("personal entries reload, survive restart, and disconnect immediately", asy
 test("metadata edits keep the connection and pending actions active", async () => {
   using db = new DatabaseSync(":memory:");
   const home = createIntegrations([], { db, fetch: server(() => true) });
-  const { id, revision } = await home.rpc({ op: "add", source: "url", url, token: "fixture" });
+  const { id, revision, connection } = await home.rpc({ op: "add", source: "url", url, token: "fixture" });
   const matters = createMatters(db, {
     integrations: home, home: { ready: true }, allowed: () => true, changed() {}, backgroundWork: { enabled: true },
     updateWake: () => new Date(Date.now() + 60_000).toISOString(),
@@ -110,11 +110,32 @@ test("metadata edits keep the connection and pending actions active", async () =
   const pending = await home.act("personal", id, "send", {});
   const before = await home.rpc({ op: "list" });
   const edited = await home.rpc({ op: "update", id, revision, name: "Renamed", observer: true });
-  assert.equal(edited.revision, revision);
+  assert.equal(edited.connection, connection);
   assert.notEqual((await home.rpc({ op: "list" })).revision, before.revision);
   assert.equal(matters.list("personal")[0].status, "active");
   assert.equal(matters.list("personal")[0].risk, null);
   assert.equal((await home.resolve(pending.actionId, true)).status, "done");
+});
+
+// Catches an older form, or an installed phone that sends whole values, restoring access the owner removed elsewhere.
+test("a stale form never restores a removed permission and reports only a real conflict", async () => {
+  using db = new DatabaseSync(":memory:");
+  const home = createIntegrations([], { db, fetch: server(() => true) });
+  const { id } = await home.rpc({ op: "add", source: "url", url, token: "fixture", spaces: ["personal", "work"] });
+  await home.rpc({ op: "test", id });
+  await home.rpc({ op: "update", id, revision: (await home.rpc({ op: "list" })).entries[0].revision, observer: true });
+  const { revision, connection, spaces, tools, observer } = (await home.rpc({ op: "list" })).entries[0];
+  const base = { spaces, tools, observer };
+  const save = params => home.rpc({ op: "update", id, revision, ...params });
+  await save({ base, spaces: ["personal"], tools: { ...tools, send: "off" }, observer: false });
+  await assert.rejects(save({ spaces: ["personal", "work", "home"] }), { status: 409 });
+  const merged = await save({ base, spaces: [...spaces, "home"], tools: { echo: "confirm", send: "act" }, observer });
+  assert.deepEqual(merged.spaces, ["personal", "home"]);
+  assert.deepEqual(merged.tools, { echo: "confirm", send: "off" });
+  assert.equal(merged.observer, false);
+  assert.deepEqual(merged.conflicts, [{ field: "tools", name: "send" }]);
+  assert.equal(merged.connection, connection);
+  assert.equal(merged.secrets.token, "set");
 });
 
 // Catches a refresh losing its rotated credential when another client edits the entry during the exchange.

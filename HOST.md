@@ -1,6 +1,6 @@
 # Conversation hosts
 
-Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.47](https://github.com/nostreka/seszat/releases/tag/v1.2.47) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
+Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.48](https://github.com/nostreka/seszat/releases/tag/v1.2.48) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
 
 Closing the browser disconnects the client. Jobs can continue on the host. Ordinary browsing needs neither a host nor an AI account.
 
@@ -77,7 +77,7 @@ The host includes the Claude driver for ordinary conversations and jobs. Install
 
 The command puts the version this release expects under `claude/` in the engine data directory, `~/.local/share/nostreka/host` by default. Set `NOSTREKA_HOME` if your host uses another one. Only use a private directory you control. Then restart the host when no agent is working: use the command it prints for a service registered by `setup`, or choose **Disable** and then **Use this computer as a host** in **Fleet → This computer & Sync**. Until then **Providers** in the same settings tab lists Claude Code as **Needs setup**.
 
-Keep the same OS user and CLI to resume existing conversations. If you keep Claude Code's data outside `~/.claude`, set `CLAUDE_CONFIG_DIR` in [`agent.env`](#set-the-agent-environment): a host started from the desktop does not read the exports in your shell profile. The host's routing policy determines which jobs can use Claude. [Tet can talk on Claude Code too](#tet-as-a-personal-assistant). Temporary runs use a small model of the first signed-in provider unless you configure a generator.
+Keep the same OS user and CLI to resume existing conversations. If you keep Claude Code's data outside `~/.claude`, set `CLAUDE_CONFIG_DIR` in [`agent.env`](#set-the-agent-environment): a host started from the desktop does not read the exports in your shell profile. The host's routing policy determines which jobs can use Claude. [Tet can talk on Claude Code too](#tet-as-a-personal-assistant).
 
 To turn off the integration, move the `claude` directory created above outside the engine data directory while the host is stopped. Leave the CLI's own data and provider sessions in place.
 
@@ -123,7 +123,7 @@ If the connection drops while editing, keep the tab open. The browser marks pend
 
 In the installed browser, unlock Fleet and choose **Share with an agent…** in Tet’s editor. Pick the entries, computer and provider instance. That agent receives the current versions when Tet sends it a new task from this Space. **Stop sharing…** removes access for future tasks. The provider may retain content it already received.
 
-Select **Tet** above **Threads** or press `Ctrl+.` or `⌘.`. Tet starts in a popover. Press Escape, click outside it or switch tabs to dismiss it. Tet chooses a model automatically. The avatar shows when Tet is working, needs an answer, has an unread reply or is offline. When the sidebar is too narrow for a label, a new question also brings up a prompt.
+Select **Tet** above **Threads** or press `Ctrl+.` or `⌘.`. Tet starts in a popover. Press Escape, click outside it or switch tabs to dismiss it. The avatar shows when Tet is working, needs an answer, has an unread reply or is offline. When the sidebar is too narrow for a label, a new question also brings up a prompt.
 
 In the popup, choose **Open in tab** for the full view. The **…** menu has **Open in Split View**, which puts Tet beside the current page, as well as **Preview**, **Thread tabs** and **Rules & Skills**. The Tet button is the full view’s home in the sidebar. It lights up when Tet is selected. Tet’s face shows whether it is idle, thinking, working, waiting for you or offline, and the label beside it names the kind of work, such as **Calendar** or **Files**. Use it or the shortcut to return to Tet’s tab set and focus the composer, even in a split. Zen still shows the split as a group and includes Tet in normal tab switching. Search results and attention prompts use the same view.
 
@@ -327,6 +327,22 @@ If the Connect server offers STUN, it tells each device its public address, so c
 
 To use an existing Seszat installation, [pair the running host](connect/OWNER.md#add-a-shared-seszat-host). Select the original roster subject on a shared installation. Keep the owner’s pairing key private. [Check an assigned profile](connect/README.md#switch-an-assigned-profile) against its original hosts and Tet before switching.
 
+### Manage a computer
+
+Choose a computer under **Providers**. The personal local host works without Fleet. For a remote computer, unlock Fleet in an installed desktop browser. On a shared installation only the environment owner's pairing can manage the host. Existing management grants keep working after an update. Revoke management in Fleet or Providers to close the channel immediately. The next Fleet unlock with the passphrase restores access. To end access permanently, remove the device from Fleet.
+
+A management grant lets that browser see usage history, configure providers and sign in, install or update CLIs, change thread defaults, run storage cleanup and configure MCP servers that can run commands on the host. The host opens its own engine session with exactly `orchestration:read`, `providers:manage`, `settings:write` and `diagnostics:read`. The browser never receives that remote session. Conversation, tools, web, mobile session and temporary grants do not confer management. Locking Fleet closes remote management channels and cancels their open provider sign-ins.
+
+The encrypted `manage` channel accepts `{ id, method, input }` and replies with `{ id, value }` or `{ id, error: true }`. Ask for `capabilities` with empty input to get `methods` and `settingsKeys`. Older hosts reject that request. They still handle Providers. Update Nostreka AI on the selected computer for newer operations. For local browsers, `session --attach --manage` retains the two original provider scopes. New browsers request `--manage-settings` through the installed host.
+
+- `getHostSettings` and `setHostSettings` read or change only `autoUpdateProviders`, `defaultRuntimeMode`, `autoResumeLimitedThreads`, `idleCompaction`, `promptSuggestionsEnabled`, `storageCleanup`, `usageLimitSources` and `mcpServers`. Send the changed fields directly as input. Retention fields are `worktreeAfterDays`, `browserArtifactsAfterDays` and `logsAfterDays`.
+- Sources and MCP servers are keyed by ID and name respectively. Send a complete entry to replace it or `null` to remove it. Source keys are write-only. Read `managementKeySet`, omit `managementKey` to keep the key at the same address, or send an empty string to clear it. Sensitive MCP variables and OAuth client secrets return an empty value and `valueRedacted`. Send the redacted field back unchanged to keep it.
+- `getUsageLimits` reads provider and source snapshots. `server.getUsageSummary` reads history. `setProviderUsageAccess` records permission and `provider.consumeResetCredit` accepts only Codex accounts.
+- `listProviders` reports versions, setup, update progress and MCP startup failures. `setProviderEnabled` and `provider.auth.*` keep their existing protocol, including `{ state }` sign-in events. Use `provider.install.start`, `provider.install.status`, `provider.install.cancel` and `server.updateProvider` for CLI maintenance.
+- `createProviderInstance` takes a display name and driver (`codex`, `claudeAgent` or `acpRegistry`, with `agentId` for registry agents) and returns `{ instanceId }`. Use `renameProviderInstance`, `listProviderThreads` and `removeProviderInstance` for existing accounts. Default and application-only instances cannot be removed. Registry methods are `server.searchAcpRegistry`, `server.prepareAcpRegistryAgent` and `server.acceptAcpRegistryUrlAuth`.
+- `tools.agentMcpServers` discovers agent configuration. `provider.mcpSignIn.start` and `provider.mcpSignIn.complete` use the thread and provider session from a startup failure.
+- `server.getStorageCleanupReport` and `server.getDatabaseStorage` return the latest snapshots. `server.runStorageCleanup` runs the configured cleanup. Database repair requires separate maintenance access.
+
 ### Assign a managed browser
 
 An operator with access to a trusted computer can configure one browser profile directly. Set the profile’s `nostreka.hostConfig` string preference to an absolute path, or set `NOSTREKA_CONFIG` for one launch. The environment variable takes precedence. Store the file outside the browser installation and version control, in a private directory (`0700`), as a regular file owned by the person running Nostreka (`0600`).
@@ -392,7 +408,7 @@ docker run --rm --init --read-only --tmpfs /tmp --mount type=volume,source=nostr
 
 The entry point is the same `nostreka-ai` CLI. Choose the appropriate `serve` command above. Keep one writer per volume. Persist `/data` (home, host state and provider settings) and mount work directories separately for agents. The process runs as UID/GID 1000. Allow writes to the state and temporary directories. The operator manages startup and image replacement after work finishes. Skip `setup` and `update` inside the container.
 
-Supply provider tools separately, for example a read-only mount with `/opt/provider/bin/codex`. For a custom proxy, configure `/data/.codex/config.toml` and `/data/host/userdata/settings.json` as below. Use an address reachable from the container. Loopback refers to the container itself. Inject credentials at runtime only. The local launcher clears `SESZAT_*`, `T3CODE_*` and `VITE_DEV_SERVER_URL`. Use a separate variable for Codex’s `env_key`. The text generator needs its own protected settings. Environment variables can be visible to child processes and the container operator.
+Supply provider tools separately, for example a read-only mount with `/opt/provider/bin/codex`. For a custom proxy, configure `/data/.codex/config.toml` and `/data/host/userdata/settings.json` as below. Use an address reachable from the container. Loopback refers to the container itself. Inject credentials at runtime only. The local launcher clears `SESZAT_*`, `T3CODE_*` and `VITE_DEV_SERVER_URL`. Use a separate variable for Codex’s `env_key`. Environment variables can be visible to child processes and the container operator.
 
 ### Tet as a personal assistant
 
@@ -408,7 +424,9 @@ Tet uses your ordinary Codex sign-in and configuration. If your Codex home has a
 
 **On Claude Code**, Tet needs the [local installation](#use-a-local-claude-code-installation) and your ordinary sign-in, also when it lives in Claude's `settings.json`. Its turns have no shell and no file tools and leave out your `CLAUDE.md`, hooks, plugins, skills and other MCP servers. Claude Code saves no transcript of them. After a restart or an idle hour, the home gives Tet the recent conversation again.
 
-A new Tet conversation starts on the provider your new threads use. An existing one keeps its model.
+Tet uses one model for everything: the conversation, memory, ideas, answers from history, microagents and background checks. Choose it under **Tet’s model**: in the desktop app in **Settings → Models (Auto)**, on the web in Tet under **⋯** → **Watches**, on the phone in **Settings**. **Automatic** takes the model your new threads start on. If that one cannot run Tet, it takes the default model of the first signed-in Codex or Claude Code provider. A change applies from your next message, and the home gives the new model the recent conversation. If the model you chose is no longer available, Tet says so and names the setting. It never switches on its own.
+
+Open **Token usage** next to the model to see how many tokens Tet used in the last 7 or 30 days, by what it used them for. The home keeps these numbers and no text with them. Conversation turns are counted from the provider's own reports. Work outside the conversation is counted since the home was updated to this version, and only when it succeeds.
 
 Reserve a separate Codex instance for Tet if Codex keeps your sign-in in the system keyring and your Codex home has a global `AGENTS.md`, or if Tet should use another account. Create a separate, writable `CODEX_HOME` directory for it and sign in there. While the host is stopped, add this entry inside `providerInstances` in the engine's local `userdata/settings.json`. Replace the example path with the absolute path of the separate profile. Add `config.binaryPath` only if the service does not find a suitable `codex` on its `PATH`.
 
@@ -426,7 +444,7 @@ Reserve a separate Codex instance for Tet if Codex keeps your sign-in in the sys
 }
 ```
 
-After restart, Tet selects a model from the reserved instances on the next message, including in an existing contact. If all reserved instances are disabled or unavailable, the message fails without using your coding profile. Restore a compatible instance and send again. Ordinary conversations and delegated work exclude reserved instances. The upgrade keeps conversations and files. It does not create a profile, copy a login or move a running turn. Configure each host locally.
+After restart, Tet offers and uses only the reserved instances, from the next message, including in an existing contact. If all reserved instances are disabled or unavailable, the message fails without using your coding profile. Restore a compatible instance and send again. Ordinary conversations and delegated work exclude reserved instances. The upgrade keeps conversations and files. It does not create a profile, copy a login or move a running turn. Configure each host locally.
 
 Tet can search the public web and read public pages during a reply. It cites the sources it uses. Signed-in browsing, shell commands, file operations and image production run in jobs.
 
@@ -434,7 +452,7 @@ Choose an option in the conversation to answer Tet. Pending questions and the cu
 
 When Tet is waiting for a live answer, attach plain UTF-8 text files up to 32 KiB in total. Tet receives their text. If a file is unsupported, the question stays open. Files remain available on the answer in the conversation.
 
-To use one approved proxy for both routes, it must support the Responses API for Codex and Chat Completions with structured output for tool-free work. Select a model available to this person on each route. For web search, the proxy must also forward Codex's search endpoint, `/alpha/search` under `base_url`. Most current models search only through that endpoint, and Codex calls it for a proxy only with `supports_standalone_web_search`. Without it, Tet has no web search and hands lookups to a job. For example, merge these fields into `config.toml` in the Codex home used by Tet (`config.homePath` in the example above).
+To run Tet through a proxy on Codex, the proxy must support the Responses API. For web search, it must also forward Codex's search endpoint, `/alpha/search` under `base_url`. Most current models search only through that endpoint, and Codex calls it for a proxy only with `supports_standalone_web_search`. Without it, Tet has no web search and hands lookups to a job. For example, merge these fields into `config.toml` in the Codex home used by Tet (`config.homePath` in the example above).
 
 ```toml
 model_provider = "cliproxyapi"
@@ -448,22 +466,7 @@ supports_standalone_web_search = true
 env_key = "CLIPROXY_API_KEY"
 ```
 
-Tool-free work (`server.runEphemeral`) covers memory, ideas, answers from history and microagents. By default it runs on a small model of the first signed-in Codex or Claude Code provider on the host. To send it to a proxy instead, merge the following fields into `$NOSTREKA_HOME/userdata/settings.json` while the host is stopped. Preserve the other providers and settings.
-
-```json
-{
-  "textGenerators": {
-    "small": {
-      "kind": "openaiCompatible",
-      "baseUrl": "https://proxy.example.org/v1",
-      "enabled": true
-    }
-  },
-  "ephemeralModelSelection": { "instanceId": "small", "model": "gpt-5.5" }
-}
-```
-
-For an authenticated proxy, supply the variable named by `env_key` to Codex and set `textGenerators.small.apiKey` privately in the host's protected settings. The generator does not read Codex credentials. For an unauthenticated loopback test, omit `env_key`. Tet uses the host's routes and has no separate credentials or fallback endpoint.
+For an authenticated proxy, supply the variable named by `env_key` to Codex. For an unauthenticated loopback test, omit `env_key`. Tet uses the host's providers and has no separate credentials or fallback endpoint.
 
 To ask another person through Tet, [connect your two homes](connect/OWNER.md#connect-two-peoples-tets). Your Tet can track an outgoing question by message ID with `person_request` and send an authorized reply with `answer_person`.
 
@@ -517,11 +520,11 @@ Ask Tet for a fixed reminder once or on selected weekdays at a local time, for e
 
 Ask Tet for a recurring task when something has to be checked or prepared each time, for example “every morning at 8 check X and tell me what changed”. At the agreed time the home starts a helper on a ready work host with the saved instructions, the results of the last runs, your replies to them and what it finds in your history for the questions Tet saved with the task. The result arrives as the helper’s card. Ask to hear only about news and a run with nothing to tell stays silent. A task starts during quiet hours without a sound, and your phone rings only if you agreed to it. While no work host is ready the task waits, Tet says so once after half an hour, and a newer run replaces one that has not started. Tasks of an archived Space wait until you restore it. Mail, payments, purchases and forms still need your approval. In Watches you can read and edit the instructions, pause the task or choose **Do it now**.
 
-Tet uses temporary models in the background for memory pages, ideas, the release helper writer and agreed monitors. This is on by default. Switch **Background work**, **Memory** or **Ideas** off under **Watches**, on the phone under **Reminders**. The choice applies at once and replaces the configuration, where `allowBackgroundInference` set to `false` makes background work start switched off. Agreed monitors wait while background work is off and continue within an hour after you switch it on. Reminders, recurring tasks and running work are unaffected.
+Tet also uses [its model](#tet-as-a-personal-assistant) in the background, for memory pages, ideas, the release helper writer and agreed monitors. This is on by default. Switch **Background work**, **Memory** or **Ideas** off under **Watches**, on the phone under **Reminders**. The choice applies at once and replaces the configuration, where `allowBackgroundInference` set to `false` makes background work start switched off. Agreed monitors wait while background work is off and continue within an hour after you switch it on. Reminders, recurring tasks and running work are unaffected.
 
 While memory is off, Tet neither updates its pages nor reads them, and you can still open and remove the saved entries. What you write in that time stays out of the pages after you switch memory on again. It remains in searchable history.
 
-For memory, the home sends your own messages and matter statuses from Spaces readable by Personal to the model for tool-free work. The first pass includes imported conversations. A separate reader maintains two short pages in the home database. “O tobie” holds stable context and “Co u ciebie” covers current plans and questions. Tet reads the pages automatically. The reader runs overnight from 03:00 local time, after imports and when it recognizes a correction or a request to remember in Polish or English. Other phrasings wait for the nightly pass. What you said or confirmed stays until you change or retract it or its date passes. On a full page the reader merges entries or drops ones you did not ask for; an entry you asked for stays even past the page's size until the reader merges it. If the reader's answer for one message is unusable, that message is read again later and the others go ahead. Hiding a Space or forgetting a conversation removes its claims before the next session.
+For memory, the home sends your own messages and matter statuses from Spaces readable by Personal to Tet's model. The first pass includes imported conversations. A separate reader maintains two short pages in the home database. “O tobie” holds stable context and “Co u ciebie” covers current plans and questions. Tet reads the pages automatically. The reader runs overnight from 03:00 local time, after imports and when it recognizes a correction or a request to remember in Polish or English. Other phrasings wait for the nightly pass. What you said or confirmed stays until you change or retract it or its date passes. On a full page the reader merges entries or drops ones you did not ask for; an entry you asked for stays even past the page's size until the reader merges it. If the reader's answer for one message is unusable, that message is read again later and the others go ahead. Hiding a Space or forgetting a conversation removes its claims before the next session.
 
 #### Space helpers
 
@@ -560,7 +563,7 @@ Send an `op` with each request.
 - `list` returns the entries and their revisions, the catalog, built-in fields and browser redirect URIs. The catalog offers Gmail, Google Calendar, Google Drive, GitHub and Todoist. Google and GitHub require your own OAuth client. GitHub also accepts a token.
 - `searchRegistry` takes a `query` of at least three characters and an optional `cursor`. Check the server host and publisher before adding a listing. The official MCP Registry contains unreviewed servers.
 - `add` takes `source` and the matching `kind` (builtin), `catalogId` (catalog), `url` (url) or `url` and `registryName` (registry). You may supply a name, Spaces and public settings. Weather, mail and calendars expose editable fields. OneDrive (`microsoft`) has none: add it, then sign in. For mail and calendars, fill in the fields for one protocol. Use `secrets.urlEnv` for an ICS link, including any private access code. Home Assistant requires managed configuration.
-- `update` takes `id`, the entry's `revision` and the changed `name`, `spaces`, `tools`, `observer`, `settings`, `secrets`, `token` or `client`. The entry revision tracks the connection. On 409, reload it before editing again. Changes to the name, Spaces, tool classes or observer change the list revision only. For concurrent edits to those fields, the last write wins. Enter a remote bearer in the private `token` field and built-in credentials in `secrets`, keyed by field name. A null value clears a credential. Replies show only `set` or `missing` for each secret.
+- `update` takes `id`, the entry's `revision` and the changed `name`, `spaces`, `tools`, `observer`, `settings`, `secrets`, `token` or `client`. Send `base` with the `spaces`, `tools` and `observer` values the edit started from. The home then applies only the differences to the current permissions. If the same permission was changed to something else meanwhile, the current value stays, the rest is saved and the reply lists it in `conflicts`. Without `base`, the home accepts these fields only while the permissions still match `revision`. A changed connection, tracked by `connection`, always refuses the update. On 409, reload the entry before editing again. For concurrent renames, the last write wins. Enter a remote bearer in the private `token` field and built-in credentials in `secrets`, keyed by field name. A null value clears a credential. Replies show only `set` or `missing` for each secret.
 - `signIn` takes `id` and `redirectUri`. If the entry needs a client, use `update` with `client: { clientId, clientSecret }` and try again. Otherwise check the authorization host (`issuerHost`), open the returned authorization URL in the browser and pass the callback's `state`, `code`, `iss` or `error` to `completeSignIn`. The home exchanges the code and refreshes the grant. Never put passwords, tokens or codes in chat.
 - `test` takes `id`. A stored credential means `connected`, a successful tool listing means `listed`, and only a successful permitted test read means `working`. A custom URL stops at `listed`. A refused credential calls for a new sign-in. Treat `toolDescriptions` from the last successful listing as untrusted text.
 - `disconnect` and `remove` take `id`. Both immediately cut off access and flag dependent monitors. Disconnect keeps the entry for reconnection. Remove deletes it. The home keeps person entries, credentials, OAuth clients and sign-ins in `tet.sqlite` and excludes them from backups.
@@ -794,7 +797,7 @@ To repair a host whose new release misbehaves, run `nostreka-ai rollback` on it.
 
 Either way the abandoned build is recorded as failed, never armed again automatically and reported to Connect by the restarted service, and the service starts again. If the installed command itself no longer starts, run `ai-prev/nostreka-ai rollback` from the installation directory. On Linux the user service manager must be running, so enable lingering for a host without a login session. The command finds the manager even when SSH does not set `XDG_RUNTIME_DIR`. On macOS it loads the launch agent if it is not loaded. Without a login session the service starts at the next login.
 
-From an unlocked Fleet, the owner can also tell an online host to update now or to roll back. Both are operations on the management channel that provider settings use: the host's `manage` grant and a session with `providers:manage`. The channel carries `{ id, method, input }` and answers `{ id, value }`, or `{ id, error: true }` for a malformed request. Each update operation takes an empty input:
+From an unlocked Fleet, the owner can also tell an online host to update now or to roll back. Each update operation on the [management channel](#manage-a-computer) takes an empty input.
 
 - `hostUpdate.status` returns `{ registered: false }` without a service registered by setup. Otherwise it returns `{ registered: true, running, installed, previous, staged, armed, attempts, slot, now, rollback, waiting, failed, reports, rolledBack }`. `running` is the build serving the channel. `installed`, `previous` and `staged` are the builds of `ai`, `ai-prev` and `ai-next`. The remaining fields come from `update.json`, with `armed` as a build number. Missing values are `null`.
 - `hostUpdate.now` does what `nostreka-ai update` does: the service checks the feed at once and installs a newer release without the 30-minute wait, still with the update slot. It returns `{ accepted: true }`, or `{ accepted: false, reason }` without a registered service, during an update attempt or while a rollback is pending. Without a newer release, `waiting` says so and `now` clears.

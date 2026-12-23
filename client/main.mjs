@@ -146,14 +146,14 @@ async function openPanel({ panel, routeId }) {
       const { home, root } = localService;
       const { attach } = await import(pathToFileURL(join(root, "web/host.mjs")));
       signal.throwIfAborted();
-      entry.link = await attach(home, false, host.environmentId, () => stop.abort(), { manage: true });
+      entry.link = await attach(home, false, host.environmentId, () => stop.abort(), { manage: "settings" });
       const { origin, access } = entry.link.frame;
       if (signal.aborted || !localOwner(host) || host.url !== origin) {
         entry.link.close();
         throw new Error();
       }
       entry.manager = await openProviders({ url: origin, environmentId: host.environmentId,
-        auth: { type: "bearer", token: access } }, notify, signal, true);
+        auth: { type: "bearer", token: access } }, notify, signal, true, !entry.link.manageSettings);
     }
     signal.throwIfAborted();
     return true;
@@ -215,8 +215,9 @@ async function command(method, args, transfer) {
     case "integrations":
     case "routingSettings":
     case "updateModelRouting":
-    case "resetModelRouting": {
-      if (method === "integrations" || args.homeEnvironmentId) {
+    case "resetModelRouting":
+    case "tetModel": {
+      if (method === "integrations" || method === "tetModel" || args.homeEnvironmentId) {
         if (managed || (args.remote ? !updateRoutes.routingAllowed(args.homeEnvironmentId) :
             !localOwner(pool.hosts.get(args.homeEnvironmentId), true))) fail(403, "Routing access unavailable.");
         return app.routingSettings(method, args);

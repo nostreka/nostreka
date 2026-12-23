@@ -77,6 +77,41 @@ function credentials(entry, fields, previous, { secrets = {}, token }) {
   return next;
 }
 
+// Identifies the permissions a form was filled from, apart from the connection.
+const permissionsOf = ({ spaces, classes, observer }) =>
+  createHash("sha256").update(JSON.stringify([spaces, [...classes], observer])).digest("hex").slice(0, 16);
+
+// Applies what the person changed since `base` to the current permissions. A value equal to its base is a copy, not
+// a choice. When the same permission changed elsewhere to something else, the current value stays and is reported.
+function mergePermissions({ spaces, classes, observer }, p) {
+  const { base } = p;
+  if (!plain(base)) invalid();
+  const next = {}, conflicts = [];
+  if (p.spaces !== undefined) {
+    if (!Array.isArray(p.spaces) || !Array.isArray(base.spaces)) invalid();
+    next.spaces = [...spaces.filter(id => p.spaces.includes(id) || !base.spaces.includes(id)),
+      ...p.spaces.filter(id => !base.spaces.includes(id) && !spaces.includes(id))];
+    // Each form left a different last Space, and an integration needs at least one.
+    if (p.spaces.length && !next.spaces.length) {
+      delete next.spaces;
+      conflicts.push({ field: "spaces" });
+    }
+  }
+  if (p.tools !== undefined) {
+    if (!plain(p.tools) || !plain(base.tools)) invalid();
+    const started = new Map(Object.entries(base.tools)), tools = new Map(classes);
+    for (const [name, value] of Object.entries(p.tools)) {
+      const before = started.get(name), now = classes.get(name);
+      if (value === before) continue;
+      if (now === undefined || now === before || now === value) tools.set(name, value);
+      else conflicts.push({ field: "tools", name });
+    }
+    next.tools = Object.fromEntries(tools);
+  }
+  if (p.observer !== undefined) next.observer = p.observer === base.observer ? observer : p.observer;
+  return { next, conflicts };
+}
+
 export function integrationSettings({ store, managed, builtins, declare, revisionOf, secret, reload, changed,
   now, oauth, request, test }) {
   const providers = Object.values(builtins).filter(module => module.fields).map(({ kind, title, fields, signIn }) =>
@@ -191,7 +226,7 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
       setup: !!person?.setup,
       status: collision ? { state: "failed", detail: "A managed integration has this ID." }
         : bank.failure ? { state: "failed", detail: bank.failure } : result?.status ?? { state },
-      revision: revisionOf(bank),
+      connection: revisionOf(bank), revision: revisionOf(bank) + "." + permissionsOf(bank),
     };
   }
 
@@ -224,10 +259,21 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
   }
 
   function update(bank, p) {
-    // Entry.revision protects the connection. Metadata edits are last-write-wins and change list.revision.
-    if (revisionOf(bank) !== p.revision) stale();
+    const [connection, permissions] = String(p.revision).split(".");
+    if (revisionOf(bank) !== connection) stale();
     const entry = { ...bank.person.entry };
-    for (const key of ["name", "spaces", "tools", "observer"]) if (p[key] !== undefined) entry[key] = p[key];
+    if (p.name !== undefined) entry.name = p.name;
+    let conflicts = [];
+    if (p.base !== undefined) {
+      const merged = mergePermissions(bank, p);
+      Object.assign(entry, merged.next);
+      conflicts = merged.conflicts;
+    } else {
+      // Clients from before `base` send whole values, so an old copy looks like a choice. Accept only a current one.
+      const sent = ["spaces", "tools", "observer"].filter(key => p[key] !== undefined);
+      if (sent.length && permissions !== permissionsOf(bank)) stale();
+      for (const key of sent) entry[key] = p[key];
+    }
     if (p.settings !== undefined) {
       if (!bank.module?.fields) invalid();
       entry.builtin = { kind: bank.kind, ...settingsFor(bank.module, p.settings) };
@@ -247,7 +293,7 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
     // Keep the last listing when only the name, Spaces or tool policy changed.
     const keepConnection = !client && !bank.failure && !!entry.disconnected === !!bank.disconnected &&
       isDeepStrictEqual(entry.builtin, bank.person.entry.builtin) && isDeepStrictEqual(secrets, bank.person.secrets);
-    return view(save(bank, { entry, secrets }, { client, keepConnection }));
+    return { ...view(save(bank, { entry, secrets }, { client, keepConnection })), ...(conflicts.length && { conflicts }) };
   }
 
   async function rpc(p, signal) {

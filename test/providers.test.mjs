@@ -9,7 +9,7 @@ import { MANAGE_SCOPES, requireManagement } from "../build/seszat/shared/seszat.
 
 // A valid conversation bearer or a shared host's non-owner must never satisfy the management boundary.
 test("management checks both effective scope lists and the environment owner", async t => {
-  assert.deepEqual(MANAGE_SCOPES, ["orchestration:read", "providers:manage"]);
+  assert.deepEqual(MANAGE_SCOPES, ["orchestration:read", "providers:manage", "settings:write", "diagnostics:read"]);
   const expiresAt = new Date(Date.now() + 60000).toISOString();
   const session = { authenticated: true, sessionMethod: "bearer-access-token", expiresAt,
     scopes: MANAGE_SCOPES, permissions: MANAGE_SCOPES };
@@ -88,6 +88,31 @@ test("local and remote provider panels use the same narrow operations", async ()
     assert.deepEqual(calls.at(-1), { method: "provider.auth.cancel", input: { instanceId, flowId: "flow" } });
     await assert.rejects(panel.request("listProviders"));
   }
+});
+
+// A slow update must survive another request timing out, and closing the panel must still settle pending work.
+test("remote management isolates timeouts from long operations", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sent = [];
+  const channel = {
+    active: true,
+    async send(message) { sent.push(message); },
+    close() { this.active = false; this.onclose(); },
+  };
+  const panel = remoteProviders(channel);
+  const update = panel.request("server.updateProvider", { provider: "codex" });
+  const timeout = assert.rejects(panel.request("capabilities"));
+  t.mock.timers.tick(180_000);
+  await timeout;
+  assert.ok(channel.active);
+  const read = panel.request("listProviders");
+  channel.onmessage({ id: sent[2].id, value: "running" });
+  assert.equal(await read, "running");
+  channel.onmessage({ id: sent[0].id, value: "done" });
+  assert.equal(await update, "done");
+  const pending = assert.rejects(panel.request("server.runStorageCleanup"));
+  panel.close();
+  await pending;
 });
 
 // A foreign auth event must not transfer ownership or wedge retries after a broken or ended subscription.
@@ -170,4 +195,119 @@ test("Tet-only management checks the local binding, grant and personal engine", 
   await check();
   threads.push({ ownerSubject: "visitor" });
   await assert.rejects(check(), { status: 403 });
+});
+
+// A legacy attach must keep sign-in without accepting a wider, mixed or downgraded engine session.
+test("only an explicitly legacy browser attach can use a provider-only session", async t => {
+  const pair = MANAGE_SCOPES.slice(0, 2);
+  const session = { authenticated: true, sessionMethod: "bearer-access-token", scopes: pair, permissions: pair,
+    expiresAt: new Date(Date.now() + 60000).toISOString() };
+  t.mock.method(globalThis, "fetch", async () => Response.json(session));
+  const client = { rpc: async () => ({ people: [], environmentOwnerSubject: null, providers: [] }),
+    threads: { list: async () => [] } };
+  const host = { client, auth: {} }, signal = new AbortController().signal;
+  await requireManagement(host, signal, true);
+  await assert.rejects(requireManagement(host, signal), { status: 403 });
+  session.permissions = MANAGE_SCOPES;
+  for (const legacy of [true, false]) await assert.rejects(requireManagement(host, signal, legacy), { status: 403 });
+  const panel = providerManager(client, () => {}, true, true);
+  assert.deepEqual(await panel.request("listProviders"), []);
+  assert.deepEqual((await panel.request("capabilities")).settingsKeys, []);
+  await assert.rejects(panel.request("getHostSettings"));
+  await assert.rejects(panel.request("server.getUsageSummary"));
+});
+
+// A new engine field or a forged nested patch must not expand the management grant or expose a saved credential.
+test("management projects settings and rejects out-of-scope writes before dispatch", async () => {
+  const secret = "private-test-value";
+  const credential = { sensitive: true, value: secret };
+  const http = { type: "http", url: "https://example.org", headers: [{ name: "X-Key", ...credential }],
+    oauth: { clientId: "example", clientSecret: { value: secret } } };
+  const settings = { secretProviders: { hidden: secret }, storageCleanup: { worktreeOnDelete: true, logsAfterDays: 10 },
+    usageLimitSources: { proxy: { kind: "cliproxy", url: "https://example.org", managementKey: { reference: secret } } },
+    mcpServers: { remote: { enabled: true, transport: http } } };
+  const writes = [];
+  const { request } = providerManager({ async rpc(method, input) {
+    if (method === "server.getSettings") return settings;
+    if (method === "tools.agentMcpServers") return { servers: [{ name: "test", transport: http }] };
+    writes.push(input);
+    return settings;
+  } });
+  for (const input of [{ providerInstances: {} }, { storageCleanup: { worktreeOnDelete: true } },
+    { autoUpdateProviders: true, secretProviders: {} }, { autoResumeLimitedThreads: "true" },
+    { mcpServers: { remote: { transport: { ...http, arbitrary: true } } } },
+    { usageLimitSources: settings.usageLimitSources }, { defaultRuntimeMode: "auto-accept-edits" }]) {
+    await assert.rejects(request("setHostSettings", input));
+  }
+  for (const method of ["server.getSettings", "server.updateSettings", "server.reclaimDatabaseSpace", "constructor"]) {
+    await assert.rejects(request(method));
+  }
+  assert.deepEqual(writes, []);
+  const view = await request("getHostSettings");
+  assert.ok(!JSON.stringify([view, await request("tools.agentMcpServers")]).includes(secret));
+  assert.ok(view.usageLimitSources.proxy.managementKeySet);
+  assert.ok(view.mcpServers.remote.transport.oauth.clientSecret.valueRedacted);
+  assert.ok(!("worktreeOnDelete" in view.storageCleanup));
+  const patch = { defaultRuntimeMode: "approval-required", idleCompaction: "off", autoResumeLimitedThreads: true,
+    promptSuggestionsEnabled: false, autoUpdateProviders: true, storageCleanup: { logsAfterDays: 3,
+      worktreeAfterDays: null, browserArtifactsAfterDays: 14 } };
+  assert.equal(await request("setHostSettings", patch), true);
+  assert.deepEqual(writes, [{ patch }]);
+});
+
+// Catches leaks from provider snapshots, unsafe account mutations and forwarding management operations under the wrong RPC.
+test("management adapts install progress, ACP, accounts, Codex resets and MCP sign-in", async () => {
+  const instanceId = "second", provider = { instanceId, driver: "codex", auth: {}, version: "1",
+    updateState: { status: "running", output: "private" }, setup: { canInstall: true } };
+  const calls = [], install = { phase: "downloading", operationId: "op", downloadedBytes: 40 };
+  const client = {
+    async rpc(method, input) {
+      calls.push({ method, input });
+      if (method === "server.getConfig" || method === "server.updateProvider") return {
+        settings: { providerInstances: {} }, providers: [provider],
+      };
+      if (method.startsWith("provider.install.")) return install;
+      return true;
+    },
+    async *subscribe(method) {
+      if (method === "provider.install.subscribe") yield install;
+      else yield { type: "usageLimitSourcesUpdated", payload: { sources: [{ id: "hub",
+        accounts: [{ id: "account", driver: "codex" }] }] } };
+    },
+    threads: { list: async () => [{ id: "a", title: "Used", providerInstanceId: instanceId },
+      { id: "b", title: "Other", modelSelection: { instanceId: "third" } }] },
+  };
+  const { request } = providerManager(client);
+  const { methods } = await request("capabilities");
+  for (const [method, input] of [
+    ["server.searchAcpRegistry", { query: "agent" }],
+    ["server.prepareAcpRegistryAgent", { agentId: "agent" }],
+    ["server.acceptAcpRegistryUrlAuth", { instanceId, elicitationId: "step" }],
+    ["provider.mcpSignIn.start", { threadId: "thread", providerThreadId: "provider", server: "docs" }],
+    ["provider.mcpSignIn.complete", { threadId: "thread", providerThreadId: "provider", server: "docs",
+      callbackUrl: "https://example.org" }],
+    ["provider.consumeResetCredit", { instanceId }],
+    ["provider.consumeResetCredit", { sourceId: "hub", accountId: "account", creditId: "credit" }],
+  ]) {
+    assert.ok(methods.includes(method));
+    await request(method, input);
+    assert.deepEqual(calls.at(-1), { method, input });
+  }
+  for (const action of ["start", "status", "cancel"]) {
+    const input = action === "cancel" ? { instanceId, operationId: "op" } : { instanceId };
+    assert.equal((await request("provider.install." + action, input)).downloadedBytes, 40);
+  }
+  const [updated] = await request("server.updateProvider", { provider: "codex", instanceId });
+  assert.equal(updated.updateState.status, "running");
+  assert.ok(!("output" in updated.updateState));
+  const acp = { driver: "acpRegistry", displayName: "Agent", agentId: "agent" };
+  await request("createProviderInstance", acp);
+  assert.deepEqual(calls.at(-1).input.providerInstanceMutation.instance.config, { agentId: "agent" });
+  await assert.rejects(request("createProviderInstance", { ...acp, config: { command: "other" } }));
+  await assert.rejects(request("renameProviderInstance", { instanceId, displayName: "Name", applicationOnly: false }));
+  assert.deepEqual(await request("listProviderThreads", { instanceId }), [{ threadId: "a", title: "Used" }]);
+  provider.driver = "claudeAgent";
+  provider.applicationOnly = true;
+  await assert.rejects(request("removeProviderInstance", { instanceId }));
+  await assert.rejects(request("provider.consumeResetCredit", { instanceId }));
 });

@@ -355,7 +355,7 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
           ...(batch[i].review && { review: true }) };
       }),
     };
-    const { remove, add } = await temporary(home, instructions, input, edits, stop.signal, "complex").catch(error => {
+    const { remove, add } = await temporary(home, "memory", instructions, input, edits, stop.signal).catch(error => {
       throw error?.name === "ZodError" ? failure("invalid answer", true) : error;
     });
     await prune(batch.map(row => row.source));
@@ -492,7 +492,7 @@ export function createPages(db, { home, hosts, lib, conversation, timeZone, now,
     running ??= maintain().then(() => { backoff = 5 * minute; }).catch(error => {
       retryAt = now() + backoff;
       backoff = Math.min(60 * minute, backoff * 2);
-      const reason = error?.reason ?? (error?.status === 503 ? "reader unavailable" : "unexpected error");
+      const reason = error?.reason ?? (error?.status ? "reader unavailable" : "unexpected error");
       if (!stop.signal.aborted) console.warn(`Tet memory: maintenance deferred (${reason}).`);
     }).finally(() => { running = null; });
     return running;

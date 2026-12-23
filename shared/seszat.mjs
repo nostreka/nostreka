@@ -36,16 +36,18 @@ export async function requirePersonal(client) {
   }
 }
 
-export const MANAGE_SCOPES = ["orchestration:read", "providers:manage"];
+const PROVIDER_SCOPES = ["orchestration:read", "providers:manage"];
+export const MANAGE_SCOPES = [...PROVIDER_SCOPES, "settings:write", "diagnostics:read"];
 
-export async function requireManagement({ client, url, auth, person }, signal) {
+export async function requireManagement({ client, url, auth, person }, signal, legacy = false) {
+  const expected = legacy ? PROVIDER_SCOPES : MANAGE_SCOPES;
   const response = await fetch(url + "/api/auth/session", {
     headers: { Authorization: "Bearer " + auth.token }, credentials: "omit", redirect: "error",
     signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
   });
   const session = response.ok && await response.json();
-  const exact = scopes => Array.isArray(scopes) && scopes.length === MANAGE_SCOPES.length &&
-    MANAGE_SCOPES.every(s => scopes.includes(s));
+  const exact = scopes => Array.isArray(scopes) && scopes.length === expected.length &&
+    expected.every(s => scopes.includes(s));
   if (session?.authenticated !== true || session.sessionMethod !== "bearer-access-token" ||
       !(Date.parse(session.expiresAt) > Date.now()) || !exact(session.scopes) || !exact(session.permissions)) {
     fail(403, "Invalid management session.");
@@ -417,15 +419,13 @@ export async function send(host, ref, message, {
   const { threads } = host.client;
   if (create) {
     if (delivery === "steer" || delivery === "queue") fail(409, "This run ended. Your draft is still here.");
-    // Application agents use the person's host policy. Never select a
-    // different provider from the client catalog for a missing route.
+    // An application names its own model. Without one, the host chooses.
     if (applicationAgentId) {
       if (!host.config?.environment.capabilities.threadModelRouting) {
         fail(503, "Automatic model selection is unavailable on this host. Your draft is still here.");
       }
-      modelSelection = undefined;
     } else if (automatic) modelSelection = await automaticModel(host, projectId, signal);
-    const runtimeMode = !modelSelection && (applicationAgentId || automatic) ? undefined :
+    const runtimeMode = applicationAgentId || (!modelSelection && automatic) ? undefined :
       await checkReplyModel(host, { projectId, modelSelection, signal });
     check();
     const explicitTitle = title?.trim();
@@ -447,7 +447,7 @@ export async function send(host, ref, message, {
   if (delivery === "steer" && (!active || active.id !== targetRunId || thread.archivedAt || thread.settledAt)) {
     fail(409, "This run ended. Your draft is still here.");
   }
-  const runtimeMode = delivery === "steer" ? undefined : await checkReplyModel(host, { thread, modelSelection, signal });
+  const runtimeMode = delivery === "steer" ? undefined : await checkReplyModel(host, { thread, modelSelection: applicationAgentId ? undefined : modelSelection, signal });
   if (thread.archivedAt) { check(); await threads.unarchive(threadId); }
   if (thread.settledAt) { check(); await threads.unsettle(threadId); }
   check();

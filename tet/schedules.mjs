@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { fail, granted } from '../shared/seszat.mjs';
+import { toolFree } from './model.mjs';
 import { createWatches } from './watches.mjs';
 
 const pageSize = 25;
@@ -242,9 +243,7 @@ export function createFollowUps(db, {
     },
     async writeHelper({ prompt }) {
       await requireReady();
-      const { output } = await client.rpc('server.runEphemeral', {
-        prompt, complexity: 'standard', outputSchema: writerSchema,
-      }, rpcSignal());
+      const { output } = await toolFree(host, 'helper', prompt, writerSchema, rpcSignal());
       return JSON.stringify(output);
     },
   });

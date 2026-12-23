@@ -7,6 +7,9 @@ import { createAssistant } from "../build/seszat/tet/assistant.mjs";
 import { createCatalog } from "../build/seszat/tet/catalog.mjs";
 import { createConversations } from "../build/seszat/tet/conversations.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
+import { createTetModel } from "../build/seszat/tet/model.mjs";
+import { authorizeCheck } from "../build/seszat/tet/skills.mjs";
+import { createUsage } from "../build/seszat/tet/usage.mjs";
 
 function makeHarness(db, {
   clock = () => Date.parse("2026-12-18T14:25:42Z"),
@@ -26,7 +29,7 @@ function makeHarness(db, {
   const messages = new Map();
   const home = {
     environmentId: "home", ready: true, generation: 1,
-    config: { environment: { capabilities: { threadModelRouting: true, ephemeralGeneration: true } } },
+    model: { async current() {} }, usage: { add() {} }, config: { environment: { capabilities: { threadModelRouting: true, ephemeralGeneration: true } } },
     client: {
       applicationAgents: { register(options, cb) { registeredOptions = options; invoke = cb; return { bind() {}, close() {}, ...registration }; } },
       threads: {
@@ -315,6 +318,75 @@ test("Tet invalidations survive a queued warm turn and check only read Seszat th
   assert.equal(h.sends.at(-1).freshContext, true);
 });
 
+// A model chosen in Settings must reach the next message, event and tool-free run, start from the home's context once, and never be replaced silently.
+test("one chosen model runs everything Tet does", async t => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000), threads = new Map(), runs = [];
+  const h = makeHarness(db, { threads });
+  const provider = (instanceId, driver, ...slugs) => ({ instanceId, driver, enabled: true, installed: true, status: "ready",
+    auth: { status: "authenticated" }, models: slugs.map((slug, i) => ({ slug, name: slug.toUpperCase(), isDefault: !i })) });
+  const providers = [provider("cursor", "cursor", "auto"), provider("codex", "codex", "gpt", "gpt-mini"), provider("claudeAgent", "claudeAgent", "opus")];
+  const settings = { providerInstances: {}, projectSettingsOverrides: {}, defaultModelSelection: { instanceId: "cursor", model: "auto" } };
+  const { client } = h.home, sent = [];
+  client.getConfig = async () => ({ settings, providers });
+  client.rpc = async (_, input) => { runs.push(input.modelSelection); return { output: { allowed: true } }; };
+  const { create, send } = client.threads;
+  client.threads.create = async input => { sent.push(input.modelSelection); await create(input); threads.get(input.threadId).modelSelection = input.modelSelection; };
+  client.threads.send = async (id, input) => { sent.push(input.modelSelection); await send(id, input); if (input.modelSelection) threads.get(id).modelSelection = input.modelSelection; };
+  client.threads.setModelSelection = async (id, modelSelection) => { threads.get(id).modelSelection = modelSelection; };
+  h.home.model = createTetModel(db, h.home);
+  const assistant = h.makeAgent();
+  t.after(() => assistant.close());
+  const submit = async text => {
+    const { ref, messageId } = await h.conversation.submit("personal", "tet", { commandId: randomUUID(), text }, signal, assistant);
+    await h.invoke({ threadId: ref.threadId, runId: messageId, userMessageId: messageId, name: "seszat_turn_context", arguments: { sessionState: "fresh" }, signal });
+  };
+
+  // New threads start on a provider that cannot run Tet, so automatic takes the first one that can.
+  const gpt = { instanceId: "codex", model: "gpt" }, opus = { instanceId: "claudeAgent", model: "opus" };
+  const view = await h.home.model.settings();
+  assert.deepEqual(view.automatic, { provider: "Codex", name: "GPT" });
+  assert.deepEqual(view.providers.map(p => p.instanceId), ["codex", "claudeAgent"]);
+  await submit("Cześć");
+  await submit("Dalej");
+  assert.deepEqual(sent, [gpt, undefined]);
+
+  await h.home.model.settings({ choice: opus });
+  await submit("Na nowym modelu");
+  await submit("I jeszcze raz");
+  assert.deepEqual(sent.slice(2), [opus, undefined]);
+  assert.deepEqual(h.sends.slice(1).map(row => row.freshContext), [true, false]);
+  assert.equal(await authorizeCheck(h.home, "Zrób to", {}, signal), true);
+  assert.deepEqual(runs, [opus]);
+
+  await h.home.model.settings({ choice: null });
+  await assistant.followModel(h.conversation.contact().threadId);
+  assert.deepEqual(threads.get(h.conversation.contact().threadId).modelSelection, gpt);
+  assert.equal(await assistant.shouldStartFresh("personal", h.conversation.contact(), { signal }), true);
+
+  await h.home.model.settings({ choice: opus });
+  providers.pop();
+  await assert.rejects(submit("Bez Claude"), { status: 409, message: /opus, is not available.*Settings/ });
+  assert.equal((await createTetModel(db, h.home).settings()).available, false);
+});
+
+// A run whose provider reports no usage must stay visible as uncounted, and work without a person must not count as conversation.
+test("token usage separates purposes and never shows an unmeasured run as free", async () => {
+  using db = new DatabaseSync(":memory:");
+  const at = "2026-12-23T10:00:00Z", modelSelection = { instanceId: "codex", model: "gpt" };
+  const turn = (nodeId, completedAt, turnTokenUsage) => ({ nodeId, completedAt, turnTokenUsage });
+  const usage = createUsage(db, { client: { threads: { get: async () => ({
+    runs: [{ rootNodeId: "a", modelSelection }, { rootNodeId: "b", modelSelection, applicationEvent: { kind: "idea" } }, { rootNodeId: "old", modelSelection }],
+    providerTurns: [turn("a", at, { inputTokens: 100, cachedInputTokens: 60, outputTokens: 5, otherUsage: { inputTokens: 10, outputTokens: 1 } }),
+      turn("b", at, { usageStatus: "unavailable" }), turn("old", "2026-12-01T10:00:00Z", { inputTokens: 999, outputTokens: 9 })],
+  }) } } }, { timeZone: "Europe/Warsaw", now: () => Date.parse(at) });
+  usage.add("memory", { modelSelection, usage: { uncachedInputTokens: 7, cachedInputTokens: 3, cacheCreationTokens: 2, outputTokens: 4 } });
+  usage.add("memory", { modelSelection });
+  const row = (purpose, runs, uncounted, input, cached, output) => ({ purpose, model: "gpt", runs, uncounted, input, cached, output });
+  assert.deepEqual((await usage.view(7, "tet")).rows,
+    [row("conversation", 1, 0, 110, 60, 6), row("memory", 2, 1, 12, 3, 4), row("events", 1, 1, 0, 0, 0)]);
+});
+
 // A full current page must not swallow an application event or a matter update during warm delivery, and a page of asked
 // claims too long for the warm tail must come whole in a fresh session instead of being cut by Seszat's warm limit.
 test("memory pages follow the prefix, warm tail and Space access", async t => {
@@ -395,9 +467,9 @@ test("memory rechecks the owner and sources before committing a pass", async t =
   const assistant = h.makeAgent();
   t.after(() => assistant.close());
   const calls = [];
-  h.home.client.rpc = async (_, { prompt, complexity }) => {
+  h.home.client.rpc = async (_, { prompt }) => {
     const { records } = JSON.parse(prompt.split("\n").at(-1));
-    calls.push([complexity, ...records.map(r => r.data)]);
+    calls.push(records.map(r => r.data));
     if (calls.length === 1) throw Error("offline");
     threads.delete("notes");
     return { output: { remove: [], add: [{ page: "about", text: "Gdańsk", tentative: false, asked: false, evidence: [1] }] } };
@@ -408,7 +480,7 @@ test("memory rechecks the owner and sources before committing a pass", async t =
   assert.equal(calls.length, 1);
   now += 4 * 60_000;
   await assistant.pages.sync();
-  assert.deepEqual(calls, Array(2).fill(["complex", "Mieszkam w Gdańsku."]));
+  assert.deepEqual(calls, Array(2).fill(["Mieszkam w Gdańsku."]));
   assert.deepEqual(assistant.pages.view("personal").claims, []);
   assert.equal(db.prepare("SELECT count(*) n FROM tet_memory_seen").get().n, 0);
 

@@ -35,7 +35,7 @@ test("the private check stays in its opted-in contact and rechecks the read befo
       assert.deepEqual([s, query], ["home", "boards"]);
       return [{ sourceId: "tet", id: "bench", version: "1", data: "Leftover boards" }];
     },
-    home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } },
+    home: { ready: true, model: { async current() {} }, usage: { add() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } },
       client: { async rpc(method, { prompt }) {
         if (prompt.includes('"reason":"conversation"')) return { output: { question: "", historyQuery: "", checkSource: false } };
         assert.match(prompt, /"reason":"heartbeat"/);
@@ -100,7 +100,7 @@ test("conversation and heartbeat checks rotate Spaces within one durable allowan
       lookups.push([s, query]);
       return [{ sourceId: "tet", id: "old", version: "1", data: s }];
     },
-    home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } },
+    home: { ready: true, model: { async current() {} }, usage: { add() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } },
       client: { async rpc(method, { prompt }) {
         const { reason, conversation, evidence } = JSON.parse(prompt.split("\n").at(-1));
         if (evidence) return { output: { message: "Idea " + evidence[1].data, evidence: [2], hypothesis: "", repeats: 0 } };
@@ -174,7 +174,7 @@ test("the ledger holds snoozes and refusals and keeps only references", async t 
     recent: () => ({ lastAt: 0, messages: [
       { id: "boards", role: "user", text: boards.slice(-12), version: version(boards) },
       { id: "birds", role: "user", text: "Staś co rano patrzy na sikorki za oknem.", version: "birds" }] }),
-    home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } },
+    home: { ready: true, model: { async current() {} }, usage: { add() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } },
       client: { async rpc(method, { prompt }) {
         const input = JSON.parse(prompt.split("\n").at(-1));
         if (input.evidence) {
@@ -294,7 +294,7 @@ test("observers share a check and every change waits until one considers it", as
     },
     updateWake: async () => new Date(now + 60000).toISOString(), allowed: () => true, readable: () => true, lookup: () => [],
     recent: () => ({ messages: [{ id: "m", role: "user", text: "hej" }], start: 1, lastAt: 0 }),
-    home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } }, client: { async rpc(_, { prompt }) {
+    home: { ready: true, model: { async current() {} }, usage: { add() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } }, client: { async rpc(_, { prompt }) {
       input = JSON.parse(prompt.split("\n").at(-1));
       if (input.evidence) return { output: { evidence: [1], hypothesis: "", repeats: 0, ...answer } };
       considered.push(input.observations);

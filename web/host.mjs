@@ -18,7 +18,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 export async function attach(home, hostOnly, environmentId, ended, { ownerLibrary = false, ownerSession = false, manage = false } = {}) {
   const child = spawn(root + "nostreka-ai", ["session", "--attach",
     ...(hostOnly ? ["--host-only"] : []),
-    ...(manage ? ["--manage"] : ownerLibrary ? ["--owner-library"] : ownerSession ? ["--owner-session"] : []),
+    ...(manage ? [manage === "settings" ? "--manage-settings" : "--manage"] : ownerLibrary ? ["--owner-library"] : ownerSession ? ["--owner-session"] : []),
     home, root + "seszat", root], { stdio: ["pipe", "pipe", "ignore"] });
   const result = Promise.withResolvers();
   let payload = Buffer.alloc(0);
@@ -37,7 +37,7 @@ export async function attach(home, hostOnly, environmentId, ended, { ownerLibrar
       const frame = JSON.parse(payload.subarray(4));
       if (frame.environmentId !== environmentId || !frame.access || frame.browserProof) throw new Error();
       attached = true;
-      result.resolve({ frame, close: () => child.stdin.end() });
+      result.resolve({ frame, manageSettings: manage === "settings", close: () => child.stdin.end() });
     } catch { result.reject(); }
   });
   try {
@@ -460,7 +460,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       case "resolveGuidanceProposal": case "resolveTask":
       case "spaceStorageBindings": case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
       case "integrations":
-      case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "changeReminder": case "quietHours": case "backgroundSettings":
+      case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "changeReminder": case "quietHours": case "backgroundSettings": case "tetModel":
       case "spaceFilesList": case "spaceFilesStat": case "spaceFilesRead":
       case "spaceFilesWrite": case "spaceFilesMkdir": case "spaceFilesMove": case "spaceFilesRemove":
       case "spaceFilesUploadStart": case "spaceFilesUploadStatus":

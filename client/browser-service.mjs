@@ -14,6 +14,26 @@ async function lookup(service, descriptor, environment) {
   return { record, settings: meta.settings };
 }
 
+// Seed on connect only when unset; update on viewer open when this desktop differs.
+export async function syncBrowserLocale(service, languages, force = false) {
+  if (!service?.client) return null;
+  const { meta } = await service.client.call({ op: "catalog" });
+  const current = meta.settings;
+  if (!current || !Array.isArray(current.languages) || !("timeZone" in current)) return null;
+  if (!force && (current.languages.length || current.timeZone)) return current;
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  const patch = {};
+  if (Array.isArray(languages) && languages.length &&
+      (languages.length !== current.languages.length ||
+       languages.some((t, i) => t.toLowerCase() !== current.languages[i].toLowerCase()))) {
+    patch.languages = languages;
+  }
+  if (timeZone && timeZone !== current.timeZone) patch.timeZone = timeZone;
+  if (!Object.keys(patch).length) return current;
+  const reply = await service.client.call({ op: "settings", ...patch, revision: current.revision });
+  return reply.meta.settings ?? current;
+}
+
 export async function closeRemoteTab(service, descriptor, environment) {
   const { record } = await lookup(service, descriptor, environment);
   const { meta } = await service.client.call({ op: "close", tab: record.tab, worker: record.worker, generation: record.generation });
@@ -25,8 +45,9 @@ const backlog = 8 * 1024 * 1024;
 
 // Adapt the direct Browser channel to the existing sandboxed Gecko viewer.
 // There is no capture timer. Only a mounted viewer requests a patch.
-export async function remoteViewer(service, descriptor, environment, signal) {
+export async function remoteViewer(service, descriptor, environment, signal, languages) {
   let { record, settings } = await lookup(service, descriptor, environment);
+  void syncBrowserLocale(service, languages, true).catch(() => {});
   const { client, route } = service;
   const { tab, worker } = descriptor;
   const mine = () => record.controller === "owner" && record.owner === route.device;

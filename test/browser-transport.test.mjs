@@ -10,7 +10,7 @@ import test from "node:test";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { browserBroker } from "../build/seszat/browser/broker.mjs";
 import { connectWorker } from "../build/seszat/browser/worker.mjs";
-import { remoteViewer } from "../build/seszat/client/browser-service.mjs";
+import { remoteViewer, syncBrowserLocale } from "../build/seszat/client/browser-service.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
 import { browserClient, packet } from "../build/seszat/shared/browser-protocol.mjs";
 import { encryptedChannel } from "../build/seszat/shared/channel.mjs";
@@ -307,4 +307,50 @@ test("only a worker that stops replying is disconnected", { timeout: 10000 }, as
   t.mock.timers.tick(40000);
   await failed;
   assert.equal(lost, true);
+});
+
+// Background reconnects must not overwrite Browser locale, opening a viewer must apply the active desktop's values, and old workers must keep working.
+test("owner locale sync seeds once, updates on viewer open and skips old workers", { timeout: 10000 }, async t => {
+  let settings = { scope: "thread", revision: 0, languages: [], timeZone: null };
+  const writes = [];
+  const connect = browserBroker({ id: "boot", hello: { settings }, async call(q) {
+    if (q.op === "catalog") return { meta: { catalog: { revision: 1, tabs: [] } } };
+    if (q.op === "settings") {
+      assert.equal(q.as.role, "owner");
+      writes.push(q);
+      if (q.revision !== settings.revision) return { meta: { refused: "stale", settings: { ...settings } } };
+      settings = {
+        scope: q.scope ?? settings.scope,
+        revision: settings.revision + 1,
+        languages: q.languages ?? settings.languages,
+        timeZone: q.timeZone !== undefined ? q.timeZone : settings.timeZone,
+      };
+      return { meta: { outcome: "done", settings: { ...settings } } };
+    }
+    return { meta: {} };
+  } });
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const first = await attach(t, connect, "desktop-a");
+  const second = await attach(t, connect, "desktop-b");
+  // Connect seeds when unset, and omits languages when the browser supplied none.
+  const seeded = await syncBrowserLocale(first, undefined);
+  assert.deepEqual(seeded, { scope: "thread", revision: 1, languages: [], timeZone: zone });
+  assert.equal("languages" in writes.at(-1), false);
+  // A second device connecting in the background must not overwrite.
+  assert.deepEqual(await syncBrowserLocale(second, ["pl", "en-US", "en"]), seeded);
+  assert.equal(writes.length, 1);
+  // Opening a viewer on the active desktop updates languages when they differ.
+  const active = await syncBrowserLocale(second, ["en-US", "en", "pl"], true);
+  assert.deepEqual(active, { scope: "thread", revision: 2, languages: ["en-US", "en", "pl"], timeZone: zone });
+  assert.deepEqual(writes.at(-1).languages, ["en-US", "en", "pl"]);
+
+  let legacyCalls = 0;
+  const legacyConnect = browserBroker({ id: "legacy", hello: { settings: { scope: "thread", revision: 0 } }, async call(q) {
+    if (q.op === "catalog") return { meta: { catalog: { revision: 1, tabs: [] } } };
+    legacyCalls++;
+    return { meta: { refused: "request" } };
+  } });
+  const legacy = await attach(t, legacyConnect, "desktop-a");
+  assert.equal(await syncBrowserLocale(legacy, ["pl", "en-US", "en"], true), null);
+  assert.equal(legacyCalls, 0);
 });

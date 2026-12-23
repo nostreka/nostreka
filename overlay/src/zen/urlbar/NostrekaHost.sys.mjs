@@ -430,7 +430,13 @@ export async function connectRoutes(args) {
       catalogChanged();
     }
   }
-  return broker("routes", args.local && localAvailable ? { ...args, root, personalHome: host.enabled ? home : undefined } : args);
+  let languages = [];
+  try {
+    languages = Services.prefs.getComplexValue("intl.accept_languages", Ci.nsIPrefLocalizedString).data
+      .split(",").map(s => s.trim()).filter(Boolean);
+  } catch {}
+  const payload = { ...args, languages };
+  return broker("routes", args.local && localAvailable ? { ...payload, root, personalHome: host.enabled ? home : undefined } : payload);
 }
 
 async function native(frame) {

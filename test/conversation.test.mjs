@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
-import { transcript } from "../build/seszat/client/transcript.mjs";
+import { rewindTargets, transcript } from "../build/seszat/client/transcript.mjs";
 import { withWorkLog } from "../client/view/details.js";
 import { buildTimelineRows } from "../client/t3/timelineRows.js";
 import { summarizeToolGroup } from "../client/t3/presentation.js";
@@ -231,4 +231,23 @@ test("offline toggles preserve the saved rule and its base revision", async () =
   await queue.reconcile(async edit => sent.push(edit));
   assert.deepEqual(sent, [{ ...rule, action: "save", instructions: "ISO", enabled: false,
     purpose: undefined, files: undefined, baseRevision: 4 }]);
+});
+
+// Rewinding a second time must skip discarded turns without crossing another person's prompt.
+test("edit targets use the preceding surviving turn and only the sender's own prompts", () => {
+  const runs = [1, 2, 3].map(ordinal => ({ id: `run${ordinal}`, ordinal, threadId: "thread", providerThreadId: "provider",
+    userMessageId: `msg${ordinal}`, activeAttemptId: `attempt${ordinal}`, status: ordinal === 2 ? "rolled_back" : "completed" }));
+  const projection = { thread: { id: "thread", activeProviderThreadId: "provider" }, runs,
+    messages: runs.map(r => ({ id: r.userMessageId, threadId: "thread", role: "user", createdBy: "user",
+      senderSubject: r.ordinal === 1 ? "other" : "me" })),
+    providerThreads: [{ id: "provider", providerSessionId: "session" }],
+    providerSessions: [{ id: "session", capabilities: { threads: { canRollbackThread: true },
+      checkpointing: { providerRollbackReturnsSnapshot: true, providerCanRollbackConversation: true } } }],
+    providerTurns: [{ providerThreadId: "provider", runAttemptId: "attempt1" }],
+    checkpointScopes: [{ id: "root", threadId: "thread", kind: "root_run" }],
+    checkpoints: [0, 1, 2].map(n => ({ id: `cp${n}`, scopeId: "root", status: "ready", ordinalWithinScope: n, appRunOrdinal: n })) };
+  assert.deepEqual([...rewindTargets(projection, "me")], [["msg3", { runId: "run3", latestRunId: "run3",
+    checkpointId: "cp1", scopeId: "root", files: false }]]);
+  projection.thread.activeRunId = "new";
+  assert.equal(rewindTargets(projection, "me").size, 0);
 });

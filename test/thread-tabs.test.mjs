@@ -574,18 +574,21 @@ test("a completed thread keeps its own commands through close, disconnect and in
   assert.deepEqual(actions, ["thread.settle", "thread.unsettle"]);
 });
 
-// Opening a helper explicitly or restoring it must preserve the draft without adding the thread or settling it on close.
-test("an open helper and its children stay out of Threads until added in place", () => {
+// An opened helper used to sit under Tabs. It belongs in Threads with Tet's mark, but closing it must not settle Tet's work.
+test("an open helper stays in Threads as Tet's until the person takes it over", () => {
   const { api, catalog, key, parent, child, layout } = sidebar();
   api.viewFor(parent).sealedDraft = "draft";
   catalog.hiddenHelpers = { [key]: true };
-  assert.deepEqual(layout(), []);
+  assert.deepEqual(layout(), [parent, child]);
+  assert.equal(parent.getAttribute("aria-label"), "Tet’s helper: Work");
   assert.equal(api.keepVisible(parent), false);
+  assert.equal(api.canClearThread(parent), false);
   assert.equal(api.holdClose(parent, {}), false);
   assert.equal(parent.closing, undefined);
   assert.equal(api.viewFor(parent).sealedDraft, "draft");
   catalog.hiddenHelpers[key] = false;
   assert.deepEqual(layout(), [parent, child]);
+  assert.equal(parent.hasAttribute("aria-label"), false);
   assert.equal(api.keepVisible(parent), true);
   assert.equal(api.viewFor(parent).sealedDraft, "draft");
 });

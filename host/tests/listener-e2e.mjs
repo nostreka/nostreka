@@ -148,12 +148,16 @@ try {
   const { id } = browser.route;
   await post("approve", ownerCredentials.access, { id: operator.id, trustOperator: true,
     routes: [browser.route, tools.route] });
-  // A phone gets its own grant for the web client.
-  const phone = await Connect.begin(srv.origin, "Phone");
+  // Exercise the same vault approval, grant pins and proof as a new browser.
+  const phrase = opaque();
+  const manager = await Connect.restore(ownerCredentials, { originalOwner: true });
+  await manager.createFleetVault(phrase, [{ id: operator.id, name: "Test host", services: ["host", "tools"] }]);
+  const phone = await Connect.begin(srv.origin, "Web");
   await post("identify", srv.token(), { id: phone.id });
-  const tab = await grant(phone.id, "host", { web: true });
-  const admin = await grant(phone.id, "manage", { web: true });
-  await post("approve", ownerCredentials.access, { id: phone.id, session: true, routes: [tab.route, admin.route] });
+  await phone.unlockFleet(phrase);
+  const approved = await phone.allowFleet({ recipient: phone.id, web: true });
+  await phone.approvedWebRoutes(approved);
+  cleanups.push(() => phone.lock());
   // Tet shares a Space's guidance with this host, which calls the home as a device.
   const guide = { id: opaque(), secret: opaque(), hostToken: opaque(), token: opaque() };
   const scope = { access: "use", homeEnvironmentId: "tet-home", spaceId: "personal", environmentId,
@@ -361,9 +365,12 @@ try {
   step("web page");
   const webControl = async () => attachControl(srv.origin, await post("/v2/attach", phone.credentials().access),
     { web: true, sessionManage: 1 });
+  const routes = await phone.routes(await phone.status(undefined, { sessionManage: 1 }));
+  const tab = routes.find(r => r.service === "host"), admin = routes.find(r => r.service === "manage");
+  assert.ok(tab?.web && admin?.web);
   const phoneControl = await webControl();
   cleanups.push(() => phoneControl.close());
-  const page = await waitFor(() => open(tab.device, phoneControl), "the web grant's channel", 60_000);
+  const page = await waitFor(() => open(tab, phoneControl), "the web grant's channel", 60_000);
   const navigation = await call(page, { request: 1, action: "navigation" });
   assert.equal(navigation.status, 200, JSON.stringify(navigation));
   assert.equal(navigation.value.environments[0].environmentId, environmentId);
@@ -374,23 +381,22 @@ try {
   step("owner session management");
   const otherControl = await webControl();
   cleanups.push(() => otherControl.close());
-  const first = await waitFor(() => open(admin.device, phoneControl), "first management tab");
-  const second = await waitFor(() => open(admin.device, otherControl), "second management tab");
+  const first = await waitFor(() => open(admin, phoneControl), "first management tab");
+  const second = await waitFor(() => open(admin, otherControl), "second management tab");
   const ask = (ch, method, proof) => call(ch, { id: ++sequence, method, proof,
     input: method === "provider.auth.subscribe" ? { instanceId } : {} });
   const { challenge } = (await ask(first, "capabilities")).value;
   assert.ok(challenge && challenge !== (await ask(second, "capabilities")).value.challenge);
   assert.equal((await ask(first, "provider.auth.subscribe")).code, "passphrase");
-  const until = Date.now() + 60_000;
-  const purpose = `fleet/1/critical/${admin.route.id}/${operator.id}/${phone.id}/manage/${challenge}`;
-  const proof = await owner.wrap({ id: operator.id, publicKey: operatorCredentials.publicKey }, purpose, { until });
-  assert.equal((await ask(first, "capabilities", proof)).value.criticalUntil, until);
+  const proof = await phone.managementProof(admin, challenge);
+  const { criticalUntil } = (await ask(first, "capabilities", proof)).value;
+  assert.ok(criticalUntil > Date.now() && criticalUntil <= Date.now() + 30 * 60_000);
   assert.ok((await ask(first, "provider.auth.subscribe")).value);
   assert.ok((await ask(second, "capabilities", proof)).error);
   assert.equal((await ask(second, "provider.auth.subscribe")).code, "passphrase");
   first.close();
   assert.ok((await ask(second, "getHostSettings")).value);
-  await post("revoke", ownerCredentials.access, { id: admin.route.id });
+  await post("revoke", ownerCredentials.access, { id: admin.id });
   await waitFor(async () => !second.active && !(await sessions()).some(s => s.scopes.includes("providers:manage")),
     "last management tab and engine session to close");
   assert.ok(page.active);

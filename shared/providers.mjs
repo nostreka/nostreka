@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { PROVIDER_DISPLAY_NAMES } from "@seszat/contracts";
 import { createSeszatClient } from "@seszat/sdk";
+import { voice } from "./dictation.mjs";
 import { hostManagement } from "./management.mjs";
 import { requireManagement, usageSocket } from "./seszat.mjs";
 
@@ -37,7 +38,7 @@ const providerMethods = ["listProviders", "provider.auth.subscribe", "provider.a
   "provider.auth.logout", "provider.auth.cancel", "provider.auth.respond", "provider.auth.complete"];
 
 // A manager owns one sign-in at a time. The raw settings and engine session stay on the host.
-export function providerManager(client, notify, local = false, legacy = false, verify) {
+export function providerManager(client, notify, local = false, legacy = false, verify, voice) {
   const lifetime = new AbortController();
   const { signal } = lifetime;
   const challenge = verify && crypto.randomUUID();
@@ -46,7 +47,7 @@ export function providerManager(client, notify, local = false, legacy = false, v
   const authSignal = AbortSignal.any([signal, auth.signal]);
   let until, timer;
   const rpc = (method, input) => client.rpc(method, input, critical(method) ? authSignal : signal);
-  const management = hostManagement(client, rpc, signal, providerRow);
+  const management = hostManagement(client, rpc, signal, providerRow, voice);
   let subscription, flow, starting;
   const active = state => state.flowId && ["starting", "waiting", "verifying"].includes(state.phase);
   function observe(state) {
@@ -174,7 +175,7 @@ export async function openProviders(host, notify, signal, local = false, legacy 
     await client.connect();
     await requireManagement({ ...host, client }, signal, legacy);
     signal.throwIfAborted();
-    return providerManager(client, notify, local, legacy, verify);
+    return providerManager(client, notify, local, legacy, verify, voice(host));
   } catch {
     await client.close();
     throw new Error("Provider management unavailable.");
@@ -212,42 +213,5 @@ export async function serveProviders(channel, host, current, release, hostUpdate
     } catch (error) {
       await send({ id, error: true, ...(error?.code === "passphrase" && { code: "passphrase" }) });
     }
-  };
-}
-
-// These operations can take minutes. Their lifetime is bounded by the panel and
-// the transport, which already detects stalled connections and lost grants.
-const longOperations = new Set(["server.updateProvider", "server.prepareAcpRegistryAgent",
-  "server.runStorageCleanup", "server.previewStorageCleanup", "server.getUsageSummary"]);
-
-export function remoteProviders(channel, notify) {
-  const pending = new Map();
-  let sequence = 0;
-  channel.onmessage = reply => {
-    if (reply?.state) notify(reply.state);
-    else pending.get(reply?.id)?.(reply);
-  };
-  channel.onclose = () => {
-    for (const finish of pending.values()) finish();
-  };
-  return {
-    close: () => channel.close(),
-    request(method, input) {
-      return new Promise((resolve, reject) => {
-        if (!channel.active) return reject(new Error("Management disconnected."));
-        const id = ++sequence;
-        const long = longOperations.has(method) ||
-          (input?.refresh && (method === "getUsageLimits" || method === "listProviders"));
-        const timer = long ? undefined : setTimeout(finish, 45_000);
-        function finish(reply) {
-          if (!pending.delete(id)) return;
-          clearTimeout(timer);
-          if (!reply || reply.error) reject(new Error("Provider request failed."));
-          else resolve(reply.value);
-        }
-        pending.set(id, finish);
-        channel.send({ id, method, input }).catch(() => finish());
-      });
-    },
   };
 }

@@ -7,6 +7,9 @@
 @import "./guidance.css";
 @import "./integrations.css";
 @import "./usage.css";
+@import "./computer-settings.css";
+@import "./mcp-servers.css";
+@import "./threads-storage.css";
 @import "./scheduled-tasks.css";
 @import "./requests.css";
 @import "./models.css";
@@ -309,6 +312,39 @@ dialog {
 dialog[open] { display: grid; gap: 14px; }
 dialog::backdrop { background: #07132755; }
 dialog h2 { font-size: 18px; }
+dialog.computer-settings {
+  width: min(840px, 100% - 24px);
+  height: min(780px, 100dvh - 24px);
+  grid-template-rows: auto auto minmax(0, 1fr);
+  --sub: var(--muted);
+  --hover: var(--fog);
+  font-size: 14px;
+}
+.computer-settings .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.computer-settings nav { border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+.computer-settings nav button { flex: 1 1 auto; }
+.computer-pages { overflow: auto; padding: 4px; margin: -4px; }
+.computer-pages :is(ul, ol) { padding: 0; list-style: none; }
+.computer-pages li + li { border-top: 1px solid var(--line); }
+.computer-pages :is(#managementHint, #managementStatus, #providerModel) { color: var(--sub); font-size: 13px; }
+.computer-pages #managementHint:not(:empty) { margin-top: 10px; }
+.computer-pages :is(.error, #managementStatus.error) { color: var(--danger); }
+.computer-pages :is(#managementHeader, #usageLimits) { margin-bottom: 18px; }
+.computer-pages #panel-usage > h3 { margin: 20px 0 8px; }
+.computer-pages #providerTools > *, .computer-pages #managementAccess:not(:empty) { margin-top: 12px; }
+.computer-pages :is(button:not(.primary,.plain,.mcp-link,.tool), .box) { border: 1px solid var(--line); }
+.computer-pages .box { padding: 14px; border-radius: 12px; }
+.computer-pages :is(.plain, a) { color: var(--blue); }
+.computer-pages #providerList li { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 14px 0; }
+.computer-pages form > * + * { margin-top: 12px; }
+.computer-pages #providerDialog label { display: block; margin-top: 12px; }
+.computer-pages .choice { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 0; }
+.computer-pages .threads-storage h2 { margin-bottom: 10px; }
+.computer-pages .threads-storage label + p { margin: 4px 0 12px; }
+.computer-pages .usage-row > select { width: auto; }
+.computer-pages summary { cursor: pointer; }
+.computer-pages .row { flex-wrap: wrap; }
+.computer-settings label > input[type=password] { margin-top: 6px; }
 dialog.memory-pages { width: min(520px, 100% - 24px); }
 .memory-pages > .stack { gap: 22px; }
 .memory-pages h3 + small, .memory-pages li > .stack { margin-top: 8px; }

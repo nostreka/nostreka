@@ -6,7 +6,7 @@ import { guidanceSession } from "../shared/channel.mjs";
 import { attachControl } from "../shared/control.mjs";
 import { connectRoute } from "../shared/transport.mjs";
 import { endpoint, fail, granted, requirePerson, requirePersonal } from "../shared/seszat.mjs";
-import { remoteProviders } from "../shared/providers.mjs";
+import { remoteProviders } from "./remote-providers.mjs";
 import { remote, remoteOrigin } from "../shared/remote.mjs";
 import { browserClient } from "../shared/browser-protocol.mjs";
 import { storageClient } from "../shared/storage-protocol.mjs";

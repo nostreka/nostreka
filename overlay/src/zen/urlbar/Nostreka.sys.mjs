@@ -33,6 +33,7 @@ import { createTetBrowser, installTet } from "./NostrekaTet.sys.mjs";
 import { installConversations, keepSectionOrder, showUndo } from "./NostrekaConversations.sys.mjs";
 export { sortSidebarRows, sidebarInsertionPoint } from "./NostrekaConversations.sys.mjs";
 import { installScreenshots } from "./NostrekaScreenshots.sys.mjs";
+import { installShortcuts } from "./NostrekaShortcuts.sys.mjs";
 import { installMenu, menuAction } from "./NostrekaMenu.sys.mjs";
 import { updateNotifications } from "./NostrekaNotifications.sys.mjs";
 import { guidanceRevokedTopic, statusTopic, sync } from "./NostrekaSync.sys.mjs";
@@ -223,6 +224,7 @@ function forget(tab) {
   if (tab.selected) panels.get(tab.ownerDocument.defaultView)?.selected();
   tab.removeAttribute("nostreka-thread");
   tab.removeAttribute("nostreka-helper");
+  tab.removeAttribute("aria-label");
   tab.removeAttribute("nostreka-thread-tab");
   tab.removeAttribute("nostreka-separate");
   tab.removeAttribute("nostreka-temporary");
@@ -658,6 +660,9 @@ function mark(tab) {
       });
     }
   }
+  if (tab.hasAttribute("nostreka-helper")) {
+    tab.setAttribute("aria-label", (/^pl\b/i.test(Services.locale.requestedLocale) ? "Pomocnik Teta: " : "Tet’s helper: ") + tab.label);
+  } else tab.removeAttribute("aria-label");
 }
 
 function bound(browser) {
@@ -1541,7 +1546,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
     case "resolveIntegrationAction":
     case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "watches": case "changeReminder": case "quietHours": case "backgroundSettings": case "tetModel":
-    case "backgroundCommand": case "threadCommand": case "limitRecovery": case "skills":
+    case "backgroundCommand": case "threadCommand": case "retryMessage": case "rewindMessage": case "limitRecovery": case "skills":
     case "stop": case "cancelQueued": case "focusMessage": case "react": case "older": case "watch": case "pause":
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
     case "steerWork": case "stopWork": case "editSpace": case "deleteSpace": case "createSpace":
@@ -4149,6 +4154,7 @@ export function initWindow(win) {
         return catalogPending ? [] : conversationRows(win, scope, contactSpace);
       },
       sources: threadSources,
+      selected: () => viewFor(win.gBrowser.selectedTab) || {},
       stop: (ref, spaceId) => broker("stopListedThread", { ...ref, spaceId }),
       wake: () => broker("wakeHosts"),
       search: (spaceId, query, wait) => broker("searchConversations", { spaceId, query, wait }),
@@ -4156,7 +4162,10 @@ export function initWindow(win) {
       create: id => openDraft(win, "", {}, id),
       onError: unavailable,
     });
-    if (conversations) installPanel(win, conversations.tetButton, locale);
+    if (conversations) {
+      installPanel(win, conversations.tetButton, locale);
+      installShortcuts(win, conversations.nextWaiting);
+    }
     initBrowser(win, installBrowserAccess(win, locale, conversations?.pickThread));
     installThreadMenu(win, locale);
     keepSectionOrder(win);

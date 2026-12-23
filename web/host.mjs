@@ -461,6 +461,9 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       case "threadMediaOpen": case "threadMediaRead": case "threadMediaSend": case "threadMediaClose":
       case "threadDeviceOpen": case "threadSessionClose":
         return call(method, params);
+      case "dictation": case "dictate":
+        if (!host?.dictation) fail(403, "Dictation is unavailable.");
+        return call(method, params);
       case "readThreadResource":
         if (!host?.readThreadResource) fail(403, "File access unavailable.");
         return call(method, params);
@@ -475,7 +478,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
         }
         return call(method, params);
       case "handoffOptions": case "respond": case "reference": case "stop": case "cancelQueued": case "focusMessage": case "forkThread":
-      case "backgroundCommand": case "threadCommand": case "limitRecovery": case "skills":
+      case "backgroundCommand": case "threadCommand": case "retryMessage": case "rewindMessage": case "limitRecovery": case "skills":
       case "visit": case "older": case "inspectThread": case "changePermissions": case "editQueued": case "refreshPullRequests": case "workDetail": case "previewFile":
       case "checkProviders": case "chooseModel": case "curateModels": case "react": case "search": case "library": case "startWork":
       case "resolveGuidanceProposal": case "resolveTask":

@@ -7,8 +7,9 @@ import { managedCapabilityDenial, PROVIDER_SEND_TURN_MAX_FILE_BYTES, WS_METHODS 
 import { isEnvironmentAuthorizationError } from "@seszat/sdk";
 import { readHosts, storageRoute, reconcileHandoffs } from "../shared/transport.mjs";
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, refreshModelRoutingPreview, routingPreviewKey, send } from "../shared/seszat.mjs";
-import { findFile, forkableRuns, readAsset, readAttachment, outgoing, pendingRequests, replySelection, validPoint } from "./transcript.mjs";
+import { findFile, forkableRuns, rewindTargets, readAsset, readAttachment, outgoing, pendingRequests, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
+import { maxRecording } from "../shared/dictation.mjs";
 import { handoffStatus, viewer } from "./hosts.mjs";
 import { answerCard, cardChoices, cardReads } from "./cards.mjs";
 import { chunkSize } from "./space-download.mjs";
@@ -627,6 +628,12 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       return saved.tab;
   }
 
+  function canDictate(v) {
+    const host = hosts.get(v.environmentId);
+    return !!(host?.ready && granted(host) && host.dictation && host.config?.environment.capabilities.dictationChoice &&
+      !v.contactOnly && !readOnly(v));
+  }
+
   // A thread outside a project works in a scratch folder. Older hosts cannot search.
   function canSearchFiles(v) {
     return !!(threadRead(v) && v.live.projectId && hosts.get(v.environmentId)?.config?.environment.capabilities.threadFileSearch);
@@ -731,7 +738,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       ...live, ...v.panel, inspectable: inspectable || connectedTab, workLog: inspectable ? live.workLog : undefined, canFork: owner,
       pullRequests: v.mode === "thread" && !v.threadTab ? current?.pullRequests : undefined,
       threadTabs, threadTab: v.threadTab, parentThreadId: v.parentThreadId, nativeTabs: !!native, jobThreads: jobThreads || undefined,
-      readRevision: threadRead(v)?.revision, fileSearch: canSearchFiles(v) || undefined,
+      readRevision: threadRead(v)?.revision, fileSearch: canSearchFiles(v) || undefined, dictation: canDictate(v) || undefined,
       matters,
       helper: direct(v) && !homeOffline ? catalog?.assignments.find(a => a.spaceId === spaceId && same(a.ref, v.ref))?.helper : undefined,
       integrationActions: v.mode === "tet" && catalog?.contact && !homeOffline ?
@@ -1587,7 +1594,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const controller = new AbortController();
     const signal = AbortSignal.any([v.cancel.signal, controller.signal, ...(cancel ? [cancel] : []),
       ...((asking || contact) ? [access.signal] : [])]);
-    const special = !steering && !queue && !freshContext && !files.length && !quote && !reply && !source && !preview && !asking && reactions.has(text.trim());
+    const retry = prepared?.method === "retryMessage";
+    const special = !retry && !steering && !queue && !freshContext && !files.length && !quote && !reply && !source && !preview && !asking && reactions.has(text.trim());
     const last = special && v.live.messages.findLast(row => row.canReact);
     if (last) {
       await react(v, last, text.trim());
@@ -1606,7 +1614,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       }
     };
     v.outbox.sending = true;
-    v.outbox.pending = pending;
+    if (!retry) v.outbox.pending = pending;
     if (asking || contact) {
       v.pendingRun = controller;
       v.activity = asking ? "ask_memory" : "sending";
@@ -1619,7 +1627,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         Object.assign(pending, await reserveThread(v, spaceId, signal));
       }
       check();
-      await native?.("checkpoint", { id: v.id, pending });
+      if (!retry) await native?.("checkpoint", { id: v.id, pending });
       const attachments = [];
       // The first reply takes the recent files of an imported chat along. Without them it would only name the photos.
       if (pairedArchive(v) && pending.create) {
@@ -1679,7 +1687,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       v.ref = ref;
       v.environmentId = ref.environmentId;
       if (!contact && spaceId !== "personal") placement.set(threadKey(ref), spaceId);
-      await native?.("ack", { id: v.id, ref, clearDraft: !asking });
+      if (!retry) await native?.("ack", { id: v.id, ref, clearDraft: !asking });
       v.outbox.pending = null;
       subscribe(v);
       scheduleRefresh();
@@ -2428,6 +2436,24 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         }
         return;
       }
+      case "dictation": {
+        if (!canDictate(v)) fail(403, "Dictation is unavailable.");
+        return hosts.get(v.environmentId).dictation.state(signal);
+      }
+      // A view records one thing at a time. Cancelling stops the transcription on the computer too.
+      case "dictate": {
+        v.dictating?.abort();
+        if (params.cancel) return;
+        if (!canDictate(v)) fail(403, "Dictation is unavailable.");
+        const { dictation } = online(hosts, v.environmentId);
+        const stop = v.dictating = new AbortController();
+        const { stream, size, base64 } = params.files?.length === 1 ? await pickedFile(params.files[0]) : {};
+        if (size > maxRecording) fail(413, "The recording is too long.");
+        const samples = stream ? Buffer.concat(await Array.fromAsync(stream)) : Buffer.from(base64 ?? "", "base64");
+        const result = await dictation.transcribe(samples, AbortSignal.any([signal, stop.signal]));
+        ensure(v);
+        return result;
+      }
       case "skills": {
         if (!state(v).commands) fail(403, "Skills are unavailable here.");
         const host = online(hosts, v.environmentId);
@@ -2456,6 +2482,51 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         await send(online(hosts, v.environmentId), v.ref, { text: command, attachments: [] },
           { commandId: randomUUID(), messageId: randomUUID(), signal });
         return;
+      }
+      case "rewindMessage": {
+        const { messageId, runId, latestRunId, checkpointId, restoreFiles } = params;
+        const host = online(hosts, v.environmentId);
+        const ready = () => ownsConversation(v, host) && !v.live.running && !v.outbox.pending &&
+          !v.outbox.sending && !v.prepared && v.live.latestRun?.id === latestRunId;
+        if (!ready() || !runId || typeof restoreFiles !== "boolean") fail(409, "This conversation changed.");
+        const threadId = v.ref.threadId;
+        const api = thread();
+        const projection = await api.get(threadId);
+        ensure(v);
+        const target = rewindTargets(projection, host.person?.subject).get(messageId);
+        if (!ready() || target?.runId !== runId || target.latestRunId !== latestRunId ||
+            target.checkpointId !== checkpointId || (restoreFiles && !target.files))
+          fail(409, "This conversation changed.");
+        const commandId = randomUUID();
+        v.outbox.sending = true;
+        try {
+          await api.dispatch({ type: "checkpoint.rollback", commandId, threadId, scopeId: target.scopeId,
+            checkpointId, restoreFiles });
+          // Dispatch acknowledges scheduling only. Wait for the provider's result on our live stream.
+          for (let i = 0; i < 150; i++) {
+            const current = v.stream?.projection();
+            if (current?.thread.rollbackFailure?.requestId === commandId) return { failed: true };
+            if (current?.runs.some(r => r.id === runId && r.status === "rolled_back")) {
+              const skipped = current.thread.rollbackUnrestored;
+              return { skipped: skipped?.requestId === commandId ? skipped.repositories : [] };
+            }
+            await delay(100, undefined, { signal });
+          }
+          return { unconfirmed: true };
+        } finally { v.outbox.sending = false; }
+      }
+      case "retryMessage": {
+        const host = online(hosts, v.environmentId);
+        const { runId, messageId } = params;
+        const row = v.live.messages.find(m => m.id === messageId && m.retryRunId === runId);
+        if (!runId || !row || !ownsConversation(v, host) || !same(row.ref, v.ref) || v.live.running ||
+            v.live.limit || v.outbox.pending || v.prepared) fail(409, "This turn cannot be retried now.");
+        // One new command per source turn, even across a lost acknowledgement or a second tab.
+        // Rewinding past a retry makes the original turn eligible for a new attempt.
+        const id = hash([v.ref.threadId, runId, v.stream.projection().thread.rollbackRequestId]);
+        const { text, files, quote, quoteSource: source, reply, point } = row;
+        return deliver(v, { text, files, quote, source, reply, point }, false, transfer?.signal,
+          { method, ref: v.ref, commandId: "retry:" + id, messageId: "retried:" + id });
       }
       case "limitRecovery": {
         const { limit } = state(v);

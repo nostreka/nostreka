@@ -1,0 +1,20 @@
+diff --git a/src/zen/kbs/ZenKeyboardShortcuts.sys.mjs b/src/zen/kbs/ZenKeyboardShortcuts.sys.mjs
+--- a/src/zen/kbs/ZenKeyboardShortcuts.sys.mjs
++++ b/src/zen/kbs/ZenKeyboardShortcuts.sys.mjs
+@@ -7,6 +7,7 @@
+ const lazy = {};
+ 
+ ChromeUtils.defineESModuleGetters(lazy, {
++  addNostrekaKeys: "resource:///modules/NostrekaShortcuts.sys.mjs",
+   CustomKeys: "moz-src:///browser/components/customkeys/CustomKeys.sys.mjs",
+   CustomKeysParent:
+     "moz-src:///browser/components/customkeys/CustomKeysParent.sys.mjs",
+@@ -434,7 +435,7 @@
+         delete keys[label];
+       }
+     }
+-    return { ...zenKeys, ...keys };
++    return lazy.addNostrekaKeys(actor, { ...zenKeys, ...keys });
+   }
+ 
+   /**

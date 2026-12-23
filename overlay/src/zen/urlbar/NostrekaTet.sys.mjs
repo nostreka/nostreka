@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import { matchesShortcut, shortcutTooltip } from "./NostrekaShortcuts.sys.mjs";
 import { Tet } from "./NostrekaTetAvatar.sys.mjs";
 
 const topics = new Map([
@@ -25,7 +26,6 @@ export function createTetBrowser(doc, label) {
 export function installTet(win, button, { locale, created, removed, opened, currentTab, focusFull, closeBar }) {
   const doc = win.document;
   const area = doc.getElementById("zen-tabbox-wrapper");
-  const mac = win.AppConstants.platform === "macosx";
   const pl = /^pl\b|-PL$/i.test(locale);
   const face = button.querySelector(".avatar");
   const say = button.querySelector(".say");
@@ -117,7 +117,7 @@ export function installTet(win, button, { locale, created, removed, opened, curr
     if (state.unread) labels.push((pl ? "Nieprzeczytane powiadomienia: " : "Unread notifications: ") + state.unread);
     if (state.waiting) labels.push(pl ? "Potrzebuje uwagi" : "Needs attention");
     button.setAttribute("aria-label", labels.join(", "));
-    button.setAttribute("tooltiptext", labels.join(" · ") + (mac ? " (⌘.)" : " (Ctrl+.)"));
+    shortcutTooltip(button, "nostreka-tet", labels.join(" · "));
     truth = { offline: state.offline, waiting: !!state.waiting, unread: state.unread, working,
       topic: state.running ? state.topic : state.job, job: !!state.job, failed: state.failed };
     express();
@@ -204,16 +204,16 @@ export function installTet(win, button, { locale, created, removed, opened, curr
   }
 
   function onKey(event) {
-    if (event.key !== "." && event.key !== "Escape") return;
-    if (event.isComposing || event.altKey || event.shiftKey) return;
+    const pressed = matchesShortcut(event, "nostreka-tet");
+    if (!pressed && (event.key !== "Escape" || event.isComposing || event.altKey || event.shiftKey)) return;
     if (doc.documentElement.matches("[inDOMFullscreen], [customizing]")) return;
     // Handle keydown before macOS Firefox's Cmd+. Stop command on keypress.
-    const accel = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-    if (event.key === "." && accel && !button.hidden) {
+    if (pressed) {
+      if (button.hidden) return;
       event.preventDefault();
       event.stopPropagation();
       if (!event.repeat) button.click();
-    } else if (event.key === "Escape" && !event.ctrlKey && !event.metaKey) {
+    } else if (!event.ctrlKey && !event.metaKey) {
       // The remote client handles its own dialogs before requesting dismissal.
       if (popup?.contains(event.target)) return;
       if (popup && !popup.hidden) {

@@ -214,7 +214,7 @@ dialog a.devices { display:block; text-align:center; color:var(--ink); text-unde
 .timeline .scroll > .column { justify-content:safe flex-end }
 .messages .chat-markdown { font-size:15px; line-height:1.58 }
 .messages .assistant .chat-markdown { color:light-dark(#314463,#c5d3eb) }
-.messages .user > .body { background:light-dark(#d5e5ff,#25467c); color:light-dark(#192e52,#f3f7ff); padding:11px 15px }
+.messages .user > .body { padding:11px 15px }
 .turn-fold, .working-timeline-row { border:0; font-size:12.5px }
 .composer[data-slot="composer-shell"] {
   --chat-composer-glass-surface:light-dark(#ffffffef,#19243bf5);

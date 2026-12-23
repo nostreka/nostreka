@@ -72,6 +72,12 @@ const messages = [
 ];
 
 const codeExamples = [
+  ["G-482913 is your Google verification code", "G-482913"],
+  ["Hasło jednorazowe: 99182", "99182"],
+  ["hasło SMS: 482913", "482913"],
+  ["hasło do autoryzacji 482913", "482913"],
+  ["one-time password: 482913", "482913"],
+  ["99182", "99182", "Hasło jednorazowe"],
   ["123456 to Twój kod Uber", "123456"],
   ["482913 is your Uber code", "482913"],
   ["Twój kod Uber: 1234", "1234"],
@@ -93,7 +99,7 @@ const codeExamples = [
 
 // Catch access secrets leaking through summaries, alternate HTML parts, direct reads or observation.
 test("search, thread, plain text, attachments and new mail all apply the same filter", async t => {
-  const examples = codeExamples.map(([value], i) => ({ id: "example" + i, subject: "Wiadomość",
+  const examples = codeExamples.map(([value, , subject = "Wiadomość"], i) => ({ id: "example" + i, subject,
     textBody: [{ partId: "1" }], bodyValues: { 1: { value } } }));
   const ids = messages.map(message => message.id);
   const { call } = await fixture(t, (method, args) => {

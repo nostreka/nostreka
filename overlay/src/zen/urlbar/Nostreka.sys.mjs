@@ -174,7 +174,7 @@ function saveView(tab, view) {
       endedAgent: view.endedAgent,
       sealedDocument: view.sealedDocument,
       fileTab: view.fileTab,
-      sealedDraft: view.mode === "tet" ? undefined : view.sealedDraft,
+      sealedDraft: view.mode === "tet" || view.mode === "space" ? undefined : view.sealedDraft,
       sealedPending: view.mode === "tet" ? undefined : view.sealedPending,
       mode: view.mode,
       spaceId: view.spaceId,
@@ -509,10 +509,8 @@ function describeThread(tab, state, thread, open, unread, offline) {
 let lastGroupCatalog = null;
 const lastTabSpace = new WeakMap();
 const tempMoveViews = new Map();
-// Views opened only to answer a request, waiting for their first full state.
-const requestViews = new Map();
-// Drafts whose message goes out as soon as the composer is ready. Never saved, so a restored tab sends nothing.
-const startingViews = new WeakSet();
+// Views without a tab, for one action on a thread. See `offScreen`.
+const offScreenViews = new Map();
 
 function groupCatalog() {
   if (catalog && !catalogPending) {
@@ -928,21 +926,24 @@ Services.obs.addObserver(() => {
 Services.obs.addObserver(updateGuidanceAccess, guidanceRevokedTopic);
 
 // The popup and full view share Tet's draft. Each helper has a separate recipient.
+// Tet's conversations and the field of a Space keep their drafts outside the tab, so closing it loses nothing.
+const sharedDraft = view => view.mode === "tet" || view.mode === "space" || !!view.tetParent;
+
 function key(view) {
   return "nostreka.tetDraft." + encodeURIComponent(view.account || "local") + "." +
     encodeURIComponent(view.environmentId || "default") +
-    (view.threadId ? ".helper." + encodeURIComponent(view.threadId) : ".personal");
+    (view.mode === "space" ? ".space." + encodeURIComponent(view.spaceId) : view.threadId ? ".helper." + encodeURIComponent(view.threadId) : ".personal");
 }
 
 function persist(entry) {
   const { tab, view } = entry;
-  if (view.mode !== "tet" && !view.tetParent) return remember(tab, view);
+  if (!sharedDraft(view)) return remember(tab, view);
   const { sealedDraft, sealedPending } = view;
   const pref = key(view);
   if (sealedDraft || sealedPending) Services.prefs.setStringPref(pref, JSON.stringify({ sealedDraft, sealedPending }));
   else Services.prefs.clearUserPref(pref);
   for (const other of sessions.values()) {
-    if (other.view === view || (!other.view.tetParent && other.view.mode !== "tet") || key(other.view) !== pref) continue;
+    if (other.view === view || !sharedDraft(other.view) || key(other.view) !== pref) continue;
     const changed = other.view.sealedDraft !== sealedDraft;
     Object.assign(other.view, { sealedDraft, sealedPending });
     if (changed) push(other, { type: "draft", draft: publicDraft(view) });
@@ -1087,6 +1088,10 @@ function saveDraft(entry, next, replace = false, before = draft(entry.view)) {
 
 async function native(frame) {
   const entry = sessions.get(frame.id);
+  if (!entry && offScreenViews.has(frame.id)) {
+    if (frame.ref) offScreenViews.get(frame.id).ref = frame.ref;
+    return true;
+  }
   if (!entry && frame.action === "placement" && tempMoveViews.has(frame.id)) {
     const tab = tempMoveViews.get(frame.id);
     const view = tab?.isConnected && !tab.closing ? viewFor(tab) : null;
@@ -1134,7 +1139,7 @@ async function native(frame) {
 }
 
 function event(frame) {
-  if (frame.event === "view" && frame.update.state && !frame.update.state.loading) requestViews.get(frame.id)?.(frame.update.state);
+  if (frame.event === "view" && frame.update.state && !frame.update.state.loading) offScreenViews.get(frame.id)?.loaded();
   const entry = sessions.get(frame.id);
   if (!entry) return;
   if (frame.event === "view") {
@@ -1220,7 +1225,7 @@ function ready(entry) {
   }
   const position = view.sealedDocument && readLocal(view.sealedDocument);
   if (position) view.title = position.name;
-  if (mode === "tet" || view.tetParent) loadTetDraft(view);
+  if (sharedDraft(view)) loadTetDraft(view);
   else if (threadId && !view.sealedDraft && !view.sealedPending &&
       catalog?.hiddenHelpers?.[JSON.stringify([environmentId, threadId])] === false) {
     // Add to chats can happen while this device is offline. Move the draft on first open.
@@ -1239,7 +1244,7 @@ function ready(entry) {
     if (!valid(entry) || (threadTab && !threadTabDescriptor(view))) throw new Error("This view changed");
     delete view.focusId;
     decorateState(entry, state);
-    return { ...state, draft: { ...publicDraft(view), ...(startingViews.delete(view) && { send: true }) } };
+    return { ...state, draft: publicDraft(view) };
   });
 }
 
@@ -1363,13 +1368,8 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return call(method, params);
     // The page of a Space links to its projects.
     if (method === "openSpace") return openSpace(win, view.threadTab ? spaceId : params.spaceId, params.document);
-    if (method === "startThread" && view.mode === "space") {
-      const draftTab = await openDraft(win, params.text, {}, spaceId);
-      // Without a computer the text stays on the page.
-      if (!draftTab?.linkedBrowser) return false;
-      startingViews.add(viewFor(draftTab));
-      return true;
-    }
+    if (method === "draft" && view.mode === "space") return saveDraft(entry, { text: String(params.text || "") });
+    if (method === "startThread" && view.mode === "space") return startThread(win, tab, holder(spaceId), params.text);
     if (method === "peekThreads" && view.mode === "space") {
       const { environmentId, threadIds } = params;
       const shown = new Set(activity(entry).threads.filter(row => row.environmentId === environmentId && !row.hidden).map(row => row.threadId));
@@ -1884,40 +1884,61 @@ function activity({ win, view }) {
     decisions: catalog?.decisions, waiting: catalog ? otherWaiting(win) : [], loading: threadSources().loading });
 }
 
-const closedTabs = new Map();
+async function offScreen(win, spec, run) {
+  const id = uuid();
+  const { promise, resolve, reject } = Promise.withResolvers();
+  promise.catch(() => {});
+  const timer = win.setTimeout(() => reject(new Error("Thread unavailable")), 20000);
+  const view = { loaded: resolve };
+  offScreenViews.set(id, view);
+  try {
+    const state = await broker("open", { ...spec, id });
+    if (state.loading) await promise;
+    win.clearTimeout(timer);
+    await run(id);
+    return view.ref;
+  } finally {
+    win.clearTimeout(timer);
+    offScreenViews.delete(id);
+    broker("close", { id }).catch(() => {});
+  }
+}
+
 async function listedThread(win, owner, threadId, spaceId, method, params) {
   const thread = owner.threads.get(threadId);
   if (method === "openListedThread") return void await openThread(win, owner, threadId);
   if (method === "closeThread") {
-    const key = owner.environmentId + "/" + threadId;
     if (params.settled === false) {
       await dispatch(owner, { type: "thread.unsettle", threadId, reason: "user" });
-      const undo = closedTabs.get(key);
-      closedTabs.delete(key);
-      if (undo && !win.closed && !openTabFor(win, owner, threadId)) undo();
+      const closed = params.tab && SessionStore.getClosedTabDataForWindow(win).find(row => row.state.zenSyncId === params.tab);
+      if (closed && !openTabFor(win, owner, threadId)) SessionStore.undoCloseById(closed.closedId, false, win);
       return;
     }
     if (!canSettle(owner, thread) || hasWork(thread)) throw new Error("Thread is working");
-    const tab = openTabFor(win, owner, threadId);
-    if (tab) closedTabs.set(key, tabUndo(win, tab));
+    const tab = openTabFor(win, owner, threadId)?.id;
     await dispatch(owner, { type: "thread.settle", threadId, onlyIfIdle: true });
-    return;
+    // The page hands this back with Undo, so nothing here outlives the offer.
+    return { tab };
   }
   // The thread may have no tab. Its request is answered through a view of its own, which has to know it first.
-  const id = uuid();
-  const loaded = Promise.withResolvers();
-  const timer = win.setTimeout(() => loaded.reject(new Error("Thread unavailable")), 20000);
-  requestViews.set(id, loaded.resolve);
-  try {
-    const opened = await broker("open", { id, environmentId: owner.environmentId, threadId, spaceId });
-    if (opened.loading) await loaded.promise;
-    const { requestId, answers } = params;
-    await broker("call", { id, method: "respond", params: { threadId, requestId, answers, files: [], questionIds: [] } });
-  } finally {
-    win.clearTimeout(timer);
-    requestViews.delete(id);
-    broker("close", { id }).catch(() => {});
-  }
+  const { requestId, answers } = params;
+  await offScreen(win, { environmentId: owner.environmentId, threadId, spaceId }, id =>
+    broker("call", { id, method: "respond", params: { threadId, requestId, answers, files: [], questionIds: [] } }));
+}
+
+// Starts a thread with exactly this text. The page keeps it until the computer has it, and no draft changes.
+async function startThread(win, tab, spaceId, text) {
+  const owner = newThreadHost(win);
+  if (!owner) return false;
+  if (!canDraft(owner)) throw Object.assign(new Error(owner.name + " is offline."), { userSafe: true, status: 503 });
+  const { environmentId, account } = owner;
+  const choices = name => JSON.parse(Services.prefs.getStringPref(modelPref({ environmentId, account }, name), "{}"));
+  const ref = await offScreen(win, { environmentId, projectId: projectFor(owner)?.id ?? null, spaceId, choice: null,
+    chatModes: choices("chatModes"), autoTiers: choices("autoTiers") }, id => broker("call", { id, method: "send", params: { text, files: [] } }));
+  // The computer announces the thread shortly after it accepts the message. Stay out of the way if the person moved on.
+  for (let i = 0; ref && i < 100 && !owner.threads.has(ref.threadId); i++) await new Promise(resolve => win.setTimeout(resolve, 100));
+  if (ref && !win.closed && win.gBrowser.selectedTab === tab) await openThread(win, owner, ref.threadId);
+  return true;
 }
 
 // What waits for the person now, in the words of the phone. A thread Tet started speaks through Tet's card.
@@ -2400,6 +2421,12 @@ async function moveTabToSpace(win, tab, targetSpaceId, notify) {
 function openSpace(win, spaceId, position) {
   const owner = homeHost();
   if (!owner || !listedSpace(spaceId)) throw new Error("Space unavailable");
+  // Back to the page the person left, with its place in it.
+  const tab = !position && tabs(win).find(other => {
+    const view = viewFor(other);
+    return view?.mode === "space" && view.spaceId === spaceId && !view.sealedDocument && ownerOf(view) === owner;
+  });
+  if (tab) return void focusTab(win, tab);
   openView(win, { environmentId: owner.environmentId, account: owner.account, mode: "space", spaceId,
     title: position?.name, sealedDocument: position && protectLocal(position) });
 }
@@ -3183,8 +3210,8 @@ async function chooseProject(owner, entry) {
   });
 }
 
-async function openDraft(win, text = "", selection = {}, spaceId = "personal") {
-  if (!windows.has(win)) return;
+// The computer for a new thread. Asks when the default one cannot take it. Nothing when the person changed their mind.
+function newThreadHost(win) {
   const source = win.gBrowser.selectedTab;
   let owner = defaultHost();
   if (!canDraft(owner)) {
@@ -3197,7 +3224,15 @@ async function openDraft(win, text = "", selection = {}, spaceId = "personal") {
       if (!windows.has(win) || win.gBrowser.selectedTab !== source || !canDraft(owner) || !allHosts().includes(owner)) return;
     }
   }
-  if (!owner || owner.denied) return openSettings(win, "computer");
+  if (owner && !owner.denied) return owner;
+  void openSettings(win, "computer");
+}
+
+async function openDraft(win, text = "", selection = {}, spaceId = "personal") {
+  if (!windows.has(win)) return;
+  const source = win.gBrowser.selectedTab;
+  const owner = newThreadHost(win);
+  if (!owner) return;
   const projectId = projectFor(owner)?.id ?? null;
   return openView(win, { environmentId: owner.environmentId, projectId, spaceId: holder(spaceId),
     sourceId: selection.quote ? source.id : undefined, sealedDraft: protectLocal({ text, ...selection }) });

@@ -837,9 +837,7 @@ export function createMatters(db, {
     return serial(id, async () => {
       if (!await allowed(s, origin) || !jobInSpace(s, ref)) fail(403, "Agent thread unavailable.");
       signal.throwIfAborted();
-      // Its thread may have moved since Tet took it over.
-      const earlier = get(id);
-      let existing = jobRow(s, ref) ?? (earlier && reachable(earlier) ? earlier : undefined);
+      let existing = jobRow(s, ref);
       if (existing) {
         const data = JSON.parse(existing.data);
         // Older homes permanently cancelled the matter when stopping an adopted run.

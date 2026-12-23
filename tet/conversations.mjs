@@ -492,7 +492,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     }, signal, 3000);
     const current = batch.values.filter(({ id, host, generation }) =>
       hosts.get(id) === host && host.ready && granted(host) && host.generation === generation);
-    return { jobs: current.flatMap(group => group.jobs).filter(item => lib.spaceOf(item.ref) === s),
+    return { jobs: current.flatMap(group => group.jobs).filter(item => lib.canRead(s, item.ref)),
       partial: current.length !== groups.size };
   }
 

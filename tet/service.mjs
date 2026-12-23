@@ -1073,7 +1073,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         const [panel, local, releaseHelpers, remote] = await Promise.all([
           watches.panel(s), home.tetOnly ? { jobs: [] } : conversation.jobs(s, signal), watches.helpers.status(s), work.jobs(s, signal),
         ]);
-        return { ...panel, reminders: reminders(), monitors: monitors(), jobs: local.jobs.concat(remote.jobs), jobsPartial: local.partial || remote.partial,
+        return { ...panel, reminders: reminders(), monitors: monitors(), jobs: local.jobs.concat(remote.jobs).filter(job => lib.canRead(s, job.ref)), jobsPartial: local.partial || remote.partial,
           helpers: ownerRequest && !space.archived ? releaseHelpers.concat(helpers.list(s)) : releaseHelpers, workHosts: work.list() };
       }
       case "history": {

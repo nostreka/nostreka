@@ -1418,7 +1418,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       fail(403, "Use your own Tet home.");
     }
     if (adopted) {
-      if (!lib.canRead(s, adopted.ref)) fail(403, "Agent thread unavailable in this Space.");
+      if (!lib.canRead(s, adopted.ref) || !spaceOpen(s, adopted.space)) fail(403, "Agent thread unavailable in this Space.");
       if (change && event) fail(403, "Only write or stop at their request.");
     }
     if (name === "say" || name === "defer") {

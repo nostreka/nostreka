@@ -260,8 +260,8 @@ li + li, .rows > * + *:not(:empty) { border-top: 1px solid var(--line); }
 .tet-times input { width: auto; flex: none; }
 .tet-problem { padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--background-color-box); }
 .tet-problem p { margin: 4px 0 0; }
-.tet-problem > button { margin-top: 12px; }
-.tet-problem + button, .tet-group + .tet-problem { margin-top: 14px; }
+.tet-problem > .actions { justify-content: start; margin-top: 12px; }
+.tet-group + .tet-problem { margin-top: 24px; }
 #providerTools:not([hidden]) + dialog + ul { margin-top: 12px; }
 #guidanceSync > *, .guidance-source { padding: 14px 0; border-bottom: 1px solid var(--line); }
 summary { display: flex; align-items: center; gap: 9px; list-style: none; padding: 5px 0; border-radius: 5px; }

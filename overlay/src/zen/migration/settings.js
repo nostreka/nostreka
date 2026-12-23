@@ -2465,7 +2465,7 @@ export function start(mark) {
     const fleet = button(sections.fleet, () => show("fleet"));
     if (!access) {
       root.append(tetProblem(t("Fleet is locked", "Flota jest zablokowana"),
-        t("Unlock it to see and change what belongs to Tet.", "Odblokuj ją, żeby zobaczyć i zmienić to, co należy do Teta.")), fleet);
+        t("Unlock it to see and change what belongs to Tet.", "Odblokuj ją, żeby zobaczyć i zmienić to, co należy do Teta."), fleet));
     } else if (Hosts.managed) {
       root.append(element("p", t("Settings are managed externally.", "Ustawieniami zarządza administrator.")));
     } else if (access.homeEnvironmentId || sync.tetRouteId || pairFleet?.hosts.some(h => h.services.includes("tet"))) {
@@ -2473,8 +2473,8 @@ export function start(mark) {
     } else {
       root.append(tetProblem(t("Tet has no home yet", "Tet nie ma jeszcze domu"),
         t("Turn on Nostreka AI on this computer, or add the computer where Tet runs in Fleet.",
-          "Włącz Nostreka AI na tym komputerze albo dodaj we Flocie komputer, na którym działa Tet.")),
-      button(sections.computer, () => show("computer")), fleet);
+          "Włącz Nostreka AI na tym komputerze albo dodaj we Flocie komputer, na którym działa Tet."),
+        button(sections.computer, () => show("computer")), fleet));
     }
     return true;
   }

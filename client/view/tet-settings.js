@@ -18,9 +18,10 @@ async function save(call, method, change, settings) {
   }
 }
 
-export function tetProblem(title, detail, retry) {
+const again = retry => button(t("Try again", "Spróbuj ponownie"), retry, "secondary");
+export function tetProblem(title, detail, ...actions) {
   const note = el("div", "tet-problem", el("strong", "", title), el("p", "", detail),
-    retry && button(t("Try again", "Spróbuj ponownie"), retry, "secondary"));
+    actions.length > 0 && el("div", "row wrap actions", ...actions));
   note.setAttribute("role", "status");
   return note;
 }
@@ -28,7 +29,7 @@ export function tetProblem(title, detail, retry) {
 /** Says that Tet's home can't be reached and what helps. Nothing on the page can be read or saved then. */
 export const tetUnreachable = retry => tetProblem(t("Can’t reach Tet’s home", "Brak połączenia z domem Teta"),
   t("Nothing can be shown or changed here until it’s back. Check that the computer where Tet runs is on and that Nostreka AI works there.",
-    "Dopóki nie wróci, nie można tu nic zobaczyć ani zmienić. Sprawdź, czy komputer, na którym działa Tet, jest włączony i czy działa na nim Nostreka AI."), retry);
+    "Dopóki nie wróci, nie można tu nic zobaczyć ani zmienić. Sprawdź, czy komputer, na którym działa Tet, jest włączony i czy działa na nim Nostreka AI."), again(retry));
 
 function group(title, ...children) {
   const status = el("small", "muted");
@@ -153,7 +154,7 @@ export function tetSettings({ call, openMemory, usage = false }) {
     if (!answers.some(Boolean)) return root.replaceChildren(tetProblem(
       t("Tet’s home didn’t share its settings", "Dom Teta nie udostępnił ustawień"),
       t("Lock Fleet and unlock it again. If that doesn’t help, update Nostreka AI on the computer where Tet runs.",
-        "Zablokuj Flotę i odblokuj ją ponownie. Jeśli to nie pomoże, zaktualizuj Nostreka AI na komputerze, na którym działa Tet."), load));
+        "Zablokuj Flotę i odblokuj ją ponownie. Jeśli to nie pomoże, zaktualizuj Nostreka AI na komputerze, na którym działa Tet."), again(load)));
     const [model, background, hours] = answers;
     const missing = [];
     const sections = [];

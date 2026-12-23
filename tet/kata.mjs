@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { parallel } from "../shared/parallel.mjs";
 import { fail } from "../shared/seszat.mjs";
 
 const validRef = ref => typeof ref === "string" && /^[a-z0-9]+$/i.test(ref);
@@ -93,6 +94,30 @@ export function createKata(tasks) {
       body: typeof issue.body === "string" ? issue.body : "",
       comments: Array.isArray(comments) ? comments.slice(-5) : [],
       links: Array.isArray(links) ? links.map(link => normalizeLink(issue.uid, link)).filter(Boolean) : [],
+    };
+  }
+
+  async function lists(space, project, signal) {
+    const [openRes, readyRes, closed] = await Promise.all([
+      tasks.request("GET", `/api/v1/projects/${project.id}/issues?status=open&limit=${LIST_LIMIT + 1}`, { signal }),
+      tasks.request("GET", `/api/v1/projects/${project.id}/ready?unowned=true&limit=${LIST_LIMIT + 1}`, { signal }),
+      recent(tasks, project, ref => showIssue(project, ref, signal), signal),
+    ]);
+    const openAll = Array.isArray(openRes.data?.issues) ? openRes.data.issues : [];
+    const readyAll = Array.isArray(readyRes.data?.issues) ? readyRes.data.issues : [];
+    const openIssues = openAll.slice(0, LIST_LIMIT);
+    const readyIssues = readyAll.slice(0, LIST_LIMIT);
+    function summary(row) {
+      const rowTask = task(row);
+      if (rowTask.threadIds?.length) return rowTask;
+      const link = linked.get(row.uid);
+      return link?.spaceId === space.id ? { ...rowTask, threadIds: link.threadIds } : rowTask;
+    }
+    return {
+      inProgress: openIssues.filter(row => row.owner).map(summary),
+      ready: readyIssues.map(summary),
+      closed,
+      truncated: openAll.length > LIST_LIMIT || readyAll.length > LIST_LIMIT,
     };
   }
 
@@ -218,27 +243,25 @@ export function createKata(tasks) {
         if (!result) fail(404, "Task unavailable.");
         return { ...task(result), body: result.body, proposal: pending };
       }
-      const [openRes, readyRes, closed] = await Promise.all([
-        tasks.request("GET", `/api/v1/projects/${project.id}/issues?status=open&limit=${LIST_LIMIT + 1}`, { signal }),
-        tasks.request("GET", `/api/v1/projects/${project.id}/ready?unowned=true&limit=${LIST_LIMIT + 1}`, { signal }),
-        recent(tasks, project, show, signal),
-      ]);
-      const openAll = Array.isArray(openRes.data?.issues) ? openRes.data.issues : [];
-      const readyAll = Array.isArray(readyRes.data?.issues) ? readyRes.data.issues : [];
-      const openIssues = openAll.slice(0, LIST_LIMIT);
-      const readyIssues = readyAll.slice(0, LIST_LIMIT);
-      function summary(row) {
-        const rowTask = task(row);
-        if (rowTask.threadIds?.length) return rowTask;
-        const link = linked.get(row.uid);
-        return link?.spaceId === space.id ? { ...rowTask, threadIds: link.threadIds } : rowTask;
-      }
-      return {
-        inProgress: openIssues.filter(row => row.owner).map(summary),
-        ready: readyIssues.map(summary),
-        closed,
-        truncated: openAll.length > LIST_LIMIT || readyAll.length > LIST_LIMIT,
-      };
+      return lists(space, project, signal);
+    },
+
+    // The tasks of several projects at once. A project that cannot be read is left out and makes the answer partial.
+    async spaceTasks(spaces, signal) {
+      const active = new Map((await activeProjects(signal, "?include=stats")).map(p => [spaceId(p.uid), p]));
+      const projects = [];
+      let partial = false;
+      await parallel(spaces, 4, async (space, index) => {
+        try {
+          const project = active.get(space.id);
+          if (project?.name !== space.kataProject) fail(404, "Tasks project unavailable.");
+          projects[index] = { id: space.id, name: space.name, open: project.stats?.open ?? 0, ...await lists(space, project, signal) };
+        } catch {
+          signal.throwIfAborted();
+          partial = true;
+        }
+      });
+      return { projects: projects.filter(Boolean), partial };
     },
 
     async candidates(space, select, signal) {

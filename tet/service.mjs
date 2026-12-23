@@ -12,6 +12,7 @@ import { createDynamicHelpers } from "./dynamic-helpers.mjs";
 import { createContactReader } from "./contact.mjs";
 import { createConversations, memoryContext } from "./conversations.mjs";
 import { watchRepositories } from "../connect/thread-repositories.mjs";
+import { parallel } from "../shared/parallel.mjs";
 import { isOpen } from "../shared/spaces.mjs";
 import { createLibrary, documentType, MAX_DESCRIPTION, projectDocument, sees } from "./library.mjs";
 import { listed, listThreads, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
@@ -366,6 +367,45 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     return lib.spaceFiles;
   }
 
+  // The documents at the top of a Space's or a project's folder, on whichever host keeps it.
+  async function documentFiles(sp, signal) {
+    const { storageHostId, storageRootId } = lib.spaceFiles.effectiveBinding(sp);
+    const { entries = [] } = lib.spaceFiles.isLocalHost(storageHostId) ? lib.spaceFiles.list(sp, "") :
+      await work.storage.call(storageHostId, client =>
+        client.list({ id: sp.id, name: sp.name, folderName: sp.folderName, storageRootId }, { path: "" }, signal));
+    return entries.filter(entry => entry.kind === "file" && !entry.conflict && documentType(entry.name));
+  }
+
+  const projectsIn = s => lib.spaces().filter(row => row.kataProject && row.parentId === s && !row.archived);
+
+  // The latest documents of a Space and its projects. A folder that cannot be read makes the answer partial.
+  async function spaceDocuments(space, signal) {
+    const sources = [space, ...projectsIn(space.id)];
+    const documents = [];
+    let partial = false;
+    if (lib.spaceFiles?.enabled) {
+      // A sleeping host must not hold back the documents of the others.
+      const scope = AbortSignal.any([signal, AbortSignal.timeout(8000)]);
+      await parallel(sources, 4, async source => {
+        try {
+          for (const { name, revisionId, mtimeMs } of await documentFiles(source, scope))
+            documents.push({ spaceId: source.id, name, revisionId, updatedAt: new Date(mtimeMs).toISOString() });
+        } catch (error) {
+          signal.throwIfAborted();
+          // A new project has no folder until something is saved there.
+          partial ||= error.status !== 404;
+        }
+      });
+    } else for (const { id } of sources) {
+      for (const item of lib.items(id)) {
+        if (item.spaceId === id && projectDocument(item))
+          documents.push({ spaceId: id, name: item.name, revisionId: item.revisionId, updatedAt: item.createdAt });
+      }
+    }
+    return { partial, documents: documents
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.name.localeCompare(b.name)).slice(0, 20) };
+  }
+
   async function projectDocumentOp(sp, op, args = {}, signal, recheck) {
     if (!sp?.kataProject) fail(404, "Library entry unavailable");
     if (lib.spaceFiles?.enabled) {
@@ -378,12 +418,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           storageRootId: binding.storageRootId,
         };
         if (op === "list") {
-          const { entries = [] } = await work.storage.call(
-            binding.storageHostId,
-            client => client.list(spaceRef, { path: "" }, signal),
-          );
-          return entries
-            .filter(entry => entry.kind === "file" && !entry.conflict && documentType(entry.name))
+          return (await documentFiles(sp, signal))
             .map(({ name, revisionId }) => ({ name, revisionId }))
             .sort((a, b) => Number(b.name === "decisions.md") - Number(a.name === "decisions.md")
               || a.name.localeCompare(b.name));
@@ -942,6 +977,19 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           issue: resolved.issue,
           title: sees(space, project) || project.visibleToOthers ? resolved.title : undefined,
         };
+      }
+      // What goes on in a whole Space. A project answers with projectTasks and projectDocuments.
+      case "spaceTasks": case "spaceDocuments": {
+        available(!space.kataProject);
+        const inside = projectsIn(s);
+        const result = method === "spaceDocuments" ? await spaceDocuments(space, signal) :
+          inside.length ? await available(assistant.kata).spaceTasks(inside, signal) : { projects: [], partial: false };
+        signal.throwIfAborted();
+        available(granted(home) && lib.spaces().some(row => row.id === s));
+        // A project may have moved to another Space meanwhile.
+        const current = new Set([s, ...projectsIn(s).map(row => row.id)]);
+        return method === "spaceDocuments" ? { ...result, documents: result.documents.filter(row => current.has(row.spaceId)) } :
+          { ...result, projects: result.projects.filter(row => current.has(row.id)) };
       }
       case "projectTasks":
       case "resolveTaskProposal": {

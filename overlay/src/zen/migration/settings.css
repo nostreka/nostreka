@@ -59,10 +59,10 @@
     --toggle-dot-margin: 3px;
     --toggle-dot-transform-x: 15px;
     --toggle-background-color: var(--nostreka-switch-off);
-    --toggle-background-color-hover: color-mix(in srgb, var(--nostreka-switch-off), black 12%);
+    --toggle-background-color-hover: color-mix(in srgb, var(--nostreka-switch-off), light-dark(black, white) 12%);
     --toggle-background-color-active: var(--toggle-background-color-hover);
     --toggle-background-color-pressed: var(--nostreka-switch-on);
-    --toggle-background-color-pressed-hover: color-mix(in srgb, var(--nostreka-switch-on), black 12%);
+    --toggle-background-color-pressed-hover: color-mix(in srgb, var(--nostreka-switch-on), light-dark(black, white) 12%);
     --toggle-background-color-pressed-active: var(--toggle-background-color-pressed-hover);
     --toggle-dot-background-color: #fff;
     --toggle-dot-background-color-on-pressed: #fff;

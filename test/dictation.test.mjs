@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
+import { workspace } from "../build/seszat/client/workspace.mjs";
 import { hostDictation, localModel, maxRecording } from "../build/seszat/shared/dictation.mjs";
 import { remote, serveRemote } from "../build/seszat/shared/remote.mjs";
+import { dictationHosts } from "../web/page/exchange.js";
 
 function pair() {
   const ends = [0, 1].map(() => ({ active: true, binary: true }));
@@ -81,4 +83,57 @@ test("the local model knows the person's language", () => {
     ["whisper-large-v3-turbo", "en", "th"]].map(([name, ...languages]) => ({ id: "handy-computer/" + name + "-gguf", languages }));
   const models = [{ id: "other", languages: ["cs"] }, whisper, parakeet, nano];
   assert.deepEqual(["auto", "pl", "cs", "th"].map(language => localModel(models, language)), [nano, nano, parakeet, whisper]);
+});
+
+// Catches Tet using a computer that is shared, offline or not set up, jumping between computers, and a recording that
+// goes to a computer the person was not told about.
+test("another of the person's computers transcribes for a home that only runs Tet", async t => {
+  const heard = [];
+  const engines = { desk: "openai", laptop: "local", server: "xai" };
+  const computer = (id, fields) => ({ environmentId: id, name: id, ready: true, dictates: true, routeId: "route-" + id, threads: new Map(), projects: [],
+    dictation: { state: async () => ({ engine: engines[id], ready: !!engines[id] }),
+      transcribe: async samples => { heard.push([id, samples.length]); return { text: "Hello" }; } }, ...fields });
+  const hosts = new Map([computer("shared", { dictates: false }), computer("asleep", { suspended: true }),
+    computer("server"), computer("laptop"), computer("desk", { routeId: undefined })].map(host => [host.environmentId, host]));
+  let state;
+  const app = workspace({ hosts, native() {}, emit(type, data) { if (type === "view") state = data.update.state ?? state; } });
+  t.after(() => app.dispose());
+  app.setHome({ remote: true, async request({ method, params }) {
+    const ok = value => ({ status: 200, data: { value } }), ref = { source: "seszat", environmentId: "home", threadId: "tet" };
+    if (method === "catalog") return ok({ owner: "owner", homeEnvironmentId: "home", tetOnly: true, available: true,
+      contact: ref, spaces: [{ id: "personal" }], assignments: [] });
+    if (method === "panel") return ok({ notifications: [] });
+    if (method === "history") return ok({ messages: [], live: ref });
+    if (method === "contact" && !params.after) return ok({ version: "one", ref, requests: [], messages: [] });
+    return new Promise(() => {});
+  } });
+  await app.open({ id: "tet", mode: "tet", environmentId: "home" });
+  await new Promise(setImmediate);
+  const ask = () => app.call("tet", "dictation", {});
+  const file = { name: "dictation.pcm", mime: "application/octet-stream", base64: Buffer.alloc(8).toString("base64") };
+  const dictate = () => app.call("tet", "dictate", { files: [file] });
+  assert.equal(state.dictation, true);
+  assert.deepEqual(await ask(), { engine: "openai", ready: true, environmentId: "desk", computer: "desk" });
+  assert.deepEqual(await dictate(), { text: "Hello" });
+  engines.desk = null;
+  assert.equal((await ask()).computer, "server");
+  // The laptop comes first in the list now, but the server still works.
+  const server = hosts.get("server");
+  hosts.delete("server");
+  hosts.set("server", server);
+  assert.equal((await ask()).computer, "server");
+  server.dictates = false;
+  app.changed(server, []);
+  await assert.rejects(dictate(), { status: 503 });
+  assert.equal((await ask()).computer, "laptop");
+  assert.deepEqual(await dictate(), { text: "Hello" });
+  for (const host of hosts.values()) host.dictates = false;
+  app.changed(server, []);
+  assert.equal(state.dictation, undefined);
+  await assert.rejects(ask(), { status: 403 });
+  assert.deepEqual(heard, [["desk", 8], ["laptop", 8]]);
+  const nav = (id, row) => ({ request() {}, route: { host: "operator-" + id }, nav: { environments: [{ environmentId: id, name: id, ready: true, ...row }] } });
+  const executors = [nav("shared"), nav("server", { dictation: true }), nav("off", { dictation: true, ready: false }), nav("laptop", { dictation: true })];
+  assert.deepEqual(dictationHosts(executors).map(row => row.name), ["server", "laptop"]);
+  assert.deepEqual(dictationHosts(executors, "laptop").map(row => row.name), ["laptop", "server"]);
 });

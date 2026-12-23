@@ -121,7 +121,8 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
     if (host.denied) continue;
     const { name, environmentId, ready } = host;
     const projects = host.projects.filter(p => !p.archivedAt).map(({ id, title }) => ({ id, title }));
-    environments.push({ name, environmentId, ready, projects, ...(host.peerStatus && { peerStatus: host.peerStatus }) });
+    environments.push({ name, environmentId, ready, projects, ...(host.peerStatus && { peerStatus: host.peerStatus }),
+      ...(host.dictates && { dictation: true }) });
     if (hasHome && !home) continue;
     const linked = new Set(history.filter(row => row.live?.environmentId === environmentId).map(row => row.live.threadId));
     if (catalog?.contact?.environmentId === environmentId) linked.add(catalog.contact.threadId);
@@ -401,7 +402,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       check(v);
       return result;
     }
-    if (v.pagesOnly && (!["threadMediaOpen", "threadMediaRead", "threadMediaSend", "threadMediaClose", "threadSessionClose"].includes(method) ||
+    if (v.pagesOnly && (!["threadMediaOpen", "threadMediaRead", "threadMediaSend", "threadMediaClose", "threadSessionClose", "threadSessionReopen", "threadTabOpened"].includes(method) ||
         (params.tab && params.tab.kind !== "preview")))
       fail(403, "Only job pages are available.");
     if (method === "prepareSend" || method === "sendOutcome") {
@@ -439,7 +440,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
         if (!host?.ready || mode !== "thread" || v.state.parentThreadId || readOnly || v.state.running ||
             (threadId && (!row || busy(row) || row.settledAt || row.archivedAt || row.worktreePath)) ||
             (projectId !== null && !host.projects.some(p => p.id === projectId && !p.archivedAt))) {
-          fail(409, "Cannot change the project in this thread.");
+          fail(409, "Cannot change the folder in this thread.");
         }
         if (!threadId) return app.update({ id, projectId });
         const target = projectId ? { type: "project", projectId } : { type: "scratch" };
@@ -461,10 +462,10 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
         return { threadId, environmentId };
       }
       case "threadMediaOpen": case "threadMediaRead": case "threadMediaSend": case "threadMediaClose":
-      case "threadDeviceOpen": case "threadSessionClose":
+      case "threadDeviceOpen": case "threadSessionClose": case "threadSessionReopen": case "threadTabOpened":
         return call(method, params);
       case "dictation": case "dictate":
-        if (!host?.dictation) fail(403, "Dictation is unavailable.");
+        if (!v.state.dictation) fail(403, "Dictation is unavailable.");
         return call(method, params);
       case "readThreadResource":
         if (!host?.readThreadResource) fail(403, "File access unavailable.");
@@ -540,6 +541,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
         if (!catalog) fail(503, "Tet is offline.");
       }
     },
+    refreshHome: () => app.refresh(),
     navigation: () => ({ ...navigation(), revision }),
     revoke(id) { for (const v of views.values()) if (v.client.id === id) close(v); },
     dispose({ revoked = false } = {}) {

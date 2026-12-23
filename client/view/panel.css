@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 .conversation-body { display: flex; flex: 1; position: relative; min-height: 0; }
-.main-thread { display: flex; flex: 1; flex-direction: column; min-height: 0; container: chat / size; }
+.main-thread { display: flex; flex: 1; flex-direction: column; min-height: 0; position: relative; container: chat / size; }
 .conversation .toggle-panel[aria-pressed=true] { color: var(--blue); background: var(--tint); }
 .top .tool { position: relative; }
 .tab-attention { flex: none; width: 7px; height: 7px; background: var(--blue); border-radius: 50%; }

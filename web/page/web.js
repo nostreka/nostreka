@@ -456,26 +456,29 @@ function startRowDrag(event, row) {
 }
 
 async function moveRowToSpace(row, targetSpaceId) {
-  if (isPortal) return;
   const target = currentTopSpaces.find(s => s.id === targetSpaceId && !s.archived);
   if (!target || row.spaceId === targetSpaceId) return;
   if (!nav?.home) return report(new Error(tetOfflineMoveNote(t)));
   const workingNote = workingMoveNote(t);
   if (row.running || row.waiting || row.stoppable) return report(new Error(workingNote));
-  const isCurrent = current?.mode === "thread" &&
+  const portalLive = !!portal && !!row.threadId;
+  const isCurrent = !portalLive && current?.mode === "thread" &&
     ((row.threadId && row.threadId === (current.parentThreadId || current.threadId) && row.environmentId === current.environmentId) ||
      (row.originRef && row.originRef.threadId === view?.route.originRef?.threadId));
   let moveViewId = isCurrent ? view.id : null, tempId = null, keepTemp = false;
   const closeTemp = () => { if (tempId) { const id = tempId; tempId = null; post("close", { id }).catch(() => {}); } };
   try {
-    if (!moveViewId) {
+    if (!portalLive && !moveViewId) {
       const route = rowRoute(row);
+      portal?.target(route);
       tempId = moveViewId = (await post("open", route)).value.id;
     }
-    const { value: preview } = await post("call", { id: moveViewId, method: "previewMove", params: { spaceId: targetSpaceId } });
+    const preview = portalLive ? await portal.previewMove(row, targetSpaceId) :
+      (await post("call", { id: moveViewId, method: "previewMove", params: { spaceId: targetSpaceId } })).value;
     const move = async () => {
       try {
-        await post("call", { id: moveViewId, method: "move", params: { spaceId: targetSpaceId } });
+        if (portalLive) await portal.move(row, targetSpaceId, preview.preview);
+        else await post("call", { id: moveViewId, method: "move", params: { spaceId: targetSpaceId } });
         foldedSpaces.delete(targetSpaceId);
         listSignature = undefined;
         recent();
@@ -623,7 +626,7 @@ function appendThreads(list, rows, { grouped = false, inlineSpace = false, space
         row.issue ? { mode: "space", spaceId, section: { issue: row.issue } } : rowRoute(row)));
       if ((threadId && threadId === (current.parentThreadId || current.threadId) && environmentId === current.environmentId) ||
           (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
-      if (!isPortal && currentTopSpaces.length > 1 && !waiting && !row.tet && !row.issue && !row.integration && (threadId || originRef)) {
+      if (currentTopSpaces.length > 1 && !waiting && !row.tet && !row.issue && !row.integration && (threadId || originRef)) {
         b.draggable = true;
         b.addEventListener("dragstart", event => startRowDrag(event, row));
       }
@@ -982,6 +985,14 @@ function syncJobPages() {
   }
 }
 
+// Which computers and services the person was told transcribe for Tet. A borrowed browser forgets with its tab.
+const voiceSlot = "nostreka.dictationTold";
+const voiceStore = () => portal && !portal.trusted() ? window.sessionStorage : window.localStorage;
+const voiceKey = ({ environmentId, engine }) => environmentId + ":" + engine;
+function toldVoices() {
+  try { return JSON.parse(voiceStore().getItem(voiceSlot)) ?? []; } catch { return []; }
+}
+
 // The choice stays in this browser. Nothing shows until the person turns it on and the browser agrees.
 const noticeSlot = "nostreka.notifications";
 const seenNotices = new Set(), onScreen = new Set();
@@ -1078,10 +1089,16 @@ function renderNav(data) {
   } else nav = { ...data, threads: nav.threads, waiting: nav.waiting };
   if (portal && current.mode === "thread") {
     const helper = threadHelper(data, current);
-    if (JSON.stringify(helper) !== JSON.stringify(current.helper)) {
-      current = { ...current, helper };
+    const spaceMove = threadSpaceMove(data, current);
+    if (JSON.stringify(helper) !== JSON.stringify(current.helper) ||
+        JSON.stringify(spaceMove) !== JSON.stringify(current.spaceMove)) {
+      current = { ...current, helper, spaceMove };
       if (opened) publish({ type: "state", state: current });
     }
+  }
+  if (portal && current.mode === "tet" && !!current.dictation !== portal.dictates()) {
+    current = { ...current, dictation: portal.dictates() };
+    if (opened) publish({ type: "state", state: current });
   }
   // Portal computers can come online after the conversation opens.
   if (current.draftHosts && current.draftHosts !== data.environments) {
@@ -1290,6 +1307,15 @@ function threadHelper(data, state) {
     ref.environmentId === state.environmentId && ref.threadId === state.threadId)?.helper : undefined;
 }
 
+function threadSpaceMove(data, state) {
+  if (!portal || !data?.home || state.libraryAvailable || state.mode !== "thread" || !state.threadId || state.recordKind) return undefined;
+  const rootId = state.parentThreadId || state.threadId;
+  const assigned = data.assignments?.find(({ ref }) => ref.environmentId === state.environmentId && ref.threadId === rootId)?.spaceId;
+  const rawId = assigned ?? data.threads?.find(row => row.environmentId === state.environmentId && row.threadId === rootId)?.spaceId ?? "personal";
+  const space = data.spaces.find(s => s.id === rawId);
+  return { spaceId: space?.parentId ?? rawId, spaces: data.spaces };
+}
+
 function guidanceState(state) {
   if (!portal) return state;
   const access = portal.guidanceAccess(state);
@@ -1351,7 +1377,9 @@ function update(data, opening) {
     const environments = (data.navigation || nav)?.environments;
     current = guidanceState({ ...data.state, ...withArchive(view.archive?.state, data.state), platform: "web", unconfirmed: view.pending?.unconfirmed, multipleHosts: environments?.length > 1,
       backToTet: view.fromTet && !data.state.parentThreadId,
-      ...(portal && { computerSettings: true, helper: threadHelper(data.navigation || nav, data.state),
+      ...(portal && data.state.mode === "tet" && { dictation: portal.dictates() }),
+      ...(portal && { computerSettings: true, browserAccess: portal.browserAccess(), helper: threadHelper(data.navigation || nav, data.state),
+        spaceMove: threadSpaceMove(data.navigation || nav, data.state),
         guidanceAccess: opening ? undefined : current?.guidanceAccess }),
       draftHosts: data.state.mode === "thread" && !data.state.threadId && !view.route.originRef && !view.pending ? environments : undefined });
     rememberThread(current);
@@ -1515,6 +1543,7 @@ async function open(route, { reconnect = false, background = reconnect, runtimeM
   get("desk").hidden = false;
   browse(false);
   update(value, !reconnect);
+  if (current.mode === "tet") portal?.findVoices();
   if (!opened) {
     const { Tet } = await import("./app.js");
     opened = true;
@@ -1687,12 +1716,12 @@ function showFile(file) {
 
 function chooseProject() {
   const select = el("select");
-  select.ariaLabel = t("Project", "Projekt");
+  select.ariaLabel = t("Folder", "Folder");
   const host = nav.environments.find(h => h.environmentId === current.environmentId);
-  select.append(new Option(t("No project", "Bez projektu"), ""), ...host.projects.map(p => new Option(p.title, p.id)));
+  select.append(new Option(t("No folder", "Bez folderu"), ""), ...host.projects.map(p => new Option(p.title, p.id)));
   select.value = current.projectId || "";
   const active = view;
-  confirm(t("Choose project", "Wybierz projekt"), [select], t("Use project", "Użyj projektu"), async () => {
+  confirm(t("Choose folder", "Wybierz folder"), [select], t("Use folder", "Użyj folderu"), async () => {
     if (active !== view) throw new Error(t("Thread changed.", "Wątek się zmienił."));
     const projectId = select.value || null;
     await post("call", { id: view.id, method: "project", params: { projectId } });
@@ -1726,7 +1755,7 @@ bind(async (method, params) => {
     for (const until = Date.now() + 30_000; (view?.reopening || view?.disconnected) && Date.now() < until;) await pause(200);
   }
   const active = view;
-  if (active?.pages && (method.startsWith("threadMedia") || method === "threadSessionClose"))
+  if (active?.pages && /^thread(Media|Session|TabOpened)/.test(method))
     return active.pages.call(method, params);
   const call = async (method, params, operationId) => {
     // The home holds the old messages of a continued import with their files.
@@ -1739,17 +1768,25 @@ bind(async (method, params) => {
   };
   switch (method) {
     case "ready": return current;
+    case "dictation": {
+      const state = portal && current.mode === "tet" ? await portal.dictation(active.controller.signal) : await call(method, params);
+      if (active !== view) throw new DOMException("View changed", "AbortError");
+      return { ...state, told: toldVoices().includes(voiceKey(state)) };
+    }
+    case "dictationTold":
+      voiceStore().setItem(voiceSlot, JSON.stringify([...new Set([...toldVoices(), voiceKey(params)])]));
+      return;
     case "openDictationSettings":
       if (portal) return computerSettings("dictation");
       return;
     case "openProviderSettings":
       if (portal) return computerSettings("providers");
       return;
-    case "openTetUsage":
+    case "openTetUsage": case "openTetMemory":
       if (current.mode !== "tet" || current.spaceId !== "personal") {
         if (!await open({ mode: "tet", spaceId: "personal" })) return;
       }
-      return publish({ type: "tetUsage" });
+      return publish({ type: method === "openTetUsage" ? "tetUsage" : "tetMemory" });
     case "openIntegrationSettings": return openIntegrations(params.id);
     case "spaceFileDraft": {
       const path = current.document.name;
@@ -1795,6 +1832,8 @@ bind(async (method, params) => {
     }
     case "threads": return browse(true);
     case "openThreadTab": {
+      // A page opened again is already on the list of this thread.
+      if (params.tab?.kind === "preview") return;
       const { environmentId, threadId, parentThreadId, spaceId } = current;
       if (params.tab) return open({ environmentId, threadId: params.tab.childId, parentThreadId: threadId, spaceId });
       return open({ environmentId, threadId: parentThreadId, spaceId });
@@ -1847,6 +1886,14 @@ bind(async (method, params) => {
     case "attach": return attach();
     case "attachFiles": return addFiles(params.files, params.restore);
     case "respond": case "dictate": case "send": {
+      if (method === "dictate" && portal && current.mode === "tet") {
+        active.dictating?.abort();
+        if (params.cancel) return;
+        active.dictating = new AbortController();
+        const text = await portal.dictate(params.files[0], AbortSignal.any([active.controller.signal, active.dictating.signal]));
+        if (active !== view) throw new DOMException("View changed", "AbortError");
+        return text;
+      }
       const selected = generation;
       const files = [];
       for (const entry of params.files || []) {
@@ -1997,7 +2044,8 @@ function openScheduledTasks() {
 function computerSettings(section) {
   browse(false);
   publish({ type: "computerSettings", section, computers: portal.computers,
-    operator: view?.route?.operator, openIntegrations: nav.home && (() => openIntegrations()) });
+    operator: view?.route?.operator, openIntegrations: nav.home && (() => openIntegrations()),
+    closed: () => { if (current.mode === "tet") portal.findVoices(); } });
 }
 
 const profile = button("", () => dialog(account,
@@ -2115,6 +2163,11 @@ if (callback) {
 } else if (isPortal) {
   const { connectPortal } = await import("./portal.js");
   portal = connectPortal({ gate, resetView, renderNav, open, active: () => view, guidanceChanged, modes, notifying,
+    browsersChanged() {
+      if (!current) return;
+      current = { ...current, browserAccess: portal.browserAccess() };
+      if (opened) publish({ type: "state", state: current });
+    },
     pause() { sessionStorage.removeItem(slot + ".route"); },
     forget(grant) {
       publish({ type: "forgetFileDrafts", grant });

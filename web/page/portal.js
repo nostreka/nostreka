@@ -3,7 +3,7 @@ import { device, leaveDevice } from "./device.js";
 import { browserSlot, defaultHost, forgetDevice, saveDefaultHost, saveDevice, signInSlot } from "./profile.js";
 import { connectRoute, readHosts, reconcileHandoffs, storageRoute } from "./transport.mjs";
 import { attachControl } from "./control.mjs";
-import { binaryExchange, excludesPersonalGuidance, guidanceSpace, portalNavigation, searchResults, storageExchange } from "./exchange.js";
+import { binaryExchange, excludesPersonalGuidance, guidanceSpace, dictationHosts, portalNavigation, searchResults, storageExchange } from "./exchange.js";
 import { guidanceSession } from "./channel.mjs";
 import { button, date, t } from "./ui.js";
 
@@ -16,12 +16,14 @@ const loadLimit = 20_000;
 const storageEnded = () => failure(401, "Storage access ended.");
 const serviceFor = route => ["tet", "spaces", "space"].includes(route.mode) || route.originRef ? "tet" : "host";
 
-export function connectPortal({ gate, resetView, renderNav, open, active, restore, forget, pause, guidanceChanged, modes, notifying }) {
+export function connectPortal({ gate, resetView, renderNav, open, active, restore, forget, pause, guidanceChanged, browsersChanged, modes, notifying }) {
   const hosts = new Map();
   const management = new Map();
   const panels = new Map();
   const settings = new Set();
   let sessionManage;
+  // Browser routes by Browser, and the module that shows their tabs once somebody opens one.
+  let browsers = new Map(), browserSessions, shownAccess, browser, browserModule;
   const views = new Map();
   const revokedStorage = new Map();
   const controller = new AbortController();
@@ -46,6 +48,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     hosts.clear();
     revokedStorage.clear();
     views.clear();
+    browsers = new Map();
+    browser?.close();
+    movePreviews.clear();
     resetView();
     for (const host of previous) {
       host.request = null;
@@ -131,19 +136,53 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
 
   // Each home keeps what it last said about Spaces. That still decides which threads take messages while it is away.
   function navigation() {
-    const nav = portalNavigation(grants("host"), grants("tet"), names);
-    if (nav.home) grants("tet")[0].known = nav;
+    const executors = grants("host"), homes = grants("tet");
+    const nav = portalNavigation(executors, homes, names);
+    // Two homes are never listed together, but each still decides about the threads it placed.
+    for (const home of homes) {
+      if (home.nav?.home) home.known = homes.length === 1 ? nav : portalNavigation(executors, [home], names);
+    }
     return nav;
   }
 
   const threadKey = ({ environmentId, threadId }) => JSON.stringify([environmentId, threadId]);
 
+  function spaceFrom(home, id) {
+    const spaces = home.nav?.spaces ?? home.known?.spaces ?? [];
+    return spaces.find(space => space.id === id) ?? (id === "personal" ? { id: "personal", open: true, seesOthers: true, visibleToOthers: true } : null);
+  }
+  function stricterSpace(a, b) {
+    if (!a || !b) return null;
+    if (a.id === b.id) return a;
+    return {
+      id: b.id !== "personal" ? b.id : a.id,
+      name: b.name ?? a.name,
+      open: !!(a.open && b.open),
+      seesOthers: a.seesOthers !== false && b.seesOthers !== false,
+      visibleToOthers: a.visibleToOthers !== false && b.visibleToOthers !== false,
+      archived: !!(a.archived || b.archived),
+    };
+  }
+  // null: the thread is not where the page believed, and only the home can say where it is.
+  function moveSpace(home, entry) {
+    if (entry.elsewhere) return null;
+    const to = spaceFrom(home, entry.to);
+    return entry.confirmed ? to : stricterSpace(spaceFrom(home, entry.from), to);
+  }
+
   // The Space a home last gave this thread, or undefined for a thread no home has placed yet. A subagent follows its parent.
   function lastSpace({ environmentId, threadId, parentThreadId }) {
     navigation();
     const key = threadKey({ environmentId, threadId: parentThreadId ?? threadId });
-    for (const { known, placed } of grants("tet")) {
-      const assigned = known?.assignments.find(({ ref }) => threadKey(ref) === key);
+    for (const home of grants("tet")) {
+      const entry = home.moves?.get(key);
+      if (entry) return moveSpace(home, entry);
+    }
+    const assignment = home => home.known?.assignments.find(({ ref }) => threadKey(ref) === key);
+    // A home that placed the thread knows more than one that merely lists it.
+    const placing = home => !!assignment(home) || !!home.placed?.has(key);
+    for (const home of grants("tet").sort((a, b) => placing(b) - placing(a))) {
+      const { known, placed } = home, assigned = assignment(home);
       const id = assigned ? assigned.spaceId : placed?.get(key) ?? known?.threads.find(row => threadKey(row) === key)?.spaceId;
       const space = id && (known?.spaces.find(space => space.id === id) ?? (id === "personal" && { id }));
       if (space) return space;
@@ -156,7 +195,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     function blocked() {
       const [home, other] = grants("tet");
       if (!home || (!other && home.request && home.nav?.home)) return false;
-      const space = lastSpace(view) ?? view.space;
+      const last = lastSpace(view);
+      const space = last === undefined ? view.space : last;
       return !space || (space.id !== "personal" && (fork || !space.open));
     }
     for (const until = Date.now() + 5000; blocked() && Date.now() < until &&
@@ -249,6 +289,83 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
 
   const pendingMoves = new Set();
+  const movePreviews = new Map();
+  let moveEpoch = 0;
+  const tetOfflineMove = () => failure(503, t("Tet must be online to move a thread.",
+    "Tet musi być online, żeby przenieść wątek."));
+
+  async function moveLiveThread(method, { environmentId, threadId, parentThreadId }, to, preview, requestSignal) {
+    if (!environmentId || !threadId || parentThreadId) throw failure(409, "This thread is not ready to move.");
+    const [home, other] = grants("tet");
+    if (other || !home?.request || !home.nav?.home) throw tetOfflineMove();
+    const key = threadKey({ environmentId, threadId });
+    const saved = movePreviews.get(key);
+    const spaceId = (method === "move" && saved?.spaceId) || (lastSpace({ environmentId, threadId })?.id ?? "personal");
+    const ref = { source: "seszat", environmentId, threadId };
+    const request = home.request;
+    const entry = method === "move" ? { from: spaceId, to, settled: null, confirmed: false } : null;
+    const earlier = home.moves?.get(key);
+    if (entry) (home.moves ??= new Map()).set(key, entry);
+    let value;
+    try {
+      // Closing the view must not abort an already-sent move.
+      value = await request(method, {
+        spaceId, ref, to,
+        ...(method === "move" && { preview: preview ?? saved?.preview }),
+      }, method === "move" ? signal : requestSignal);
+    } catch (error) {
+      const answered = request === home.request;
+      const elsewhere = answered && error.status === 404;
+      if (elsewhere || (entry && !(answered && error.status >= 400 && error.status < 500))) {
+        // A lost reply may hide a finished move, and after a 404 the old Space is known to be wrong. Ask the home.
+        // A newer move of the same thread keeps its own entry.
+        const unsure = Object.assign(entry ?? { from: spaceId, to, confirmed: false }, { elsewhere, settled: ++moveEpoch });
+        if (!entry && home.moves?.get(key)?.settled !== null) (home.moves ??= new Map()).set(key, unsure);
+        movePreviews.delete(key);
+        refresh();
+        if (answered) readNavigation(home);
+      } else if (entry && home.moves.get(key) === entry) {
+        // This move changed nothing, but an earlier one may have.
+        if (earlier) home.moves.set(key, earlier);
+        else home.moves.delete(key);
+        refresh();
+        if (earlier) readNavigation(home);
+      }
+      if (error.status === 503 || request !== home.request) throw tetOfflineMove();
+      if (elsewhere) {
+        throw failure(404, t("This thread is no longer in that Space. The list will show where it is now.",
+          "Tego wątku nie ma już w tym Space. Lista pokaże, gdzie jest teraz."));
+      }
+      if (error.status === 410 || (error.status === 403 && /Unavailable through the Tet home/i.test(error.message))) {
+        throw failure(426, t("Update Nostreka AI on Tet’s computer to move threads.",
+          "Zaktualizuj Nostreka AI na komputerze Teta, żeby przenosić wątki."));
+      }
+      if (error.status === 409 && /finish before moving|not ready to move/i.test(error.message)) {
+        throw failure(409, t("Wait for the thread to finish before moving it.",
+          "Poczekaj, aż wątek skończy pracę, zanim go przeniesiesz."));
+      }
+      throw error;
+    }
+    if (method === "previewMove") {
+      if (request !== home.request) throw tetOfflineMove();
+      movePreviews.set(key, { spaceId, preview: value.preview });
+      return value;
+    }
+    movePreviews.delete(key);
+    entry.confirmed = true;
+    entry.settled = ++moveEpoch;
+    home.placed?.delete(key);
+    const targetSpace = spaceFrom(home, to);
+    for (const openView of views.values()) {
+      if (openView.environmentId === environmentId && (openView.parentThreadId || openView.threadId) === threadId) {
+        openView.spaceId = to;
+        if (openView.space && targetSpace) openView.space = targetSpace;
+      }
+    }
+    refresh();
+    if (home.request) readNavigation(home);
+    return value;
+  }
   function reconcileMoves() {
     const [home, other] = grants("tet");
     if (other || !home?.request || !home.nav?.handoffs?.length) return;
@@ -265,7 +382,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const nav = navigation();
     const from = row => row.environmentId === view.environmentId && row.threadId === view.threadId;
     const row = nav.threads.find(from);
-    if (other || !request || !nav.home || !row?.spaceId) throw keepSpace();
+    if (other || !request || !nav.home || !row?.spaceId || row.unplaced) throw keepSpace();
     if (row.originRef || view.archive || nav.assignments.some(a => a.helper && from(a.ref))) throw ended();
     if (row.spaceId === "personal") return;
     if (!view.moveAction?.reservation || !home.nav.handoffs) throw failure(409, t("Update Nostreka AI on this computer and Tet’s computer.",
@@ -287,7 +404,12 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   function chatSpace(view) {
     const nav = navigation();
     const id = nav.home && historyRow(view.archive)?.spaceId;
-    view.space = nav.spaces.find(space => space.id === id) ?? view.space;
+    const fromHistory = id && nav.spaces.find(space => space.id === id);
+    const key = view.threadId && threadKey({ environmentId: view.environmentId, threadId: view.parentThreadId ?? view.threadId });
+    const movedOrAssigned = key && (grants("tet").some(h => h.moves?.has(key)) ||
+      nav.assignments.some(({ ref }) => threadKey(ref) === key));
+    const resolved = movedOrAssigned ? lastSpace(view) : fromHistory;
+    view.space = resolved === null ? null : (resolved ?? view.space);
     if (!view.space) throw failure(503, t("Tet is offline.", "Tet jest offline.") + draftStays());
     if (view.space.archived) {
       throw failure(409, t("This Space is archived. Restore it to reply.", "Ten Space jest w archiwum. Przywróć go, żeby odpowiedzieć.") + draftStays());
@@ -400,6 +522,44 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const id = await openReply(view, params.ref.environmentId, undefined, signal);
     try { return await post("call", { id, method, params }, signal); }
     finally { void post("close", { id }).catch(() => {}); }
+  }
+
+  // Tet's home has no speech engine. A blank view on another of the person's computers reaches its dictation.
+  let voice;
+  const dictates = () => dictationHosts(grants("host"), voice).length > 0;
+  // A computer reports threads, not settings. Ask again when the person may have just set dictation up.
+  function findVoices() {
+    if (!dictates()) for (const host of grants("host")) readNavigation(host);
+  }
+  async function askVoice({ environmentId }, method, params, signal) {
+    const route = { environmentId, ...modes(environmentId) };
+    target(route);
+    const { value: { id, binary } } = await post("open", route, signal);
+    try { return (await post("call", { id, method, params: await params(binary) }, signal)).value; }
+    finally { void post("close", { id }).catch(() => {}); }
+  }
+  async function dictation(signal) {
+    let answer;
+    for (const host of dictationHosts(grants("host"), voice)) {
+      const state = await askVoice(host, "dictation", () => ({}), AbortSignal.any([signal, AbortSignal.timeout(15_000)])).catch(() => null);
+      signal.throwIfAborted();
+      const { environmentId } = host, computer = names.get(host.operator) ?? host.name;
+      if (state?.ready) {
+        voice = environmentId;
+        return { ...state, environmentId, computer };
+      }
+      if (state) answer ??= { ...state, environmentId, computer };
+    }
+    if (!answer) throw offline();
+    return answer;
+  }
+  // The recording goes only to the computer the person was told about.
+  function dictate(file, signal) {
+    const host = dictationHosts(grants("host"), voice).find(row => row.environmentId === voice);
+    if (!host) throw offline();
+    const { name, type: mime } = file;
+    return askVoice(host, "dictate", async binary => ({ files: [{ name, mime,
+      ...(binary ? { file } : { base64: new Uint8Array(await file.arrayBuffer()).toBase64() }) }] }), signal);
   }
 
   function closeReply(view) {
@@ -586,9 +746,51 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }, signal);
   }
 
+  // Only the host of this conversation can name its tabs, and Browser checks them again.
+  async function browserTab(id, view, { method, params }, signal) {
+    const shown = browser?.shows(params.id);
+    // The page in the tab opened another one. The host lists it for this conversation.
+    if (shown && method === "threadTabOpened") return { value: await view.host.request("call", { id: view.id, method,
+      params: { tab: { kind: "preview", tabId: shown }, tabId: params.tabId } }, signal) };
+    if (shown) return { value: await browser.call(method, params, signal) };
+    const tab = view?.threadTabs?.find(t => t.kind === "preview" && t.tabId === params.tab?.tabId);
+    const remote = tab?.remoteBrowser;
+    if (!remote) return;
+    const { host, environmentId } = view;
+    if (view.readOnly || host.route.service !== "host" || remote.tab !== tab.tabId || remote.peer !== host.route.host) {
+      throw failure(403, "Browser tab does not belong to this conversation.");
+    }
+    if (browserSessions !== 1) throw failure(426, "This tab opens in Nostreka on a computer.");
+    if (method === "threadMediaOpen" && tab.remoteBrowserState === "expired") throw failure(410, "This remote tab has expired.");
+    const route = browsers.get(remote.browser);
+    if (!route) throw Object.assign(failure(403, "No Browser access."), { code: "browser-access" });
+    if (!control) await reattached(signal);
+    if (route.mode === "offline") throw failure(503, "Browser unavailable.");
+    browserModule ??= import("./browser.js").then(m => m.browserTabs((route, options) => connectRoute(route, { control, ...options })));
+    browser = await browserModule.catch(() => {
+      browserModule = null;
+      throw failure(426, "This tab opens in Nostreka on a computer.");
+    });
+    if (method === "threadMediaOpen") {
+      const value = await browser.open(route, remote, { view, environmentId, signal });
+      if (views.get(id) === view && browsers.has(remote.browser)) return { value };
+      browser.leave(viewed => viewed === view);
+      throw ended();
+    }
+    if (method === "threadSessionClose") return { value: await browser.end(route, remote, environmentId) };
+    if (method !== "threadSessionReopen") throw failure(400, "Unavailable for a Browser tab.");
+    const reopened = await browser.reopen(route, remote);
+    // The host looks for the new tab. An older one finds it later.
+    return { value: await host.request("call", { id: view.id, method, params: { ...params, reopened } }, signal).catch(() => ({})) };
+  }
+
   async function post(action, data, signal) {
     const { operator, contact, grant, background, archive, ...body } = data;
     const view = views.get(data.id);
+    if (action === "call" && /^thread(Media|Session|TabOpened)/.test(body.method)) {
+      const result = await browserTab(data.id, view, body, signal);
+      if (result) return result;
+    }
     if (action === "call" && view?.archive && view.host.route.service === "tet" && ["prepareSend", "send", "sendOutcome"].includes(body.method)) {
       return replyToArchive(view, body, signal);
     }
@@ -601,6 +803,12 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (!space || view.readOnly || !threadId || body.params.threadId !== threadId) throw ended();
       const value = await callHome(home, view, space.id, "addToChats", { environmentId, threadId, matterId, commandId }, signal);
       readNavigation(home);
+      if (views.get(data.id) !== view) throw ended();
+      return { value };
+    }
+    if (action === "call" && ["previewMove", "move"].includes(body.method) && view?.host.route.service === "host") {
+      if (body.params.id !== undefined || view.readOnly) throw ended();
+      const value = await moveLiveThread(body.method, view, body.params.spaceId, body.params.preview, signal);
       if (views.get(data.id) !== view) throw ended();
       return { value };
     }
@@ -680,6 +888,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (view) body.id = view.id;
     if (action === "close") {
       views.delete(data.id);
+      browser?.leave(viewed => viewed === view);
       if (view.reply) closeReply(view);
     }
     const messages = ["prepareSend", "send", "askMemory", "retryMessage"];
@@ -712,9 +921,14 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       }
     } else if (action === "call" && host.route.service === "host" && grants("tet").length &&
         messages.includes(body.method) && body.method !== "prepareSend") {
-      const spaceId = view.threadId ? lastSpace(view)?.id ?? view.spaceId : (active()?.id === data.id ? active().route.spaceId : view.spaceId);
-      if (excludesPersonalGuidance({ home: true, spaces: grants("tet").flatMap(home => home.known?.spaces ?? []) }, { spaceId })) {
+      const space = view.threadId ? lastSpace(view) : undefined;
+      if (space === null || (space && excludesPersonalGuidance({ home: true, spaces: [space] }, { spaceId: space.id }))) {
         body.params = { ...body.params, excludePersonalGuidance: true };
+      } else if (!space) {
+        const spaceId = view.threadId ? view.spaceId : (active()?.id === data.id ? active().route.spaceId : view.spaceId);
+        if (excludesPersonalGuidance({ home: true, spaces: grants("tet").flatMap(home => home.known?.spaces ?? []) }, { spaceId })) {
+          body.params = { ...body.params, excludePersonalGuidance: true };
+        }
       }
     }
     const ref = action === "call" && body.method === "reference" && body.params.ref;
@@ -775,6 +989,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
           }
         }
       }
+      if (fields?.threadTabs) current.threadTabs = fields.threadTabs;
       if (fields?.spaceId) current.spaceId = fields.spaceId;
       if (fields?.readOnly !== undefined) current.readOnly = fields.readOnly;
       if (fields?.threadId) current.threadId = fields.threadId;
@@ -868,6 +1083,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (host.route.service === "storage") {
       revokedStorage.set(host.route.id, host.storageMeta);
     }
+    browser?.leave(viewed => viewed.host === host);
     forget(host.route.grant);
     if (saved?.grant === host.route.grant) forgetSaved();
     host.request = null;
@@ -898,11 +1114,19 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     host.reading = true;
     host.stale = false;
     const request = host.request;
+    const startedAt = moveEpoch;
     void limited(async () => {
       if (request !== host.request || signal.aborted) return;
       const nav = await request("navigation", {}, AbortSignal.timeout(20000));
       if (request !== host.request) return;
       host.nav = nav;
+      if (host.moves?.size) {
+        for (const [key, entry] of host.moves) {
+          if (entry.settled !== null && entry.settled <= startedAt) host.moves.delete(key);
+        }
+        // Remember the answer now. The home can go away before the page lists it.
+        navigation();
+      }
       reconcileMoves();
       host.delay = 500;
       refresh();
@@ -1118,8 +1342,15 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     },
   };
 
+  const browserAccess = () => JSON.stringify([browserSessions, ...[...browsers.values()].map(r => r.id).sort()]);
+
   function sync(routes, refreshAll) {
     syncManagement(routes);
+    browsers = new Map(routes.filter(r => r.service === "browser").map(r => [r.host, r]));
+    const access = browserAccess();
+    if (shownAccess && access !== shownAccess) browsersChanged();
+    shownAccess = access;
+    browser?.sync(routes);
     const granted = routes.filter(r => navigable(r) || (r.service === "storage" && !revokedStorage.has(r.id)) ||
       (r.service === "guidance" && r.guidance?.access === "edit"))
       .map(route => ({ ...route, grant: route.id }));
@@ -1194,7 +1425,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         attached.resolve();
       }
       if (control && control.version !== status.version) dirty = true;
-      sessionManage = status.sessionManage;
+      ({ sessionManage, browserSessions } = status);
       sync(routes, initial);
       delay = Math.min(20_000, ...routes.filter(r => r.expires).map(r => r.expires - Date.now()));
     } catch (error) {
@@ -1368,7 +1599,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (status !== 200) throw failure(status, data.error);
     return data.value;
   }
-  return { start, post, wake, target, leave, lockLabel, unavailable, navigation, hostLoad, guidance, computers,
+  return { start, post, wake, target, browserAccess, leave, lockLabel, unavailable, navigation, hostLoad, guidance, computers,
     replyHost, homeGrant: () => grants("tet")[0]?.route.grant, spaceOf: archive => historyRow(archive)?.spaceId,
     defaultHost: () => defaultHost(client.id, trusted),
     saveDefaultHost: environmentId => saveDefaultHost(client.id, trusted, environmentId),
@@ -1382,5 +1613,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     },
     readSpaceFileStream: (id, params, signal) => spaceFiles(id, "spaceFilesReadStream", params, signal),
     uploadSpaceFileChunk: (id, params, signal) => spaceFiles(id, "spaceFilesUploadChunk", params, signal),
-    guidanceAccess, changeGuidance, contactGuidance };
+    previewMove: (ref, to, signal) => moveLiveThread("previewMove", ref, to, undefined, signal),
+    move: (ref, to, preview, signal) => moveLiveThread("move", ref, to, preview, signal),
+    guidanceAccess, changeGuidance, contactGuidance, dictates, findVoices, dictation, dictate, trusted: () => trusted };
 }

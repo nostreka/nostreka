@@ -26,6 +26,8 @@ if [[ -n ${NOSTREKA_UPDATE_BASE_URL-} || -n ${NOSTREKA_UPDATE_CERT-} ]]; then
     -v "$NOSTREKA_UPDATE_CERT:/update.der:ro")
 fi
 
+python3 test/patch-counts.py
+
 revision=$(cat zen.rev)
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
 zen="$PWD/build/zen-$revision"
@@ -116,7 +118,7 @@ grep -q '</svg>' "$horizon"
 # Package the same editor as the web client, with a chrome-only broker bridge.
 cp client/view/integration.js "$zen/src/zen/urlbar/NostrekaIntegration.sys.mjs"
 cp client/view/{integrations,usage,computer-settings,mcp-servers,scheduled-tasks,threads-storage,dictation}.css "$zen/src/zen/migration/"
-cp client/view/{ui,integrations,sign-ins,usage,usage-data,computer-settings,mcp-servers,scheduled-tasks,threads-storage,permission-modes,dictation-setup,tet-model,guidance,guidance-data,guidance-session,guidance-git}.js "$zen/src/zen/migration/"
+cp client/view/{ui,integrations,sign-ins,usage,usage-data,computer-settings,mcp-servers,scheduled-tasks,threads-storage,permission-modes,dictation-setup,tet-model,tet-settings,memory,guidance,guidance-data,guidance-session,guidance-git}.js "$zen/src/zen/migration/"
 cp docs/assets/fonts/{SchibstedGrotesk-Latin.woff2,OFL.txt} "$zen/src/zen/migration/"
 echo "Prepared $zen"
 if [[ "${1-}" == --prepare ]]; then

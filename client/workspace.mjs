@@ -64,7 +64,8 @@ async function picked({ path, name, mime, size, modified, base64 }, stream) {
   }
 }
 
-export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFile = picked, localOwner = () => false, followThread = follow, standaloneLibrary }) {
+export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFile = picked, localOwner = () => false, followThread = follow, standaloneLibrary,
+  useHost = (host, run) => run(host) }) {
   let standalonePost;
   function setStandalone(spec) {
     standaloneLibrary = spec;
@@ -670,7 +671,31 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       return saved.tab;
   }
 
+  // A home that only runs Tet has no speech engine. Another of the person's computers transcribes there: this one
+  // first, then the one that did it last, so the choice doesn't jump around.
+  let lastVoice;
+  function voices() {
+    const rank = host => !host.routeId || host.loopback ? 0 : host.environmentId === lastVoice ? 1 : 2;
+    return [...hosts.values()].filter(host => host.dictates && granted(host) && !host.suspended).sort((a, b) => rank(a) - rank(b));
+  }
+  async function askVoices(v, signal) {
+    let answer;
+    for (const { environmentId, name } of voices()) {
+      const state = await useHost(hosts.get(environmentId), host =>
+        host.dictation.state(AbortSignal.any([signal, AbortSignal.timeout(10_000)]))).catch(() => null);
+      signal.throwIfAborted();
+      ensure(v);
+      if (state?.ready) {
+        v.voice = lastVoice = environmentId;
+        return { ...state, environmentId, computer: name };
+      }
+      if (state) answer ??= { ...state, environmentId, computer: name };
+    }
+    return answer ?? fail(503, "The computer that transcribes is offline.");
+  }
+
   function canDictate(v) {
+    if (v.mode === "tet" && v.contactOnly) return !readOnly(v) && voices().length > 0;
     const host = hosts.get(v.environmentId);
     return !!(host?.ready && granted(host) && host.dictation && host.config?.environment.capabilities.dictationChoice &&
       !v.contactOnly && !readOnly(v));
@@ -774,6 +799,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const commandRow = v.mode === "thread" && !v.threadTab && v.ref && granted(host) &&
       host.threads.get(v.ref.threadId);
     v.lastCommands = commandRow?.backgroundCommands;
+    v.lastDictation = canDictate(v);
     const handoff = direct(v) ? handoffStatus(v.stream?.projection()?.thread.handoff) : undefined;
     return {
       backgroundCommands: v.lastCommands, commandAccess: !!owner,
@@ -782,7 +808,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       ...live, ...v.panel, inspectable: inspectable || connectedTab, workLog: inspectable ? live.workLog : undefined, canFork: owner,
       pullRequests: v.mode === "thread" && !v.threadTab ? current?.pullRequests : undefined,
       threadTabs, threadTab: v.threadTab, parentThreadId: v.parentThreadId, nativeTabs: !!native, jobThreads: jobThreads || undefined,
-      readRevision: threadRead(v)?.revision, fileSearch: canSearchFiles(v) || undefined, dictation: canDictate(v) || undefined,
+      readRevision: threadRead(v)?.revision, fileSearch: canSearchFiles(v) || undefined, dictation: v.lastDictation || undefined,
       matters,
       helper: direct(v) && !homeOffline ? catalog?.assignments.find(a => a.spaceId === spaceId && same(a.ref, v.ref))?.helper : undefined,
       integrationActions: v.mode === "tet" && catalog?.contact && !homeOffline ?
@@ -803,7 +829,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       host: host?.name || "Seszat", spaceId, spaces: catalog?.spaces ?? [personal],
       activeProjects: v.mode === "spaces" ? activeProjects() : undefined,
       environmentId: v.environmentId, threadId: v.ref?.threadId ?? v.originRef?.threadId,
-      projectId, project: host?.projects.find(p => p.id === projectId)?.title || (v.originRef?.source === "backup" ? "Nostreka" : archive ? "ChatGPT" : "No project"),
+      projectId, project: host?.projects.find(p => p.id === projectId)?.title || (v.originRef?.source === "backup" ? "Nostreka" : archive ? "ChatGPT" : "No folder"),
       contactOnly: v.contactOnly, guidanceTargets: guidanceTargets(v, host),
       offline: (v.contactOnly ? !catalog?.available || v.contactOffline :
         !connectedTab && !(homeConfig?.remote && (v.mode === "spaces" || archive)) && !host?.ready) ||
@@ -1340,7 +1366,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       if (native && contactWork(v)?.jobThreads?.some(job => job.environmentId === host.environmentId &&
           (!updates?.length || removed.length || updates.some(row => row.id === job.threadId)))) push(v);
       if (v.contactOnly || v.mode === "space" || v.environmentId !== host.environmentId) {
-        if ((gone || removed.length) && v.mode !== "thread") push(v);
+        if (((gone || removed.length) && v.mode !== "thread") || (v.contactOnly && v.lastDictation !== canDictate(v))) push(v);
         continue;
       }
       if (gone || removed.includes(v.ref?.threadId) ||
@@ -1969,8 +1995,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       return {};
     }
     if (method === "threadTabOpened") {
-      if (!viewer || viewer.id !== params.id || !viewer.tab.remoteBrowser || typeof params.tabId !== "string")
-        fail(409, "Viewer unavailable.");
+      // A web page shows these tabs without a viewer here, so it names the tab.
+      const opener = params.tab ? matchMediaTab(tabs, params.tab) : viewer?.id === params.id && viewer.tab;
+      if (!opener?.remoteBrowser || typeof params.tabId !== "string") fail(409, "Viewer unavailable.");
       const { signal } = v.cancel;
       await host.client.rpc(WS_METHODS.previewList, { threadId }, signal).catch(() => {});
       return arrival(params.tabId, signal);
@@ -2029,19 +2056,31 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (remote) {
       const foreign = remote.tab !== tab.tabId || native && remote.peer !== host.browserOperator ||
         (!reopening && remote.thread !== threadId && host.threads.get(remote.thread)?.parentId !== threadId);
-      // Only the desktop holds a Browser grant. Refuse here too, but say where the tab opens.
+      // This host has no Browser grant of the owner. A web page with one never asks here to show a tab.
       if (!native && !foreign && method === "threadMediaOpen") fail(426, "This tab opens in Nostreka on a computer.");
-      if (!native || foreign) fail(403, "Browser tab does not belong to this thread.");
+      const reopened = !native && method === "threadSessionReopen" && typeof params.reopened === "string";
+      if (!native && !reopened || foreign) fail(403, "Browser tab does not belong to this thread.");
     }
     if (method === "threadSessionReopen") {
       if (!remote) fail(400, "Invalid remote tab.");
-      const tabId = await reopenRemoteTab(await browserHost(remote.browser, v.cancel.signal), remote);
-      // The new tab is confirmed. Closing the expired one makes its host look
-      // for the thread's current tabs. An older host finds them later.
+      const tabId = native ? await reopenRemoteTab(await browserHost(remote.browser, v.cancel.signal), remote) : params.reopened;
       const signal = AbortSignal.any(signals);
-      await host.client.rpc(WS_METHODS.previewClose,
+      const close = () => host.client.rpc(WS_METHODS.previewClose,
         { threadId: tab.sessionThreadId ?? threadId, tabId: tab.tabId, source: "tab-button" }, signal).catch(() => {});
-      return arrival(tabId, signal);
+      if (native) {
+        // The new tab is confirmed. Closing the expired one makes its host look
+        // for the thread's current tabs. An older host finds them later.
+        await close();
+        return arrival(tabId, signal);
+      }
+      // This host cannot check what a web page says about Browser. It waits for the new
+      // tab and closes the old one only if it knows that it is gone.
+      await host.client.rpc(WS_METHODS.previewList, { threadId }, signal).catch(() => {});
+      const opened = await arrival(tabId, signal);
+      const next = opened.tab;
+      if (next && next.tabId !== tab.tabId && next.remoteBrowser?.browser === remote.browser && next.remoteBrowserState !== "expired" &&
+          matchMediaTab(current(), tab)?.remoteBrowserState === "expired") await close();
+      return opened;
     }
     if (remote && tab.remoteBrowserState === "expired") fail(410, "This remote tab has expired.");
     if (method === "threadSessionClose") {
@@ -2566,19 +2605,21 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       }
       case "dictation": {
         if (!canDictate(v)) fail(403, "Dictation is unavailable.");
-        return hosts.get(v.environmentId).dictation.state(signal);
+        return v.contactOnly ? askVoices(v, signal) : hosts.get(v.environmentId).dictation.state(signal);
       }
       // A view records one thing at a time. Cancelling stops the transcription on the computer too.
       case "dictate": {
         v.dictating?.abort();
         if (params.cancel) return;
         if (!canDictate(v)) fail(403, "Dictation is unavailable.");
-        const { dictation } = online(hosts, v.environmentId);
+        // The recording goes only to the computer the person was told about.
+        const voice = v.contactOnly ? voices().find(host => host.environmentId === v.voice) : online(hosts, v.environmentId);
+        if (!voice) fail(503, "The computer that transcribes is offline.");
         const stop = v.dictating = new AbortController();
         const { stream, size, base64 } = params.files?.length === 1 ? await pickedFile(params.files[0]) : {};
         if (size > maxRecording) fail(413, "The recording is too long.");
         const samples = stream ? Buffer.concat(await Array.fromAsync(stream)) : Buffer.from(base64 ?? "", "base64");
-        const result = await dictation.transcribe(samples, AbortSignal.any([signal, stop.signal]));
+        const result = await useHost(voice, ({ dictation }) => dictation.transcribe(samples, AbortSignal.any([signal, stop.signal])));
         ensure(v);
         return result;
       }

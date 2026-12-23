@@ -10,6 +10,7 @@ import test from "node:test";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { browserBroker } from "../build/seszat/browser/broker.mjs";
 import { connectWorker } from "../build/seszat/browser/worker.mjs";
+import { browserTabs } from "../build/seszat/client/browser-page.mjs";
 import { remoteViewer, syncBrowserLocale } from "../build/seszat/client/browser-service.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
 import { browserClient, packet } from "../build/seszat/shared/browser-protocol.mjs";
@@ -27,12 +28,13 @@ async function until(check) {
 }
 
 // Two tabs behind the real broker. Tests decide when each command finishes.
-function browser() {
+function browser(features = {}, manage) {
   const settings = { scope: "thread", revision: 0 };
   const tabs = ["one", "two"].map(tab => ({ tab, environment: "work", thread: "thread", peer: "agent", version: 1,
     generation: 1, partition: "thread", controller: "executor", owner: null, private: false }));
-  const jobs = [], saved = new Set(), closed = [];
-  const connect = browserBroker({ id: "boot", hello: { settings, uploads: true, signIn: true }, async call(q) {
+  const jobs = [], saved = new Set(), closed = [], ended = [];
+  const connect = browserBroker({ id: "boot", hello: { settings, uploads: true, signIn: true, ...features }, async call(q) {
+    if (q.op === "disconnect") ended.push(q);
     if (q.op === "reopen") return { meta: saved.has(q.tab) ? { record: { ...tabs[0], tab: "again" } } : { refused: "expired" } };
     if (q.op === "catalog") return { meta: { catalog: { revision: 1, tabs: structuredClone(tabs), closed: structuredClone(closed) } } };
     const record = tabs.find(row => row.tab === q.tab);
@@ -47,14 +49,15 @@ function browser() {
     job.finish = (bytes = image) => job.resolve({ meta: { n: q.command.n, record: { ...record } }, bytes });
     jobs.push(job);
     return job.promise;
-  } });
-  return { connect, jobs, tabs, saved, closed };
+  } }, manage);
+  return { connect, jobs, tabs, saved, closed, ended };
 }
 
 // Real AES-GCM endpoints over in-memory links. Every connection is one device.
-async function attach(t, connect, device = random(), scope = "owner") {
+async function attach(t, connect, device = random(), scope = "owner", session) {
   const grant = { id: random(), host: operator, device, service: "browser", secret: random(), mode: "control",
-    browser: { host: operator, device, scope, placement: "open", generation: 1 } };
+    browser: { host: operator, device, scope, placement: "open", generation: 1,
+      ...(session && { session }) }, ...(session === "web" && { web: true }) };
   grant.browser.route = grant.id;
   const host = {}, viewer = {};
   function start(link, peer, side) {
@@ -284,7 +287,88 @@ test("a viewer reopens on the next channel without replaying input", { timeout: 
   await assert.rejects(call("threadMediaRead", { id: next.id }));
 });
 
+// The host cannot see what Browser told a web page. The page's word alone must not close a live tab.
+test("a web page reopens an expired tab but cannot close a live one through its host", { timeout: 10000 }, async t => {
+  const tab = { kind: "preview", tabId: "one", remoteBrowser: descriptor("one") };
+  const again = { ...tab, tabId: "again", remoteBrowser: descriptor("again") };
+  const row = { id: "thread", tabs: [tab, again] }, calls = [];
+  const host = { environmentId: "work", ready: true, generation: 1, controller: new AbortController(), projects: [],
+    browserOperator: "agent", threads: new Map([[row.id, row]]), client: { async rpc(method) { calls.push(method); } },
+    config: { environment: { capabilities: {} }, providers: [], settings: {} } };
+  const app = workspace({ hosts: new Map([["work", host]]), emit() {},
+    followThread: (_, threadId) => ({ threadId, stop() {}, projection: () => ({ thread: row }) }) });
+  t.after(() => app.dispose());
+  await app.open({ id: "view", environmentId: "work", threadId: "thread" });
+  const reopen = (reopened = "again") => app.call("view", "threadSessionReopen", { threadId: "thread", tab, reopened });
+  assert.deepEqual(await reopen(), { tab: again });
+  assert.ok(!calls.includes("preview.close"));
+  await assert.rejects(app.call("view", "threadSessionClose", { threadId: "thread", tab }), { status: 403 });
+  row.tabs = [{ ...tab, remoteBrowserState: "expired" }, again];
+  // Without a new tab the expired one stays, with its offer to open it again.
+  await reopen("one");
+  row.tabs.push({ kind: "preview", tabId: "local" });
+  await reopen("local");
+  assert.ok(!calls.includes("preview.close"));
+  await reopen();
+  assert.equal(calls.at(-1), "preview.close");
+});
+
+// Losing the control connection while a tab opens must not block every later try.
+test("a web page dials Browser again after a failed start", { timeout: 10000 }, async t => {
+  let dials = 0;
+  const pages = browserTabs(() => { dials++; throw new Error("No control connection."); });
+  t.after(() => pages.close());
+  const open = () => pages.open({ id: "route", token: "token" }, descriptor("one"), { environmentId: "work" });
+  await assert.rejects(open(), /No control connection/);
+  await assert.rejects(open(), /No control connection/);
+  assert.equal(dials, 2);
+});
+
 // Parts of a file must reach the worker in order, and a click must not wait behind them.
+// Tabs of one web session must not end each other, and no session may maintain Browser for everyone.
+test("web tabs keep their own channels and a session cannot update or restart Browser", { timeout: 10000 }, async t => {
+  for (const views of [true, undefined]) {
+    const { connect, jobs, tabs, ended } = browser({ views }, async () => ({ accepted: true }));
+    const device = random(), desktop = await attach(t, connect);
+    const pages = [await attach(t, connect, device, "owner", "web"), await attach(t, connect, device, "owner", "web")];
+    const [first, second] = [await watch(t, pages[0], "one"), await watch(t, pages[1], "one")];
+    await first.viewer.send({ type: "takeControl", private: true });
+    assert.deepEqual([tabs[0].owner, tabs[0].private], [device, true]);
+    await second.viewer.read();
+    await second.command(1, "attach", 2);
+    await until(() => jobs.length === 1);
+    assert.equal(jobs[0].q.as.peer, device);
+    assert.equal(!!jobs[0].q.as.view, !!views);
+    for (const op of ["status", "update", "restart"]) {
+      const request = { op, tabSet: "a".repeat(64) };
+      assert.equal((await pages[0].client.call(request)).meta.refused, "request");
+      assert.equal((await desktop.client.call(request)).meta.accepted, true);
+    }
+    pages[0].channel.close();
+    await until(() => pages[0].signal.aborted);
+    assert.ok(pages[1].channel.active && !second.viewer.terminal);
+    assert.equal(ended.length, views ? 1 : 0);
+    assert.deepEqual([tabs[0].owner, tabs[0].private], [device, true]);
+    pages[1].channel.close();
+    await until(() => ended.length === (views ? 2 : 1));
+    assert.notEqual(ended.at(-1).view, jobs[0].q.as.view ? undefined : "");
+    // A phone holds one channel at a time, like a desktop.
+    const phone = await attach(t, connect, random(), "owner", "mobile");
+    await attach(t, connect, phone.device, "owner", "mobile");
+    await until(() => phone.signal.aborted);
+  }
+  // The mark on the channel and the sealed assignment have to agree.
+  const { connect } = browser();
+  for (const [web, assignment] of [[true, {}], [undefined, { session: "web" }], [true, { session: "mobile" }],
+    [true, { session: "web", scope: "executor" }], [undefined, { session: "desktop" }]]) {
+    let closed = false;
+    const route = { id: "r", side: "host", service: "browser", host: operator, device: "d", web,
+      browser: { host: operator, device: "d", route: "r", scope: "owner", placement: "open", generation: 1, ...assignment } };
+    connect(route, { active: true, close() { closed = true; } }, () => true);
+    assert.ok(closed);
+  }
+});
+
 test("file contents arrive in order beside other input", { timeout: 10000 }, async t => {
   const { connect, jobs } = browser();
   const service = await attach(t, connect);

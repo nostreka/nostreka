@@ -16,7 +16,7 @@ import { HandoffNotice } from "./request-cards.jsx";
 import { Requests } from "./requests.jsx";
 import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
-import { conversationContent, foldWork, helperAuthors, switchView, withWorkLog } from "./details.js";
+import { conversationContent, foldWork, followTab, helperAuthors, switchView, withWorkLog } from "./details.js";
 import { linkedFile } from "./file-links.js";
 import { openReference, PartialJobs, Record, Tool, useGrace } from "./controls.jsx";
 import { MessagesTimeline, keyExtractor as rowKey } from "../t3/MessagesTimeline.jsx";
@@ -59,12 +59,14 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
   const name = tet ? "Tet" : !state.threadId && !recordKind ? t("New thread", "Nowy wątek") :
     title || t("Untitled", "Bez tytułu");
   const source = { "group-chat": "ChatGPT group chat", page: "ChatGPT page", library: "ChatGPT library" }[recordKind];
+  const folder = state.projectId ? state.project : t("No folder", "Bez folderu");
   const subtitle = lost ? connectionText(state) : tet ? state.loading && !state.quiet ? t("Connecting…", "Łączenie…") :
     state.requests.length ? t("Waiting for you", "Czeka na Ciebie") :
     state.running ? t("Working…", "Pracuję…") : t("Available", "Dostępny") : [source || host,
     details && state.readOnly && state.model,
     state.archived && t("Archived", "Archiwum")].filter(Boolean).join(" · ");
-  const space = !tet && state.libraryAvailable && onlySpaces(state.spaces).filter(s => !s.archived).length > 1 && currentSpace(state);
+  const space = !tet && (state.libraryAvailable || !!state.spaceMove) &&
+    onlySpaces(state.spaceMove?.spaces ?? state.spaces).filter(s => !s.archived).length > 1 && currentSpace(state);
   const busy = state.running || state.requests.length > 0;
   const attention = state.threadTabs?.some(tab => tab.attention) &&
     <span className="tab-attention" aria-label={t("Waiting for you", "Czeka na Ciebie")} />;
@@ -110,9 +112,9 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
           <Layers /><span className="truncate">{space.name}</span>
         </button>}
         {!lost && !tet && details && !recordKind && (!web || state.threadId || state.projectId) && (!state.readOnly || state.projectId) &&
-          <button className="thread-project" title={state.project + t(" · Choose project", " · Wybierz projekt")} disabled={offline || busy || !!state.parentThreadId || state.readOnly}
+          <button className="thread-project" title={folder + t(" · Choose folder", " · Wybierz folder")} disabled={offline || busy || !!state.parentThreadId || state.readOnly}
             onClick={e => run(e.currentTarget, () => request("chooseProject"))}>
-            <Folder /><span className="truncate">{state.projectId ? state.project : t("No project", "Bez projektu")}</span>
+            <Folder /><span className="truncate">{folder}</span>
           </button>}
         {state.permissions && <DraftPermissions permissions={state.permissions} disabled={offline || busy} />}
         {tet && <GuidanceButton state={state} />}
@@ -421,12 +423,15 @@ function Conversation({ ref, state }) {
     });
   }
   useLayoutEffect(() => {
-    if (!tet || !panel) return;
+    if (!panel) return;
+    const next = !native && tab?.kind === "preview" ? followTab(tab, state.threadTabs) : tab;
+    if (next !== tab) return setPanel({ tab: next, access: state.accessRevision });
+    if (!tet) return;
     if (!state.threadTabs?.length) closePanel(false);
     else if (tab && !state.threadTabs.some(item => item.tabId === tab.tabId)) {
       setPanel({ tab: null, access: state.accessRevision });
     }
-  }, [tet, panel, state.threadTabs, state.accessRevision]);
+  }, [tet, panel, native, state.threadTabs, state.accessRevision]);
   const previewOrigin = useRef(null);
   function showPreview(key, marker, marking = false, position) {
     if (offline) return report(new Error(t("Reconnect to open files.", "Połącz się ponownie, żeby otworzyć pliki.")));

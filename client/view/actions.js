@@ -3,7 +3,7 @@ import { button, confirm, dialog, el, field, request, t } from "./ui.js";
 import { moveTitle, moveBlock, openHandoff } from "./request-cards.jsx";
 import { memoryTitle, showMemory } from "./memory.js";
 import { guidanceAction } from "./guidance.js";
-import { chooseSpace, showReminders } from "./spaces.js";
+import { chooseSpace, onlySpaces, showReminders } from "./spaces.js";
 
 export const connectProvider = t("Connect a provider", "Połącz dostawcę");
 
@@ -177,10 +177,13 @@ export function menu(state, focus, more = []) {
         add(!state.threadId ? t("Choose or create a Space", "Wybierz lub utwórz Space") : t("Move to…", "Przenieś do…"), "spaces", () => chooseSpace(state));
       }
     }
+  } else if (state.spaceMove && !tet && state.threadId && !state.offline && !state.readOnly && !active && !state.parentThreadId &&
+      onlySpaces(state.spaceMove.spaces).filter(s => !s.archived).length > 1) {
+    add(t("Move to…", "Przenieś do…"), "spaces", () => chooseSpace(state));
   }
   if (!tet && !state.parentThreadId && !state.readOnly && !state.recordKind && !state.offline && !active) {
     if (state.modelRequired) add(connectProvider, "panel", () => providers(state, focus));
-    add(state.projectId ? t("Change project…", "Zmień projekt…") : t("Choose project…", "Wybierz projekt…"), "folder", () => request("chooseProject"));
+    add(state.projectId ? t("Change folder…", "Zmień folder…") : t("Choose folder…", "Wybierz folder…"), "folder", () => request("chooseProject"));
   }
   const box = dialog(tet ? "Tet" : t("Thread", "Wątek"), actions);
 }

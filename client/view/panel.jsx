@@ -550,7 +550,8 @@ export function Panel({ state, active, tab, open, files = [], remove, pin, links
         <p className="empty" role="status">{state.offline ? "Offline" : unavailable}</p>}
     </div>}
     {(tab?.kind === "preview" || tab?.kind === "device") && <div className="tab-content">
-      <ThreadMedia key={JSON.stringify([tab.tabId, tab.hostId, tab.deviceId])} tab={tab} state={state} close={close} comment={comment} />
+      <ThreadMedia key={JSON.stringify([tab.tabId, tab.hostId, tab.deviceId])} tab={tab} state={state} open={open} close={close}
+        comment={comment} />
     </div>}
   </aside>;
 }

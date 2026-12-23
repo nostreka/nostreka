@@ -359,6 +359,18 @@ dialog.computer-settings {
 .computer-pages summary { cursor: pointer; }
 .computer-pages .row { flex-wrap: wrap; }
 .computer-settings label > input[type=password] { margin-top: 6px; }
+/* Tet's settings under Watches. The desktop draws the same rows as the rest of its Settings page. */
+.tet-settings { display: grid; gap: 20px; margin-top: 12px; }
+.tet-link { margin-top: 18px; }
+.tet-link > button { margin-left: -9px; }
+.tet-group > h2 { font-size: 15px; }
+.tet-rows { font-size: 14px; }
+.tet-settings .tet-rows > * { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.tet-rows .role-switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.tet-rows small, .tet-problem p { color: var(--muted); }
+.tet-rows .role-switch small, .tet-rows .grow small { display: block; margin-top: 2px; font-weight: 400; }
+.tet-times input { width: auto; }
+.tet-problem { display: grid; justify-items: start; gap: 6px; padding: 14px; background: var(--fog); border-radius: 11px; }
 dialog.memory-pages { width: min(520px, 100% - 24px); }
 .memory-pages > .stack { gap: 22px; }
 .memory-pages h3 + small, .memory-pages li > .stack { margin-top: 8px; }

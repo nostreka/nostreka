@@ -95,7 +95,7 @@ function localOwner(host, tet = false) {
     (!tet || (!selectedHome && host.environmentId === localHome));
 }
 const app = workspace({ native, emit, hosts: pool.hosts, localOwner, answerLink,
-  watchJobs: (...args) => updateRoutes.watchJobs(...args) });
+  watchJobs: (...args) => updateRoutes.watchJobs(...args), useHost: (...args) => updateRoutes.searchHost(...args) });
 const updateRoutes = connectedServices(pool, app, () => managed || !!localHome,
   lost => emit("directory", { lost }));
 

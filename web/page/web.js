@@ -982,6 +982,14 @@ function syncJobPages() {
   }
 }
 
+// Which computers and services the person was told transcribe for Tet. A borrowed browser forgets with its tab.
+const voiceSlot = "nostreka.dictationTold";
+const voiceStore = () => portal && !portal.trusted() ? window.sessionStorage : window.localStorage;
+const voiceKey = ({ environmentId, engine }) => environmentId + ":" + engine;
+function toldVoices() {
+  try { return JSON.parse(voiceStore().getItem(voiceSlot)) ?? []; } catch { return []; }
+}
+
 // The choice stays in this browser. Nothing shows until the person turns it on and the browser agrees.
 const noticeSlot = "nostreka.notifications";
 const seenNotices = new Set(), onScreen = new Set();
@@ -1082,6 +1090,10 @@ function renderNav(data) {
       current = { ...current, helper };
       if (opened) publish({ type: "state", state: current });
     }
+  }
+  if (portal && current.mode === "tet" && !!current.dictation !== portal.dictates()) {
+    current = { ...current, dictation: portal.dictates() };
+    if (opened) publish({ type: "state", state: current });
   }
   // Portal computers can come online after the conversation opens.
   if (current.draftHosts && current.draftHosts !== data.environments) {
@@ -1351,6 +1363,7 @@ function update(data, opening) {
     const environments = (data.navigation || nav)?.environments;
     current = guidanceState({ ...data.state, ...withArchive(view.archive?.state, data.state), platform: "web", unconfirmed: view.pending?.unconfirmed, multipleHosts: environments?.length > 1,
       backToTet: view.fromTet && !data.state.parentThreadId,
+      ...(portal && data.state.mode === "tet" && { dictation: portal.dictates() }),
       ...(portal && { computerSettings: true, helper: threadHelper(data.navigation || nav, data.state),
         guidanceAccess: opening ? undefined : current?.guidanceAccess }),
       draftHosts: data.state.mode === "thread" && !data.state.threadId && !view.route.originRef && !view.pending ? environments : undefined });
@@ -1739,6 +1752,14 @@ bind(async (method, params) => {
   };
   switch (method) {
     case "ready": return current;
+    case "dictation": {
+      const state = portal && current.mode === "tet" ? await portal.dictation(active.controller.signal) : await call(method, params);
+      if (active !== view) throw new DOMException("View changed", "AbortError");
+      return { ...state, told: toldVoices().includes(voiceKey(state)) };
+    }
+    case "dictationTold":
+      voiceStore().setItem(voiceSlot, JSON.stringify([...new Set([...toldVoices(), voiceKey(params)])]));
+      return;
     case "openDictationSettings":
       if (portal) return computerSettings("dictation");
       return;
@@ -1847,6 +1868,14 @@ bind(async (method, params) => {
     case "attach": return attach();
     case "attachFiles": return addFiles(params.files, params.restore);
     case "respond": case "dictate": case "send": {
+      if (method === "dictate" && portal && current.mode === "tet") {
+        active.dictating?.abort();
+        if (params.cancel) return;
+        active.dictating = new AbortController();
+        const text = await portal.dictate(params.files[0], AbortSignal.any([active.controller.signal, active.dictating.signal]));
+        if (active !== view) throw new DOMException("View changed", "AbortError");
+        return text;
+      }
       const selected = generation;
       const files = [];
       for (const entry of params.files || []) {

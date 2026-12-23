@@ -1460,7 +1460,15 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       // name a local address. The permission lasts long enough to open the microphone, and the browser shows it's on.
       if (state.ready) Services.perms.addFromPrincipal(entry.context.principal, "microphone", Services.perms.ALLOW_ACTION,
         Services.perms.EXPIRE_TIME, Date.now() + 15000);
-      return { ...state, microphone: Services.prefs.getStringPref("nostreka.microphone", "") };
+      return { ...state, microphone: Services.prefs.getStringPref("nostreka.microphone", ""),
+        told: toldVoices().includes(state.environmentId + ":" + state.engine) };
+    }
+    // The person has seen which computer and service transcribe for Tet.
+    case "dictationTold": {
+      const { environmentId, engine } = params;
+      if (typeof environmentId !== "string" || typeof engine !== "string") break;
+      Services.prefs.setStringPref("nostreka.dictationTold", JSON.stringify([...new Set([...toldVoices(), environmentId + ":" + engine])]));
+      return;
     }
     case "openLocalSettings":
       return openSettings(win, "computer");
@@ -1711,6 +1719,10 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return call(method, params);
   }
   throw new Error("Unknown conversation action");
+}
+
+function toldVoices() {
+  try { return JSON.parse(Services.prefs.getStringPref("nostreka.dictationTold", "[]")); } catch { return []; }
 }
 
 function receive(_, message, context) {

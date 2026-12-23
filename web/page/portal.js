@@ -3,7 +3,7 @@ import { device, leaveDevice } from "./device.js";
 import { browserSlot, defaultHost, forgetDevice, saveDefaultHost, saveDevice, signInSlot } from "./profile.js";
 import { connectRoute, readHosts, reconcileHandoffs, storageRoute } from "./transport.mjs";
 import { attachControl } from "./control.mjs";
-import { binaryExchange, excludesPersonalGuidance, guidanceSpace, portalNavigation, searchResults, storageExchange } from "./exchange.js";
+import { binaryExchange, excludesPersonalGuidance, guidanceSpace, dictationHosts, portalNavigation, searchResults, storageExchange } from "./exchange.js";
 import { guidanceSession } from "./channel.mjs";
 import { button, date, t } from "./ui.js";
 
@@ -400,6 +400,40 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const id = await openReply(view, params.ref.environmentId, undefined, signal);
     try { return await post("call", { id, method, params }, signal); }
     finally { void post("close", { id }).catch(() => {}); }
+  }
+
+  // Tet's home has no speech engine. A blank view on another of the person's computers reaches its dictation.
+  let voice;
+  const dictates = () => dictationHosts(grants("host"), voice).length > 0;
+  async function askVoice({ environmentId }, method, params, signal) {
+    const route = { environmentId, ...modes(environmentId) };
+    target(route);
+    const { value: { id, binary } } = await post("open", route, signal);
+    try { return (await post("call", { id, method, params: await params(binary) }, signal)).value; }
+    finally { void post("close", { id }).catch(() => {}); }
+  }
+  async function dictation(signal) {
+    let answer;
+    for (const host of dictationHosts(grants("host"), voice)) {
+      const state = await askVoice(host, "dictation", () => ({}), AbortSignal.any([signal, AbortSignal.timeout(15_000)])).catch(() => null);
+      signal.throwIfAborted();
+      const { environmentId } = host, computer = names.get(host.operator) ?? host.name;
+      if (state?.ready) {
+        voice = environmentId;
+        return { ...state, environmentId, computer };
+      }
+      if (state) answer ??= { ...state, environmentId, computer };
+    }
+    if (!answer) throw offline();
+    return answer;
+  }
+  // The recording goes only to the computer the person was told about.
+  function dictate(file, signal) {
+    const host = dictationHosts(grants("host"), voice).find(row => row.environmentId === voice);
+    if (!host) throw offline();
+    const { name, type: mime } = file;
+    return askVoice(host, "dictate", async binary => ({ files: [{ name, mime,
+      ...(binary ? { file } : { base64: new Uint8Array(await file.arrayBuffer()).toBase64() }) }] }), signal);
   }
 
   function closeReply(view) {
@@ -1382,5 +1416,5 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     },
     readSpaceFileStream: (id, params, signal) => spaceFiles(id, "spaceFilesReadStream", params, signal),
     uploadSpaceFileChunk: (id, params, signal) => spaceFiles(id, "spaceFilesUploadChunk", params, signal),
-    guidanceAccess, changeGuidance, contactGuidance };
+    guidanceAccess, changeGuidance, contactGuidance, dictates, dictation, dictate, trusted: () => trusted };
 }

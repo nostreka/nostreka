@@ -14,7 +14,7 @@ export function useNewMessages(scroll, state, visible) {
   } else if (!visit && !state.loading && !state.offline && !state.error) {
     const reading = state.mode === "thread" && state.reading;
     const last = reading && state.messages.findLast(m => m.incoming);
-    setVisit(reading ? { since: reading.since, until: Date.parse(last?.createdAt ?? reading.at) } : {});
+    setVisit(reading ? { since: reading.since, until: Date.parse(last?.createdAt ?? reading.at ?? reading.until) } : {});
   }
   const isNew = at => Date.parse(at) > visit.since;
   const messages = visit?.until ? state.messages.filter(m =>

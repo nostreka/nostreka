@@ -25,7 +25,8 @@ function reading(host, { thread, runs }, messages, cursor, page) {
   }
   if (through <= visited) return;
   const first = messages.find(m => m.ref.threadId === thread.id);
-  if (!first) return cursor ? { earlier: page + 1 } : undefined;
+  // A page of steps alone can't mark a visit, but the view still needs to know what was new on arrival.
+  if (!first) return cursor ? { since: visited, until: new Date(through).toISOString(), earlier: page + 1 } : undefined;
   const earlier = cursor && time(first.createdAt) > visited;
   return { at: new Date(through).toISOString(), since: visited, earlier: earlier ? page + 1 : undefined };
 }

@@ -51,10 +51,13 @@ function free(root) {
 function relayNotice(transport) {
   if (!transport?.relayLimited || (transport.retryAt && transport.retryAt <= Date.now())) return "";
   if (!transport.retryAt) return "relay_limited";
-  const retry = new Date(transport.retryAt);
-  const today = retry.toDateString() === new Date().toDateString();
-  return "relay_limited · " + t("Retry at ", "Ponów o ") +
-    retry.toLocaleString(t("en", "pl"), { timeStyle: "short", dateStyle: today ? undefined : "short" });
+  return "relay_limited · " + t("Retry at ", "Ponów o ") + when(transport.retryAt);
+}
+
+function when(at) {
+  const date = new Date(at);
+  const today = date.toDateString() === new Date().toDateString();
+  return date.toLocaleString(t("en", "pl"), { timeStyle: "short", dateStyle: today ? undefined : "short" });
 }
 
 function rootFor(snapshot, binding) {
@@ -122,10 +125,12 @@ function settings(snapshot, state, save, restore, refresh) {
       root.online && root.totalBytes != null && el("small", "", free(root) + t(" of ", " z ") + size(root.totalBytes))));
   }
   if (owner && snapshot.backup) {
-    const { error, hosts, snapshotAt } = snapshot.backup;
+    const { error, hosts, snapshotAt, retryAt } = snapshot.backup;
     list.append(el("h3", "", t("Last successful backup", "Ostatnia udana kopia zapasowa")));
-    if (error) list.append(el("small", "warning", error === "Backup root not configured."
-      ? t(error, "Nie skonfigurowano lokalizacji kopii zapasowej.") : t(error, "Kopia zapasowa niedostępna.")));
+    if (error) list.append(el("small", "warning", retryAt
+      ? t("The daily transfer limit is reached. It resets at ", "Dzienny limit transferu jest wyczerpany. Odnowi się: ") + when(retryAt) + "."
+      : error === "Backup root not configured."
+        ? t(error, "Nie skonfigurowano lokalizacji kopii zapasowej.") : t(error, "Kopia zapasowa niedostępna.")));
     for (const { name, at, failed } of [{ name: t("Home databases", "Bazy danych domu"), at: snapshotAt }, ...hosts]) {
       list.append(el("div", "storage-row", el("strong", "", name), el("small", failed ? "warning" : "",
         (at ? new Date(at).toLocaleString(t("en", "pl")) : t("Never", "Nigdy")) +

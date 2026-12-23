@@ -95,7 +95,7 @@ test("a paired home exports and restores visible history even when an attachment
   }
   const home = source("home", "tet"), host = source("work", "old");
   const call = channel(t, server => serveWork(server, ":memory:", "grant", host), workClient);
-  const work = { list: () => [host], call: (_, ...args) => call(...args), storage: { call: (_, fn) => fn(storage) } };
+  const work = { list: () => [host], call: (_, ...args) => call(...args), storage: { list: () => [], call: (_, fn) => fn(storage) } };
   const hosts = new Map([["home", home]]);
   const run = async () => {
     const backup = createBackup(dir, setting, { hosts, work, lib, changed() {} });
@@ -202,7 +202,7 @@ test("imported files are sent once, survive an interrupted export and return on 
     await storage.writeBackup(rootId, path, chunks, options);
     sent.push({ path, size: options.size });
   } };
-  const work = { list: () => [], storage: { call: (_, fn) => fn(client) } };
+  const work = { list: () => [], storage: { list: () => [], call: (_, fn) => fn(client) } };
   const run = async () => {
     sent = [];
     // A new instance each time, as after a restart.
@@ -237,6 +237,27 @@ test("imported files are sent once, survive an interrupted export and return on 
   assert.equal((await run()).error, null);
   assert.deepEqual(sent.map(row => row.path), databases);
   assert.ok(sent.reduce((sum, row) => sum + row.size, 0) < 500_000);
+
+  // A storage host that stops answering ends the export, by itself or once it is known to be offline. The next one completes.
+  for (const method of ["backupFiles", "writeBackup"]) {
+    nextDay();
+    db.exec("CREATE TABLE IF NOT EXISTS touched(x); INSERT INTO touched VALUES (1)");
+    const answer = client[method], asked = Promise.withResolvers();
+    client[method] = () => { asked.resolve(); return new Promise(() => {}); };
+    const backup = createBackup(dir, { storageHostId: "nas", rootId: "backup" },
+      { hosts: new Map(), work, lib, changed() {}, patience: 2000 });
+    const stuck = backup.start();
+    await asked.promise;
+    if (method === "writeBackup") backup.interrupt();
+    await stuck;
+    assert.equal(backup.status().error, "Backup unavailable.");
+    assert.equal(fs.readdirSync(dir).some(name => name.startsWith("snapshot-")), false);
+    client[method] = answer;
+    await backup.start();
+    assert.equal(backup.status().error, null);
+    assert.ok(Date.now() - backup.status().snapshotAt < 60_000);
+    await backup.close();
+  }
 
   // A file damaged in the home never takes the name of the intact content, and the backup still completes.
   nextDay();

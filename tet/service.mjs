@@ -188,6 +188,8 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       if (event.type === "connected") {
         void ensurePendingRemoteFolders(event.hostId).finally(() => scheduleStorageSync(event.hostId, { reconcile: true }));
         if (event.hostId === config.backup?.storageHostId) void backup?.start();
+      } else if (event.type === "offline" || event.type === "revoked") {
+        if (event.hostId === config.backup?.storageHostId) backup?.interrupt();
       } else if (event.type === "hint") {
         scheduleStorageSync(event.hostId, { reconcile: false });
       }

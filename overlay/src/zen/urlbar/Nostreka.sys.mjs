@@ -608,7 +608,7 @@ function mark(tab) {
   const count = commands && !thread.workState && !thread.activeRunId && !thread.pendingRuntimeRequest &&
     !thread.runningSubagentCount && !thread.holdsCompletion && commands.filter(item => !item.awaited).length;
   commandBadge(tab, count);
-  setCloseHeld(tab, keepVisible(tab) && (view.sending || (thread && hasWork(thread))), state,
+  setCloseHeld(tab, keepVisible(tab) && (view.sending || (canSettle(owner, thread) && hasWork(thread))), state,
     !view.sending && thread, personal);
   const description = describeThread(tab, state, thread, personal, unread,
     state === "offline" && (owner?.setup ||
@@ -2930,7 +2930,7 @@ function canSettle(owner, thread) {
 // Detaching the provider can kill even an unawaited command. Only the explicit
 // menu action may do that, never a quick close or bulk Clear.
 function canStopOnSettle(thread) {
-  return !thread.backgroundCommands?.length && thread.pendingBackgroundTasks?.length && !blocksSettlement(thread) && !thread.runningSubagentCount && !thread.workState;
+  return thread.pendingBackgroundTasks?.length && !blocksSettlement(thread) && !thread.runningSubagentCount && !thread.workState;
 }
 
 function showCommands(tab) {
@@ -2972,6 +2972,10 @@ function setCloseHeld(tab, held, state, thread, personal) {
       button.setAttribute("tooltiptext", pl ? "Pokaż polecenia w tle" : "Show background commands");
       return;
     }
+    if (thread?.runningSubagentCount || thread?.hasPendingAgents) {
+      button.setAttribute("tooltiptext", pl ? "Agenci nadal pracują" : "Agents are still working");
+      return;
+    }
     if (thread && canStopOnSettle(thread)) {
       const name = (personal && thread.backgroundDescription) || (pl ? "Polecenie" : "A command");
       button.setAttribute("tooltiptext", pl
@@ -2995,12 +2999,12 @@ export function holdClose(tab, options, onSettled) {
   const owner = ownerOf(view);
   const thread = threadFor(view);
   if (view.sending) return true;
-  if (thread?.backgroundCommands?.length) {
+  if (!canSettle(owner, thread)) return false;
+  if (thread.backgroundCommands?.length) {
     showCommands(tab);
     return true;
   }
-  if (thread && hasWork(thread)) return true;
-  if (!canSettle(owner, thread)) return false;
+  if (hasWork(thread)) return true;
   if (view.inspecting) return false;
   if (view.resuming || closing.has(view)) return true;
   // The command can be acknowledged before the shell reports the settlement.

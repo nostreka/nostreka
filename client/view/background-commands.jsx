@@ -27,7 +27,8 @@ function Command({ threadId, item, index, available, refresh }) {
     failed: result.action === "stop"
       ? t("Stop wasn’t confirmed. Refresh to check.", "Nie potwierdzono zatrzymania. Odśwież, żeby sprawdzić.")
       : t("Command unavailable. Refresh to retry.", "Polecenie niedostępne. Odśwież, aby ponowić próbę."),
-    unsupported: t("Can’t stop separately", "Nie można zatrzymać osobno"),
+    unsupported: t("Can’t stop separately. To stop all commands, settle the thread from its desktop tab menu.",
+      "Nie można zatrzymać osobno. Aby zatrzymać wszystkie polecenia, dokończ wątek z menu karty na komputerze."),
     update: t("Update Nostreka AI on this computer to stop commands.", "Aby zatrzymać polecenia, zaktualizuj Nostreka AI na tym komputerze."),
   }[result.status];
   return <div className="command-row row">

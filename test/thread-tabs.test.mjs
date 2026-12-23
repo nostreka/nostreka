@@ -482,7 +482,7 @@ test("background work waits for placement and only opens a helper after Add to C
 
 // Closing, including bulk Clear, must never interrupt a sibling command or lose Undo after both exit.
 test("a completed thread keeps its own commands through close, disconnect and individual stop", async () => {
-  const { api, context, owner, parent } = sidebar();
+  const { api, context, owner, parent, node } = sidebar();
   const thread = owner.threads.get("parent");
   const win = parent.ownerDocument.defaultView;
   const task = taskId => ({ kind: "command", runId: "done", taskId, description: "node --private argument" });
@@ -501,6 +501,7 @@ test("a completed thread keeps its own commands through close, disconnect and in
   parent.ownerDocument.createElementNS = () => ({ remove() { badge = undefined; } });
   const update = tasks => {
     thread.pendingBackgroundTasks = tasks;
+    thread.holdsCompletion = false;
     thread.workState = "";
     thread.backgroundCommands = backgroundCommands(thread);
     api.mark(parent);
@@ -516,9 +517,18 @@ test("a completed thread keeps its own commands through close, disconnect and in
   thread.pendingRuntimeRequest = true;
   assert.equal(api.holdClose(parent, {}), true);
   thread.pendingRuntimeRequest = false;
-  owner.ready = false;
-  assert.equal(api.holdClose(parent, {}), true);
-  owner.ready = true;
+  assert.ok(api.canStopOnSettle(thread), "the menu can still settle unsupported commands");
+  parent.closeButton = node();
+  for (const [object, key, value] of [[owner, "ready", false], [thread, "readOnly", true], [thread, "recipient", true]]) {
+    const previous = object[key];
+    api.mark(parent);
+    object[key] = value;
+    api.mark(parent);
+    assert.equal(api.holdClose(parent, {}), false, key);
+    assert.equal(parent.closeButton.hasAttribute("aria-disabled"), false);
+    assert.equal(badge.textContent, "2 in background");
+    object[key] = previous;
+  }
   const stop = taskId => controlCommand(owner, thread, { action: "stop", runId: "done", taskId, pid: 3 });
   assert.equal((await stop("c")).status, "finished");
   assert.equal((await stop("a")).status, "stopped");
@@ -530,6 +540,12 @@ test("a completed thread keeps its own commands through close, disconnect and in
   update([]);
   assert.equal(badge, undefined);
   assert.equal(other.backgroundCommands.length, 1);
+  thread.runningSubagentCount = 1;
+  api.mark(parent);
+  assert.equal(api.holdClose(parent, {}), true);
+  assert.equal(parent.closeButton.getAttribute("tooltiptext"), "Agents are still working");
+  thread.runningSubagentCount = 0;
+  api.mark(parent);
   win.gBrowser.selectedTab = {};
   parent.id = "parent-tab";
   let undo, restored;

@@ -147,7 +147,7 @@ function summary(thread, host, workState) {
     runningSubagentCount, unread: reply > time(personal?.lastVisitedAt),
     pendingRuntimeRequest: !!pendingRuntimeRequest,
     workState,
-    ...(tasks.length && { holdsCompletion: tasks.some(holdsCompletion) }),
+    ...(tasks.length && { holdsCompletion: tasks.some(holdsCompletion), hasPendingAgents: tasks.some(t => t.kind === "subagent") }),
     backgroundCommands: threadDrivenBy(thread, viewer(host)) && !thread.applicationAgent
       ? backgroundCommands(thread) : undefined,
     pendingBackgroundTasks: tasks.length ? [true] : [],

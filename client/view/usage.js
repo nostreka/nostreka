@@ -177,9 +177,11 @@ function sourceEditor(id, source, save, cancel) {
     const value = { url: url.value.trim(), kind: kind.value, enabled: enabled.checked };
     if (label.value.trim()) value.label = label.value.trim();
     if (clear.checked || key.value) value.managementKey = clear.checked ? "" : key.value;
-    key.value = "";
     submit.disabled = true;
-    try { await save(id ?? crypto.randomUUID(), value); }
+    try {
+      await save(id ?? crypto.randomUUID(), value);
+      key.value = "";
+    }
     catch { error.textContent = t("Couldn’t save this source.", "Nie udało się zapisać źródła."); }
     finally { submit.disabled = false; }
   };

@@ -61,6 +61,9 @@ async function editor(t) {
       append(...items) { this.children.push(...items); },
       replaceChildren(...items) { this.children = items; },
       scrollIntoView() {}, focus() {},
+      querySelectorAll() {
+        return this.children.flatMap(c => c.children ? [...(c.type === "password" ? [c] : []), ...c.querySelectorAll()] : []);
+      },
     };
   }
   globalThis.document = { createElement: element, documentElement: {} };
@@ -75,17 +78,19 @@ async function editor(t) {
 }
 
 // Editing public settings must neither expose a stored secret nor overwrite it with an empty password.
+// A failed save used to throw away the secret the person had just typed.
 test("a saved built-in secret is write-only across settings edits", async t => {
   const { integrations, root, find } = await editor(t);
   const entry = { id: "mail", name: "Mail", source: "builtin", kind: "mail", secrets: { tokenEnv: "set" },
     spaces: ["personal", "past"], tools: {}, status: { state: "connected" }, revision: "a" };
   const fields = [{ name: "tokenEnv", type: "secret", required: true, label: { en: "Token", pl: "Token" } }];
-  let update;
+  let update, offline = false;
   const spaces = [{ id: "work", name: "Project" }, { id: "old", name: "Archive", archived: true },
     { id: "past", name: "Past", archived: true }, { id: "personal", name: "Personal" }];
   integrations(root, { spaces, signal: new AbortController().signal, async call(params) {
     if (params.op === "list") return { entries: [entry], builtins: [{ kind: "mail", fields }] };
     update = params;
+    if (offline) throw new Error("Offline");
     entry.spaces = params.spaces;
   } });
   await setImmediate();
@@ -107,6 +112,11 @@ test("a saved built-in secret is write-only across settings edits", async t => {
   find(spaceChoices(next)[2], "checkbox").checked = false;
   const replacement = find(next, "password");
   replacement.value = "fixture";
+  offline = true;
+  next.onsubmit({ preventDefault() {} });
+  await setImmediate();
+  assert.equal(replacement.value, "fixture");
+  offline = false;
   next.onsubmit({ preventDefault() {} });
   await setImmediate();
   assert.deepEqual(update.spaces, ["personal", "work"]);

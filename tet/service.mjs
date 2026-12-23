@@ -441,7 +441,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       requireWorker();
       return conversation.control(s, action, p, signal);
     }
-    if (p.ref?.source !== "seszat" || lib.spaceOf(p.ref) !== s) fail(403, "Work unavailable in this Space.");
+    if (p.ref?.source !== "seszat" || !lib.canRead(s, p.ref)) fail(403, "Work unavailable in this Space.");
     const { text, files, runId, commandId, lookup, report } = p;
     return modified(await work.call(p.ref.environmentId, action,
       { space: s, threadId: p.ref.threadId, text, files, runId, commandId, lookup, report }, signal));

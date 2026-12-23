@@ -258,7 +258,12 @@ export function createMatters(db, {
   }
   function list(s) {
     return sql.all`SELECT * FROM tet_matters WHERE spaceId=${s} AND status IN ('active','paused')
-      ORDER BY nextCheck`.filter(checkable).map(view);
+      ORDER BY nextCheck`.filter(row => checkable(row) && reachable(row)).map(view);
+  }
+  // A thread the person moved out of sight takes its title and reports along.
+  function reachable({ kind, spaceId, data }) {
+    const work = kind === "job" && JSON.parse(data).work;
+    return !work || jobInSpace(spaceId, work.ref);
   }
   // Reminders and tasks as Watches shows and edits them.
   const reminderView = row => ({ ...view(row), ...taskFields(JSON.parse(row.data)) });
@@ -832,7 +837,9 @@ export function createMatters(db, {
     return serial(id, async () => {
       if (!await allowed(s, origin) || !jobInSpace(s, ref)) fail(403, "Agent thread unavailable.");
       signal.throwIfAborted();
-      let existing = jobRow(s, ref);
+      // Its thread may have moved since Tet took it over.
+      const earlier = get(id);
+      let existing = jobRow(s, ref) ?? (earlier && reachable(earlier) ? earlier : undefined);
       if (existing) {
         const data = JSON.parse(existing.data);
         // Older homes permanently cancelled the matter when stopping an adopted run.

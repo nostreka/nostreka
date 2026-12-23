@@ -365,7 +365,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   async function storeFiles(s, eventId, { work: job, runId, files }, signal) {
     const { environmentId, threadId } = job.ref;
     for (const { fileId, name, mime, size } of files) {
-      if (lib.spaceOf(job.ref) !== s) fail(403, "Job moved.");
+      if (!lib.canRead(s, job.ref)) fail(403, "Job moved.");
       const target = { threadId, messageId: job.messageId, runId, fileId };
       const file = environmentId === home.environmentId
         ? await workFile(home, target, signal)
@@ -742,13 +742,13 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
 
   // The matter's current run with every run after the one named by after, or the run named by runId.
   async function jobResult(s, { ref, messageId }, signal, { runId, after, inputsOnly } = {}) {
-    if (lib.spaceOf(ref) !== s) fail(403, "Job moved.");
+    if (!lib.canRead(s, ref)) fail(403, "Job moved.");
     if (home.tetOnly && ref.environmentId === home.environmentId) fail(403, "This home serves Tet only.");
     const target = { threadId: ref.threadId, messageId, inputsOnly, ...(runId && { runId }), ...(after && { after }) };
     const result = ref.environmentId === home.environmentId
       ? await workResult(home, target, signal)
       : await work.call(ref.environmentId, "result", { space: s, ...target }, signal);
-    if (lib.spaceOf(ref) !== s) fail(403, "Job moved.");
+    if (!lib.canRead(s, ref)) fail(403, "Job moved.");
     return result;
   }
 

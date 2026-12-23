@@ -98,8 +98,14 @@ test("a thread Tet looks after keeps its Space and its matter", async () => {
   const hidden = lib.createSpace({ name: "Hidden", visibleToOthers: false });
   for (const [to, reachable] of [["personal", true], [hidden.id, false], [home.id, true]]) {
     lib.move(thread("plan"), to, { commit: true });
-    if (reachable) assert.equal(matters.read("kata-shop", id).id, id);
-    else assert.throws(() => matters.read("kata-shop", id), { status: 404 });
+    assert.deepEqual(matters.list("kata-shop").map(matter => matter.id), reachable ? [id] : []);
+    if (reachable) {
+      assert.equal(matters.read("kata-shop", id).id, id);
+      assert.equal((await adopt(thread("plan"))).id, id);
+    } else {
+      assert.throws(() => matters.read("kata-shop", id), { status: 404 });
+      await assert.rejects(adopt(thread("plan")), { status: 409 });
+    }
   }
   // The archived part of a conversation goes wherever the live part goes.
   const archived = { source: "backup", environmentId: "work", threadId: "before" };

@@ -6,19 +6,17 @@ import { setTimeout as delay } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import * as exchanges from "../build/seszat/web/page/exchange.js";
 
-// Detects a tab switch or a dropped control socket tearing down the open conversation,
-// and a withdrawal that no longer reaches a hidden tab.
-test("an open conversation survives hiding the tab and losing control, but not a withdrawal", { timeout: 10_000 }, async t => {
+// A portal page over fake channels. `reply(host, action, data)` is what each computer answers.
+function portalPage(t, { routes, names = new Map(), reply }) {
   const window = new EventTarget();
   t.after(() => window.dispatchEvent(new Event("pagehide")));
   const document = Object.assign(new EventTarget(), { hidden: false });
-  const show = visible => { document.hidden = !visible; document.dispatchEvent(new Event("visibilitychange")); };
-  const channels = [], gates = [], controls = [];
-  let resets = 0, checks = 0, view = null, attach = Promise.resolve();
-  const route = { id: "grant", host: "mac", service: "host", web: true, mode: "control" };
-  const client = { id: "browser", unlocked: true, attach() {}, routes: async () => [{ ...route }],
-    async status() { checks++; return {}; } };
-  function connectRoute(_, options) {
+  const page = { channels: [], gates: [], controls: [], resets: 0, checks: 0, view: null, attach: Promise.resolve(),
+    show(visible) { document.hidden = !visible; document.dispatchEvent(new Event("visibilitychange")); } };
+  const { channels } = page;
+  const client = { id: "browser", unlocked: true, attach() {}, routes: async () => routes.map(route => ({ ...route })),
+    async status() { page.checks++; return {}; } };
+  function connectRoute({ host }, options) {
     const channel = { binary: true, active: true, relayOnly() {}, recordUse() {},
       stop(code) {
         if (!channel.active) return;
@@ -27,21 +25,19 @@ test("an open conversation survives hiding the tab and losing control, but not a
         options.onclose(code, "offline");
       },
       close: () => channel.stop(4000),
-      async send({ request, action }) {
+      async send({ request, action, data }) {
         await delay(1);
-        channel.onmessage({ request, status: 200, value: action === "navigation" ?
-          { environments: [{ environmentId: "env", ready: true }], threads: [] } :
-          { id: "host-view", version: 1, state: { environmentId: "env", threadId: "thread" } } });
+        channel.onmessage({ request, status: 200, value: reply(host, action, data) });
       } };
     channels.push(channel);
     setTimeout(() => options.onopen(channel), 1);
     return channel;
   }
   async function attachControl(origin, info, { onlost }) {
-    await attach;
+    await page.attach;
     const control = { close() { for (const c of channels) c.stop(4000); }, subscribe() {},
       lose(code) { control.close(); onlost(code, control); } };
-    controls.push(control);
+    page.controls.push(control);
     return control;
   }
   const source = readFileSync(new URL("../build/seszat/web/page/portal.js", import.meta.url), "utf8");
@@ -49,44 +45,83 @@ test("an open conversation survives hiding the tab and losing control, but not a
     "\nconnectPortal", { ...exchanges, connectRoute, attachControl, document, window, crypto, AbortController, AbortSignal,
     BroadcastChannel: class { close() {} }, isSecureContext: true, location: {}, setTimeout, clearTimeout, setInterval, clearInterval,
     localStorage: { getItem() {} }, forgetDevice() {}, t: en => en, button() {},
-    device: async () => ({ client, names: new Map() }) });
+    device: async () => ({ client, names }) });
   const opened = Promise.withResolvers();
-  const portal = connectPortal({ gate: title => gates.push(title), resetView() { resets++; view = null; }, renderNav() {},
-    guidanceChanged() {}, forget() {}, pause() {}, active: () => view, restore: () => ({}),
+  const portal = page.portal = connectPortal({ gate: title => page.gates.push(title),
+    resetView() { page.resets++; page.view = null; }, renderNav() {},
+    guidanceChanged() {}, forget() {}, pause() {}, active: () => page.view, restore: () => ({}),
     async open(route) {
       const next = { ...route, environmentId: "env", threadId: "thread", mode: "thread" };
       portal.target(next);
       const { value } = await portal.post("open", next);
-      view = { route: next, id: value.id };
+      page.view = { route: next, id: value.id };
       opened.resolve();
     } });
-  await portal.start();
-  await opened.promise;
+  page.start = async () => { await portal.start(); await opened.promise; };
+  return page;
+}
+
+const hostRoute = host => ({ id: "grant-" + host, host, service: "host", web: true, mode: "control" });
+
+// Detects a tab switch or a dropped control socket tearing down the open conversation,
+// and a withdrawal that no longer reaches a hidden tab.
+test("an open conversation survives hiding the tab and losing control, but not a withdrawal", { timeout: 10_000 }, async t => {
+  const page = portalPage(t, { routes: [hostRoute("mac")], reply: (_, action) => action === "navigation" ?
+    { environments: [{ environmentId: "env", ready: true }], threads: [] } :
+    { id: "host-view", version: 1, state: { environmentId: "env", threadId: "thread" } } });
+  const { channels, controls, gates, portal, show } = page;
+  await page.start();
   assert.deepEqual([...new Set(gates)], ["Connecting…"]);
 
-  const before = { resets, channels: channels.length, checks };
+  const before = { resets: page.resets, channels: channels.length, checks: page.checks };
   show(false);
   show(true);
   await delay(20);
-  assert.deepEqual({ resets, channels: channels.length }, { resets: before.resets, channels: before.channels });
+  assert.deepEqual({ resets: page.resets, channels: channels.length }, { resets: before.resets, channels: before.channels });
   assert.equal(channels.at(-1).active, true);
-  assert.ok(checks > before.checks, "coming back checks the grants");
+  assert.ok(page.checks > before.checks, "coming back checks the grants");
 
   // Requests made while the control socket is away wait for the next one.
   const back = Promise.withResolvers();
-  attach = back.promise;
+  page.attach = back.promise;
   controls.at(-1).lose(4000);
-  await assert.rejects(portal.post("poll", { id: view.id }), { status: 410 });
-  const reopened = portal.post("open", { ...view.route });
+  await assert.rejects(portal.post("poll", { id: page.view.id }), { status: 410 });
+  const reopened = portal.post("open", { ...page.view.route });
   await delay(20);
-  assert.equal(resets, before.resets);
+  assert.equal(page.resets, before.resets);
   back.resolve();
-  view = { route: view.route, id: (await reopened).value.id };
+  page.view = { route: page.view.route, id: (await reopened).value.id };
   assert.equal(controls.length, 2);
-  assert.equal(resets, before.resets);
+  assert.equal(page.resets, before.resets);
 
   show(false);
   controls.at(-1).lose(4003);
-  assert.equal(view, null);
+  assert.equal(page.view, null);
   assert.equal(gates.at(-1), "Access ended");
+});
+
+// Catches a computer that the portal calls by the name from its pairing instead of the one in Fleet.
+test("the portal calls every computer by its Fleet name", { timeout: 10_000 }, async t => {
+  const machines = () => [{ environmentId: "nas-env", label: "Athena-Seszat" }, { environmentId: "stranger", label: "Zeus" }];
+  const page = portalPage(t, { routes: [hostRoute("mac"), hostRoute("nas")],
+    names: new Map([["mac", "Hephaistos"], ["nas", "Athena"]]),
+    reply(host, action) {
+      if (action === "navigation") return { threads: [], environments: [host === "mac" ?
+        { environmentId: "env", name: "Hephaistos-Seszat", ready: true } : { environmentId: "nas-env", name: "Athena-Seszat", ready: true }] };
+      if (action === "call") return { kind: "handoff", machines: machines() };
+      return { id: "host-view", version: 1, state: { environmentId: "env", threadId: "thread", host: "Hephaistos-Seszat",
+        handoff: { state: "departed", ...machines()[0] }, requests: [{ id: "move", machines: machines() }, { id: "question" }],
+        matters: [{ id: "m", thread: { environmentId: "nas-env" }, adopted: { agent: "Codex", host: "Athena-Seszat" } }] } };
+    } });
+  const { portal } = page;
+  await page.start();
+  while (portal.navigation().environments.length < 2) await delay(5);
+  assert.deepEqual(Array.from(portal.navigation().environments, row => row.name).sort(), ["Athena", "Hephaistos"]);
+  const { value } = await portal.post("open", { ...page.view.route });
+  const { host, handoff, requests, matters } = value.state;
+  assert.deepEqual([host, handoff.label, matters[0].adopted.host], ["Hephaistos", "Athena", "Athena"]);
+  // A computer outside this browser's grants keeps the name it was given.
+  assert.deepEqual(Array.from(requests[0].machines, row => row.label), ["Athena", "Zeus"]);
+  const options = await portal.post("call", { id: value.id, method: "handoffOptions", params: {} });
+  assert.deepEqual(Array.from(options.value.machines, row => row.label), ["Athena", "Zeus"]);
 });

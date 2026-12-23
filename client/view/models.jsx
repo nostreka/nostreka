@@ -77,7 +77,7 @@ function AutoModels({ state, tier, selectTier, choose, more, dismiss }) {
       const autoWinner = row === winner && !threadId;
       const selected = row.available && currentModel?.id === row.id && currentModel.effort === row.effort;
       const hint = row.limited || !row.available
-        ? (row.limited ? t("Limit reached", "Wyczerpany limit") : t("Unavailable", "Niedostępny")) +
+        ? (row.limited ? t("Limit reached", "Limit osiągnięty") : t("Unavailable", "Niedostępny")) +
           (row.resetsAt ? t(" · Resets ", " · Odnowienie ") + date(row.resetsAt) : "")
         : row.reserve && t("Session limit nearly reached", "Kończy się limit sesji");
       return <button key={row.id} className="model-row" disabled={!row.available} aria-pressed={selected}
@@ -438,7 +438,7 @@ function Picker({ state, start, show, choose, dismiss }) {
     }
   }
   return <section className={"model-list " + (details ? "full" : "quick")} role="dialog" tabIndex={-1}
-    aria-label={!details ? t("Choose mode", "Wybierz tryb") : settings ? t("Chat modes", "Tryby czatu") : t("Choose model", "Wybierz model")} ref={box} onKeyDown={keydown}>
+    aria-label={!details ? t("Choose mode", "Wybierz tryb") : settings ? t("Modes", "Tryby") : t("Choose model", "Wybierz model")} ref={box} onKeyDown={keydown}>
     {!details && tier ? <AutoModels state={state} tier={tier} selectTier={selectTier} choose={choose}
       more={() => show("model")} dismiss={dismiss} /> :
       !details ? <ChatModes state={state} choose={choose} more={() => show("model")} /> : settings ? <ModeSettings state={state} choose={choose} /> :

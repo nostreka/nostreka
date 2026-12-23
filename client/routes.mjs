@@ -22,7 +22,7 @@ function identity({ host, tet }) {
 }
 
 function match(condition) {
-  if (!condition) fail(403, "The approved connections do not match this profile. Check every host and Tet home.");
+  if (!condition) fail(403, "The approved connections do not match this profile. Check every computer and Tet home.");
 }
 
 async function verify({ host, tet }, signal) {
@@ -58,7 +58,7 @@ export async function checkRoutes(config, list, directory) {
       match(route.side === "device" && ["host", "tet"].includes(route.service));
       const ready = Promise.withResolvers();
       const channel = connectRoute(route, { control, Peer: null, onopen: ready.resolve,
-        onclose: () => ready.reject(Object.assign(new Error("A required host is offline."), { status: 503 })) });
+        onclose: () => ready.reject(Object.assign(new Error("A required computer is offline."), { status: 503 })) });
       channels.push(channel);
       const service = await remote(await ready.promise);
       const { host, tet } = service;
@@ -118,7 +118,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     clearTimeout(service.idle);
     try {
       await acquire();
-      if (services.get(service.id) !== service) fail(503, "Reconnect to the selected host.");
+      if (services.get(service.id) !== service) fail(503, "Reconnect to the selected computer.");
       return await run();
     } finally { service.users--; idle(service); }
   }
@@ -142,6 +142,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       // Each new channel says again whether its home accepts edits. Locking Fleet ends them at once.
       get guidance() { return service.tet.guidance && fleet.has(service.id); },
       transport: () => routeTransport(service),
+      computer: () => pool.computerName(service.id),
       async request(call, signal) {
         signal.throwIfAborted();
         if (call.method !== "changes") return use(service, () => service.tet.request(call, signal));
@@ -173,13 +174,14 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     }
     return { mode: "offline", relayLimited: limited, retryAt: limited ? retryAt : null };
   }
+  const computer = service => pool.computerName(service.id, service.name);
   function storageHandle(service) {
     const run = fn => service.lazy
       ? use(service, () => {
-        if (!service.storageClient) fail(503, `${service.name || service.hostId} is offline`);
+        if (!service.storageClient) fail(503, `${computer(service)} is offline`);
         return fn(service.storageClient);
       })
-      : (service.storageClient ? fn(service.storageClient) : Promise.reject(Object.assign(new Error(`${service.name || service.hostId} is offline`), { status: 503 })));
+      : (service.storageClient ? fn(service.storageClient) : Promise.reject(Object.assign(new Error(`${computer(service)} is offline`), { status: 503 })));
     // Keep a lazy route held in use for the full lifetime of a streamed download,
     // releasing only when the stream completes, errors, or is cancelled.
     async function readStream(space, path, opts) {
@@ -196,7 +198,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       try {
         await update.acquire(service.id);
         if (services.get(service.id) !== service || !service.storageClient) {
-          fail(503, `${service.name || service.hostId} is offline`);
+          fail(503, `${computer(service)} is offline`);
         }
         const opened = await service.storageClient.readStream(space, path, opts);
         const reader = opened.stream.getReader();
@@ -230,7 +232,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     }
     return {
       hostId: service.hostId,
-      get name() { return service.name; },
+      get name() { return computer(service); },
       get roots() { return service.roots; },
       get limits() { return service.limits; },
       transport: () => storageTransport(service),
@@ -380,9 +382,9 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
         if (error?.reason === "relay_limited" && error.retryAt) entry.retryAt = error.retryAt;
         if (removed) {
           services.delete(route.id);
-          app.setStorageHost?.(entry.hostId, null, { revoked: true, name: entry.name });
+          app.setStorageHost?.(entry.hostId, null, { revoked: true, name: computer(entry) });
         } else {
-          app.suspendStorageHost?.(entry.hostId, { name: entry.name, retryAt: entry.retryAt });
+          app.suspendStorageHost?.(entry.hostId, { name: computer(entry), retryAt: entry.retryAt });
         }
       }
       return;

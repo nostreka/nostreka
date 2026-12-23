@@ -192,8 +192,8 @@ export function mcpServers(root, { call, authorize, openIntegrations, signal }) 
     const key = JSON.stringify([instanceId, name, definedBy, failure.projectId]);
     const row = el("div", "mcp-problem", el("p", "warning", signIn ?
       t(provider + " needs a sign-in. There isn’t one yet, or it expired.", provider + " wymaga logowania. Jeszcze go nie było albo wygasło.") :
-      definedBy === "settings" ? t(provider + " couldn’t start it. Check the fields under Edit, then start a new conversation.",
-        provider + " nie może go uruchomić. Sprawdź pola w edycji, a potem zacznij nową rozmowę.") :
+      definedBy === "settings" ? t(provider + " couldn’t start it. Check the fields under Edit, then start a new thread.",
+        provider + " nie może go uruchomić. Sprawdź pola w edycji, a potem zacznij nowy wątek.") :
         t(provider + " couldn’t start it. Check its configuration on the selected computer.",
           provider + " nie może go uruchomić. Sprawdź jego konfigurację na wybranym komputerze.")));
     if (signingIn?.key === key) row.append(signingIn.box);
@@ -253,8 +253,8 @@ export function mcpServers(root, { call, authorize, openIntegrations, signal }) 
     } catch {
       if (active.aborted) return;
       close();
-      say(t("Couldn’t sign in. The conversation that reported this may have ended. Send a message in a conversation with that agent, check again and sign in.",
-        "Nie udało się zalogować. Rozmowa, która to zgłosiła, mogła się zakończyć. Napisz w rozmowie z tym agentem, sprawdź ponownie i zaloguj się."), true);
+      say(t("Couldn’t sign in. The thread that reported this may have ended. Send a message in a thread with that agent, check again and sign in.",
+        "Nie udało się zalogować. Wątek, który to zgłosił, mógł się zakończyć. Napisz w wątku z tym agentem, sprawdź ponownie i zaloguj się."), true);
     }
   }
 

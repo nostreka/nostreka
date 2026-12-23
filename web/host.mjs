@@ -240,7 +240,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       fail(401, "Access ended.");
     }
     if (pool.hosts.get(v.state?.environmentId)?.denied) close(v);
-    if (!views.has(v.id)) fail(410, "Reopen this conversation.");
+    if (!views.has(v.id)) fail(410, "Reopen this thread.");
   }
   function setState(v, state) {
     if (v.pagesOnly) {
@@ -271,16 +271,16 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     if (!authorized(client)) fail(401, "Access ended.");
     if (homeOnly && (threadId || parentThreadId || projectId || (environmentId && environmentId !== primary) ||
         (mode === "thread" && !["chatgpt", "backup"].includes(originRef?.source)) || (["spaces", "space"].includes(mode) && originRef) ||
-        (mode === "tet" && originRef && originRef.source !== "tet"))) fail(403, "Host access is unavailable.");
+        (mode === "tet" && originRef && originRef.source !== "tet"))) fail(403, "Access to this computer is unavailable.");
     if (mode !== "thread" || originRef) environmentId = primary;
     environmentId ??= primary;
     const host = pool.hosts.get(environmentId);
-    if (!homeOnly && (!host || host.denied)) fail(403, "Host access ended.");
-    if (!host?.ready && (threadId || projectId)) fail(503, "This host is offline.");
+    if (!homeOnly && (!host || host.denied)) fail(403, "Access to this computer ended.");
+    if (!host?.ready && (threadId || projectId)) fail(503, "This computer is offline.");
     if (!["thread", "tet", "spaces", "space"].includes(mode) ||
         (threadId && !host.threads.has(threadId)) ||
         (projectId && !host.projects.some(p => p.id === projectId && !p.archivedAt)) ||
-        (originRef && !["tet", "chatgpt", "backup"].includes(originRef.source))) fail(404, "Conversation unavailable.");
+        (originRef && !["tet", "chatgpt", "backup"].includes(originRef.source))) fail(404, "Thread unavailable.");
     if (mode === "thread" && threadId) {
       if (environmentId === catalog?.contact?.environmentId && threadId === catalog.contact.threadId) {
         mode = "tet";
@@ -334,25 +334,25 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
   // Only the encrypted, single-host channel calls this. Keep it out of request()
   // so the HTTP listener and conversation actions cannot select a host.
   async function hostLoad(client, signal) {
-    if (tet || hosts.length !== 1 || !authorized(client)) fail(403, "Host access unavailable.");
+    if (tet || hosts.length !== 1 || !authorized(client)) fail(403, "Access to this computer is unavailable.");
     const host = pool.hosts.get(primary);
     if (!host?.ready || !granted(host)) return null;
     const access = AbortSignal.any([signal, host.controller.signal]);
     const sample = await readHostLoad(host.client, access);
-    if (!authorized(client) || !granted(host)) fail(403, "Host access ended.");
+    if (!authorized(client) || !granted(host)) fail(403, "Access to this computer ended.");
     return sample;
   }
   async function usageLimits(client, signal) {
-    if (homeOnly || !authorized(client)) fail(403, "Host access unavailable.");
+    if (homeOnly || !authorized(client)) fail(403, "Access to this computer is unavailable.");
     const result = await readLimits(pool.hosts, signal);
     signal.throwIfAborted();
-    if (!authorized(client)) fail(403, "Host access ended.");
+    if (!authorized(client)) fail(403, "Access to this computer ended.");
     return result;
   }
   async function tasks(client, { environmentId = primary, ...params }, signal) {
-    if (homeOnly || !authorized(client)) fail(403, "Host access unavailable.");
+    if (homeOnly || !authorized(client)) fail(403, "Access to this computer is unavailable.");
     const result = await scheduledTasks(online(pool.hosts, environmentId), params, signal);
-    if (!authorized(client)) fail(403, "Host access ended.");
+    if (!authorized(client)) fail(403, "Access to this computer ended.");
     return result;
   }
   async function request(client, action, data, signal, transfer) {
@@ -361,7 +361,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     if (action === "search" || action === "resolve") {
       if (!authorized(client)) fail(401, "Access ended.");
       if (id !== undefined) {
-        if (!v || v.client.id !== client.id) fail(410, "Reopen this conversation.");
+        if (!v || v.client.id !== client.id) fail(410, "Reopen this thread.");
         check(v);
       }
       const result = action === "resolve" ? await app.resolveConversation(data) :
@@ -371,7 +371,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       if (!authorized(client)) fail(401, "Access ended.");
       return result;
     }
-    if (!v || v.client.id !== client.id) fail(410, "Reopen this conversation.");
+    if (!v || v.client.id !== client.id) fail(410, "Reopen this thread.");
     check(v);
     v.touched = Date.now();
     if (action === "close") return close(v);
@@ -405,7 +405,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       fail(403, "Only job pages are available.");
     if (method === "prepareSend" || method === "sendOutcome") {
       if (homeOnly && (mode !== "tet" || params.method === "startWork" || (method === "sendOutcome" && params.kind !== "tet"))) {
-        fail(403, "Host access is unavailable.");
+        fail(403, "Access to this computer is unavailable.");
       }
       // The native host re-encodes messages with sorted keys, so the order of fields must not matter.
       const scope = pending => createHash("sha256").update(JSON.stringify([client.id, host?.person?.subject,
@@ -423,7 +423,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       return result;
     }
     if (homeOnly && (["project", "startWork", "steerWork", "stopWork"].includes(method) ||
-        (mode !== "tet" && ["send", "askMemory", "respond"].includes(method)))) fail(403, "Host access is unavailable.");
+        (mode !== "tet" && ["send", "askMemory", "respond"].includes(method)))) fail(403, "Access to this computer is unavailable.");
     switch (method) {
       case "feedback": {
         if (!host?.ready || readOnly || params.version !== v.version) fail(409, "Check the preview again.");
@@ -438,7 +438,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
         if (!host?.ready || mode !== "thread" || v.state.parentThreadId || readOnly || v.state.running ||
             (threadId && (!row || busy(row) || row.settledAt || row.archivedAt || row.worktreePath)) ||
             (projectId !== null && !host.projects.some(p => p.id === projectId && !p.archivedAt))) {
-          fail(409, "Cannot change the project in this conversation.");
+          fail(409, "Cannot change the project in this thread.");
         }
         if (!threadId) return app.update({ id, projectId });
         const target = projectId ? { type: "project", projectId } : { type: "scratch" };

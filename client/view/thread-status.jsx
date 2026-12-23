@@ -33,7 +33,7 @@ function Limit({ limit, disabled }) {
   const asleep = snoozed && !passed;
   return <div className="thread-notice row wrap" role="status">
     <Hourglass aria-hidden="true" />
-    <span className="grow">{t("Usage limit reached. ", "Limit wykorzystany. ")}{
+    <span className="grow">{t("Limit reached. ", "Limit osiągnięty. ")}{
       resumesAt ? due ? t("Resuming…", "Wznawiam…") : t("Resumes ", "Wznowienie: ") + when(resumesAt) :
         (passed ? t("Renewed ", "Odnowił się: ") : t("Renews ", "Odnowi się: ")) + when(resetAt)}</span>
     <span className="row"><button className="accent" disabled={disabled} onClick={change({ autoResume: !resumesAt })}>

@@ -61,13 +61,13 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
   const source = { "group-chat": "ChatGPT group chat", page: "ChatGPT page", library: "ChatGPT library" }[recordKind];
   const subtitle = lost ? connectionText(state) : tet ? state.loading && !state.quiet ? t("Connecting…", "Łączenie…") :
     state.requests.length ? t("Waiting for you", "Czeka na Ciebie") :
-    state.running ? t("Working…", "Pracuję…") : t("Online", "Dostępny") : [source || host,
+    state.running ? t("Working…", "Pracuję…") : t("Available", "Dostępny") : [source || host,
     details && state.readOnly && state.model,
     state.archived && t("Archived", "Archiwum")].filter(Boolean).join(" · ");
   const space = !tet && state.libraryAvailable && state.spaces.filter(s => !s.archived).length > 1 && currentSpace(state);
   const busy = state.running || state.requests.length > 0;
   const attention = state.threadTabs?.some(tab => tab.attention) &&
-    <span className="tab-attention" aria-label={t("Needs attention", "Wymaga uwagi")} />;
+    <span className="tab-attention" aria-label={t("Waiting for you", "Czeka na Ciebie")} />;
   // The popup has no room for every control beside its title. The menu keeps the less frequent ones.
   const more = tetPopover ? [
     !preview && toggle && { label: t("Preview", "Podgląd"), symbol: "preview", action: toggle },
@@ -104,7 +104,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
           </select>
         </label> : null}
         {(!chooseHost || lost) && <span className="truncate" title={subtitle} role={lost ? "status" : undefined}>{subtitle}</span>}
-        {!lost && space && <button title={space.name + (state.threadId ? t(" · Move to…", " · Przenieś do…") : t(" · Choose Space", " · Wybierz przestrzeń"))}
+        {!lost && space && <button title={space.name + (state.threadId ? t(" · Move to…", " · Przenieś do…") : t(" · Choose Space", " · Wybierz Space"))}
           disabled={offline || !!state.parentThreadId || state.readOnly || (!!state.threadId && busy)}
           onClick={e => run(e.currentTarget, () => chooseSpace(state))}>
           <Layers /><span className="truncate">{space.name}</span>
@@ -133,7 +133,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
       </button>}
       {state.inspectable && <ProResults state={state} links={links} details={details} />}
       {toggle && !tetPopover && <button className="view-preview" onClick={toggle} aria-label={t("Preview", "Podgląd")}><Eye /><span>{t("Preview", "Podgląd")}</span></button>}
-      {canDetail && <div className="views" role="group" aria-label={t("Conversation view", "Widok rozmowy")}>
+      {canDetail && <div className="views" role="group" aria-label={t("Thread view", "Widok wątku")}>
         <button aria-pressed={!details} title={chat} onClick={() => select(false)}>
           <MessageSquare /><span>{chat}</span></button>
         <button aria-pressed={details} title="Pro" onClick={() => select(true)}>
@@ -147,7 +147,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
       composer.current?.flushDraft();
       return request("shrinkTet");
     }} />}
-    <Tool icon={Ellipsis} label={t("Conversation actions", "Opcje rozmowy")} action={() => menu(state, focus, more)}>
+    <Tool icon={Ellipsis} label={tet ? t("Conversation options", "Opcje rozmowy") : t("Thread options", "Opcje wątku")} action={() => menu(state, focus, more)}>
       {tetPopover && attention}</Tool>
     {tetPopover && <Tool icon={X} label={t("Close Tet", "Zamknij Teta")} action={() => request("dismiss")} />}
   </header>;
@@ -177,7 +177,7 @@ function Status({ state, isDocument, focus, live }) {
         requests.some(r => !r.childId) || live ? null :
           running ? <p className="working truncate">{label}</p> :
             state.backgroundWork && !state.backgroundCommands?.length && !error ? <p className="muted truncate" title={state.backgroundWork.description}>
-              {t("Running in the background", "Działa w tle")}{state.backgroundWork.description && `: ${state.backgroundWork.description}`}</p> :
+              {t("In the background", "W tle")}{state.backgroundWork.description && `: ${state.backgroundWork.description}`}</p> :
             !state.loading && !error && !state.limit && state.modelRequired && state.modelOptions && !model?.available ? <p className="warning">
               {model ? t("The selected model is unavailable.", "Wybrany model jest niedostępny.") :
                 state.modelOptions?.length ? t("Choose a model.", "Wybierz model.") :
@@ -220,7 +220,8 @@ function tabLinks(state, open, current) {
         const tab = current.current.threadTabs?.find(t => t.kind === "agent" && t.childId === ref.threadId);
         if (tab) return open(tab, { beside: true });
       }
-      throw new Error(t("Open this link from the conversation.", "Otwórz ten link z rozmowy."));
+      throw new Error(state.mode === "tet" ? t("Open this link from the conversation.", "Otwórz ten link z rozmowy.") :
+        t("Open this link from the thread.", "Otwórz ten link z wątku."));
     },
     openPreview: state.threadTabs && (tabId => {
       const tab = current.current.threadTabs?.find(t => t.kind === "preview" && t.tabId === tabId);
@@ -660,15 +661,15 @@ function Conversation({ ref, state }) {
         <div className="workspace-area" inert={helpersOpen}>
           <div className="timeline" inert={!!preview} aria-hidden={!!preview}>
             <div className="scroll" ref={scroll} onScroll={scrolled} tabIndex={0} role="region"
-              aria-label={isDocument ? t("Document", "Dokument") : t("Conversation", "Rozmowa")}>
+              aria-label={isDocument ? t("Document", "Dokument") : tet ? t("Conversation with Tet", "Rozmowa z Tetem") : t("Thread", "Wątek")}>
               <div className="column">
                 {state.hasOlder && <button className="older" disabled={offline}
                   onClick={e => run(e.currentTarget, () => request("older"))}>{t("Load earlier messages", "Pokaż wcześniejsze wiadomości")}</button>}
                 <MessagesTimeline rows={rows} state={state} open={open} toggle={toggle} flags={flags} links={links}
                   team={canInspect ? openTeam : null} plan={state.workspace?.plan} signature={signature} focusId={state.focusId} news={news} />
-                {empty && <div className="empty" role="status">{state.loading ? t("Loading conversation…", "Wczytywanie rozmowy…") :
+                {empty && <div className="empty" role="status">{state.loading ? tet ? t("Loading conversation…", "Wczytywanie rozmowy…") : t("Loading thread…", "Wczytywanie wątku…") :
                   isDocument ? t("Empty document", "Pusty dokument") : readOnly ? t("No messages available.", "Brak dostępnych wiadomości.") :
-                  tet ? t("What’s on your mind?", "O czym myślisz?") : t("Send a message to start the conversation.", "Napisz wiadomość, żeby rozpocząć rozmowę.")}</div>}
+                  tet ? t("What’s on your mind?", "O czym myślisz?") : t("Send a message to start the thread.", "Napisz wiadomość, żeby rozpocząć wątek.")}</div>}
                 {updates && <div className="updates">
                   {!tet && <PartialJobs partial={state.jobsPartial} />}
                   <Record identity={JSON.stringify([state.jobs, state.notifications, offline])}

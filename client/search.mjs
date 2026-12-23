@@ -75,7 +75,7 @@ export function threadsFirst(hits) {
 export async function searchThreads(host, threadIds, query) {
   if (!threadIds.length) return [];
   if (!host.ready || !host.config?.environment.capabilities.scopedThreadSearch) {
-    fail(503, "Scoped conversation search is unavailable.");
+    fail(503, "Thread search is unavailable in this Space.");
   }
   const allowed = new Set(threadIds);
   const { matches: rows } = await host.client.threads.search({ query: searchTerms(query).join(" "), threadIds, limit: 50 });

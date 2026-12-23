@@ -327,13 +327,22 @@ A management grant lets that browser see usage history, configure providers and 
 
 The encrypted `manage` channel accepts `{ id, method, input }` and replies with `{ id, value }` or `{ id, error: true }`. Ask for `capabilities` with empty input to get `methods` and `settingsKeys`. Older hosts reject that request. They still handle Providers. Update Nostreka AI on the selected computer for newer operations. For local browsers, `session --attach --manage` retains the two original provider scopes. New browsers request `--manage-settings` through the installed host.
 
-- `getHostSettings` and `setHostSettings` read or change only `autoUpdateProviders`, `defaultRuntimeMode`, `autoResumeLimitedThreads`, `idleCompaction`, `promptSuggestionsEnabled`, `storageCleanup`, `usageLimitSources` and `mcpServers`. Send the changed fields directly as input. Retention fields are `worktreeAfterDays`, `browserArtifactsAfterDays` and `logsAfterDays`.
+- `getHostSettings` and `setHostSettings` read or change only `autoUpdateProviders`, `defaultRuntimeMode`, `autoResumeLimitedThreads`, `idleCompaction`, `promptSuggestionsEnabled`, `storageCleanup`, `usageLimitSources` and `mcpServers`. `getHostSettings` also returns read-only `worktreeRules`. Send the changed fields directly as input. Retention fields are `worktreeAfterDays`, `browserArtifactsAfterDays` and `logsAfterDays`.
 - Sources and MCP servers are keyed by ID and name respectively. Send a complete entry to replace it or `null` to remove it. Source keys are write-only. Read `managementKeySet`, omit `managementKey` to keep the key at the same address, or send an empty string to clear it. Sensitive MCP variables and OAuth client secrets return an empty value and `valueRedacted`. Send the redacted field back unchanged to keep it.
 - `getUsageLimits` reads provider and source snapshots. `server.getUsageSummary` reads history. `setProviderUsageAccess` records permission and `provider.consumeResetCredit` accepts only Codex accounts.
 - `listProviders` reports versions, setup, update progress and MCP startup failures. `setProviderEnabled` and `provider.auth.*` keep their existing protocol, including `{ state }` sign-in events. Use `provider.install.start`, `provider.install.status`, `provider.install.cancel` and `server.updateProvider` for CLI maintenance.
 - `createProviderInstance` takes a display name and driver (`codex`, `claudeAgent` or `acpRegistry`, with `agentId` for registry agents) and returns `{ instanceId }`. Use `renameProviderInstance`, `listProviderThreads` and `removeProviderInstance` for existing accounts. Default and application-only instances cannot be removed. Registry methods are `server.searchAcpRegistry`, `server.prepareAcpRegistryAgent` and `server.acceptAcpRegistryUrlAuth`.
 - `tools.agentMcpServers` discovers agent configuration. `provider.mcpSignIn.start` and `provider.mcpSignIn.complete` use the thread and provider session from a startup failure.
-- `server.getStorageCleanupReport` and `server.getDatabaseStorage` return the latest snapshots. `server.runStorageCleanup` runs the configured cleanup. Database repair requires separate maintenance access.
+- `server.getStorageCleanupReport` and `server.getDatabaseStorage` return the latest snapshots. Database repair requires separate maintenance access.
+- `server.previewStorageCleanup` lists what a cleanup would remove and changes nothing. It can take a few minutes and needs Seszat 1.2.50, so `capabilities` lists it only where it works. A new preview replaces a running one. `server.runStorageCleanup` cleans up. Both accept `storageCleanup` with the retention fields. A run saves them.
+
+### Choose thread defaults and clean up storage
+
+Open **Settings → Threads & storage** in the desktop browser and choose a computer. Set the permissions for new threads, whether a thread resumes when a limit renews, and whether agents compact idle threads and suggest the next message. Existing threads keep their permissions.
+
+Enter after how many days worktrees, browser artifacts and logs are removed. Leave a field empty to keep everything. Saving starts a cleanup right away, and it then runs every hour. **Clean up now** first lists what would go and waits for you to confirm.
+
+A worktree with uncommitted changes, or commits that are on no branch, is never removed. Commits stay on their branch in the repository. Files ignored by Git are removed with the worktree. Worktree rules added by hand to the host's settings file still apply, and the page says when there are any.
 
 ### Give agents MCP servers
 

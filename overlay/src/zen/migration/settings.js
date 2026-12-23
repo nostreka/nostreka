@@ -58,6 +58,7 @@ function icon(kind) {
     guidance: "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",
     mcp: "M3 8h18v12H3zM9 8V4h6v4M3 13h6m6 0h6M9 11h6v4H9z",
     scheduled: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2",
+    storage: "M3 5h18v6H3zM3 13h18v6H3zM7 8h.2M7 16h.2",
     computer: "M2 4h20v13H2zM12 17v4m-5 0h10",
     browser: "M4 5h16v12H4zM2 20h20",
     globe: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20",
@@ -85,6 +86,7 @@ window.addEventListener("DOMContentLoaded", () => {
     guidance: t("Rules & Skills", "Zasady i umiejętności"),
     mcp: t("MCP & Tools", "MCP i narzędzia"),
     scheduled: t("Scheduled tasks", "Zaplanowane zadania"),
+    storage: t("Threads & storage", "Wątki i miejsce na dysku"),
     computer: t("This computer & Sync", "Ten komputer i Sync"),
   };
   document.documentElement.lang = pl ? "pl" : "en";
@@ -1952,6 +1954,7 @@ window.addEventListener("DOMContentLoaded", () => {
   let selectedComputer = "", requestedComputer, managementKey, chipsKey, page, panel, auth;
   let latestReadId = 0, reading = false;
   let mcpSession, mcpView;
+  let storageSession, storageView;
   message("providerModel", t("You can change the model and provider in Pro.",
     "Model i dostawcę możesz zmienić w widoku Pro."));
   message("refreshManagement", t("Check again", "Sprawdź ponownie"));
@@ -1993,6 +1996,16 @@ window.addEventListener("DOMContentLoaded", () => {
         mcpSession?.abort();
         mcpSession = mcpView = null;
         get("mcpDetails").replaceChildren();
+      },
+    },
+    storage: {
+      details: get("storageDetails"),
+      requires: ["getHostSettings", "setHostSettings"],
+      read: readStorage,
+      clear() {
+        storageSession?.abort();
+        storageSession = storageView = null;
+        get("storageDetails").replaceChildren();
       },
     },
   };
@@ -2495,6 +2508,26 @@ window.addEventListener("DOMContentLoaded", () => {
             authorize(win(), () => ({ authorizationUrl }), attempt, Nostreka.openProviderSignIn, true) });
       }
       await mcpView.load();
+      if (panel === current) message("managementStatus", refresh ? t("Status updated.", "Status odświeżony.") : "");
+    } catch {
+      if (panel === current) managementUnavailable();
+    } finally {
+      if (panel === current) refreshManagement.disabled = false;
+    }
+  }
+
+  async function readStorage(refresh, current, capabilities) {
+    refreshManagement.disabled = true;
+    message("managementStatus", t("Checking…", "Sprawdzam…"));
+    try {
+      if (!storageView) {
+        const { signal } = storageSession = new AbortController();
+        const { threadsStorage } = await import("./threads-storage.js");
+        if (panel !== current) return;
+        storageView = threadsStorage(get("storageDetails"), { signal, methods: capabilities.methods,
+          call: (method, input) => current.request(method, input) });
+      }
+      await storageView.load();
       if (panel === current) message("managementStatus", refresh ? t("Status updated.", "Status odświeżony.") : "");
     } catch {
       if (panel === current) managementUnavailable();

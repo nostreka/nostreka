@@ -92,6 +92,13 @@ export function date(iso) {
   return dateTime.format(d);
 }
 
+export function size(bytes) {
+  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+  let unit = 0;
+  while (bytes >= 1000 && unit < units.length - 1) { bytes /= 1000; unit++; }
+  return bytes.toLocaleString(t("en", "pl"), { maximumFractionDigits: 1 }) + " " + units[unit];
+}
+
 let noticeTimer;
 export function notice(message, ...actions) {
   clearTimeout(noticeTimer);

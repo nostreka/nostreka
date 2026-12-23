@@ -471,3 +471,9 @@ export async function send(host, ref, message, {
     commandId, messageId, delivery, targetRunId, retryOnLostAck: false,
   });
 }
+
+// Seszat stores the environment owner's threads without a subject. Sharing
+// and operator access never transfer ownership to the person using Tet.
+export function ownsThread(host, thread) {
+  return (thread.ownerSubject ?? host.environmentOwnerSubject ?? null) === (host.person?.subject ?? null);
+}

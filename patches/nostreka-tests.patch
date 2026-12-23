@@ -9,3 +9,92 @@ diff --git a/src/zen/tests/moz.build b/src/zen/tests/moz.build
      "performance/browser.toml",
      "pinned/browser.toml",
      "popover/browser.toml",
+diff --git a/src/zen/tests/folders/browser_folder_density.js b/src/zen/tests/folders/browser_folder_density.js
+--- a/src/zen/tests/folders/browser_folder_density.js
++++ b/src/zen/tests/folders/browser_folder_density.js
+@@ -9,34 +9,19 @@ add_task(async function test_Folder_Density() {
+     renameFolder: false,
+   });
+ 
+-  let tabRect = tab.getBoundingClientRect();
+-  let folderRect = folder.labelElement.parentElement.getBoundingClientRect();
+-  Assert.equal(
+-    tabRect.height,
+-    folderRect.height,
+-    "Folder height matches tab height"
+-  );
+-  Assert.equal(
+-    tabRect.width,
+-    folderRect.width,
+-    "Folder width matches tab width"
+-  );
++  const label = folder.labelElement.parentElement;
++  // The folder also has a drop target. Only its header is a sidebar row.
++  function checkRow() {
++    const tabRect = tab.getBoundingClientRect();
++    const header = label.getBoundingClientRect();
++    const endMargin = parseFloat(getComputedStyle(label).marginInlineEnd);
++    Assert.equal(header.height, tabRect.height, "Folder and tab rows have the same height");
++    Assert.equal(header.width + endMargin, tabRect.width, "The label and actions fill the row");
++  }
+ 
++  checkRow();
+   gUIDensity.update(gUIDensity.MODE_TOUCH);
+-
+-  tabRect = tab.getBoundingClientRect();
+-  folderRect = folder.getBoundingClientRect();
+-  Assert.equal(
+-    tabRect.height,
+-    folderRect.height,
+-    "Folder height matches tab height"
+-  );
+-  Assert.equal(
+-    tabRect.width,
+-    folderRect.width,
+-    "Folder width matches tab width"
+-  );
+-
++  checkRow();
+   gUIDensity.update();
+   await removeFolder(folder);
+ });
+diff --git a/src/zen/tests/performance/browser_tabswitch.js b/src/zen/tests/performance/browser_tabswitch.js
+--- a/src/zen/tests/performance/browser_tabswitch.js
++++ b/src/zen/tests/performance/browser_tabswitch.js
+@@ -55,10 +55,8 @@ add_task(async function () {
+   let tabStripRect =
+     gBrowser.tabContainer.arrowScrollbox.getBoundingClientRect();
+   let firstTabRect = origTab.getBoundingClientRect();
+-  let tabPaddingStart = parseFloat(
+-    getComputedStyle(gBrowser.selectedTab).paddingInlineStart
+-  );
+-  let minTabWidth = firstTabRect.width - 2 * tabPaddingStart;
++  // The selection background is inset from both sides of the sidebar row.
++  let minTabWidth = origTab.querySelector(".tab-background").getBoundingClientRect().width;
+   if (AppConstants.platform == "macosx") {
+     // On macOS, after bug 1886729, gecko screenshots like the ones for this
+     // test can't screenshot the native titlebar. That, plus the fact that
+diff --git a/src/zen/tests/spaces/browser.toml b/src/zen/tests/spaces/browser.toml
+--- a/src/zen/tests/spaces/browser.toml
++++ b/src/zen/tests/spaces/browser.toml
+@@ -12,7 +12,7 @@ support-files = [
+ 
+ ["browser_bookmark_workspace_storage.js"]
+ 
+-["browser_close_all_unpinned_tabs_warning.js"]
++["browser_close_all_unpinned_tabs_undo.js"]
+ 
+ ["browser_default_containers.js"]
+ 
+diff --git a/src/zen/tests/split_view/browser.toml b/src/zen/tests/split_view/browser.toml
+--- a/src/zen/tests/split_view/browser.toml
++++ b/src/zen/tests/split_view/browser.toml
+@@ -10,7 +10,7 @@ support-files = [
+ 
+ ["browser_basic_split_view.js"]
+ 
+-["browser_issue_16182.js"]
++["browser_unload_pinned_split.js"]
+ 
+ ["browser_split_browser_duplication.js"]
+ 

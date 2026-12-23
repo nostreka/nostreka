@@ -10,8 +10,11 @@ async function lookup(service, descriptor, environment) {
   if (!meta.tabs) fail(503, "Remote browser unavailable.");
   const record = meta.tabs.find(row => row.browser === browser && row.worker === worker &&
     row.environment === environment && row.peer === peer && row.thread === thread && row.tab === tab);
-  if (!record) fail(410, "This remote tab is no longer available.");
-  return { record, settings: meta.settings };
+  const present = id => meta.tabs.some(row => row.worker === worker && row.tab === id);
+  if (!record) throw Object.assign(new Error("This remote tab is no longer available."),
+    { status: 410, finished: meta.closed?.includes(tab), present });
+  const children = meta.tabs.filter(row => row.worker === worker && row.opener === tab);
+  return { record, children, settings: meta.settings };
 }
 
 // Seed on connect only when unset; update on viewer open when this desktop differs.
@@ -57,11 +60,12 @@ const backlog = 8 * 1024 * 1024;
 // Adapt the direct Browser channel to the existing sandboxed Gecko viewer.
 // There is no capture timer. Only a mounted viewer requests a patch.
 export async function remoteViewer(service, descriptor, environment, signal, languages) {
-  let { record, settings } = await lookup(service, descriptor, environment);
+  let { record, children, settings } = await lookup(service, descriptor, environment);
+  const seen = new Set(children.map(row => row.tab));
   void syncBrowserLocale(service, languages, true).catch(() => {});
   const { client, route } = service;
   const { tab, worker } = descriptor;
-  const mine = () => record.controller === "owner" && record.owner === route.device;
+  const mine = (row = record) => row.controller === "owner" && row.owner === route.device;
   const frames = [];
   let terminal, waiting, control, bytes = 0, refreshing = false, dirty = false;
   let outstanding = 0, uploading = 0, room, shown, repeat = false, delivered = false;
@@ -76,7 +80,7 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
       ...(service.info.signIn && { signIn: true }),
       controller: mine() ? "you" : record.controller === "owner" ? "another-viewer" : "agent",
       interactive: mine(), canOperate: mine(), uploads: service.info.uploads === true, loginScope: record.partition === "shared" ? "shared" : "thread",
-      newTabScope: settings.scope, transport: service.channel.path };
+      newTabScope: settings.scope, canStay: service.info.keptSignIns === true, transport: service.channel.path };
     // Every click also announces a catalog change. Do not render it again.
     const text = JSON.stringify(next);
     if (!always && text === shown) return;
@@ -107,18 +111,36 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
         dirty = repeat = false;
         const next = await lookup(service, descriptor, environment);
         apply(next.record, next.settings, answer);
+        announce(next.children);
       }
-    } catch (error) { end(error.status === 410 ? 4404 : lost()); }
+    } catch (error) {
+      // A sign-in window that closed itself leads back to the page behind it.
+      const { opener } = record;
+      if (error.finished && opener && mine() && error.present(opener)) end(4405, { opener });
+      else end(error.status === 410 ? 4404 : lost());
+    }
     finally { refreshing = false; }
   }
+  // Tell the view about tabs its page has opened since the view began.
+  function announce(rows) {
+    for (const row of rows) {
+      const { tab: tabId, front } = row;
+      if (seen.has(tabId)) continue;
+      seen.add(tabId);
+      // An agent can have opened it just before this device took over.
+      if (terminal || !mine() || !mine(row)) continue;
+      frames.push({ type: "opened", tabId, front: front === true });
+      waiting?.resolve();
+    }
+  }
   const unsubscribe = client.subscribe(() => void refresh(false));
-  function end(code) {
+  function end(code, details) {
     if (terminal) return;
     unsubscribe();
     signal.removeEventListener("abort", close);
     service.signal.removeEventListener("abort", drop);
     frames.length = bytes = 0;
-    terminal = { type: "closed", code };
+    terminal = { type: "closed", code, ...details };
     waiting?.resolve();
     release();
   }
@@ -168,15 +190,16 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
       if (!meta.record || meta.refused) return refresh();
       return apply(meta.record);
     }
+    if (data.type === "stay") {
+      if (!mine() || !service.info.keptSignIns) fail(403, "Take control before keeping a sign-in.");
+      const { meta } = await client.call({ ...target, op: "stay" });
+      return meta.record && !meta.refused ? apply(meta.record, meta.settings) : refresh();
+    }
     if (data.type !== "gecko") fail(400, "Invalid remote browser action.");
     const { command, id, epoch } = data;
     if (generation !== epoch || !Number.isSafeInteger(id) || id < 1 || typeof command?.op !== "string") return;
     if (!mine() && (record.private || !(command.op === "attach" || command.op === "sync" && !command.scroll)))
       fail(403, "Take control before sending input.");
-    if (command.op === "profile") {
-      const { meta } = await client.call({ op: "settings", scope: command.scope, revision: settings.revision });
-      return meta.settings ? apply(null, meta.settings) : refresh();
-    }
     // The viewer bounds its own uploads. They pass beside the commands, so
     // neither waits for the other.
     if (command.op === "upload") {

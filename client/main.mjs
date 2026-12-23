@@ -209,6 +209,10 @@ async function command(method, args, transfer) {
     case "browserUpdate":
     case "browserRestart":
     case "browserCloseTab":
+    case "browserSignIns":
+    case "browserSignOut":
+    case "browserSignOutAll":
+    case "browserKeepSignIns":
       if (managed) fail(403, "Fleet unavailable.");
       return app.browserAdmin(method, args);
     case "hostLoad": return updateRoutes.hostLoad(args.routeId);

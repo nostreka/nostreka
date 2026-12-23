@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-"use strict";
+// Nostreka's sections of about:preferences. The page decides which one is visible.
+import { computerSettings } from "./computer-settings.js";
+import { showNotifications } from "./notifications.js";
 
 const { phrase } = ChromeUtils.importESModule("resource:///modules/NostrekaConnect.sys.mjs");
 const { guidanceAccess, manageGuidance } = ChromeUtils.importESModule("resource:///modules/NostrekaGuidance.sys.mjs");
@@ -12,15 +14,16 @@ const { sync, statusTopic, guidanceRevokedTopic } = ChromeUtils.importESModule("
 
 const get = id => document.getElementById(id);
 const pl = /^pl\b|-PL$/i.test(navigator.language);
+const locale = pl ? "pl" : "en";
 const t = (english, polish) => pl ? polish : english;
 const collections = { bookmarks: t("Bookmarks", "Zakładki"), history: t("Browsing history", "Historia przeglądania") };
 const serviceNames = {
-  host: t("Conversations and agents", "Rozmowy i agenci"), tet: "Tet",
+  host: t("Threads and agents", "Wątki i agenci"), tet: "Tet",
   tools: t("Tools for Tet", "Narzędzia dla Teta"),
   browser: t("Remote browser", "Zdalna przeglądarka"),
   storage: t("Space files", "Pliki Spaces"),
   peer: t("Links between computers", "Połączenia między komputerami"),
-  manage: t("Host management", "Zarządzanie komputerem"),
+  manage: t("Computer management", "Zarządzanie komputerem"),
   guidance: t("Sync Rules, Skills and Tasks with Tet home",
       "Synchronizuj Zasady, Umiejętności i Zadania z domem Teta"),
 };
@@ -53,15 +56,6 @@ function option(label, value) {
 function icon(kind) {
   const paths = {
     fleet: "M4 3h16v6H4zM4 15h16v6H4zM8 6h1m-1 12h1M12 9v6",
-    providers: "M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v4",
-    integrations: "M9 15l6-6m-5-3 2-2a5 5 0 0 1 7 7l-2 2m-3 5-2 2a5 5 0 0 1-7-7l2-2",
-    usage: "M4 20V4m0 16h16M9 16v-4m5 4V6m5 10V9",
-    models: "M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5",
-    guidance: "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",
-    mcp: "M3 8h18v12H3zM9 8V4h6v4M3 13h6m6 0h6M9 11h6v4H9z",
-    scheduled: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2",
-    dictation: "M12 2a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V5a3 3 0 0 1 3-3M5 11a7 7 0 0 0 14 0M12 18v4M8 22h8",
-    storage: "M3 5h18v6H3zM3 13h18v6H3zM7 8h.2M7 16h.2",
     computer: "M2 4h20v13H2zM12 17v4m-5 0h10",
     browser: "M4 5h16v12H4zM2 20h20",
     globe: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20",
@@ -79,34 +73,37 @@ function icon(kind) {
   return svg;
 }
 
-window.addEventListener("DOMContentLoaded", async () => {
+export const sections = {
+  integrations: t("Integrations", "Integracje"),
+  fleet: t("Fleet", "Flota"),
+  providers: t("Providers", "Dostawcy"),
+  usage: t("Limits & usage", "Limity i zużycie"),
+  models: t("Models (Auto)", "Modele (Auto)"),
+  guidance: t("Rules & Skills", "Zasady i umiejętności"),
+  mcp: t("MCP & Tools", "MCP i narzędzia"),
+  scheduled: t("Scheduled tasks", "Zaplanowane zadania"),
+  dictation: t("Dictation", "Dyktowanie"),
+  storage: t("Threads & storage", "Wątki i miejsce na dysku"),
+  computer: t("This computer & Sync", "Ten komputer i Sync"),
+};
+export const viewOf = id => "pane" + id[0].toUpperCase() + id.slice(1);
+
+export function start() {
   const controller = new AbortController();
-  const sections = {
-    integrations: t("Integrations", "Integracje"),
-    fleet: t("Fleet", "Flota"),
-    providers: t("Providers", "Dostawcy"),
-    usage: t("Limits & usage", "Limity i zużycie"),
-    models: t("Models (Auto)", "Modele (Auto)"),
-    guidance: t("Rules & Skills", "Zasady i umiejętności"),
-    mcp: t("MCP & Tools", "MCP i narzędzia"),
-    scheduled: t("Scheduled tasks", "Zaplanowane zadania"),
-    dictation: t("Dictation", "Dyktowanie"),
-    storage: t("Threads & storage", "Wątki i miejsce na dysku"),
-    computer: t("This computer & Sync", "Ten komputer i Sync"),
-  };
-  document.documentElement.lang = pl ? "pl" : "en";
-  for (const node of document.querySelectorAll("[data-pl]")) node.textContent = t(node.textContent, node.dataset.pl);
-  const nav = document.querySelector("nav");
-  nav.ariaLabel = get("mobile").ariaLabel = t("Settings section", "Sekcja ustawień");
-  for (const [id, label] of Object.entries(sections)) {
-    const link = button(label, () => show(id));
-    link.setAttribute("aria-controls", "panel-" + id);
-    link.prepend(icon(id));
-    nav.append(link);
-    get("mobile").append(option(label, id));
-    get("panel-" + id).querySelector("h1").textContent = label;
+  const panels = Object.keys(sections).map(id => get("panel-" + id));
+  for (const [id, label] of Object.entries(sections)) get("panel-" + id).querySelector("h1").textContent = label;
+  // The page hides whatever it does not know among its sections, so these two live elsewhere.
+  document.body.append(get("confirmAccess"));
+  panels[0].prepend(get("status"));
+  get("confirmAccess").hidden = get("status").hidden = false;
+  for (const root of [...panels, get("confirmAccess")]) {
+    root.lang = locale;
+    for (const node of root.querySelectorAll("[data-pl]")) node.textContent = t(node.textContent, node.dataset.pl);
   }
-  get("mobile").addEventListener("change", event => show(event.target.value));
+  showNotifications(get("notifications"));
+  // The open section. Search results keep the last one, and a browser section leaves none.
+  let shown;
+  const show = id => window.gotoPref(viewOf(id));
   for (const link of document.querySelectorAll("[data-go]")) link.addEventListener("click", () => show(link.dataset.go));
 
   const messages = {
@@ -117,10 +114,15 @@ window.addEventListener("DOMContentLoaded", async () => {
     denied: t("Access was removed. Disconnect before signing in again.", "Cofnięto dostęp. Odłącz komputer przed ponownym logowaniem."),
     full: t("The shared data is too large for this Connect server.", "Udostępniane dane przekraczają limit serwera Connect."),
     upgrade: t("Update Nostreka to sync this account. Your local changes are saved.", "Zaktualizuj Nostrekę, żeby synchronizować to konto. Lokalne zmiany są zapisane."),
+    failed: t("Something went wrong with Connect. We’ll keep trying.", "Coś poszło nie tak z Connect. Będziemy próbować dalej."),
     limited: t("Connect reached a limit. Your changes stay on this computer and sync will retry.", "Osiągnięto limit Connect. Zmiany pozostaną na tym komputerze do kolejnej próby synchronizacji."),
   };
   let step = "sign-in";
   let busy = false;
+  function setBusy(value) {
+    busy = value;
+    for (const panel of panels) panel.inert = value;
+  }
   let error = "";
   let pollError = "";
   let timer;
@@ -149,7 +151,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   }
 
   async function poll() {
-    if (document.hidden || controller.signal.aborted || busy || polling || (!sync.connected && !sync.signIn)) return;
+    if (!shown || document.hidden || controller.signal.aborted || busy || polling || (!sync.connected && !sync.signIn)) return;
     if (Services.io.offline) return;
     polling = refresh();
     await polling;
@@ -157,7 +159,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (!controller.signal.aborted && !busy) {
       update();
       refreshLoad();
-      if (!document.hidden) timer = setTimeout(poll, 5000);
+      if (shown && !document.hidden) timer = setTimeout(poll, 5000);
     }
   }
 
@@ -185,7 +187,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     const passphrase = confirmPhrase.value;
     const confirm = get("confirm");
     if (!passphrase.trim() || confirm.disabled) return confirmPhrase.focus();
-    confirmPhrase.value = "";
     confirm.disabled = true;
     message("confirmStatus", t("Checking…", "Sprawdzam…"));
     try {
@@ -197,7 +198,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         ? t("Passphrase doesn’t match. Try again.", "Fraza nie pasuje. Spróbuj ponownie.")
         : t("Couldn’t check the passphrase. Check your connection and try again.",
           "Nie udało się sprawdzić frazy. Sprawdź połączenie i spróbuj ponownie."), true);
-      confirmPhrase.focus();
+      confirmPhrase.select();
     } finally {
       confirm.disabled = false;
     }
@@ -219,7 +220,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   async function run(action, progress = t("Saving…", "Zapisuję…"), failure) {
     if (busy) return;
     clearTimeout(timer);
-    busy = get("panels").inert = true;
+    setBusy(true);
     error = pollError = "";
     message("status", progress);
     try {
@@ -239,7 +240,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       }[e.status] || t("Couldn’t save the change. Check your connection and try again.", "Nie udało się zapisać zmiany. Sprawdź połączenie i spróbuj ponownie.");
     } finally {
       if (!controller.signal.aborted) {
-        busy = get("panels").inert = false;
+        setBusy(false);
         update();
         poll();
       }
@@ -252,7 +253,9 @@ window.addEventListener("DOMContentLoaded", async () => {
   }
 
   const origin = Services.prefs.getStringPref("nostreka.connect.origin", "").trim();
-  get("name").value = Services.appinfo.OS === "Darwin" ? "Mac" : "Linux";
+  const system = Services.appinfo.OS === "Darwin" ? "macOS" : "Linux";
+  const hostname = Services.dns.myHostName.split(".")[0].slice(0, 60);
+  get("name").value = hostname && hostname !== "localhost" ? hostname : system;
   message("defaultOrigin", origin);
   if (!origin) {
     get("custom").querySelector("summary").hidden = true;
@@ -304,8 +307,8 @@ window.addEventListener("DOMContentLoaded", async () => {
     message("ownId", get("identity").hidden ? "" : owner);
     get("disconnect").disabled = !sync.canDisconnect;
     const pending = sync.fleet && sync.pendingRevocations + sync.services.filter(r => r.pending).length;
-    message("revocations", pending ? t(`Pending revocations (${pending}). Keep the issuing hosts online until cleanup finishes.`,
-      `Trwa cofanie dostępu (${pending}). Pozostaw hosty, które go przyznały, online do zakończenia operacji.`) : "");
+    message("revocations", pending ? t(`Pending revocations (${pending}). Keep the computers that issued it online until cleanup finishes.`,
+      `Trwa cofanie dostępu (${pending}). Pozostaw komputery, które go przyznały, online do zakończenia operacji.`) : "");
   }
 
   get("disconnect").addEventListener("click", () => {
@@ -358,10 +361,10 @@ window.addEventListener("DOMContentLoaded", async () => {
     syncNotes.clear();
     panel.replaceChildren();
     panel.hidden = true;
-    message("guidanceHint", !fleet ? t("Connect and unlock Fleet to sync with other hosts.",
-      "Połącz się i odblokuj Flotę, żeby synchronizować z innymi hostami.") :
-      t("Pair a supported host in Fleet and let Tet run agents there.",
-        "Dodaj obsługiwany host we Flocie i zezwól Tetowi na uruchamianie tam agentów."));
+    message("guidanceHint", !fleet ? t("Connect and unlock Fleet to sync with other computers.",
+      "Połącz się i odblokuj Flotę, żeby synchronizować z innymi komputerami.") :
+      t("Pair a supported computer in Fleet and let Tet run agents there.",
+        "Dodaj obsługiwany komputer we Flocie i zezwól Tetowi na uruchamianie tam agentów."));
     if (!source || !homeEnvironmentId || get("syncPanel").hidden) return;
     const { syncHosts, syncGrants } = options;
     for (const grant of syncGrants) {
@@ -437,7 +440,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     const id = pending ? sync.signIn.id : signedIn() ? sync.identity.id : null;
     const fleet = id && sync.fleet?.recipient === id ? sync.fleet : null;
     renderPairing(fleet);
-    renderGuidance(!pending && !get("panel-guidance").hidden ? fleet : null);
+    renderGuidance(!pending && shown === "guidance" ? fleet : null);
     const setup = !!id && !pending && !fleet && sync.needsFleetSetup;
     const operators = setup ? sync.devices.filter(d => d.operator && !d.blocked && d.approvedBy === id && d.services?.length)
       .map(({ id, services }) => ({ id, services })) : [];
@@ -462,10 +465,10 @@ window.addEventListener("DOMContentLoaded", async () => {
         check.autocomplete = name.autocomplete = "off";
         check.spellcheck = false;
         name.maxLength = 60;
-        const label = element("label", t(`Full host ID · ${id.slice(0, 12)}…`,
-            `Pełny identyfikator hosta · ${id.slice(0, 12)}…`));
+        const label = element("label", t(`Full Host ID · ${id.slice(0, 12)}…`,
+            `Pełny Host ID · ${id.slice(0, 12)}…`));
         label.append(check);
-        const title = element("label", t("Private host name", "Prywatna nazwa hosta"));
+        const title = element("label", t("Private computer name", "Prywatna nazwa komputera"));
         title.append(name);
         get("fleetHosts").append(label, element("p", services.map(s => serviceNames[s]).join(" · ")), title);
         pins.push({ id, services, check, name });
@@ -474,11 +477,10 @@ window.addEventListener("DOMContentLoaded", async () => {
     get("unlock").disabled = !id || (!!pollError && !sync.canUnlockLocal) || (setup && !pins.length);
   }
 
-  get("unlock").addEventListener("click", () => {
+  get("unlock").addEventListener("click", async () => {
     const setup = !get("fleetSetup").hidden;
     const passphrase = get("passphrase").value;
     const repeat = get("repeatPhrase").value;
-    clearPassphrase();
     if (!passphrase.trim()) return get("passphrase").focus();
     const remember = get("rememberFleet").checked;
     const hosts = [];
@@ -489,26 +491,28 @@ window.addEventListener("DOMContentLoaded", async () => {
       for (const { id, services, check, name } of pins) {
         if (!check.value && !name.value.trim()) continue;
         if (check.value.trim() !== id || !name.value.trim()) {
-          return message("status", t("Check the full host ID and enter a private name.", "Sprawdź pełny identyfikator hosta i wpisz prywatną nazwę."), true);
+          return message("status", t("Check the full Host ID and enter a private name.", "Sprawdź pełny Host ID i wpisz prywatną nazwę."), true);
         }
         hosts.push({ id, name: name.value.trim(), services });
       }
-      if (!hosts.length) return message("status", t("Verify at least one host first.", "Najpierw zweryfikuj co najmniej jeden host."), true);
+      if (!hosts.length) return message("status", t("Verify at least one computer first.", "Najpierw zweryfikuj co najmniej jeden komputer."), true);
     }
     const key = fleetKey;
-    run(async () => {
+    await run(async () => {
       renderFleet();
       if (key !== fleetKey || get("unlock").disabled || sync.fleet) return;
       await (setup ? sync.setupFleet(passphrase, hosts, remember) : sync.unlockFleet(passphrase, remember));
+      clearPassphrase();
       if (remember && sync.moving) error = t("Fleet is open, but this computer isn’t fully set up yet. If you restart it now, we’ll ask for the passphrase again.",
         "Flota jest otwarta, ale konfiguracja tego komputera jeszcze trwa. Jeśli teraz uruchomisz przeglądarkę ponownie, zapytamy o frazę jeszcze raz.");
     }, setup ? t("Setting up Fleet…", "Konfiguruję Flotę…") : t("Unlocking Fleet…", "Odblokowuję Flotę…"), e => {
       if (e.code === "no-fleet-host") return t("No computer to connect yet", "Nie ma jeszcze komputera do połączenia");
       if (e.code === "stale-fleet") return t("Connect returned older Fleet settings than this browser last used. Your access hasn’t changed. Try again later.",
         "Connect zwrócił starsze ustawienia Floty niż ostatnio używane w tej przeglądarce. Dostęp się nie zmienił. Spróbuj ponownie później.");
-      return setup ? t("Couldn’t set up Fleet. Check your hosts and connection.", "Nie udało się skonfigurować Floty. Sprawdź hosty i połączenie.")
+      return setup ? t("Couldn’t set up Fleet. Check your computers and connection.", "Nie udało się skonfigurować Floty. Sprawdź komputery i połączenie.")
         : t("Couldn’t unlock Fleet. Check your passphrase and connection.", "Nie udało się odblokować Floty. Sprawdź frazę i połączenie.");
     });
+    if (get("passphrase").value) get("passphrase").select();
   });
   get("lock").addEventListener("click", () => {
     const locking = sync.lockFleet();
@@ -542,7 +546,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     pairPanel.replaceChildren();
     pairPanel.hidden = !title;
     get("roster").hidden = !!title;
-    if (!get("panel-fleet").hidden) window.scrollTo(0, 0);
+    if (shown === "fleet") document.querySelector(".main-content").scrollTo(0, 0);
     if (!title) return;
     const heading = element("h2", title);
     heading.tabIndex = -1;
@@ -591,14 +595,14 @@ window.addEventListener("DOMContentLoaded", async () => {
       return t("Pairing expired. Cancel and start again.", "Parowanie wygasło. Anuluj je i zacznij ponownie.");
     }
     if (e.status === 409) {
-      return t("The host list changed. Lock Fleet and unlock it again.",
-        "Lista hostów się zmieniła. Zablokuj Flotę i odblokuj ją ponownie.");
+      return t("The list of computers changed. Lock Fleet and unlock it again.",
+        "Lista komputerów się zmieniła. Zablokuj Flotę i odblokuj ją ponownie.");
     }
     if (e.status === 403) {
-      return t("Access denied or host key changed. Verify the host before trying again.",
-        "Brak dostępu lub inny klucz. Sprawdź tożsamość hosta przed kolejną próbą.");
+      return t("Access denied or the computer’s key changed. Verify the computer before trying again.",
+        "Brak dostępu lub inny klucz. Sprawdź tożsamość komputera przed kolejną próbą.");
     }
-    return t("Couldn’t pair. Check the connection and whether the host is already linked.",
+    return t("Couldn’t pair. Check the connection and whether the computer is already linked.",
       "Nie udało się połączyć. Sprawdź połączenie i czy komputer nie jest już dodany.");
   }
 
@@ -680,7 +684,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   function terminal(browser = false) {
     pairPage(browser ? t("1 of 3 · Pair a remote browser", "1 z 3 · Połącz zdalną przeglądarkę")
       : t("1 of 3 · Get the Host ID", "1 z 3 · Skopiuj Host ID"),
-      t("Run this on the host computer and sign in. Paste the full Host ID from its terminal here.",
+      t("Run this on the other computer and sign in. Paste the full Host ID from its terminal here.",
         "Na wybranym komputerze uruchom polecenie i zaloguj się. Wklej tutaj pełny Host ID z terminala."));
     const origin = "'" + sync.origin.replaceAll("'", "'\\''") + "'";
     const role = browser ? " --role browser" : "";
@@ -698,8 +702,8 @@ window.addEventListener("DOMContentLoaded", async () => {
       element("p", browser
         ? t("Append --always-on to keep the browser running after logout.",
           "Dopisz --always-on, jeśli przeglądarka ma działać po wylogowaniu z Linuksa.")
-        : t("Append --role agent for a host only or --role tet for a dedicated Tet home.",
-          "Dopisz --role agent, jeśli komputer ma być tylko hostem, albo --role tet, jeśli ma być osobnym domem Teta.")),
+        : t("Append --role agent for threads and agents only or --role tet for a dedicated Tet home.",
+          "Dopisz --role agent, jeśli komputer ma służyć tylko do wątków i agentów, albo --role tet, jeśli ma być osobnym domem Teta.")),
       element("p", browser ? t("Pair an installed remote browser", "Połącz zainstalowaną zdalną przeglądarkę")
         : t("Pair an existing Nostreka AI installation", "Parowanie zainstalowanej wersji Nostreka AI")),
       element("code", (browser ? "nostreka-ai-browser pair" : "nostreka-ai connect pair") + " --origin " + origin));
@@ -751,7 +755,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       "Twoje pozostałe komputery od razu dostaną dostęp. W przeglądarce internetowej i na telefonie zaloguj się ponownie.")));
     const browserHosts = new Map();
     if (services.includes("browser")) {
-      pairPanel.append(element("p", t("Your installed Nostreka clients can view and control remote tabs. Choose which personal agent hosts can use them.",
+      pairPanel.append(element("p", t("Your installed Nostreka clients can view and control remote tabs. Choose which of your computers’ agents can use them.",
         "W zainstalowanej Nostrece możesz oglądać i przejmować zdalne karty. Wybierz, z których komputerów agenci mogą ich używać.")));
       if (!fleet.hosts.some(h => h.services.includes("browser"))) {
         for (const host of fleet.hosts.filter(h => h.services.includes("host") && !fleet.devices[h.id]?.household)) {
@@ -824,11 +828,11 @@ window.addEventListener("DOMContentLoaded", async () => {
       renderRequests();
       if (!selected || selected !== request || get("approve").disabled) return;
       return sync.approve(selected.id, { trustOperator: true, phrase: selected.phrase });
-    }, t("Trusting operator…", "Zatwierdzam operatora…"), t("Couldn’t trust the operator. Check the request and host connection.", "Nie udało się zatwierdzić operatora. Sprawdź prośbę i połączenie z hostem."));
+    }, t("Trusting operator…", "Zatwierdzam operatora…"), t("Couldn’t trust the operator. Check the request and the connection to that computer.", "Nie udało się zatwierdzić operatora. Sprawdź prośbę i połączenie z tym komputerem."));
   });
 
-  const storageAccess = t("Hosts running Tet, conversations or tools can read and write Space files on all storage hosts.",
-    "Hosty obsługujące Teta, rozmowy lub narzędzia mogą czytać i zapisywać pliki Spaces na wszystkich hostach z magazynem plików.");
+  const storageAccess = t("Computers running Tet, threads or tools can read and write Space files on all computers that store them.",
+    "Komputery obsługujące Teta, wątki lub narzędzia mogą czytać i zapisywać pliki Spaces na wszystkich komputerach, które je przechowują.");
 
   const browserHere = t("Agents can use the remote browser", "Agenci mogą korzystać ze zdalnej przeglądarki");
   const agentsHere = t("Tet may run agents here", "Tet może tu uruchamiać agentów");
@@ -883,7 +887,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   let reviewedFleet, reviewedHosts;
   function renderRoleReview() {
-    const ids = pairFleet?.hosts.map(h => h.id).join() + "/" + pairFleet?.roles?.reviewPeers?.join();
+    const ids = JSON.stringify([pairFleet?.hosts.map(h => h.id), pairFleet?.roles]);
     if (reviewedFleet === pairFleet && reviewedHosts === ids) return;
     const fleet = reviewedFleet = pairFleet;
     reviewedHosts = ids;
@@ -897,7 +901,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         element("p", t("Agents on each computer can start work and read threads on the others. You can turn this off for each computer in Fleet.",
           "Agenci na każdym z tych komputerów będą mogli uruchamiać zadania i czytać wątki na pozostałych. Możesz to wyłączyć dla każdego komputera we Flocie.")));
       const list = element("ul");
-      for (const host of fleet.hosts.filter(h => review.includes(h.id) || h.roles?.peer))
+      for (const host of fleet.hosts.filter(h => review.includes(h.id) || fleet.roles.linkedPeers.includes(h.id)))
         list.append(element("li", fleet.devices[host.id]?.name ?? host.name));
       const decide = enabled => saveRoles(fleet, { reviewPeers: review, enabled });
       const accept = button(t("Link computers", "Połącz komputery"), () => decide(true));
@@ -905,8 +909,8 @@ window.addEventListener("DOMContentLoaded", async () => {
       panel.append(list, line(accept, button(t("Keep separate", "Nie łącz"), () => decide(false))));
     }
     if (fleet?.roles?.error) {
-      panel.append(element("p", t("Couldn’t apply host access. Lock Fleet and unlock it again.",
-        "Nie udało się zastosować uprawnień hostów. Zablokuj Flotę i odblokuj ją ponownie.")));
+      panel.append(element("p", t("Couldn’t apply access to computers. Lock Fleet and unlock it again.",
+        "Nie udało się zastosować uprawnień komputerów. Zablokuj Flotę i odblokuj ją ponownie.")));
     }
     if (!proposal || !fleet.hosts.some(h => !h.roles)) return;
     panel.append(element("h2", t("Confirm computer roles", "Potwierdź role komputerów")),
@@ -945,11 +949,11 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
     const stores = fleet.hosts.filter(h => h.services.includes("storage")).map(h => h.name);
     if (stores.length) {
-      const storage = new Intl.ListFormat(document.documentElement.lang).format(stores);
+      const storage = new Intl.ListFormat(locale).format(stores);
       const section = element("section");
       section.append(element("strong", serviceNames.storage + " · " + storage),
-        element("p", t(`Computers running Tet, conversations or tools can read and write Space files on ${storage}.`,
-          `Komputery obsługujące Teta, rozmowy lub narzędzia mogą odczytywać i zapisywać pliki Spaces na ${storage}.`)));
+        element("p", t(`Computers running Tet, threads or tools can read and write Space files on ${storage}.`,
+          `Komputery obsługujące Teta, wątki lub narzędzia mogą odczytywać i zapisywać pliki Spaces na ${storage}.`)));
       panel.append(section);
     }
     panel.append(confirm);
@@ -1057,7 +1061,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
     const operators = group.filter(d => d.operator);
     for (const [index, device] of operators.entries()) {
-      const label = operators.length > 1 ? privateName(device) || t(`Host ${index + 1}`, `Host ${index + 1}`) : "";
+      const label = operators.length > 1 ? privateName(device) || t(`Installation ${index + 1}`, `Instalacja ${index + 1}`) : "";
       if (fleetHost(device.id)?.services.includes("browser")) {
         browserRow(body, details, device, label || names.get(device.id));
       } else releaseRow(body, details, device, names.get(device.id), label);
@@ -1084,7 +1088,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         body.append(line(info(label, managementRevocationHint()), revokeButton(route, label, group[0].computer)));
       }
     }
-    const list = new Intl.ListFormat(document.documentElement.lang);
+    const list = new Intl.ListFormat(locale);
     if (stores.size) body.append(line(t(`This computer can read and write Space files on ${list.format(stores)}.`,
       `Ten komputer może odczytywać i zapisywać pliki Spaces na ${list.format(stores)}.`)));
     if (readers.size) body.append(line(t(`${list.format(readers)} can read and write Space files here.`,
@@ -1099,6 +1103,8 @@ window.addEventListener("DOMContentLoaded", async () => {
     return revoke;
   }
 
+  // Only computers with one of these roles measure their load.
+  const measured = ["host", "tet", "storage"];
   function showReading({ status, meters }, sample) {
     meters.replaceChildren(t("No reading", "Brak pomiaru"));
     if (!sample) {
@@ -1114,7 +1120,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       return;
     }
     status.textContent = t("Sampled at ", "Pomiar ") + time;
-    const gb = bytes => (bytes / 2 ** 30).toLocaleString(document.documentElement.lang, { maximumFractionDigits: 1 });
+    const gb = bytes => (bytes / 2 ** 30).toLocaleString(locale, { maximumFractionDigits: 1 });
     const used = totalMemoryBytes - availableMemoryBytes;
     const cpu = cpuUtilization === null ? "—" : Math.round(cpuUtilization * 100) + "%";
     const usage = element("span", "CPU " + cpu);
@@ -1135,15 +1141,15 @@ window.addEventListener("DOMContentLoaded", async () => {
     const node = get("rollout");
     node.replaceChildren();
     node.classList.remove("error");
-    if (rollout === null) message("rollout", t("Couldn’t check host updates. Retrying…",
-      "Nie udało się sprawdzić aktualizacji hostów. Ponawiam próbę…"), true);
+    if (rollout === null) message("rollout", t("Couldn’t check updates on your computers. Retrying…",
+      "Nie udało się sprawdzić aktualizacji komputerów. Ponawiam próbę…"), true);
     if (!rollout) return;
     const { holder, busy, failures, failedBuilds } = rollout;
-    const host = id => releases.get(id)?.name || t("Another host", "Inny host");
+    const host = id => releases.get(id)?.name || t("Another computer", "Inny komputer");
     node.append(holder
       ? t(`${host(holder.id)} is updating to build ${holder.build}`, `${host(holder.id)} aktualizuje się do wersji ${holder.build}`) +
         (holder.online ? "" : t(" (offline)", " (offline)"))
-      : busy ? t("A host is updating", "Trwa aktualizacja hosta") : t("No updates in progress", "Brak trwających aktualizacji"));
+      : busy ? t("A computer is updating", "Trwa aktualizacja komputera") : t("No updates in progress", "Brak trwających aktualizacji"));
     if (failedBuilds?.length) {
       const failed = element("span", t("Failed builds: ", "Nieudane wersje: ") + failedBuilds.map(build => {
         const name = releases.get(failures?.find(f => f.build === build)?.device)?.name;
@@ -1172,12 +1178,12 @@ window.addEventListener("DOMContentLoaded", async () => {
   const noRollbackTarget = "Nothing to roll back: no armed release and no previous release.";
   function updateReason(reason) {
     switch (reason) {
-      case "live-tabs": return t("Waiting for tabs to close", "Oczekiwanie na zamknięcie kart");
+      case "live-tabs": return t("Waiting until the open tabs are unused", "Oczekiwanie, aż nikt nie będzie używać otwartych kart");
       case "worker-unavailable": return t("Browser unavailable", "Przeglądarka niedostępna");
       case "incompatible-runtime": return t("Waiting for a compatible runtime", "Oczekiwanie na zgodne środowisko");
       case "No newer compatible release is available.": return t(reason, "Brak nowszej zgodnej wersji.");
       case "This host has no service registered by setup.":
-        return t(reason, "Na tym hoście nie zarejestrowano usługi.");
+        return t("This computer has no service registered by setup.", "Na tym komputerze nie zarejestrowano usługi.");
       case "A rollback is pending.":
         return t(reason, "Trwa przywracanie poprzedniej wersji.");
       case "An update attempt is in progress. Wait for its confirmation or roll it back.":
@@ -1188,9 +1194,10 @@ window.addEventListener("DOMContentLoaded", async () => {
         return t(reason, "Nie ma nowszej wersji.");
     }
     const failed = /^Build (\d+) failed on another host\. Waiting for a newer release\.$/.exec(reason);
-    if (failed) return t(reason, `Wersja ${failed[1]} zawiodła na innym hoście. Oczekiwanie na nowszą wersję.`);
+    if (failed) return t(`Build ${failed[1]} failed on another computer. Waiting for a newer release.`,
+      `Wersja ${failed[1]} zawiodła na innym komputerze. Oczekiwanie na nowszą wersję.`);
     if (/^Build \d+ waits for the update slot, which another host holds\.$/.test(reason)) {
-      return t("Waiting for another host to finish updating", "Oczekiwanie na zakończenie aktualizacji innego hosta");
+      return t("Waiting for another computer to finish updating", "Oczekiwanie na zakończenie aktualizacji innego komputera");
     }
     const switched = /^Switched back from build (\d+) to build (\d+)\.$/.exec(reason);
     if (switched) return t(reason, `Przywrócono wersję ${switched[2]} zamiast ${switched[1]}.`);
@@ -1349,7 +1356,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       }
     };
     state.read = async () => {
-      if (!route || state.pending || state.reading || !details.open || !row.isConnected || document.hidden || get("panel-fleet").hidden ||
+      if (!route || state.pending || state.reading || !details.open || !row.isConnected || document.hidden || shown !== "fleet" ||
           get("roster").hidden || manageRoute(device) !== route) return;
       try {
         state.reading = Hosts.hostUpdate(route, "status");
@@ -1383,8 +1390,8 @@ window.addEventListener("DOMContentLoaded", async () => {
           state.status?.registered && (operation !== "now" || canUpdateNow(state.status));
         if (!available()) return;
         const target = label ? `${computer} (${label})` : computer;
-        if (operation === "rollback" && !window.confirm(t(`Roll back the host on ${target}? The host will restart.`,
-          `Cofnąć aktualizację hosta na komputerze ${target}? Host uruchomi się ponownie.`))) return;
+        if (operation === "rollback" && !window.confirm(t(`Roll back Nostreka AI on ${target}? It will restart.`,
+          `Cofnąć aktualizację Nostreka AI na komputerze ${target}? Uruchomi się ponownie.`))) return;
         if (!available()) return;
         state.pending = true;
         state.error = false;
@@ -1400,7 +1407,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             : t("Update requested", "Zlecono aktualizację");
         } catch {
           state.error = true;
-          state.notice = t("Couldn’t confirm the request. Check the host’s status.", "Nie udało się potwierdzić żądania. Sprawdź stan hosta.");
+          state.notice = t("Couldn’t confirm the request. Check the computer’s status.", "Nie udało się potwierdzić żądania. Sprawdź stan komputera.");
         } finally {
           state.pending = false;
           state.render();
@@ -1415,7 +1422,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   async function refreshReleases() {
     const fleet = pairFleet;
-    if (!fleet || fleet !== sync.fleet || document.hidden || get("panel-fleet").hidden ||
+    if (!fleet || fleet !== sync.fleet || document.hidden || shown !== "fleet" ||
         get("roster").hidden || get("hardware").hidden || offline()) return;
     for (const state of releases.values()) state.read();
     if (readingRollout === fleet) return;
@@ -1440,7 +1447,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     refreshReleases();
     const fleet = pairFleet;
     const rows = readings;
-    if (!fleet || fleet !== sync.fleet || !rows.length || document.hidden || get("panel-fleet").hidden ||
+    if (!fleet || fleet !== sync.fleet || !rows.length || document.hidden || shown !== "fleet" ||
         get("roster").hidden || get("refreshLoad").disabled) return;
     get("refreshLoad").disabled = true;
     await Promise.all(rows.map(async row => {
@@ -1450,7 +1457,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         if (reading && !note) continue;
         const sample = await sync.hostLoad(route.id).catch(() => null);
         if (controller.signal.aborted || fleet !== sync.fleet || rows !== readings || document.hidden ||
-            get("panel-fleet").hidden || get("roster").hidden) return;
+            shown !== "fleet" || get("roster").hidden) return;
         if (note) {
           note.textContent = peerHint(sample && (sample.peerStatus ?? "update"));
           note.hidden = !note.textContent;
@@ -1473,7 +1480,8 @@ window.addEventListener("DOMContentLoaded", async () => {
   function deviceEditor(id, name, kind) {
     const box = element("div");
     box.className = "actions device-editor";
-    const edit = button(t("Edit name and type", "Zmień nazwę i typ"), () => {
+    box.dataset.id = id;
+    const edit = button(t("Rename", "Zmień nazwę"), () => {
       const input = element("input");
       input.type = "text";
       input.autocomplete = "off";
@@ -1522,9 +1530,10 @@ window.addEventListener("DOMContentLoaded", async () => {
     const active = devices.filter(d => !d.blocked);
     const known = active.filter(d => d.online !== undefined);
     const online = known.some(d => d.online);
-    const state = !active.length ? t("Blocked", "Zablokowano") : online ? "Online" :
-      known.length ? "Offline" : t("Unknown", "Brak danych");
+    // Connect tracks the presence of hosts, not of browsers.
+    const state = !active.length ? t("Blocked", "Zablokowano") : online ? "Online" : known.length ? "Offline" : "";
     const badge = element("small", state);
+    badge.hidden = !state;
     badge.className = online ? "online" : "offline";
     return badge;
   }
@@ -1551,17 +1560,16 @@ window.addEventListener("DOMContentLoaded", async () => {
     return remove;
   }
 
-  function deviceDetails(device, routes, editors) {
+  function deviceDetails(device, routes, editors, renamed) {
     const { id, operator, blocked, here, manager, sidebar } = device;
     const kind = device.kind ?? pairFleet.devices[id]?.kind ?? (operator ? "host" : "browser");
     const name = privateName(device);
     const roles = [deviceKinds[kind], operator && "Operator", manager && t("Manage devices", "Zarządzanie urządzeniami"),
       sidebar && t("Tab access", "Dostęp do kart"), ...(fleetHost(id)?.services ?? []).map(s => serviceNames[s])];
     const box = element("div");
-    box.dataset.id = id;
     box.append(line(info(name || deviceKinds[kind], roles.filter(Boolean).join(" · ")), deviceState([device])), element("code", id));
     if (device.unlisted) return box;
-    if (!blocked) box.append(editors.get(id) ?? deviceEditor(id, name, kind));
+    if (!blocked && id !== renamed) box.append(editors.get(id) ?? deviceEditor(id, name, kind));
     for (const route of routes) {
       if (route.device !== id && route.host !== id) continue;
       const peer = deviceName(route.device === id ? route.host : route.device);
@@ -1591,8 +1599,10 @@ window.addEventListener("DOMContentLoaded", async () => {
     const here = group.some(d => d.here);
     const name = names.get(group[0].id);
     const meta = fleet.devices[id];
+    const unnamed = browser && !meta?.name && !group.some(privateName);
     const roles = [
-      browser && (browser.kind === "mobile" ? deviceKinds.mobile : browserLabel),
+      unnamed ? here ? system : t("No name yet", "Jeszcze bez nazwy") :
+        browser && (browser.kind === "mobile" ? deviceKinds.mobile : browserLabel),
       services.has("host") && t("Runs agents", "Uruchamia agentów"),
       hosts.some(h => h.roles?.home) && tetHome,
       services.has("tools") && !services.has("host") && serviceNames.tools,
@@ -1606,12 +1616,18 @@ window.addEventListener("DOMContentLoaded", async () => {
       tag.className = "tag";
       title.firstChild.append(tag);
     }
-    const meters = element("small", t("No reading", "Brak pomiaru"));
+    const measures = hosts.some(h => h.services.some(s => measured.includes(s)));
+    const meters = element("small", measures ? t("No reading", "Brak pomiaru") : "");
     meters.className = "load";
     const kind = here ? "computer" : browser ? browser.kind || "browser" : services.has("storage") ? "storage" : "fleet";
     const details = disclosure(id, icon(kind), title, deviceState(group), meters);
     const body = element("div");
     body.className = "detail";
+    const main = group.find(d => d.id === id) ?? browser ?? group[0];
+    if (unnamed && !here) body.append(element("p", t("Connect knows only the ID of this browser. Give it a name here, or unlock Fleet there with the passphrase.",
+      "Connect zna tylko identyfikator tej przeglądarki. Nadaj jej nazwę tutaj albo odblokuj na niej Flotę frazą.")));
+    if (!main.blocked && !main.unlisted) body.append(editors.get(main.id) ??
+      deviceEditor(main.id, unnamed ? "" : name, main.kind ?? fleet.devices[main.id]?.kind ?? (main.operator ? "host" : "browser")));
     const peerNotes = new Map();
     accessRows(body, details, group, routes, names, peerNotes);
     if ((meta || browser) && !group.every(d => d.blocked)) {
@@ -1628,10 +1644,10 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
     if (browser) browserSync(browser, body);
     const tech = disclosure("tech-" + id, technical);
-    for (const device of group) tech.append(deviceDetails(device, routes, editors));
+    for (const device of group) tech.append(deviceDetails(device, routes, editors, main.id));
     body.append(tech);
     const load = sync.services.filter(r => r.device === fleet.recipient && !r.pending &&
-      ["host", "tet", "storage"].includes(r.service) && group.some(d => d.id === r.host && !d.blocked && d.online !== false));
+      measured.includes(r.service) && group.some(d => d.id === r.host && !d.blocked && d.online !== false));
     if (load.length && !offline() && !sync.routeError) {
       const status = element("small", t("Waiting for a reading…", "Czekam na pomiar…"));
       tech.append(status);
@@ -1663,7 +1679,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       const hosts = fleet.hosts.filter(h => h.services.includes(service) &&
         (service !== "tet" || !h.roles || h.roles.home));
       const caption = [...new Set(hosts.map(h => names.get(h.id)))].join(", ");
-      const box = info(serviceNames[service], caption || t("No host", "Brak hosta"));
+      const box = info(serviceNames[service], caption || t("No computer", "Brak komputera"));
       let working = 0;
       for (const host of hosts) {
         const device = devices.find(d => d.id === host.id);
@@ -1675,7 +1691,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             (!channel || channel.ready && !channel.denied)) working++;
       }
       const ok = working && working === hosts.length;
-      const state = ok ? t("Working", "Działa") : working ? t("Partially available", "Działa częściowo") :
+      const state = ok ? t("Available", "Dostępne") : working ? t("Partially available", "Częściowo dostępne") :
         hosts.length ? t("Unavailable", "Niedostępne") : t("Not set up", "Nie skonfigurowano");
       const status = element("small", state);
       status.prepend(icon(ok ? "ok" : "warning"));
@@ -1690,7 +1706,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (!Number.isFinite(time) || !Number.isFinite(date.getTime())) return t("Last use unknown", "Brak daty użycia");
     const clock = showTime ? date.toLocaleTimeString(navigator.language, { hour: "2-digit", minute: "2-digit" }) : "";
     const days = Math.max(0, Math.round((new Date().setHours(0, 0, 0, 0) - date.setHours(0, 0, 0, 0)) / 86400000));
-    const when = new Intl.RelativeTimeFormat(document.documentElement.lang, { numeric: "auto" }).format(-days, "day");
+    const when = new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(-days, "day");
     return t("Last used ", "Ostatnio używano ") + when + (clock ? " · " + clock : "");
   }
 
@@ -1732,16 +1748,16 @@ window.addEventListener("DOMContentLoaded", async () => {
   function renderMissing() {
     for (const host of pairFleet.unlistedHosts) {
       const title = info(host.name + " · " + t("Missing from Connect", "Brak w Connect"),
-        t("Fleet still has this host’s saved ID. Removing it won’t affect other computers.",
-          "Flota wciąż ma zapisany identyfikator tego hosta. Jego usunięcie nie wpłynie na inne komputery."));
+        t("Fleet still has this computer’s saved ID. Removing it won’t affect other computers.",
+          "Flota wciąż ma zapisany identyfikator tego komputera. Jego usunięcie nie wpłynie na inne komputery."));
       const tech = disclosure("missing-" + host.id, technical);
       tech.append(element("code", host.id));
       title.append(tech);
       const row = line(icon("warning"), title);
       if (sync.canApprove) {
         const remove = button(t("Remove", "Usuń"), () => {
-          if (window.confirm(t(`Remove the saved ID for ${host.name}? If this host returns, you’ll need to pair it again.`,
-            `Usunąć zapisany identyfikator hosta ${host.name}? Jeśli host wróci, trzeba będzie ponownie go sparować.`))) {
+          if (window.confirm(t(`Remove the saved ID for ${host.name}? If this computer returns, you’ll need to pair it again.`,
+            `Usunąć zapisany identyfikator komputera ${host.name}? Jeśli komputer wróci, trzeba będzie ponownie go sparować.`))) {
             run(() => sync.removeUnlistedHost(host.id));
           }
         });
@@ -1818,7 +1834,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       const names = new Map(sessions.map(d => [d.id, privateName(d) || t("Session", "Sesja")]));
       for (const [id, group] of groups) {
         const name = fleet.devices[id]?.name || group.map(privateName).find(Boolean) ||
-          (group.some(d => d.operator) ? "Host" : browserLabel);
+          (group.some(d => d.operator) ? "Host" : browserLabel + " · " + id.slice(0, 6));
         for (const d of group) names.set(d.id, name);
       }
       const routes = sync.services
@@ -1870,9 +1886,9 @@ window.addEventListener("DOMContentLoaded", async () => {
       undo: t("Cancel change", "Anuluj zmianę"),
     }[action]);
     message("assignmentHint", {
-      check: t("Link your assigned hosts and Tet home first. Checking won’t change your settings.",
-        "Najpierw połącz przypisane hosty i dom Teta. Sprawdzenie nie zmienia ustawień."),
-      switch: t("Connect matches your current assignments.", "Connect ma dostęp do tych samych hostów."),
+      check: t("Link your assigned computers and Tet home first. Checking won’t change your settings.",
+        "Najpierw połącz przypisane komputery i dom Teta. Sprawdzenie nie zmienia ustawień."),
+      switch: t("Connect matches your current assignments.", "Connect ma dostęp do tych samych komputerów."),
       previous: t("To switch back, keep your previous configuration and credentials.",
         "Aby wrócić, zachowaj poprzednią konfigurację i dane logowania."),
       undo: Hosts.usingConnect ? t("Restart Nostreka to restore previous assignments.", "Uruchom Nostrekę ponownie, żeby przywrócić poprzednie przypisania.")
@@ -1891,8 +1907,8 @@ window.addEventListener("DOMContentLoaded", async () => {
       if (action === "check") return sync.checkAccess();
       if (action === "switch" && checked === sync.checkedHosts) return sync.switchAfterRestart(true);
     }, t("Checking assignments…", "Sprawdzam przypisania…"),
-      t("Check that the same hosts and Tet home are online and accessible.",
-        "Sprawdź, czy te same hosty i dom Teta są online i masz do nich dostęp."));
+      t("Check that the same computers and Tet home are online and accessible.",
+        "Sprawdź, czy te same komputery i dom Teta są online i masz do nich dostęp."));
   });
 
   function syncStep() {
@@ -1917,8 +1933,8 @@ window.addEventListener("DOMContentLoaded", async () => {
     protected: t("This profile contains a protected space. Sync can’t transfer its lock. Bookmarks and history are paused too. Earlier copies may still be accessible.",
       "Ten profil zawiera chronioną przestrzeń. Synchronizacja nie przenosi jej blokady. Zakładki i historia też są wstrzymane. Wcześniejsze kopie mogą nadal być dostępne."),
     devices: t("Connect this computer in Fleet.", "Połącz ten komputer we Flocie."),
-    assignments: t("Check your host assignments in Fleet before syncing.", "Przed synchronizacją sprawdź przypisania hostów we Flocie."),
-    unavailable: t("Sync is unavailable with the current host configuration.", "Obecna konfiguracja hostów nie pozwala na synchronizację."),
+    assignments: t("Check your computer assignments in Fleet before syncing.", "Przed synchronizacją sprawdź przypisania komputerów we Flocie."),
+    unavailable: t("Sync is unavailable with the current configuration of computers.", "Obecna konfiguracja komputerów nie pozwala na synchronizację."),
     unlock: t("Unlock Fleet to choose what to sync.", "Odblokuj Flotę, żeby wybrać dane do synchronizacji."),
     allow: t("This browser will get access to shared tabs. You can merge them later.",
       "Ta przeglądarka uzyska dostęp do wspólnych kart. Możesz je scalić później."),
@@ -1939,15 +1955,28 @@ window.addEventListener("DOMContentLoaded", async () => {
     resume: t("Resume sync", "Wznów synchronizację"),
   };
 
+  function lastSync(kind) {
+    const at = sync.synced[kind];
+    return at ? t("Last synced: ", "Ostatnia synchronizacja: ") + new Date(at).toLocaleString(t("en", "pl"), { dateStyle: "short", timeStyle: "short" })
+      : t("No sync recorded yet", "Brak zapisanej synchronizacji");
+  }
+
   function renderSync() {
     const current = syncStep();
     const paused = current === "protected" || current === "resume";
+    const locked = current === "unlock" && sync.status === "unlock";
+    const failing = locked || (current === "pause" && (offline() || !["off", "ready", "connecting"].includes(sync.status)));
     message("syncTitle", paused ? t("Sync paused", "Synchronizacja wstrzymana")
+      : failing ? t("Sync isn’t working", "Synchronizacja nie działa")
+      : current === "pause" && !sync.working ? t("Checking sync…", "Sprawdzam synchronizację…")
       : current === "merge" ? t("Access granted", "Masz dostęp do wspólnych kart")
       : current === "pause" ? t("Tab sync is on", "Synchronizacja kart włączona")
       : t("Sync on this computer", "Synchronizacja na tym komputerze"));
     const setup = current === "unlock" && sync.needsFleetSetup;
-    message("syncHint", setup ? t("Set up Fleet before syncing tabs.", "Przed synchronizacją kart skonfiguruj Flotę.") : hints[current]);
+    message("syncHint", setup ? t("Set up Fleet before syncing tabs.", "Przed synchronizacją kart skonfiguruj Flotę.")
+      : failing ? messages[sync.status] ?? messages.offline : hints[current]);
+    get("tabsSynced").hidden = !paused && !locked && current !== "pause";
+    message("tabsSynced", t("Tabs", "Karty") + " · " + lastSync("tabs"));
     const control = get("sidebar");
     control.dataset.step = current;
     control.hidden = !labels[current];
@@ -1959,8 +1988,9 @@ window.addEventListener("DOMContentLoaded", async () => {
     for (const [name, label] of Object.entries(collections)) {
       const { enabled, granted, canGrant } = sync.access(name);
       get(name).checked = enabled;
+      message(name + "Synced", enabled ? lastSync(name) : "");
       get(name).disabled = current !== "pause" || offline() || !sync.fleet || !(granted || canGrant);
-      if (current === "pause" && !granted && !canGrant) unavailable.push(label);
+      if (sync.working && !granted && !canGrant) unavailable.push(label);
     }
     message("grantHint", current !== "pause" ? "" : !sync.fleet
       ? t("Unlock Fleet to manage access.", "Odblokuj Flotę, żeby zarządzać dostępem.")
@@ -2007,14 +2037,14 @@ window.addEventListener("DOMContentLoaded", async () => {
   // Conversation grants supply the entire overview even when Fleet is locked.
   let limitsKey, limitsSession, reloadLimits;
   async function renderLimits() {
-    const visible = !get("panel-usage").hidden;
+    const visible = shown === "usage";
     const tet = modelAccess()?.homeEnvironmentId && Hosts.catalog?.available;
     const key = visible && JSON.stringify([tet, Hosts.allHosts().map(h => [h.environmentId, h.name, h.ready, h.denied])]);
     if (key === limitsKey) return;
     limitsKey = key;
     limitsSession?.abort();
     reloadLimits = null;
-    if (!visible) return;
+    if (!visible) return get("usageLimits").replaceChildren();
     const { signal } = limitsSession = new AbortController();
     const { limits } = await import("./usage.js");
     if (signal.aborted) return;
@@ -2085,8 +2115,8 @@ window.addEventListener("DOMContentLoaded", async () => {
         return;
       }
       if (selectedComputer && Hosts.managed) {
-        message("managementHint", t("Switch to Connect hosts to manage this computer.",
-          "Przełącz się na hosty Connect, żeby zarządzać tym komputerem."));
+        message("managementHint", t("Switch to computers from Connect to manage this computer.",
+          "Przełącz się na komputery z Connect, żeby zarządzać tym komputerem."));
         access.append(button(t("This computer & Sync", "Ten komputer i Sync"), () => show("computer")));
         return;
       }
@@ -2111,8 +2141,8 @@ window.addEventListener("DOMContentLoaded", async () => {
         get("managementRevoke").append(revoke, element("small", managementRevocationHint()));
       }
       if (route && (online === false || offline())) {
-        message("managementStatus", t("Host offline. Start Nostreka AI on this host and check again.",
-          "Host jest offline. Uruchom na nim Nostreka AI i sprawdź ponownie."));
+        message("managementStatus", t("Computer offline. Start Nostreka AI on it and check again.",
+          "Komputer jest offline. Uruchom na nim Nostreka AI i sprawdź ponownie."));
         return;
       }
       if (route && sync.routeError) return managementUnavailable();
@@ -2120,9 +2150,9 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
   }
 
-  const { computerSettings } = await import("./computer-settings.js");
   const { managedPages, renderManagement, closeManagement } = computerSettings({
     get, element, button, option, message, t, show, selection, otherComputers,
+    isShown: id => id === shown,
     select(id) { requestedComputer = null; selectedComputer = id; },
     openPanel: (...args) => Hosts.providerPanel(...args),
     openIntegrations: () => show("integrations"),
@@ -2166,11 +2196,11 @@ window.addEventListener("DOMContentLoaded", async () => {
       get("localName").value = sync.name;
     }
     message("localHint", Hosts.localUpgradeRequired
-      ? t("Update the local Nostreka AI host once from the terminal. Open the instructions to continue.", "Zaktualizuj lokalny host Nostreka AI z terminala. Otwórz instrukcję, żeby przejść przez tę jednorazową zmianę.")
+      ? t("Update Nostreka AI on this computer once from the terminal. Open the instructions to continue.", "Zaktualizuj Nostreka AI na tym komputerze z terminala. Otwórz instrukcję, żeby przejść przez tę jednorazową zmianę.")
       : !Hosts.localAvailable ? ""
       : loopback ? t("Connected directly on this computer.", "Połączono bezpośrednio na tym komputerze.")
-      : !enabled ? t("Enable Nostreka AI to run conversations and agents here.", "Włącz Nostreka AI, żeby prowadzić tu rozmowy i uruchamiać agentów.")
-      : !ready ? t("Waiting for the local host. Check its status below.", "Czekam na połączenie. Sprawdź stan poniżej.")
+      : !enabled ? t("Enable Nostreka AI to run threads and agents here.", "Włącz Nostreka AI, żeby prowadzić tu wątki i uruchamiać agentów.")
+      : !ready ? t("Waiting for Nostreka AI on this computer. Check its status below.", "Czekam na połączenie. Sprawdź stan poniżej.")
       : t("Running on this computer.", "Działa na tym komputerze."));
   }
   async function refreshLocal() {
@@ -2194,7 +2224,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     run(async () => {
       await sync.startLocalPair(name, hostOnly);
       if (sync.localPair) openTab("localPair");
-    }, t("Starting host pairing…", "Rozpoczynam parowanie hosta…"), t("Couldn’t start pairing. Check that the host is online and isn’t already linked.", "Nie udało się rozpocząć parowania. Sprawdź, czy host jest online i nie został już połączony."));
+    }, t("Starting to pair this computer…", "Rozpoczynam parowanie tego komputera…"), t("Couldn’t start pairing. Check that this computer is online and isn’t already linked.", "Nie udało się rozpocząć parowania. Sprawdź, czy ten komputer jest online i nie został już połączony."));
   });
   get("openLocal").addEventListener("click", () => {
     if (sync.localPair) openTab("localPair");
@@ -2231,7 +2261,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   }
 
   function hostLabel(owner) {
-    if (owner === Hosts.host) return t("This computer", "Ten komputer");
+    if (owner === Hosts.host) return owner.name === owner.ownName ? thisComputer : owner.name + " · " + thisComputer;
     return fleetHost(hostRoute(owner)?.host)?.name || owner.name;
   }
 
@@ -2249,7 +2279,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       radio.checked = owner === Hosts.defaultHost();
       radio.addEventListener("change", () => Hosts.selectHost(owner));
       label.append(radio, element("bdi", hostLabel(owner)));
-      const description = owner.setup ? t("This host is already connected remotely.", "Ten host jest już połączony zdalnie.") : (owner.denied
+      const description = owner.setup ? t("This computer is already connected remotely.", "Ten komputer jest już połączony zdalnie.") : (owner.denied
         ? (Hosts.managed || owner.account || owner.routeId ? t("Access denied", "Brak dostępu") : t("Pair again", "Sparuj ponownie"))
         : owner.ready ? "Online" : "Offline");
       const source = owner.routeId ? " · Connect" : owner !== Hosts.host ? " · " + owner.origin : "";
@@ -2275,9 +2305,9 @@ window.addEventListener("DOMContentLoaded", async () => {
       }
       if (!Hosts.managed && owner !== Hosts.host && !owner.routeId) {
         row.append(button(t("Forget", "Zapomnij"), () => {
-          if (window.confirm(t(`Forget ${owner.name} on this computer? Its conversations and running agents stay on that host.`,
-            `Zapomnieć ${owner.name} na tym komputerze? Rozmowy i uruchomieni agenci pozostaną na hoście.`))) {
-            run(() => Hosts.removeHost(owner), t("Removing host…", "Usuwam host…"), t("Couldn’t remove the saved host.", "Nie udało się usunąć zapisanego hosta."));
+          if (window.confirm(t(`Forget ${owner.name} on this computer? Its threads and running agents stay on that computer.`,
+            `Zapomnieć ${owner.name} na tym komputerze? Wątki i uruchomieni agenci pozostaną na tamtym komputerze.`))) {
+            run(() => Hosts.removeHost(owner), t("Removing computer…", "Usuwam komputer…"), t("Couldn’t remove the saved computer.", "Nie udało się usunąć zapisanego komputera."));
           }
         }));
       }
@@ -2297,19 +2327,20 @@ window.addEventListener("DOMContentLoaded", async () => {
   });
   get("pairNow").addEventListener("click", () => {
     const key = get("credential").value.trim();
-    get("credential").value = "";
     const address = get("endpoint").value.trim();
     if (!key || !address) return message("status", t("Enter the HTTPS address and pairing key.", "Wpisz adres HTTPS i klucz parowania."), true);
     run(async () => {
       try {
         await Hosts.addHost(address, get("hostName").value, key);
         get("direct").open = false;
-        get("endpoint").value = get("hostName").value = "";
+        get("credential").value = get("endpoint").value = get("hostName").value = "";
       } catch (e) {
-        error = e.status === 401 || e.status === 403 ? t("The host declined this key. Request a new one.", "Host odrzucił ten klucz. Poproś o nowy.")
-          : t("Couldn’t connect. Check the HTTPS address, key and host permissions.", "Nie udało się połączyć. Sprawdź adres HTTPS, klucz i uprawnienia hosta.");
+        // A key works once, so a declined one is no longer worth keeping.
+        if (e.status === 401 || e.status === 403) get("credential").value = "";
+        error = e.status === 401 || e.status === 403 ? t("The computer declined this key. Request a new one.", "Komputer odrzucił ten klucz. Poproś o nowy.")
+          : t("Couldn’t connect. Check the HTTPS address, the key and the computer’s permissions.", "Nie udało się połączyć. Sprawdź adres HTTPS, klucz i uprawnienia komputera.");
       }
-    }, t("Checking host…", "Sprawdzam host…"));
+    }, t("Checking computer…", "Sprawdzam komputer…"));
   });
   get("credential").addEventListener("keydown", event => {
     if (event.key === "Enter" && !event.isComposing) {
@@ -2341,16 +2372,21 @@ window.addEventListener("DOMContentLoaded", async () => {
     return {};
   }
 
-  let integrationKey, integrationSession;
+  const holdsSecret = root => Array.from(root.querySelectorAll('input[type="password"]')).some(field => field.value);
+  let integrationKey, integrationSession, integrationAccount;
   async function renderIntegrations() {
     const access = modelAccess();
+    const account = JSON.stringify(access);
+    // A typed secret stays while the person looks elsewhere or Tet reconnects.
+    if (access && account === integrationAccount && holdsSecret(get("integrationList"))) return;
+    integrationAccount = account;
     const focus = contextForTab()?.integrationId;
-    const key = get("panel-integrations").hidden ? null : JSON.stringify([access, focus, Hosts.catalog?.available,
+    const key = shown !== "integrations" ? null : JSON.stringify([access, focus, Hosts.catalog?.available,
       Hosts.catalog?.spaces?.map(({ id, name, archived, parentId }) => [id, name, archived, parentId])]);
     if (key === integrationKey) return;
     integrationKey = key;
     integrationSession?.abort();
-    const root = get("integrations");
+    const root = get("integrationList");
     root.replaceChildren();
     if (!key) return;
     if (!access?.homeEnvironmentId || !Hosts.catalog?.available) {
@@ -2371,11 +2407,31 @@ window.addEventListener("DOMContentLoaded", async () => {
       } });
   }
 
+  let signInsKey, signInsSession;
+  async function renderSignIns() {
+    const fleet = signedIn() && !offline() && !Hosts.managed ? sync.fleet : null;
+    const browsers = shown !== "integrations" || !fleet ? [] : fleet.hosts
+      .filter(h => h.services.includes("browser")).map(({ id, name }) => ({ id, name }));
+    const key = JSON.stringify(browsers);
+    if (key === signInsKey) return;
+    signInsKey = key;
+    signInsSession?.abort();
+    signInsSession = new AbortController();
+    const signal = AbortSignal.any([controller.signal, signInsSession.signal]);
+    const root = get("signInList");
+    root.replaceChildren();
+    if (!browsers.length) return;
+    const { signIns } = await import("./sign-ins.js");
+    if (!signal.aborted) signIns(root, { browsers, signal,
+      call: (id, action, target) => sync.browserAdmin(sync.fleet, id, action, target) });
+  }
+
   let scheduledSession, scheduledKey;
   async function renderScheduledTasks() {
-    if (get("panel-scheduled").hidden) {
+    if (shown !== "scheduled") {
       scheduledSession?.controller.abort();
       scheduledSession = null;
+      get("scheduledList").replaceChildren();
       return;
     }
     const computers = () => Hosts.allHosts().filter(host => !host.denied)
@@ -2391,7 +2447,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     const signal = AbortSignal.any([controller.signal, session.controller.signal]);
     const { scheduledTasks } = await import("./scheduled-tasks.js");
     if (signal.aborted) return;
-    session.page = scheduledTasks(get("scheduled"), { computers, signal,
+    session.page = scheduledTasks(get("scheduledList"), { computers, signal,
       call: (environmentId, params) => Hosts.broker("scheduledTasks", { ...params, environmentId }),
       threadTitle: (environmentId, threadId) => Hosts.hostFor(environmentId)?.threads.get(threadId)?.title,
       openThread: (environmentId, threadId) => Nostreka.openHostThread(win(), environmentId, threadId) });
@@ -2674,7 +2730,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   async function renderModels(force = false) {
     const access = modelAccess();
     const owner = Hosts.defaultHost();
-    const visible = !get("panel-models").hidden;
+    const visible = shown === "models";
     const preview = access && owner?.ready && !owner.denied && (!owner.routeId || hostRoute(owner));
     const projectId = preview ? Hosts.projectFor(owner)?.id : null;
     const scope = JSON.stringify([pairFleet?.owner, pairFleet?.recipient, access]);
@@ -2713,8 +2769,8 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
     const editable = access.homeEnvironmentId ? Hosts.catalog.available : access.environmentId && Hosts.host.ready;
     if (!preview && !editable) {
-      message("modelStatus", t("Connect to Tet or choose an online conversation host.",
-        "Połącz się z Tetem lub wybierz dostępny komputer do rozmów."));
+      message("modelStatus", t("Connect to Tet or choose an online computer for threads.",
+        "Połącz się z Tetem lub wybierz dostępny komputer do wątków."));
       return;
     }
     get("refreshModels").disabled = true;
@@ -2829,7 +2885,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     const { spaceId = "personal", work } = contextForTab() ?? {};
     const view = { mode: "tet", environmentId, spaceId };
     const access = guidanceAccess(view);
-    const key = get("panel-guidance").hidden ? null :
+    const key = shown !== "guidance" ? null :
       JSON.stringify([environmentId, spaceId, work, remote, catalog?.account, access, host.ready, !!pairFleet, !!catalog?.guidanceSync]);
     if (key === libraryKey) return;
     libraryKey = key;
@@ -2910,13 +2966,18 @@ window.addEventListener("DOMContentLoaded", async () => {
     get("syncTab").setAttribute("aria-pressed", String(syncing));
     get("library").hidden = syncing;
     get("syncPanel").hidden = !syncing;
-    if (!get("panel-guidance").hidden) renderGuidance(signedIn() ? pairFleet : null);
+    if (shown === "guidance") renderGuidance(signedIn() ? pairFleet : null);
   }
   get("libraryTab").addEventListener("click", () => libraryTab(false));
   get("syncTab").addEventListener("click", () => libraryTab(true));
   libraryTab(false);
 
+  let access = "";
   function update() {
+    // Locking Fleet or signing out ends the session that the typed secrets belong to.
+    const next = signedIn() ? sync.identity.id + (sync.fleet || sync.localUnlocked ? ":unlocked" : "") : "";
+    if (!next.startsWith(access)) clearSecrets();
+    access = next;
     renderEnrollment();
     renderFleet();
     renderRequests();
@@ -2927,12 +2988,13 @@ window.addEventListener("DOMContentLoaded", async () => {
     renderHomes();
     renderModels();
     renderIntegrations();
+    renderSignIns();
     renderLibrary();
     renderScheduledTasks();
     const warning = error || pollError || (sync.pairingError || sync.routeError
-      ? t("A host couldn’t connect. Check its address and access in Connect.", "Nie udało się połączyć z hostem. Sprawdź jego adres i dostęp w Connect.") : "");
-    const local = sync.localUnlocked && t("Only local host access is unlocked. Fleet management needs Connect.",
-      "Odblokowano tylko dostęp lokalny. Zarządzanie Flotą wymaga Connect.");
+      ? t("A computer couldn’t connect. Check its address and access in Connect.", "Nie udało się połączyć z komputerem. Sprawdź jego adres i dostęp w Connect.") : "");
+    const local = sync.localUnlocked && t("Only access to this computer is unlocked. Fleet management needs Connect.",
+      "Odblokowano tylko dostęp do tego komputera. Zarządzanie Flotą wymaga Connect.");
     if (!busy) message("status", warning || local || messages[sync.status] || "", !!warning);
   }
   function refreshHosts() {
@@ -2940,45 +3002,43 @@ window.addEventListener("DOMContentLoaded", async () => {
     update();
   }
   function clearSecrets() {
-    clearPassphrase();
-    get("credential").value = "";
-    for (const field of get("usageDetails").querySelectorAll('input[type="password"]')) field.value = "";
-    for (const field of get("integrations").querySelectorAll('input[type="password"]')) field.value = "";
-  }
-  function show(panel) {
-    if (!Object.hasOwn(sections, panel)) panel = "fleet";
-    if (location.hash !== "#" + panel) location.hash = panel;
-    for (const tab of nav.children) {
-      const id = tab.getAttribute("aria-controls");
-      get(id).hidden = id !== "panel-" + panel;
-      tab.setAttribute("aria-pressed", String(!get(id).hidden));
+    for (const root of [...panels, confirming]) {
+      for (const field of root.querySelectorAll('input[type="password"]')) field.value = "";
     }
-    get("mobile").value = panel;
+  }
+  function open(panel) {
+    shown = panel;
+    if (panel) get("panel-" + panel).prepend(get("status"));
     get("account").open = false;
     if (!busy) error = "";
-    clearSecrets();
-    if (panel === "integrations") integrationKey = undefined;
+    if (panel === "integrations") {
+      signInsKey = undefined;
+      if (!holdsSecret(get("integrationList"))) integrationKey = undefined;
+    }
     if (panel === "guidance") libraryTab(false);
     if (panel === "computer" || Object.hasOwn(managedPages, panel)) refreshLocal();
-    window.scrollTo(0, 0);
     update();
     if (panel === "fleet") refreshLoad();
+    clearTimeout(timer);
+    poll();
   }
   function showContext() {
     requestedComputer = contextForTab()?.providerEnvironmentId;
     if (requestedComputer) selectedComputer = "";
-    show(location.hash.slice(1));
+    open(shown);
   }
   window.addEventListener("nostreka-settings-context", showContext);
+  document.addEventListener("paneshown", ({ detail: { category } }) => {
+    if (category !== "paneSearchResults") open(Object.keys(sections).find(id => viewOf(id) === category));
+  });
   function resumePolling() {
     if (controller.signal.aborted) return;
     clearTimeout(timer);
     if (document.hidden) {
-      clearSecrets();
       checkController?.abort();
       return;
     }
-    if (!get("panel-models").hidden && !modelEditor.disabled) modelKey = null;
+    if (shown === "models" && !modelEditor.disabled) modelKey = null;
     update();
     if (session?.snapshot().drafts.length) session.reconcile().catch(() => {});
     else session?.refresh().catch(() => {});
@@ -2989,11 +3049,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     closeLibrary();
     update();
   }
-  window.addEventListener("hashchange", () => {
-    const section = location.hash.slice(1);
-    if (section !== get("mobile").value) show(section);
-    window.scrollTo(0, 0);
-  });
   document.addEventListener("click", event => {
     if (!get("account").contains(event.target)) get("account").open = false;
   });
@@ -3021,9 +3076,8 @@ window.addEventListener("DOMContentLoaded", async () => {
     limitsSession?.abort();
     closeManagement();
     closeLibrary();
-    get("panels").replaceChildren();
+    for (const panel of panels) panel.replaceChildren();
     for (const [listener, topic] of observers) Services.obs.removeObserver(listener, topic);
   }, { once: true });
   showContext();
-  poll();
-}, { once: true });
+}

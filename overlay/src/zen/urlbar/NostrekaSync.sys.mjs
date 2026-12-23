@@ -59,6 +59,7 @@ class SidebarSync {
   #applyingPlaces;
   #watchingNetwork = false;
   #failures = 0;
+  #working = false;
 
   status = "off";
   pairingError = false;
@@ -126,7 +127,8 @@ class SidebarSync {
     const local = this.#local?.places?.[name];
     return {
       granted: !!grant,
-      enabled: !!grant && grant === local?.grant && !local.paused && id === this.#client?.id,
+      // Before the first read the saved choice stands.
+      enabled: !!local && !local.paused && id === this.#client?.id && (!this.#latest || grant === local.grant),
       canGrant: this.sharing && !!this.#latest && this.canApprove &&
         (!field ? id === this.#client.id : !!field.keys?.[this.#client.credentials().owner]),
     };
@@ -134,6 +136,9 @@ class SidebarSync {
 
   get connected() { return !!this.#local?.active; }
   get signIn() { return this.connected ? null : this.#client?.signIn; }
+  // Whether the latest exchange went through, and when each kind of data last did.
+  get working() { return this.sharing && this.#working; }
+  get synced() { return { ...this.#local?.synced }; }
   get origin() { return this.#client?.origin; }
   get name() { return this.#client?.name; }
   get revision() { return this.#local?.revision ?? 0; }
@@ -365,6 +370,7 @@ class SidebarSync {
     return this.#run(async () => {
       if (sidebar && !this.canShare) throw new Error("Verify the account before sharing.");
       if (sidebar && this.sidebar) {
+        this.#working = false;
         this.#local.joinPending = false;
         this.#local.paused = false;
         this.#observe();
@@ -1109,6 +1115,10 @@ class SidebarSync {
       case "restart": result = await broker("browserRestart", { ...args, tabSet: target.tabSet, liveTabs: target.liveTabs }); break;
       case "close": result = await broker("browserCloseTab", { ...args, tab: target.tab, worker: target.worker,
         generation: target.generation }); break;
+      case "signIns": result = await broker("browserSignIns", args); break;
+      case "signOut": result = await broker("browserSignOut", { ...args, site: target.site }); break;
+      case "signOutAll": result = await broker("browserSignOutAll", args); break;
+      case "keepSignIns": result = await broker("browserKeepSignIns", { ...args, keep: target.keep }); break;
       default: throw new Error("Invalid Browser action.");
     }
     if (!valid()) throw new Error("Browser access changed.");
@@ -1384,6 +1394,7 @@ class SidebarSync {
       else if (this.pendingRevocations || moving) delay = 5000;
       else if (this.routeError) delay = this.#retryAttachment() ?? 5000;
     } catch (error) {
+      if (!this.#watch?.signal.aborted) this.#working = false;
       if (!this.#watch) for (const name of collections) this.#changes.add(name);
       if (this.protectedSidebar && error.status === 423) {
         this.#status("ready");
@@ -1399,7 +1410,9 @@ class SidebarSync {
       } else {
         if (!this.#local.denied) {
           const unlock = error.status === 403 && this.#local.sidebar && !this.#client.credentials().owner;
-          this.#status(unlock ? "unlock" : ({ 413: "full", 426: "upgrade", 429: "limited" })[error.status] ?? "offline");
+          const unreachable = error.name === "AbortError" || error instanceof TypeError || error.status >= 500 || error.status === 408;
+          this.#status(unlock ? "unlock" : ({ 413: "full", 426: "upgrade", 429: "limited" })[error.status] ??
+            (unreachable ? "offline" : "failed"));
         }
         this.#dirty = true;
         if (error.name === "AbortError" || error instanceof TypeError || error.status >= 500 || error.status === 408) {
@@ -1516,12 +1529,17 @@ class SidebarSync {
       this.#deferredThreads = [];
       const baseline = await apply(items, current, fresh, this.#deferredThreads);
       for (const change of changes) await change();
-      const local = { ...this.#local, items: baseline, revision: this.#latest.revision, places };
+      const synced = { ...this.#local.synced, tabs: Date.now() };
+      for (const name of collections) {
+        if (places[name] && !places[name].paused && !this.#changes.has(name) && !this.#local.handingOver) synced[name] = synced.tabs;
+      }
+      const local = { ...this.#local, items: baseline, revision: this.#latest.revision, places, synced };
       if (local.revision !== this.#local.revision || !same(baseline, this.#local.items) ||
           collections.some(name => places[name] !== this.#local.places?.[name])) {
         await this.#save(local);
-        this.#local = local;
       }
+      this.#local = local;
+      this.#working = true;
       this.#status("ready");
     } finally {
       this.#collecting = false;

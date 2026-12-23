@@ -1,0 +1,206 @@
+diff --git a/src/browser/base/content/utilityOverlay-js.patch b/src/browser/base/content/utilityOverlay-js.patch
+index 23df2da..f8edbf8 100644
+--- a/src/browser/base/content/utilityOverlay-js.patch
++++ b/src/browser/base/content/utilityOverlay-js.patch
+@@ -2,15 +2,7 @@ diff --git a/browser/base/content/utilityOverlay.js b/browser/base/content/utili
+ index 3b8782f6fc..46e112091e 100644
+ --- a/browser/base/content/utilityOverlay.js
+ +++ b/browser/base/content/utilityOverlay.js
+-@@ -27,6 +27,7 @@ ChromeUtils.defineESModuleGetters(this, {
+-   Referrals: "moz-src:///browser/components/referrals/Referrals.sys.mjs",
+-   ShellService: "moz-src:///browser/components/shell/ShellService.sys.mjs",
+-   URILoadingHelper: "resource:///modules/URILoadingHelper.sys.mjs",
+-+  ZenSettings: "resource:///modules/zen/settings/ZenSettings.sys.mjs",
+- });
+- 
+- ChromeUtils.defineLazyGetter(this, "ReferrerInfo", () =>
+-@@ -428,7 +429,11 @@ function openAboutDialog() {
++@@ -428,7 +428,11 @@ function openAboutDialog() {
+    }
+  
+    var win = BrowserWindowTracker.getTopWindow() || window;
+@@ -23,13 +15,3 @@ index 3b8782f6fc..46e112091e 100644
+  }
+  
+  function openReferralsPage() {
+-@@ -436,6 +441,9 @@ function openReferralsPage() {
+- }
+- 
+- async function openPreferences(paneID, extraArgs) {
+-+  if (ZenSettings.handleOpenPreferences(paneID, extraArgs)) {
+-+    return;
+-+  }
+-   // This function is duplicated from preferences.js.
+-   function internalPrefCategoryNameToFriendlyName(aName) {
+-     return (aName || "").replace(/^pane./, function (toReplace) {
+diff --git a/src/browser/components/preferences/preferences-js.patch b/src/browser/components/preferences/preferences-js.patch
+index ecf6843..f7428e6 100644
+--- a/src/browser/components/preferences/preferences-js.patch
++++ b/src/browser/components/preferences/preferences-js.patch
+@@ -1,5 +1,5 @@
+ diff --git a/browser/components/preferences/preferences.js b/browser/components/preferences/preferences.js
+-index 3d1fb3e7de7a0e8e42155cc12170c8c8fbe141f5..0ff5de30e83b35c80e604efab8d1e972c8b955c0 100644
++index 3d1fb3e7de7a0e8e42155cc12170c8c8fbe141f5..6e1daf6adcabb53be656898a0da5a42c31ee6a37 100644
+ --- a/browser/components/preferences/preferences.js
+ +++ b/browser/components/preferences/preferences.js
+ @@ -125,6 +125,7 @@ ChromeUtils.defineLazyGetter(this, "gSubDialog", function () {
+@@ -36,3 +36,42 @@ index 3d1fb3e7de7a0e8e42155cc12170c8c8fbe141f5..0ff5de30e83b35c80e604efab8d1e972
+  
+    // Restore the cached Firefox Labs nav button visibility so it shows
+    // immediately when recipes are expected to be available, before
++@@ -600,7 +604,7 @@ function init_all() {
++   }
++ 
++   register_module("paneSearchResults", gSearchResultsPane);
++-  for (let [id, config] of Object.entries(CONFIG_PANES)) {
+++  for (let [id, config] of Object.entries(window.nostrekaPanes(CONFIG_PANES))) {
++     if (!redesignEnabled && config.replaces) {
++       continue;
++     }
++@@ -726,12 +730,9 @@ async function gotoPref(
++   aCategory,
++   aShowReason = aCategory ? "Click" : "Initial"
++ ) {
++-  let redesignEnabled = srdSectionPrefs.all;
++   let categories = document.getElementById("categories");
++-  const kDefaultCategoryInternalName = redesignEnabled
++-    ? "paneSync"
++-    : "paneGeneral";
++-  const kDefaultCategory = redesignEnabled ? "sync" : "general";
+++  const kDefaultCategoryInternalName = "paneGeneral";
+++  const kDefaultCategory = "general";
++   let hash = document.location.hash;
++   let category = aCategory || hash.substring(1) || kDefaultCategoryInternalName;
++ 
++@@ -1174,7 +1175,13 @@ function appendSearchKeywords(aId, keywords) {
++ }
++ 
++ function maybeDisplayPoliciesNotice() {
++-  if (Services.policies.status == Services.policies.ACTIVE) {
+++  // Packages turn off updates with a policy. That alone is not an organization.
+++  if (
+++    Services.policies.status == Services.policies.ACTIVE &&
+++    Object.keys(Services.policies.getActivePolicies() ?? {}).some(
+++      policy => policy != "DisableAppUpdate"
+++    )
+++  ) {
++     document
++       .getElementById("policies-container-content")
++       .removeAttribute("hidden");
+diff --git a/src/browser/components/preferences/preferences-xhtml.patch b/src/browser/components/preferences/preferences-xhtml.patch
+index d516937..3477030 100644
+--- a/src/browser/components/preferences/preferences-xhtml.patch
++++ b/src/browser/components/preferences/preferences-xhtml.patch
+@@ -11,15 +11,10 @@ index 981ba1075751627481fa181416a21f90bbabba28..97772c6aeb33d4a6f3a9cada8aed0aa4
+    <link rel="localization" href="branding/brand.ftl"/>
+    <link rel="localization" href="browser/browser.ftl"/>
+      <!-- Used by fontbuilder.js -->
+-@@ -105,12 +107,22 @@
++@@ -105,12 +107,17 @@
+    <hbox flex="1">
+  
+      <html:moz-page-nav id="categories" data-l10n-id="category-nav-heading" allownoselection="true">
+-+      <html:moz-page-nav-button id="category-zen-settings"
+-+        view="zenSettingsWindow"
+-+        iconsrc="chrome://browser/skin/zen-icons/settings.svg"
+-+        data-l10n-id="zen-preferences-open-zen-settings">
+-+      </html:moz-page-nav-button>
+        <html:moz-page-nav-button id="category-general"
+          hidden="true"
+          view="paneGeneral"
+@@ -34,11 +29,12 @@ index 981ba1075751627481fa181416a21f90bbabba28..97772c6aeb33d4a6f3a9cada8aed0aa4
+        <html:moz-page-nav-button id="category-sync"
+          view="paneSync"
+          iconsrc="chrome://browser/skin/fxa/avatar-empty.svg"
+-@@ -242,6 +254,7 @@
++@@ -242,6 +249,8 @@
+          <vbox id="mainPrefPane">
+  #include searchResults.inc.xhtml
+  #include main.inc.xhtml
+ +#include zenMarketplace.inc.xhtml
+++#include ../../../zen/migration/settings.inc.xhtml
+          </vbox>
+        </vbox>
+      </vbox>
+diff --git a/src/browser/components/preferences/zen-preferences-links.xhtml b/src/browser/components/preferences/zen-preferences-links.xhtml
+index 7a88e13..23d2259 100644
+--- a/src/browser/components/preferences/zen-preferences-links.xhtml
++++ b/src/browser/components/preferences/zen-preferences-links.xhtml
+@@ -7,5 +7,9 @@
+   rel="stylesheet"
+   href="chrome://browser/skin/preferences/zen-preferences.css"
+ />
++<link rel="stylesheet" href="chrome://browser/content/nostreka/settings.css"/>
++<link rel="localization" href="browser/zen-settings.ftl"/>
++<link rel="localization" href="browser/customkeys.ftl"/>
+ <script src="chrome://browser/content/zenThemeModifier.js"/>
++<script type="module" src="chrome://browser/content/nostreka/preferences.mjs"/>
+ <link rel="localization" href="browser/preferences/zen-preferences.ftl"/>
+\ No newline at end of file
+diff --git a/src/browser/components/preferences/zen-settings.js b/src/browser/components/preferences/zen-settings.js
+index 25da728..7452579 100644
+--- a/src/browser/components/preferences/zen-settings.js
++++ b/src/browser/components/preferences/zen-settings.js
+@@ -712,17 +712,3 @@ var gZenMarketplaceManager = {
+     modList.remove();
+   },
+ };
+-
+-{
+-  const zenSettingsButton = document.getElementById("category-zen-settings");
+-  zenSettingsButton.addEventListener(
+-    "click",
+-    event => {
+-      event.stopPropagation();
+-      ChromeUtils.importESModule(
+-        "resource:///modules/zen/settings/ZenSettings.sys.mjs"
+-      ).ZenSettings.open();
+-    },
+-    true
+-  );
+-}
+diff --git a/src/zen/moz.build b/src/zen/moz.build
+index 2adcc22..1972b7c 100644
+--- a/src/zen/moz.build
++++ b/src/zen/moz.build
+@@ -25,7 +25,6 @@ DIRS += [
+     "urlbar",
+     "toolkit",
+     "sessionstore",
+-    "settings",
+     "share",
+     "spaces",
+     "space-routing",
+diff --git a/src/zen/settings/jar.inc.mn b/src/zen/settings/jar.inc.mn
+index 845aa00..6d6e4de 100644
+--- a/src/zen/settings/jar.inc.mn
++++ b/src/zen/settings/jar.inc.mn
+@@ -2,16 +2,5 @@
+ # License, v. 2.0. If a copy of the MPL was not distributed with this
+ # file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ 
+-*       content/browser/zen-components/windows/zen-settings-window.xhtml        (../../zen/settings/zen-settings-window.inc.xhtml)
+-        content/browser/zen-components/windows/settings/ZenSettingsWindow.mjs                   (../../zen/settings/ZenSettingsWindow.mjs)
+-        content/browser/zen-components/windows/settings/sections/ZenSettingsAdvanced.mjs        (../../zen/settings/sections/ZenSettingsAdvanced.mjs)
+-        content/browser/zen-components/windows/settings/sections/ZenSettingsAppearance.mjs      (../../zen/settings/sections/ZenSettingsAppearance.mjs)
+-        content/browser/zen-components/windows/settings/sections/ZenSettingsContainers.mjs      (../../zen/settings/sections/ZenSettingsContainers.mjs)
+-        content/browser/zen-components/windows/settings/sections/ZenSettingsFilter.mjs          (../../zen/settings/sections/ZenSettingsFilter.mjs)
+-        content/browser/zen-components/windows/settings/sections/ZenSettingsGeneral.mjs         (../../zen/settings/sections/ZenSettingsGeneral.mjs)
+-        content/browser/zen-components/windows/settings/sections/ZenSettingsLanguage.mjs        (../../zen/settings/sections/ZenSettingsLanguage.mjs)
+         content/browser/zen-components/windows/settings/sections/ZenSettingsLinks.mjs           (../../zen/settings/sections/ZenSettingsLinks.mjs)
+-        content/browser/zen-components/windows/settings/sections/ZenSettingsSearch.mjs          (../../zen/settings/sections/ZenSettingsSearch.mjs)
+         content/browser/zen-components/windows/settings/sections/ZenSettingsShortcuts.mjs       (../../zen/settings/sections/ZenSettingsShortcuts.mjs)
+-        content/browser/zen-styles/zen-settings-window.css                      (../../zen/settings/zen-settings-window.css)
+-        content/browser/zen-styles/zen-settings-subdialog.css                   (../../zen/settings/zen-settings-subdialog.css)
+diff --git a/src/zen/tests/moz.build b/src/zen/tests/moz.build
+index f183035..5355573 100644
+--- a/src/zen/tests/moz.build
++++ b/src/zen/tests/moz.build
+@@ -22,7 +22,6 @@ BROWSER_CHROME_MANIFESTS += [
+     "pinned/browser.toml",
+     "popover/browser.toml",
+     "security/browser.toml",
+-    "settings/browser.toml",
+     "share/browser.toml",
+     "site_control/browser.toml",
+     "space_routing/browser.toml",

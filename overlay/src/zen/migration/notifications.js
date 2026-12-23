@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-"use strict";
-
-// Fills #notifications on the page that includes this file. The choices are this browser's own preferences.
-window.addEventListener("DOMContentLoaded", () => {
+// Fills the Notifications group of This computer & Sync. The choices are this browser's own preferences.
+export function showNotifications(section) {
   const { enableNotification, notificationEnabled, notificationKinds } =
     ChromeUtils.importESModule("resource:///modules/NostrekaNotifications.sys.mjs");
   const pl = /^pl\b|-PL$/i.test(navigator.language);
@@ -14,7 +12,6 @@ window.addEventListener("DOMContentLoaded", () => {
   };
   const title = make("h2", t("Notifications", "Powiadomienia"));
   title.id = "notificationsTitle";
-  const section = document.getElementById("notifications");
   section.setAttribute("role", "group");
   section.setAttribute("aria-labelledby", title.id);
   section.append(title, make("p", t("Shown by this computer while its browser runs. Do Not Disturb silences them.",
@@ -29,4 +26,4 @@ window.addEventListener("DOMContentLoaded", () => {
     label.append(box, make("span", name));
     section.append(label);
   }
-});
+}

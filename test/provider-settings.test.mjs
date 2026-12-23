@@ -7,7 +7,7 @@ import { runInNewContext } from "node:vm";
 
 const settings = readFileSync(new URL("../overlay/src/zen/migration/settings.js", import.meta.url), "utf8");
 const source = readFileSync(new URL("../client/view/computer-settings.js", import.meta.url), "utf8");
-const desktop = settings.slice(settings.indexOf("  function managementRevocationHint()"), settings.indexOf("  const { computerSettings }"));
+const desktop = settings.slice(settings.indexOf("  function managementRevocationHint()"), settings.indexOf("  const { managedPages, renderManagement"));
 
 function element(tag, textContent) {
   return {

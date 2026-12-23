@@ -344,7 +344,10 @@ async fn arm_browser<'p>(
         // rechecks the exact set of tabs before we commit it below.
         ai = None;
     }
-    let hold = match browser::Reservation::acquire(Path::new(&config.home), restart) {
+    // An explicit restart ends the tabs the owner saw. An update waits until
+    // nobody uses them, and they come back.
+    let tabs = restart.map_or(browser::Tabs::Unused, browser::Tabs::Set);
+    let hold = match browser::Reservation::acquire(Path::new(&config.home), tabs) {
         Ok(hold) => hold,
         Err(e) => {
             note(
@@ -407,7 +410,7 @@ async fn arm<'p>(
     root: &Path,
     config: &ManagedConfig,
     pairing: impl Fn() -> &'p Pairing,
-    browser: Option<(&browser::Reservation, &Path)>,
+    browser: Option<(&browser::Reservation<'_>, &Path)>,
 ) -> AppResult<Armed> {
     let record = read(base)?;
     if record.armed.is_some() {

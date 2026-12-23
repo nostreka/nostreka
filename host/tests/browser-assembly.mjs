@@ -44,7 +44,7 @@ test("copy and re-verify the codec and Python closure including notices and the 
   const names = nativeLibraries(worker, sdk, read);
   assert.deepEqual(names, Object.keys(libraries).sort());
   for (const file of ["__init__.py", "home.py", "service.py", "browser.py", "gateway.py", "gecko.py",
-    "host.py", "pixels.py", "protocol.py", "tab.py", "capture.js", "changes.js", "controls.js", "dialogs.js", "downloads.js", "loads.js", "login.js", "map.js", "passkeys.js", "picker.js", "text.js", "uploads.py"]) {
+    "host.py", "pixels.py", "protocol.py", "tab.py", "capture.js", "changes.js", "controls.js", "dialogs.js", "downloads.js", "loads.js", "login.js", "map.js", "menu.js", "passkeys.js", "picker.js", "signins.js", "text.js", "uploads.py", "windows.js"]) {
     writeFileSync(join(worker, "remote_tabs", file), "source");
   }
   writeFileSync(join(worker, "bench/fixture.html"), "fixture");

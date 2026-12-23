@@ -1,16 +1,11 @@
 diff --git a/locales/en-US/browser/browser/preferences/zen-preferences.ftl b/locales/en-US/browser/browser/preferences/zen-preferences.ftl
 --- a/locales/en-US/browser/browser/preferences/zen-preferences.ftl
 +++ b/locales/en-US/browser/browser/preferences/zen-preferences.ftl
-@@ -160,12 +160,17 @@
+@@ -160,12 +160,12 @@
  zen-vertical-tabs-expand-tabs-header = How to expand tabs
  zen-vertical-tabs-expand-tabs-description = Choose how to expand tabs in the sidebar
  
 -zen-theme-marketplace-header = Zen Mods
-+nostreka-browser-data-section =
-+    .heading = Browser and profiles
-+nostreka-browser-data-title = Browser and profiles
-+    .title = Browser and profiles
-+
 +zen-theme-marketplace-header = Appearance mods
  zen-theme-disable-all-enabled =
      .title = Disable all mods
@@ -227,85 +222,6 @@ diff --git a/locales/en-US/browser/browser/zen-share.ftl b/locales/en-US/browser
 -    .placeholder = Your name (optional)
 -zen-share-confirm-dont-ask =
 -    .label = Don't ask me again
-diff --git a/src/browser/components/preferences/preferences-js.patch b/src/browser/components/preferences/preferences-js.patch
---- a/src/browser/components/preferences/preferences-js.patch
-+++ b/src/browser/components/preferences/preferences-js.patch
-@@ -10,7 +10,29 @@
-        ],
-        resizeCallback: async ({ title, frame }) => {
-          // Search within main document and highlight matched keyword.
--@@ -493,6 +494,8 @@ const CONFIG_PANES = Object.freeze({
-+@@ -469,19 +470,15 @@ const CONFIG_PANES = Object.freeze({
-+   },
-+   sync: {
-+-    l10nId: "account-sync-section",
-+-    iconSrc: "chrome://browser/skin/fxa/avatar-empty.svg",
-++    l10nId: "nostreka-browser-data-section",
-++    iconSrc: "chrome://browser/skin/preferences/category-general.svg",
-+     groupIds: [
-+       "defaultBrowserSync",
-+-      "accountDisabled",
-+-      "account",
-+-      "sync",
-+       "importBrowserData",
-+       "profiles",
-+       "backup",
-+-      "referrals",
-+     ],
-+     module: "chrome://browser/content/preferences/config/account-sync.mjs",
-+   },
-+   moreFromMozilla: {
-+     l10nId: "more-from-moz-page-header",
-+     iconSrc: "chrome://browser/skin/preferences/mozilla-16.svg",
-+@@ -493,6 +490,8 @@ const CONFIG_PANES = Object.freeze({
-    tabsBrowsing: {
-      l10nId: "tabs-browsing-section",
-      groupIds: [
-@@ -19,7 +41,7 @@
-        "browserLayout",
-        "tabs",
-        "pageNavigation",
--@@ -545,7 +548,7 @@ function register_module(categoryName, categoryObject) {
-+@@ -545,7 +544,7 @@ function register_module(categoryName, categoryObject) {
-        }
-        this._initted = true;
-        let template = document.getElementById("template-" + categoryName);
-@@ -28,7 +50,7 @@
-          // Replace the template element with the nodes inside of it.
-          template.replaceWith(template.content);
-  
--@@ -586,6 +589,7 @@ function init_all() {
-+@@ -586,6 +585,7 @@ function init_all() {
-      document.getElementById("category-general").hidden = false;
-      document.getElementById("nav-separator").hidden = true;
-    }
-diff --git a/src/browser/components/preferences/preferences-xhtml.patch b/src/browser/components/preferences/preferences-xhtml.patch
---- a/src/browser/components/preferences/preferences-xhtml.patch
-+++ b/src/browser/components/preferences/preferences-xhtml.patch
-@@ -11,7 +11,7 @@
-    <link rel="localization" href="branding/brand.ftl"/>
-    <link rel="localization" href="browser/browser.ftl"/>
-      <!-- Used by fontbuilder.js -->
--@@ -105,12 +107,22 @@
-+@@ -105,16 +107,26 @@
-    <hbox flex="1">
-  
-      <html:moz-page-nav id="categories" data-l10n-id="category-nav-heading" allownoselection="true">
-@@ -33,7 +33,13 @@
- +      </html:moz-page-nav-button>
-        <html:moz-page-nav-button id="category-sync"
-          view="paneSync"
--         iconsrc="chrome://browser/skin/fxa/avatar-empty.svg"
-+-        iconsrc="chrome://browser/skin/fxa/avatar-empty.svg"
-+-        data-l10n-id="pane-account-sync-title2">
-++        iconsrc="chrome://browser/skin/preferences/category-general.svg"
-++        data-l10n-id="nostreka-browser-data-title">
-+       </html:moz-page-nav-button>
-+       <html:moz-page-nav-button id="category-home"
-+         view="paneHome"
- @@ -242,6 +254,7 @@
-          <vbox id="mainPrefPane">
-  #include searchResults.inc.xhtml
 diff --git a/src/browser/components/preferences/zen-settings.js b/src/browser/components/preferences/zen-settings.js
 --- a/src/browser/components/preferences/zen-settings.js
 +++ b/src/browser/components/preferences/zen-settings.js
@@ -424,62 +340,3 @@ diff --git a/src/zen/library/ZenLibrary.mjs b/src/zen/library/ZenLibrary.mjs
        },
      ];
  
-diff --git a/src/zen/settings/ZenSettingsWindow.mjs b/src/zen/settings/ZenSettingsWindow.mjs
---- a/src/zen/settings/ZenSettingsWindow.mjs
-+++ b/src/zen/settings/ZenSettingsWindow.mjs
-@@ -20,7 +20,6 @@
- });
- 
- const kDefaultPane = "general";
--const kDonateURL = "https://www.zen-browser.app/donate";
- const kSubDialogStyleSheets = [
-   "chrome://browser/skin/preferences/dialog.css",
-   "chrome://browser/skin/preferences/preferences.css",
-@@ -410,9 +409,24 @@
-     };
-     const actions = {
-       "open-about": () => this.#openAboutAsChild(),
--      "open-donate": () => window.openTrustedLinkIn(kDonateURL, "tab"),
-+      "open-guidance": () => {
-+        browser.Nostreka.openGuidanceSettings(browser);
-+        window.close();
-+      },
-+      "open-storage": () => {
-+        browser.Nostreka.openStorageSettings(browser);
-+        window.close();
-+      },
-       "open-sync-settings": () => window.openPreferences("paneSync"),
-     };
-+    const browser = Services.wm.getMostRecentWindow("navigator:browser");
-+    const polish = /^pl\b/i.test(Services.locale.requestedLocale);
-+    const guidance = document.querySelector('[data-action="open-guidance"]');
-+    const storage = document.querySelector('[data-action="open-storage"]');
-+    guidance.hidden = !browser?.Nostreka || browser.isPrivate;
-+    storage.hidden = guidance.hidden;
-+    guidance.querySelector("span").textContent = polish ? "Zasady i umiejętności" : "Rules & Skills";
-+    storage.querySelector("span").textContent = polish ? "Dysk" : "Storage";
-     for (const [action, pane] of Object.entries(preferencesPanes)) {
-       actions[action] = () => {
-         window.openPreferences(pane);
-diff --git a/src/zen/settings/sidebar.inc.xhtml b/src/zen/settings/sidebar.inc.xhtml
---- a/src/zen/settings/sidebar.inc.xhtml
-+++ b/src/zen/settings/sidebar.inc.xhtml
-@@ -77,10 +77,14 @@
-           <html:img src="chrome://browser/skin/zen-icons/menu.svg" alt=""/>
-           <html:span data-l10n-id="zen-settings-window-link-more"/>
-         </html:button>
--        <html:button class="zen-settings-category" data-action="open-donate">
--          <html:img src="chrome://browser/skin/zen-icons/heart.svg" alt=""/>
--          <html:span data-l10n-id="zen-settings-window-link-donate"/>
--        </html:button>
-+        <html:button class="zen-settings-category" data-action="open-guidance">
-+          <html:img src="chrome://browser/skin/zen-icons/settings.svg" alt=""/>
-+          <html:span/>
-+        </html:button>
-+        <html:button class="zen-settings-category" data-action="open-storage">
-+          <html:img src="chrome://browser/skin/zen-icons/folder.svg" alt=""/>
-+          <html:span/>
-+        </html:button>
-         <html:button class="zen-settings-category" data-action="open-about">
-           <html:img src="chrome://browser/skin/zen-icons/info.svg" alt=""/>
-           <html:span data-l10n-id="zen-settings-window-link-about"/>

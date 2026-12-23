@@ -46,9 +46,9 @@ function picker(history = []) {
     openView(window, view, background) { assert.equal(window, win); assert.equal(background, true); view.account = owner.account; open.push(view); return view; },
     browserNotice(_, message) { errors.push(message); return { remove() {} }; },
   });
-  const pending = { count: 0 };
-  const install = runInNewContext(chrome("Conversations") + "\ninstallConversations", { waitingCount: () => pending });
-  const { pickThread } = install(win, { locale: "pl", space: () => "work", spaces: () => spaces, hasHome: () => true, wake: async () => {}, waitingRows: () => ({ rows: [] }),
+  const pending = { count: 0 }, waitingList = [];
+  const install = runInNewContext(chrome("Conversations") + "\ninstallConversations", { waitingCount: () => pending, matchesShortcut: () => false, shortcutTooltip() {} });
+  const { pickThread, nextWaiting } = install(win, { locale: "pl", space: () => "work", spaces: () => spaces, hasHome: () => true, wake: async () => {}, waitingRows: () => ({ rows: [...waitingList] }), selected: () => ({}),
     sources: () => ({ loading: false, offline: ["Hlidskjalf"] }),
     entries: scope => api.conversationRows(win, scope), onError: assert.fail });
   const access = api.installBrowserAccess(win, "pl", pickThread);
@@ -58,7 +58,7 @@ function picker(history = []) {
   draft.isConnected = true;
   draft.focus();
   const waiting = nodes.find(n => n.className === "sheet-header").children.find(n => n.className === "waiting-filter");
-  return { owner, open, picked, errors, waiting, pending, threads: nodes.find(n => n.className === "threads"),
+  return { nextWaiting, waitingList, owner, open, picked, errors, waiting, pending, threads: nodes.find(n => n.className === "threads"),
     draftFocused: () => win.document.activeElement === draft,
     show: () => access(source, tab => picked.push(tab)),
     results: () => list.querySelectorAll(".sheet-row"), key: key => input.keydown({ key, preventDefault() {} }),
@@ -129,6 +129,19 @@ test("the last waiting item can disappear without trapping the user in the filte
   p.threads.click();
   p.threads.click();
   assert.equal(p.waiting.hidden, true);
+});
+
+// A repeated press must walk the whole list, also when the person answers a thread on the way.
+test("the next waiting thread follows the list, wraps around and survives an answer", async () => {
+  const p = picker();
+  const opened = [];
+  const row = (id, time) => ({ time, title: id, spaceId: "work", refs: [{ environmentId: "remote", threadId: id }], open: () => opened.push(id) });
+  p.waitingList.push(row("old", 1), row("new", 3), row("middle", 2));
+  for (let i = 0; i < 4; i++) await p.nextWaiting();
+  assert.deepEqual(opened, ["new", "middle", "old", "new"]);
+  p.waitingList.splice(1, 1);
+  await p.nextWaiting();
+  assert.equal(opened.at(-1), "middle");
 });
 
 // An account change while the sheet is open must revoke the old choice.

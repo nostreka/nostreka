@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useId, useRef } from "react";
-import { Check, LockKeyhole, ShieldAlert } from "lucide-react";
+import { Check, ChevronDown, LockKeyhole, ShieldAlert } from "lucide-react";
 import { permissionModes } from "./permission-modes.js";
 import { request, run, t } from "./ui.js";
 
@@ -15,7 +15,7 @@ export function DraftPermissions({ permissions: { mode, modes }, disabled }) {
     <span className="truncate">{name}</span></>;
   if (!modes.some(other => other !== mode)) return <span className="draft-permissions row" role="img" aria-label={label} title={hint}>{content}</span>;
   return <>
-    <button className="draft-permissions" ref={anchor} popoverTarget={id} aria-label={label} title={hint} disabled={disabled}>{content}</button>
+    <button className="draft-permissions" ref={anchor} popoverTarget={id} aria-label={label} title={hint} disabled={disabled}>{content}<ChevronDown aria-hidden /></button>
     <div popover="auto" id={id} ref={list} className="pr-list permission-list" role="group" aria-label={t("Permissions", "Uprawnienia")}
       onBeforeToggle={e => {
         if (e.newState !== "open") return;

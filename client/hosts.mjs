@@ -201,14 +201,11 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
   async function observeModels(host, signal) {
     for await (const event of host.client.subscribeConfig(signal)) {
       if (!["snapshot", "providerStatuses", "providerStatusDeltas", "settingsUpdated", "settingsPatched"].includes(event.type)) continue;
-      const config = await host.client.getConfig();
-      if (signal.aborted) return;
       const settings = event.type === "snapshot" || event.type.startsWith("settings");
-      if (settings) {
-        const session = await host.client.getSessionState().catch(() => null);
-        if (signal.aborted) return;
-        host.operate = !!session && sessionGrantsScope(session, AuthOrchestrationOperateScope);
-      }
+      const [config, session] = await Promise.all([host.client.getConfig(),
+        settings && host.client.getSessionState().catch(() => null)]);
+      if (signal.aborted) return;
+      if (settings) host.operate = !!session && sessionGrantsScope(session, AuthOrchestrationOperateScope);
       host.config = config;
       changed(host, []);
       if (native && settings) {

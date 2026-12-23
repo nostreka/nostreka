@@ -490,7 +490,8 @@ test("a thread the home does not find where the page expects it stays closed unt
     // Another device moved it into a hidden Space. This page still believes in "open" and moves it on.
     holdNav = true;
     if (refusedAction === "move") await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "personal" } });
-    await assert.rejects(portal.post("call", { id: viewId, method: refusedAction, params: { spaceId: "personal" } }), { status: 404 });
+    await assert.rejects(portal.post("call", { id: viewId, method: refusedAction, params: { spaceId: "personal" } }),
+      { status: 404, message: "This thread is no longer in that Space. The list will show where it is now." });
     assert.equal(row().title, undefined);
     assert.equal(await found(), false);
     assert.equal(guidance(), undefined);

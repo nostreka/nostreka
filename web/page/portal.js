@@ -328,6 +328,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         if (earlier) readNavigation(home);
       }
       if (error.status === 503 || request !== home.request) throw tetOfflineMove();
+      if (elsewhere) {
+        throw failure(404, t("This thread is no longer in that Space. The list will show where it is now.",
+          "Tego wątku nie ma już w tym Space. Lista pokaże, gdzie jest teraz."));
+      }
       if (error.status === 410 || (error.status === 403 && /Unavailable through the Tet home/i.test(error.message))) {
         throw failure(426, t("Update Nostreka AI on Tet’s computer to move threads.",
           "Zaktualizuj Nostreka AI na komputerze Teta, żeby przenosić wątki."));

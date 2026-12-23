@@ -121,7 +121,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
     if (host.denied) continue;
     const { name, environmentId, ready } = host;
     const projects = host.projects.filter(p => !p.archivedAt).map(({ id, title }) => ({ id, title }));
-    environments.push({ name, environmentId, ready, projects });
+    environments.push({ name, environmentId, ready, projects, ...(host.peerStatus && { peerStatus: host.peerStatus }) });
     if (hasHome && !home) continue;
     const linked = new Set(history.filter(row => row.live?.environmentId === environmentId).map(row => row.live.threadId));
     if (catalog?.contact?.environmentId === environmentId) linked.add(catalog.contact.threadId);

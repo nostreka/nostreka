@@ -6,8 +6,10 @@ import { connectHome } from "../client/home.mjs";
 import { openBrowserChannel } from "../client/browser-channel.mjs";
 import { readResource, threadReadSocket } from "../client/thread-read.mjs";
 import { requirePerson, requirePersonal } from "../shared/seszat.mjs";
+import { answerLinkRequest } from "../shared/host-grant.mjs";
 import { serveProviders } from "../shared/providers.mjs";
 import { hostUpdate } from "./updates.mjs";
+import { peerStatus } from "./peer.mjs";
 import { serveDevice } from "../web/channel.mjs";
 import { attach } from "../web/host.mjs";
 import { serveWork } from "./work.mjs";
@@ -64,7 +66,10 @@ export async function serveHost({ home, saved, route, channel, current, host, te
       const { until } = await operator.unwrap({ sender: sessionManager, box }, purpose);
       return until;
     });
-    return serveProviders(channel, host, current, release, hostUpdate, verify);
+    return serveProviders(channel, host, current, release, {
+      hostUpdate, verify,
+      answerLink: sessionManager ? undefined : (input, signal) => answerLinkRequest(saved.home ?? home, host, input, signal),
+    });
   }
   const access = new AbortController();
   let probe;
@@ -81,6 +86,7 @@ export async function serveHost({ home, saved, route, channel, current, host, te
   if (host.person) host.environmentOwnerSubject = await requirePerson({ client: probe, ...host }, fetch,
     AbortSignal.any([access.signal, AbortSignal.timeout(12000)]));
   else await requirePersonal(probe);
+  if (route.service === "host") host.peerStatus = peerStatus(home, saved, host.environmentOwnerSubject);
   if (!current()) return channel.close();
   if (route.service === "guidance") {
     await serveGuidance(channel, route, tet, current);

@@ -15,7 +15,7 @@ const useInterval = 60 * 60 * 1000;
 // One generation per authenticated endpoint. Only single-use tickets cross
 // this boundary. Reconnection gets a fresh grant snapshot and fresh keys.
 export async function attachControl(origin, info, {
-  services = [], web = false, sessionManage, signal, onchange, onoffer, onlost, onhint, onwatch, canOpen,
+  services = [], web = false, sessionManage, peer, signal, onchange, onoffer, onlost, onhint, onwatch, canOpen,
 } = {}) {
   signal?.throwIfAborted();
   const base = origin.replace(/^http/, "ws");
@@ -329,7 +329,7 @@ export async function attachControl(origin, info, {
     if (closed) return;
     try { message(JSON.parse(event.data)); } catch { close(4000); }
   };
-  socket.onopen = () => send({ ticket: info.ticket, wire: 2, services, sessionManage, ...(web === true && { web: true }) });
+  socket.onopen = () => send({ ticket: info.ticket, wire: 2, services, sessionManage, peer, ...(web === true && { web: true }) });
   socket.onclose = event => close(event.code);
   socket.onerror = () => close(4000);
   return ready.promise;

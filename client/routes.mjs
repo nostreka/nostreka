@@ -610,6 +610,8 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
   apply.routingAllowed = environmentId => !!control?.active && fleet.has(home) &&
     services.get(home)?.environmentId === environmentId;
 
+  apply.managementRoute = operator => [...management.values()].find(route => route.host === operator)?.id;
+
   apply.openProviders = (id, onState, stop) => {
     const route = management.get(id);
     if (!route || !control?.active) fail(403, "Provider management unavailable.");
@@ -634,9 +636,14 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
   };
 
   apply.hostLoad = async routeId => {
-    if (local?.id === routeId && local.host?.ready && fleet.has(routeId)) {
-      const host = local.host;
-      return readHostLoad(host.client, AbortSignal.any([host.controller.signal, AbortSignal.timeout(12000)])).catch(() => null);
+    if (local?.id === routeId && fleet.has(routeId)) {
+      const entry = local;
+      const host = entry.browserOnly ? pool.hosts.get(entry.environmentId) : entry.host;
+      const current = () => local === entry && host?.ready && fleet.has(routeId) &&
+        (!entry.browserOnly || host.browserRouteId === routeId && entry.authorized() && entry.online());
+      if (!current()) return null;
+      const sample = await readHostLoad(host.client, AbortSignal.any([host.controller.signal, AbortSignal.timeout(12000)])).catch(() => null);
+      return current() ? { ...sample, peerStatus: host.peerStatus } : null;
     }
     const service = services.get(routeId);
     const allowed = () => control?.active && fleet.has(routeId) && services.get(routeId) === service;
@@ -651,8 +658,8 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       const host = pool.hosts.get(service.environmentId);
       if (!host?.ready || host.routeId !== routeId || !granted(host)) return null;
       const signal = AbortSignal.any([host.controller.signal, AbortSignal.timeout(12000)]);
-      const sample = await service.hostLoad(signal);
-      return allowed() && !signal.aborted && granted(host) ? sample : null;
+      const sample = await service.hostLoad(signal).catch(() => null);
+      return allowed() && !signal.aborted && granted(host) ? { ...sample, peerStatus: host.peerStatus } : null;
     }).catch(() => null);
   };
 

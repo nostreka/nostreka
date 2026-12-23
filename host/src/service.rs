@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value};
 
+use crate::claude_sdk;
 use crate::error::{AppError, AppResult};
 use crate::install;
 use crate::session::{self, LocalHost, LocalTet, ManagedConfig};
@@ -52,7 +53,7 @@ fn read_json_map(path: &Path) -> AppResult<Map<String, Value>> {
     }
 }
 
-fn read_managed_config(path: &Path) -> AppResult<Option<ManagedConfig>> {
+pub(crate) fn read_managed_config(path: &Path) -> AppResult<Option<ManagedConfig>> {
     if !path.exists() {
         return Ok(None);
     }
@@ -515,7 +516,7 @@ fn shell_env(keys: &[&str]) -> AppResult<BTreeMap<String, String>> {
 
 /// What would surprise someone right after setup: no agent to run, or a service
 /// that ends with their SSH session.
-fn setup_notices(role: &str) -> Vec<&'static str> {
+fn setup_notices(config: &ManagedConfig) -> Vec<&'static str> {
     let mut notices = vec![];
     let found = |name: &str| {
         let path = std::env::var_os("PATH").unwrap_or_default();
@@ -523,11 +524,17 @@ fn setup_notices(role: &str) -> Vec<&'static str> {
             .chain(sys::home_dir().map(|home| home.join(".local/bin")))
             .any(|dir| dir.join(name).is_file() && sys::is_executable(&dir.join(name)))
     };
-    // Without a terminal, such as over plain SSH, PATH misses what the login shell adds.
-    if role != "storage" && sys::is_tty(0) && !found("codex") && !found("claude") {
-        notices.push(
-            "No Codex or Claude Code CLI found in PATH. Install one here and sign in to run agents.",
-        );
+    if config.role != "storage" {
+        let claude = found("claude");
+        if claude && !claude_sdk::installed(Path::new(&config.home)) {
+            notices.push("To use Claude Code here, install its SDK: nostreka-ai claude-sdk");
+        }
+        // Without a terminal, such as over plain SSH, PATH misses what the login shell adds.
+        if !claude && !found("codex") && sys::is_tty(0) {
+            notices.push(
+                "No Codex or Claude Code CLI found in PATH. Install one here and sign in to run agents.",
+            );
+        }
     }
     #[cfg(target_os = "linux")]
     if std::env::var_os("SSH_CONNECTION").is_some() {
@@ -979,6 +986,17 @@ fn inspect_unit(base: &Path) -> AppResult<UnitState> {
     let (path, expected) = unit(base)?;
     let legacy = legacy_unit_candidates(base)?;
     classify_unit(&path, &expected, &legacy)
+}
+
+pub(crate) fn restart_hint() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        format!("launchctl kickstart -k gui/{}/{LABEL}", sys::getuid())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        format!("systemctl --user restart {UNIT}")
+    }
 }
 
 fn stop_service_hint() -> String {
@@ -1664,7 +1682,7 @@ pub fn run_setup_or_pair(root: &Path, raw_args: &[String]) -> AppResult<()> {
         }
         let _ = io::stdout().flush();
         println!("{}", base.join("ai/nostreka-ai").display());
-        for notice in setup_notices(&cfg.role) {
+        for notice in setup_notices(cfg) {
             println!("{notice}");
         }
         if args.origin.is_none() && sys::is_tty(0) {

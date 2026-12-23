@@ -69,15 +69,15 @@ Run setup with the original `PATH`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and XDG di
 
 ### Use a local Claude Code installation
 
-The host includes the Claude driver for ordinary conversations and jobs. Install the unmodified Claude Code CLI separately, sign in through Claude Code and make `claude` available to the service. The host also needs a local copy of the Claude Agent SDK. As the account running the host, run the following command from the **engine data directory** that contains `userdata`. This may differ from the Connect operator directory.
+The host includes the Claude driver for ordinary conversations and jobs. Install the unmodified Claude Code CLI separately and sign in through Claude Code. The driver also needs the Claude Agent SDK, whose license keeps it out of our release. Install it with npm on the computer that runs the host:
 
 ```sh
-npm install --prefix ./claude --ignore-scripts --omit=optional \
-  @anthropic-ai/claude-agent-sdk@0.3.321 @anthropic-ai/sdk@0.93.0 \
-  @modelcontextprotocol/sdk@1.32.2 zod@4.6.7
+~/.local/share/nostreka/ai/nostreka-ai claude-sdk
 ```
 
-On startup the host registers the Claude driver and usage reader if it finds the SDK under `claude/node_modules/`. Only install into a private directory you control. Keep the same OS user, CLI and `CLAUDE_CONFIG_DIR` to resume existing conversations. After a normal restart, check the model picker. The host's routing policy determines which jobs can use Claude. [Tet conversations use Codex](#tet-as-a-personal-assistant). Temporary runs use their own configured generator.
+The command puts the version this release expects under `claude/` in the engine data directory, `~/.local/share/nostreka/host` by default. Set `NOSTREKA_HOME` if your host uses another one. Only use a private directory you control. Then restart the host when no agent is working: use the command it prints for a service registered by `setup`, or choose **Disable** and then **Use this computer as a host** in **Fleet → This computer & Sync**. Until then **Providers** in the same settings tab lists Claude Code as **Needs setup**.
+
+Keep the same OS user and CLI to resume existing conversations. If you keep Claude Code's data outside `~/.claude`, set `CLAUDE_CONFIG_DIR` in [`agent.env`](#set-the-agent-environment): a host started from the desktop does not read the exports in your shell profile. The host's routing policy determines which jobs can use Claude. [Tet conversations use Codex](#tet-as-a-personal-assistant). Temporary runs use their own configured generator.
 
 To turn off the integration, move the `claude` directory created above outside the engine data directory while the host is stopped. Leave the CLI's own data and provider sessions in place.
 

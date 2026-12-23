@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 pub mod browser;
+pub mod claude_sdk;
 pub mod connect;
 pub mod error;
 pub mod http;

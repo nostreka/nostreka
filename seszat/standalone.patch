@@ -824,6 +824,41 @@ index 252878016a..e702bf92a8 100644
          catch: (cause) =>
            new NativeHistoryWorkerError({
              reason: `the installed Claude history SDK could not be resolved: ${describe(cause)}`,
+diff --git a/apps/server/src/provider/ProviderInstanceRegistryHydration.ts b/apps/server/src/provider/ProviderInstanceRegistryHydration.ts
+index dc509bac85..04d5fec6c9 100644
+--- a/apps/server/src/provider/ProviderInstanceRegistryHydration.ts
++++ b/apps/server/src/provider/ProviderInstanceRegistryHydration.ts
+@@ -25,6 +25,7 @@ import * as ManagedProviders from "../policy/managedProviders.ts";
+ import * as Settings from "../serverSettings.ts";
+ import * as SecretResolver from "../secrets/SecretResolver.ts";
+ import { BUILT_IN_DRIVERS, type BuiltInDriversEnv } from "./builtInDrivers.ts";
++import { claudeNeedsSdk, hasClaudeSdk, missingClaudeSdk } from "./claudeSdk.ts";
+ import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
+ import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
+ import * as ProviderOrchestrationAdapterInfrastructure from "./ProviderOrchestrationAdapterInfrastructure.ts";
+@@ -65,6 +66,11 @@ export const deriveProviderInstanceConfigMap = (
+     if (instanceId in merged) continue;
+     merged[instanceId] = { driver: driver.driverKind };
+   }
++  // Without its SDK the driver is not registered. List Claude Code anyway, so people see why.
++  if (claudeNeedsSdk()) {
++    const driver = ProviderDriverKind.make("claudeAgent");
++    merged[defaultInstanceIdForDriver(driver)] ??= { driver };
++  }
+ 
+   // Probe project-enabled instances even if disabled machine-wide; project threads can still route to them.
+   for (const overrides of Object.values(settings.projectSettingsOverrides)) {
+@@ -245,7 +251,9 @@ export const layer: Layer.Layer<
+       drivers: BUILT_IN_DRIVERS,
+       configMap: initialConfigMap,
+       blockedReason: (driver) =>
+-        ManagedProviders.disallowedDriverReason(serverSettings.managedPolicy, driver),
++        driver === "claudeAgent" && !hasClaudeSdk
++          ? missingClaudeSdk
++          : ManagedProviders.disallowedDriverReason(serverSettings.managedPolicy, driver),
+     }).pipe(
+       Layer.provide(ProviderOrchestrationAdapterInfrastructure.layer),
+       Layer.provide(AcpRegistrySupport.layerFromHost),
 diff --git a/apps/server/src/provider/builtInDrivers.ts b/apps/server/src/provider/builtInDrivers.ts
 index 7bfbbd14c4..b017965410 100644
 --- a/apps/server/src/provider/builtInDrivers.ts
@@ -880,13 +915,13 @@ index 7bfbbd14c4..b017965410 100644
  ];
 diff --git a/apps/server/src/provider/claudeSdk.ts b/apps/server/src/provider/claudeSdk.ts
 new file mode 100644
-index 0000000000..eddb0f4e53
+index 0000000000..c2a00ba790
 --- /dev/null
 +++ b/apps/server/src/provider/claudeSdk.ts
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,25 @@
 +import { existsSync } from "node:fs";
 +import { createRequire } from "node:module";
-+import { isAbsolute, join } from "node:path";
++import { delimiter, isAbsolute, join } from "node:path";
 +
 +// Never load a provider from the current project or an ancestor of an extracted archive.
 +const home = process.env.SESZAT_HOME;
@@ -894,6 +929,13 @@ index 0000000000..eddb0f4e53
 +  ? join(home, "claude/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs")
 +  : undefined;
 +export const hasClaudeSdk = sdk !== undefined && existsSync(sdk);
++export const missingClaudeSdk =
++  "Claude Code needs the Claude Agent SDK on this computer. Run ~/.local/share/nostreka/ai/nostreka-ai claude-sdk there and restart the host.";
++/** Claude Code is installed here, but the SDK its driver needs is not. */
++export function claudeNeedsSdk() {
++  return !hasClaudeSdk && (process.env.PATH ?? "").split(delimiter)
++    .some((directory) => isAbsolute(directory) && existsSync(join(directory, "claude")));
++}
 +const localRequire = createRequire(import.meta.url);
 +export function claudeSdkPath() {
 +  if (!sdk || !hasClaudeSdk) throw new Error("Install the Claude Agent SDK in the host's claude directory.");

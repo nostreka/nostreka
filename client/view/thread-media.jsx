@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ArrowLeft, ArrowRight, Copy, Crosshair, House, Keyboard, KeyRound, LockKeyhole, Minus, MousePointer2, PanelsTopLeft, Plus, Power, RotateCw, Trash, X } from "lucide-react";
 import { Tool } from "./controls.jsx";
-import { flash, report, request, run, t } from "./ui.js";
+import { flash, noBrowserAccess, report, request, run, t } from "./ui.js";
 import { bindInput, screenPoint } from "./thread-media-input.js";
 import { geckoViewer } from "./gecko-viewer.js";
 import { stream } from "./thread-media-stream.js";
@@ -635,8 +635,7 @@ export function ThreadMedia({ tab, state, open, close, comment }) {
       <Expired threadId={state.threadId} tab={current} openRow={openRow} close={close} /> :
       gone || desktop || !current || state.offline ? <div className="preview-message" role="status">
       <p>{state.offline ? "Offline" : gone ? t("This remote tab has expired.", "Ta zdalna karta wygasła.") :
-        desktop === "access" ? t("This device has no access to remote tabs. Turn it on in Fleet in Nostreka on a computer, or sign in here again.",
-          "To urządzenie nie ma dostępu do zdalnych kart. Włącz go we Flocie w Nostrece na komputerze albo zaloguj się tu ponownie.") :
+        desktop === "access" ? noBrowserAccess :
         desktop ? t("This tab opens in Nostreka on a computer.", "Tę kartę otworzysz w Nostrece na komputerze.") :
         t("Session unavailable.", "Sesja niedostępna.")}</p>
       <button className="secondary" onClick={close}>{closeLabel}</button>

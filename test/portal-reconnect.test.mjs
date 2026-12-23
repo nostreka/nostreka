@@ -8,7 +8,7 @@ import * as exchanges from "../build/seszat/web/page/exchange.js";
 import { readHosts } from "../build/seszat/shared/transport.mjs";
 
 // A portal page over fake channels. `reply(host, action, data)` is what each computer answers.
-function portalPage(t, { routes, names = new Map(), reply }) {
+function portalPage(t, { routes, names = new Map(), status = {}, reply }) {
   const window = new EventTarget();
   t.after(() => window.dispatchEvent(new Event("pagehide")));
   const document = Object.assign(new EventTarget(), { hidden: false });
@@ -16,7 +16,7 @@ function portalPage(t, { routes, names = new Map(), reply }) {
     show(visible) { document.hidden = !visible; document.dispatchEvent(new Event("visibilitychange")); } };
   const { channels } = page;
   const client = { id: "browser", unlocked: true, attach() {}, routes: async () => routes.map(route => ({ ...route })),
-    async status() { page.checks++; return {}; } };
+    async status() { page.checks++; return status; } };
   function connectRoute({ host }, options) {
     const channel = { binary: true, active: true, relayOnly() {}, recordUse() {},
       stop(code) {
@@ -103,6 +103,25 @@ test("an open conversation survives hiding the tab and losing control, but not a
   controls.at(-1).lose(4003);
   assert.equal(page.view, null);
   assert.equal(gates.at(-1), "Access ended");
+});
+
+// Catches kept sign-ins offered to a session without Browser access, or hidden without a word how to get it.
+test("only a session with Browser access can use kept sign-ins", { timeout: 10_000 }, async t => {
+  const browser = { id: "grant-browser", host: "browser", service: "browser", web: true, mode: "offline" };
+  const offered = async (routes, status) => {
+    const page = portalPage(t, { routes: [hostRoute("mac"), ...routes], status, reply: (_, action) => action === "navigation" ?
+      { environments: [{ environmentId: "env", ready: true }], threads: [] } :
+      { id: "host-view", version: 1, state: { environmentId: "env", threadId: "thread" } } });
+    await page.start();
+    return page.portal.signIns();
+  };
+  assert.equal(await offered([], {}), undefined);
+  const none = await offered([], { browserSessions: 1 });
+  assert.equal(none.browsers.length, 0);
+  await assert.rejects(none.call("browser", "signOutAll"), { status: 403 });
+  const { browsers, call } = await offered([browser], { browserSessions: 1 });
+  assert.deepEqual(Array.from(browsers, row => row.id), ["browser"]);
+  await assert.rejects(call("browser", "signIns"), { status: 503 });
 });
 
 // Catches a computer that the portal calls by the name from its pairing instead of the one in Fleet.

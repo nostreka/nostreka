@@ -20,7 +20,7 @@ import { follow } from "./thread.mjs";
 import { controlCommand } from "./background-commands.mjs";
 import { goalControls, threadCommands } from "./thread-status.mjs";
 import { matchMediaTab, openDevice } from "./thread-tabs.mjs";
-import { closeRemoteTab, remoteViewer, reopenRemoteTab } from "./browser-service.mjs";
+import { browserRequest, closeRemoteTab, keptSignIns, remoteViewer, reopenRemoteTab } from "./browser-service.mjs";
 import { mediaSession } from "./thread-media.mjs";
 import { excerpt, searchQuery, searchThreads, threadsFirst } from "./search.mjs";
 import { AUTO_TIERS, availableMode, draftPermissions, modeChoice, picker } from "./models.mjs";
@@ -113,36 +113,15 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     }
     return browserHosts.get(id);
   }
+  const signInActions = { browserSignIns: "signIns", browserSignOut: "signOut", browserSignOutAll: "signOutAll", browserKeepSignIns: "keepSignIns" };
   // Native Fleet settings only. This never goes through a conversation's call API.
   async function browserAdmin(method, { host, routeId, tab, worker, generation, tabSet, liveTabs, site, keep }) {
     const service = browserHosts.get(host);
     if (!service || service.route.id !== routeId || service.info.scope !== "owner")
       fail(403, "Browser access unavailable.");
-    async function request(body) {
-      service.signal.throwIfAborted();
-      const { meta } = await service.client.call(body);
-      service.signal.throwIfAborted();
-      if (meta.refused) fail(503, "Browser unavailable.");
-      return meta;
-    }
-    if (["browserSignIns", "browserSignOut", "browserSignOutAll", "browserKeepSignIns"].includes(method)) {
-      const { keptSignIns } = service.info;
-      if (method === "browserKeepSignIns" && (keptSignIns || !keep)) {
-        const { settings } = await request({ op: "catalog" });
-        await request({ op: "settings", scope: keep ? "shared" : "thread", revision: settings.revision });
-      }
-      if (!keptSignIns) {
-        // An older Browser cannot list sites or sign out. Somebody who shares
-        // logins there must still be able to stop.
-        const { settings } = await request({ op: "catalog" });
-        const kept = settings.scope === "shared";
-        return { available: kept, kept };
-      }
-      const { sites } = await request(method === "browserSignOut" ? { op: "signout", site } :
-        { op: method === "browserSignOutAll" ? "signoutall" : "signins" });
-      const { settings } = await request({ op: "catalog" });
-      return { available: true, sites, kept: settings.scope === "shared" };
-    }
+    const request = body => browserRequest(service, body);
+    const action = signInActions[method];
+    if (action) return keptSignIns(service, action, { site, keep });
     if (method === "browserCloseTab") {
       if (worker !== service.info.worker || !tab || !Number.isSafeInteger(generation))
         fail(409, "Tab changed.");

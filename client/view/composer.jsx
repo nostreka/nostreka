@@ -173,9 +173,9 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
   const problem = fileError(files, web) || (draft.text.length > 120000 && "Shorten your message to 120,000 characters.");
   const focus = useCallback(() => prompt.current?.focus(), []);
   const pending = useRef(null);
-  // A failure caused by the drop is out of date once the connection returns.
+  // Only errors marked `offline` are out of date once the connection returns. An unknown outcome still needs checking.
   const dropped = !!(state.offline || state.away || state.reconnecting);
-  useLayoutEffect(() => { if (!dropped) setError(""); }, [dropped]);
+  useLayoutEffect(() => { if (!dropped) setError(e => e.offline ? "" : e); }, [dropped]);
   const flushDraft = useCallback(() => {
     if (!pending.current) return;
     const { timer, next } = pending.current;
@@ -220,7 +220,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
     change({ files: files.filter(f => f.id !== file.id) });
   }
   async function add(incoming) {
-    if (blocked) return setError(t("Reconnect before attaching files.", "Połącz się ponownie, żeby dołączyć pliki."));
+    if (blocked) return setError({ offline: t("Reconnect before attaching files.", "Połącz się ponownie, żeby dołączyć pliki.") });
     const warning = fileError([...files, ...incoming], web);
     if (warning) return setError(warning);
     setAdding(n => n + 1);
@@ -324,7 +324,9 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       setFresh(false);
       sent();
     } catch (reason) {
-      if (reason.name !== "AbortError") setError(hostError(reason.message));
+      const message = hostError(reason.message);
+      // Refused while already away, so nothing was sent.
+      if (reason.name !== "AbortError") setError(state.away && reason.status === 503 ? { offline: message } : message);
     } finally {
       submitting.current = false;
       setSending(false);
@@ -409,7 +411,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
     for (const { name, description } of skills) commands.push({ skill: true, command: name, description });
   }
   return <ComposerFrame running={busy} onBlur={flushDraft}
-    error={problem || error || (adding > 0 && t("Preparing…", "Przygotowuję…"))}
+    error={problem || error.offline || error || (adding > 0 && t("Preparing…", "Przygotowuję…"))}
     attachments={
       <div className="context stack" data-composer-attachments="" inert={sending}>
         {withdrawn && <div className="row" role="status">

@@ -124,6 +124,7 @@ export const sendLater = t("You can send when the connection returns. Your draft
 const hostErrors = {
   "Couldn’t load the whole conversation.": "Nie udało się wczytać całej rozmowy.",
   "The request could not be completed. Check your connection and try again.": "Nie udało się. Sprawdź połączenie i spróbuj ponownie.",
+  "No confirmation received. Check the conversation before repeating this action.": "Brak potwierdzenia. Sprawdź rozmowę przed ponowną próbą.",
   "The action is unavailable. Try again.": "Nie udało się. Spróbuj ponownie.",
 };
 export function hostError(message) {

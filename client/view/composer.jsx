@@ -6,9 +6,11 @@ import { ComposerPrimaryActions } from "../t3/ComposerPrimaryActions.jsx";
 import { fileLabel } from "./content.js";
 import { flash, report, request, run, t } from "./ui.js";
 import { guidanceAction } from "./guidance.js";
+import { useSkills } from "./skills.js";
 import { Tool } from "./controls.jsx";
 import { imageType, Thumbnail } from "./artifacts.jsx";
 import { Models } from "./models.jsx";
+import { ContextUsage } from "./thread-status.jsx";
 import { ReplyQuote } from "./replies.jsx";
 
 export function submitOnEnter(event) {
@@ -131,12 +133,13 @@ export function GuidanceButton({ state, disabled, editor = guidanceAction(state)
   </button>;
 }
 
-export function Composer({ ref, state, history, sent, preview, onPoint, jump }) {
+export function Composer({ ref, state, pro, history, sent, preview, onPoint, jump }) {
   const prompt = useRef(null);
   const models = useRef(null);
   const [draft, setDraft] = useState(state.draft || { text: "" });
   const [version, setVersion] = useState(0);
   const [include, setInclude] = useState(false);
+  const [fresh, setFresh] = useState(false);
   const [sending, setSending] = useState(false);
   const submitting = useRef(false);
   const [choosing, setChoosing] = useState(false);
@@ -150,7 +153,7 @@ export function Composer({ ref, state, history, sent, preview, onPoint, jump }) 
   const tet = state.mode === "tet";
   const busy = state.running;
   const canQueue = busy && !!state.threadId;
-  const steer = !tet && !state.queueNext && state.steerRunId || undefined;
+  const steer = !tet && !fresh && !state.queueNext && state.steerRunId || undefined;
   const next = canQueue && !steer;
   const blocked = state.offline || sending || state.readOnly;
   const unavailable = state.modelRequired && !state.currentModel?.available;
@@ -267,7 +270,14 @@ export function Composer({ ref, state, history, sent, preview, onPoint, jump }) 
     const queue = next || (canQueue && enqueue);
     if (queue && unavailable) return;
     if (submitting.current || (!text.trim() && !hasContext) || disabled || problem || text.length > 120000) return;
-    const payload = { ...draft, text, queue, targetRunId: queue ? undefined : steer };
+    // Only a message can start the session, so /clear waits for the next one.
+    if (state.commands?.clear && !hasContext && /^\/clear\s*$/i.test(text)) {
+      change({ text: "" });
+      setVersion(v => v + 1);
+      setFresh(true);
+      return requestAnimationFrame(focus);
+    }
+    const payload = { ...draft, text, queue, targetRunId: queue ? undefined : steer, freshContext: fresh };
     if (!include) delete payload.source;
     setError("");
     submitting.current = true;
@@ -278,6 +288,7 @@ export function Composer({ ref, state, history, sent, preview, onPoint, jump }) 
       setVersion(v => v + 1);
       setDraft(current => current === draft ? { text: "" } : current);
       setInclude(false);
+      setFresh(false);
       sent();
     } catch (reason) {
       if (reason.name !== "AbortError") setError(reason.message);
@@ -310,7 +321,7 @@ export function Composer({ ref, state, history, sent, preview, onPoint, jump }) 
     draftStatus() {
       flushDraft();
       if (blocked || submitting.current || choosing || adding) return null;
-      return { canSend: !disabled && !problem, queue: next, targetRunId: steer };
+      return { canSend: !disabled && !problem, queue: next, targetRunId: steer, freshContext: fresh };
     },
     reply(reply) {
       if (submitting.current) return;
@@ -328,7 +339,7 @@ export function Composer({ ref, state, history, sent, preview, onPoint, jump }) 
     mark(point) { if (!sending) { change({ point }); focus(); } },
   }));
   const point = draft.point;
-  const suggestion = !busy && !state.requests.length && !disabled && !draft.text && !hasContext && !draft.source && !point
+  const suggestion = !busy && !state.requests.length && !disabled && !draft.text && !hasContext && !draft.source && !point && !fresh
     ? state.promptSuggestion : null;
   useLayoutEffect(() => { onPoint(point); }, [point, onPoint]);
   const placeholder = tet ? t("Message Tet…", "Napisz do Teta…") :
@@ -336,6 +347,7 @@ export function Composer({ ref, state, history, sent, preview, onPoint, jump }) 
   const showModels = !tet && !!state.modelOptions && !state.modelLocked;
   const guidance = !tet && guidanceAction(state);
   const commands = [];
+  const [skills, loadSkills] = useSkills(state, blocked);
   if (showModels && !blocked && !choosing && state.modelOptions.length) {
     commands.push({ command: "model", description: t("Switch response model for this thread", "Zmień model odpowiedzi w tym wątku"),
       run: () => models.current.open() });
@@ -348,10 +360,23 @@ export function Composer({ ref, state, history, sent, preview, onPoint, jump }) 
         run: () => models.current.open("modes") });
     }
   }
+  if (!blocked && state.commands) {
+    if (state.commands.compact) commands.push({ command: "compact", description: t("Summarize the conversation to free up context", "Streść rozmowę, żeby zwolnić kontekst"),
+      run: () => request("threadCommand", { command: "/compact" }).catch(report) });
+    if (state.commands.clear) commands.push({ command: "clear", description: t("Start a new session with the next message", "Zacznij nową sesję od następnej wiadomości"),
+      run: () => setFresh(true) });
+    if (state.commands.goal) commands.push({ command: "goal", description: t("Set a goal to work toward", "Ustaw cel do osiągnięcia"),
+      run: () => prompt.current.prefix("/goal ") });
+    for (const { name, description } of skills) commands.push({ skill: true, command: name, description });
+  }
   return <ComposerFrame running={busy} onBlur={flushDraft}
     error={problem || error || (adding > 0 && t("Preparing…", "Przygotowuję…"))}
     attachments={
       <div className="context stack" data-composer-attachments="" inert={sending}>
+        {fresh && <div className="row">
+          <small className="grow">{t("New session. The model won’t see earlier messages.", "Nowa sesja. Model nie zobaczy wcześniejszych wiadomości.")}</small>
+          <Tool icon={X} label={t("Keep the current session", "Zostań w obecnej sesji")} action={() => { setFresh(false); focus(); }} />
+        </div>}
         {draft.reply && <div className="row">
           <ReplyQuote reply={draft.reply} jump={jump} />
           <Tool icon={X} label={t("Remove quote", "Usuń cytat")} action={() => remove({ reply: undefined })} />
@@ -377,7 +402,7 @@ export function Composer({ ref, state, history, sent, preview, onPoint, jump }) 
       </div>
     }
     version={version} editor={{
-      ref: prompt, text: draft.text, cursor: state.draftCursor, placeholder, commands: commands.length ? commands : null,
+      ref: prompt, text: draft.text, cursor: state.draftCursor, placeholder, commands: commands.length ? commands : null, onCommands: loadSkills,
       ariaLabel: state.title ? t("Message ", "Wiadomość · ") + state.title : placeholder,
       readOnly: sending, suggestion, edit: text => change({ text }), submit, add, files, offline: state.offline,
       history: !tet && !hasContext && !point && !draft.source && !state.requests.length ? history : null,
@@ -394,7 +419,10 @@ export function Composer({ ref, state, history, sent, preview, onPoint, jump }) 
         </Tool> : null,
     }}
     onChooseModel={showModels ? () => models.current?.open(state.autoRouting ? "modes" : "model") : undefined}
-    controls={(showModels || state.modelLocked) && <Models ref={models} state={state} disabled={blocked} choosing={setChoosing} focus={focus} />}
+    controls={<>
+      <ContextUsage context={state.context} pro={pro} />
+      {(showModels || state.modelLocked) && <Models ref={models} state={state} disabled={blocked} choosing={setChoosing} focus={focus} />}
+    </>}
     actions={<ComposerPrimaryActions isRunning={busy} canInterrupt={busy ? !state.contactOnly || !!state.steerRunId :
         !!state.backgroundWork && !state.contactOnly && !state.readOnly}
       runId={state.steerRunId ?? null} canOperateThread={!state.offline} canSteer={!!steer} canQueue={canQueue}

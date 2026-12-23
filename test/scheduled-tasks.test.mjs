@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from "node:assert/strict";
+import test from "node:test";
+import { scheduledTasks } from "../build/seszat/client/scheduled-tasks.mjs";
+
+const base = { projectId: "project", threadId: "thread", threadMode: "continue", prompt: "Check", enabled: true,
+  workspaceStrategy: { type: "root" }, modelSelection: { instanceId: "auto", model: "auto", complexity: "standard" },
+  runtimeMode: "auto", interactionMode: "default", creationSource: "mcp", ownerSubject: null,
+  nextRunAt: null, lastRunAt: null, lastRunStatus: "never", lastRunError: null, runCount: 0 };
+const hook = { ...base, id: "hook", title: "Hook",
+  schedule: { type: "webhook", signature: { header: "x-signature", encoding: "hex", prefix: "" } },
+  webhook: { path: "/hooks/address", url: "https://host.invalid/hooks/address", hasSecret: true } };
+
+function host(tasks, person) {
+  const calls = [];
+  return { calls, name: "Host", person, controller: new AbortController(), client: {
+    async *subscribe(method, input) { calls.push([method, input]); yield { tasks, timeZone: "UTC" }; },
+    async rpc(method, input) { calls.push([method, input]); return { task: hook }; },
+  } };
+}
+
+// A list or an action's reply that carries the webhook address would let any reader start the agent.
+// An edit that misses a field would silently reset the model, project or source of the task.
+test("clients never receive a webhook address and an edit keeps the rest of the task", async () => {
+  const target = host([hook]);
+  const listed = await scheduledTasks(target, { op: "list" });
+  const edited = await scheduledTasks(target, { op: "edit", id: "hook", title: "Renamed" });
+  assert.equal(listed.tasks[0].title, "Hook");
+  assert.doesNotMatch(JSON.stringify([listed, edited]), /address|signature|hasSecret/);
+  const { projectId, prompt, enabled, workspaceStrategy, modelSelection, runtimeMode, interactionMode, creationSource } = base;
+  assert.deepEqual(target.calls.at(-1), ["scheduledTasks.upsert", { id: "hook", requireExisting: true, title: "Renamed",
+    schedule: hook.schedule, projectId, prompt, enabled, workspaceStrategy, modelSelection, runtimeMode, interactionMode, creationSource }]);
+  assert(target.calls.filter(([method]) => method === "scheduledTasks.subscribe").every(([, input]) => !input.includeSignals));
+});
+
+// On a shared computer the engine lists everyone's tasks. A guest must not read or change another person's.
+test("a person on a shared computer only reaches their own tasks", async () => {
+  const guest = { subject: "guest", expiresAt: new Date(Date.now() + 60_000).toISOString() };
+  const target = host([hook, { ...hook, id: "own", ownerSubject: "guest" }], guest);
+  assert.deepEqual((await scheduledTasks(target, { op: "list" })).tasks.map(task => task.id), ["own"]);
+  await assert.rejects(scheduledTasks(target, { op: "delete", id: "hook" }), { status: 404 });
+  assert(target.calls.every(([method]) => method === "scheduledTasks.subscribe"));
+});

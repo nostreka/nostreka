@@ -5,10 +5,11 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { connections } from "../client/hosts.mjs";
 import { readHostLoad } from "../client/inspection.mjs";
+import { scheduledTasks } from "../client/scheduled-tasks.mjs";
 import { spaceFileMethods } from "../client/home.mjs";
 import { workspace } from "../client/workspace.mjs";
 import { canonicalBase64 } from "../client/transcript.mjs";
-import { busy, fail, granted } from "../shared/seszat.mjs";
+import { busy, fail, granted, online } from "../shared/seszat.mjs";
 import { openMedia } from "../shared/media.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -18,7 +19,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 export async function attach(home, hostOnly, environmentId, ended, { ownerLibrary = false, ownerSession = false, manage = false } = {}) {
   const child = spawn(root + "nostreka-ai", ["session", "--attach",
     ...(hostOnly ? ["--host-only"] : []),
-    ...(manage ? ["--manage"] : ownerLibrary ? ["--owner-library"] : ownerSession ? ["--owner-session"] : []),
+    ...(manage ? [manage === "settings" ? "--manage-settings" : "--manage"] : ownerLibrary ? ["--owner-library"] : ownerSession ? ["--owner-session"] : []),
     home, root + "seszat", root], { stdio: ["pipe", "pipe", "ignore"] });
   const result = Promise.withResolvers();
   let payload = Buffer.alloc(0);
@@ -37,7 +38,7 @@ export async function attach(home, hostOnly, environmentId, ended, { ownerLibrar
       const frame = JSON.parse(payload.subarray(4));
       if (frame.environmentId !== environmentId || !frame.access || frame.browserProof) throw new Error();
       attached = true;
-      result.resolve({ frame, close: () => child.stdin.end() });
+      result.resolve({ frame, manageSettings: manage === "settings", close: () => child.stdin.end() });
     } catch { result.reject(); }
   });
   try {
@@ -100,7 +101,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
     if (!row) return {};
     const stoppable = busy(row) || !!row.runningSubagentCount;
     const state = row.workState ?? (row.pendingRuntimeRequest ? "waiting" : stoppable ? "running" : "");
-    return { waiting: state === "waiting", running: state === "running", stoppable,
+    return { prAttention: row.pullRequests?.some(pr => pr.attention), waiting: state === "waiting", running: state === "running", stoppable,
       ...(state === "background" && { background: true, lastRunEnded: row.lastRunEnded,
         backgroundDescription: spaceId === "personal" ? row.backgroundDescription : undefined }) };
   }
@@ -336,6 +337,12 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     if (!authorized(client) || !granted(host)) fail(403, "Host access ended.");
     return sample;
   }
+  async function tasks(client, { environmentId = primary, ...params }, signal) {
+    if (homeOnly || !authorized(client)) fail(403, "Host access unavailable.");
+    const result = await scheduledTasks(online(pool.hosts, environmentId), params, signal);
+    if (!authorized(client)) fail(403, "Host access ended.");
+    return result;
+  }
   async function request(client, action, data, signal, transfer) {
     const { id, seen, method, params = {} } = data;
     const v = views.get(id);
@@ -371,6 +378,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     const call = (name, input) => app.call(id, name, input, transfer ?? { signal, operationId: data.operationId });
     if (homeOnly && mode === "spaces" && method === "addToChats") return call(method, params);
     if (!v.pagesOnly && method === "resolveIntegrationAction") return call(method, params);
+    if (!v.pagesOnly && method === "scheduledTasks") return tasks(v.client, params, signal);
     if (!v.pagesOnly && method === "stopListedThread") return app.stopListedThread(params);
     if (mode === "space") {
       if (!spaceFileMethods.includes(method) && !["projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder"].includes(method))
@@ -455,12 +463,13 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
         }
         return call(method, params);
       case "respond": case "reference": case "stop": case "cancelQueued": case "focusMessage": case "forkThread":
-      case "visit": case "older": case "inspectThread": case "changePermissions": case "editQueued": case "workDetail": case "previewFile":
+      case "threadCommand": case "limitRecovery": case "skills":
+      case "visit": case "older": case "inspectThread": case "changePermissions": case "editQueued": case "refreshPullRequests": case "workDetail": case "previewFile":
       case "checkProviders": case "chooseModel": case "curateModels": case "react": case "search": case "library": case "startWork":
       case "resolveGuidanceProposal": case "resolveTask":
       case "spaceStorageBindings": case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
       case "integrations":
-      case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "changeReminder": case "quietHours": case "backgroundSettings":
+      case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "changeReminder": case "quietHours": case "backgroundSettings": case "tetModel":
       case "spaceFilesList": case "spaceFilesStat": case "spaceFilesRead":
       case "spaceFilesWrite": case "spaceFilesMkdir": case "spaceFilesMove": case "spaceFilesRemove":
       case "spaceFilesUploadStart": case "spaceFilesUploadStatus":
@@ -489,7 +498,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     for (const id of [...pool.hosts.keys()]) pool.detach(id, keepCache ? { keepCache: true } : undefined);
   }
   return {
-    open, request, hostLoad, resolve: app.resolve, stopListedThread: app.stopListedThread,
+    open, request, hostLoad, scheduledTasks: tasks, resolve: app.resolve, stopListedThread: app.stopListedThread,
     setStorageHost: app.setStorageHost,
     suspendStorageHost: app.suspendStorageHost,
     readSpaceFileStream(client, id, params = {}, signal) {

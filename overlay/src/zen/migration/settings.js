@@ -19,7 +19,7 @@ const serviceNames = {
   tools: t("Tools for Tet", "Narzędzia dla Teta"),
   browser: t("Remote browser", "Zdalna przeglądarka"),
   storage: t("Space files", "Pliki Spaces"),
-  manage: t("Provider management", "Zarządzanie dostawcami"),
+  manage: t("Host management", "Zarządzanie komputerem"),
   guidance: t("Sync Rules, Skills and Tasks with Tet home",
       "Synchronizuj Zasady, Umiejętności i Zadania z domem Teta"),
 };
@@ -56,6 +56,8 @@ function icon(kind) {
     integrations: "M9 15l6-6m-5-3 2-2a5 5 0 0 1 7 7l-2 2m-3 5-2 2a5 5 0 0 1-7-7l2-2",
     models: "M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5",
     guidance: "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",
+    mcp: "M3 8h18v12H3zM9 8V4h6v4M3 13h6m6 0h6M9 11h6v4H9z",
+    scheduled: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2",
     computer: "M2 4h20v13H2zM12 17v4m-5 0h10",
     browser: "M4 5h16v12H4zM2 20h20",
     globe: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20",
@@ -81,6 +83,8 @@ window.addEventListener("DOMContentLoaded", () => {
     integrations: t("Integrations", "Integracje"),
     models: t("Models (Auto)", "Modele (Auto)"),
     guidance: t("Rules & Skills", "Zasady i umiejętności"),
+    mcp: t("MCP & Tools", "MCP i narzędzia"),
+    scheduled: t("Scheduled tasks", "Zaplanowane zadania"),
     computer: t("This computer & Sync", "Ten komputer i Sync"),
   };
   document.documentElement.lang = pl ? "pl" : "en";
@@ -1028,8 +1032,8 @@ window.addEventListener("DOMContentLoaded", () => {
         if (has(route.host)) readers.add(peer);
         if (has(route.device)) stores.add(host);
       } else if (route.service === "manage") {
-        const label = t(`${peer} can manage providers on ${host}.`, `${peer} może zarządzać dostawcami na komputerze ${host}.`);
-        body.append(line(element("bdi", label)));
+        const label = t(`${peer} can manage ${host}.`, `${peer} może zarządzać komputerem ${host}.`);
+        body.append(line(info(label, managementRevocationHint()), revokeButton(route, label, group[0].computer)));
       }
     }
     const list = new Intl.ListFormat(document.documentElement.lang);
@@ -1938,14 +1942,19 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  const providers = get("providerDetails");
+  const providerDetails = get("providerDetails");
+  function managementRevocationHint() {
+    return t("The next Fleet unlock with the passphrase restores access. Remove the device from Fleet to end access permanently.",
+      "Kolejne odblokowanie Floty frazą przywróci dostęp. Aby odebrać go na stałe, usuń urządzenie z Floty.");
+  }
   const providerList = get("providerList");
-  const refreshProviders = get("refreshProviders");
-  let providerId = "", requestedProvider, providerKey, chipsKey, panel, auth;
+  const refreshManagement = get("refreshManagement");
+  let selectedComputer = "", requestedComputer, managementKey, chipsKey, page, panel, auth;
   let latestReadId = 0, reading = false;
+  let mcpSession, mcpView;
   message("providerModel", t("You can change the model and provider in Pro.",
     "Model i dostawcę możesz zmienić w widoku Pro."));
-  message("refreshProviders", t("Check again", "Sprawdź ponownie"));
+  message("refreshManagement", t("Check again", "Sprawdź ponownie"));
   const states = {
     ready: t("Ready", "Gotowy"),
     login: t("Sign in required", "Wymaga logowania"),
@@ -1957,77 +1966,123 @@ window.addEventListener("DOMContentLoaded", () => {
     error: t("Error", "Błąd"),
   };
 
-  function closeProviders() {
-    panel?.close();
-    panel = auth = null;
-    reading = false;
-    providerList.replaceChildren();
-    refreshProviders.disabled = false;
+  // One switcher and one live channel for all per-computer sections. A page
+  // declares its required methods and drops any per-host state on disconnect.
+  const managedPages = {
+    providers: {
+      details: providerDetails,
+      hint: t("Sign-in sessions stay on the selected computer.", "Sesje logowania pozostają na wybranym komputerze."),
+      read: readProviders,
+      notify(state) { if (auth?.instanceId === state.instanceId) renderAuth(state); },
+      clear() {
+        auth = null;
+        if (progressTimer) clearTimeout(progressTimer);
+        setup = null;
+        providerTools.hidden = true;
+        if (providerDialog.open) providerDialog.close();
+        reading = false;
+        providerList.replaceChildren();
+      },
+    },
+    mcp: {
+      details: get("mcpDetails"),
+      requires: ["getHostSettings", "setHostSettings", "tools.agentMcpServers", "provider.mcpSignIn.start"],
+      hint: t("A change reaches an agent with its next session.", "Zmiana dotrze do agenta w jego następnej sesji."),
+      read: readMcp,
+      clear() {
+        mcpSession?.abort();
+        mcpSession = mcpView = null;
+        get("mcpDetails").replaceChildren();
+      },
+    },
+  };
+
+  function closeManagement() {
+    const previous = panel;
+    panel = null;
+    previous?.close();
+    if (page) {
+      page.details.hidden = true;
+      page.clear();
+    }
+    refreshManagement.disabled = false;
   }
 
-  function renderProviders() {
-    const hidden = get("panel-providers").hidden;
+  function renderManagement() {
+    const section = Object.keys(managedPages).find(id => !get("panel-" + id).hidden);
+    if (!section) {
+      if (page) closeManagement();
+      page = managementKey = null;
+      return;
+    }
+    const next = managedPages[section];
+    if (page !== next) {
+      next.details.before(get("managementHeader"));
+      next.details.after(get("managementFooter"));
+    }
     const hosts = pairFleet?.hosts.filter(h => h.services.some(s => s === "host" || s === "tet")) ?? [];
-    const requested = Hosts.allHosts().find(h => h.environmentId === requestedProvider);
-    if (requested?.routeId && pairFleet) providerId = hostRoute(requested)?.host ?? "";
-    if (!hosts.some(h => h.id === providerId)) providerId = "";
+    const requested = Hosts.allHosts().find(h => h.environmentId === requestedComputer);
+    if (requested?.routeId && pairFleet) selectedComputer = hostRoute(requested)?.host ?? "";
+    if ((!signedIn() || pairFleet) && !hosts.some(h => h.id === selectedComputer)) selectedComputer = "";
     const route = sync.services.find(r => r.service === "manage" && r.device === pairFleet?.recipient &&
-      r.host === providerId && !r.pending);
-    const online = sync.devices.find(d => d.id === providerId)?.online;
+      r.host === selectedComputer && !r.pending);
+    const online = sync.devices.find(d => d.id === selectedComputer)?.online;
     const available = !Hosts.managed && Hosts.host.enabled && Hosts.host.ready;
     const locked = signedIn() && !pairFleet;
-    const chips = JSON.stringify([providerId, hosts]);
-    if (!hidden && chipsKey !== chips) {
+    const chips = JSON.stringify([selectedComputer, hosts]);
+    if (chipsKey !== chips) {
       chipsKey = chips;
       const local = { id: "", name: t("This computer", "Ten komputer") };
-      get("providerHosts").replaceChildren(...[local, ...hosts].map(({ id, name }) => {
-        const chip = button(name, () => { requestedProvider = null; providerId = id; renderProviders(); });
+      get("managementHosts").replaceChildren(...[local, ...hosts].map(({ id, name }) => {
+        const chip = button(name, () => { requestedComputer = null; selectedComputer = id; renderManagement(); });
         chip.className = "chip";
-        chip.setAttribute("aria-pressed", String(providerId === id));
+        chip.setAttribute("aria-pressed", String(selectedComputer === id));
         return chip;
       }));
     }
-    const key = JSON.stringify([hidden, providerId, route?.id, locked, providerId ? online : available,
-      providerId && (offline() || sync.routeError), requestedProvider]);
-    if (providerKey === key) return;
-    providerKey = key;
-    closeProviders();
-    if (hidden) return;
-    const access = get("providerAccess");
+    const key = JSON.stringify([section, Hosts.managed, selectedComputer, route?.id, locked, selectedComputer ? online : available,
+      selectedComputer && (offline() || sync.routeError), requestedComputer]);
+    if (managementKey === key) return;
+    managementKey = key;
+    closeManagement();
+    page = next;
+    message("managementStatus", "");
+    const access = get("managementAccess");
     access.replaceChildren();
-    get("providerRevoke").replaceChildren();
-    get("providerSetup").hidden = !!providerId || available || Hosts.managed;
-    providers.hidden = true;
+    get("managementRevoke").replaceChildren();
+    get("managementSetup").hidden = !!selectedComputer || available || Hosts.managed;
+    get("managementFooter").hidden = true;
     if (locked) {
       access.append(button(t("Unlock Fleet", "Odblokuj Flotę"), () => {
         show("fleet");
         get("passphrase").focus();
       }));
-      access.append(element("small", t("Unlock Fleet to manage providers on other computers.",
-        "Odblokuj Flotę, żeby zarządzać dostawcami na innych komputerach.")));
+      access.append(element("small", t("Unlock Fleet to manage other computers.",
+        "Odblokuj Flotę, żeby zarządzać innymi komputerami.")));
     }
-    if (!providerId && requestedProvider && requestedProvider !== Hosts.host.environmentId) {
-      message("providerHint", t("Select a Fleet host to manage this provider.",
-        "Wybierz host we Flocie, żeby zarządzać tym dostawcą."));
+    if (locked && selectedComputer) return message("managementHint", "");
+    if (!selectedComputer && requestedComputer && requestedComputer !== Hosts.host.environmentId) {
+      message("managementHint", t("Select a computer in Fleet.",
+        "Wybierz komputer we Flocie."));
       return;
     }
-    if (!providerId && !available) {
-      message("providerHint", Hosts.managed ? t("Providers are managed externally.", "Dostawcami zarządza administrator.") :
-        t("Start local AI to check providers.", "Uruchom lokalne AI, żeby sprawdzić dostawców."));
+    if (!selectedComputer && !available) {
+      message("managementHint", Hosts.managed ? t("Settings are managed externally.", "Ustawieniami zarządza administrator.") :
+        t("Start local AI to manage this computer.", "Uruchom lokalne AI, żeby zarządzać tym komputerem."));
       return;
     }
-    if (providerId && Hosts.managed) {
-      message("providerHint", t("Switch to Connect hosts before managing providers.",
-        "Przełącz się na hosty Connect, żeby zarządzać dostawcami."));
+    if (selectedComputer && Hosts.managed) {
+      message("managementHint", t("Switch to Connect hosts to manage this computer.",
+        "Przełącz się na hosty Connect, żeby zarządzać tym komputerem."));
       access.append(button(t("This computer & Sync", "Ten komputer i Sync"), () => show("computer")));
       return;
     }
-    if (providerId && !route) {
-      message("providerHint", t("Conversation access doesn’t include provider settings or sign-in. Grant this browser access on the selected host.",
-        "Dostęp do rozmów nie obejmuje ustawień dostawców ani logowania. Nadaj tej przeglądarce dostęp na wybranym hoście."));
-      const host = providerId, fleet = pairFleet;
-      const grant = button(t("Grant provider management", "Nadaj zarządzanie dostawcami"), () => run(() => {
-        if (sync.fleet !== fleet || providerId !== host) return;
+    if (selectedComputer && !route) {
+      message("managementHint", t("Management lets this browser read usage, change settings, install providers and run MCP servers on this computer.",
+        "Ta przeglądarka będzie mogła odczytywać zużycie, zmieniać ustawienia, instalować dostawców i uruchamiać serwery MCP na tym komputerze."));
+      const host = selectedComputer, fleet = pairFleet;
+      const grant = button(t("Allow management", "Zezwól na zarządzanie"), () => run(() => {
+        if (sync.fleet !== fleet || selectedComputer !== host) return;
         return sync.allowFleet({ recipient: fleet.recipient, manage: host });
       }));
       grant.className = "primary";
@@ -2035,58 +2090,423 @@ window.addEventListener("DOMContentLoaded", () => {
       access.append(grant);
       return;
     }
-    message("providerHint", t("Sign-in sessions stay on the selected computer.",
-      "Sesje logowania pozostają na wybranym komputerze."));
-    providers.hidden = false;
+    message("managementHint", page.hint ?? "");
+    get("managementFooter").hidden = false;
     if (route) {
-      const revoke = button(t("Revoke management access", "Odbierz zarządzanie"), () => run(() => sync.revoke(route.id)));
+      const revoke = button(t("Revoke management access", "Cofnij dostęp do zarządzania"), () => run(() => sync.revoke(route.id)));
       revoke.className = "plain";
-      get("providerRevoke").append(revoke);
+      get("managementRevoke").append(revoke, element("small", managementRevocationHint()));
     }
     if (route && (online === false || offline())) {
-      message("providerStatus", t("Host offline. Start Nostreka AI on this host and check again.",
+      message("managementStatus", t("Host offline. Start Nostreka AI on this host and check again.",
         "Host jest offline. Uruchom na nim Nostreka AI i sprawdź ponownie."));
       return;
     }
-    if (route && sync.routeError) return providerUnavailable();
+    if (route && sync.routeError) return managementUnavailable();
     const current = panel = Hosts.providerPanel(route?.id, state => {
-      if (panel === current && auth?.instanceId === state.instanceId) renderAuth(state);
+      if (panel === current) page.notify?.(state);
     }, () => {
-      if (panel === current) providerUnavailable();
+      if (panel === current) managementUnavailable();
     });
-    readProviders(false);
+    refreshManagement.disabled = true;
+    message("managementStatus", t("Checking…", "Sprawdzam…"));
+    // Old workers reject unknown methods but keep the channel usable for Providers.
+    current.request("capabilities").catch(() => null).then(capabilities => {
+      if (panel !== current) return;
+      refreshManagement.disabled = false;
+      const methods = capabilities?.methods ?? [];
+      if (!(page.requires ?? ["getHostSettings"]).every(method => methods.includes(method))) {
+        message("managementHint", t("Update Nostreka AI on this computer to use the new settings.",
+          "Zaktualizuj Nostreka AI na tym komputerze, żeby korzystać z nowych ustawień."));
+        if (page !== managedPages.providers) {
+          closeManagement();
+          message("managementStatus", "");
+          return;
+        }
+      }
+      page.details.hidden = false;
+      page.read(false, current, capabilities);
+    });
   }
 
-  function providerUnavailable() {
-    closeProviders();
-    message("providerStatus", t("Can’t reach provider settings. Check the connection, update Nostreka AI on this host and try again. Shared hosts require the environment owner.",
-      "Brak dostępu do ustawień dostawców. Sprawdź połączenie, zaktualizuj Nostreka AI na tym hoście i spróbuj ponownie. Na wspólnym hoście wymagany jest dostęp właściciela środowiska."), true);
+  function managementUnavailable() {
+    closeManagement();
+    message("managementStatus", t("Can’t reach this computer’s settings. Check the connection, update Nostreka AI on this host and try again. Shared hosts require the environment owner.",
+      "Brak dostępu do ustawień komputera. Sprawdź połączenie, zaktualizuj Nostreka AI na tym hoście i spróbuj ponownie. Na wspólnym hoście wymagany jest dostęp właściciela środowiska."), true);
   }
 
-  async function readProviders(refresh) {
-    const current = panel, readId = ++latestReadId;
-    reading = true;
-    configureActions(true);
-    message("providerStatus", t("Checking…", "Sprawdzam…"));
+  const providerTools = get("providerTools");
+  const providerDialog = get("providerDialog");
+  const autoUpdate = get("autoUpdateProviders");
+  let setup, progressTimer;
+  const updating = row => ["queued", "running"].includes(row.updateState?.status);
+  const installing = state => ["downloading", "extracting", "verifying"].includes(state?.phase);
+
+  autoUpdate.addEventListener("change", async () => {
+    const current = panel, checked = autoUpdate.checked;
+    const saved = await providerAction("setHostSettings", { autoUpdateProviders: checked }, false);
+    if (panel === current && !saved) autoUpdate.checked = !checked;
+  });
+
+  async function readProviders(refresh, current = panel, capabilities, background = false) {
+    if (capabilities?.methods.includes("createProviderInstance")) {
+      setup = { pending: new Map(), errors: new Map(), items: new Map() };
+    }
+    if (background && reading) {
+      setup.refreshPending = true;
+      return;
+    }
+    const readId = ++latestReadId;
+    if (progressTimer) clearTimeout(progressTimer);
+    if (!background) {
+      reading = true;
+      configureActions(true);
+      message("managementStatus", t("Checking…", "Sprawdzam…"));
+    }
     try {
-      const rows = await current.request("listProviders", { refresh });
-      if (panel !== current || auth || readId !== latestReadId) return;
-      providerList.replaceChildren(...rows.map(providerItem));
-      message("providerStatus", !rows.length ? t("No providers configured.", "Brak skonfigurowanych dostawców.")
-        : refresh ? t("Status updated.", "Status odświeżony.") : "");
+      const [rows, settings] = await Promise.all([
+        current.request("listProviders", { refresh }),
+        setup && !background && current.request("getHostSettings"),
+      ]);
+      if (panel !== current || readId !== latestReadId) return;
+      if (setup) await Promise.all(rows.map(async row => {
+        if (row.enabled && !row.installed && row.setup?.canInstall && !row.applicationOnly) {
+          row.install = await current.request("provider.install.status", { instanceId: row.instanceId }).catch(() => null);
+        }
+      }));
+      if (panel !== current || readId !== latestReadId) return;
+      if (settings) {
+        autoUpdate.checked = settings.autoUpdateProviders;
+        providerTools.hidden = false;
+      }
+      if (setup) {
+        setup.rows = rows;
+        if (rows.some(row => updating(row) || installing(row.install))) {
+          progressTimer = setTimeout(() => readProviders(false, current, null, true), 2000);
+        }
+      }
+      if (auth) {
+        if (setup) setup.refreshPending = true;
+        return;
+      }
+      if (background) {
+        // Preserve focus and open account menus on other rows while a CLI changes.
+        for (const row of rows) {
+          const old = setup.items.get(row.instanceId);
+          if (old && old.state !== maintenanceState(row)) old.item.replaceWith(providerItem(row));
+        }
+      } else {
+        setup?.items.clear();
+        providerList.replaceChildren(...rows.map(providerItem));
+        message("managementStatus", !rows.length ? t("No providers configured.", "Brak skonfigurowanych dostawców.")
+          : refresh ? t("Status updated.", "Status odświeżony.") : "");
+      }
     } catch {
-      if (panel === current && !auth && readId === latestReadId) providerUnavailable();
+      if (panel !== current || auth || readId !== latestReadId) return;
+      if (background) {
+        message("managementStatus", t("Couldn’t read progress. Check again.", "Nie udało się odczytać postępu. Sprawdź ponownie."), true);
+      } else managementUnavailable();
     } finally {
-      if (panel === current && readId === latestReadId) {
+      if (panel === current && readId === latestReadId && !background) {
         reading = false;
         configureActions();
+        resumeProgress();
       }
     }
   }
-  refreshProviders.addEventListener("click", () => {
-    if (panel) return readProviders(true);
-    providerKey = null;
-    renderProviders();
+
+  function resumeProgress() {
+    if (setup?.refreshPending && !reading && !auth) {
+      setup.refreshPending = false;
+      readProviders(false, panel, null, true);
+    }
+  }
+
+  function maintenanceState(row) {
+    return JSON.stringify([row.updateState, row.install, row.installed, row.version, row.versionAdvisory,
+      setup.pending.get(row.driver), setup.errors.get(row.instanceId)]);
+  }
+
+  async function maintain(row, method, input) {
+    const { instanceId, driver } = row;
+    const current = panel;
+    if (setup.pending.has(driver)) return;
+    const update = method === "server.updateProvider";
+    setup.pending.set(driver, update ? "update" : "install");
+    setup.errors.delete(instanceId);
+    for (const peer of setup.rows.filter(r => r.driver === driver && !r.applicationOnly)) {
+      setup.items.get(peer.instanceId)?.item.replaceWith(providerItem(peer));
+    }
+    try {
+      await current.request(method, input);
+    } catch {
+      if (current !== panel) return;
+      setup.errors.set(instanceId, update
+        ? t("Update failed. Check the connection and permissions on this computer, then retry.",
+          "Aktualizacja nie powiodła się. Sprawdź połączenie i uprawnienia na tym komputerze, potem spróbuj ponownie.")
+        : t("Couldn’t change the installation. Check the connection and try again.",
+          "Nie udało się zmienić instalacji. Sprawdź połączenie i spróbuj ponownie."));
+    }
+    if (current !== panel) return;
+    setup.pending.delete(driver);
+    await readProviders(false, current, null, true);
+  }
+
+  function maintenance(row, item, actions) {
+    const { instanceId, driver, updateState, install, versionAdvisory: advisory } = row;
+    const pending = setup.pending.get(driver);
+    const running = updating(row) || pending === "update";
+    const active = installing(install);
+    const failed = install?.phase === "failed" || updateState?.status === "failed";
+    if (running || active || pending) {
+      const progress = element("div");
+      progress.className = "provider-progress";
+      progress.setAttribute("role", "status");
+      const label = running ? updateState?.status === "queued" ? t("Queued", "W kolejce") : t("Updating…", "Aktualizuję…")
+        : install?.phase === "verifying" ? t("Verifying…", "Sprawdzam…")
+        : install?.phase === "extracting" ? t("Extracting…", "Rozpakowuję…") : t("Installing…", "Instaluję…");
+      const bar = element("progress");
+      bar.setAttribute("aria-label", label);
+      if (active && install.totalBytes) {
+        bar.max = install.totalBytes;
+        bar.value = install.downloadedBytes;
+      }
+      progress.append(bar, element("small", label));
+      if (active && !pending && !running) progress.append(button(t("Cancel", "Anuluj"), () =>
+        maintain(row, "provider.install.cancel", { instanceId, operationId: install.operationId })));
+      item.append(progress);
+      return;
+    }
+    if (failed || setup.errors.has(instanceId)) {
+      const detail = install?.phase === "failed" ? install.message : updateState?.status === "failed" && updateState.message;
+      const reason = element("small", detail || setup.errors.get(instanceId) ||
+        t("Setup failed. Try again.", "Konfiguracja nie powiodła się. Spróbuj ponownie."));
+      reason.className = "error provider-failure";
+      item.append(reason);
+    }
+    if (!row.installed && row.setup?.canInstall) {
+      actions.append(button(t("Install", "Zainstaluj"), () => maintain(row, "provider.install.start", { instanceId })));
+    } else if (row.installed && advisory?.status === "behind_latest" && advisory.canUpdate) {
+      actions.append(button([t("Update", "Aktualizuj"), advisory.latestVersion].filter(Boolean).join(" "), () =>
+        maintain(row, "server.updateProvider", { provider: driver, instanceId })));
+    } else if (!row.installed || advisory?.status === "behind_latest") {
+      const url = URL.parse(row.setup?.documentationUrl);
+      if (url?.protocol === "https:") actions.append(button(t("Setup guide", "Instrukcja"), () => Nostreka.openProviderSignIn(win(), url.href)));
+      const hint = element("small", row.installed
+        ? t("Update the CLI on this computer, then check again.", "Zaktualizuj CLI na tym komputerze i sprawdź ponownie.")
+        : t("Install the provider’s CLI on this computer, add it to PATH and check again.",
+          "Zainstaluj CLI dostawcy na tym komputerze, dodaj je do PATH i sprawdź ponownie."));
+      hint.className = "provider-hint";
+      item.append(hint);
+    }
+  }
+
+  function providerForm(title, submitLabel, action) {
+    const current = panel;
+    const form = element("form");
+    const fields = element("div");
+    const notice = element("p");
+    notice.setAttribute("role", "status");
+    const controls = element("div");
+    controls.className = "actions";
+    const submit = element("button", submitLabel);
+    submit.className = "primary";
+    controls.append(button(t("Cancel", "Anuluj"), () => providerDialog.close()), submit);
+    form.append(element("h2", title), fields, notice, controls);
+    providerDialog.setAttribute("aria-label", title);
+    providerDialog.replaceChildren(form);
+    providerDialog.showModal();
+    const active = () => current === panel && providerDialog.open && providerDialog.contains(form);
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (!active() || submit.disabled) return;
+      form.inert = true;
+      notice.className = "";
+      notice.textContent = t("Working…", "Proszę czekać…");
+      try {
+        await action(current, active);
+      } catch {
+        if (!active()) return;
+        notice.className = "error";
+        notice.textContent = t("Couldn’t finish. Check the name and connection, then try again.",
+          "Nie udało się dokończyć. Sprawdź nazwę i połączenie, potem spróbuj ponownie.");
+      } finally { form.inert = false; }
+    });
+    return { fields, notice, submit, active };
+  }
+
+  async function addProvider(current, active, input) {
+    const { instanceId } = await current.request("createProviderInstance", input);
+    if (!active()) return;
+    providerDialog.close();
+    await readProviders(true);
+    if (panel !== current) return;
+    // A settings write can return before the engine publishes its new instance.
+    for (let retry = 0; retry < 4 && !setup.items.has(instanceId); retry++) {
+      await new Promise(resolve => setTimeout(resolve, 250 * (retry + 1)));
+      if (panel !== current || auth || providerDialog.open) return;
+      await readProviders(false);
+      if (panel !== current) return;
+    }
+    const entry = setup.items.get(instanceId);
+    if (!entry) return message("managementStatus", t("Account added. Check again to sign in.",
+      "Konto dodane. Sprawdź ponownie, żeby się zalogować."));
+    entry.item.scrollIntoView({ block: "nearest" });
+    if (entry.login) await entry.login();
+  }
+
+  function accountEditor(row) {
+    const name = element("input");
+    name.required = true;
+    name.maxLength = 128;
+    name.pattern = ".*\\S.*";
+    name.value = row?.displayName ?? "";
+    const driver = element("select");
+    const { fields, submit } = providerForm(row ? t("Rename account", "Zmień nazwę konta") : t("Add account", "Dodaj konto"),
+      row ? t("Save", "Zapisz") : t("Add and sign in", "Dodaj i zaloguj się"), async (current, active) => {
+        const displayName = name.value.trim();
+        if (!row) return addProvider(current, active, { driver: driver.value, displayName });
+        await current.request("renameProviderInstance", { instanceId: row.instanceId, displayName });
+        if (!active()) return;
+        providerDialog.close();
+        await readProviders(false);
+      });
+    if (!row) {
+      const label = element("label", t("Provider", "Dostawca"));
+      for (const [id, title] of [["codex", "Codex"], ["claudeAgent", "Claude Code"]]) {
+        if (setup.rows.some(r => r.driver === id && !r.applicationOnly && r.availability !== "unavailable")) {
+          driver.append(option(title, id));
+        }
+      }
+      label.append(driver);
+      fields.append(label);
+      if (!driver.childElementCount) {
+        fields.append(element("p", t("Set up Codex or Claude Code first.", "Najpierw skonfiguruj Codex lub Claude Code.")));
+        submit.disabled = true;
+      }
+    }
+    const label = element("label", t("Account name", "Nazwa konta"));
+    label.append(name);
+    fields.append(label);
+    name.focus();
+  }
+
+  async function removeAccount({ instanceId, displayName }) {
+    const current = panel;
+    const { fields, submit, active } = providerForm(t(`Remove ${displayName}?`, `Usunąć konto ${displayName}?`),
+      t("Remove account", "Usuń konto"), async () => {
+        await current.request("removeProviderInstance", { instanceId });
+        if (!active()) return;
+        providerDialog.close();
+        await readProviders(false);
+      });
+    submit.className = "danger";
+    submit.disabled = true;
+    fields.append(element("p", t("Checking threads…", "Sprawdzam wątki…")));
+    try {
+      const threads = await current.request("listProviderThreads", { instanceId });
+      if (!active()) return;
+      fields.replaceChildren(element("p", threads.length
+        ? t("These threads will need a different account. Their history stays on this computer.",
+          "Te wątki będą wymagać innego konta. Ich historia zostanie na tym komputerze.")
+        : t("No threads currently use this account.", "Żaden wątek nie korzysta teraz z tego konta.")));
+      const list = element("ul");
+      for (const thread of threads) list.append(element("li", thread.title || thread.threadId));
+      fields.append(list);
+      submit.disabled = false;
+    } catch {
+      fields.replaceChildren(element("p", t("Couldn’t check threads. Try again.", "Nie udało się sprawdzić wątków. Spróbuj ponownie.")));
+    }
+  }
+
+  function registrySearch() {
+    const query = element("input");
+    query.type = "search";
+    query.maxLength = 120;
+    const list = element("ul");
+    const { fields, notice, submit } = providerForm(t("Add another agent", "Dodaj innego agenta"), t("Search", "Szukaj"),
+      async (current, active) => {
+        list.replaceChildren();
+        const { agents } = await current.request("server.searchAcpRegistry", { query: query.value.trim(), limit: 30 });
+        if (!active()) return;
+        notice.textContent = agents.length ? "" : t("No matching agents.", "Brak pasujących agentów.");
+        for (const agent of agents) {
+          const item = element("li");
+          const status = element("p");
+          status.setAttribute("role", "status");
+          item.append(element("strong", agent.name), element("small", `${agent.id} · ${agent.version} · ${agent.distribution}`),
+            element("p", agent.description), button(t("Add", "Dodaj"), async () => {
+              fields.inert = submit.disabled = true;
+              status.className = "";
+              status.textContent = t("Preparing agent…", "Przygotowuję agenta…");
+              item.append(status);
+              try {
+                await current.request("server.prepareAcpRegistryAgent", { agentId: agent.id });
+                if (active()) await addProvider(current, active, { driver: "acpRegistry", agentId: agent.id, displayName: agent.name.slice(0, 128).trim() });
+              } catch {
+                status.className = "error";
+                status.textContent = t("Couldn’t add this agent. Check its installation requirements and retry.",
+                  "Nie udało się dodać agenta. Sprawdź wymagania instalacji i spróbuj ponownie.");
+              } finally { fields.inert = submit.disabled = false; }
+            }));
+          list.append(item);
+        }
+      });
+    const label = element("label", t("Search the ACP registry", "Szukaj w rejestrze ACP"));
+    label.append(query);
+    fields.append(label, element("small", t("Only add agents you trust. They can run commands on this computer.",
+      "Dodawaj tylko zaufanych agentów. Mogą uruchamiać polecenia na tym komputerze.")), list);
+    query.focus();
+  }
+  get("addProviderAccount").addEventListener("click", () => accountEditor());
+  get("addRegistryAgent").addEventListener("click", registrySearch);
+
+  async function signIn(item, { instanceId, auth: { action } }) {
+    if (setup && action) {
+      const url = URL.parse(action.url);
+      if (url && ["https:", "http:"].includes(url.protocol) && !url.username && !url.password &&
+          window.confirm(t(`Open ${url.origin} to sign in?`, `Otworzyć ${url.origin}, żeby się zalogować?`))) {
+        Nostreka.openProviderSignIn(win(), url.href);
+        await providerAction("server.acceptAcpRegistryUrlAuth", { instanceId, elicitationId: action.elicitationId });
+      }
+      return;
+    }
+    const box = element("div");
+    box.className = "auth";
+    item.append(box);
+    auth = { box, instanceId };
+    configureActions();
+    await providerAction("provider.auth.subscribe", { instanceId }, false);
+    box.scrollIntoView?.({ block: "nearest" });
+  }
+
+  async function readMcp(refresh, current) {
+    refreshManagement.disabled = true;
+    message("managementStatus", t("Checking…", "Sprawdzam…"));
+    try {
+      if (!mcpView) {
+        const { signal } = mcpSession = new AbortController();
+        const { mcpServers } = await import("./mcp-servers.js");
+        if (panel !== current) return;
+        const { authorize } = ChromeUtils.importESModule("resource:///modules/NostrekaSignIn.sys.mjs");
+        mcpView = mcpServers(get("mcpDetails"), { signal, openIntegrations: () => show("integrations"),
+          call: (method, input) => current.request(method, input),
+          authorize: (authorizationUrl, attempt) =>
+            authorize(win(), () => ({ authorizationUrl }), attempt, Nostreka.openProviderSignIn, true) });
+      }
+      await mcpView.load();
+      if (panel === current) message("managementStatus", refresh ? t("Status updated.", "Status odświeżony.") : "");
+    } catch {
+      if (panel === current) managementUnavailable();
+    } finally {
+      if (panel === current) refreshManagement.disabled = false;
+    }
+  }
+
+  refreshManagement.addEventListener("click", () => {
+    if (panel) return page.read(true, panel);
+    managementKey = null;
+    renderManagement();
   });
 
   function providerItem(row) {
@@ -2099,7 +2519,11 @@ window.addEventListener("DOMContentLoaded", () => {
     const name = element("div");
     name.className = "provider-name";
     name.append(element("strong", displayName));
-    if (origin) name.append(element("p", origin));
+    const version = row.installedVersion ?? row.versionAdvisory?.currentVersion ?? row.version;
+    const kind = driver === "claudeAgent" ? "Claude Code" : driver === "codex" ? "Codex" : driver === "acpRegistry" ? "ACP" : null;
+    const subtitle = [row.applicationOnly && t("Reserved for an app", "Zarezerwowane dla aplikacji"),
+      instanceId !== driver && kind, version, origin].filter(Boolean).join(" · ");
+    if (subtitle) name.append(element("small", subtitle));
     const badge = element("small", states[state]);
     badge.className = "badge " + (state === "ready" ? "online" : state === "error" ? "error" : "");
     const toggle = element("input");
@@ -2113,21 +2537,36 @@ window.addEventListener("DOMContentLoaded", () => {
       if (!await providerAction("setProviderEnabled", { instanceId, enabled: toggle.checked })) toggle.checked = enabled;
       toggle.disabled = false;
     });
-    item.append(name, badge);
-    if (enabled && row.auth.canAuthenticate) {
-      const login = button(row.auth.status === "authenticated" ? t("Sign in again", "Zaloguj ponownie") :
-        t("Sign in", "Zaloguj"), async () => {
-        const box = element("div");
-        box.className = "auth";
-        item.append(box);
-        auth = { box, instanceId };
-        configureActions();
-        await providerAction("provider.auth.subscribe", { instanceId }, false);
-      });
-      item.append(login);
+    const actions = element("div");
+    actions.className = "actions";
+    const more = element("details");
+    const menu = element("div");
+    menu.className = "actions";
+    more.append(element("summary", t("Manage", "Zarządzaj")), menu);
+    const entry = { item };
+    const busy = setup && enabled && !row.applicationOnly && (updating(row) || installing(row.install) || setup.pending.has(driver));
+    item.append(name);
+    if (!busy) item.append(badge);
+    if (setup) {
+      entry.state = maintenanceState(row);
+      setup.items.set(instanceId, entry);
+      if (enabled && !row.applicationOnly && !missingSdk) maintenance(row, item, actions);
+      if (!row.applicationOnly && instanceId !== driver) {
+        menu.append(button(t("Rename", "Zmień nazwę"), () => accountEditor(row)),
+          button(t("Remove account", "Usuń konto"), () => removeAccount(row)));
+      }
     }
-    if (enabled && row.auth.canLogout) item.append(button(t("Sign out", "Wyloguj"), () =>
+    if (!busy && enabled && !row.applicationOnly && (row.auth.canAuthenticate || (setup && row.auth.action))) {
+      const again = row.auth.status === "authenticated";
+      entry.login = () => signIn(item, row);
+      if (!setup || installed || row.auth.action) {
+        (again ? menu : actions).append(button(again ? t("Sign in again", "Zaloguj ponownie") : t("Sign in", "Zaloguj"), entry.login));
+      }
+    }
+    if (enabled && !row.applicationOnly && row.auth.canLogout) menu.append(button(t("Sign out", "Wyloguj"), () =>
       providerAction("provider.auth.logout", { instanceId })));
+    if (actions.childElementCount) item.append(actions);
+    if (!busy && menu.childElementCount) item.append(more);
     if (missingSdk) {
       const hint = element("div");
       hint.className = "limits";
@@ -2135,7 +2574,7 @@ window.addEventListener("DOMContentLoaded", () => {
         "Claude Code potrzebuje swojego SDK. Uruchom to polecenie na wybranym komputerze, a potem zrestartuj hosta.")),
         element("code", "~/.local/share/nostreka/ai/nostreka-ai claude-sdk"));
       item.append(hint);
-    } else item.append(toggle);
+    } else if (!row.applicationOnly && !busy) item.append(toggle);
     const usage = row.usageLimits;
     if (usage) {
       const limits = element("div");
@@ -2146,7 +2585,7 @@ window.addEventListener("DOMContentLoaded", () => {
       if (usage.unavailable) limits.append(element("small", usage.unavailable.reason === "unsupported"
         ? t("This provider doesn’t report usage limits.", "Ten dostawca nie udostępnia limitów zużycia.")
         : t("Couldn’t refresh usage limits. Check again.", "Nie udało się odświeżyć limitów zużycia. Sprawdź ponownie.")));
-      for (const { label, usedPercent, exhausted, resetsAt } of usage.windows) {
+      for (const { label, usedPercent, exhausted, resetsAt } of usage.windows.slice(0, 2)) {
         const remaining = exhausted ? 0 : Math.round(100 - usedPercent);
         const line = element("div");
         const bar = element("progress");
@@ -2165,7 +2604,8 @@ window.addEventListener("DOMContentLoaded", () => {
 
   function configureActions(saving = false) {
     saving ||= reading;
-    refreshProviders.disabled = saving || !!auth;
+    refreshManagement.disabled = saving || !!auth;
+    providerTools.inert = saving || !!auth;
     for (const control of providerList.querySelectorAll("button, input, select")) {
       control.disabled = saving || (!!auth && !auth.box.contains(control));
     }
@@ -2174,7 +2614,7 @@ window.addEventListener("DOMContentLoaded", () => {
   async function providerAction(method, input, refresh = true) {
     const current = panel;
     configureActions(true);
-    message("providerStatus", "");
+    message("managementStatus", "");
     try {
       await current.request(method, input);
       if (current !== panel) return false;
@@ -2183,7 +2623,7 @@ window.addEventListener("DOMContentLoaded", () => {
     } catch {
       if (current === panel) {
         if (method === "provider.auth.subscribe") endAuth();
-        message("providerStatus", t("Couldn’t complete the action. Check the host and try again.",
+        message("managementStatus", t("Couldn’t complete the action. Check the host and try again.",
           "Nie udało się wykonać tej czynności. Sprawdź host i spróbuj ponownie."), true);
       }
       return false;
@@ -2194,6 +2634,7 @@ window.addEventListener("DOMContentLoaded", () => {
     auth?.box.remove();
     auth = null;
     configureActions();
+    resumeProgress();
   }
 
   // A PTY sends a screen transcript. Keep the latest text of each redrawn line.
@@ -2246,7 +2687,7 @@ window.addEventListener("DOMContentLoaded", () => {
     const finished = ["succeeded", "failed", "cancelled"].includes(phase);
     if ((auth.started && finished) || (phase === "failed" && !flowId && !methods.length)) {
       endAuth();
-      if (phase === "failed") message("providerStatus", t("Sign-in failed. Try again.", "Logowanie nie powiodło się. Spróbuj ponownie."), true);
+      if (phase === "failed") message("managementStatus", t("Sign-in failed. Try again.", "Logowanie nie powiodło się. Spróbuj ponownie."), true);
       else readProviders(true);
       return;
     }
@@ -2371,7 +2812,7 @@ window.addEventListener("DOMContentLoaded", () => {
   function renderLocalHost() {
     get("local").hidden = Hosts.managed;
     get("setupLocal").hidden = Hosts.managed || Hosts.host.enabled;
-    renderProviders();
+    renderManagement();
     if (Hosts.managed) return;
     const { enabled, ready } = Hosts.host;
     const loopback = Hosts.allHosts().some(owner => owner.loopback && owner.ready);
@@ -2599,6 +3040,32 @@ window.addEventListener("DOMContentLoaded", () => {
         signal.throwIfAborted();
         return Hosts.broker("integrations", { ...access, params });
       } });
+  }
+
+  let scheduledSession, scheduledKey;
+  async function renderScheduledTasks() {
+    if (get("panel-scheduled").hidden) {
+      scheduledSession?.controller.abort();
+      scheduledSession = null;
+      return;
+    }
+    const computers = () => Hosts.allHosts().filter(host => !host.denied)
+      .map(({ environmentId, name, ready }) => ({ environmentId, name, ready }));
+    const key = JSON.stringify(computers());
+    if (scheduledSession) {
+      if (key !== scheduledKey) scheduledSession.page?.refresh();
+      scheduledKey = key;
+      return;
+    }
+    scheduledKey = key;
+    const session = scheduledSession = { controller: new AbortController() };
+    const signal = AbortSignal.any([controller.signal, session.controller.signal]);
+    const { scheduledTasks } = await import("./scheduled-tasks.js");
+    if (signal.aborted) return;
+    session.page = scheduledTasks(get("scheduled"), { computers, signal,
+      call: (environmentId, params) => Hosts.broker("scheduledTasks", { ...params, environmentId }),
+      threadTitle: (environmentId, threadId) => Hosts.hostFor(environmentId)?.threads.get(threadId)?.title,
+      openThread: (environmentId, threadId) => Nostreka.openHostThread(win(), environmentId, threadId) });
   }
 
   function modelChoice(label, value, options, onChange) {
@@ -2866,6 +3333,14 @@ window.addEventListener("DOMContentLoaded", () => {
     return { policy, revision, scope, dirty: false };
   }
 
+  // A home that predates the setting shows no section for it.
+  async function renderTetModel(access, read) {
+    const call = params => Hosts.broker("tetModel", { ...access, params });
+    const [settings, { tetModel }] = await Promise.all([call({}).catch(() => null), import("./tet-model.js")]);
+    if (!settings?.providers || read !== modelRead || controller.signal.aborted) return;
+    get("tetModel").replaceChildren(tetModel(settings, call));
+  }
+
   let pendingDraft, expandedScope, openTiers;
   async function renderModels(force = false) {
     const access = modelAccess();
@@ -2895,7 +3370,9 @@ window.addEventListener("DOMContentLoaded", () => {
     get("refreshModels").hidden = !access;
     get("refreshModels").disabled = false;
     get("modelSetup").hidden = !access || !!preview;
+    get("tetModel").replaceChildren();
     if (!visible) return;
+    if (access?.homeEnvironmentId && Hosts.catalog.available) void renderTetModel(access, read);
     if (!access) {
       message("modelStatus", t("Unlock Fleet to manage models.", "Odblokuj Flotę, żeby zarządzać modelami."));
       return;
@@ -3122,6 +3599,7 @@ window.addEventListener("DOMContentLoaded", () => {
     renderModels();
     renderIntegrations();
     renderLibrary();
+    renderScheduledTasks();
     const warning = error || pollError || (sync.pairingError || sync.routeError
       ? t("A host couldn’t connect. Check its address and access in Connect.", "Nie udało się połączyć z hostem. Sprawdź jego adres i dostęp w Connect.") : "");
     const local = sync.localUnlocked && t("Only local host access is unlocked. Fleet management needs Connect.",
@@ -3151,16 +3629,17 @@ window.addEventListener("DOMContentLoaded", () => {
     clearSecrets();
     if (panel === "integrations") integrationKey = undefined;
     if (panel === "guidance") libraryTab(false);
-    if (panel === "providers") {
-      requestedProvider = contextForTab()?.providerEnvironmentId;
-      providerId = "";
-    }
-    if (panel === "computer" || panel === "providers") refreshLocal();
+    if (panel === "computer" || Object.hasOwn(managedPages, panel)) refreshLocal();
     window.scrollTo(0, 0);
     update();
     if (panel === "fleet") refreshLoad();
   }
-  window.addEventListener("nostreka-settings-context", () => show(location.hash.slice(1)));
+  function showContext() {
+    requestedComputer = contextForTab()?.providerEnvironmentId;
+    if (requestedComputer) selectedComputer = "";
+    show(location.hash.slice(1));
+  }
+  window.addEventListener("nostreka-settings-context", showContext);
   function resumePolling() {
     if (controller.signal.aborted) return;
     clearTimeout(timer);
@@ -3209,11 +3688,11 @@ window.addEventListener("DOMContentLoaded", () => {
     clearTimeout(timer);
     checkController?.abort();
     controller.abort();
-    closeProviders();
+    closeManagement();
     closeLibrary();
     get("panels").replaceChildren();
     for (const [listener, topic] of observers) Services.obs.removeObserver(listener, topic);
   }, { once: true });
-  show(location.hash.slice(1));
+  showContext();
   poll();
 }, { once: true });

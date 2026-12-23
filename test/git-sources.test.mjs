@@ -149,7 +149,7 @@ Read the code first.
     environmentId: "dev-1",
     ready: true,
     generation: 1,
-    config: { environment: { capabilities: { ephemeralGeneration: true } } },
+    model: { async current() {} }, usage: { add() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } },
     client: { rpc: async () => ({ output: { allowed: true } }) },
   };
   const agentEdit = await evaluateAgentGuidanceEdit(fakeHome, store, {

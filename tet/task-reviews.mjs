@@ -64,7 +64,7 @@ export function createTaskReviews(db, { home, kata, spaces, changed }) {
       if (!tasks.length) continue;
       if (!await current() || !visible()) return true;
       const open = batch.issues.map(({ ref, title }) => ({ ref, title: title.slice(0, 250) }));
-      const { reviews } = await temporary(home, instructions, { project: space.name, open, tasks }, verdict, signal);
+      const { reviews } = await temporary(home, "ideas", instructions, { project: space.name, open, tasks }, verdict, signal);
       if (!await current() || !visible()) return true;
       for (const task of tasks) {
         const result = reviews.find(row => row.ref === task.ref);

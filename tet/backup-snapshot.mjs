@@ -96,7 +96,7 @@ for (const name of ["tet.sqlite", "tasks.db"]) {
       UPDATE tet_guide_undo SET revision=revision + 1000000`);
     // An integration's continuation state binds an approval to the live server. It never belongs in an export.
     if (exists.get("tet_integration_actions")) copy.exec(`
-      UPDATE tet_integration_actions SET input=json_remove(input,'$.requestState') WHERE input IS NOT NULL`);
+      UPDATE tet_integration_actions SET input=json_remove(input,'$.requestState','$.card') WHERE input IS NOT NULL`);
   } else if (exists.get("external_root_bindings")) {
     copy.exec("UPDATE external_root_bindings SET claim_token='', claim_started_at=NULL");
   }

@@ -536,6 +536,20 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (action === "call" && body.method?.startsWith("spaceFiles")) {
       return { value: await spaceFiles(data.id, body.method, body.params, signal) };
     }
+    if (action === "call" && body.method === "scheduledTasks") {
+      const { environmentId, ...params } = body.params;
+      const host = executor(environmentId);
+      const { request } = host;
+      try {
+        return { value: await request("scheduledTasks", params, signal) };
+      } catch (error) {
+        // A host from before this page takes the request for a conversation it doesn't know.
+        if (error.status === 410 && request === host.request) {
+          throw failure(426, t("Update Nostreka AI on this computer.", "Zaktualizuj Nostreka AI na tym komputerze."));
+        }
+        throw error;
+      }
+    }
     if (action === "call" && body.method === "stopListedThread") {
       const { environmentId, threadId, spaceId } = body.params;
       const nav = navigation();
@@ -887,7 +901,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         const opening = connect(host, brief);
         const invoke = await opening;
         if (request !== host.request || opening !== host.opening) throw ended();
-        if (!background && !["navigation", "hostLoad", "poll", "close"].includes(action) &&
+        if (!background && !["navigation", "hostLoad", "poll", "close"].includes(action) && body.op !== "list" &&
             !["spaceStorageStatus", "spaceStorageBindings", "spaceFilesUploadStatus", "sendOutcome"].includes(body.method)) {
           host.channel.recordUse?.();
         }

@@ -26,6 +26,15 @@
 }
 .thread-icon { border-radius: 9px; display: grid; place-items: center; width: 32px; height: 32px; background: var(--fog); color: var(--blue); margin-inline-end: 4px; flex: none; }
 .conversation .view-preview, .conversation .return { min-height: 28px; font-size: 12px; font-weight: 500; border: 1px solid var(--line); padding: 4px 8px; border-radius: 7px; gap: 4px; }
+.conversation .pr-summary { white-space: nowrap; }
+.pr-list { position: fixed; inset: 52px 12px auto auto; margin: 0; width: min(360px, 100vw - 16px); max-height: calc(100dvh - 80px); overflow: auto; padding: 6px; background: var(--raised); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--lift); color: var(--ink); font-size: 13px; }
+.pr-list .row { justify-content: space-between; gap: 6px; }
+.pr-list > .row, .pr-list p { padding: 2px 9px; }
+.pr-list > button { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; text-align: left; width: 100%; padding: 10px; font-size: inherit; border-top: 1px solid var(--line); }
+.pr-list svg { width: 14px; height: 14px; flex: none; }
+.pr-list time, .pr-list button strong { font-size: 11px; color: var(--muted); }
+.pr-list [data-attention=true] strong, .conversation .pr-summary[data-attention=true] { color: var(--danger); }
+@container chat (max-width: 760px) { .pr-summary span { display: none; } }
 .view-preview svg { height: 15px; width: 15px; }
 .conversation .subtitle { gap: 6px; color: var(--muted); font-size: 11.5px; margin-top: 2px; line-height: 1.35; }
 .subtitle .connection { height: 6px; width: 6px; flex: none; border-radius: 50%; background: var(--green); }
@@ -98,3 +107,14 @@ footer > .warning { padding: 0 5px 8px; max-height: 12dvh; overflow-y: auto; }
   .conversation .subtitle .thread-project { display: none; }
   .conversation .top .tool { width: 34px; }
 }
+.thread-notice { margin: 0 5px 6px; gap: 4px 8px; font-size: 13px; line-height: 20px; align-items: center; }
+.thread-notice > svg { flex: none; width: 15px; height: 15px; color: var(--muted); }
+.thread-notice > .grow { flex-basis: 200px; }
+.thread-notice > .row { flex: none; gap: 8px; margin-inline-start: auto; }
+.thread-notice > .row:empty { display: none; }
+.thread-notice .accent { flex: none; padding: 0 5px; min-height: 26px; }
+.thread-notice .goal-text { display: block; padding: 2px 0; min-height: 26px; text-align: start; font: inherit; color: var(--muted); }
+.goal-text strong { font-weight: 550; color: var(--ink); }
+.goal-text[aria-expanded=false] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.goal-text[aria-expanded=true] { white-space: pre-wrap; max-height: 20cqh; overflow-y: auto; }
+@media (pointer: coarse) { .thread-notice button { min-height: 40px; } }

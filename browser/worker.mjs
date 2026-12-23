@@ -8,8 +8,8 @@ export async function connectWorker(path, onLost) {
   await once(socket, "connect");
   const pending = new Map();
   let sequence = 0, watchdog;
-  // Firefox runs one operation at a time, so a request can wait behind slow
-  // pages from another device. Only a worker that stops replying is lost.
+  // Firefox runs one operation at a time and a slow page can hold its own tab
+  // for 20 seconds. Only a worker that stops replying is lost.
   function watch() {
     clearTimeout(watchdog);
     if (pending.size) watchdog = setTimeout(() => socket.destroy(), 40000);

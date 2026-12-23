@@ -289,6 +289,7 @@ function viewMessage(message, environmentId, item, currentThreadId) {
     ...(role === "user" && message.scheduledTaskId && { scheduled: true }), ...visibleContent(message),
     ...(role === "assistant" && message.applicationEvent?.agentId === "tet" && { eventId: message.applicationEvent.eventId }),
     createdAt: iso(createdAt), files, streaming, itemId: item?.id, reaction: item?.reaction,
+    ...(item?.freshContext && { freshContext: true }),
     canReact: item?.type === "assistant_message" && item.threadId === currentThreadId &&
       item.status === "completed" && !item.streaming && !streaming };
 }

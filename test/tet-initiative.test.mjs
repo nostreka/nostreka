@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { sentences } from "../build/seszat/tet/events.mjs";
 import { createMatters } from "../build/seszat/tet/matters.mjs";
 
 // A heartbeat must not reuse a past command, disclose changed evidence or run after a pause and restart.
@@ -34,7 +35,7 @@ test("the private check stays in its opted-in contact and rechecks the read befo
       assert.deepEqual([s, query], ["home", "boards"]);
       return [{ sourceId: "tet", id: "bench", version: "1", data: "Leftover boards" }];
     },
-    home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } },
+    home: { ready: true, model: { async current() {} }, usage: { add() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } },
       client: { async rpc(method, { prompt }) {
         if (prompt.includes('"reason":"conversation"')) return { output: { question: "", historyQuery: "", checkSource: false } };
         assert.match(prompt, /"reason":"heartbeat"/);
@@ -99,7 +100,7 @@ test("conversation and heartbeat checks rotate Spaces within one durable allowan
       lookups.push([s, query]);
       return [{ sourceId: "tet", id: "old", version: "1", data: s }];
     },
-    home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } },
+    home: { ready: true, model: { async current() {} }, usage: { add() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } },
       client: { async rpc(method, { prompt }) {
         const { reason, conversation, evidence } = JSON.parse(prompt.split("\n").at(-1));
         if (evidence) return { output: { message: "Idea " + evidence[1].data, evidence: [2], hypothesis: "", repeats: 0 } };
@@ -173,7 +174,7 @@ test("the ledger holds snoozes and refusals and keeps only references", async t 
     recent: () => ({ lastAt: 0, messages: [
       { id: "boards", role: "user", text: boards.slice(-12), version: version(boards) },
       { id: "birds", role: "user", text: "Staś co rano patrzy na sikorki za oknem.", version: "birds" }] }),
-    home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } },
+    home: { ready: true, model: { async current() {} }, usage: { add() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } },
       client: { async rpc(method, { prompt }) {
         const input = JSON.parse(prompt.split("\n").at(-1));
         if (input.evidence) {
@@ -293,7 +294,7 @@ test("observers share a check and every change waits until one considers it", as
     },
     updateWake: async () => new Date(now + 60000).toISOString(), allowed: () => true, readable: () => true, lookup: () => [],
     recent: () => ({ messages: [{ id: "m", role: "user", text: "hej" }], start: 1, lastAt: 0 }),
-    home: { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } }, client: { async rpc(_, { prompt }) {
+    home: { ready: true, model: { async current() {} }, usage: { add() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } }, client: { async rpc(_, { prompt }) {
       input = JSON.parse(prompt.split("\n").at(-1));
       if (input.evidence) return { output: { evidence: [1], hypothesis: "", repeats: 0, ...answer } };
       considered.push(input.observations);
@@ -341,4 +342,11 @@ test("observers share a check and every change waits until one considers it", as
   await pass(12 * hour);
   assert.equal(considered.at(-1).length, 100);
   assert.equal(told.length, 3);
+});
+
+// A ticket link has a question mark in its address, so two sentences with one were refused as three.
+test("a link does not add sentences to what Tet says about a matter", () => {
+  assert.equal(sentences("Gotowe, szczegóły są w [Czy to działa?](https://work.example/kata?issue=01A). Zajrzyj na kartę."), 2);
+  assert.equal(sentences("Zobacz https://work.example/kata?issue=01A. Potem daj znać."), 2);
+  assert.equal(sentences("Zobacz https://work.example/kata?issue=01A. Dwa. Trzy."), 3);
 });

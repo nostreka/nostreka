@@ -85,10 +85,13 @@
   gap: 6px;
 }
 [data-inline-composer] [data-chat-composer-controls="footer"] {
+  display: flex;
+  align-items: center;
   flex: none;
   width: max-content;
   max-width: clamp(88px, calc(50cqw - 40px), 258px);
 }
+[data-inline-composer] [data-chat-composer-controls="footer"]:has(> .context-usage) { max-width: clamp(88px, calc(65cqw - 40px), 420px); }
 [data-inline-composer] [data-chat-composer-controls="footer"]:empty {
   display: none;
 }

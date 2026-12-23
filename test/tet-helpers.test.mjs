@@ -94,7 +94,7 @@ test("run_skill checks the offer and approval before applying a sandboxed append
   const docs = lib.documents(space);
   const original = docs.write({ name: grant.name, baseRevisionId: null, text: "# Notes\n" });
   const call = { name, args: JSON.stringify({ note: "sample" }) };
-  const home = { ready: true, config: { environment: { capabilities: { ephemeralGeneration: true } } },
+  const home = { ready: true, model: { async current() {} }, usage: { add() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } },
     client: { rpc: async () => ({ output: { answer: "Ready", uncertainty: "", sources: [1], call } }) } };
   const skills = createSkills(db, home);
   let concurrent = true;
@@ -112,7 +112,7 @@ test("run_skill checks the offer and approval before applying a sandboxed append
     { question: "Record this", evidence: [{ text: "sample", source: "person" }], helpers: [name] },
     t.signal, { helpers, space, beforeCall() {} });
   await assert.rejects(approve({ ...draft, code: "while (true) {}" }), { status: 400 });
-  await assert.rejects(approve({ ...draft, code: "return false;" }), /sample 1 failed/);
+  await assert.rejects(approve({ ...draft, code: "return false;" }), /sample 1: the returned value differs. Expected true, got false/);
   await approve(draft);
   await assert.rejects(run(), { status: 403 });
   await approve({ ...draft, microagents: true });

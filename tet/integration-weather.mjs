@@ -71,6 +71,10 @@ const optionalString = max =>
     .transform(value => (value.length ? value : undefined))
     .optional();
 
+// With no warning in force anywhere, IMGW answers with this message instead of an empty list.
+const imgwNoWarningsSchema = z.object({ message: z.string().trim().regex(/^Brak ostrzeżeń meteorologicznych\.?$/i) })
+  .transform(() => []);
+
 const imgwFeedSchema = z.array(
   z.object({
     id: z.string().trim().min(1).max(120),
@@ -250,7 +254,7 @@ async function fetchImgwWarnings(ctx, teryt) {
   const raw = await fetchJson(ctx, IMGW_FEED_URL, "IMGW-PIB");
   let rows;
   try {
-    rows = imgwFeedSchema.parse(raw);
+    rows = z.union([imgwFeedSchema, imgwNoWarningsSchema]).parse(raw);
   } catch {
     throw new Error("IMGW-PIB returned invalid meteorological warning data.");
   }

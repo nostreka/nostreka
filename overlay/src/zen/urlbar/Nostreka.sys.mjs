@@ -237,6 +237,7 @@ function forget(tab) {
   tab.removeAttribute("nostreka-tab-attention");
   tab.removeAttribute("nostreka-status");
   tab.removeAttribute("nostreka-offline-host");
+  tab.removeAttribute("nostreka-pr-attention");
   tab.removeAttribute("nostreka-unread");
   tab.removeAttribute("nostreka-pinned");
   tab.removeAttribute("aria-description");
@@ -565,6 +566,7 @@ function mark(tab) {
   tab.toggleAttribute("nostreka-thread", !view.attachmentId && !view.mode);
   tab.toggleAttribute("nostreka-helper", !!(view.threadId && !view.mode && !view.attachmentId &&
     catalog?.hiddenHelpers?.[JSON.stringify([view.environmentId, view.threadId])]));
+  tab.toggleAttribute("nostreka-pr-attention", !view.mode && !view.attachmentId && !!thread?.pullRequests?.some(pr => pr.attention));
   tab.toggleAttribute("nostreka-unread", unread);
   tab.toggleAttribute("nostreka-pinned", !!thread?.pinned && !view.attachmentId);
   if (view.attachmentId) {
@@ -1325,6 +1327,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       const message = edited(draft(view), params, true);
       message.targetRunId = params.targetRunId;
       message.queue = params.queue;
+      message.freshContext = params.freshContext === true;
       message.files = await Promise.all(message.files.map(selectedFile));
       if (!current()) throw new Error("View changed");
       entry.submitting = { draft: submitted };
@@ -1466,10 +1469,11 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       push(entry, { type: "state", state: await ready(entry) });
       return;
     }
-    case "checkProviders": case "previewFile": case "readThreadResource": case "inspectThread": case "changePermissions": case "editQueued": case "workDetail":
+    case "checkProviders": case "previewFile": case "readThreadResource": case "inspectThread": case "changePermissions": case "editQueued": case "refreshPullRequests": case "workDetail":
     case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
     case "resolveIntegrationAction":
-    case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "changeReminder": case "quietHours": case "backgroundSettings":
+    case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "changeReminder": case "quietHours": case "backgroundSettings": case "tetModel":
+    case "threadCommand": case "limitRecovery": case "skills":
     case "stop": case "cancelQueued": case "focusMessage": case "react": case "older": case "watch": case "pause":
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
     case "steerWork": case "stopWork": case "editSpace": case "deleteSpace": case "createSpace":
@@ -2434,6 +2438,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
         shareUnavailable: !!(thread.archivedAt || thread.settledAt),
         closedId: saved?.closedId,
         status: away(owner) ? "offline" : status(thread), unread: thread.unread,
+        prAttention: thread.pullRequests?.some(pr => pr.attention),
         stoppable: !away(owner) && !!(busy(thread) || thread.runningSubagentCount),
         background: thread.workState === "background" &&
           backgroundLabel(thread, spaceId === "personal", /^pl\b/i.test(Services.locale.requestedLocale)),
@@ -2506,6 +2511,13 @@ function openLinkedThread(win, host, threadId, parentThreadId) {
   const parent = openTabFor(win, host, parentThreadId) ??
     openView(win, threadView(host, host.threads.get(parentThreadId)), true);
   return openThreadTab({ win, tab: parent, view: viewFor(parent) }, { tab: { kind: "agent", childId: threadId } });
+}
+
+export function openHostThread(win, environmentId, threadId) {
+  const owner = hostFor(environmentId);
+  const thread = owner?.threads.get(threadId);
+  if (!thread || !windows.has(win)) throw new Error("Thread unavailable");
+  return openLinkedThread(win, owner, threadId, thread.parentId);
 }
 
 async function openThread(win, owner, threadId, focusId) {
@@ -3133,7 +3145,8 @@ function screenshotTargets(win, browser) {
         if (!current()) throw new Error("Draft changed");
         const { status } = await checkDraft(win, view, signal);
         if (!current() || !status?.canSend || text.length > 120000) return false;
-        const message = { ...publicDraft(view), text, queue: status.queue, targetRunId: status.targetRunId };
+        const message = { ...publicDraft(view), text, queue: status.queue, targetRunId: status.targetRunId,
+          freshContext: status.freshContext };
         // A previous selection may already have its own, unchecked source.
         delete message.source;
         await handle(entry, "send", message, current);

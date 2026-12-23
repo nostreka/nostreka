@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 @import "@fontsource-variable/inter";
 @import "@fontsource-variable/schibsted-grotesk";
+@import "katex/dist/katex.min.css";
 @import "./conversation.css";
 @import "./composer.css";
 @import "./guidance.css";
 @import "./integrations.css";
+@import "./scheduled-tasks.css";
 @import "./requests.css";
 @import "./models.css";
 @import "./artifacts.css";
@@ -280,6 +282,7 @@ nav { gap: 2px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-b
 .space-row summary { cursor: pointer; }
 @media (width < 480px) { .space-row summary { font-size: 12px; } }
 .item + h3 { margin-top: 20px; }
+.item .usage > * { margin: 10px 0 0; }
 .item button:first-child { margin-left: -9px; }
 dialog {
   width: min(420px, 100% - 24px);

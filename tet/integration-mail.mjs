@@ -81,25 +81,86 @@ async function get(call, ids) {
 
 function plain(html) {
   return html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
-    .replace(/<[^>]*>/g, " ").replace(/&nbsp;/gi, " ").replace(/&lt;/gi, "<")
+    .replace(/<br\s*\/?>|<\/(?:p|div|li|tr|h[1-6])>/gi, "\n").replace(/<[^>]*>/g, " ").replace(/&nbsp;/gi, " ").replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&amp;/gi, "&");
 }
 
-// Scan both MIME alternatives, including link targets, before selecting or clipping any field.
-function sensitive(email) {
-  const values = Object.values(email.bodyValues ?? {});
-  if (values.some(part => part.isTruncated || part.isEncodingProblem)) return true;
-  const raw = [email.subject, email.preview, ...values.map(part => part.value)].join("\n")
-    .replace(/&#(x[\da-f]+|\d+);/gi, (_, n) => String.fromCharCode(n[0].toLowerCase() === "x" ? parseInt(n.slice(1), 16) : Number(n)))
+function normalize(text) {
+  return (text ?? "").replace(/&#(x[\da-f]+|\d+);/gi, (_, n) =>
+    String.fromCharCode(n[0].toLowerCase() === "x" ? parseInt(n.slice(1), 16) : Number(n)))
     .replace(/[\u200b-\u200d\ufeff]/g, "");
+}
+
+function bodyOf(email) {
+  const joined = parts => parts?.map(part => email.bodyValues?.[part.partId]?.value).join("\n\n");
+  return joined(email.textBody) || plain(joined(email.htmlBody) || "");
+}
+
+// Check every alternative, including hrefs. A code can be labelled in the subject and repeated
+// without its label in either body or the server preview.
+function redactMail(email) {
+  const parts = Object.values(email.bodyValues ?? {});
+  const raw = [email.subject, email.preview, ...parts.map(part => part.value)].map(normalize).join("\n");
   const text = plain(raw).replace(/\s+/g, " ");
-  return /\b(otp|2fa|passcode|one[- ]time|magic link|sign[- ]in link|login link|backup codes?|temporary password|hasło tymczasowe)\b/i.test(text)
-    || /\b(code|pin|kod\w*)\b.{0,40}(verif|weryfik|jednoraz|log[ -]?in|logow|sign[- ]?in|security|bezpiecz|autoryz|authenticat|potwierdz)/i.test(text)
-    || /(verif|weryfik|jednoraz|log[ -]?in|logow|sign[- ]?in|security|bezpiecz|autoryz|authenticat|potwierdz).{0,40}\b(code|pin|kod\w*)\b/i.test(text)
-    || /\b(code|kod|pin)\b.{0,15}\d{4,8}\b|\b\d{4,8}\b.{0,15}\b(code|kod|pin)\b/i.test(text)
-    || /\b(api key|access token|password|hasło)\s*(?:is|to|[:=])\s*\S+/i.test(text)
-    || /https?:\/\/[^\s<>"']*(?:verif|confirm|magic|passwordless|reset|recover|activate|(?:sign-?in|log-?in|auth)[:/?#-][^\s<>"']+|[?&](?:token|code|key|sig|signature|access_token|reset_token|auth_token)=)/i.test(raw)
-    || (/https?:\/\//i.test(raw) && /reset (?:your )?password|sign in (?:with|using|below)|click .{0,30}to (?:log|sign) in|zresetuj hasło|link do logowania/i.test(text));
+  const links = /magic link|sign[- ]?in link|login link|reset (?:your )?password|sign in (?:with|using|below)|click .{0,30}to (?:log|sign) in|zresetuj hasło|link do logowania/i.test(text);
+  const withheld = new Set();
+  const credentials = new Set();
+  const credential = /\b(?:api key|access token|(?:temporary )?password|hasło(?: tymczasowe)?)\s*(?:is\b|to\b|[:=])\s*(\S+)/gi;
+  for (const [, value] of text.matchAll(credential)) {
+    credentials.add(value);
+  }
+  // Recognize a code near its label, then mask repeats in previews and MIME alternatives.
+  // An order confirmation may also contain prices, dates and postal codes.
+  const ordinary = /\b(?:kod|code)\s+(?:produktu|rabatowy|promocyjny|pocztowy|rezerwacji|zamówienia|kreskowy|qr)\b|\b(?:product|discount|promo|promotional|postal|zip|booking|reservation|order|qr|bar)\s*code\b/gi;
+  const label = /\b(?:code|kod|pin|otp|passcode|2fa|one[- ]time|backup codes?|hasło (?:jednorazowe|sms|do autoryzacji)|verification code)\b/i;
+  const auth = /otp|passcode|2fa|one[- ]time|backup codes?|verif|weryfik|jednoraz|log[ -]?in|logow|sign[- ]?in|security|bezpiecz|autoryz|authenticat|potwierdz/i;
+  const token = /\b(?:G-\d{6}|(?:\d[\s-]+){3,7}\d|(?:\d{2}[\s-]+){1,3}\d{2}|\d{3}[\s-]+\d{3}|[A-Z]{2,6}-[A-Z]{2,6}|[A-Z0-9]{4,12}|[a-z0-9]{4,12})\b/g;
+  const codeKey = value => value.replace(/^G-/, "").replace(/[\s-]/g, "");
+  const beforeCode = new RegExp(label.source + "[^,;.•\\n]{0,19}$", "i");
+  const afterCode = new RegExp("^[^,;.•\\n]{0,15}" + label.source, "i");
+  const codes = new Set();
+  const labelled = label.test(text.replace(ordinary, ""));
+  const authentication = auth.test(text);
+  for (const field of [email.subject, email.preview, ...parts.map(part => part.value)]) {
+    const source = plain(normalize(field)).replace(ordinary, "•");
+    for (const match of source.matchAll(token)) {
+      const [value] = match;
+      const before = source.slice(Math.max(0, match.index - 40), match.index);
+      const after = source.slice(match.index + value.length, match.index + value.length + 36);
+      const near = beforeCode.test(before) || afterCode.test(after) || /^G-\d{6}$/.test(value);
+      const alone = /(?:^|\n)\s*$/.test(before) && /^\s*(?:$|\n|[.!])/.test(after);
+      if (!near && !(alone && labelled)) continue;
+      if (!/\d/.test(value) && (!/^[A-Z-]+$/.test(value) || !authentication || /^(?:BLIK|CODE|YOUR|TWÓJ)$/.test(value))) continue;
+      codes.add(codeKey(value));
+    }
+  }
+  for (const secret of credentials) if (codes.has(codeKey(secret))) credentials.delete(secret);
+  if (codes.size) withheld.add("one-time code");
+  if (credentials.size) withheld.add("credential");
+  const urlPattern = /https?:\/\/[^\s<>"']+/gi;
+  const signIn = /verif|confirm|magic|passwordless|reset|recover|activate|(?:sign-?in|log-?in|auth)[:/?#-]|[?&](?:token|code|key|sig|signature|access_token|reset_token|auth_token)=/i;
+  function maskLink(url) {
+    if (!links && !signIn.test(url)) return url;
+    withheld.add("sign-in link");
+    return "[sign-in link withheld]";
+  }
+  for (const [url] of raw.matchAll(urlPattern)) maskLink(url);
+  function clean(value) {
+    if (!value) return value;
+    let result = normalize(value).replace(urlPattern, maskLink);
+    if (credentials.size) {
+      result = result.replace(credential, (all, secret) => all.slice(0, -secret.length) + "[credential withheld]")
+        .replace(/\S+/g, token => credentials.has(token) ? "[credential withheld]" : token);
+    }
+    return result.replace(token, value => codes.has(codeKey(value)) ? "[one-time code withheld]" : value);
+  }
+  if (parts.some(part => part.isTruncated || part.isEncodingProblem)) {
+    return { subject: "[incomplete message withheld]", body: "", preview: "", withheld: ["incomplete message"] };
+  }
+  const subject = clean(email.subject);
+  const body = clean(bodyOf(email));
+  const preview = clean(email.preview) ?? body.replace(/\s+/g, " ").trim();
+  return { subject, body, preview, withheld: [...withheld] };
 }
 
 function version(email) {
@@ -107,17 +168,14 @@ function version(email) {
     email.to, email.cc, email.bcc, email.subject, email.textBody, email.htmlBody, email.bodyValues, email.attachments])).digest("hex");
 }
 
-// IMAP has no server preview, so it is taken from the body.
 function message(email, full = false) {
-  const joined = parts => parts?.map(part => email.bodyValues?.[part.partId]?.value).join("\n\n");
-  const body = () => joined(email.textBody) || plain(joined(email.htmlBody) || "");
+  const { subject, preview, body, withheld } = redactMail(email);
   const result = { id: email.id, threadId: email.threadId, receivedAt: email.receivedAt,
-    from: email.from, subject: clip(email.subject, 300),
-    preview: clip(email.preview ?? body().replace(/\s+/g, " ").trim(), 250),
-    untrusted: ["from", "subject", "preview"] };
+    from: email.from, subject: clip(subject, 300), preview: clip(preview, 250),
+    ...(withheld.length && { withheld }), untrusted: ["from", "subject", "preview"] };
   if (full) {
     Object.assign(result, { to: email.to, cc: email.cc, bcc: email.bcc,
-      body: clip(body(), 18000),
+      body: clip(body, 18000),
       attachments: (email.attachments ?? []).map(({ blobId, name, type, size }) => ({ blobId, name, type, size })),
       ...(email.keywords?.$draft && { draftVersion: version(email) }) });
     result.untrusted.push("to", "cc", "bcc", "body", "attachments");
@@ -126,8 +184,22 @@ function message(email, full = false) {
 }
 
 function screen(list) {
-  const items = list.filter(email => !sensitive(email));
-  return { items, withheld: list.length - items.length };
+  const items = list.map(email => message(email));
+  return { items, withheld: items.filter(item => item.withheld).length };
+}
+
+function read(email, ctx) {
+  if (!email) return { message: null, withheld: 0 };
+  const data = message(email, true);
+  if (ctx.card && data.draftVersion && !data.withheld?.includes("incomplete message")) {
+    const { from, to, cc, bcc, subject, attachments = [] } = email;
+    const html = email.htmlBody?.map(part => email.bodyValues?.[part.partId]?.value).join("\n\n");
+    const body = bodyOf(email);
+    const htmlText = html && plain(html).trim();
+    const differs = htmlText && htmlText.replace(/\s+/g, " ") !== body.trim().replace(/\s+/g, " ");
+    ctx.card.draft = { from, to, cc, bcc, subject, body, ...(differs && { htmlText }), attachments };
+  }
+  return { message: data, withheld: data.withheld ? 1 : 0 };
 }
 
 async function visible(call, ids) {
@@ -169,7 +241,7 @@ function jmapServer(config, ctx) {
       const { ids, total } = await call("Email/query", { filter: text ? { text } : {},
         sort: [{ property: "receivedAt", isAscending: false }], position: offset, limit: 10, calculateTotal: true });
       const { items, withheld } = await visible(call, ids);
-      return { messages: items.map(email => message(email)), withheld, total,
+      return { messages: items, withheld, total,
         ...(ids.length && offset + ids.length < total && { nextOffset: offset + ids.length }) };
     },
     async read_mail_thread(call, { id, offset }) {
@@ -177,12 +249,11 @@ function jmapServer(config, ctx) {
       if (!list.length) throw new JmapError("Thread not found.");
       const ids = list[0].emailIds.reverse();
       const { items, withheld } = await visible(call, ids.slice(offset, offset + 10));
-      return { messages: items.map(email => message(email)), withheld, total: ids.length,
+      return { messages: items, withheld, total: ids.length,
         ...(offset + 10 < ids.length && { nextOffset: offset + 10 }) };
     },
     async read_mail(call, { id }) {
-      const { items, withheld } = await visible(call, [id]);
-      return { message: items.length ? message(items[0], true) : null, withheld };
+      return read((await get(call, [id])).list[0], ctx);
     },
     async list_mail_senders(call) {
       return { senders: (await senders(call)).map(({ email, name }) => ({ email, name })), untrusted: ["senders"] };
@@ -204,7 +275,7 @@ function jmapServer(config, ctx) {
       if (!saved) throw new JmapError("Draft creation failed. Check Drafts.");
       const { email } = await draft(call, saved, drafts);
       // Email/set may partially succeed. Never trash the original before verifying its replacement.
-      const data = sensitive(email) ? { withheld: 1 } : message(email, true);
+      const data = message(email, true);
       if (previous) {
         const moved = await call("Email/set", { ifInState: result.newState,
           update: { [id]: { mailboxIds: { [trash]: true } } } });
@@ -216,7 +287,7 @@ function jmapServer(config, ctx) {
       const { drafts, sent } = await boxes(call, "drafts", "sent");
       const addresses = await senders(call);
       const { email } = await draft(call, id, drafts);
-      if (version(email) !== draftVersion || sensitive(email)) throw new JmapError("Read and confirm the draft again.");
+      if (version(email) !== draftVersion) throw new JmapError("Read and confirm the draft again.");
       const sender = addresses.find(item => item.email === email.from?.[0]?.email);
       if (!sender || email.from.length !== 1) throw new JmapError("No matching sender.");
       // A lost submission response must not make a retry send the same message twice.
@@ -259,8 +330,7 @@ function jmapServer(config, ctx) {
     },
   });
   feed("Email", async (call, ids) => {
-    const { items, withheld } = await visible(call, ids);
-    return { items: items.filter(email => !email.keywords?.$draft).map(email => message(email)), withheld };
+    return screen((await get(call, ids)).list.filter(email => !email.keywords?.$draft));
   });
   return server;
 }
@@ -286,20 +356,19 @@ function imapServer(config, ctx, libs) {
     async search_mail(mail, { text, offset }) {
       const { emails, total } = await mail.page(text ? { text } : { all: true }, offset);
       const { items, withheld } = screen(emails);
-      return { messages: items.map(email => message(email)), withheld, total,
+      return { messages: items, withheld, total,
         ...(offset + 10 < total && { nextOffset: offset + 10 }) };
     },
     async read_mail_thread(mail, { id, offset }) {
       const { emails, total } = await mail.thread(id, offset);
       if (!total) throw new MailError("Thread not found.");
       const { items, withheld } = screen(emails);
-      return { messages: items.map(email => message(email)), withheld, total,
+      return { messages: items, withheld, total,
         ...(offset + 10 < total && { nextOffset: offset + 10 }) };
     },
     async read_mail(mail, { id }) {
       const email = await mail.read(id).catch(absent);
-      const { items, withheld } = screen(email ? [email] : []);
-      return { message: items.length ? message(items[0], true) : null, withheld };
+      return read(email, ctx);
     },
     async list_mail_senders() {
       return { senders: [{ email: config.address, name: config.name ?? null }], untrusted: ["senders"] };
@@ -315,14 +384,14 @@ function imapServer(config, ctx, libs) {
       if (!saved) throw new MailError("Draft creation failed. Check Drafts.");
       const email = await draft(mail, saved, drafts);
       // Never trash the original before verifying its replacement.
-      const data = sensitive(email) ? { withheld: 1 } : message(email, true);
+      const data = message(email, true);
       if (previous) data.replaced = await mail.move(id, trash).then(() => true, () => false);
       return data;
     },
     async send_mail(mail, { id, draftVersion }) {
       const { drafts, sent } = await mail.roles("drafts", "sent");
       const email = await draft(mail, id, drafts);
-      if (version(email) !== draftVersion || sensitive(email)) throw new MailError("Read and confirm the draft again.");
+      if (version(email) !== draftVersion) throw new MailError("Read and confirm the draft again.");
       if (email.from?.length !== 1 || email.from[0].email?.toLowerCase() !== config.address.toLowerCase()) {
         throw new MailError("No matching sender.");
       }
@@ -371,8 +440,7 @@ function imapServer(config, ctx, libs) {
     },
   });
   feed(emails => {
-    const { items, withheld } = screen(emails);
-    return { items: items.filter(email => !email.keywords?.$draft).map(email => message(email)), withheld };
+    return screen(emails.filter(email => !email.keywords?.$draft));
   });
   return server;
 }

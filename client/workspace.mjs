@@ -14,6 +14,7 @@ import { chunkSize } from "./space-download.mjs";
 import { connectHome, followContact, spaceFileMethods, spaceFileReads, tetRequest } from "./home.mjs";
 import { allowedModes, inspect, modelLabel } from "./inspection.mjs";
 import { follow } from "./thread.mjs";
+import { goalControls, threadCommands } from "./thread-status.mjs";
 import { matchMediaTab, openDevice } from "./thread-tabs.mjs";
 import { closeRemoteTab, remoteViewer } from "./browser-service.mjs";
 import { mediaSession } from "./thread-media.mjs";
@@ -619,6 +620,19 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       return saved.tab;
   }
 
+  // Tet's conversation keeps none of this. Only the thread's owner can change it.
+  function statusView(v, host, owner, chosen) {
+    const { limit, context, goal } = v.live;
+    if (v.mode !== "thread") return { limit: undefined, context: undefined, goal: undefined };
+    const provider = selection => host?.config?.providers?.find(p => p.instanceId === selection?.instanceId);
+    const current = provider(v.live.modelSelection);
+    return { context, limit: owner ? limit : undefined,
+      goal: goal && { ...goal, ...(owner && goalControls(goal, current?.driver, v.live.running)) },
+      commands: owner || (!v.ref && !v.originRef && host?.ready) ? threadCommands({
+        started: owner && v.live.messages.length > 0, current, next: provider(chosen.selection) ?? current,
+        freshContext: host.config?.environment.capabilities.freshContext }) : undefined };
+  }
+
   function state(v) {
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
@@ -637,6 +651,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (live.modelLocked && host?.config) live.model = modelLabel(host.config, modelSelection);
     const owner = ownsConversation(v, host);
     const current = owner && host.threads.get(v.ref.threadId);
+    v.lastPullRequests = current?.pullRequests;
     v.lastTabs = host?.threads.get(v.ref?.threadId)?.tabs;
     // A Tet grant names the jobs. Only an independent work-host session
     // supplies their live pages and opens the viewer.
@@ -664,8 +679,10 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
           tab.sessionThreadId !== v.viewer.tab.sessionThreadId) stopViewer(v);
     }
     const projectId = v.ref && live.projectId !== undefined ? live.projectId : v.projectId;
+    const chosen = choiceFor(v, host);
     return {
       ...live, ...v.panel, inspectable: inspectable || connectedTab, workLog: inspectable ? live.workLog : undefined, canFork: owner,
+      pullRequests: v.mode === "thread" && !v.threadTab ? current?.pullRequests : undefined,
       threadTabs, threadTab: v.threadTab, parentThreadId: v.parentThreadId, nativeTabs: !!native, jobThreads: jobThreads || undefined,
       readRevision: threadRead(v)?.revision,
       matters,
@@ -682,7 +699,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       notifications: v.panel.notifications?.filter(visible),
       unreadEvents: v.mode === "tet" ? catalog?.unreadEvents : undefined,
       recordKind: hasThread(v) || v.prefix?.recordKind === "conversation" ? undefined : v.prefix?.recordKind, archived: live.archived ?? v.prefix?.archived,
-      ...choiceFor(v, host).view,
+      ...chosen.view, ...statusView(v, host, owner, chosen),
       loading: v.contactOnly ? v.contactOffline === undefined : !!v.ref && (direct(v) || !!v.stream) && !modelSelection && !live.error,
       title: v.mode === "tet" ? "Tet" : host?.threads.get(v.ref?.threadId)?.title || v.prefix?.title || live.title || "New conversation",
       host: host?.name || "Seszat", spaceId, spaces: catalog?.spaces ?? [personal],
@@ -1222,7 +1239,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       if (!updates || !host.ready || removed.length || updates.some(row => row.parentId === v.ref?.threadId))
         void readChildApprovals(v, host);
       if (!updates || !host.ready || removed.length || (v.mode !== "spaces" && !updates.length) ||
-          updates.some(row => row.id === v.ref?.threadId && row.tabs !== v.lastTabs) ||
+          updates.some(row => row.id === v.ref?.threadId && (row.tabs !== v.lastTabs || row.pullRequests !== v.lastPullRequests)) ||
           v.lastSuggestion !== v.stream?.promptSuggestion()) push(v);
     }
     if (!updates || removed.length || updates.some(row => row.settledAt || row.archivedAt ||
@@ -1483,6 +1500,8 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (input.reply != null && (!v.ref || !reply)) fail(400, "Select a message to reply to.");
     const steering = targetRunId !== undefined;
     const queue = input.queue === true;
+    const freshContext = input.freshContext === true;
+    if (freshContext && (steering || asking || !view.commands?.clear)) fail(409, "Cannot start a new session here.");
     if (queue && (steering || asking || !v.ref)) fail(409, "Cannot queue this message.");
     function checkTarget() {
       if (steering && (asking || !v.ref || !targetRunId || view.queueNext || v.live.steerRunId !== targetRunId)) {
@@ -1501,7 +1520,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const chosen = steering ? {} : choiceFor(v, host);
     const modelSelection = chosen.selection;
     const routedComplexity = !steering && !v.ref ? chosen.routedComplexity : undefined;
-    const fingerprint = !prepared && hash({ text, quote, reply, source, preview, files, spaceId, asking, modelSelection, routedComplexity, targetRunId, queue, excludePersonalGuidance: input.excludePersonalGuidance === true });
+    const fingerprint = !prepared && hash({ text, quote, reply, source, preview, files, spaceId, asking, modelSelection, routedComplexity, targetRunId, queue, freshContext: freshContext || undefined, excludePersonalGuidance: input.excludePersonalGuidance === true });
     const previous = v.outbox.pending;
     const pending = prepared ?? (previous?.fingerprint === fingerprint &&
       (!previous.account || (previous.account === account(v) && previous.projectId === v.projectId)) ? previous :
@@ -1509,7 +1528,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const controller = new AbortController();
     const signal = AbortSignal.any([v.cancel.signal, controller.signal, ...(cancel ? [cancel] : []),
       ...((asking || contact) ? [access.signal] : [])]);
-    const special = !steering && !queue && !files.length && !quote && !reply && !source && !preview && !asking && reactions.has(text.trim());
+    const special = !steering && !queue && !freshContext && !files.length && !quote && !reply && !source && !preview && !asking && reactions.has(text.trim());
     const last = special && v.live.messages.findLast(row => row.canReact);
     if (last) {
       await react(v, last, text.trim());
@@ -1585,7 +1604,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         message.attachments = await outgoing(attachments, host, signal);
         check();
         try {
-          await send(host, ref, message, { ...pending, title: v.prefix?.title, projectId: v.projectId ?? null, modelSelection, routedComplexity,
+          await send(host, ref, message, { ...pending, title: v.prefix?.title, projectId: v.projectId ?? null, modelSelection, routedComplexity, freshContext,
             delivery: steering ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
         } catch (error) {
           if (error?.threadIdTaken) fail(409, "This conversation already continues in another window.");
@@ -1657,7 +1676,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         pickedFile({ name, mime, base64, size, stream })));
       check();
       const result = await library("writeMatter", space, { targetThreadId: threadId, id: card.id, spaceId: card.spaceId,
-        commandId: params.commandId, runId: params.runId, requestId, decision, stop: params.stop,
+        commandId: params.commandId, runId: params.runId, requestId, decision, dismiss, stop: params.stop,
         addToChats: params.addToChats === true, text: params.text, answers, files: uploads }, signal);
       if (params.addToChats === true) await refresh();
       clearTimeout(v.workSync?.retry);
@@ -1991,6 +2010,12 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         await thread().setRuntimeMode(threadId, mode);
         return;
       }
+      case "refreshPullRequests": {
+        const host = online(hosts, v.environmentId);
+        if (v.mode !== "thread" || !ownsConversation(v, host) || params.threadId !== v.ref.threadId ||
+            !host.threads.get(params.threadId)?.pullRequests) fail(403, "Conversation unavailable.");
+        return host.refreshPullRequests(params.threadId, signal, params.manual === true);
+      }
       case "workDetail": {
         const stream = v.stream;
         if (!hasThread(v) || !stream || stream.threadId !== v.ref?.threadId) fail(404, "Work details unavailable.");
@@ -2289,6 +2314,38 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         }
         return;
       }
+      case "skills": {
+        if (!state(v).commands) fail(403, "Skills are unavailable here.");
+        const host = online(hosts, v.environmentId);
+        const instanceId = (choiceFor(v, host).selection ?? v.live.modelSelection)?.instanceId;
+        const scope = v.ref ? { threadId: v.ref.threadId } : v.projectId ? { projectId: v.projectId } : {};
+        const { skills } = await host.client.rpc(WS_METHODS.toolsList, scope, signal);
+        ensure(v);
+        // The list says which skills this thread has on. Only the provider's own scan says which are for agents alone.
+        const provider = host.config?.providers.find(p => p.instanceId === instanceId);
+        const agentOnly = new Set([provider, ...provider?.workspaceSnapshots ?? []].flatMap(row => row?.skills ?? [])
+          .filter(skill => skill.userInvocable === false).map(skill => skill.name));
+        return skills.filter(skill => skill.enabled && skill.providers.includes(instanceId) && !agentOnly.has(skill.name))
+          .map(({ name, description }) => ({ name, description: description?.slice(0, 300) }));
+      }
+      case "threadCommand": {
+        const { goal, commands } = state(v);
+        const { command } = params;
+        if (!{ "/compact": commands?.compact, "/goal pause": goal?.canPause, "/goal resume": goal?.canResume,
+          "/goal clear": goal?.canClear }[command]) fail(409, "This command is unavailable now.");
+        await send(online(hosts, v.environmentId), v.ref, { text: command, attachments: [] },
+          { commandId: randomUUID(), messageId: randomUUID(), signal });
+        return;
+      }
+      case "limitRecovery": {
+        const { limit } = state(v);
+        const { runId, resetAt, autoResume, snooze } = params;
+        const change = typeof autoResume === "boolean" ? { autoResume } : { snooze: snooze === true };
+        if (!limit || limit.runId !== runId || limit.resetAt !== resetAt) fail(409, "This limit changed.");
+        await thread().dispatch({ type: "thread.metadata.update", commandId: randomUUID(), threadId: v.ref.threadId,
+          limitRecovery: { runId, resetAt, ...change } });
+        return;
+      }
       case "editQueued": case "cancelQueued": {
         const { targetRunId, messageId } = params;
         const message = v.live.messages.find(row => row.id === messageId);
@@ -2373,7 +2430,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       }
       case "reminders": case "library": return action(method, {});
       // Reading must not refresh the panel that asked. A saved change shows in place.
-      case "quietHours": case "backgroundSettings": return action(method, params);
+      case "quietHours": case "backgroundSettings": case "tetModel": return action(method, params);
       case "startWork": {
         const { targetEnvironmentId, text } = params;
         if (!native || !catalog?.postCheckpoints) {

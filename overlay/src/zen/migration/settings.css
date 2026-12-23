@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 @import "./integrations.css";
+@import "./mcp-servers.css";
+@import "./scheduled-tasks.css";
 @font-face {
   font-family: Schibsted;
   src: url("SchibstedGrotesk-Latin.woff2") format("woff2");
@@ -92,7 +94,7 @@ input + button, label + button, details + button, #custom, #direct, #localPair, 
 .row, #servers li, #providerList li { justify-content: space-between; }
 .row > :first-child, .actions > *, #servers li > *, #providerList li > * { max-width: 100%; }
 .actions > *, #servers label, #homeChoice label { margin: 0; }
-.actions + p, p + .actions, #computerPair .row, #providerHosts, #providerList + p { margin-top: 12px; }
+.actions + p, p + .actions, #computerPair .row, #managementHosts, #providerList + p { margin-top: 12px; }
 .grow, #servers li > div { flex: 1 1 180px; }
 .box, .note { border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
 .note { background: var(--tint); border-color: color-mix(in srgb, var(--blue) 25%, transparent); }
@@ -216,8 +218,23 @@ details[open] > summary::before { transform: rotate(45deg); }
 .device-editor button { margin: 0; }
 .destination { display: block; width: 100%; text-align: left; padding: 14px; margin-bottom: 10px; }
 .destination span { display: block; color: var(--sub); font-weight: 400; }
-#providerList + .actions { margin-top: 16px; }
+#managementFooter { margin-top: 16px; }
+#providerTools { border-top: 1px solid var(--line); }
+#providerTools small { font-weight: 400; }
+#providerDialog label > select { display: block; width: 100%; }
+#providerDialog ul { max-height: 38vh; overflow-y: auto; }
+#providerDialog li { padding: 10px 0; }
 #providerList .provider-name { flex: 1 1 145px; }
+#providerList details { font-size: 13px; }
+#providerList details[open] { order: 2; flex-basis: 100%; }
+#providerList details[open] .actions { margin-top: 6px; }
+#providerList .provider-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+#providerList :is(.provider-hint, .provider-failure, .limits, .auth) { flex-basis: 100%; order: 3; }
+#providerList .auth { order: 4; }
+@media (max-width: 560px), (min-width: 721px) and (max-width: 900px) {
+  #providerList li > :is(.actions, .provider-progress, details) { order: 1; }
+  #providerList .provider-name { flex-basis: calc(100% - 190px); }
+}
 #providerList .badge.online { display: inline-flex; margin-left: 0; gap: 5px; }
 #providerList .badge.online::before { flex: none; }
 #providerList .badge { display: inline-block; padding: 2px 8px; border-radius: 6px; background: var(--hover); }
@@ -226,6 +243,7 @@ details[open] > summary::before { transform: rotate(45deg); }
 #providerList .toggle::before { content: ""; display: block; margin: 2px; width: 15px; height: 15px; border-radius: 50%; background: white; }
 #providerList .toggle:checked::before { transform: translateX(15px); }
 #providerList .limits, #providerList .auth { flex: 1 0 100%; }
+#providerList .limits { display: flex; flex-wrap: wrap; gap: 5px 22px; }
 #providerList .limits > div { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
 #providerList progress { width: 105px; height: 8px; accent-color: var(--blue); }
 #providerList .auth { padding: 14px; background: var(--hover); border-radius: 8px; }

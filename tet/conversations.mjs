@@ -311,13 +311,15 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     });
     const automatic = kind === "tet" || kind === "work";
     const queue = kind === "tet" ? !create : params.queue;
-    const modelSelection = automatic || targetRunId ? undefined : params.modelSelection;
+    let modelSelection = automatic || targetRunId ? undefined : params.modelSelection;
     check();
     const context = [];
     let title;
     let applicationAgentId;
     if (kind === "tet") {
       title = contactTitle;
+      modelSelection = await (create ? home.model.current() : assistant.newModel(threadId));
+      check();
       applicationAgentId = await assistant.prepare(s, { ...ref, messageId }, create, text, params.visibleThreads, signal, ownerRequest);
       check();
     }
@@ -328,7 +330,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       if (prefix) context.push(["archive", "Historical reference only", prefix]);
     }
     if ((!automatic || !create) && (asking || files.length)) {
-      await checkReplyModel(home, { threadId: create ? null : threadId, modelSelection, signal });
+      await checkReplyModel(home, { threadId: create ? null : threadId, modelSelection: applicationAgentId ? undefined : modelSelection, signal });
       check();
     }
     if (asking) {
@@ -361,8 +363,8 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     } catch (error) {
       signal.throwIfAborted();
       if (!applicationAgentId || error.status) throw error;
-      if (error.message === "No application Codex instance is available. Enable one with a clean Codex home and an eligible model.") {
-        fail(503, "Tet needs an available application Codex instance. Check its profile and model access. Your draft is still here.");
+      if (error.message === "No provider reserved for application agents is available. Enable one that is signed in and has an eligible model.") {
+        fail(503, "The provider reserved for Tet is not available. Check its sign-in and model access on the home host. Your draft is still here.");
       }
       // Seszat names the installed version and the one to update to.
       if (/^Codex \S+ is too old for application agents\./.test(error.message)) {
@@ -411,6 +413,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
         VALUES (${messageId},${source.spaceId},'tet',${threadId},${messageId})`;
       const origin = { ...ref, messageId };
       await assistant.prepare(source.spaceId, origin, false, null, [], signal, ownerRequest, "answer");
+      await assistant.followModel(threadId);
       const fresh = await assistant.shouldStartFresh(source.spaceId, origin, { signal });
       signal.throwIfAborted();
       const canRotate = home.config?.environment.capabilities.freshContextOnAnswer === true;

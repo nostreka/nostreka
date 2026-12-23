@@ -1,11 +1,36 @@
 // SPDX-License-Identifier: MPL-2.0
+function attachmentSize(bytes, t) {
+  if (typeof bytes !== "number") return "";
+  const units = ["B", "KB", "MB", "GB"];
+  let unit = 0;
+  while (bytes >= 1024 && unit < units.length - 1) { bytes /= 1024; unit++; }
+  return bytes.toLocaleString(t("en", "pl"), { maximumFractionDigits: bytes < 10 ? 1 : 0 }) + " " + units[unit];
+}
+
+function mailDraft(args, t) {
+  const addresses = list => list?.map(({ name, email }) => name ? name + " <" + email + ">" : email).join(", ");
+  const files = args.attachments?.map(({ name, size }) => [name || t("Attachment", "Załącznik"),
+    attachmentSize(size, t)].filter(Boolean).join(" · ")).join("\n");
+  const fields = [
+    [t("From", "Od"), addresses(args.from)],
+    [t("To", "Do"), addresses(args.to)],
+    [t("Cc", "DW"), addresses(args.cc)],
+    [t("Bcc", "UDW"), addresses(args.bcc)],
+    [t("Subject", "Temat"), args.subject || t("No subject", "Bez tematu")],
+    [t("Attachments", "Załączniki"), files],
+  ].filter(([, value]) => value);
+  const note = t("The HTML version has different text.", "Wersja HTML ma inną treść.");
+  return { fields, body: args.body, htmlText: args.htmlText, note };
+}
+
 // The home appends compact JSON to the tool title and truncates long summaries.
 // Always show the complete bound arguments, including nested values.
 export function describeAction(action, t) {
   const { summary, args, integration, tool, expiresAt, outcome } = action;
   const [name, ...parts] = summary.split(" · ");
   const title = parts.join(" · ").split(" {")[0] || tool;
-  const details = Object.entries(args).map(([key, value]) => key + ": " + JSON.stringify(value));
+  const draft = tool === "send_mail" && typeof args.body === "string" && Array.isArray(args.from) ? mailDraft(args, t) : null;
+  const details = draft ? [] : Object.entries(args).map(([key, value]) => key + ": " + JSON.stringify(value));
   const deadline = new Date(expiresAt);
   const status = action.status === "pending" && !(deadline > Date.now()) ? "expired" : action.status;
   const label = {
@@ -18,14 +43,14 @@ export function describeAction(action, t) {
   const result = status === "unknown" ? t("Check what happened before asking again.",
     "Sprawdź, co się stało, zanim poprosisz ponownie.") : outcome?.error || outcome?.text;
   const { id, input } = action;
-  const yes = t("Yes", "Tak"), no = t("No", "Nie");
+  const yes = draft ? t("Send", "Wyślij") : t("Yes", "Tak"), no = t("No", "Nie");
   const buttons = input ? input.choices.map(({ label, value }) => ({
     text: label ?? (typeof value === "boolean" ? (value ? yes : no) : value),
     params: { id, approve: true, choice: value },
   })) : [{ text: yes, params: { id, approve: true } }];
   buttons.push({ text: input ? t("Decline", "Odrzuć") : no, params: { id, approve: false } });
   const source = input && t("Question from the integration", "Pytanie od integracji");
-  return { name, title, status, label, result, source, buttons, details: [integration, tool].join(" · ") +
+  return { name, title, status, label, result, source, buttons, draft, details: [integration, tool].join(" · ") +
     (details.length ? "\n" + details.join("\n") : ""),
     expiry: t("Expires ", "Wygasa ") + deadline.toLocaleString(t("en", "pl"), { dateStyle: "short", timeStyle: "short" }) };
 }
@@ -44,6 +69,21 @@ export function waitingCount(rows, win, refresh) {
   return { count, timer: Number.isFinite(next) ? win.setTimeout(refresh, next - now) : undefined };
 }
 
+// The conversation scrolls. Only offer expansion when wrapping actually hides text.
+export function draftPreview(box) {
+  const [body, button] = box.children;
+  const measure = () => { button.hidden = body.scrollHeight <= body.clientHeight; };
+  const observer = new box.ownerDocument.defaultView.ResizeObserver(measure);
+  observer.observe(body);
+  measure();
+  button.onclick = () => {
+    observer.disconnect();
+    body.classList.remove("mail-clipped");
+    button.hidden = true;
+  };
+  return () => observer.disconnect();
+}
+
 // Both conversation pickers rebuild their rows on catalog changes. Keep the receipt
 // for a decision made in this list until the person leaves the waiting filter.
 export function waitingAction(action, link, el, t, decide, selected, report) {
@@ -53,8 +93,15 @@ export function waitingAction(action, link, el, t, decide, selected, report) {
   controls.setAttribute("role", "status");
   box.append(info, controls);
   function render(row) {
-    const { name, title, status, label, details, expiry, result, source, buttons } = describeAction(row, t);
-    info.replaceChildren(el("strong", "", name + " · " + title), el("div", "", details));
+    const { name, title, status, label, details, expiry, result, source, buttons, draft } = describeAction(row, t);
+    if (draft) {
+      const body = el("div", "mail-clipped", draft.body);
+      if (draft.htmlText) body.append("\n\n", el("strong", "", draft.note), "\n", draft.htmlText);
+      const preview = el("div", "mail-body", body, el("button", "secondary", t("Show all", "Pokaż całość")));
+      info.replaceChildren(el("strong", "", name),
+        ...draft.fields.map(([label, value]) => el("div", "", el("strong", "", label + ": "), value)), preview);
+      draftPreview(preview);
+    } else info.replaceChildren(el("strong", "", name + " · " + title), el("div", "", details));
     if (row.input) info.append(el("small", "", source), el("div", "", row.input.message));
     if (status !== "pending") {
       controls.replaceChildren([label, result].filter(Boolean).join(" · "));

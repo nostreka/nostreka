@@ -498,6 +498,7 @@ function appendThreads(list, rows) {
         title.classList.add("unread");
         if (!row.background) b.append(el("span", "dot"));
       }
+      if (row.prAttention) b.append(el("span", "pr-attention", "PR !"));
       if (row.waiting) b.append(el("span", "waiting", "?"));
       else if (row.running) b.append(el("span", "working-ring"));
       else if (row.background) b.append(el("span", "clock", icon("background"), row.unread && el("span", "dot")));
@@ -1577,13 +1578,13 @@ bind(async (method, params) => {
       }
       if (selected !== generation || view !== active || !opening.hidden) throw new DOMException("View changed", "AbortError");
       if (method === "respond") return call(method, { ...params, files });
-      const { text, point, reply, quote, source, targetRunId, queue } = params;
+      const { text, point, reply, quote, source, targetRunId, queue, freshContext } = params;
       const archive = continuing(active);
       // Right after a reload the computer may still be connecting. That is not the same as offline.
       if (archive) for (const until = Date.now() + 15_000; portal.connecting() && Date.now() < until;) await pause(200);
       if (view === active && archive && !portal.replyHost(active.route.originRef)) await chooseReplyHost();
       if (view !== active) throw new DOMException("View changed", "AbortError");
-      const sent = await submit(active, method, { text, point, reply, quote, source, files, targetRunId, queue }, call);
+      const sent = await submit(active, method, { text, point, reply, quote, source, files, targetRunId, queue, freshContext }, call);
       if (view !== active) return;
       if (archive) return openContinuation(active, sent);
       rememberThread(sent);
@@ -1676,6 +1677,25 @@ async function openIntegrations(id) {
   publish({ type: "integrationSettings", id });
 }
 
+function openScheduledTasks() {
+  browse(false);
+  const rowFor = (environmentId, threadId) => nav.threads.find(row => row.environmentId === environmentId &&
+    (row.threadId === threadId || row.agents?.some(agent => agent.threadId === threadId)));
+  // Refreshing every few seconds must not reconnect each computer from scratch.
+  const release = portal?.wake();
+  publish({ type: "scheduledTasks", closed: () => release?.(),
+    computers: () => nav.environments,
+    threadTitle(environmentId, threadId) {
+      const found = rowFor(environmentId, threadId);
+      return found?.threadId === threadId ? found.title : found?.agents.find(agent => agent.threadId === threadId).title;
+    },
+    openThread(environmentId, threadId) {
+      const found = rowFor(environmentId, threadId);
+      return open({ environmentId, threadId, spaceId: found?.spaceId,
+        ...(found && found.threadId !== threadId && { parentThreadId: found.threadId }) });
+    } });
+}
+
 const profile = button("", () => dialog(account,
   nav.home && button(t("Integrations", "Integracje"), () => openIntegrations(), "secondary", "spaces"),
   (nav.home || current?.guidanceTargets) && button(t("Rules & Skills", "Zasady i umiejętności"), async () => {
@@ -1684,6 +1704,7 @@ const profile = button("", () => dialog(account,
     browse(false);
     publish({ type: "guidanceSettings" });
   }, "secondary", "file"),
+  nav.environments.length > 0 && button(t("Scheduled tasks", "Zaplanowane zadania"), openScheduledTasks, "secondary", "background"),
   nav.home && button(t("Storage", "Dysk"), () => open({ mode: "spaces", section: "storage" }), "secondary", "folder"),
   ...nav.environments.map(host => el("p", "", host.name + (host.ready ? " · Online" : " · Offline"))),
   portal && Object.assign(el("a", "devices", t("Manage devices", "Zarządzaj urządzeniami")),

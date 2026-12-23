@@ -786,6 +786,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
       const line = element("span", "sheet-line", heading, element("time", "", time));
       if ((!picking || sharing) && row.space) heading.after(marker(row.space));
       const glyph = element("span", "glyph " + (row.tet ? "tet" : row.status || ""));
+      if (!sharing && row.prAttention) line.append(element("span", "prefix waiting", "PR !"));
       if (!hit && row.unread) {
         const dot = element("span", "unread");
         dot.setAttribute("aria-label", pl ? "Nowa wiadomość" : "Unread message");

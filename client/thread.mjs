@@ -5,6 +5,7 @@ import { applyThreadHistoryPage, applyThreadStreamItem, initialThreadStreamState
 import { personalState } from "./hosts.mjs";
 import { childOf } from "./inspection.mjs";
 import { expandTranscript, transcript } from "./transcript.mjs";
+import { threadStatus } from "./thread-status.mjs";
 import { expandable, stepId, workSections } from "./work-detail.mjs";
 import { fail, granted } from "../shared/seszat.mjs";
 
@@ -164,7 +165,7 @@ export function follow(host, threadId, focusId, update, resume, parentThreadId) 
       const read = host.config?.environment.capabilities.threadVisitedTracking &&
         reading(host, projection, mapped.messages, state.historyCursor, pages.size);
       recovered();
-      update({ ...mapped, error: undefined, reading: read, hasOlder: !!state.historyCursor, focusId: located ? focus : undefined });
+      update({ ...mapped, ...threadStatus(projection, personalState(host, projection.thread)), error: undefined, reading: read, hasOlder: !!state.historyCursor, focusId: located ? focus : undefined });
       if (located) focus = undefined;
       if (focus && !latest && state.historyCursor) await older();
       else if (focus && !state.historyCursor) {

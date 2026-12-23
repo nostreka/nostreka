@@ -484,7 +484,8 @@ export async function workResult(host, target = {}, signal) {
       return unknown(run.id);
     }
     if ((target.statusOnly || target.inputsOnly && !status) && run.status === "completed") status = "completed";
-    if (status) {
+    // A turn can fail after it handed in its report. The files it published belong to that report.
+    if (status && (status !== "failed" || !report || target.statusOnly || target.inputsOnly)) {
       if (await verifyAccess(host, generation, signal) === null) return unknown();
       if (target.statusOnly) {
         const { archivedAt, lineage, title } = projection.thread;
@@ -540,6 +541,7 @@ export async function workResult(host, target = {}, signal) {
     const runAssistantMessages = [...messagesById.values()]
       .filter(message => message.role === "assistant" && message.runId === run.id);
 
+    if (status) return await completed();
     // A completed run with still-streaming assistant output is incomplete.
     if (runAssistantRows.some(({ item }) => item.streaming || item.status === "running" || item.status === "pending") ||
         turnAssistantItems.some(item => item.streaming || item.status === "running" || item.status === "pending") ||
@@ -556,7 +558,7 @@ export async function workResult(host, target = {}, signal) {
       : eligible.toReversed();
 
     async function completed(answer, messageId) {
-      const result = { ...identity, status: "completed", ...(answer && { answer, messageId }) };
+      const result = { ...identity, status: status ?? "completed", ...(answer && { answer, messageId }) };
       if (!projection.thread.delegatedFrom && isListedThreadLineage(projection.thread.lineage ?? {})) {
         const publications = runRows.filter(row => row.visibility === "local" && row.sourceItemId === row.item.id &&
           row.item.type === "dynamic_tool" && (row.item.outputOmitted || renderedPage(row.item) !== undefined || publishedFile(row.item, threadId)));

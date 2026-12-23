@@ -25,6 +25,7 @@ import {
   migrateLegacyLocalGuidance,
 } from "../shared/owner-library.mjs";
 import { createSkills, evaluateAgentGuidanceEdit, role } from "./skills.mjs";
+import { sameModel } from "./model.mjs";
 import { historySource } from "./observer.mjs";
 import { parseCall, tools } from "./tools.mjs";
 
@@ -201,6 +202,23 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     if (!state.invalidationDigest) return;
     writeSession({ ...state, forceFresh: (state.forceFresh || 0) + 1 });
   }
+  // The conversation keeps a model of its own. This is Tet's current one when the conversation still has another.
+  async function newModel(threadId) {
+    const model = await home.model.current();
+    if (!model) return;
+    const { projection } = await home.client.threads.getSnapshot(threadId, { bounded: true });
+    if (sameModel(projection.thread.modelSelection, model)) return;
+    // The new model starts from the recent conversation the home gives it.
+    invalidateSession();
+    return model;
+  }
+
+  // Events and answers cannot carry a model. While a turn still runs on the previous one, the next message switches.
+  async function followModel(threadId) {
+    const model = await newModel(threadId);
+    if (model) await home.client.threads.setModelSelection(threadId, model).catch(() => {});
+  }
+
   function recordReadThreads(refs, messageId) {
     const added = {};
     const contact = conversation.contact();
@@ -385,6 +403,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     return conversation.deliver(s, agentId, signal, async ref => {
       check(s, ref, signal);
       await agent.bind(ref.threadId);
+      await followModel(ref.threadId);
       const fresh = await shouldStartFresh(s, ref, { signal });
       const history = await recent(s, event.kind === "idea");
       check(s, ref, signal);
@@ -1321,9 +1340,11 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     onSpace(s);
     const ref = { ...liveRef(home.environmentId, threadId), messageId };
     check(s, ref, signal);
-    let target, words, subject;
+    let target, words, subject, firstEvent;
     if (event) {
-      subject = matters.events.active(event, threadId).subject;
+      const row = matters.events.active(event, threadId);
+      subject = row.subject;
+      firstEvent = JSON.parse(row.data).first ?? row.eventId;
       if (starting && input?.sessionState === "warm" && await shouldStartFresh(s, ref, { signal })) {
         fail(409, "This Space needs a fresh session.");
       }
@@ -1381,14 +1402,16 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     if (event && name === "write_to_matter" && (event.kind !== "matter" || subject !== args.id || args.answers)) {
       fail(403, "Only the person can request this write.");
     }
-    if (event && change && name !== "write_to_matter" && name !== "answer_person" &&
+    // Approving a helper is the owner's standing consent to its granted append, also when Tet wakes on its own.
+    const consented = event && name === "call_helper" && change && !!helpers.approved(s, args.name);
+    if (event && change && !consented && name !== "write_to_matter" && name !== "answer_person" &&
         !(name === "change_matter" && ["correct", "resolve"].includes(args.action) && matters.ideas.read(s, args.id))) {
       fail(403, "This event cannot authorize a new commitment. Ask the person and wait for their answer.");
     }
     // A cold start cannot grant an older message access to new skills or sources.
     const thisTurn = turn?.space === s && turn.runId === runId;
     const ownerTurn = thisTurn && turn.ownerRequest && !target?.context?.guest;
-    if ((name === "edit_helper" || (name === "call_helper" && change) || (name === "run_skill" && change)) && !ownerTurn)
+    if ((name === "edit_helper" || (name === "call_helper" && change) || (name === "run_skill" && change)) && !ownerTurn && !consented)
       fail(403, "Only the owner’s current request can use custom helpers.");
     if ((name === "list_spaces" || name === "edit_space") && !ownerTurn) fail(403, "Only the owner’s current request can list or change Spaces.");
     if (name === "connect_integration" && (target.context?.guest || !thisTurn || !turn.ownerRequest)) {
@@ -1408,7 +1431,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       }
     }
     if (change) {
-      const id = digest([ref, name, args]);
+      // A check that is repeated gets a new event ID, but must not repeat a helper's append.
+      const id = digest([consented ? { ...ref, messageId: firstEvent } : ref, name, args]);
       const done = sql.get`SELECT result FROM tet_receipts WHERE id=${id}`;
       if (done) return JSON.parse(done.result);
       if (pending.has(id)) return pending.get(id);
@@ -1507,7 +1531,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       case "run_skill": return skills.run(guidance.lookup(args.name), args, signal);
       case "find_helper": {
         const results = await watches.helpers.search(s, args.query);
-        return ownerTurn ? results.concat(helpers.list(s, args.query)) : results;
+        const custom = ownerTurn || event ? helpers.list(s, args.query) : [];
+        return results.concat(ownerTurn ? custom : custom.filter(helper => helper.enabled));
       }
       case "call_helper": return watches.helpers.call(s, args.name, args.args);
     }
@@ -1843,7 +1868,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       changed?.();
       return { result, ...this.guidance(s) };
     },
-    deliver, people, pages, prepare, shouldStartFresh, dispatchTurn, invalidateSession, recordReadThreads,
+    deliver, people, pages, prepare, newModel, followModel, shouldStartFresh, dispatchTurn, invalidateSession, recordReadThreads,
     background: { ...matters, ensureReleaseDestination, deliverRelease },
     backgroundWork,
     // The person's switches. Memory and ideas keep their own choice while background work is off.

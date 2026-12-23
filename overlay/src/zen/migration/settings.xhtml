@@ -153,22 +153,40 @@
       </article>
       <article id="panel-providers" hidden="hidden">
         <h1></h1>
-        <div id="providerHosts" class="actions"></div>
-        <p id="providerHint"></p>
-        <button id="providerSetup" data-go="computer" data-pl="Ten komputer i Sync">This computer &amp; Sync</button>
-        <div id="providerAccess" class="actions"></div>
+        <div id="managementHeader">
+          <div id="managementHosts" class="actions"></div>
+          <p id="managementHint"></p>
+          <button id="managementSetup" data-go="computer" data-pl="Ten komputer i Sync">This computer &amp; Sync</button>
+          <div id="managementAccess" class="actions"></div>
+        </div>
         <div id="providerDetails" hidden="hidden">
-          <ul id="providerList"></ul>
-          <div class="actions">
-            <button id="refreshProviders"></button>
-            <p id="providerStatus" role="status"></p>
+          <div id="providerTools" hidden="hidden">
+            <label class="choice role-switch">
+              <span><span data-pl="Aktualizuj CLI automatycznie">Update CLIs automatically</span>
+                <small data-pl="Tylko gdy komputer nie wykonuje zadań agentów.">Only while agents on this computer are idle.</small>
+              </span>
+              <input id="autoUpdateProviders" type="checkbox" role="switch"/>
+            </label>
+            <div class="actions">
+              <button id="addProviderAccount" data-pl="Dodaj konto">Add account</button>
+              <button id="addRegistryAgent" data-pl="Dodaj innego agenta">Add another agent</button>
+            </div>
           </div>
+          <dialog id="providerDialog"></dialog>
+          <ul id="providerList"></ul>
           <p id="providerModel"></p>
-          <div id="providerRevoke" class="actions"></div>
+        </div>
+        <div id="managementFooter" hidden="hidden">
+          <div class="actions">
+            <button id="refreshManagement"></button>
+            <p id="managementStatus" role="status"></p>
+          </div>
+          <div id="managementRevoke" class="actions"></div>
         </div>
       </article>
       <article id="panel-models" hidden="hidden">
         <h1></h1>
+        <div id="tetModel"></div>
         <p id="modelHost"></p>
         <div class="actions">
           <button id="review" hidden="hidden" data-pl="Poproś Teta o przegląd modeli">Ask Tet to review models</button>
@@ -213,6 +231,14 @@
           <div id="guidanceSync"></div>
           <div id="editorSync"></div>
         </section>
+      </article>
+      <article id="panel-mcp" hidden="hidden">
+        <h1></h1>
+        <div id="mcpDetails" hidden="hidden"></div>
+      </article>
+      <article id="panel-scheduled" hidden="hidden">
+        <h1></h1>
+        <section id="scheduled"></section>
       </article>
       <article id="panel-computer" hidden="hidden">
         <h1></h1>

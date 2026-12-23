@@ -144,7 +144,7 @@ async function placedPage(t, { ids = ["thread", "open", "hidden", "closed"], mod
     assignments: ["open", "hidden", "closed"].map(id => ({ ref: { environmentId: "env", threadId: id }, spaceId: id })) };
   const page = portalPage(t, { routes, async reply(host, action, data) {
     if (action === "navigation") return host === "mac" ? { environments: [{ environmentId: "env", ready: true }],
-      threads: ids.map(threadId => ({ environmentId: "env", threadId, title: "Title " + threadId })) } : await home() ?? nav;
+      threads: ids.map(threadId => ({ environmentId: "env", threadId, title: "Title " + threadId })) } : await home(host) ?? nav;
     if (host === "home" && ["previewMove", "move"].includes(action)) {
       moved.push({ action, data });
       if (move) return move(action, data);
@@ -457,6 +457,34 @@ test("a thread in a closed Space takes no message once the grant to Tet ends", {
   await grant(false);
   await call(await open("closed"));
   assert.deepEqual(sent, [["send", "closed", false], ["send", "closed", false]]);
+});
+
+// Catches a home that never placed the thread hiding what another one said about it.
+test("a closed Space counts whichever of two homes loses its grant last", { timeout: 10_000 }, async t => {
+  for (const order of [[0, 1], [1, 0]]) {
+    const other = Promise.withResolvers();
+    const { portal, routes, tet, nav, sent, open, call, refresh, known } = await placedPage(t, { home(host) {
+      if (host !== "other") return nav;
+      other.resolve();
+      return { ...nav, assignments: [] };
+    } });
+    await known(true);
+    const homes = [tet, { ...tet, id: "grant-other", host: "other" }];
+    routes.push(homes[1]);
+    refresh();
+    await other.promise;
+    await delay(20);
+    await assert.rejects(call(await open("closed")), { status: 503 });
+    for (const at of order) {
+      routes.splice(routes.indexOf(homes[at]), 1);
+      refresh();
+      await delay(20);
+    }
+    for (const method of ["prepareSend", "send"]) await assert.rejects(call(await open("closed"), method), { status: 503 }, `${order} ${method}`);
+    await call(await open("open"));
+    assert.deepEqual(sent, [["send", "open", false]]);
+    assert.equal(portal.navigation().home, false);
+  }
 });
 
 test("a page that never had Tet sends and forks", { timeout: 10_000 }, async t => {

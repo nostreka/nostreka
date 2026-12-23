@@ -761,6 +761,9 @@ function decorateState(entry, state) {
   if (state.handoff?.state === "departed") state.draft = publicDraft(view);
   if (state.localFiles) state.canOpenLocally = localDocument.test(state.document?.name);
   if (state.mode === "thread") {
+    const fallback = Services.prefs.getBoolPref(timelinePref(view), false);
+    state.timelineDetails = state.threadId ?
+      Services.prefs.getBoolPref(timelinePref(view, state.threadId), fallback) : fallback;
     if (view.showCommands && state.backgroundCommands?.length) {
       state.showCommands = true;
       delete view.showCommands;
@@ -1030,6 +1033,11 @@ function load(browser, view) {
   });
 }
 
+function timelinePref(view, threadId) {
+  return threadId ? modelPref(view, "timelineDetails") + "." + encodeURIComponent(threadId) :
+    "nostreka.timelineDetails." + encodeURIComponent(view.account || "local");
+}
+
 function modelPref(view, name) {
   return "nostreka." + name + "." + encodeURIComponent(view.account || "local") + "." +
     encodeURIComponent(view.environmentId);
@@ -1296,6 +1304,11 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return;
     case "draftStatus":
       if (view.draftCheck && view.draftCheck.token === params.token) view.draftCheck.resolve({ entry, status: params.status });
+      return;
+    case "timelineDetails":
+      if (typeof params.details !== "boolean" || !entry.work) break;
+      if (!params.threadOnly) Services.prefs.setBoolPref(timelinePref(view), params.details);
+      if (entry.work.threadId) Services.prefs.setBoolPref(timelinePref(view, entry.work.threadId), params.details);
       return;
     case "modelFavorites": {
       if (!tab && !view.tetParent) break;

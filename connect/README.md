@@ -39,7 +39,7 @@ For a headless server, run the [pair command](OWNER.md#grant-access-to-an-existi
 
 ## Use a host or Tet from another machine
 
-On the computer offering a service, use **Hosts → This computer → Link this host** or [the operator commands](OWNER.md#grant-access-to-an-existing-browser) for a headless machine, existing Seszat installation or separate Tet home. Choose **Offer tools to Tet instead of hosting Tet here** if you already have a home. Granting a Tet home permission to run work on a host does not give a browser access to its threads.
+On the computer offering a service, use **Fleet → This computer & Sync → Link this host** or [the operator commands](OWNER.md#grant-access-to-an-existing-browser) for a headless machine, existing Seszat installation or separate Tet home. Choose **Offer tools to Tet instead of hosting Tet here** if you already have a home. Granting a Tet home permission to run work on a host does not give a browser access to its threads.
 
 Keep the operators running. They open encrypted channels on demand, try WebRTC and use an encrypted relay when needed. Neither computer needs an inbound port or VPN. If a send is interrupted, check its outcome on the original host before trying again. **Add a host manually** creates an independent pairing.
 

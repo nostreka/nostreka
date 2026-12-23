@@ -8,7 +8,7 @@ Closing the browser disconnects the client. Jobs can continue on the host. Ordin
 
 Skip this step if you [connect to another computer](#connect-to-another-host). A browser with no local host can still open conversations, use Tet and send work to a paired computer.
 
-- **On a desktop with Nostreka**, open **Fleet → Hosts → This computer** and choose **Install and enable Nostreka AI**. The browser downloads the latest signed release, verifies its Ed25519 signature and checksum, installs it under `~/.local/share/nostreka/ai`, enables the local host and checks for updates in the background.
+- **On a desktop with Nostreka**, open **Fleet → This computer & Sync** and choose **Install and enable Nostreka AI**. The browser downloads the latest signed release, verifies its Ed25519 signature and checksum, installs it under `~/.local/share/nostreka/ai`, enables the local host and checks for updates in the background.
 - **On a headless or additional computer** (Linux x86-64 or macOS Apple silicon), run one command to install Nostreka AI and link `~/.local/bin/nostreka-ai` and `~/.local/bin/ntsk`:
 
 ```sh
@@ -83,7 +83,7 @@ To turn off the integration, move the `claude` directory created above outside t
 
 ### Turn on other agent harnesses
 
-Codex and Claude Code are on by default. Antigravity, fx, Kiro, Muse Code, OpenCode and Pi are off until you turn them on. Install the CLI on the host and sign in to it, then use its switch in **Fleet → Providers**.
+Codex and Claude Code are on by default. Antigravity, fx, Kiro, Muse Code, OpenCode and Pi are off until you turn them on. Install the CLI on the host and sign in to it, then use its switch under **Providers** in the same settings tab as Fleet.
 
 You can also set this in the engine's `userdata/settings.json`, by default `~/.local/share/nostreka/host/userdata/settings.json`, while the host is stopped. Agents from the [ACP registry](https://agentclientprotocol.com/) have no switch until you add them here with their registry ID:
 
@@ -101,7 +101,7 @@ Keep the other settings in the file.
 
 ## Start a conversation
 
-Open **Fleet** at the bottom of the sidebar or from the **☰** menu beside it. In **Hosts**, choose **Use this computer as a host**. Nostreka starts or reconnects to the local service at each launch. A previous local host keeps its projects and history. You can also run this first computer without signing in to Connect.
+Open **Fleet** at the bottom of the sidebar or from the **☰** menu beside it. In **This computer & Sync**, choose **Use this computer as a host**. Nostreka starts or reconnects to the local service at each launch. A previous local host keeps its projects and history. You can also run this first computer without signing in to Connect.
 
 Press Ctrl+T or ⌘T and then Enter to open an empty draft. On the [web](#open-conversations-on-the-web), select **Threads** and then **+**. If several computers are available, select the computer under the title before the first send. Your text and attachments move with the draft. Check the project and model before sending. A new draft uses your project or personal default. If neither is available, choose a model.
 
@@ -302,7 +302,7 @@ Pairing another computer or opening the web app does not give it control of your
 
 ## Connect to another host
 
-Open **Fleet → Hosts → Conversation hosts**. Select the default host for new drafts. When a remote host has several projects, select a project too. Each conversation stays on its original host. A disconnected host reconnects automatically. The browser never reroutes a draft to another host when a connection fails.
+Open **Fleet → This computer & Sync → Conversation hosts**. Select the default host for new drafts. When a remote host has several projects, select a project too. Each conversation stays on its original host. A disconnected host reconnects automatically. The browser never reroutes a draft to another host when a connection fails.
 
 ### Pair a personal host directly
 
@@ -321,7 +321,7 @@ The browser checks the environment and protocol and saves the session encrypted 
 
 ### Connect and shared hosts
 
-[Connect](connect/README.md#use-a-host-or-tet-from-another-machine) is optional. Under **Fleet → Hosts**, choose **Link this host** or use [the operator commands](connect/OWNER.md#grant-access-to-an-existing-browser) on a headless computer. Unlock Fleet to connect to Tet and all paired conversation and storage hosts. The devices try WebRTC and use an end-to-end encrypted relay when needed. No inbound port, VPN or host certificate is required.
+[Connect](connect/README.md#use-a-host-or-tet-from-another-machine) is optional. Under **Fleet → This computer & Sync**, choose **Link this host** or use [the operator commands](connect/OWNER.md#grant-access-to-an-existing-browser) on a headless computer. Unlock Fleet to connect to Tet and all paired conversation and storage hosts. The devices try WebRTC and use an end-to-end encrypted relay when needed. No inbound port, VPN or host certificate is required.
 
 If the Connect server offers STUN, it tells each device its public address, so computers behind a router can connect directly. The other computer sees that address. To stop using it on every device in the account, turn off **Find direct connections with STUN** below the computers in **Fleet**. Active connections reconnect when you change it. Such computers then usually use the relay.
 
@@ -333,7 +333,7 @@ An operator with access to a trusted computer can configure one browser profile 
 
 Use the [assigned host fields](connect/OWNER.md#serve-assigned-hosts) `hosts` and optional `tet`. Issue the browser its own sessions and Tet device grant. Never copy the operator's, web app's or Tet's Seszat sessions. A shared host requires the exact `person` and expiry. The browser verifies the person on every connection and keeps drafts separate when the operator changes the assignment.
 
-While managed, the browser uses only these assignments and skips local hosting. Sidebar sync remains independent. To switch, link the original hosts and Tet, then choose **Hosts → Check Connect access**. After a successful check, select **Use Connect after restart** and restart the browser. To go back, select **Use previous assignments after restart** and restart again.
+While managed, the browser uses only these assignments and skips local hosting. Sidebar sync remains independent. To switch, link the original hosts and Tet, then choose **This computer & Sync → Check Connect access**. After a successful check, select **Use Connect after restart** and restart the browser. To go back, select **Use previous assignments after restart** and restart again.
 
 Keep the file and its sessions valid for as long as you need that option. Renew assigned sessions in the private file and restart the browser. When retiring the assignments, revoke their sessions and Tet device grant at the source before removing the file or clearing the preference.
 

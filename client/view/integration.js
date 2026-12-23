@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
+function attachmentSize(bytes, t) {
+  if (typeof bytes !== "number") return "";
+  const units = ["B", "KB", "MB", "GB"];
+  let unit = 0;
+  while (bytes >= 1024 && unit < units.length - 1) { bytes /= 1024; unit++; }
+  return bytes.toLocaleString(t("en", "pl"), { maximumFractionDigits: bytes < 10 ? 1 : 0 }) + " " + units[unit];
+}
+
 function mailDraft(args, t) {
   const addresses = list => list?.map(({ name, email }) => name ? name + " <" + email + ">" : email).join(", ");
   const files = args.attachments?.map(({ name, size }) => [name || t("Attachment", "Załącznik"),
-    typeof size === "number" && size.toLocaleString(t("en", "pl")) + " B"].filter(Boolean).join(" · ")).join("\n");
+    attachmentSize(size, t)].filter(Boolean).join(" · ")).join("\n");
   const fields = [
     [t("From", "Od"), addresses(args.from)],
     [t("To", "Do"), addresses(args.to)],

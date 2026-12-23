@@ -28,9 +28,9 @@ function mailDraft(args, t) {
 export function describeAction(action, t) {
   const { summary, args, integration, tool, expiresAt, outcome } = action;
   const [name, ...parts] = summary.split(" · ");
-  const title = parts.join(" · ").split(" {")[0] || tool;
   // Mail the home sent without a card. A finished one is a quiet line; anything else needs the whole card.
   const { receipt } = action;
+  const title = receipt ? t("Sending without asking", "Wysyłka bez pytania") : parts.join(" · ").split(" {")[0] || tool;
   const recipients = receipt?.recipients.join(", ");
   const subject = receipt && (receipt.subject || t("No subject", "Bez tematu"));
   const draft = tool === "send_mail" && typeof args.body === "string" && Array.isArray(args.from) ? mailDraft(args, t) : null;
@@ -62,8 +62,8 @@ export function describeAction(action, t) {
   const source = input && t("Question from the integration", "Pytanie od integracji");
   const sent = receipt && ["running", "done"].includes(status) && {
     to: (status === "done" ? t("Sent", "Wysłano") : t("Sending…", "Wysyłanie…")) + " → " + recipients, subject };
-  return { name, title, status, label, result, source, buttons, draft, sent, details: [integration, tool].join(" · ") +
-    (details.length ? "\n" + details.join("\n") : ""),
+  return { name, title, status, label, result, source, buttons, draft, sent,
+    details: (receipt ? details : [[integration, tool].join(" · "), ...details]).join("\n"),
     expiry: t("Expires ", "Wygasa ") + deadline.toLocaleString(t("en", "pl"), { dateStyle: "short", timeStyle: "short" }) };
 }
 

@@ -1,10 +1,10 @@
 {
-  "build": 18,
+  "build": 19,
   "minAiBuild": 875,
   "worker": {
-    "url": "https://github.com/nostreka/remote-tabs/releases/download/browser-4/worker.tar.gz",
-    "size": 15599976,
-    "sha256": "d9a363e9d40efc561dd88f9bcfb12a43b27aa199c64339476d1fb008bc4047c2"
+    "url": "https://github.com/nostreka/remote-tabs/releases/download/browser-6/worker.tar.gz",
+    "size": 15612075,
+    "sha256": "b0bbb138141c3e49ab5244e90b2b5065bc29ac1ac6c8b91434eeffed7cef71a2"
   },
   "firefox": {
     "version": "162.0.2",

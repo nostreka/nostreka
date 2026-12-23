@@ -8,6 +8,10 @@ const minute = 60_000;
 const silent = "Turn ended silently", overtaken = "A person message took priority", broken = "Turn failed";
 export const requeued = new Set([silent, overtaken, broken]);
 
+// A link counts as one word, whatever punctuation its title or address has.
+const links = /\[[^\]]*\]\([^)\s]*\)|[a-z][a-z0-9+.-]*:\/\/[^\s<>)\]]*[^\s<>)\].,;:!?]/gi;
+export const sentences = text => [...new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(text.replace(links, "x"))].length;
+
 // One conversation, one outstanding event turn. Queue writes are synchronous with the
 // subject's ledger write. Only dispatch and speech cross the SDK boundary, both by event ID.
 export function createEvents(db, { home, now, quietHours, recent, startEvent, eventResult, ideas, atomic,
@@ -84,7 +88,7 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
       return { deferred: true, nextCheck: args.nextCheck };
     }
     if (!available(row)) fail(409, "Delivery is paused. Use defer.");
-    if (row.kind === "matter" && !consultation && [...new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(args.text)].length > 2)
+    if (row.kind === "matter" && !consultation && sentences(args.text) > 2)
       fail(400, "Use at most two sentences about the matter.");
     const text = link ? args.text + "\n\n[↩](" + link + ")" : args.text;
     // Reserve the one disposition before awaiting the network. A lost acknowledgement

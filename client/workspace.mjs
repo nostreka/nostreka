@@ -1831,7 +1831,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const next = v.viewer = { id: randomUUID(), tab, threadId, environmentId: host.environmentId, signal, stop, reads: 0, sequence: 0, tail: Promise.resolve() };
     try {
       next.session = remote
-        ? await remoteViewer(await browserHost(remote.browser, signal), remote, host.environmentId, signal)
+        ? await remoteViewer(await browserHost(remote.browser, signal), remote, host.environmentId, signal, params.languages)
         : await mediaSession(host, threadId, tab, signal, params.size, params.render);
       signal.throwIfAborted();
       if (v.viewer !== next || !matchMediaTab(current(), tab)) fail(409, "Viewer changed.");

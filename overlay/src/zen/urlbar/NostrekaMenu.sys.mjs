@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { ZenSettings } from "resource:///modules/zen/settings/ZenSettings.sys.mjs";
-
 const icon = name => "chrome://browser/skin/zen-icons/" + name + ".svg";
 const polish = () => /^pl\b/i.test(Services.locale.requestedLocale || Services.locale.appLocaleAsBCP47);
 
@@ -20,7 +18,7 @@ export function menuAction(query, win, closeBar) {
   }
   if (["shortcuts", "skroty", "skroty klawiaturowe", "keyboard shortcuts"].includes(term)) {
     return { label: pl ? "Skróty klawiaturowe" : "Keyboard shortcuts", icon: icon("settings"),
-      command(window) { closeBar(window); ZenSettings.open("shortcuts"); } };
+      command(window) { closeBar(window); window.openPreferences("paneShortcuts"); } };
   }
   if (["fleet", "flota", "sync", "synchronizacja", "komputery", "import"].includes(term)) {
     const importing = term === "import";
@@ -114,7 +112,7 @@ export function installMenu(win, setup) {
 
   const toolsView = win.PanelMultiView.getViewNode(doc, "appmenu-moreTools");
   const more = toolsView.querySelector(".panel-subview-body");
-  const shortcuts = () => ZenSettings.open("shortcuts");
+  const shortcuts = () => win.openPreferences("paneShortcuts");
   const keys = button(pl ? "Skróty klawiaturowe" : "Keyboard shortcuts", icon("settings"), shortcuts);
   const webConsole = button(pl ? "Konsola WWW" : "Web Console", icon("console"), "key_webconsole", "key_webconsole");
   const network = button(pl ? "Sieć" : "Network", icon("network"), "key_netmonitor", "key_netmonitor");

@@ -29,8 +29,6 @@ function element(tag, textContent) {
 async function providers(legacy = false, request) {
   const elements = {};
   const get = id => elements[id] ??= element(id);
-  get("panel-usage").hidden = true;
-  get("panel-mcp").hidden = true;
   const pairFleet = { recipient: "browser", hosts: [{ id: "a", name: "One", services: ["tet"] },
     { id: "b", name: "Two", services: ["host"] }] };
   const sync = { devices: [{ id: "b", online: true }], services: [{ host: "a", device: "browser", id: "grant", service: "manage" }] };
@@ -57,7 +55,7 @@ async function providers(legacy = false, request) {
     notify = state => listener({ instanceId: "test", ...state });
     return { ...panel };
   } };
-  const { render, pages } = runInNewContext(source + '\nselectedComputer = "a"; ({ render: renderManagement, pages: managedPages })', {
+  const { render, pages, open } = runInNewContext('let shown = "providers";\n' + source + '\nselectedComputer = "a"; ({ render: renderManagement, pages: managedPages, open(id) { shown = id; } })', {
     get, element, pairFleet, sync, Hosts, URL, setTimeout, clearTimeout, signedIn: () => true, offline: () => false, t: en => en,
     message: (id, value) => { get(id).textContent = value; },
     button: (label, click) => Object.assign(element("button", label), { click }),
@@ -66,7 +64,7 @@ async function providers(legacy = false, request) {
   await setImmediate();
   const list = get("providerList");
   const button = label => list.querySelectorAll("button").find(b => b.textContent === label);
-  return { get, list, button, render, pages, refresh, pairFleet, sync, keys, notify, closes: () => closes };
+  return { get, list, button, render, open, pages, refresh, pairFleet, sync, keys, notify, closes: () => closes };
 }
 
 // A slow refresh must disable sign-in and cannot detach a form opened by an already queued click.
@@ -149,11 +147,11 @@ test("terminal auth preserves prompts and applies PTY cursor and erase commands"
 // A new page must follow the selected computer and an old host must keep its working Providers page.
 test("per-computer sections share selection, handle old hosts and drop stale panels", async () => {
   for (const legacy of [false, true]) {
-    const { get, pages, button, render, closes, sync } = await providers(legacy);
+    const { get, pages, button, render, open, closes, sync } = await providers(legacy);
     assert.ok(button("Sign in"));
     let reads = 0;
     pages.storage = { details: element("div"), requires: ["getHostSettings"], read: () => reads++, clear() {} };
-    get("panel-providers").hidden = true;
+    open("storage");
     render();
     await setImmediate();
     assert.equal(reads, legacy ? 0 : 1);
@@ -165,8 +163,7 @@ test("per-computer sections share selection, handle old hosts and drop stale pan
     assert.match(get("managementStatus").textContent, /offline/);
     get("managementHosts").children.at(-1).click();
     assert.equal(get("managementAccess").children[0].textContent, "Allow management");
-    get("panel-storage").hidden = true;
-    get("panel-providers").hidden = false;
+    open("providers");
     render();
     assert.equal(get("managementAccess").children[0].textContent, "Allow management");
     assert.equal(get("providerDetails").hidden, true);
@@ -193,9 +190,9 @@ test("provider updates survive panel changes and only offer a retry after failur
   assert.equal(ui.list.children[1].querySelectorAll("button, input").length, 0);
   const pending = ui.button("Update 2").click();
   assert.ok(!ui.button("Update 2"));
-  ui.get("panel-providers").hidden = true;
+  ui.open(null);
   ui.render();
-  ui.get("panel-providers").hidden = false;
+  ui.open("providers");
   ui.render();
   await setImmediate();
   const status = text => ui.list.querySelectorAll("small").some(node => node.textContent === text);

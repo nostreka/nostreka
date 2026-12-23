@@ -60,7 +60,8 @@ function replace() {
 }
 
 // A host restart or a dropped connection usually lasts seconds. Keep the last live view meanwhile, so
-// nothing greys out. Actions wait for the host. Another conversation, an error or changed access shows at once.
+// nothing greys out. A conversation learns what is away, so it can say so and hold back sending.
+// Another conversation, an error or changed access shows at once.
 let gap;
 function receive(state) {
   const away = state.offline || state.homeOffline || (gap && state.loading);
@@ -72,6 +73,9 @@ function receive(state) {
       render(state);
     }, 45_000) };
     gap.state = state;
+    if (["tet", "thread"].includes(state.mode) && !state.threadTab &&
+        ["offline", "homeOffline", "remoteHost"].some(key => previous.away?.[key] !== state[key]))
+      render({ ...previous, away: state, focusId: undefined });
     return;
   }
   clearTimeout(gap?.timer);

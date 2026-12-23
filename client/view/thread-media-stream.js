@@ -35,6 +35,7 @@ export function stream(threadId, tab, canvas, handlers) {
     if (stopped) return;
     close();
     if (tab.remoteBrowser && error?.status === 410) return handlers.expired();
+    if (tab.remoteBrowser && error?.status === 426) return handlers.desktop();
     handlers.error(error?.status === 403 ? denied : typeof error === "string" ? error : disconnected);
   }
 

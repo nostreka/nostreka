@@ -224,13 +224,13 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     const contact = catalog?.contact;
     const thread = contact && pool.hosts.get(contact.environmentId)?.threads.get(contact.threadId);
     const waiting = thread?.workState == null ? thread?.pendingRuntimeRequest : thread.workState === "waiting";
-    const inbox = { unread: catalog?.unread ?? 0, notices: catalog?.notices, waitingJobs: catalog?.waitingJobs,
-      integrationActions: catalog?.integrationActions?.filter(a => a.origin && a.origin.threadId !== contact?.threadId),
+    const inbox = { contact, unread: catalog?.unread ?? 0, notices: catalog?.notices, waitingJobs: catalog?.waitingJobs,
+      integrationActions: catalog?.integrationActions?.filter(a => a.origin),
       integrationSignIns: catalog?.integrationSignIns,
       taskLinks: catalog?.taskLinks, decisions: catalog?.decisions, decisionsPartial: catalog?.decisionsPartial,
       contactWaiting: waiting ?? catalog?.contactWaiting, contactPresence: catalog?.contactPresence };
     if (homeOnly) return { environments: [], threads: [], home: !!catalog, homeId: catalog?.homeEnvironmentId, ...inbox,
-      contact: catalog?.contact, spaces: catalog?.spaces, handoffs: catalog?.handoffs, assignments: catalog?.assignments, hiddenHelpers: catalog?.hiddenHelpers,
+      spaces: catalog?.spaces, handoffs: catalog?.handoffs, assignments: catalog?.assignments, hiddenHelpers: catalog?.hiddenHelpers,
       history: catalog?.history, files: catalog?.files, feeds: catalog?.feeds };
     return { ...threadNavigation(pool.hosts, primary, catalog, !!tet), ...inbox };
   }

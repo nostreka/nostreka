@@ -188,6 +188,9 @@ test("a recurring task runs once per occurrence, waits for its computer and pass
   finish({ summary: "Są dwa nabory.", question: "Który wybrać?", quiet: true });
   await tick("2026-05-07T06:35:00Z");
   assert.equal(cards().at(-1).replies[0].question, "Który wybrać?");
+  // Settle the waiting question before testing an unstarted occurrence on the next day.
+  done.set([...started.keys()].at(-1), { runId: "r4-done", status: "completed", report: { verified: [], notVerified: [], files: [], revision: 1, summary: "Wybrano nabór A." } });
+  await tick("2026-05-07T06:40:00Z");
 
   // Work that waits for its computer follows an edit and goes with a deleted task.
   online = false;
@@ -203,4 +206,110 @@ test("a recurring task runs once per occurrence, waits for its computer and pass
   await tick("2026-05-09T07:00:00Z");
   assert.equal(started.size, 5);
   assert.equal(notices.length, 1);
+});
+
+// A recurring task waiting on a sign-in takeover must not pile up duplicate helpers across due days, fail while waiting, repeat its card timestamp, or swallow a failed read.
+test("a waiting sign-in request holds later occurrences until answered, and a failed read is never silent", async t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  let now = Date.parse("2026-05-07T05:00Z");
+  const started = new Map(), stateByThread = new Map(), answered = [];
+  const matters = createMatters(db, {
+    now: () => now, home: { ready: true }, changed() {}, allowed: () => true, jobInSpace: () => true, recent: () => ({}),
+    updateWake: async () => new Date(now + 60000).toISOString(), startEvent() {},
+    async deliver() {},
+    taskHost: () => "laptop",
+    async taskBrief(s, data) { return data.brief; },
+    async startTask(s, { commandId, text }, signal, onReserved) {
+      started.set(commandId, text);
+      const ref = { source: "seszat", environmentId: "laptop", threadId: commandId };
+      onReserved(ref);
+      return { ref, messageId: "m" };
+    },
+    async respondJob(s, work, response) {
+      answered.push({ threadId: work.ref.threadId, response });
+      stateByThread.set(work.ref.threadId, { status: "working" });
+      return { answered: true };
+    },
+    jobResult: async (s, { ref }) => ({ runId: ref.threadId, userMessageId: "m", asked: true, status: "working", ...stateByThread.get(ref.threadId) }),
+  });
+  const daily = { days: [1, 2, 3, 4, 5, 6, 7], time: "08:00", timeZone: "Europe/Warsaw" };
+  const { id } = await matters.add("personal", {}, "reminder",
+    { title: "Extranet", task: "Check the extranet.", onlyNews: true, repeat: daily }, signal);
+  const tick = async (at, times = 3) => { now = Date.parse(at); for (let i = 0; i < times; i++, now += 20_000) await matters.check(signal); };
+  const latestThread = () => [...started.keys()].at(-1);
+  const report = fields => ({ verified: [], notVerified: [], files: [], revision: 1, ...fields });
+  const cards = () => matters.contactWork(() => true).matters;
+
+  // Day 1: first run reports initial state; Day 2: unchanged site stays silent.
+  await tick("2026-05-07T06:00:00Z");
+  stateByThread.set(latestThread(), { status: "completed", report: report({ summary: "Two notices on the board." }) });
+  await tick("2026-05-07T06:05:00Z");
+  assert.equal(cards().at(-1).replies.length, 1);
+
+  await tick("2026-05-08T06:00:00Z");
+  stateByThread.set(latestThread(), { status: "completed", report: report({ summary: "Nothing new.", quiet: true }) });
+  await tick("2026-05-08T06:05:00Z");
+  assert.equal(cards().at(-1).replies.length, 0);
+  assert.equal(matters.cardStates().length, 1);
+
+  // Day 3: expired login asks for a takeover.
+  await tick("2026-05-09T06:00:00Z");
+  const waitingThread = latestThread();
+  const takeover = { id: "req-login", kind: "question", questions: [{ id: "q1", header: "Takeover", question: "Sign in to the extranet." }] };
+  stateByThread.set(waitingThread, { status: "waiting", requestId: takeover.id, request: takeover });
+  await tick("2026-05-09T06:05:00Z");
+  const waitingCard = cards().at(-1);
+  assert.equal(waitingCard.state, "takeover");
+  assert.equal(matters.waitingJobs().length, 1);
+  const firstCardAt = waitingCard.cardAt;
+  assert.equal(started.size, 3);
+
+  // Days 4 and 5: two more due times pass while waiting — no new helper, still one request, not failed, cardAt unchanged.
+  await tick("2026-05-10T06:00:00Z");
+  await tick("2026-05-11T06:00:00Z");
+  assert.equal(started.size, 3);
+  assert.equal(matters.waitingJobs().length, 1);
+  assert.equal(cards().at(-1).state, "takeover");
+  assert.equal(cards().at(-1).cardAt, firstCardAt);
+  // "Do it now" returns the task with waiting: true instead of starting a second helper.
+  const waitingRun = await matters.manage("personal", id, "run");
+  assert.equal(waitingRun.waiting, true);
+  assert.equal(started.size, 3);
+
+  // Person signs in and hands the page back; the waiting run finishes with the current state.
+  await matters.onCard({
+    id: waitingCard.id, spaceId: "personal", commandId: "00000000-0000-4000-8000-000000000001",
+    requestId: waitingCard.request.id, runId: waitingCard.runId, text: "Signed in", answers: { q1: "Signed in" },
+  }, () => true, signal);
+  assert.equal(answered.length, 1);
+  stateByThread.set(waitingThread, { status: "completed", report: report({ summary: "One new announcement posted today." }) });
+  await tick("2026-05-11T07:00:00Z");
+  assert.equal(matters.waitingJobs().length, 0);
+  assert.equal(cards().at(-1).state, "done");
+  assert.equal(cards().at(-1).replies.at(-1).text, "One new announcement posted today.");
+
+  // Day 6: next scheduled occurrence runs normally, and a failed read is never silent.
+  await tick("2026-05-12T06:00:00Z");
+  assert.equal(started.size, 4);
+  stateByThread.set(latestThread(), { status: "completed", report: report({ summary: "The extranet returned 503 and could not be checked.", quiet: false }) });
+  await tick("2026-05-12T06:05:00Z");
+  assert.equal(cards().at(-1).replies[0].text, "The extranet returned 503 and could not be checked.");
+  assert.equal(matters.cardStates().some(card => card.id === cards().at(-1).id), true);
+
+  // Day 7: a finished run whose report ends with a question must not hold back the next due time.
+  await tick("2026-05-13T06:00:00Z");
+  assert.equal(started.size, 5);
+  stateByThread.set(latestThread(), { status: "completed", report: report({ summary: "One new notice.", question: "Shall I also check the archive?" }) });
+  await tick("2026-05-13T06:05:00Z");
+  assert.equal(cards().at(-1).state, "question");
+  assert.equal(matters.waitingJobs().length, 0);
+
+  // Day 8: next due time starts normally even though the report's question was ignored, and a crashed run is never silent.
+  await tick("2026-05-14T06:00:00Z");
+  assert.equal(started.size, 6);
+  stateByThread.set(latestThread(), { status: "failed" });
+  await tick("2026-05-14T06:05:00Z");
+  assert.equal(cards().at(-1).state, "failed");
+  assert.equal(matters.cardStates().some(card => card.id === cards().at(-1).id && card.state === "failed"), true);
 });

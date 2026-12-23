@@ -101,7 +101,7 @@ function listen(origin, clients, host, authorized) {
       }
       reply(200, { value });
     } catch (error) {
-      const known = [400, 401, 403, 404, 409, 410, 413, 429, 502, 503].includes(error.status);
+      const known = [400, 401, 403, 404, 409, 410, 413, 426, 429, 502, 503].includes(error.status);
       reply(known ? error.status : 500, { error: known ? error.message : "Could not complete the request." });
     }
   });

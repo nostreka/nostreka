@@ -10,7 +10,7 @@ import { splitTransferredFiles } from "../t3/workspaceFileDrop";
 import { fileError, submitOnEnter } from "./composer.jsx";
 import { cardError, cards } from "./request-cards.jsx";
 import { Tool } from "./controls.jsx";
-import { report, request, t } from "./ui.js";
+import { hostError, report, request, t } from "./ui.js";
 
 // A web tab can switch conversations without unloading. Keep File objects in that
 // tab only, separate from the persisted message and from any other request.
@@ -85,7 +85,7 @@ export function Pending({ item, state, answers, expanded, show, hide, answered, 
     } catch (reason) {
       busy.current = false;
       setSending(false);
-      if (reason.name !== "AbortError") setError(card ? cardError(reason.message) : reason.message);
+      if (reason.name !== "AbortError") setError(card ? cardError(reason.message) : hostError(reason.message));
     }
   }
   function advance() {

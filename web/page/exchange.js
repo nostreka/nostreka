@@ -295,7 +295,7 @@ export function portalNavigation(executors, homes, names) {
     defaultEnvironmentId: executors.length === 1 ? environments[0]?.environmentId ?? null : null };
 }
 
-export function waitingRows({ threads, decisions = [], contactWaiting, waitingJobs = [], integrationActions = [], integrationSignIns = [] }, selected = new Set()) {
+export function waitingRows({ threads, decisions = [], contactWaiting, waitingJobs = [], integrationActions = [], integrationSignIns = [], contact }, selected = new Set()) {
   const rows = threads.filter(row => row.waiting);
   if (contactWaiting) rows.push({ tet: true, title: "Tet", waiting: true });
   // Tet can relay a job question even on devices without the worker grant.
@@ -306,6 +306,10 @@ export function waitingRows({ threads, decisions = [], contactWaiting, waitingJo
   for (const action of integrationActions) {
     if (!action.origin || (action.status !== "pending" && !selected.has(action.id))) continue;
     const { threadId } = action.origin;
+    if (threadId === contact?.threadId) {
+      rows.push({ action, tet: true, spaceId: action.spaceId, title: "Tet", waiting: true });
+      continue;
+    }
     const parent = threads.find(row => row.spaceId === action.spaceId &&
       ([row.threadId, row.liveThreadId].includes(threadId) || row.agents?.some(a => a.threadId === threadId)));
     const child = parent?.agents?.find(a => a.threadId === threadId);

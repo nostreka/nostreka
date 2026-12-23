@@ -767,6 +767,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       offline: (v.contactOnly ? !catalog?.available || v.contactOffline :
         !connectedTab && !(homeConfig?.remote && (v.mode === "spaces" || archive)) && !host?.ready) ||
         !!(needsHome(v) && (!catalog || homeOffline)), readOnly: readOnly(v), continuable: continuable(v) || undefined,
+      // Only another computer can be asleep. This one is restarting its host.
+      remoteHost: !!(v.contactOnly || (homeOffline && needsHome(v)) ? homeConfig?.remote : host?.routeId && !host.loopback),
       homeOffline: !!(homeOffline && needsHome(v)), guidanceOffline: homeOffline || !!editorFor(v)?.offline,
       canManageStorage: v.mode === "spaces" && canManageStorage(v),
       storageTransport: v.mode === "spaces" && homeOffline ? home?.transport() : undefined,
@@ -797,6 +799,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     // Once the attempt is queued or running, the failed turn stops offering it. Withdrawing it offers it anew.
     if (!v.live.messages.some(m => m.id === v.retry?.failedId && m.error?.retryMessageId)) v.retry = undefined;
     const next = state(v);
+    // Messages that load after the card would push it out of view.
+    if (v.focusCard && v.live.messages.length && next.integrationActions?.some(a => "integration/" + a.id === v.focusCard)) {
+      next.focusId = v.focusCard;
+      v.focusCard = undefined;
+    }
     v.lastSuggestion = next.promptSuggestion;
     emit("view", { id: v.id, update: { type: "state", state: next } });
     // Panel updates can arrive before the first page. Keep the requested
@@ -804,6 +811,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (v.focusId && next.messages.some(message => message.id === v.focusId)) v.focusId = undefined;
     delete v.live.focusId;
   }
+  // An approval is drawn from the catalog, so its card has no message to ask the home for.
+  const isCard = id => !!id?.startsWith("integration/");
   function close(id, clear = false) {
     const v = views.get(id);
     if (!v) return;
@@ -1347,7 +1356,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       other.mode === "tet" && other.environmentId === environmentId);
     const v = { id, environmentId, parentThreadId, spaceId: spaceId || "personal", projectId, originRef,
       outbox: peer?.outbox ?? { pending },
-      focusId, mode: spec.mode || "thread", ref: threadId && !originRef ? liveRef(environmentId, threadId) : null,
+      ...(isCard(focusId) ? { focusCard: focusId } : { focusId }), mode: spec.mode || "thread", ref: threadId && !originRef ? liveRef(environmentId, threadId) : null,
       query: spec.query, section: spec.section, threadTab: native ? spec.threadTab : undefined,
       cancel: new AbortController(), live: empty(),
       panel: { watches: [], notifications: [], jobs: [], helpers: [] } };
@@ -1398,7 +1407,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const v = views.get(id);
     if (!v) return;
     if (projectId !== undefined) v.projectId = projectId;
-    if (focusId) {
+    if (isCard(focusId)) v.focusCard = focusId;
+    else if (focusId) {
       v.focusId = focusId;
       v.stream?.focus(focusId);
     }
@@ -1836,7 +1846,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const requestSignal = transfer?.signal;
     const viewer = v.viewer;
     const attached = viewer?.tab.remoteBrowser && viewer.id === params.id &&
-      ["threadMediaRead", "threadMediaSend", "threadMediaClose", "separateThreadTab"].includes(method);
+      ["threadMediaRead", "threadMediaSend", "threadMediaClose", "separateThreadTab", "remoteSignIn"].includes(method);
     const reopening = method === "threadMediaOpen" && heldBrowser(v, hosts.get(v.environmentId));
     const host = attached || reopening ? hosts.get(v.environmentId) : online(hosts, v.environmentId);
     const threadId = v.ref?.threadId;
@@ -1862,6 +1872,12 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
           !matchMediaTab(tabs, viewer.tab) || typeof params.separate !== "boolean")
         fail(403, "Take private control before moving this tab.");
       return true;
+    }
+    if (method === "remoteSignIn") {
+      const { command } = params;
+      if (!viewer || viewer.id !== params.id || !matchMediaTab(tabs, viewer.tab) || !viewer.session?.signIn ||
+          !["login", "passkey"].includes(command?.op)) fail(409, "Viewer unavailable.");
+      return viewer.session.signIn(params.epoch, command);
     }
     if (method === "threadMediaRead" || method === "threadMediaSend") {
       if (!viewer || viewer.id !== params.id || !matchMediaTab(tabs, viewer.tab))
@@ -1914,9 +1930,13 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const tab = matchMediaTab(tabs, params.tab);
     if (!tab || (v.threadTab && !matchMediaTab([tab], v.threadTab))) fail(404, "Tab unavailable.");
     const remote = tab.remoteBrowser;
-    if (remote && (!native || remote.tab !== tab.tabId || remote.peer !== host.browserOperator ||
-        (!reopening && remote.thread !== threadId && host.threads.get(remote.thread)?.parentId !== threadId)))
-      fail(403, "Browser tab does not belong to this conversation.");
+    if (remote) {
+      const foreign = remote.tab !== tab.tabId || native && remote.peer !== host.browserOperator ||
+        (!reopening && remote.thread !== threadId && host.threads.get(remote.thread)?.parentId !== threadId);
+      // Only the desktop holds a Browser grant. Refuse here too, but say where the tab opens.
+      if (!native && !foreign && method === "threadMediaOpen") fail(426, "This tab opens in Nostreka on a computer.");
+      if (!native || foreign) fail(403, "Browser tab does not belong to this conversation.");
+    }
     if (method === "threadSessionReopen") {
       if (!remote) fail(400, "Invalid remote tab.");
       const tabId = await reopenRemoteTab(await browserHost(remote.browser, v.cancel.signal), remote);
@@ -2031,7 +2051,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (v.threadTab && method === "reference" && params.ref?.fileId)
       return { ref: visibleFile(v, params.ref).ref, spaceId: currentSpace(v) };
     if (v.threadTab && !["inspectThread", "readThreadResource", "previewFile", "workDetail", "resolveTask", "threadMediaOpen",
-      "threadMediaSend", "threadMediaRead", "threadMediaClose", "threadSessionClose", "threadSessionReopen", "separateThreadTab"].includes(method))
+      "threadMediaSend", "threadMediaRead", "threadMediaClose", "threadSessionClose", "threadSessionReopen", "separateThreadTab", "remoteSignIn"].includes(method))
       fail(403, "Use the conversation to perform this action.");
     const { signal } = v.cancel;
     const space = currentSpace(v);
@@ -2053,7 +2073,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     let result;
     switch (method) {
       case "threadMediaOpen": case "threadMediaSend": case "threadMediaRead": case "threadMediaClose":
-      case "threadDeviceOpen": case "threadSessionClose": case "threadSessionReopen": case "separateThreadTab":
+      case "threadDeviceOpen": case "threadSessionClose": case "threadSessionReopen": case "separateThreadTab": case "remoteSignIn":
         return media(v, method, params, transfer);
       case "visit": {
         // Never accept a client-selected thread or an arbitrary timestamp.

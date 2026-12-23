@@ -33,6 +33,7 @@ import {
 import { createTetBrowser, installTet } from "./NostrekaTet.sys.mjs";
 import { installConversations, keepSectionOrder, showUndo } from "./NostrekaConversations.sys.mjs";
 export { sortSidebarRows, sidebarInsertionPoint } from "./NostrekaConversations.sys.mjs";
+import { remoteSignIn } from "./NostrekaRemoteSignIn.sys.mjs";
 import { installScreenshots } from "./NostrekaScreenshots.sys.mjs";
 import { installShortcuts } from "./NostrekaShortcuts.sys.mjs";
 import { installMenu, menuAction } from "./NostrekaMenu.sys.mjs";
@@ -1284,13 +1285,19 @@ async function handle(entry, method, params, current = () => valid(entry)) {
         if (!params.ref?.fileId) throw new Error("Missing file");
         break;
       case "threadMediaOpen": case "threadMediaSend": case "threadMediaRead":
-      case "threadMediaClose": case "threadSessionClose": case "threadSessionReopen":
+      case "threadMediaClose": case "threadSessionClose": case "threadSessionReopen": case "remoteSignIn":
         if (!["preview", "device"].includes(view.threadTab.kind)) throw new Error("Inactive media");
         break;
       default: throw new Error("Read-only thread tab");
     }
   }
   switch (method) {
+    case "remoteSignIn": {
+      const { id: viewer, epoch, login, passkey, open, visible, host, ended, hidden } = params;
+      return remoteSignIn(win, tab ?? win.gBrowser.selectedTab, { viewer, ended, hidden, login, passkey,
+        open: open === true, visible: visible === true, host,
+        reply: command => call("remoteSignIn", { id: viewer, epoch, command }) });
+    }
     case "openThreadTab": return openThreadTab(entry, params);
     case "threadTabComment": return threadTabComment(entry, params);
     case "threadDeviceOpen": {
@@ -2071,6 +2078,8 @@ async function focusTab(win, tab, focusId) {
     await win.gZenWorkspaces.changeWorkspaceWithID(space);
   }
   win.gBrowser.selectedTab = tab;
+  // Selecting the tab under Tet's popover again does not close it.
+  panels.get(win)?.dismiss();
   tab.linkedBrowser.focus();
   if (focusId) {
     const view = viewFor(tab);
@@ -2644,8 +2653,12 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
   if (waiting) {
     for (const action of catalog.integrationActions ?? []) {
       const threadId = action.origin?.threadId;
-      if (!threadId || threadId === contact?.threadId ||
-          (action.status !== "pending" && !selectedActions?.has(action.id))) continue;
+      if (!threadId || (action.status !== "pending" && !selectedActions?.has(action.id))) continue;
+      if (threadId === contact?.threadId) {
+        rows.push({ action, spaceId: action.spaceId, title: "Tet", refs: [], status: "waiting", time: Date.parse(action.createdAt),
+          open: () => openTet(win, "personal", { messageId: "integration/" + action.id }) });
+        continue;
+      }
       const owner = allHosts().find(h => !h.denied && h.threads.has(threadId));
       const thread = owner?.threads.get(threadId);
       rows.push({ action, spaceId: action.spaceId, title: thread?.title, refs: [], status: "waiting",

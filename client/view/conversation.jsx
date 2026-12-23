@@ -169,7 +169,8 @@ function Status({ state, isDocument, focus, live }) {
     waiting: t("Waiting…", "Czekam…") }[activity] || activity || t("Working…", "Pracuję…");
   return <div className="status" role="status">
     {error && <p className="warning">{hostError(error)}</p>}
-    {lost ? !readOnly && <p className="warning">{sendLater}</p> :
+    {lost ? !readOnly && <p className="warning">{sendLater}{state.localHost && <>{" "}
+      <button className="accent" onClick={e => run(e.currentTarget, () => request("openLocalSettings"))}>{t("Check local AI", "Sprawdź lokalne AI")}</button></>}</p> :
       state.handoff ? <HandoffNotice state={state} /> :
       readOnly ? !error && !state.loading && <p className="muted">{state.providerNative ?
         t("This subagent is read-only. Message the parent thread.", "Ten subagent jest tylko do odczytu. Napisz w wątku głównym.") :

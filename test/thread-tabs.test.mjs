@@ -27,7 +27,8 @@ function sidebar(restored = new Promise(() => {})) {
   const remotes = new Map([["host", owner]]);
   const catalog = { account: "home", threadSpaces: { [key]: "personal" }, assignments: [],
     spaces: [{ id: "personal", name: "Personal", visibleToOthers: true }] };
-  const context = { catalog, catalogPending: false, hostFor: id => remotes.get(id), hostRoutes: new Set(["route"]),
+  // This computer's own local AI, which is not set up here.
+  const context = { host: { environmentId: "" }, catalog, catalogPending: false, hostFor: id => remotes.get(id), hostRoutes: new Set(["route"]),
     viewOrigin: "local", sync: { computerNames: {} }, updateNotifications() {}, browserStopped() {}, browserParent() {}, Services: { locale: { requestedLocale: "en" },
       obs: { addObserver() {}, notifyObservers() {} }, prefs: { deleteBranch() {} } }, PathUtils: { join() {} },
     catalogTopic: "", hostsTopic: "", statusTopic: "", guidanceRevokedTopic: "", SessionStore: { promiseAllWindowsRestored: restored,

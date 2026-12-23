@@ -86,6 +86,7 @@ export function chooseSpace(state, item, onMoved) {
 function settings(state, disclosures) {
   const list = el("section", "", el("div", "row", el("h2", "grow", t("Manage Spaces", "Zarządzaj Spaces")),
     button(t("Create a Space", "Utwórz Space"), () => edit(), "primary", "add")));
+  const archived = el("details", "archived-spaces");
   for (const space of state.spaces) {
     const sources = searchable(state, space);
     const readers = space.visibleToOthers ? state.spaces.filter(s => s.id !== space.id && s.seesOthers) : [];
@@ -117,11 +118,16 @@ function settings(state, disclosures) {
       el("p", "", sources.length ? t("Also searches ", "Przeszukuje też ") + names(sources) : t("Searches only this Space", "Przeszukuje tylko ten Space")),
       el("p", "", readers.length ? t("Also searchable from ", "Można też przeszukiwać z ") + names(readers) : t("Hidden from other Spaces", "Niewidoczny z innych Spaces")));
     disclosures.set(space.id, details);
-    list.append(el("section", "item space-row",
+    (space.archived ? archived : list).append(el("section", "item space-row",
       el("div", "row wrap", el("div", "grow",
-        el("h3", "", space.name, space.archived ? t(" · Archived", " · W archiwum") : ""),
+        el("h3", "", space.name),
         space.description ? el("p", "truncate", space.description) : null, location), actions),
       details));
+  }
+  if (archived.childElementCount) {
+    archived.prepend(el("summary", "", t("Archived Spaces", "Zarchiwizowane Spaces") + ` (${archived.childElementCount})`));
+    disclosures.set(null, archived);
+    list.append(archived);
   }
   return list;
 }

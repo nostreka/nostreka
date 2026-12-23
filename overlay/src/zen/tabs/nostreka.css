@@ -114,6 +114,17 @@
   }
 }
 
+#urlbar-results .urlbarView-row[selected] {
+  --zen-selected-bg: light-dark(#245aea, #90b3ff);
+  --zen-selected-color: #111f37;
+
+  & *, & .urlbarView-title-separator::before { color: light-dark(white, #111f37) !important; }
+  & :is(.urlbarView-prettyName, .urlbarView-tabGroup) {
+    background-color: light-dark(#111f3733, #ffffff33) !important;
+  }
+  & .urlbarView-shortcutContent { color: var(--zen-selected-color) !important; }
+}
+
 #urlbar:not([focused], [zen-newtab], [breakout-extend]) [nostreka-address] {
   position: relative;
 

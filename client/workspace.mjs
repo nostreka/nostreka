@@ -2444,9 +2444,9 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         if (params.cancel) return;
         if (!canDictate(v)) fail(403, "Dictation is unavailable.");
         const { dictation } = online(hosts, v.environmentId);
-        const { stream, size, base64 } = params.files?.length === 1 ? pickedFile(params.files[0]) : {};
-        if (size > maxRecording) fail(413, "The recording is too long.");
         const stop = v.dictating = new AbortController();
+        const { stream, size, base64 } = params.files?.length === 1 ? await pickedFile(params.files[0]) : {};
+        if (size > maxRecording) fail(413, "The recording is too long.");
         const samples = stream ? Buffer.concat(await Array.fromAsync(stream)) : Buffer.from(base64 ?? "", "base64");
         const result = await dictation.transcribe(samples, AbortSignal.any([signal, stop.signal]));
         ensure(v);

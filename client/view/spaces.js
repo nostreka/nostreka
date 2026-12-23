@@ -438,7 +438,7 @@ function helperRow(state, helper) {
     button(remove, () => confirm(t("Delete ", "Usunąć ") + name + "?", [], remove, () => act("delete"), true), "danger")));
 }
 
-function watches(state) {
+function watches(state, tetPanel) {
   const rows = [...reminderRows(state.reminders ?? []), ...(state.monitors ?? []).map(monitorRow)];
   const list = el("section", "", el("h2", "", t("Watches", "Obserwowane")), ...notifications(state),
     ...(rows.length || state.watches.length ? rows : [noWatches()]));
@@ -454,8 +454,7 @@ function watches(state) {
         ? t("Using saved comparison ", "Zapisane porównanie ") + version.slice(0, 8) + "." : t("Using the built-in comparison.", "Wbudowane porównanie.")),
       button(enabled ? t("Disable saved comparison", "Wyłącz zapisane porównanie") : t("Enable saved comparison", "Włącz zapisane porównanie"), () => request("helper", { enabled: !enabled }), "secondary"));
   }
-  // Memory belongs to the conversation with Tet, so the web app opens it there.
-  list.append(tetSection(() => request("openTetMemory")));
+  list.append(tetPanel);
   return list;
 }
 
@@ -563,7 +562,7 @@ export function spacesView(main, initial) {
   });
   main.replaceChildren(header, el("div", "scroll", el("div", "column", storage.bar, nav, content)));
   let section = initial.section || "history";
-  let state, historyPanel, filesPanel, disclosures;
+  let state, historyPanel, filesPanel, tetPanel, disclosures;
   let fileFilter;
   let initialQuery = section === "history" ? initial.query : undefined;
   function show(next) {
@@ -573,7 +572,9 @@ export function spacesView(main, initial) {
       spaces: ["Spaces", () => settings(state, disclosures)],
     };
     sections.storage = [storageTitle, storage.showSettings];
-    sections.watches = [t("Watches", "Obserwowane"), watches];
+    sections.watches = [t("Watches", "Obserwowane"), () => watches(state,
+      // Memory belongs to the conversation with Tet, so the web app opens it there.
+      tetPanel ??= tetSection(() => request("openTetMemory")))];
     section = Object.hasOwn(sections, next) ? next : "history";
     nav.replaceChildren();
     for (const [id, [label]] of Object.entries(sections)) {
@@ -582,7 +583,10 @@ export function spacesView(main, initial) {
       nav.append(b);
     }
     disclosures = section === "spaces" ? new Map() : undefined;
+    // Every change at Tet's home draws Watches again. The person may be in the middle of Tet's settings.
+    const focused = tetPanel?.contains(document.activeElement) && document.activeElement;
     content.replaceChildren(sections[section][1](state));
+    if (focused?.isConnected) focused.focus();
     if (section === "spaces") storage.showLocations(content);
     if (section === "history") {
       initialQuery = undefined;
@@ -600,7 +604,7 @@ export function spacesView(main, initial) {
       currentSpace(previous)?.archived !== space?.archived || visibleSpaces(previous) !== visibleSpaces(state));
     if (previous && (!available || sourceChange)) {
       reset();
-      historyPanel = filesPanel = undefined;
+      historyPanel = filesPanel = tetPanel = undefined;
       fileFilter = undefined;
       if (previous.spaceId !== state.spaceId) initialQuery = undefined;
     }

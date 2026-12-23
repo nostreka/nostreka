@@ -395,8 +395,9 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     if (!v.pagesOnly && method === "usageLimits") return usageLimits(v.client, signal);
     if (!v.pagesOnly && method === "scheduledTasks") return tasks(v.client, params, signal);
     if (!v.pagesOnly && method === "stopListedThread") return app.stopListedThread(params);
+    if (!v.pagesOnly && method === "peekThreads") return app.peekThreads(params, signal);
     if (mode === "space") {
-      if (!spaceFileMethods.includes(method) && !["projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder"].includes(method))
+      if (!spaceFileMethods.includes(method) && !["spaceTasks", "spaceDocuments", "projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder"].includes(method))
         fail(403, "Unavailable in Space view.");
       const result = await call(method, params);
       check(v);
@@ -445,6 +446,13 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
         if (!threadId) return app.update({ id, projectId });
         const target = projectId ? { type: "project", projectId } : { type: "scratch" };
         return pool.dispatch({ environmentId, command: { type: "threads.moveWorkspace", threadId, target } }).then(() => null);
+      }
+      // The person is done with this thread, or wants it back. The computer itself refuses while anything still runs.
+      case "settleThread": {
+        if (!host?.ready || mode !== "thread" || !threadId || v.state.parentThreadId || readOnly || !host.threads.has(threadId))
+          fail(409, "This thread changed.");
+        return pool.dispatch({ environmentId, command: { threadId, commandId: randomUUID(),
+          ...(params.settled === false ? { type: "thread.unsettle", reason: "user" } : { type: "thread.settle", onlyIfIdle: true }) } }).then(() => null);
       }
       case "openFile": {
         const { ref } = params;
@@ -516,7 +524,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     for (const id of [...pool.hosts.keys()]) pool.detach(id, keepCache ? { keepCache: true } : undefined);
   }
   return {
-    open, request, hostLoad, usageLimits, scheduledTasks: tasks, resolve: app.resolve, stopListedThread: app.stopListedThread,
+    open, request, hostLoad, usageLimits, scheduledTasks: tasks, resolve: app.resolve, stopListedThread: app.stopListedThread, peekThreads: app.peekThreads,
     setStorageHost: app.setStorageHost,
     suspendStorageHost: app.suspendStorageHost,
     readSpaceFileStream(client, id, params = {}, signal) {

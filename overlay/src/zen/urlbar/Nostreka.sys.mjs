@@ -39,7 +39,7 @@ import { installScreenshots } from "./NostrekaScreenshots.sys.mjs";
 import { locale, polish as pl, t } from "./NostrekaLanguage.sys.mjs";
 import { installShortcuts } from "./NostrekaShortcuts.sys.mjs";
 import { installMenu, menuAction } from "./NostrekaMenu.sys.mjs";
-import { sees } from "./NostrekaIntegration.sys.mjs";
+import { sees, spaceActivity } from "./NostrekaIntegration.sys.mjs";
 import { updateNotifications } from "./NostrekaNotifications.sys.mjs";
 import { guidanceRevokedTopic, statusTopic, sync } from "./NostrekaSync.sys.mjs";
 import { guidanceAccess } from "./NostrekaGuidance.sys.mjs";
@@ -174,7 +174,7 @@ function saveView(tab, view) {
       endedAgent: view.endedAgent,
       sealedDocument: view.sealedDocument,
       fileTab: view.fileTab,
-      sealedDraft: view.mode === "tet" ? undefined : view.sealedDraft,
+      sealedDraft: view.mode === "tet" || view.mode === "space" ? undefined : view.sealedDraft,
       sealedPending: view.mode === "tet" ? undefined : view.sealedPending,
       mode: view.mode,
       spaceId: view.spaceId,
@@ -509,6 +509,8 @@ function describeThread(tab, state, thread, open, unread, offline) {
 let lastGroupCatalog = null;
 const lastTabSpace = new WeakMap();
 const tempMoveViews = new Map();
+// Views without a tab, for one action on a thread. See `offScreen`.
+const offScreenViews = new Map();
 
 function groupCatalog() {
   if (catalog && !catalogPending) {
@@ -738,7 +740,7 @@ function mark(tab) {
       source ? archive?.title || t("History", "Historia") : t("New thread", "Nowy wątek"));
     if (view.mode === "tet") title = "Tet";
     else if (view.threadId && !thread?.title && view.offlineLabel) title = view.offlineLabel;
-    else if (!thread && view.sealedDraft) title = t("Draft · ", "Szkic · ") + hostName;
+    else if (!thread && !view.mode && view.sealedDraft) title = t("Draft · ", "Szkic · ") + hostName;
     if (hidden) title = state === "offline" ? t("Unavailable", "Niedostępne") : description ||
       t("Finished", "Zakończone");
     if (tab.label !== title && (!tab.zenStaticLabel || hidden)) {
@@ -844,6 +846,11 @@ const localDocument = /\.(?:pdf|docx?|xlsx?|pptx?|od[pts]|png|jpe?g|gif|webp|avi
 function decorateState(entry, state) {
   const { view } = entry;
   if (view.threadTab?.kind === "tasks") return;
+  if (view.mode === "space") {
+    Object.assign(state, fieldState(view));
+    entry.activity = state.document ? undefined : activity(entry);
+    state.activity = entry.activity;
+  }
   if (view.tetParent) {
     state.backToTet = !view.parentThreadId;
     state.nativeTabs = false;
@@ -920,21 +927,24 @@ Services.obs.addObserver(() => {
 Services.obs.addObserver(updateGuidanceAccess, guidanceRevokedTopic);
 
 // The popup and full view share Tet's draft. Each helper has a separate recipient.
+// Tet's conversations and the field of a Space keep their drafts outside the tab, so closing it loses nothing.
+const sharedDraft = view => view.mode === "tet" || view.mode === "space" || !!view.tetParent;
+
 function key(view) {
   return "nostreka.tetDraft." + encodeURIComponent(view.account || "local") + "." +
     encodeURIComponent(view.environmentId || "default") +
-    (view.threadId ? ".helper." + encodeURIComponent(view.threadId) : ".personal");
+    (view.mode === "space" ? ".space." + encodeURIComponent(view.spaceId) : view.threadId ? ".helper." + encodeURIComponent(view.threadId) : ".personal");
 }
 
 function persist(entry) {
   const { tab, view } = entry;
-  if (view.mode !== "tet" && !view.tetParent) return remember(tab, view);
+  if (!sharedDraft(view)) return remember(tab, view);
   const { sealedDraft, sealedPending } = view;
   const pref = key(view);
   if (sealedDraft || sealedPending) Services.prefs.setStringPref(pref, JSON.stringify({ sealedDraft, sealedPending }));
   else Services.prefs.clearUserPref(pref);
   for (const other of sessions.values()) {
-    if (other.view === view || (!other.view.tetParent && other.view.mode !== "tet") || key(other.view) !== pref) continue;
+    if (other.view === view || !sharedDraft(other.view) || key(other.view) !== pref) continue;
     const changed = other.view.sealedDraft !== sealedDraft;
     Object.assign(other.view, { sealedDraft, sealedPending });
     if (changed) push(other, { type: "draft", draft: publicDraft(view) });
@@ -949,6 +959,49 @@ function loadTetDraft(view) {
 
 function draft(view) {
   return view.sealedDraft ? readLocal(view.sealedDraft) : { text: "" };
+}
+
+// The text of a Space's page and its pending message belong to the Space, not to a tab. All its windows share them.
+const spaceField = ({ account, environmentId, spaceId }) => ({ mode: "space", account, environmentId, spaceId });
+// Texts on their way to a computer, and what the last check of an unconfirmed one could see.
+const sendingFields = new Map();
+const checkedFields = new Map();
+
+function fieldPending(field) {
+  loadTetDraft(field);
+  return field.sealedPending && readLocal(field.sealedPending);
+}
+
+function fieldState(view) {
+  const pending = view.sealedPending && readLocal(view.sealedPending);
+  const text = sendingFields.get(key(view));
+  return { sending: text === undefined ? !!pending && !pending.unconfirmed && !pending.edited : draft(view).text.trim() === text,
+    unconfirmed: !!pending?.unconfirmed };
+}
+
+function showField(field) {
+  for (const entry of sessions.values()) {
+    if (entry.ready && entry.view.mode === "space" && key(entry.view) === key(field)) push(entry, { type: "field", ...fieldState(entry.view) });
+  }
+}
+
+function saveField(field, { pending, clear }) {
+  loadTetDraft(field);
+  if (pending !== undefined) field.sealedPending = pending ? protectLocal(pending) : undefined;
+  if (clear) field.sealedDraft = undefined;
+  persist({ view: field });
+  showField(field);
+}
+
+// What the client reports about a text on its way, as `native` keeps it for a composer.
+function keepStart({ field, text, ...starter }, { action, pending, recovered, clearDraft }) {
+  const stored = fieldPending(field);
+  if (action === "checkpoint") {
+    // Another window may already hold the next text.
+    saveField(field, { pending: draft(field).text.trim() === text ? pending : { ...pending, edited: true } });
+  } else if (action === "ack" && stored && stored.commandId === (recovered ?? starter.commandId)) {
+    saveField(field, { pending: null, clear: clearDraft && !stored.edited });
+  }
 }
 
 function publicDraft(view) {
@@ -1079,6 +1132,13 @@ function saveDraft(entry, next, replace = false, before = draft(entry.view)) {
 
 async function native(frame) {
   const entry = sessions.get(frame.id);
+  const starter = !entry && offScreenViews.get(frame.id);
+  if (starter) {
+    if (frame.ref) starter.ref = frame.ref;
+    if (frame.action === "checkpoint") starter.commandId = frame.pending.commandId;
+    if (starter.field) keepStart(starter, frame);
+    return true;
+  }
   if (!entry && frame.action === "placement" && tempMoveViews.has(frame.id)) {
     const tab = tempMoveViews.get(frame.id);
     const view = tab?.isConnected && !tab.closing ? viewFor(tab) : null;
@@ -1126,6 +1186,7 @@ async function native(frame) {
 }
 
 function event(frame) {
+  if (frame.event === "view" && frame.update.state && !frame.update.state.loading) offScreenViews.get(frame.id)?.loaded();
   const entry = sessions.get(frame.id);
   if (!entry) return;
   if (frame.event === "view") {
@@ -1211,7 +1272,7 @@ function ready(entry) {
   }
   const position = view.sealedDocument && readLocal(view.sealedDocument);
   if (position) view.title = position.name;
-  if (mode === "tet" || view.tetParent) loadTetDraft(view);
+  if (sharedDraft(view)) loadTetDraft(view);
   else if (threadId && !view.sealedDraft && !view.sealedPending &&
       catalog?.hiddenHelpers?.[JSON.stringify([environmentId, threadId])] === false) {
     // Add to chats can happen while this device is offline. Move the draft on first open.
@@ -1226,10 +1287,11 @@ function ready(entry) {
     parentThreadId: view.parentThreadId, mode, spaceId, projectId,
     chatModes: JSON.parse(Services.prefs.getStringPref(modelPref(view, "chatModes"), "{}")),
     autoTiers: JSON.parse(Services.prefs.getStringPref(modelPref(view, "autoTiers"), "{}")),
-    pending, choice: draft(view).choice ?? null, runtimeMode: draft(view).runtimeMode, originRef, focusId, section: position || section, query }).then(state => {
+    pending: mode === "space" ? undefined : pending, choice: draft(view).choice ?? null, runtimeMode: draft(view).runtimeMode, originRef, focusId, section: position || section, query }).then(state => {
     if (!valid(entry) || (threadTab && !threadTabDescriptor(view))) throw new Error("This view changed");
     delete view.focusId;
     decorateState(entry, state);
+    if (mode === "space" && pending) void recoverField(entry.win, view);
     return { ...state, draft: publicDraft(view) };
   });
 }
@@ -1350,11 +1412,32 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       // Only the native picker supplies a filesystem destination to the broker.
       return broker(method, { id, file, destination: picker.file.path, replace: result === Ci.nsIFilePicker.returnReplace });
     }
-    if (method.startsWith("spaceFiles") || ["projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method))
+    if (method.startsWith("spaceFiles") || ["spaceTasks", "spaceDocuments", "projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method))
       return call(method, params);
     // The page of a Space links to its projects.
     if (method === "openSpace") return openSpace(win, view.threadTab ? spaceId : params.spaceId, params.document);
-    if (method === "newThread" && view.mode === "space") { await openDraft(win, "", {}, spaceId); return; }
+    if (method === "draft" && view.mode === "space") {
+      saveDraft(entry, { text: String(params.text || "") });
+      return showField(view);
+    }
+    if (method === "startThread" && view.mode === "space") return startThread(win, tab, view, params.text);
+    if (method === "peekThreads" && view.mode === "space") {
+      const { environmentId, threadIds } = params;
+      const shown = new Set(activity(entry).threads.filter(row => row.environmentId === environmentId && !row.hidden).map(row => row.threadId));
+      return broker("peekThreads", { environmentId, threadIds: threadIds.filter(id => shown.has(id)) });
+    }
+    if (method === "openWaiting" && view.mode === "space") {
+      const row = otherWaiting(win).find(row => row.key === params.key && row.spaceId === spaceId);
+      if (!row?.open) throw new Error("Thread unavailable");
+      return void await row.open();
+    }
+    if (["openListedThread", "answerThread", "closeThread"].includes(method) && view.mode === "space") {
+      const { environmentId, threadId } = params;
+      const listed = listedThreads().find(row => row.environmentId === environmentId && row.threadId === threadId);
+      const target = hostFor(environmentId);
+      if (!listed || holder(listed.spaceId) !== spaceId || !target) throw new Error("Thread unavailable");
+      return listedThread(win, target, threadId, listed.spaceId, method, params);
+    }
     if (method !== "openLink" && method !== "openTask") throw new Error("Unavailable in project view");
   }
   if (view.attachmentId) throw new Error("Inactive file view");
@@ -1815,6 +1898,151 @@ function catalogChanged() {
     win.dispatchEvent(new win.CustomEvent("NostrekaFilesChanged"));
   }
   updateNotifications(notices(), { onScreen, open: row => openNotice(row).catch(unavailable) });
+  for (const entry of sessions.values()) {
+    if (entry.ready && entry.view.mode === "space" && entry.view.sealedPending) void recoverField(entry.win, entry.view);
+    if (!entry.ready || !entry.activity) continue;
+    const next = activity(entry);
+    if (JSON.stringify(next) === JSON.stringify(entry.activity)) continue;
+    entry.activity = next;
+    push(entry, { type: "activity", activity: next });
+  }
+}
+
+// Threads as the web list describes them, for the page of a Space.
+function listedThreads() {
+  if (!catalog?.threadSpaces || catalogPending) return [];
+  return allHosts().flatMap(owner => owner.denied ? [] : [...owner.threads.values()].flatMap(thread => {
+    const key = JSON.stringify([owner.environmentId, thread.id]);
+    const hiddenHelper = catalog.hiddenHelpers?.[key];
+    if (thread.nested || isContactThread(owner, thread.id) || (thread.createdBy === "system" && hiddenHelper === undefined)) return [];
+    const spaceId = catalog.threadSpaces[key], state = status(thread);
+    return [{ environmentId: owner.environmentId, threadId: thread.id, spaceId, hiddenHelper, title: thread.title, date: thread.lastMessageAt,
+      waiting: state === "waiting", running: state === "running", background: state === "background",
+      outcome: !state || state === "background" ? thread.outcome : undefined, unread: thread.unread, notices: thread.notices,
+      backgroundDescription: listedSpace(spaceId)?.open ? thread.backgroundDescription : undefined,
+      // The same rule as the close button of a tab.
+      stoppable: !!hasWork(thread) || !canSettle(owner, thread), settled: !!thread.settledAt, archived: !!thread.archivedAt }];
+  }));
+}
+
+// What waits for the person besides threads and tasks: an integration's request, a sign-in, a job Tet passes on.
+function otherWaiting(win) {
+  return conversationRows(win, undefined, "personal", true).filter(row => !row.issue && !row.tet && !row.refs.length).map(row =>
+    ({ ...row, key: row.action ? "action/" + row.action.id : row.integration ? "integration/" + row.integration : "tet/" + row.title }));
+}
+
+function activity({ win, view }) {
+  return spaceActivity(view.spaceId, catalog?.spaces ?? [], listedThreads(), {
+    decisions: catalog?.decisions, waiting: catalog ? otherWaiting(win) : [], loading: threadSources().loading });
+}
+
+async function offScreen(win, spec, run, starter = {}) {
+  const id = uuid();
+  const { promise, resolve, reject } = Promise.withResolvers();
+  promise.catch(() => {});
+  const timer = win.setTimeout(() => reject(new Error("Thread unavailable")), 20000);
+  starter.loaded = resolve;
+  offScreenViews.set(id, starter);
+  try {
+    const state = await broker("open", { ...spec, id });
+    if (state.loading) await promise;
+    win.clearTimeout(timer);
+    return await run(id);
+  } finally {
+    win.clearTimeout(timer);
+    offScreenViews.delete(id);
+    broker("close", { id }).catch(() => {});
+  }
+}
+
+async function listedThread(win, owner, threadId, spaceId, method, params) {
+  const thread = owner.threads.get(threadId);
+  if (method === "openListedThread") return void await openThread(win, owner, threadId);
+  if (method === "closeThread") {
+    if (params.settled === false) {
+      await dispatch(owner, { type: "thread.unsettle", threadId, reason: "user" });
+      const closed = params.tab && SessionStore.getClosedTabDataForWindow(win).find(row => row.state.zenSyncId === params.tab);
+      if (!closed || openTabFor(win, owner, threadId)) return;
+      // The person stays on the page. Restoring a tab also selects it.
+      const { selectedTab } = win.gBrowser;
+      SessionStore.undoCloseById(closed.closedId, false, win);
+      win.gBrowser.selectedTab = selectedTab;
+      return;
+    }
+    if (!canSettle(owner, thread) || hasWork(thread)) throw new Error("Thread is working");
+    const tab = openTabFor(win, owner, threadId)?.id;
+    await dispatch(owner, { type: "thread.settle", threadId, onlyIfIdle: true });
+    // The page hands this back with Undo, so nothing here outlives the offer.
+    return { tab };
+  }
+  // The thread may have no tab. Its request is answered through a view of its own, which has to know it first.
+  const { requestId, answers } = params;
+  await offScreen(win, { environmentId: owner.environmentId, threadId, spaceId }, id =>
+    broker("call", { id, method: "respond", params: { threadId, requestId, answers, files: [], questionIds: [] } }));
+}
+
+// Starts a thread with exactly this text. The Space keeps the text and its pending message until the computer has it,
+// and no other draft changes.
+async function startThread(win, tab, view, text) {
+  const field = spaceField(view), id = key(field);
+  if (sendingFields.has(id)) throw Object.assign(new Error("This view cannot send now."), { userSafe: true, status: 409 });
+  const earlier = fieldPending(field);
+  // An unconfirmed text goes out again under its own IDs to the same computer, which accepts it once.
+  const again = earlier && !earlier.edited ? earlier : undefined;
+  const owner = again ? hostFor(again.ref.environmentId) : newThreadHost(win);
+  if (!owner && !again) return;
+  if (!canDraft(owner)) throw Object.assign(new Error((owner?.name || "The computer") + " is offline."), { userSafe: true, status: 503 });
+  const { environmentId, account } = owner;
+  const choices = name => JSON.parse(Services.prefs.getStringPref(modelPref({ environmentId, account }, name), "{}"));
+  const starter = { field, text };
+  let ref;
+  sendingFields.set(id, text);
+  showField(field);
+  try {
+    ref = await offScreen(win, { environmentId, projectId: again ? again.projectId : projectFor(owner)?.id ?? null, spaceId: holder(view.spaceId),
+      choice: again?.choice ?? null, chatModes: choices("chatModes"), autoTiers: choices("autoTiers"), pending: again }, async id => {
+      // It may have arrived although the reply was lost.
+      const arrived = again && await broker("call", { id, method: "sendOutcome", params: again });
+      if (arrived) keepStart(starter, { action: "ack", recovered: again.commandId, clearDraft: true });
+      else if (!starter.ref) await broker("call", { id, method: "send", params: { text, files: [] } });
+      return arrived || starter.ref;
+    }, starter);
+  } catch (error) {
+    const stored = fieldPending(field);
+    if (stored && stored.commandId === starter.commandId) {
+      // Only an answer from the computer says that the text did not arrive.
+      const refused = error.status && ![410, 502].includes(error.status);
+      saveField(field, { pending: refused ? earlier ?? null : { ...stored, unconfirmed: true } });
+    }
+    throw error;
+  } finally {
+    sendingFields.delete(id);
+    showField(field);
+  }
+  // The computer announces the thread shortly after it accepts the message. Stay out of the way if the person moved on.
+  for (let i = 0; ref && !win.closed && i < 100 && !owner.threads.has(ref.threadId); i++) await new Promise(resolve => win.setTimeout(resolve, 100));
+  if (ref && !win.closed && win.gBrowser.selectedTab === tab) await openThread(win, owner, ref.threadId).catch(unavailable);
+}
+
+// Asks the computer whether an unconfirmed text arrived, once for each change in what it could answer.
+async function recoverField(win, view) {
+  const field = spaceField(view), id = key(field), pending = fieldPending(field);
+  if (!pending?.ref || sendingFields.has(id)) return;
+  const owner = hostFor(pending.ref.environmentId);
+  const seen = [pending.commandId, !!canDraft(owner), !!owner?.threads.has(pending.ref.threadId)].join();
+  if (checkedFields.get(id) === seen) return;
+  checkedFields.set(id, seen);
+  sendingFields.set(id, pending.edited ? null : draft(field).text.trim());
+  let ref;
+  try {
+    const { projectId, spaceId, ref: { environmentId } } = pending;
+    ref = canDraft(owner) && await offScreen(win, { environmentId, projectId, spaceId, choice: null }, id =>
+      broker("call", { id, method: "sendOutcome", params: pending }));
+  } catch { /* It stays unconfirmed. */ }
+  finally { sendingFields.delete(id); }
+  const stored = fieldPending(field);
+  if (stored?.commandId !== pending.commandId) return;
+  saveField(field, ref ? { pending: null, clear: !stored.edited } : { pending: { ...stored, unconfirmed: true } });
 }
 
 // What waits for the person now, in the words of the phone. A thread Tet started speaks through Tet's card.
@@ -2297,6 +2525,12 @@ async function moveTabToSpace(win, tab, targetSpaceId, notify) {
 function openSpace(win, spaceId, position) {
   const owner = homeHost();
   if (!owner || !listedSpace(spaceId)) throw new Error("Space unavailable");
+  // Back to the page the person left, with its place in it.
+  const tab = !position && tabs(win).find(other => {
+    const view = viewFor(other);
+    return view?.mode === "space" && view.spaceId === spaceId && !view.sealedDocument && ownerOf(view) === owner;
+  });
+  if (tab) return void focusTab(win, tab);
   openView(win, { environmentId: owner.environmentId, account: owner.account, mode: "space", spaceId,
     title: position?.name, sealedDocument: position && protectLocal(position) });
 }
@@ -2359,8 +2593,8 @@ function threadTabKey(tab) {
 }
 
 function taskThreads(spaceId, ids) {
-  const project = listedSpace(spaceId);
-  if (!project?.kataProject || project.archived || catalogPending) return [];
+  const reader = listedSpace(spaceId);
+  if (!reader || reader.archived || catalogPending) return [];
   return allHosts().flatMap(owner => {
     if (!owner.ready || owner.denied) return [];
     const { environmentId, threads } = owner;
@@ -2371,7 +2605,7 @@ function taskThreads(spaceId, ids) {
       if (!threads.has(root) || threads.get(root).nested || isContactThread(owner, root)) return [];
       const id = catalog.threadSpaces[JSON.stringify([environmentId, root])];
       const space = catalog.spaces.find(s => s.id === id);
-      if (!space || !sees(project, space)) return [];
+      if (!space || !sees(reader, space)) return [];
       return [{ environmentId, threadId, parentThreadId: row.parentId, title: row.title }];
     });
   });
@@ -3080,8 +3314,8 @@ async function chooseProject(owner, entry) {
   });
 }
 
-async function openDraft(win, text = "", selection = {}, spaceId = "personal") {
-  if (!windows.has(win)) return;
+// The computer for a new thread. Asks when the default one cannot take it. Nothing when the person changed their mind.
+function newThreadHost(win) {
   const source = win.gBrowser.selectedTab;
   let owner = defaultHost();
   if (!canDraft(owner)) {
@@ -3094,7 +3328,15 @@ async function openDraft(win, text = "", selection = {}, spaceId = "personal") {
       if (!windows.has(win) || win.gBrowser.selectedTab !== source || !canDraft(owner) || !allHosts().includes(owner)) return;
     }
   }
-  if (!owner || owner.denied) return openSettings(win, "computer");
+  if (owner && !owner.denied) return owner;
+  void openSettings(win, "computer");
+}
+
+async function openDraft(win, text = "", selection = {}, spaceId = "personal") {
+  if (!windows.has(win)) return;
+  const source = win.gBrowser.selectedTab;
+  const owner = newThreadHost(win);
+  if (!owner) return;
   const projectId = projectFor(owner)?.id ?? null;
   return openView(win, { environmentId: owner.environmentId, projectId, spaceId: holder(spaceId),
     sourceId: selection.quote ? source.id : undefined, sealedDraft: protectLocal({ text, ...selection }) });

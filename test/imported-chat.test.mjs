@@ -36,7 +36,7 @@ function importedHome(t, { isolated = false } = {}) {
   return { home, tet, lib, space, live: () => JSON.parse(home.db.prepare("SELECT continuation FROM lib_threads WHERE info IS NOT NULL").get().continuation) };
 }
 
-function workHost(t) {
+function workHost(t, native) {
   const environmentId = "laptop", created = [], sent = [];
   // The engine accepts each command once and knows a new thread before the host lists it.
   const engine = new Map(), accepted = new Set();
@@ -72,8 +72,8 @@ function workHost(t) {
   const latest = new Map();
   const work = { host, created, sent, list, latest, slow: false };
   const message = ({ messageId, text }, threadId) => ({ id: messageId, role: "user", text, files: [], ref: { source: "seszat", environmentId, threadId, messageId } });
-  work.app = workspace({ hosts: new Map([[environmentId, host]]), pickedFile: file => file,
-    emit(type, { id, update }) { if (type === "view" && update.state) latest.set(id, update.state); },
+  work.app = workspace({ hosts: new Map([[environmentId, host]]), native, pickedFile: file => file,
+    emit(type, { id, update } = {}) { if (type === "view" && update.state) latest.set(id, update.state); },
     followThread(_, threadId, focus, update) {
       const messages = () => [...created.map(c => c.initialMessage), ...sent.map(([, m]) => m)].map(m => message(m, threadId));
       setTimeout(() => update({ messages: messages(), requests: work.requests ?? [], modelSelection: { instanceId: "codex", model: "example" } }), work.slow ? 15 : 0);
@@ -181,8 +181,8 @@ test("an agent’s move over Connect uses the home and the work host", async t =
 // One browser tab running the page's own code for opening, drafts and sending. A reload keeps only what was sealed.
 function tab({ portal, sealed, state }) {
   const web = readFileSync(new URL("../build/seszat/web/page/web.js", import.meta.url), "utf8");
-  const names = "draftKey|draft|edit|storeDraft|moveDraft|replyScope|sealReply|sendKey|saveSend|recoverSend|submit|settle|modes|chatModesKey|autoTiersKey|openArchive|open";
-  const code = [...web.matchAll(new RegExp(`^(?:async )?function (?:${names})\\([\\s\\S]*?^}|^const (?:uncertain|continuing|importedChat|filled) = [\\s\\S]*?;$`, "gm"))].join("\n");
+  const names = "draftKey|draft|edit|storeDraft|moveDraft|replyScope|sealReply|sendKey|saveSend|recoverSend|submit|settle|modes|chatModesKey|autoTiersKey|openArchive|open|post|recover|sending|showField|sendFromSpace|startThread|forgetSent|openStarted|loadedState|refreshActivity|clearDraft";
+  const code = [...web.matchAll(new RegExp(`^(?:async )?function (?:${names})\\([\\s\\S]*?^}|^const (?:uncertain|continuing|importedChat|filled|holder) = [\\s\\S]*?;$`, "gm"))].join("\n");
   const memory = {}, element = {};
   const storage = { getItem: k => memory[k] ?? null, setItem: (k, v) => { memory[k] = v; }, removeItem: k => delete memory[k] };
   return runInNewContext(code + `
@@ -193,11 +193,12 @@ function tab({ portal, sealed, state }) {
       return submit(active, "send", { text: draft().text, files: [] }, async (method, params, operationId) =>
         (await post("call", { id: active.id, method, params, operationId })).value).then(sent => { edit({ text: "" }); return sent; });
     }
-    ({ show, send, type: text => edit({ text }), text: () => draft().text })`, { portal, state, crypto, AbortController, DOMException,
+    ({ show, send, type: text => edit({ text }), text: () => draft().text, start: () => startThread("laptop", draft().text.trim()),
+      field: () => ({ sending: typeof sending === "function" && sending(), unconfirmed: !!view.pending?.unconfirmed }), settle: () => recoverSend(view) })`, { portal, state, crypto, AbortController, DOMException,
     view: null, current: null, lastThread: null, generation: 0, opened: true, choosingHost: false, drafts: new Map(), slot: "slot", login: "browser",
-    opening: { hidden: true }, noConfirmation: () => "No confirmation received.", notSent: "The message wasn’t sent.", report() {}, publish() {}, browse() {}, observe() {}, observeArchive() {}, get: () => element,
-    pause: ms => new Promise(resolve => setTimeout(resolve, ms)), post: portal.post, location: { hash: "" }, history: {},
-    sessionStorage: storage, localStorage: storage,
+    opening: state.opening ??= { hidden: true }, noConfirmation: () => "No confirmation received.", notSent: "The message wasn’t sent.", report() {}, publish() {}, browse() {}, observe() {}, observeArchive() {}, get: () => element,
+    pause: ms => new Promise(resolve => setTimeout(resolve, ms)), location: { hash: "", pathname: "", search: "" }, history: { replaceState() {} },
+    sessionStorage: storage, localStorage: storage, nav: { spaces: [] }, starting: new Set(), spaceThreads: () => ({}), t: en => en, AbortSignal, setTimeout,
     async replyDraft(scope, value) {
       if (value === undefined) return sealed.has(scope) ? JSON.parse(sealed.get(scope)) : null;
       if (value) sealed.set(scope, JSON.stringify(value)); else sealed.delete(scope);
@@ -539,4 +540,344 @@ test("a send is recognized after its fields were reordered on the way", async t 
   const params = Object.fromEntries(Object.entries({ ...sent, ref: Object.fromEntries(Object.entries(sent.ref).reverse()) }).reverse());
   assert.deepEqual(await request("call", { id, method: "sendOutcome", params }), ref);
   await assert.rejects(request("call", { id, method: "sendOutcome", params: { ...params, messageId: "other" } }), { status: 403 });
+});
+
+// The page of a Space in the hosted page, with a real home and a real work host.
+async function spacePage(t, options) {
+  const { home, tet, lib, space } = importedHome(t, options);
+  const work = workHost(t);
+  const portal = await openPortal(t, { tet, work });
+  // Outside the archive tests the host lists a new thread at once.
+  const { threads } = work.host.client, { create } = threads;
+  threads.create = async input => { await create(input); work.list(); };
+  const page = async () => {
+    const shown = tab(portal);
+    await shown.show({ mode: "space", spaceId: space });
+    return shown;
+  };
+  return { home, lib, space, work, portal, page };
+}
+
+// Catches one text that becomes two threads after a lost reply: by a second press, after a reload and after both.
+test("the page of a Space starts one thread for one text", { timeout: 20_000 }, async t => {
+  const { lib, space, work, portal, page } = await spacePage(t, { isolated: true });
+  const first = await page();
+  // The person has not finished another new thread in this Space.
+  await first.show({ environmentId: "laptop", spaceId: space });
+  first.type("Older draft");
+  await first.show({ mode: "space", spaceId: space });
+  first.type("Private plan");
+  portal.state.lose = "all";
+  await assert.rejects(first.start(), /No confirmation/);
+  assert.equal(first.text(), "Private plan");
+  assert.deepEqual({ ...first.field() }, { sending: false, unconfirmed: true });
+  await assert.rejects(first.start(), /No confirmation/);
+  await first.show({ environmentId: "laptop", spaceId: space });
+  assert.equal(first.text(), "Older draft");
+  const reloaded = await page();
+  await delay(20);
+  assert.equal(reloaded.text(), "Private plan");
+  await assert.rejects(reloaded.start(), /No confirmation/);
+  assert.deepEqual(texts(work), ["Private plan"]);
+  const [created] = work.created;
+  assert.equal(created.initialMessage.context.excludePersonalGuidance, true);
+  assert.equal(lib.spaceOf({ source: "seszat", environmentId: "laptop", threadId: created.threadId }, { requireAssignment: true }), space);
+  // Once the computer answers again, the page learns that the text arrived, without another press.
+  portal.state.lose = false;
+  const back = await page();
+  await delay(30);
+  assert.equal(back.text(), "");
+  assert.equal(portal.sealed.size, 0);
+  assert.deepEqual(texts(work), ["Private plan"]);
+  // The same words later are a new thread.
+  back.type("Private plan");
+  await back.start();
+  assert.deepEqual(texts(work), ["Private plan", "Private plan"]);
+});
+
+// Catches a text that was edited after a lost reply and then goes out under the old message, or is cleared by it.
+test("text written after an unconfirmed start is a new message", { timeout: 20_000 }, async t => {
+  const { work, portal, page } = await spacePage(t);
+  const shown = await page();
+  shown.type("First");
+  portal.state.lose = "all";
+  await assert.rejects(shown.start(), /No confirmation/);
+  shown.type("Second");
+  portal.state.lose = false;
+  await shown.settle();
+  assert.equal(shown.text(), "Second");
+  await shown.start();
+  assert.deepEqual(texts(work), ["First", "Second"]);
+  assert.equal(shown.text(), "");
+});
+
+// Catches a sent text offered again when the page was left before the confirmation, or when the new thread did not open.
+test("a sent text never looks unsent", { timeout: 20_000 }, async t => {
+  const { work, portal, page } = await spacePage(t);
+  const shown = await page();
+  shown.type("Plan");
+  const gate = Promise.withResolvers(), { call } = work.app;
+  work.app.call = async (id, method, ...rest) => {
+    if (method === "send") await gate.promise;
+    return call(id, method, ...rest);
+  };
+  const started = shown.start();
+  await delay(30);
+  await shown.show({ environmentId: "laptop" });
+  await shown.show({ mode: "space", spaceId: "personal" });
+  assert.equal(shown.text(), "Plan");
+  assert.equal(shown.field().sending, true);
+  await assert.rejects(shown.start(), /No confirmation/);
+  gate.resolve();
+  await started;
+  assert.equal(shown.text(), "");
+  assert.deepEqual({ ...shown.field() }, { sending: false, unconfirmed: false });
+  assert.deepEqual(texts(work), ["Plan"]);
+
+  // The computer does not list the new thread, so it cannot be opened yet.
+  shown.type("Another");
+  const open = work.app.open;
+  work.app.open = async data => { if (data.threadId) throw Object.assign(new Error("Offline."), { status: 503 }); return open(data); };
+  await shown.start();
+  assert.equal(shown.text(), "");
+  assert.deepEqual(texts(work), ["Plan", "Another"]);
+});
+
+// Catches a field that stays locked, or an earlier unconfirmed text that is forgotten, when the computer refuses after
+// the person has left: whether they return before the refusal, after it or with a reload.
+test("a text refused after the person left is free again", { timeout: 20_000 }, async t => {
+  for (const refused of ["prepareSend", "send"]) for (const back of ["before", "after", "reload"]) for (const earlier of [false, true]) {
+    const name = [refused, back, earlier].join();
+    const { work, portal, page } = await spacePage(t);
+    let shown = await page();
+    if (earlier) {
+      shown.type("Earlier");
+      portal.state.lose = "all";
+      await assert.rejects(shown.start(), /No confirmation/, name);
+    }
+    shown.type("Plan");
+    const gate = Promise.withResolvers(), { call } = work.app;
+    work.app.call = async (id, method, ...rest) => {
+      if (method !== refused) return call(id, method, ...rest);
+      await gate.promise;
+      throw Object.assign(new Error("No model is ready."), { status: 409 });
+    };
+    const started = assert.rejects(shown.start(), { message: "No model is ready." }, name);
+    await delay(20);
+    await shown.show({ environmentId: "laptop" });
+    const home = { mode: "space", spaceId: "personal" };
+    if (back === "before") {
+      await shown.show(home);
+      assert.equal(shown.field().sending, true, name);
+    }
+    gate.resolve();
+    await started;
+    if (back === "after") await shown.show(home);
+    if (back === "reload") shown = await page();
+    await delay(20);
+    assert.deepEqual([shown.text(), { ...shown.field() }], ["Plan", { sending: false, unconfirmed: earlier }], name);
+    portal.state.lose = false;
+    work.app.call = call;
+    await shown.settle();
+    assert.equal(shown.field().unconfirmed, false, name);
+    await shown.start();
+    assert.deepEqual(texts(work), [...earlier ? ["Earlier"] : [], "Plan"], name);
+  }
+});
+
+// Catches a locked field after a reload in the middle of a start that never left.
+test("a reload while a text is being prepared frees it", { timeout: 20_000 }, async t => {
+  const { work, page } = await spacePage(t);
+  const shown = await page(), { call } = work.app;
+  shown.type("Plan");
+  const gate = Promise.withResolvers();
+  work.app.call = async (id, method, ...rest) => { if (method === "prepareSend") await gate.promise; return call(id, method, ...rest); };
+  const started = shown.start();
+  await delay(20);
+  const reloaded = await page();
+  assert.deepEqual([reloaded.text(), { ...reloaded.field() }], ["Plan", { sending: false, unconfirmed: false }]);
+  gate.resolve();
+  await started;
+});
+
+// Catches a view that nobody sees and that stays open when the person navigates while a text is being prepared.
+test("a start that stops leaves no hidden view open", { timeout: 20_000 }, async t => {
+  const { work, portal, page } = await spacePage(t);
+  const shown = await page(), views = new Set(), { open, close, call } = work.app;
+  work.app.open = async data => { const view = await open(data); views.add(data.id); return view; };
+  work.app.close = id => { views.delete(id); return close(id); };
+  shown.type("Plan");
+  const gate = Promise.withResolvers();
+  work.app.call = async (id, method, ...rest) => { if (method === "prepareSend") await gate.promise; return call(id, method, ...rest); };
+  const started = assert.rejects(shown.start(), { name: "AbortError" });
+  await delay(20);
+  assert.equal(views.size, 1);
+  // Another view is about to replace the page.
+  portal.state.opening.hidden = false;
+  gate.resolve();
+  await started;
+  portal.state.opening.hidden = true;
+  await delay(5);
+  assert.deepEqual([...views], []);
+  assert.deepEqual([shown.text(), shown.field().sending, texts(work)], ["Plan", false, []]);
+  await shown.start();
+  await delay(5);
+  assert.deepEqual(texts(work), ["Plan"]);
+});
+
+// Catches a refused text that stays marked as being sent, or is lost.
+test("a refused start gives the text back", { timeout: 20_000 }, async t => {
+  const { work, page } = await spacePage(t);
+  const shown = await page();
+  shown.type("Plan");
+  const { call } = work.app;
+  work.app.call = async (id, method, ...rest) => {
+    if (method === "send") throw Object.assign(new Error("No model is ready."), { status: 409 });
+    return call(id, method, ...rest);
+  };
+  await assert.rejects(shown.start(), { message: "No model is ready." });
+  assert.equal(shown.text(), "Plan");
+  assert.deepEqual({ ...shown.field() }, { sending: false, unconfirmed: false });
+  work.app.call = call;
+  await shown.start();
+  assert.deepEqual(texts(work), ["Plan"]);
+});
+
+// Catches the local web app reserving a second thread when it repeats an unconfirmed text.
+test("a repeated start keeps its reserved thread on a local home", async t => {
+  const { tet, space } = importedHome(t, { isolated: true });
+  const { app } = workHost(t);
+  app.setHome(tet);
+  await app.refresh();
+  const prepare = async repeat => {
+    const id = randomUUID(), operationId = randomUUID();
+    await app.open({ id, environmentId: "laptop", spaceId: space });
+    return app.call(id, "prepareSend", { operationId, method: "send", repeat });
+  };
+  const first = await prepare(), again = await prepare(first), other = await prepare();
+  assert.deepEqual([again.ref, again.commandId, again.messageId, again.create], [first.ref, first.commandId, first.messageId, true]);
+  assert.notEqual(other.ref.threadId, first.ref.threadId);
+  await assert.rejects(prepare({ ...first, ref: { ...first.ref, environmentId: "studio" } }), { status: 409 });
+});
+
+// The desktop's own code for the text of a Space, over the real client. Every window is one tab on that Space.
+async function desktopSpace(t) {
+  const { tet, space } = importedHome(t, { isolated: true });
+  const work = workHost(t, (action, data) => chrome.native({ ...data, action }));
+  const chromeSource = readFileSync(new URL("../overlay/src/zen/urlbar/Nostreka.sys.mjs", import.meta.url), "utf8");
+  const names = "key|persist|loadTetDraft|draft|publicDraft|saveDraft|native|keepStart|fieldPending|fieldState|showField|saveField|offScreen|startThread|recoverField";
+  const code = [...chromeSource.matchAll(new RegExp(`^(?:async )?function (?:${names})\\([\\s\\S]*?^}|^const (?:sharedDraft|spaceField) = [\\s\\S]*?;$`, "gm"))].join("\n");
+  const prefs = new Map(), sessions = new Map(), lose = { reply: false, outcome: false }, shown = [];
+  const owner = { environmentId: "laptop", name: "Laptop", ready: true, threads: work.host.threads };
+  const chrome = runInNewContext(code + "; ({ native, startThread, saveDraft, recoverField, fieldState, loadTetDraft, publicDraft })", {
+    sessions, offScreenViews: new Map(), tempMoveViews: new Map(), sendingFields: new Map(), checkedFields: new Map(), protectLocal: JSON.stringify, readLocal: JSON.parse,
+    Services: { prefs: { getStringPref: (name, value) => prefs.get(name) ?? value, setStringPref: (name, value) => prefs.set(name, value), clearUserPref: name => prefs.delete(name) } },
+    valid: entry => sessions.has(entry?.view.id), push: (entry, event) => entry.events.push(event), remember() {}, discardFiles() {}, uuid: randomUUID, holder: id => id, unavailable() {},
+    newThreadHost: () => owner, hostFor: () => owner, canDraft: host => host?.ready, projectFor() {}, modelPref: () => "", t: en => en,
+    openThread: async (_, __, id) => { shown.push(id); if (lose.open) throw new Error("Cannot open"); },
+    async broker(action, data) {
+      if (action !== "call") return work.app[action](action === "close" ? data.id : data);
+      if (data.method === "sendOutcome" && lose.outcome) throw Object.assign(new Error("Offline"), { status: 503 });
+      return work.app.call(data.id, data.method, data.params);
+    },
+  });
+  const { threads } = work.host.client, { create, readMessageContext } = threads;
+  threads.create = async input => {
+    await lose.gate;
+    await create(input);
+    if (lose.reply) throw new Error("Connection lost");
+    if (!lose.unlisted) work.list();
+  };
+  threads.readMessageContext = async (...args) => { if (lose.outcome) throw new Error("Connection lost"); return readMessageContext(...args); };
+  work.app.setHome(tet);
+  await work.app.refresh();
+  const window = () => {
+    const view = { id: randomUUID(), mode: "space", account: "me", environmentId: "home", spaceId: space };
+    chrome.loadTetDraft(view);
+    const entry = { view, ready: true, events: [] }, tab = {};
+    const win = { setTimeout, clearTimeout, closed: false, gBrowser: { selectedTab: tab } };
+    sessions.set(view.id, entry);
+    return { text: () => chrome.publicDraft(view).text, state: () => ({ ...chrome.fieldState(view) }), events: entry.events,
+      type: text => chrome.saveDraft(entry, { text }), start: text => chrome.startThread(win, tab, view, text ?? chrome.publicDraft(view).text),
+      recover: () => chrome.recoverField(win, view), close: () => sessions.delete(view.id) };
+  };
+  return { work, lose, window, prefs, shown };
+}
+
+// Catches a text that another window typed being cleared by the confirmation of the first one, and a sent text that
+// stays because its tab was closed.
+test("windows on one Space keep each other's text", { timeout: 20_000 }, async t => {
+  const { work, lose, window, prefs } = await desktopSpace(t);
+  const first = window(), second = window();
+  first.type("A");
+  assert.equal(second.text(), "A");
+  let gate = Promise.withResolvers();
+  lose.gate = gate.promise;
+  let started = first.start();
+  await delay(20);
+  assert.deepEqual(first.state(), { sending: true, unconfirmed: false });
+  await assert.rejects(second.start(), { status: 409 });
+  second.type("B");
+  assert.deepEqual(second.state(), { sending: false, unconfirmed: false });
+  gate.resolve();
+  await started;
+  assert.deepEqual([first.text(), second.text(), second.state().sending], ["B", "B", false]);
+  assert.deepEqual(texts(work), ["A"]);
+
+  gate = Promise.withResolvers();
+  lose.gate = gate.promise;
+  started = first.start();
+  await delay(20);
+  first.close();
+  gate.resolve();
+  await started;
+  assert.deepEqual([second.text(), window().text(), prefs.size], ["", "", 0]);
+  assert.equal(second.events.at(-1).type, "field");
+  assert.deepEqual(texts(work), ["A", "B"]);
+});
+
+// Catches a second thread for one text after a lost reply, by another press and after the browser starts again.
+test("the desktop starts one thread for one text", { timeout: 20_000 }, async t => {
+  const { work, lose, window, prefs } = await desktopSpace(t);
+  let page = window();
+  page.type("Plan");
+  Object.assign(lose, { reply: true, outcome: true });
+  await assert.rejects(page.start(), /No confirmation/);
+  assert.deepEqual([page.text(), page.state()], ["Plan", { sending: false, unconfirmed: true }]);
+  await assert.rejects(page.start());
+  assert.deepEqual(texts(work), ["Plan"]);
+  page.close();
+  page = window();
+  assert.deepEqual([page.text(), page.state()], ["Plan", { sending: false, unconfirmed: true }]);
+  Object.assign(lose, { reply: false, outcome: false });
+  work.list();
+  await page.start();
+  assert.deepEqual(texts(work), ["Plan"]);
+  assert.deepEqual([page.text(), prefs.size], ["", 0]);
+
+  // Without another press the browser asks once the computer lists the thread.
+  page.type("Next");
+  Object.assign(lose, { reply: true, outcome: true });
+  await assert.rejects(page.start(), /No confirmation/);
+  Object.assign(lose, { reply: false, outcome: false });
+  work.list();
+  await page.recover();
+  assert.deepEqual([page.text(), page.state()], ["", { sending: false, unconfirmed: false }]);
+  assert.deepEqual(texts(work), ["Plan", "Next"]);
+});
+
+// Catches a refused text left as if it were on its way, and an opened thread that decides whether the text was sent.
+test("the desktop gives back only a text that did not leave", { timeout: 20_000 }, async t => {
+  const { work, lose, window } = await desktopSpace(t);
+  const page = window();
+  page.type("Plan");
+  const { host: { config } } = work, { providers } = config;
+  config.providers = [];
+  await assert.rejects(page.start());
+  assert.deepEqual([page.text(), page.state()], ["Plan", { sending: false, unconfirmed: false }]);
+  config.providers = providers;
+  lose.open = true;
+  await page.start();
+  assert.deepEqual([page.text(), page.state()], ["", { sending: false, unconfirmed: false }]);
+  assert.deepEqual(texts(work), ["Plan"]);
 });

@@ -16,7 +16,7 @@ import { ContextUsage } from "./thread-status.jsx";
 import { ReplyQuote } from "./replies.jsx";
 
 export function submitOnEnter(event) {
-  return event.key === "Enter" && !event.shiftKey && !event.altKey && !event.nativeEvent.isComposing &&
+  return event.key === "Enter" && !event.shiftKey && !event.altKey && !(event.nativeEvent ?? event).isComposing &&
     event.keyCode !== 229 && (event.ctrlKey || event.metaKey || !!event.code || !matchMedia("(pointer: coarse)").matches);
 }
 

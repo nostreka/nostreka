@@ -28,6 +28,8 @@ const paths = {
   add: "M12 5v14M5 12h14",
   close: "M6 6l12 12M18 6 6 18",
   send: "M12 19V5m-6 6 6-6 6 6",
+  back: "M15 18l-6-6 6-6",
+  done: "M5 13l4 4L19 7",
   down: "M12 5v14m-6-6 6 6 6-6",
   refresh: "M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 15 3M4 13a8 8 0 0 0 15 3",
   stop: "M6 6h12v12H6z",

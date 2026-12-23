@@ -2,7 +2,8 @@
 // What a thread announces, on the phone (connect/notifier.mjs), the computer and
 // the web alike: a question, an approval, a failed run or a finished one.
 import { isDeepStrictEqual } from "node:util";
-import { pendingRequests } from "./transcript.mjs";
+import { answerText, pendingRequests } from "./transcript.mjs";
+import { commandDisplayText } from "./t3/commandLabel.mjs";
 import { notificationText, notificationWindow } from "../shared/notify.mjs";
 import { ownsThread } from "../shared/seszat.mjs";
 
@@ -68,6 +69,21 @@ export async function describeThread(client, thread, event) {
   if (card?.kind === "question") return card.questions.map(row => row.question).join("\n") || card.prompt;
   if (card?.kind === "approval") return [card.prompt, card.detail].filter(Boolean).join("\n");
   return fallback;
+}
+
+// One line about what a thread is doing or how it ended, and the request it waits on. The list of threads has neither.
+export async function peekThread(client, threadId) {
+  const { projection } = await client.threads.getSnapshot(threadId, { bounded: true });
+  const run = projection.runs.findLast(row => row.threadId === threadId && row.status !== "queued");
+  const items = projection.turnItems.filter(item => item.threadId === threadId && run && item.runId === run.id);
+  const said = projection.messages.findLast(row => row.threadId === threadId && row.role === "assistant" && row.text.trim());
+  const answered = said && !(run && time(said.createdAt) < time(run.requestedAt));
+  const failure = run?.status === "failed" && items.findLast(item => item.type === "error")?.failure?.message;
+  // An agent that has not said anything in this run yet is best described by its last command.
+  const command = items.findLast(item => item.type === "command_execution" && item.input?.trim())?.input;
+  const line = failure || (answered || !command ? said && answerText(said.id, said.text) : commandDisplayText(command));
+  return { line: line && notificationText(line.replace(/\*\*|`|^\s*(?:#+|>|[-*])\s+/gm, "").replace(/\s+/g, " "), 300),
+    question: pendingRequests(projection)[0] };
 }
 
 // The browser starts a moment before this process does, and starts it again after a crash.

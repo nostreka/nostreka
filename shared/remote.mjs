@@ -167,7 +167,7 @@ export function receiveFiles(metadata, signal) {
 // device also gets the guidance editor.
 const homeMethods = new Set([
   ...spaceFileMethods,
-  "identity", "changes", "catalog", "panel", "projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask",
+  "identity", "changes", "catalog", "panel", "projectTasks", "projectDocuments", "spaceTasks", "spaceDocuments", "resolveTaskProposal", "resolveTask",
   "history", "search", "similarThreads", "reference", "library", "openFile", "openSaved",
   "createSpace", "editSpace", "deleteSpace", "previewMove", "move", "moveSaved", "saveFile", "saveNote", "undoSave",
   "spaceStorageBindings", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder",

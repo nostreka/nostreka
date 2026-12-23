@@ -10,12 +10,14 @@ import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, 
 import { findFile, forkableRuns, rewindTargets, readAsset, readAttachment, outgoing, pendingRequests, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
 import { maxRecording } from "../shared/dictation.mjs";
+import { parallel } from "../shared/parallel.mjs";
 import { isOpen, sees } from "../shared/spaces.mjs";
 import { handoffStatus, viewer } from "./hosts.mjs";
 import { answerCard, cardChoices, cardReads } from "./cards.mjs";
 import { chunkSize } from "./space-download.mjs";
 import { connectHome, followContact, spaceFileMethods, spaceFileReads, tetRequest } from "./home.mjs";
 import { allowedModes, inspect, modelLabel } from "./inspection.mjs";
+import { peekThread } from "./notices.mjs";
 import { follow } from "./thread.mjs";
 import { controlCommand } from "./background-commands.mjs";
 import { goalControls, threadCommands } from "./thread-status.mjs";
@@ -389,6 +391,20 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
           listed[threadKey(ref)] !== spaceId || contactRef(ref)) fail(409, "This thread changed.");
     }
     return host.client.threads.stop(threadId);
+  }
+  // For rows of a Space's page. One read for each thread, on its own computer, instead of opening them all as views.
+  async function peekThreads({ environmentId, threadIds }, signal) {
+    const host = online(hosts, environmentId);
+    if (!Array.isArray(threadIds) || threadIds.length > 100) fail(400, "Invalid threads.");
+    const rows = [];
+    await parallel(threadIds, 4, async threadId => {
+      if (!host.threads.has(threadId) || host.threads.get(threadId).nested || contactRef(liveRef(environmentId, threadId))) return;
+      try { rows.push({ threadId, ...await peekThread(host.client, threadId) }); }
+      catch { /* Its row still opens the thread. */ }
+    });
+    signal?.throwIfAborted();
+    if (hosts.get(environmentId) !== host || !granted(host)) fail(403, "Access to this computer ended.");
+    return rows;
   }
   // A chat continued on a work host only gets its older messages from the home.
   // Only the home can put a new thread in a Space other than Personal.
@@ -1531,7 +1547,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const connected = home && !homeOffline;
     if (spaceId !== "personal" && !connected) fail(503, "Tet must be online to keep this thread in its Space.");
     const archive = !fork && pairedArchive(v) ? v.originRef : undefined;
-    const ref = connected ? await library("reserve", spaceId, { environmentId, archive }, signal) : liveRef(environmentId);
+    // The same message again keeps the thread that was reserved for it.
+    const again = repeat?.create && !archive && repeat.ref;
+    if (again && (again.environmentId !== environmentId || typeof again.threadId !== "string")) fail(409, "Invalid thread reservation.");
+    const ref = again ? liveRef(environmentId, again.threadId) :
+      connected ? await library("reserve", spaceId, { environmentId, archive }, signal) : liveRef(environmentId);
     return { ref, create: true };
   }
 
@@ -2149,12 +2169,16 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       if (method === "resolveTask") return library(method, v.spaceId, { uid: params.uid }, v.cancel.signal);
       if (method === "spaceStorageBindings") return library(method, v.spaceId, {}, v.cancel.signal);
       if (method === "spaceStorageStatus" || method === "recreateSpaceFolder") return storageCall(v, method, {});
-      if (!["projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method) || !space.kataProject || space.archived)
+      if (["spaceTasks", "spaceDocuments"].includes(method) && !space.kataProject) return library(method, v.spaceId, {}, v.cancel.signal);
+      // The page of a Space opens the tasks of its projects in place.
+      const project = params.project === undefined ? space :
+        catalog.spaces.find(s => s.id === params.project && s.parentId === v.spaceId);
+      if (!["projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method) || !project?.kataProject || project.archived)
         fail(403, "Project unavailable.");
       if (method === "resolveTaskProposal")
-        return library(method, v.spaceId, { id: params.id, action: params.action }, v.cancel.signal);
+        return library(method, project.id, { id: params.id, action: params.action }, v.cancel.signal);
       const { issue, name, revisionId } = params;
-      return library(method, v.spaceId, method === "projectTasks" ? { issue } : { name, revisionId }, v.cancel.signal);
+      return library(method, project.id, method === "projectTasks" ? { issue } : { name, revisionId }, v.cancel.signal);
     }
     if (v.parentThreadId && method !== "sendOutcome" && (!v.live.modelSelection || !v.stream?.projection()))
       fail(409, "Wait for the thread to load.");
@@ -2872,5 +2896,5 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     for (const id of editors.keys()) setGuidance(id, null);
     home?.close();
   }
-  return { routingSettings, setHome, setBrowserHost, browserAdmin, setStorageHost, suspendStorageHost, setStandalone, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, similarThreads, stopListedThread, resolveIntegrationAction, dispose };
+  return { routingSettings, setHome, setBrowserHost, browserAdmin, setStorageHost, suspendStorageHost, setStandalone, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, similarThreads, stopListedThread, peekThreads, resolveIntegrationAction, dispose };
 }

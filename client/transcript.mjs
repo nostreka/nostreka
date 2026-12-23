@@ -8,6 +8,7 @@ import * as Schema from "effect/Schema";
 import { activeRunStatuses, supersededWork, turnFolds } from "./t3/turnFolds.mjs";
 import { commandDisplayText } from "./t3/commandLabel.mjs";
 import { expandable, stepId } from "./work-detail.mjs";
+import { parallel } from "../shared/parallel.mjs";
 
 const validId = Schema.is(ChatAttachmentId);
 const validUpload = Schema.is(AgentAttachmentCreateUploadUrlInput);
@@ -662,19 +663,6 @@ export function transcript(projection, environmentId, subject) {
       versions: [...versions].sort(([a], [b]) => a - b).map(([, id]) => id),
     })),
   };
-}
-
-async function parallel(items, limit, run) {
-  let next = 0;
-  async function worker() {
-    while (next < items.length) {
-      const index = next++;
-      await run(items[index], index);
-    }
-  }
-  try {
-    await Promise.all(Array.from({ length: Math.min(items.length, limit) }, worker));
-  } finally { next = items.length; }
 }
 
 // Resolve only transcript rows with omitted message or attachment data. Most tools also

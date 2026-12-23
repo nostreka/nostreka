@@ -163,7 +163,7 @@ async function placedPage(t, { ids = ["thread", "open", "hidden", "closed"], mod
     assignments: ["open", "hidden", "closed"].map(id => ({ ref: { environmentId: "env", threadId: id }, spaceId: id })) };
   const page = portalPage(t, { routes, async reply(host, action, data) {
     if (action === "navigation") return host === "mac" ? { environments: [{ environmentId: "env", ready: true }],
-      threads: ids.map(threadId => ({ environmentId: "env", threadId, title: "Title " + threadId })) } : await home() ?? nav;
+      threads: ids.map(threadId => ({ environmentId: "env", threadId, title: "Title " + threadId })) } : await home(host) ?? nav;
     if (host === "home" && ["previewMove", "move"].includes(action)) {
       moved.push({ action, data });
       if (move) return move(action, data);
@@ -171,6 +171,11 @@ async function placedPage(t, { ids = ["thread", "open", "hidden", "closed"], mod
     }
     if (action === "search") return { hits: host === "mac" ? ids.map(threadId =>
       ({ ref: { source: "seszat", environmentId: "env", threadId }, title: "Title " + threadId, text: "Words" })) : [] };
+    if (action === "reserve") {
+      page.reserved = [...page.reserved ?? [], data.spaceId];
+      return { source: "seszat", environmentId: data.environmentId, threadId: "reserved" };
+    }
+    if (action === "peekThreads") return data.threadIds.map(threadId => ({ threadId, line: "Said" }));
     if (action === "call") {
       sent.push([data.method, data.id, data.params.excludePersonalGuidance === true]);
       return { ref: { environmentId: "env", threadId: "started" } };
@@ -399,6 +404,141 @@ test("a pending navigation read does not restore the old Space after a move", { 
   assert.equal(portal.navigation().threads.find(r => r.threadId === "open").spaceId, "personal");
 });
 
+// Catches a thread started from the page of a Space that lands in Personal, or takes Personal's rules into a closed Space.
+test("a thread started off screen is reserved in its own Space", { timeout: 10_000 }, async t => {
+  const { page, portal, sent, open, known } = await placedPage(t);
+  await known(true);
+  await open("open");
+  const start = async (spaceId, starts = true) => {
+    const route = { environmentId: "env", spaceId };
+    portal.target(route);
+    const { value } = await portal.post("open", { ...route, starts });
+    for (const method of ["prepareSend", "send"]) await portal.post("call", { id: value.id, method, params: { text: "Hello" } });
+  };
+  await start("closed");
+  await start("open");
+  assert.deepEqual(page.reserved, ["closed", "open"]);
+  assert.deepEqual(sent.filter(([method]) => method === "send").map(([, , closed]) => closed), [true, false]);
+});
+
+// Catches private text that starts a thread in Personal, or takes Personal's rules along, once the grant to Tet ends.
+// The composer and the page of a Space share this path.
+test("a new thread for another Space needs that Space until its message leaves", { timeout: 10_000 }, async t => {
+  for (const starts of [true, false]) for (const prepared of [false, true]) {
+    const { page, portal, routes, tet, sent, refresh, known } = await placedPage(t);
+    await known(true);
+    const route = { mode: "thread", environmentId: "env", spaceId: "secret" };
+    portal.target(route);
+    const { value: { id } } = await portal.post("open", { ...route, starts });
+    page.view = starts ? { route: { mode: "space" }, id: "page" } : { route, id };
+    const call = method => portal.post("call", { id, method, params: { text: "Private" } });
+    if (prepared) await call("prepareSend");
+    routes.splice(routes.indexOf(tet), 1);
+    refresh();
+    await known(false);
+    for (const method of prepared ? ["send"] : ["prepareSend", "send"])
+      await assert.rejects(call(method), error => /Tet must be online/.test(error.message) && error.status !== 502, `${method}, starts ${starts}`);
+    assert.deepEqual(sent.filter(([method]) => method === "send"), []);
+  }
+});
+
+// Catches the same for a thread that is already in such a Space, also once it is opened again, and a page without Tet
+// that waits for a home it never had.
+test("a thread in a closed Space takes no message once the grant to Tet ends", { timeout: 10_000 }, async t => {
+  let holdNav = false;
+  const { portal, routes, tet, nav, sent, open, call, refresh, known } = await placedPage(t, { ids: ["thread", "open", "closed", "lost"],
+    home: () => holdNav ? new Promise(() => {}) : undefined, move() { throw Object.assign(new Error("This source is unavailable here."), { status: 404 }); } });
+  await known(true);
+  const lost = await open("lost");
+  // The home did not find this one and has not said yet where it is.
+  holdNav = true;
+  await assert.rejects(portal.post("call", { id: lost, method: "previewMove", params: { spaceId: "open" } }), { status: 404 });
+  const first = await open("closed");
+  const grant = async is => {
+    if (is) routes.push(tet);
+    else routes.splice(routes.indexOf(tet), 1);
+    refresh();
+    await known(is);
+  };
+  await grant(false);
+  await assert.rejects(call(first), { status: 503 });
+  await portal.post("close", { id: first });
+  for (const id of ["closed", "lost"]) for (const method of ["prepareSend", "send", "forkThread"])
+    await assert.rejects(call(await open(id), method), { status: 503 }, `${id} ${method}`);
+  await call(await open("open"));
+  await call(await open("unknown"));
+  assert.deepEqual(sent.splice(0), [["send", "open", false], ["send", "unknown", false]]);
+  holdNav = false;
+  // The home is back and has moved the thread, so its new word counts, also after its next departure.
+  nav.assignments = nav.assignments.map(row => row.ref.threadId === "closed" ? { ...row, spaceId: "open" } : row);
+  await grant(true);
+  await call(await open("closed"));
+  await grant(false);
+  await call(await open("closed"));
+  assert.deepEqual(sent, [["send", "closed", false], ["send", "closed", false]]);
+});
+
+// Catches a home that never placed the thread hiding what another one said about it.
+test("a closed Space counts whichever of two homes loses its grant last", { timeout: 10_000 }, async t => {
+  for (const order of [[0, 1], [1, 0]]) {
+    const other = Promise.withResolvers();
+    const { portal, routes, tet, nav, sent, open, call, refresh, known } = await placedPage(t, { home(host) {
+      if (host !== "other") return;
+      other.resolve();
+      return { ...nav, assignments: [] };
+    } });
+    await known(true);
+    const homes = [tet, { ...tet, id: "grant-other", host: "other" }];
+    routes.push(homes[1]);
+    refresh();
+    await other.promise;
+    await delay(20);
+    await assert.rejects(call(await open("closed")), { status: 503 });
+    for (const at of order) {
+      routes.splice(routes.indexOf(homes[at]), 1);
+      refresh();
+      await delay(20);
+    }
+    for (const method of ["prepareSend", "send"]) await assert.rejects(call(await open("closed"), method), { status: 503 }, `${order} ${method}`);
+    await call(await open("open"));
+    assert.deepEqual(sent, [["send", "open", false]]);
+    assert.equal(portal.navigation().home, false);
+  }
+});
+
+// Catches an older home's move into an open Space outliving what a later home said.
+test("a closed Space counts although an earlier home had moved the thread to an open one", { timeout: 10_000 }, async t => {
+  let holdNav = false;
+  const { portal, routes, tet, nav, sent, open, call, refresh, known } = await placedPage(t, { home: host => host === "other" ?
+    { ...nav, assignments: [{ ref: { environmentId: "env", threadId: "thread" }, spaceId: "closed" }] } : holdNav ? new Promise(() => {}) : undefined });
+  await known(true);
+  const id = await open("thread");
+  // The grant ends before the home lists its own move.
+  holdNav = true;
+  for (const method of ["previewMove", "move"]) await portal.post("call", { id, method, params: { spaceId: "open" } });
+  const grant = async (home, is) => {
+    if (is) routes.push(home);
+    else routes.splice(routes.indexOf(home), 1);
+    refresh();
+    await known(is);
+  };
+  const other = { ...tet, id: "grant-other", host: "other" };
+  await grant(tet, false);
+  await grant(other, true);
+  await call(await open("thread"));
+  assert.deepEqual(sent, [["send", "thread", true]]);
+  await grant(other, false);
+  for (const method of ["prepareSend", "send"]) await assert.rejects(call(await open("thread"), method), { status: 503 }, method);
+});
+
+test("a page that never had Tet sends and forks", { timeout: 10_000 }, async t => {
+  const page = portalPage(t, { routes: [hostRoute("mac")], reply: (_, action, data) => action === "navigation" ?
+    { environments: [{ environmentId: "env", ready: true }], threads: [{ environmentId: "env", threadId: "thread" }] } :
+    { id: "view", version: 1, state: { environmentId: "env", threadId: data.threadId } } });
+  await page.start();
+  for (const method of ["prepareSend", "send", "forkThread"]) await page.portal.post("call", { id: page.view.id, method, params: {} });
+});
+
 // Catches an uncertain move (lost reply / 5xx) or a closed view aborting move and keeping the old placement.
 test("an uncertain or view-aborted move keeps stricter Space rules and does not abort in-flight move", { timeout: 10_000 }, async t => {
   let moveHandler = null, holdNav = false;
@@ -506,6 +646,8 @@ test("a thread the home does not find where the page expects it stays closed unt
     const guidance = () => portal.guidanceAccess({ mode: "thread", environmentId: "env", threadId: "open" })?.spaceId;
     assert.equal(await found(), true);
     assert.equal(guidance(), "personal");
+    const peek = () => portal.post("call", { id: viewId, method: "peekThreads", params: { environmentId: "env", threadIds: ["open"] } });
+    assert.deepEqual((await peek()).value, [{ threadId: "open", line: "Said" }]);
     // Another device moved it into a hidden Space. This page still believes in "open" and moves it on.
     holdNav = true;
     if (refusedAction === "move") await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "personal" } });
@@ -514,6 +656,7 @@ test("a thread the home does not find where the page expects it stays closed unt
     assert.equal(row().title, undefined);
     assert.equal(await found(), false);
     assert.equal(guidance(), undefined);
+    await assert.rejects(peek(), { status: 410 });
     await call(viewId);
     assert.deepEqual(sent.splice(0), [["send", "open", true]]);
     tet.mode = "offline";

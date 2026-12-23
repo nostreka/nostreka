@@ -2051,7 +2051,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       // tab and closes the old one only if it knows that it is gone.
       await host.client.rpc(WS_METHODS.previewList, { threadId }, signal).catch(() => {});
       const opened = await arrival(tabId, signal);
-      if (opened.tab && opened.tab.tabId !== tab.tabId && matchMediaTab(current(), tab)?.remoteBrowserState === "expired") await close();
+      const next = opened.tab;
+      if (next && next.tabId !== tab.tabId && next.remoteBrowser?.browser === remote.browser && next.remoteBrowserState !== "expired" &&
+          matchMediaTab(current(), tab)?.remoteBrowserState === "expired") await close();
       return opened;
     }
     if (remote && tab.remoteBrowserState === "expired") fail(410, "This remote tab has expired.");

@@ -893,6 +893,12 @@ test("web and phone sessions get their own sealed Browser route and one switch e
   // Entering the passphrase in the session again must not undo the owner's choice.
   await web.confirmWeb(phrase, new AbortController().signal);
   assert.deepEqual(await tabs(web), []);
+  // An older computer could still change the type. The session knows its own.
+  await owner.unlockFleet(phrase, undefined, { installed: true });
+  await owner.setFleetDevice(web.id, { name: "Web", kind: "host" });
+  await web.confirmWeb(phrase, new AbortController().signal);
+  await owner.unlockFleet(phrase, undefined, { installed: true });
+  assert.deepEqual([owner.fleetDevices[web.id].kind, owner.fleetDevices[web.id].browserAccess], ["browser", false]);
   await owner.saveBrowserAccess({ peer: web.id, enabled: true });
   assert.notEqual((await tabs(web))[0].id, tab.id);
   await assert.rejects(web.saveBrowserAccess({ peer: web.id, enabled: true }), { status: 403 });

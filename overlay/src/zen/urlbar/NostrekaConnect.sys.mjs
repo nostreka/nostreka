@@ -1044,9 +1044,10 @@ export class Connect {
     const known = fleet.devices[this.id];
     // Somebody entered the passphrase in this session. Browser access follows this mark, never Connect's
     // word that a device is a session. An owner's earlier choice stays.
-    if (scoped ? known?.browserAccess === undefined : !known && this.name?.trim()) {
-      const devices = { ...fleet.devices, [this.id]: { name, ...known, kind: mobile ? "mobile" : "browser",
-        ...(scoped && { browserAccess: true }) } };
+    const kind = mobile ? "mobile" : "browser";
+    if (scoped ? known?.browserAccess === undefined || known.kind !== kind : !known && this.name?.trim()) {
+      const devices = { ...fleet.devices, [this.id]: { name, ...known, kind,
+        ...(scoped && { browserAccess: known?.browserAccess ?? true }) } };
       const next = await manager.#writeVault(fleet.key, fleet.salt, hosts, devices, fleet.previous, check)
         .catch(error => { if (scoped) throw error; });
       check();

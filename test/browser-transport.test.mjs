@@ -306,6 +306,8 @@ test("a web page reopens an expired tab but cannot close a live one through its 
   row.tabs = [{ ...tab, remoteBrowserState: "expired" }, again];
   // Without a new tab the expired one stays, with its offer to open it again.
   await reopen("one");
+  row.tabs.push({ kind: "preview", tabId: "local" });
+  await reopen("local");
   assert.ok(!calls.includes("preview.close"));
   await reopen();
   assert.equal(calls.at(-1), "preview.close");

@@ -62,10 +62,12 @@ Limited requests, drafts and discardable experiments end at their stated
 boundary.
 
 Track existing CI runs and pull requests by their run or revision identities,
-using `watch_pull_request` where available, and fix failures caused by the
-change. If completion needs unavailable access or a human-only step, report
-exactly what is proved, what remains and the next action. A session handoff
-must transfer the remaining obligation explicitly.
+and fix failures caused by the change. Where `watch_pull_request` is available,
+it is the way to wait for a pull request, and with `until: "merge-checks"` also
+for the base branch's CI after the merge. If completion needs unavailable
+access or a human-only step, report exactly what is proved, what remains and
+the next action. A session handoff must transfer the remaining obligation
+explicitly.
 
 Close the ticket with the result and meaningful evidence once its requested
 outcome is delivered and you have checked it. A remaining check that only the

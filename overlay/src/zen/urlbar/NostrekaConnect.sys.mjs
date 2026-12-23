@@ -759,9 +759,15 @@ export class Connect {
     const until = Date.now() + ownerWindow;
     const { manager, status, hosts, devices, previous, legacy } = await this.#openVault(passphrase, signal);
     requireValid(fleet === this.#fleet && !legacy, 409);
+    // The person chose a change on what this computer showed. If another one has
+    // since renamed or changed that, they need to see it first. New entries are fine.
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const shown = normalizeFleetDevices(fleet.devices, fleet.hosts, { allowUnknownKind: true });
+    const changed = fleet.hosts.some(h => !same(h, hosts.find(n => n.id === h.id))) ||
+      Object.keys(shown).some(id => !same(shown[id], devices[id]));
     Object.assign(fleet, { hosts, devices, previous });
     this.#authorize({ manager, until });
-    return { ...fleetHosts(structuredClone(hosts), status.devices), devices: structuredClone(devices) };
+    return { changed, ...fleetHosts(structuredClone(hosts), status.devices), devices: structuredClone(devices) };
   }
 
   // Another computer can change Fleet while this one is open.
@@ -1080,8 +1086,9 @@ export class Connect {
   }
 
   moveFleet(next) {
-    next.#credentials.vaultRevision = this.#credentials.vaultRevision;
-    next.#fleet = this.#fleet;
+    const { vaultRevision, revision, epoch, format } = this.#credentials;
+    Object.assign(next.#credentials, { vaultRevision, revision, epoch, format });
+    next.#fleet = this.#fleet && { ...this.#fleet, proven: false };
     next.#overview = this.#overview;
     if (this.authorized) next.#authorize(this.#authority);
     this.lock();

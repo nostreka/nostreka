@@ -944,9 +944,10 @@ class SidebarSync {
       signal.throwIfAborted();
       const fleet = this.fleet;
       if (!fleet) return this.#unlockFleet(passphrase, false, signal);
-      const pins = await this.#client.confirmFleet(passphrase, signal);
+      const { changed, ...pins } = await this.#client.confirmFleet(passphrase, signal);
       Object.assign(fleet, pins);
       if (this.#local.handingOver) await this.#finishHandOver(fleet).catch(error => { console.error(error); });
+      if (changed) throw Object.assign(new Error("Fleet changed."), { status: 409, code: "fleet-changed" });
     });
   }
 
@@ -1002,7 +1003,11 @@ class SidebarSync {
   // data on this computer stays, so nothing has to merge again.
   async #finishHandOver(fleet) {
     const { places = {}, handingOver } = this.#local;
-    fleet.devices = await this.#client.finishHandOver();
+    fleet.devices = await this.#client.finishHandOver().catch(async error => {
+      // Another computer changed Fleet meanwhile. The next try starts from the newer one.
+      if (error.status === 409) await this.#refreshFleet().catch(() => {});
+      throw error;
+    });
     const moved = {};
     if (handingOver.sidebar && Object.keys(places).length) {
       await this.#client.editSidebar(async (owner, { state }, devices) => {
@@ -1352,7 +1357,11 @@ class SidebarSync {
       if (Services.io.offline) return this.#schedule(0);
       this.#changesPending = false;
       if (this.#local.next) await this.#resumeHandOver();
-      if (this.#local.handingOver && this.#client.authorized && this.fleet) await this.#finishHandOver(this.fleet);
+      // An unfinished move must not hold back tabs, so try again a little later.
+      if (this.#local.handingOver && this.#client.authorized && this.fleet) {
+        await this.#finishHandOver(this.fleet).catch(error => { console.error(error); });
+      }
+      const moving = this.#local.handingOver && this.#client.authorized;
       const status = await this.#client.status();
       await this.#members(status);
       if (this.#stopping) return;
@@ -1363,9 +1372,9 @@ class SidebarSync {
         delay = 15000;
       }
       this.#failures = 0;
-      if (this.#attached && !this.#dirty && !this.#changesPending && !this.pendingRevocations) return;
+      if (this.#attached && !this.#dirty && !this.#changesPending && !this.pendingRevocations && !moving) return;
       if (this.#changesPending) delay = 60;
-      else if (this.pendingRevocations) delay = 5000;
+      else if (this.pendingRevocations || moving) delay = 5000;
       else if (this.routeError) delay = this.#retryAttachment() ?? 5000;
     } catch (error) {
       if (!this.#watch) for (const name of collections) this.#changes.add(name);

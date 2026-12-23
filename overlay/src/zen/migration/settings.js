@@ -165,7 +165,7 @@ window.addEventListener("DOMContentLoaded", () => {
   }
   confirming.addEventListener("close", () => {
     confirmPhrase.value = "";
-    confirmation?.resolve(confirming.returnValue === "confirmed");
+    confirmation?.resolve(confirming.returnValue);
     confirming.returnValue = "";
   });
   get("cancelConfirm").addEventListener("click", () => confirming.close());
@@ -181,6 +181,7 @@ window.addEventListener("DOMContentLoaded", () => {
       await sync.confirmFleet(passphrase);
       confirming.close("confirmed");
     } catch (e) {
+      if (e.code === "fleet-changed") return confirming.close("changed");
       message("confirmStatus", e.status === 403 && e.code !== "unauthorized"
         ? t("Passphrase doesn’t match. Try again.", "Fraza nie pasuje. Spróbuj ponownie.")
         : t("Couldn’t check the passphrase. Check your connection and try again.",
@@ -197,7 +198,10 @@ window.addEventListener("DOMContentLoaded", () => {
       return await action();
     } catch (e) {
       if (e.code !== "passphrase" || controller.signal.aborted) throw e;
-      return await askPassphrase() ? action() : false;
+      const answer = await askPassphrase();
+      // Another computer changed what this choice was about. Show that before applying anything.
+      if (answer === "changed") throw Object.assign(new Error(), { status: 409 });
+      return answer === "confirmed" ? action() : false;
     }
   }
 

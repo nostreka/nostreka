@@ -428,7 +428,7 @@ test("a new thread for another Space needs that Space until its message leaves",
 test("a thread in a closed Space takes no message once the grant to Tet ends", { timeout: 10_000 }, async t => {
   let holdNav = false;
   const { portal, routes, tet, nav, sent, open, call, refresh, known } = await placedPage(t, { ids: ["thread", "open", "closed", "lost"],
-    home: () => holdNav ? new Promise(() => {}) : nav, move() { throw Object.assign(new Error("This source is unavailable here."), { status: 404 }); } });
+    home: () => holdNav ? new Promise(() => {}) : undefined, move() { throw Object.assign(new Error("This source is unavailable here."), { status: 404 }); } });
   await known(true);
   const lost = await open("lost");
   // The home did not find this one and has not said yet where it is.
@@ -464,7 +464,7 @@ test("a closed Space counts whichever of two homes loses its grant last", { time
   for (const order of [[0, 1], [1, 0]]) {
     const other = Promise.withResolvers();
     const { portal, routes, tet, nav, sent, open, call, refresh, known } = await placedPage(t, { home(host) {
-      if (host !== "other") return nav;
+      if (host !== "other") return;
       other.resolve();
       return { ...nav, assignments: [] };
     } });
@@ -485,6 +485,31 @@ test("a closed Space counts whichever of two homes loses its grant last", { time
     assert.deepEqual(sent, [["send", "open", false]]);
     assert.equal(portal.navigation().home, false);
   }
+});
+
+// Catches an older home's move into an open Space outliving what a later home said.
+test("a closed Space counts although an earlier home had moved the thread to an open one", { timeout: 10_000 }, async t => {
+  let holdNav = false;
+  const { portal, routes, tet, nav, sent, open, call, refresh, known } = await placedPage(t, { home: host => host === "other" ?
+    { ...nav, assignments: [{ ref: { environmentId: "env", threadId: "thread" }, spaceId: "closed" }] } : holdNav ? new Promise(() => {}) : undefined });
+  await known(true);
+  const id = await open("thread");
+  // The grant ends before the home lists its own move.
+  holdNav = true;
+  for (const method of ["previewMove", "move"]) await portal.post("call", { id, method, params: { spaceId: "open" } });
+  const grant = async (home, is) => {
+    if (is) routes.push(home);
+    else routes.splice(routes.indexOf(home), 1);
+    refresh();
+    await known(is);
+  };
+  const other = { ...tet, id: "grant-other", host: "other" };
+  await grant(tet, false);
+  await grant(other, true);
+  await call(await open("thread"));
+  assert.deepEqual(sent, [["send", "thread", true]]);
+  await grant(other, false);
+  for (const method of ["prepareSend", "send"]) await assert.rejects(call(await open("thread"), method), { status: 503 }, method);
 });
 
 test("a page that never had Tet sends and forks", { timeout: 10_000 }, async t => {

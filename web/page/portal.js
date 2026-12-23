@@ -28,8 +28,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   const revokedStorage = new Map();
   const controller = new AbortController();
   const { signal } = controller;
-  // What each home knew when its grant ended, the latest first. They decide for their threads until a home is back.
-  let formerHomes = [];
+  // What each home knew when its grant ended. They decide for their threads until a home is back.
+  const formerHomes = new Map();
   let client, names, trusted, saved, opening, timer, waitForHome, slow, control, watching, dirty;
   let attached = Promise.withResolvers(), tick = Date.now();
   const waiting = [];
@@ -49,7 +49,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const previous = [...hosts.values()];
     hosts.clear();
     revokedStorage.clear();
-    formerHomes = [];
+    formerHomes.clear();
     views.clear();
     browsers = new Map();
     browser?.close();
@@ -184,7 +184,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const assignment = home => home.known?.assignments.find(({ ref }) => threadKey(ref) === key);
     // A home that placed the thread knows more than one that merely lists it.
     const placing = home => !!assignment(home) || !!home.placed?.has(key);
-    for (const home of [...homes].sort((a, b) => placing(b) - placing(a))) {
+    for (const home of homes.sort((a, b) => placing(b) - placing(a))) {
       const { known, placed } = home, assigned = assignment(home);
       const id = assigned ? assigned.spaceId : placed?.get(key) ?? known?.threads.find(row => threadKey(row) === key)?.spaceId;
       const space = id && (known?.spaces.find(space => space.id === id) ?? (id === "personal" && { id }));
@@ -195,14 +195,14 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   // Without the home, a message goes only to Personal or an open Space, and a fork only to Personal.
   // A home that is still connecting gets a moment to say where the thread is.
   async function requireSpace(view, fork, signal) {
+    const closed = space => !space || (space.id !== "personal" && (fork || !space.open));
     function blocked() {
       const [home, other] = grants("tet");
       if (home && !other && home.request && home.nav?.home) return false;
-      const last = lastSpace(view, home ? undefined : formerHomes);
-      // Without any home there are no Spaces, unless one had this thread before its grant ended.
-      if (!home && last === undefined) return false;
-      const space = last === undefined ? view.space : last;
-      return !space || (space.id !== "personal" && (fork || !space.open));
+      // Without any home there are no Spaces, unless one had this thread before its grant ended. If several did, the strictest counts.
+      if (!home) return [...formerHomes.values()].map(former => lastSpace(view, [former])).some(space => space !== undefined && closed(space));
+      const last = lastSpace(view);
+      return closed(last === undefined ? view.space : last);
     }
     for (const until = Date.now() + 5000; blocked() && Date.now() < until &&
         grants("tet").some(home => home.request && !home.nav?.home);) {
@@ -1115,9 +1115,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       navigation();
       const { known, moves, placed } = host;
       // Only where threads were, not what they were called.
-      if (known) formerHomes = [{ host: host.route.host, moves, placed, known: { spaces: known.spaces, assignments: known.assignments,
-        threads: known.threads.map(({ environmentId, threadId, spaceId }) => ({ environmentId, threadId, spaceId })) } },
-        ...formerHomes.filter(home => home.host !== host.route.host)];
+      if (known) formerHomes.set(host.route.host, { moves, placed, known: { spaces: known.spaces, assignments: known.assignments,
+        threads: known.threads.map(({ environmentId, threadId, spaceId }) => ({ environmentId, threadId, spaceId })) } });
     }
     hosts.delete(host.route.id);
     if (host.route.service === "storage") {

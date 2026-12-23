@@ -146,7 +146,8 @@ async function fleet(t, services = ["host"], peers = []) {
         }
         for (const grant of grants.filter(r => r.service === "manage")) {
           const device = devices.find(d => d.id === grant.device);
-          if (!here.manager || !device || device.operator || device.session || body.session || grant.tetRouteId ||
+          if (!here.manager || !device || device.operator ||
+              (!!(device.session || body.session) !== (grant.sessionManage === 1)) || grant.tetRouteId ||
               !devices.some(d => d.id === grant.host && d.operator && d.services.some(s => s === "host" || s === "tet"))) {
             return new Response(null, { status: 403 });
           }
@@ -192,7 +193,7 @@ async function fleet(t, services = ["host"], peers = []) {
   function grant(side) {
     return { ...route, box: route[side + "Box"], issuer: owner.id, sender: owner.credentials().publicKey, mode: "control" };
   }
-  return { origin, owner, host, phrase, devices, grant, pins, routes, get route() { return route; },
+  return { origin, owner, host, phrase, devices, grant, pins, routes, info, get route() { return route; },
     get box() { return box; }, setBox(next) { box = next; } };
 }
 
@@ -492,6 +493,52 @@ test("enrollment waits for a verified content host in the roster", async t => {
   await assert.rejects(tab.allowFleet({ recipient: tab.id, web: true }), { code: "no-fleet-host" });
   assert.equal((await tab.status()).status, "pending");
   assert.equal(setup.box, box);
+});
+
+// Neither a saved tab nor a directory refresh may acquire a new management grant or extend the sign-in deadline.
+test("web unlock pins management to this recipient and answers challenges only until the original deadline", async t => {
+  const { origin, host, owner, phrase, info } = await fleet(t);
+  const client = await Connect.begin(origin, "Web");
+  await client.unlockFleet(phrase);
+  await client.allowFleet({ recipient: client.id, web: true });
+  const legacy = client.webProfile();
+  assert.ok(!legacy.hosts[0].manage);
+  info.sessionManage = 1;
+  const signal = new AbortController().signal;
+  const started = Date.now();
+  const grants = await client.confirmWeb(phrase, signal);
+  const grant = grants.find(r => r.service === "manage");
+  assert.ok(grant.web && grant.session && grant.sessionManage === 1 && grant.host === host.id);
+  const challenge = crypto.randomUUID();
+  const proof = await client.managementProof(grant, challenge);
+  const { until } = await host.unwrap({ sender: owner.credentials().publicKey, box: proof },
+    `fleet/1/critical/${grant.id}/${host.id}/${client.id}/manage/${challenge}`);
+  assert.ok(until >= started + 1800000 && until <= Date.now() + 1800000);
+  const saved = client.webProfile();
+  assert.ok(saved.credentials.publicKey === legacy.credentials.publicKey && saved.hosts[0].manage === grant.id);
+  assert.ok(!JSON.stringify(saved).includes(owner.credentials().privateKey));
+  const previous = await Connect.restore(legacy.credentials);
+  const status = await previous.resumeWeb(legacy.hosts);
+  assert.deepEqual((await previous.routes(status)).map(r => r.service), ["host"]);
+  const restored = await Connect.restore(saved.credentials);
+  await restored.resumeWeb(saved.hosts);
+  assert.ok((await restored.routes(status)).some(r => r.id === grant.id));
+  await assert.rejects(restored.managementProof(grant, challenge), { code: "passphrase" });
+  await owner.unlockFleet(phrase);
+  const second = await Connect.begin(origin, "Second", undefined, { operator: true, services: ["host"] });
+  await owner.addFleetHost({ id: second.id, name: "Second", services: ["host"] });
+  const refreshed = await previous.confirmWeb(phrase, signal);
+  assert.ok(refreshed.some(r => r.host === second.id && r.service === "manage"));
+  const stale = await restored.routes(await restored.status(signal, { sessionManage: 1 }));
+  assert.ok(stale.length === 2 && stale.every(r => r.host === host.id));
+  previous.lock();
+  await assert.rejects(restored.confirmWeb("wrong", signal));
+  assert.ok(restored.unlocked && !restored.authorized);
+  t.mock.method(Date, "now", () => until);
+  await assert.rejects(client.managementProof(grant, challenge), { code: "passphrase" });
+  assert.ok((await client.routes(status)).some(r => r.id === grant.id));
+  client.lock();
+  assert.deepEqual(await client.routes(status), []);
 });
 
 // A relay must not relabel an owner-sealed session as a desktop grant, swap recipients or supply the web flag.

@@ -41,6 +41,10 @@ const itemsOf = (group, id) => {
 // General
 register("nostrekaDefaultBrowser", [{ id: "isNotDefaultPane", l10nId: "nostreka-make-default", control: "moz-box-button" }]);
 itemsOf("startupHome").push(row("nostrekaContinue", "zen.workspaces.continue-where-left-off"));
+// Firefox names its own home page here.
+for (const { options = [] } of itemsOf("homepage")) {
+  for (const option of options) if (option.l10nId === "home-mode-choice-default-fx") option.l10nId = "nostreka-home-default";
+}
 itemsOf("translations").unshift(row("nostrekaTranslate", "browser.translations.enable"));
 Preferences.addSetting({
   id: "nostrekaImport",

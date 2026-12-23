@@ -141,7 +141,7 @@ moz-fieldset.nostreka-rows > setting-control:last-child > :is(moz-box-button, mo
 }
 :scope:not(dialog) { container-type: inline-size; margin-bottom: 40px; }
 * { box-sizing: border-box; min-width: 0; }
-[hidden], p:empty, ul:empty, .actions:empty { display: none !important; }
+[hidden], :is(p, small, ul):empty, .actions:empty { display: none !important; }
 .row, .actions, .choice, #servers label, #servers li, #providerList li, .guidance-check {
   display: flex;
   align-items: center;

@@ -41,11 +41,11 @@ Install via [Homebrew](homebrew/README.md) (signed and notarized `Nostreka.app`)
 brew install --cask nostreka/tap/nostreka
 ```
 
-Or download the `.dmg` from [Browser · v0.1.0-alpha.33](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.33).
+Or download the `.dmg` from [Browser · v0.1.0-alpha.34](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.34).
 
 ### Linux (x86-64)
 
-Download the standalone `.tar.gz` from [Browser · v0.1.0-alpha.33](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.33) into a writable directory (updates apply automatically via [signed updates](updates/README.md)), or install `nostreka-bin` on Arch Linux from the [signed pacman repository](arch/README.md).
+Download the standalone `.tar.gz` from [Browser · v0.1.0-alpha.34](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.34) into a writable directory (updates apply automatically via [signed updates](updates/README.md)), or install `nostreka-bin` on Arch Linux from the [signed pacman repository](arch/README.md).
 
 ### Headless or additional hosts
 
@@ -67,6 +67,7 @@ Add `-s -- setup` to register a background service (`systemd --user` on Linux or
 Useful shortcuts:
 
 - <kbd>Ctrl</kbd>+<kbd>K</kbd> / <kbd>⌘</kbd>+<kbd>K</kbd> — search conversation titles and messages.
+- <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>↓</kbd> / <kbd>⌥</kbd>+<kbd>⇧</kbd>+<kbd>↓</kbd> — open the next thread that waits for you. Press it again for the one after.
 - **Threads** (or `?` beside it) — jump to **Waiting for you** for pending approvals, questions and tasks across Spaces.
 - **☰ → Tools** (or <kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>⌘</kbd>+<kbd>L</kbd> → `tools`) — open browser developer tools.
 - **Preview** — inspect versioned HTML results or images beside the thread and mark changes inline.
@@ -84,8 +85,8 @@ Useful shortcuts:
 ## Documentation, verification and upgrading
 
 - **Full guides:** [Conversation hosts & Tet (`HOST.md`)](HOST.md) · [Sync & Fleet (`connect/README.md`)](connect/README.md) · [Build from source (`BUILDING.md`)](BUILDING.md) · [macOS build (`BUILDING-macOS.md`)](BUILDING-macOS.md) · [Releasing (`RELEASING.md`)](RELEASING.md)
-- **Current releases:** [Browser `v0.1.0-alpha.33`](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.33) installs [Nostreka AI `ai-v0.1.0-alpha.76`](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.76) (build 1045, including [Seszat 1.2.47](https://github.com/nostreka/seszat/releases/tag/v1.2.47)). Nostreka AI updates separately and can keep running while the browser restarts.
-- **Checksums and sources:** Every release publishes `SHA256SUMS`, per-file `.sha256` sidecars (`sha256sum -c FILE.sha256` on Linux, `shasum -a 256 -c FILE.sha256` on macOS) and matching source archives, including the [0.1a33 browser source](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.33/nostreka-ffa9cde88a2b9f22599c35a63e0360ebd524f399-source.tar). See [BUILDING.md#distribution](BUILDING.md#distribution) and [earlier browser sources](BUILDING.md#earlier-browser-sources).
+- **Current releases:** [Browser `v0.1.0-alpha.34`](https://github.com/nostreka/nostreka/releases/tag/v0.1.0-alpha.34) installs [Nostreka AI `ai-v0.1.0-alpha.76`](https://github.com/nostreka/nostreka/releases/tag/ai-v0.1.0-alpha.76) (build 1045, including [Seszat 1.2.47](https://github.com/nostreka/seszat/releases/tag/v1.2.47)). Nostreka AI updates separately and can keep running while the browser restarts.
+- **Checksums and sources:** Every release publishes `SHA256SUMS`, per-file `.sha256` sidecars (`sha256sum -c FILE.sha256` on Linux, `shasum -a 256 -c FILE.sha256` on macOS) and matching source archives, including the [0.1a34 browser source](https://github.com/nostreka/nostreka/releases/download/v0.1.0-alpha.34/nostreka-ffa9cde88a2b9f22599c35a63e0360ebd524f399-source.tar). See [BUILDING.md#distribution](BUILDING.md#distribution) and [earlier browser sources](BUILDING.md#earlier-browser-sources).
 - **Upgrading from earlier alphas:** If you run AI `0.1a5` or `0.1a6`, [upgrade the local host once from the terminal](HOST.md#keep-an-existing-installation) before enabling local conversations. Portal operators should [update operators before enabling the new web client](https://github.com/nostreka/connect/blob/v0.2.3/README.md#upgrade-from-022). If you run Tet, [check the Codex CLI version and profile requirements](HOST.md#tet-as-a-personal-assistant) before upgrading.
 
 ## Credits and license

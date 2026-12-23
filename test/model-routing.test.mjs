@@ -692,3 +692,40 @@ test("Tet seeds work-host model baselines automatically and surfaces new work-ho
   assert.equal(merged[0].availableAt, "2026-12-20T09:00:00Z");
   assert.equal(merged[0].headroom, 0.2);
 });
+
+// A lost acknowledgement must not duplicate a retry or clear a draft typed after the original prompt.
+test("retry reuses the same command and message after a lost acknowledgement", async t => {
+  const { workspace } = await import("../build/seszat/client/workspace.mjs");
+  const modelSelection = { instanceId: "local-codex", model: "astra-6.3" };
+  const thread = { id: "thread", modelSelection };
+  const ref = { source: "seszat", environmentId: "host", threadId: thread.id };
+  const config = { providers: [codexProvider], environment: { capabilities: {} },
+    settings: { defaultRuntimeMode: "auto", providerInstances: { "local-codex": { driver: "codex", enabled: true } }, projectSettingsOverrides: {} } };
+  const sent = [], writes = [];
+  const client = { getConfig: async () => config, threads: {
+    get: async () => ({ thread, runs: [] }),
+    send(_, message) {
+      sent.push(message);
+      if (sent.length === 1) throw new Error("Lost acknowledgement");
+    },
+  } };
+  const host = { environmentId: "host", ready: true, config, projects: [], client, threads: new Map([[thread.id, thread]]) };
+  let update;
+  const app = workspace({ hosts: new Map([["host", host]]), emit() {}, native(method) { writes.push(method); },
+    followThread(_, threadId, focus, handle) {
+      update = handle;
+      return { threadId, stop() {}, projection: () => ({ thread }) };
+    } });
+  t.after(() => app.dispose());
+  await app.open({ id: "view", environmentId: "host", threadId: thread.id });
+  update({ modelSelection, messages: [{ ref, id: "original", retryRunId: "run", text: "Again" }] });
+  const retry = () => app.call("view", "retryMessage", { messageId: "original", runId: "run" });
+  await assert.rejects(retry(), /Lost acknowledgement/);
+  await retry();
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].text, "Again");
+  assert.notEqual(sent[0].messageId, "original");
+  assert.equal(sent[0].messageId, sent[1].messageId);
+  assert.equal(sent[0].commandId, sent[1].commandId);
+  assert.ok(!writes.includes("checkpoint") && !writes.includes("ack"));
+});

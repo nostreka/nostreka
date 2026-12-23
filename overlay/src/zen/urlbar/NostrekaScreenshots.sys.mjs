@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { BrowserUtils } from "resource://gre/modules/BrowserUtils.sys.mjs";
+import { shortcutTooltip } from "./NostrekaShortcuts.sys.mjs";
 import { ScreenshotsUtils } from "moz-src:///browser/components/screenshots/ScreenshotsUtils.sys.mjs";
 
 export function installScreenshots(win, locale, targetsFor) {
@@ -48,7 +49,8 @@ export function installScreenshots(win, locale, targetsFor) {
   command.addEventListener("command", start);
   native.after(command);
   doc.getElementById("key_screenshot")?.setAttribute("command", command.id);
-  const trigger = button(label + (mac ? " · ⌘⇧S" : " · Ctrl+Shift+S"), start, "", "screenshot", true);
+  const trigger = button(label, start, "", "screenshot", true);
+  shortcutTooltip(trigger, "key_screenshot", label);
   trigger.id = "nostreka-screenshot-button";
   trigger.setAttribute("skipintoolbarset", "true");
   trigger.addEventListener("mousedown", e => { e.preventDefault(); e.stopPropagation(); });

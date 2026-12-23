@@ -74,7 +74,7 @@ function isCaretOnVisualEdge(editor, edge) {
 }
 
 export function ComposerPromptEditorTiptap({ ref, text, cursor, placeholder, readOnly, submit, edit,
-  add, files, offline, suggestion, history, ariaLabel, commands }) {
+  add, files, offline, suggestion, history, ariaLabel, commands, onCommands }) {
   const [dismissed, setDismissed] = useState(null);
   const offered = suggestion && suggestion.runId !== dismissed ? suggestion : null;
   const pasteAsText = useRef(0);
@@ -183,7 +183,7 @@ export function ComposerPromptEditorTiptap({ ref, text, cursor, placeholder, rea
     onBlur() { handlers.current.commandMenu.close(); },
   }));
   const editor = useEditor(options);
-  const commandMenu = useComposerCommandMenu(editor, commands);
+  const commandMenu = useComposerCommandMenu(editor, commands, onCommands);
   handlers.current = { add, files, offline, edit, submit, offered, history, commandMenu };
   useLayoutEffect(() => {
     // Markdown markers are visible only at the caret. Restore by source offsets.

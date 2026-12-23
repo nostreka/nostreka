@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 export const redirectUri = "https://nostreka.com/oauth/callback";
 
-export async function authorize(win, begin, signal, openTab) {
+// With `agent`, the sign-in belongs to a coding agent. It returns to that agent's own address, usually a
+// page on the computer it runs on, and the result is the whole address for the agent to finish with.
+export async function authorize(win, begin, signal, openTab, agent = false) {
   const result = await begin();
   signal.throwIfAborted();
   if (!result.authorizationUrl) return result;
   const url = new URL(result.authorizationUrl);
   const state = url.searchParams.get("state");
-  if (!state || !["https:", "http:"].includes(url.protocol) || url.username || url.password)
+  const target = agent ? URL.parse(url.searchParams.get("redirect_uri"))?.href : redirectUri;
+  if ((!state && !agent) || !["https:", "http:"].includes(url.protocol) || url.username || url.password)
     throw new Error("Invalid sign-in URL");
   const browser = win.gBrowser;
   const tab = await openTab(win, url.href);
@@ -18,10 +21,10 @@ export async function authorize(win, begin, signal, openTab) {
   }
   const pending = Promise.withResolvers();
   function callback(uri) {
-    if (!uri?.spec.startsWith(redirectUri + "?")) return false;
+    if (!state || !target || !uri?.spec.startsWith(target + "?")) return false;
     const params = new URL(uri.spec).searchParams;
     if (params.get("state") !== state) return false;
-    pending.resolve({ state, code: params.get("code") ?? undefined, iss: params.get("iss") ?? undefined,
+    pending.resolve(agent ? uri.spec : { state, code: params.get("code") ?? undefined, iss: params.get("iss") ?? undefined,
       error: params.get("error") ?? undefined });
     return true;
   }

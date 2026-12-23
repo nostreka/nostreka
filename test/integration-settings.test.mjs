@@ -36,6 +36,25 @@ test("desktop sign-in intercepts only its own return and detaches both listeners
   assert.equal(intercept, null);
 });
 
+// An agent's sign-in returns to a page on its own computer. Missing it would leave a dead tab, and
+// taking another address or state would hand the agent someone else's code.
+test("an agent's sign-in returns its own redirect address", async t => {
+  let progress;
+  const tab = Object.assign(new EventTarget(), { linkedBrowser: { stop() {} } });
+  const gBrowser = { addTabsProgressListener(value) { progress = value; }, removeTabsProgressListener() {}, removeTab() {} };
+  globalThis.Services = { obs: { addObserver() {}, removeObserver() {} } };
+  t.after(() => { delete globalThis.Services; });
+  const authorizationUrl = "https://example.org/login?state=expected&redirect_uri=" + encodeURIComponent("http://127.0.0.1:1455/callback");
+  const result = authorize({ gBrowser, setTimeout, clearTimeout }, () => ({ authorizationUrl }),
+    AbortSignal.timeout(2000), () => tab, true);
+  await setImmediate();
+  const visit = spec => progress.onLocationChange(tab.linkedBrowser, { isTopLevel: true }, null, { spec });
+  visit("http://127.0.0.1:1456/callback?state=expected&code=wrong");
+  visit("http://127.0.0.1:1455/callback?state=other&code=wrong");
+  visit("http://127.0.0.1:1455/callback?state=expected&code=ok");
+  assert.equal(await result, "http://127.0.0.1:1455/callback?state=expected&code=ok");
+});
+
 async function editor(t) {
   function element(tag) {
     return { tag, children: [], classList: { add() {} }, value: "",

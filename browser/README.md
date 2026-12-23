@@ -111,3 +111,19 @@ dependencies checked by setup and the AI package's Node runtime. It needs
 no compiler, SDK or system Python. Firefox stays at Mozilla. See
 [RELEASING.md](../RELEASING.md#browser-runtime-for-remote-tabs) for the
 release sequence and managed image staging.
+
+## Try a new Firefox
+
+A [daily workflow](../.github/workflows/firefox-release.yml) tries each new
+stable Firefox with the published worker and prepares a branch or a report.
+To try a version yourself, including a beta, name it. This only prints what
+the workflow would open. Dispatching the workflow with a version does the same.
+
+```sh
+node browser/firefox-release.mjs 163.0b7
+```
+
+Besides the qualification tools above, it needs curl, GnuPG, Git 2.49 or later,
+GCC, Make, the libdeflate headers, LZ4 and Pillow, because it also runs the test
+suites from the worker's Remote Tabs revision. The primary Mozilla key is
+pinned by its fingerprint in [firefox-release.mjs](firefox-release.mjs).

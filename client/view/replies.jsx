@@ -3,6 +3,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { QuoteIcon, Reply } from "lucide-react";
 import { isSelectionRectVisible, observeSelectionActions, resolveSelectionToolbarPosition } from "../t3/MessageSelection";
+import { selectedText } from "../t3/ChatMarkdownClipboard";
 import { run, t } from "./ui.js";
 
 export function ReplySelection({ scroll, reply, comment }) {
@@ -37,7 +38,7 @@ export function ReplySelection({ scroll, reply, comment }) {
       if (!source || !viewport.contains(source)) return clear();
       const rect = range.getBoundingClientRect();
       const bounds = viewport.getBoundingClientRect();
-      const text = native.toString().trim();
+      const text = selectedText(native).trim();
       if (!text || !isSelectionRectVisible(rect, [bounds])) return clear();
       const code = file && source.querySelector(":scope > pre");
       let line;

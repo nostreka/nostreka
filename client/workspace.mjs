@@ -651,6 +651,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     if (live.modelLocked && host?.config) live.model = modelLabel(host.config, modelSelection);
     const owner = ownsConversation(v, host);
     const current = owner && host.threads.get(v.ref.threadId);
+    v.lastPullRequests = current?.pullRequests;
     v.lastTabs = host?.threads.get(v.ref?.threadId)?.tabs;
     // A Tet grant names the jobs. Only an independent work-host session
     // supplies their live pages and opens the viewer.
@@ -681,6 +682,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
     const chosen = choiceFor(v, host);
     return {
       ...live, ...v.panel, inspectable: inspectable || connectedTab, workLog: inspectable ? live.workLog : undefined, canFork: owner,
+      pullRequests: v.mode === "thread" && !v.threadTab ? current?.pullRequests : undefined,
       threadTabs, threadTab: v.threadTab, parentThreadId: v.parentThreadId, nativeTabs: !!native, jobThreads: jobThreads || undefined,
       readRevision: threadRead(v)?.revision,
       matters,
@@ -1237,7 +1239,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
       if (!updates || !host.ready || removed.length || updates.some(row => row.parentId === v.ref?.threadId))
         void readChildApprovals(v, host);
       if (!updates || !host.ready || removed.length || (v.mode !== "spaces" && !updates.length) ||
-          updates.some(row => row.id === v.ref?.threadId && row.tabs !== v.lastTabs) ||
+          updates.some(row => row.id === v.ref?.threadId && (row.tabs !== v.lastTabs || row.pullRequests !== v.lastPullRequests)) ||
           v.lastSuggestion !== v.stream?.promptSuggestion()) push(v);
     }
     if (!updates || removed.length || updates.some(row => row.settledAt || row.archivedAt ||
@@ -2009,6 +2011,12 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
         await thread().setRuntimeMode(threadId, mode);
         return;
       }
+      case "refreshPullRequests": {
+        const host = online(hosts, v.environmentId);
+        if (v.mode !== "thread" || !ownsConversation(v, host) || params.threadId !== v.ref.threadId ||
+            !host.threads.get(params.threadId)?.pullRequests) fail(403, "Conversation unavailable.");
+        return host.refreshPullRequests(params.threadId, signal, params.manual === true);
+      }
       case "workDetail": {
         const stream = v.stream;
         if (!hasThread(v) || !stream || stream.threadId !== v.ref?.threadId) fail(404, "Work details unavailable.");
@@ -2306,6 +2314,20 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
           v.stream.focus(messageId);
         }
         return;
+      }
+      case "skills": {
+        if (!state(v).commands) fail(403, "Skills are unavailable here.");
+        const host = online(hosts, v.environmentId);
+        const instanceId = (choiceFor(v, host).selection ?? v.live.modelSelection)?.instanceId;
+        const scope = v.ref ? { threadId: v.ref.threadId } : v.projectId ? { projectId: v.projectId } : {};
+        const { skills } = await host.client.rpc(WS_METHODS.toolsList, scope, signal);
+        ensure(v);
+        // The list says which skills this thread has on. Only the provider's own scan says which are for agents alone.
+        const provider = host.config?.providers.find(p => p.instanceId === instanceId);
+        const agentOnly = new Set([provider, ...provider?.workspaceSnapshots ?? []].flatMap(row => row?.skills ?? [])
+          .filter(skill => skill.userInvocable === false).map(skill => skill.name));
+        return skills.filter(skill => skill.enabled && skill.providers.includes(instanceId) && !agentOnly.has(skill.name))
+          .map(({ name, description }) => ({ name, description: description?.slice(0, 300) }));
       }
       case "threadCommand": {
         const { goal, commands } = state(v);

@@ -215,6 +215,12 @@ function serializeNode(node: Node, inTableCell = false): string {
   }
   if (node.nodeType !== Node.ELEMENT_NODE) return "";
   const element = node as Element;
+  // A formula or diagram copies as what the message says, not as the glyphs it is drawn with.
+  const source = element.getAttribute("data-source");
+  if (source !== null) {
+    if (element.tagName === "DIV") return verbatimBlock(source.replace(/\n$/, ""));
+    return protectVerbatim(escapeTablePipes(source, inTableCell));
+  }
   if (element.matches("button.md-link")) {
     const label = serializeChildren(element, inTableCell);
     const href = element.getAttribute("title");
@@ -304,10 +310,36 @@ function tidyMarkdown(markdown: string): string {
     .join("");
 }
 
+/** The selected text, with the source of every formula and diagram it touches. */
+export function selectedText(selection: Selection): string {
+  const range = selection.getRangeAt(0).cloneRange();
+  const formulaAt = (node: Node) => (node instanceof Element ? node : node.parentElement)?.closest("[data-source]");
+  const start = formulaAt(range.startContainer);
+  const end = formulaAt(range.endContainer);
+  if (start) range.setStartBefore(start);
+  if (end) range.setEndAfter(end);
+  const content = range.cloneContents();
+  const drawn = content.querySelectorAll("[data-source]");
+  if (!drawn.length) return selection.toString();
+  for (const node of drawn) node.replaceWith(node.getAttribute("data-source") ?? "");
+  const box = document.createElement("div");
+  box.append(content);
+  // Only a rendered element has line breaks between its paragraphs.
+  box.className = "measure-text";
+  document.body.append(box);
+  const text = box.innerText;
+  box.remove();
+  return text;
+}
+
 export function copyMarkdown(event: ClipboardEvent) {
   const selection = document.getSelection();
   if (event.defaultPrevented || !selection || selection.isCollapsed || selection.rangeCount !== 1 || !event.clipboardData) return;
-  const range = selection.getRangeAt(0);
+  const range = selection.getRangeAt(0).cloneRange();
+  for (const [node, edge] of [[range.startContainer, "setStartBefore"], [range.endContainer, "setEndAfter"]] as const) {
+    const drawn = (node instanceof Element ? node : node.parentElement)?.closest("[data-source]");
+    if (drawn) range[edge](drawn);
+  }
   const ancestor = range.commonAncestorContainer;
   if (!(ancestor instanceof Element) || ancestor.closest("pre, code") ||
       !(event.currentTarget instanceof Element) || !event.currentTarget.contains(ancestor)) return;
@@ -321,6 +353,7 @@ export function copyMarkdown(event: ClipboardEvent) {
   for (const node of container.querySelectorAll("button:not(.md-link), svg, [aria-hidden=true], [data-thread-find-ignore]")) node.remove();
   const text = tidyMarkdown(serializeChildren(container));
   if (!text) return;
+  for (const node of container.querySelectorAll("[data-source]")) node.replaceChildren(node.getAttribute("data-source") ?? "");
   for (const node of container.querySelectorAll("input")) node.remove();
   for (const button of container.querySelectorAll("button.md-link")) {
     const href = button.getAttribute("title") ?? "";

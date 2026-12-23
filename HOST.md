@@ -1,6 +1,6 @@
 # Conversation hosts
 
-Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.48](https://github.com/nostreka/seszat/releases/tag/v1.2.48) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
+Nostreka AI runs agents, Tet or both on a computer. This source tree uses the [Seszat 1.2.51](https://github.com/nostreka/seszat/releases/tag/v1.2.51) engine and SDK. Both roles share one engine when they run together. Projects, threads and files stay on the original computer. A separate Tet home can use other computers for work.
 
 Closing the browser disconnects the client. Jobs can continue on the host. Ordinary browsing needs neither a host nor an AI account.
 
@@ -334,6 +334,16 @@ The encrypted `manage` channel accepts `{ id, method, input }` and replies with 
 - `createProviderInstance` takes a display name and driver (`codex`, `claudeAgent` or `acpRegistry`, with `agentId` for registry agents) and returns `{ instanceId }`. Use `renameProviderInstance`, `listProviderThreads` and `removeProviderInstance` for existing accounts. Default and application-only instances cannot be removed. Registry methods are `server.searchAcpRegistry`, `server.prepareAcpRegistryAgent` and `server.acceptAcpRegistryUrlAuth`.
 - `tools.agentMcpServers` discovers agent configuration. `provider.mcpSignIn.start` and `provider.mcpSignIn.complete` use the thread and provider session from a startup failure.
 - `server.getStorageCleanupReport` and `server.getDatabaseStorage` return the latest snapshots. `server.runStorageCleanup` runs the configured cleanup. Database repair requires separate maintenance access.
+
+### Give agents MCP servers
+
+Open **Settings → MCP & Tools** in the desktop browser and choose a computer. Every coding agent on it gets the servers you add, starting with its next session. A command runs there with your account's access. Tet's own connections are under [Integrations](#personal-integrations).
+
+Paste the JSON from a server's documentation to fill in the form. Nothing is saved or started until you select **Add server**. Values from the JSON are marked secret and can't be read back once saved. Arguments and addresses are stored as plain text. `${NAME}` takes a value from the computer's environment, and agents don't get the server if it isn't set there.
+
+Servers from an agent's own configuration are listed separately. Copying one asks for its secret values again and leaves the file as it is.
+
+A failed start or a missing or expired sign-in shows up after an agent has tried to use the server. Sign in while that conversation's agent session is still open. Each agent keeps its own sign-in.
 
 ### Assign a managed browser
 

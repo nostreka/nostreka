@@ -237,6 +237,7 @@ function forget(tab) {
   tab.removeAttribute("nostreka-tab-attention");
   tab.removeAttribute("nostreka-status");
   tab.removeAttribute("nostreka-offline-host");
+  tab.removeAttribute("nostreka-pr-attention");
   tab.removeAttribute("nostreka-unread");
   tab.removeAttribute("nostreka-pinned");
   tab.removeAttribute("aria-description");
@@ -565,6 +566,7 @@ function mark(tab) {
   tab.toggleAttribute("nostreka-thread", !view.attachmentId && !view.mode);
   tab.toggleAttribute("nostreka-helper", !!(view.threadId && !view.mode && !view.attachmentId &&
     catalog?.hiddenHelpers?.[JSON.stringify([view.environmentId, view.threadId])]));
+  tab.toggleAttribute("nostreka-pr-attention", !view.mode && !view.attachmentId && !!thread?.pullRequests?.some(pr => pr.attention));
   tab.toggleAttribute("nostreka-unread", unread);
   tab.toggleAttribute("nostreka-pinned", !!thread?.pinned && !view.attachmentId);
   if (view.attachmentId) {
@@ -1467,11 +1469,11 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       push(entry, { type: "state", state: await ready(entry) });
       return;
     }
-    case "checkProviders": case "previewFile": case "readThreadResource": case "inspectThread": case "changePermissions": case "editQueued": case "workDetail":
+    case "checkProviders": case "previewFile": case "readThreadResource": case "inspectThread": case "changePermissions": case "editQueued": case "refreshPullRequests": case "workDetail":
     case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
     case "resolveIntegrationAction":
     case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "changeReminder": case "quietHours": case "backgroundSettings": case "tetModel":
-    case "threadCommand": case "limitRecovery":
+    case "threadCommand": case "limitRecovery": case "skills":
     case "stop": case "cancelQueued": case "focusMessage": case "react": case "older": case "watch": case "pause":
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
     case "steerWork": case "stopWork": case "editSpace": case "deleteSpace": case "createSpace":
@@ -2436,6 +2438,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
         shareUnavailable: !!(thread.archivedAt || thread.settledAt),
         closedId: saved?.closedId,
         status: away(owner) ? "offline" : status(thread), unread: thread.unread,
+        prAttention: thread.pullRequests?.some(pr => pr.attention),
         stoppable: !away(owner) && !!(busy(thread) || thread.runningSubagentCount),
         background: thread.workState === "background" &&
           backgroundLabel(thread, spaceId === "personal", /^pl\b/i.test(Services.locale.requestedLocale)),

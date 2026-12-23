@@ -101,7 +101,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
     if (!row) return {};
     const stoppable = busy(row) || !!row.runningSubagentCount;
     const state = row.workState ?? (row.pendingRuntimeRequest ? "waiting" : stoppable ? "running" : "");
-    return { waiting: state === "waiting", running: state === "running", stoppable,
+    return { prAttention: row.pullRequests?.some(pr => pr.attention), waiting: state === "waiting", running: state === "running", stoppable,
       ...(state === "background" && { background: true, lastRunEnded: row.lastRunEnded,
         backgroundDescription: spaceId === "personal" ? row.backgroundDescription : undefined }) };
   }
@@ -463,8 +463,8 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
         }
         return call(method, params);
       case "respond": case "reference": case "stop": case "cancelQueued": case "focusMessage": case "forkThread":
-      case "threadCommand": case "limitRecovery":
-      case "visit": case "older": case "inspectThread": case "changePermissions": case "editQueued": case "workDetail": case "previewFile":
+      case "threadCommand": case "limitRecovery": case "skills":
+      case "visit": case "older": case "inspectThread": case "changePermissions": case "editQueued": case "refreshPullRequests": case "workDetail": case "previewFile":
       case "checkProviders": case "chooseModel": case "curateModels": case "react": case "search": case "library": case "startWork":
       case "resolveGuidanceProposal": case "resolveTask":
       case "spaceStorageBindings": case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":

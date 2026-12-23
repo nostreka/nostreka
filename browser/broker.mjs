@@ -51,7 +51,8 @@ export function browserBroker(worker, manage) {
         session.ready = true;
         return { meta: { protocol: browserProtocol, browser, worker: worker.id, scope: assignment.scope,
           generation, placement: assignment.placement, uploads: worker.hello.uploads === true,
-          ...(owner && worker.hello.describe && { describe: true }) } };
+          ...(owner && worker.hello.describe && { describe: true }),
+          ...(owner && worker.hello.signIn && { signIn: true }) } };
       }
       if (!session.ready) return refused("incompatible");
       if (!owner && (!name(environment) || !name(thread))) return refused("request");
@@ -115,7 +116,7 @@ export function browserBroker(worker, manage) {
           const allowed = owner
             ? ["go", "point", "key", "sync", "attach", "strip", "inspect", "snapshot", "back",
               "forward", "reload", "hover", "leave", "drag", "range", "find", "escape", "edit", "paste", "insert", "wheel",
-              "select", "dialog", "upload"]
+              "select", "dialog", "upload", "login", "passkey"]
             : ["go", "point", "hover", "edit", "insert", "key", "sync", "inspect", "snapshot", "select", "dialog", "wheel", "download", "upload"];
           if (!command || !allowed.includes(command.op)) return refused("request");
           const data = command.op === "upload" && command.step === "data";
@@ -137,7 +138,7 @@ export function browserBroker(worker, manage) {
       }
       if (meta.closed) generations.delete(tab);
       if (["control", "close", "settings", "open", "reopen"].includes(op) || op === "command" && !meta.refused &&
-          (["go", "point", "key", "insert", "select", "dialog"].includes(request.command.op) ||
+          (["go", "point", "key", "insert", "select", "dialog", "login", "passkey"].includes(request.command.op) ||
             request.command.step === "attach")) changed();
       const usable = () => valid() && (!meta.record ||
         generations.get(meta.record.tab) === meta.record.generation);

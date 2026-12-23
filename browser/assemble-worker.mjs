@@ -7,7 +7,7 @@ import { accessSync, constants, copyFileSync, createReadStream, existsSync, mkdi
 import { dirname, join, resolve, sep } from "node:path";
 import { extract } from "./runtime.mjs";
 
-const sources = ["__init__.py", "home.py", "service.py", "browser.py", "changes.js", "dialogs.js", "downloads.js", "picker.js", "uploads.py", "loads.js", "gateway.py", "gecko.py",
+const sources = ["__init__.py", "home.py", "service.py", "browser.py", "changes.js", "dialogs.js", "downloads.js", "picker.js", "passkeys.js", "login.js", "uploads.py", "loads.js", "gateway.py", "gecko.py",
   "host.py", "pixels.py", "protocol.py", "tab.py", "capture.js", "controls.js", "map.js", "text.js"];
 const system = new Set(["ld-linux-x86-64.so.2", "libc.so.6", "libm.so.6", "libmvec.so.1", "libdl.so.2",
   "librt.so.1", "libpthread.so.0", "libresolv.so.2", "libutil.so.1", "libanl.so.1"]);

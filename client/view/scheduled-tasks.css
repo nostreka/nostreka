@@ -1,0 +1,34 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.scheduled-tasks > [role=status]:not(:empty) { position: sticky; top: 0; z-index: 1; padding: 10px; background: Canvas; border: 1px solid var(--line); border-radius: 8px; }
+.scheduled-task { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding-block: 8px; }
+.scheduled-task + .scheduled-task { border-top: 1px solid var(--line); }
+.scheduled-tasks .scheduled-task > details { border: 0; padding: 0; }
+.scheduled-task summary { align-items: flex-start; }
+.scheduled-task summary::before { margin-top: 8px; }
+.scheduled-tasks .scheduled-task > input {
+  appearance: none;
+  width: 34px;
+  height: 20px;
+  padding: 3px;
+  margin: 6px 3px 0 0;
+  border: 0;
+  border-radius: 12px;
+  background: light-dark(#596276, #b0b7c5);
+  cursor: pointer;
+}
+.scheduled-task > input::before { content: ""; display: block; width: 14px; height: 14px; border-radius: 50%; background: white; }
+.scheduled-tasks .scheduled-task > input:checked { background: #245aea; }
+.scheduled-task > input:checked::before { transform: translateX(14px); }
+@media (forced-colors: active) {
+  .scheduled-tasks .scheduled-task > input { appearance: auto; }
+  .scheduled-task > input::before { display: none; }
+}
+.scheduled-task .scheduled-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scheduled-task details[open] .scheduled-line { display: none; }
+.scheduled-task .warning { color: var(--danger); }
+.scheduled-prompt { white-space: pre-wrap; max-height: 40dvh; overflow-y: auto; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.scheduled-task p { margin: 0; white-space: pre-wrap; }
+.scheduled-task legend { padding: 0 0 5px; }
+.scheduled-task form label > .integration-row input { flex: 1 1 90px; width: auto; }
+.scheduled-task form label > .integration-row select { width: auto; }
+.scheduled-deliveries { display: grid; gap: 3px; }

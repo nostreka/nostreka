@@ -10,6 +10,7 @@ import { pages } from "./pages.mjs";
 import { closeDevServer } from "./dev-server.mjs";
 import { connections } from "./hosts.mjs";
 import { workspace } from "./workspace.mjs";
+import { scheduledTasks } from "./scheduled-tasks.mjs";
 import { checkRoutes, connectedServices } from "./routes.mjs";
 import { localOperator, localOperators } from "./local-route.mjs";
 import { modelRouting, publishRouting, routingCatalog, routingDocument, validateRouting } from "./model-routing.mjs";
@@ -286,6 +287,10 @@ async function command(method, args, transfer) {
       return pool.detach(args.environmentId);
     case "dispatch": return pool.dispatch(args);
     case "resolveIntegrationAction": return app.resolveIntegrationAction(args);
+    case "scheduledTasks": {
+      const { environmentId, ...params } = args;
+      return scheduledTasks(online(pool.hosts, environmentId), params);
+    }
     case "stopListedThread": return app.stopListedThread(args);
     case "wakeHosts": return updateRoutes.wakeHosts();
     case "searchConversations": return app.searchConversations(args, undefined, updateRoutes.searchHost);

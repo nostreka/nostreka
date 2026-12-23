@@ -444,16 +444,27 @@ test("integration confirmations follow their origin and use the home grant", asy
   assert.match(expired.details, /cover\.gate/);
 });
 
+function el(tag, name, ...children) {
+  return { children, setAttribute() {}, append(...items) { children.push(...items); },
+    replaceChildren(...items) { children.splice(0, children.length, ...items); } };
+}
+
+// Firefox system modules have no global ResizeObserver. A mail card must not break the waiting list.
+test("a draft in the waiting list observes its own window", () => {
+  let observed;
+  const win = { ResizeObserver: class { observe(body) { observed = body; } } };
+  const element = (...args) => ({ ...el(...args), ownerDocument: { defaultView: win } });
+  waitingAction({ summary: "Mail · Send", tool: "send_mail", args: { from: [], body: "Preview" },
+    status: "pending", expiresAt: new Date(Date.now() + 60_000).toISOString() }, null, element, en => en, assert.fail, new Set(), assert.fail);
+  assert.deepEqual(observed.children, ["Preview"]);
+});
+
 // A choice button sends its value and decline sends none.
 test("integration answers distinguish No from declining the action", async () => {
   const calls = [];
   const action = { id: "invite", summary: "Calendar · Invite", args: {}, status: "pending",
     expiresAt: new Date(Date.now() + 60_000).toISOString(),
     input: { message: "Notify attendees?", choices: [{ value: true }, { value: false }] } };
-  function el(tag, name, ...children) {
-    return { children, setAttribute() {}, append(...items) { children.push(...items); },
-      replaceChildren(...items) { children.splice(0, children.length, ...items); } };
-  }
   for (const answer of ["No", "Decline"]) {
     const row = waitingAction(action, null, el, en => en, params => {
       calls.push(params);

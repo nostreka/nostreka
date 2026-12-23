@@ -314,6 +314,13 @@
   line-height: 1.5;
 }
 .integration { overflow-wrap: anywhere; }
+.integration .mail-fields { margin: 0; display: grid; gap: 4px; }
+.integration .mail-fields div { display: grid; grid-template-columns: 7em minmax(0, 1fr); gap: 8px; }
+.integration .mail-fields dt { color: var(--muted); }
+.integration .mail-fields dd { margin: 0; white-space: pre-wrap; }
+.integration .mail-body { padding-block: 12px; border-block: 1px solid var(--line); }
+.integration .mail-clipped { max-height: 8lh; overflow: clip; }
+.integration .mail-body button { margin-top: 8px; }
 .integration .question-expiry { flex-basis: 100%; }
 .integration button { min-width: 64px; min-height: 38px; justify-content: center; }
 .matter-heading { text-align: start; font-size: 13px; padding: 0; min-height: 24px; }

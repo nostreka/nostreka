@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useState } from "react";
-import { describeAction } from "./integration.js";
+import { describeAction, draftPreview } from "./integration.js";
 import { request, run, t } from "./ui.js";
 
 export function IntegrationCard({ action, state }) {
@@ -8,7 +8,7 @@ export function IntegrationCard({ action, state }) {
   const [sending, setSending] = useState(false);
   const [expired, setExpired] = useState(false);
   const row = receipt && ["pending", "running"].includes(action.status) ? receipt : action;
-  const { name, title, details, status, label, expiry, result, source, buttons } =
+  const { name, title, details, draft, status, label, expiry, result, source, buttons } =
     describeAction(expired && row.status === "pending" ? { ...row, status: "expired" } : row, t);
   const disabled = sending || state.offline || state.readOnly || state.loading;
   useEffect(() => {
@@ -28,8 +28,20 @@ export function IntegrationCard({ action, state }) {
       <strong className="grow"><bdi>{name}</bdi></strong>
       <span role="status">{label}</span>
     </div>
-    <p dir="auto">{title}</p>
-    <p className="matter-log">{details}</p>
+    {draft ? <>
+      <dl className="mail-fields">
+        {draft.fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd dir="auto">{value}</dd></div>)}
+      </dl>
+      <div className="mail-body" ref={draftPreview} key={row.id}>
+        <p className="mail-clipped" dir="auto">{draft.body}
+          {draft.htmlText && <>{ "\n\n" }<strong>{draft.note}</strong>{"\n"}{draft.htmlText}</>}
+        </p>
+        <button className="secondary">{t("Show all", "Pokaż całość")}</button>
+      </div>
+    </> : <>
+      <p dir="auto">{title}</p>
+      <p className="matter-log">{details}</p>
+    </>}
     {row.input && <div><small>{source}</small><p className="passage" dir="auto">{row.input.message}</p></div>}
     {result && <p dir="auto">{result}</p>}
     {status === "pending" && <div className="row wrap">

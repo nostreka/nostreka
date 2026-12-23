@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { sees } from "./library.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { WS_METHODS } from "@seszat/contracts";
 import { createSeszatClient } from "@seszat/sdk";
@@ -240,8 +241,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
 
   function invalidationDigest(s) {
     const spaces = lib.spaces()
-      .map(({ id, name, archived, seesOthers, visibleToOthers }) =>
-        [id, name, Boolean(archived), Boolean(seesOthers), Boolean(visibleToOthers)])
+      .map(({ id, name, archived, seesOthers, visibleToOthers, parentId }) =>
+        [id, name, Boolean(archived), Boolean(seesOthers), Boolean(visibleToOthers), ...(parentId ? [parentId] : [])])
       .sort((a, b) => a[0].localeCompare(b[0]));
     const activeSpaceIds = spaces.filter(([, , archived]) => !archived).map(([id]) => id);
     if (!activeSpaceIds.includes(s)) activeSpaceIds.push(s);
@@ -1622,8 +1623,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         const spaces = lib.spaces();
         const reader = spaces.find(space => space.id === s && !space.archived);
         const source = spaces.find(space => space.id === action.spaceId);
-        return granted(home) && !!reader && !!source &&
-          (source.id === s || (!!reader.seesOthers && !!source.visibleToOthers));
+        return granted(home) && !!reader && !!source && sees(reader, source);
       };
       if (!action || !allowed()) fail(404, "This action is unavailable here.");
       try {

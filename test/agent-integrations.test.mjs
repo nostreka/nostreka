@@ -158,6 +158,23 @@ test("a turn without the owner bridge environment is refused integrations and ke
   assert.match(documents.content[0].text, /only in the owner's own conversations/);
 });
 
+// Catches a thread that loses the person's integrations when it leaves Personal, or keeps them in a Space that must
+// not see Personal.
+test("a thread in another Space keeps the integrations connected in Personal while its Space sees Personal", { timeout: 20000 }, async t => {
+  const { home, descriptor, connect } = await setup(t);
+  const space = await home.call("createSpace", "personal", { name: "Infrastructure" }, t.signal, true);
+  home.db.prepare("INSERT INTO lib_threads(key,spaceId) VALUES (?,?)")
+    .run(JSON.stringify({ source: "seszat", environmentId: "paired-env", threadId: "thread-owner" }), space.id);
+  const call = await connect({ NTSK_SERVER: descriptor.url, NTSK_AUTH_TOKEN: descriptor.token });
+  const names = async () => parsed(await call("find_integration_tools", {})).tools.map(tool => tool.name);
+  assert.deepEqual(await names(), ["forecast", "open_gate"]);
+  const forecast = { integration: "house", tool: "forecast", args: { city: "Jasionna" } };
+  assert.equal(parsed(await call("call_integration", forecast)).sky, "clear");
+  await home.call("editSpace", "personal", { id: space.id, seesOthers: false }, t.signal, true);
+  assert.deepEqual(await names(), []);
+  assert.equal((await call("call_integration", forecast)).isError, true);
+});
+
 // Catches an agent that cannot tidy Spaces, renames a project only on one side, loses an archived Space's documents
 // or reaches a hidden Space.
 test("an owner turn describes, renames and archives Spaces and still reads the archived ones", { timeout: 20000 }, async t => {
@@ -199,11 +216,11 @@ test("an owner turn describes, renames and archives Spaces and still reads the a
   assert.equal((await call("write_document", { space: "legacy", name: "decisions.md", text: "Kept", baseRevisionId: null })).isError, undefined);
   const about = "Legacy, superseded by studio.";
   assert.deepEqual(await edit({ space: "legacy", name: "old-studio", description: about, archived: true }),
-    { id, name: "old-studio", description: about, archived: true, project: "old-studio" });
+    { id, name: "old-studio", description: about, archived: true, project: "old-studio", space: "Personal" });
   assert.equal(project.name, "old-studio");
   assert.deepEqual((await list()).map(row => row.name), ["Personal"]);
   assert.deepEqual((await list({ includeArchived: true })).find(row => row.id === id), { id, name: "old-studio", description: about,
-    archived: true, project: "old-studio", openTasks: 3, lastTaskActivity: project.stats.last_event_at, repositories: ["git.example/legacy"] });
+    archived: true, project: "old-studio", space: "Personal", openTasks: 3, lastTaskActivity: project.stats.last_event_at, repositories: ["git.example/legacy"] });
   const kept = parsed(await call("read_document", { space: "old-studio", name: "decisions.md" }));
   assert.deepEqual([kept.text, kept.archived], ["Kept", true]);
   assert.match((await call("list_documents", { space: "old-studio" })).content[1].text, /archived/);

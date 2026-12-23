@@ -263,8 +263,9 @@ test("resolveTask maps task UIDs to active project Spaces and masks hidden Space
 
   const hiddenSpaceId = "kata-" + hiddenProject.uid.toLowerCase();
   const catalog = await home.call("catalog", "personal", {}, t.signal);
-  const hiddenSpace = catalog.spaces.find(s => s.id === hiddenSpaceId);
-  await home.call("editSpace", hiddenSpaceId, { ...hiddenSpace, visibleToOthers: false }, t.signal);
+  assert.equal(catalog.spaces.find(s => s.id === hiddenSpaceId).parentId, "personal");
+  const hidden = await home.call("createSpace", "personal", { name: "Secret", visibleToOthers: false }, t.signal);
+  await home.call("editSpace", "personal", { id: hiddenSpaceId, parentId: hidden.id }, t.signal);
 
   const tet = homeGrant({
     homeEnvironmentId: "home-env",

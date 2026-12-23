@@ -28,7 +28,7 @@ function sidebar(restored = new Promise(() => {})) {
   const catalog = { account: "home", threadSpaces: { [key]: "personal" }, assignments: [],
     spaces: [{ id: "personal", name: "Personal", visibleToOthers: true }] };
   const context = { catalog, catalogPending: false, hostFor: id => remotes.get(id), hostRoutes: new Set(["route"]),
-    viewOrigin: "local", sync: {}, browserStopped() {}, browserParent() {}, Services: { locale: { requestedLocale: "en" },
+    viewOrigin: "local", sync: {}, updateNotifications() {}, browserStopped() {}, browserParent() {}, Services: { locale: { requestedLocale: "en" },
       obs: { addObserver() {}, notifyObservers() {} }, prefs: { deleteBranch() {} } }, PathUtils: { join() {} },
     catalogTopic: "", hostsTopic: "", statusTopic: "", guidanceRevokedTopic: "", SessionStore: { promiseAllWindowsRestored: restored,
       setCustomTabValue(tab, key, value) { tab.saved = value; }, getCustomTabValue: tab => tab.saved } };
@@ -135,6 +135,7 @@ test("Tet opens a helper in place and returns without adding or selecting a tab"
   const win = parent.ownerDocument.defaultView;
   const prefs = new Map();
   context.Services.prefs = { getStringPref: (key, fallback) => prefs.get(key) ?? fallback,
+    getBoolPref: (key, fallback) => prefs.get(key) ?? fallback, setBoolPref: (key, value) => prefs.set(key, value),
     setStringPref: (key, value) => prefs.set(key, value), clearUserPref: key => prefs.delete(key) };
   let nextId = 0;
   context.Services.uuid = { generateUUID: () => "{" + ++nextId + "}" };
@@ -191,12 +192,17 @@ test("Tet opens a helper in place and returns without adding or selecting a tab"
   };
   const { helper, state } = await open();
   assert.equal(state.draft.text, "");
+  // A new child inherits Pro, but changing it to Chat must not reset the parent.
+  assert.equal(state.timelineDetails, false);
+  await api.handle(helper, "timelineDetails", { details: true });
   await api.handle(helper, "draft", { text: "for helper" });
   await api.handle(helper, "openThreadTab", { tab: { kind: "agent", childId: "child" } });
   const agent = connect(stack.child, api.bound(stack.child).view);
   const nested = await api.handle(agent, "ready", {});
   assert.equal(nested.parentThreadId, ref.threadId);
   assert.equal(nested.backToTet, false);
+  assert.equal(nested.timelineDetails, true);
+  await api.handle(agent, "timelineDetails", { details: false });
   await api.handle(agent, "openThreadTab", { tab: null });
   assert.equal(stack.child, helper.browser);
   await api.handle(helper, "openTet", {});
@@ -206,7 +212,9 @@ test("Tet opens a helper in place and returns without adding or selecting a tab"
   assert.equal(JSON.parse(tet.view.sealedDraft).text, "for Tet");
   parent.closing = false;
   delete catalog.hiddenHelpers[key];
-  assert.equal((await open()).state.draft.text, "for helper");
+  const reopened = await open();
+  assert.equal(reopened.state.draft.text, "for helper");
+  assert.equal(reopened.state.timelineDetails, true);
   catalog.hiddenHelpers[key] = true;
   const previous = structuredClone(catalog);
   catalog.hiddenHelpers[key] = false;
@@ -221,7 +229,8 @@ test("Tet opens a helper in place and returns without adding or selecting a tab"
   assert.equal(added.draft.text, "for helper");
   assert.equal(added.backToTet, undefined);
   assert.equal(JSON.parse(parent.saved).sealedDraft, chat.view.sealedDraft);
-  assert.deepEqual([...prefs.keys()], ["nostreka.tetDraft.user.host.personal"]);
+  assert.deepEqual([...prefs.keys()], ["nostreka.tetDraft.user.host.personal", "nostreka.timelineDetails.user",
+    "nostreka.timelineDetails.user.host.parent", "nostreka.timelineDetails.user.host.child"]);
   api.release(chat.view);
   api.release(tet.view);
   assert.equal(stack.child, undefined);

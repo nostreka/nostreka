@@ -23,7 +23,7 @@ function start(item) {
   }])) };
 }
 
-export function Pending({ item, state, answers, expanded, show, hide, links, visible, onReply, textOnly, sendLabel }) {
+export function Pending({ item, state, answers, expanded, show, hide, answered, links, visible, onReply, textOnly, sendLabel }) {
   const { questions = [] } = item;
   const card = cards[item.kind];
   const approval = item.kind === "approval";
@@ -81,9 +81,7 @@ export function Pending({ item, state, answers, expanded, show, hide, links, vis
         return;
       }
       await request("respond", { requestId: item.id, threadId: state.threadId, ...params });
-      answers.set(item.id, null);
-      // Stay disabled until the host removes the request, even on a delayed poll.
-      if (panel.current?.isConnected) hide();
+      answered(item.id);
     } catch (reason) {
       busy.current = false;
       setSending(false);
@@ -241,11 +239,14 @@ export function Requests({ ref, state, composer, preview = false, visible, showT
 function RequestList({ ref, requests, scope, drafts, state, composer, preview, visible, showThread, links }) {
   // A reconnect can start with an empty loading snapshot. Only the next live
   // snapshot can tell us whether the same request is still waiting.
-  const [saved] = useState(() => drafts.get(scope) ?? { active: null, answers: new Map() });
+  const [saved] = useState(() => drafts.get(scope) ?? { active: null, answers: new Map(), hidden: new Set(), done: new Set() });
   const [active, setActive] = useState(saved.active);
-  const expanded = !preview && requests.some(r => r.id === active);
+  const [answered, setAnswered] = useState(null);
+  const waiting = r => !saved.hidden.has(r.id) && !saved.done.has(r.id);
+  const expanded = !preview && requests.some(r => r.id === active && waiting(r));
   const entering = useRef(!drafts.has(scope));
   function select(id) {
+    if (id) saved.hidden.delete(id);
     saved.active = id;
     setActive(id);
   }
@@ -254,22 +255,36 @@ function RequestList({ ref, requests, scope, drafts, state, composer, preview, v
     if (state.loading || state.offline) return;
     const ids = new Set(requests.map(r => r.id));
     const { answers } = saved;
-    for (const id of answers.keys()) if (!ids.has(id)) answers.delete(id);
+    for (const id of answers.keys()) if (!ids.has(id)) {
+      answers.delete(id);
+      saved.hidden.delete(id);
+      saved.done.delete(id);
+    }
+    if (answered && ids.has(answered)) {
+      saved.done.add(answered);
+      answers.set(answered, null);
+    }
     const next = requests.find(r => !answers.has(r.id));
     for (const id of ids) if (!answers.has(id)) answers.set(id, null);
     if (ids.size) drafts.set(scope, saved);
     else drafts.delete(scope);
-    if (active && !ids.has(active)) select(null);
-    // Reveal a waiting question once on entry, including after a lazy tab restore.
+    // The host can remove the request before the response reaches this tab.
+    if (active && (!ids.has(active) || saved.done.has(active))) {
+      const first = requests.find(waiting);
+      if (first) select(first.id);
+      else hide();
+      return;
+    }
+    // Reveal a waiting request once on entry, including after a lazy tab restore.
     // Ordinary updates must respect Hide and leave the message draft alone.
     if (visible && entering.current) {
       entering.current = false;
-      const question = requests.find(r => cards[r.kind] || (r.kind === "question" && r.questions?.length));
+      const first = requests.find(waiting);
       // Even an empty editor can be about to receive a digit that chooses an option.
       const reveal = state.mode === "thread" || (state.mode === "tet" && document.activeElement === document.body);
-      if (question && reveal && !state.readOnly && !state.focusId && !document.querySelector("dialog[open]")) {
+      if (first && reveal && !state.readOnly && !state.focusId && !document.querySelector("dialog[open]")) {
         showThread();
-        if (!ids.has(active)) select(question.id);
+        if (!ids.has(active)) select(first.id);
         return;
       }
     }
@@ -277,15 +292,16 @@ function RequestList({ ref, requests, scope, drafts, state, composer, preview, v
     const d = composer?.current?.currentDraft() ?? state.draft;
     if (!d?.text && !d?.files?.length && !d?.reply && !d?.quote && !d?.source && !d?.point &&
         document.activeElement === document.body && !document.querySelector("dialog[open]")) select(next.id);
-  }, [requests, state.loading, state.offline, visible]);
+  }, [requests, state.loading, state.offline, visible, answered]);
   function hide(refocus = true) {
+    if (saved.active && saved.answers.has(saved.active)) saved.hidden.add(saved.active);
     select(null);
-    if (refocus) requestAnimationFrame(() => composer.current?.focus());
+    if (refocus) requestAnimationFrame(() => { if (!saved.active) composer.current?.focus(); });
   }
   useImperativeHandle(ref, () => ({ hide }));
   if (!requests.length) return null;
   return <div className={"request-stack" + (expanded ? " answering" : "")} aria-live="polite">
-    {requests.map(item => <Pending key={item.id} item={item} state={state} answers={saved.answers} links={links} visible={visible}
-      expanded={expanded && active === item.id} show={() => { showThread?.(); select(item.id); }} hide={hide} />)}
+    {requests.map(item => item.id !== answered && !saved.done.has(item.id) && <Pending key={item.id} item={item} state={state} answers={saved.answers} links={links} visible={visible}
+      expanded={expanded && active === item.id} show={() => { showThread?.(); select(item.id); }} hide={hide} answered={setAnswered} />)}
   </div>;
 }

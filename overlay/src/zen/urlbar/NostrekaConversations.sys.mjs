@@ -16,6 +16,8 @@ const icons = {
   chat: "M21 12a9 9 0 0 1-13 8l-5 1 1-5a9 9 0 1 1 17-4Z",
   running: "M12 2v4m0 12v4M2 12h4m12 0h4M5 5l3 3m8 8 3 3M5 19l3-3m8-8 3-3",
   background: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3.2 2",
+  failed: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M15 9l-6 6m0-6 6 6",
+  limit: "M5 19a10 10 0 1 1 14 0M12 13l4-5",
   waiting: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M9 9a3 3 0 1 1 4 3c-1 .4-1 1-1 2m0 3v.1",
 };
 
@@ -196,7 +198,7 @@ export function showUndo(win, undo) {
 }
 
 
-export function installConversations(win, { locale, parentOf, expand, canClearThread, clearThread, hasHome, openSpaces, space, shortcutSpace, spaces, entries, waitingRows, decide, wake, search, similar, create, stop, onError }) {
+export function installConversations(win, { locale, parentOf, expand, canClearThread, clearThread, hasHome, openSpaces, space, shortcutSpace, spaces, entries, sources, waitingRows, decide, wake, search, similar, create, stop, onError }) {
   const doc = win.document;
   const workspaces = win.gZenWorkspaces;
   const area = doc.getElementById("zen-tabbox-wrapper");
@@ -204,8 +206,10 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
   const pl = /^pl\b|-PL$/i.test(locale);
   const title = pl ? "Wątki" : "Threads";
   const compose = pl ? "Nowy wątek" : "New thread";
-  const labels = pl ? { draft: "Szkic", waiting: "Czeka na Ciebie", running: "Pracuje", background: "Czeka w tle", offline: "Offline" } :
-    { draft: "Draft", waiting: "Waiting for you", running: "Working", background: "Waiting in the background", offline: "Offline" };
+  const labels = pl ? { draft: "Szkic", waiting: "Czeka na Ciebie", running: "W toku", background: "W tle",
+    failed: "Nieudane", limit: "Limit osiągnięty", offline: "Offline" } :
+    { draft: "Draft", waiting: "Waiting for you", running: "Working", background: "In the background",
+      failed: "Failed", limit: "Limit reached", offline: "Offline" };
   const path = "http://www.w3.org/2000/svg";
   function element(tag, name, ...children) {
     const node = doc.createElementNS("http://www.w3.org/1999/xhtml", tag);
@@ -501,6 +505,8 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     win.clearTimeout(update);
     update = null;
     shade.hidden = true;
+    waiting = false;
+    waitingButton.setAttribute("aria-pressed", "false");
     selectedActions.clear();
     showChoices(false);
     picking = sharing = undefined;
@@ -730,6 +736,15 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     }
   }
 
+  function emptyNote(query) {
+    const { loading, offline } = sources();
+    if (loading) return pl ? "Wczytuję wątki…" : "Loading threads…";
+    if (query) return !waiting ? (pl ? "Brak wątków" : "No threads") :
+      pl ? "Brak wyników wśród czekających na Ciebie" : "No matches in Waiting for you";
+    const note = waiting ? (pl ? "Nic na Ciebie nie czeka" : "Nothing is waiting for you") : (pl ? "Brak wątków" : "No threads");
+    return note + (offline.length ? ". Offline: " + offline.join(", ") : "");
+  }
+
   function draw() {
     const query = normalized(input.value.trim());
     formats ??= {
@@ -741,8 +756,10 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     const items = doc.createDocumentFragment();
     const pointed = list.querySelector(".pointed")?.dataset.key;
     const focused = list.contains(doc.activeElement) && doc.activeElement.dataset.key;
-    let day, count = 0;
+    let day, count = 0, found = false;
     for (const { row, hit, key, draft, ref } of matches(query)) {
+      // Tet is always listed, so without a query it does not count as a thread.
+      found ||= !row.tet || !!query || waiting;
       if (++count > limit) {
         const more = element("button", "sheet-more", pl ? "Pokaż więcej" : "Show more");
         more.onclick = () => { limit += 80; draw(); list.querySelectorAll(".sheet-row")[limit - 80]?.focus(); };
@@ -754,7 +771,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
         query ? [title, when(row.time)[1]] : !row.time && !row.draft ? [pl ? "Pozostałe" : "Other", ""] : when(row.time);
       if (!(picking && row.tet) && day !== group) items.append(element("h2", "", day = group));
       if (row.private) {
-        const status = labels[row.status] || (pl ? "Zakończono" : "Finished");
+        const status = labels[row.status] || (pl ? "Zakończone" : "Finished");
         const b = element("button", "sheet-row", element("span", "glyph", icon("lock")), status);
         b.setAttribute("aria-label", status);
         b.setAttribute("tooltiptext", pl ? "Otwórz prywatny wątek" : "Open private thread");
@@ -789,7 +806,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
       if (!sharing && row.prAttention) line.append(element("span", "prefix waiting", "PR !"));
       if (!hit && row.unread) {
         const dot = element("span", "unread");
-        dot.setAttribute("aria-label", pl ? "Nowa wiadomość" : "Unread message");
+        dot.setAttribute("aria-label", pl ? "Nieprzeczytane" : "Unread");
         if (row.status === "background") glyph.append(dot);
         else line.prepend(dot);
         heading.classList.add("unread-title");
@@ -805,7 +822,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
         const source = [prefix, row.source].filter(Boolean).join(" · ");
         excerpt.prepend(element("span", "prefix", source + (sample.textContent ? " · " : "")));
       } else if (!hit && labels[state]) excerpt.prepend(element("span", "prefix " + state, labels[state]));
-      if (!row.tet) glyph.append(icon(["waiting", "running", "background"].includes(row.status) ? row.status : "chat"));
+      if (!row.tet) glyph.append(icon(["waiting", "running", "background", "failed", "limit"].includes(row.status) ? row.status : "chat"));
       const b = element("button", "sheet-row", glyph, element("span", "words", line, excerpt));
       b.type = "button";
       b.disabled = !!unavailable;
@@ -830,7 +847,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
         ? (pl ? `Nie udało się przeszukać: ${results.missed.join(", ")}.` : `Couldn’t search ${results.missed.join(", ")}.`)
         : (pl ? "Część historii jest niedostępna." : "Some history is unavailable.")) :
       results?.truncated ? (pl ? "Pokazuję pierwsze 50 wyników." : "Showing the first 50 results.") :
-      !count ? (pl ? "Brak wątków" : "No threads") : "";
+      !found ? emptyNote(query) : "";
     if (note) items.append(element("p", "sheet-note", note));
     announcement.textContent = note || (query ? (pl ? "Wyniki" : "Results") + " " + Math.min(limit, count) : "");
     const top = list.scrollTop;

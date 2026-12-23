@@ -92,6 +92,8 @@ export let hostRoutes;
 export let viewOrigin = "";
 export let catalog;
 export let catalogPending = false;
+// The home did not answer while its first catalog was awaited.
+export let homeOffline = false;
 const credentials = new WeakMap();
 export let selectedHome;
 let verified;
@@ -661,10 +663,11 @@ function receive(frame) {
       break;
     case "catalogPending":
       catalogPending = true;
+      homeOffline = false;
       catalogChanged();
       break;
     case "catalog": {
-      catalogPending = false;
+      catalogPending = homeOffline = false;
       const previous = catalog;
       cancelOffline(previous);
       catalog = frame.catalog;
@@ -673,6 +676,7 @@ function receive(frame) {
       break;
     }
     case "homeOffline":
+      homeOffline = true;
       if (catalog?.available) deferOffline(catalog);
       if (catalog) catalog.available = false;
       catalogChanged();

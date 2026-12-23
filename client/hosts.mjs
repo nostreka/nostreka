@@ -10,6 +10,7 @@ import { linkedRequests, pullRequest } from "./pull-requests.mjs";
 import { browserTabs, serveTabs } from "./browser.mjs";
 import { threadTabs } from "./thread-tabs.mjs";
 import { deviceScreenshot, openMedia } from "../shared/media.mjs";
+import { threadNotices } from "./notices.mjs";
 import { bindThreadReads, readResource } from "./thread-read.mjs";
 import { backgroundCommands } from "./background-commands.mjs";
 import { answerText } from "./transcript.mjs";
@@ -122,8 +123,11 @@ function summary(thread, host, workState) {
   // The compact shell omits message bodies. A visit, title edit or settlement
   // also updates the thread, so updatedAt is not evidence of a new reply.
   const message = time(latestVisibleMessage?.updatedAt);
-  const reply = Math.max(latestVisibleMessage?.role === "assistant" ? message : 0, time(thread.latestRunCompletedAt));
-  const last = Math.max(message, reply, time(thread.latestUserAuthoredMessageAt));
+  const ended = time(thread.latestRunCompletedAt);
+  const reply = Math.max(latestVisibleMessage?.role === "assistant" ? message : 0, ended);
+  // A new run clears the end of the previous one, so it counts from its own request and start.
+  const last = Math.max(message, reply, time(thread.latestUserAuthoredMessageAt),
+    time(thread.latestRunRequestedAt), time(thread.latestRunStartedAt));
   const child = !thread.deletedAt && !thread.delegatedFrom && !thread.lineage?.sideChat &&
     !thread.lineage?.workflowStep && thread.lineage?.relationshipToParent === "subagent";
   const personal = personalState(host, thread);
@@ -155,6 +159,8 @@ function summary(thread, host, workState) {
       ...(approval && { approval: pendingRuntimeRequest.id + ":" + time(updatedAt) }),
       status: thread.activityRunStatus || thread.latestRunStatus || thread.status }),
     runningSubagentCount, unread: reply > time(personal?.lastVisitedAt),
+    ...(thread.status === "failed" && ended > time(personal?.lastVisitedAt) &&
+      { outcome: thread.lastErrorClass === "usage_limit" ? "limit" : "failed" }),
     pendingRuntimeRequest: !!pendingRuntimeRequest,
     workState,
     ...(tasks.length && { holdsCompletion: tasks.some(holdsCompletion), hasPendingAgents: tasks.some(t => t.kind === "subagent") }),
@@ -304,6 +310,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
           if (early) {
             host.threads = merged;
             host.threadTabs.refresh([]);
+            host.notices.refresh(current.threads, []);
             emit("snapshot", { environmentId, threads: [...merged.values()], projects: host.projects });
             changed(host);
           }
@@ -326,6 +333,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
           writeShellCache(key, environmentId, state, archived, authoritative);
           host.threads = merged;
           host.threadTabs.refresh(added);
+          host.notices.refresh(current.threads, added);
           host.tabs?.refresh();
           if (!early) emit("snapshot", { environmentId, threads: [...merged.values()], projects: host.projects });
           else if (added.length) emit("delta", { environmentId, threads: added, removed: [], projects: host.projects });
@@ -382,6 +390,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
           if (previous.projects !== current.projects) host.projects = projects(current.projects);
           if (updates.length || removed.length || previous.projects !== current.projects) {
             host.threadTabs.refresh(updates);
+            host.notices.refresh(current.threads, updates);
             host.tabs?.refresh();
             emit("delta", { environmentId, threads: updates, removed, projects: host.projects });
             changed(host, updates, removed);
@@ -428,10 +437,12 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
       host.openMedia = spec.openMedia ?? ((input, signal) => openMedia(spec, input, signal));
       host.deviceScreenshot = spec.deviceScreenshot ?? ((input, signal) => deviceScreenshot(spec, input, signal));
       host.mediaAllowed = spec.readAllowed;
-      host.threadTabs = threadTabs(host, threads => {
+      const update = threads => {
         emit("delta", { environmentId, threads, removed: [], projects: host.projects });
         changed(host, threads);
-      });
+      };
+      host.threadTabs = threadTabs(host, update);
+      host.notices = threadNotices(host, update);
       host.canReact = !!capabilities.threadReactions && typeof host.client.threads.react === "function";
       if (browserProof && spec.personalHome) {
         let direct;

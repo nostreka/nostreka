@@ -273,3 +273,43 @@ test("shell cache never publishes before confirmation and drops on denial, perso
   await afterDetach.ready;
   assert.equal(afterDetach.inputs[0].afterSequence, undefined);
 });
+
+// Starting a run clears the end of the previous one. Without the new run's own time the thread sank in the list.
+// A failure is marked until the person opens the thread, and a usage limit is not called a failure.
+test("a thread's time never goes back when it starts working, and an unseen failure is marked", { timeout: 3000 }, async t => {
+  const [before, started, ended] = ["2026-12-23T12:49:00Z", "2026-12-23T14:25:00Z", "2026-12-23T14:42:00Z"];
+  const run = fields => ({ id: "a", title: "A", latestUserAuthoredMessageAt: before, latestRunStartedAt: before, status: "completed", ...fields });
+  const states = [
+    run({ latestRunCompletedAt: started }),
+    run({ status: "running", activeRunId: "r2", latestRunRequestedAt: started, latestRunStartedAt: null, latestRunCompletedAt: null }),
+    run({ status: "failed", latestRunStartedAt: started, latestRunCompletedAt: ended }),
+    run({ status: "failed", latestRunStartedAt: started, latestRunCompletedAt: ended, lastErrorClass: "usage_limit" }),
+    run({ status: "failed", latestRunStartedAt: started, latestRunCompletedAt: ended, lastVisitedAt: ended }),
+  ];
+  const rows = [], done = Promise.withResolvers();
+  const client = {
+    threads: { listArchived: async () => ({ threads: [] }) },
+    async *subscribeConfig() {},
+    async *subscribe(tag, input, { signal }) {
+      yield { kind: "snapshot", snapshot: { snapshotSequence: 1, projects: [], threads: [states[0]], archivedThreads: [] } };
+      for (const [i, thread] of states.slice(1).entries()) yield { kind: "thread.updated", location: "active", sequence: i + 2, thread };
+      if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve));
+    },
+  };
+  const pool = connections({ changed() {},
+    openHost(spec, ready) {
+      const current = { ...host, client, close() {} };
+      queueMicrotask(() => ready(current));
+      return current;
+    },
+    emit(type, data) {
+      rows.push(...data.threads ?? []);
+      if (rows.length === states.length) done.resolve();
+    },
+  });
+  t.after(() => pool.detach("env-outcome"));
+  pool.register({ environmentId: "env-outcome", auth: {} });
+  await done.promise;
+  assert.deepEqual(rows.map(row => Date.parse(row.lastMessageAt)), [started, started, ended, ended, ended].map(Date.parse));
+  assert.deepEqual(rows.map(row => row.outcome), [undefined, undefined, "failed", "limit", undefined]);
+});

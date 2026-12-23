@@ -98,6 +98,8 @@ function clip(text, limit) {
 // Control characters other than line breaks never reach the lock screen.
 const clean = text => String(text ?? "").replace(/[\p{Cc}\u2028\u2029]/gu, c => c === "\n" ? c : " ").replace(/\n{3,}/g, "\n\n").trim();
 
+export const notificationText = (text, limit) => clip(clean(text), limit);
+
 // The plaintext, cut so its box stays under Connect's limit. Text goes first, then the
 // optional request ID. Null when even the IDs alone do not fit.
 export function notificationPlaintext({ title, body, ...fields }) {

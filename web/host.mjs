@@ -103,6 +103,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
     const stoppable = busy(row) || !!row.runningSubagentCount;
     const state = row.workState ?? (row.pendingRuntimeRequest ? "waiting" : stoppable ? "running" : "");
     return { prAttention: row.pullRequests?.some(pr => pr.attention), waiting: state === "waiting", running: state === "running", stoppable,
+      outcome: !state || state === "background" ? row.outcome : undefined,
       ...(state === "background" && { background: true, lastRunEnded: row.lastRunEnded,
         backgroundDescription: spaceId === "personal" ? row.backgroundDescription : undefined }) };
   }
@@ -111,6 +112,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
     if (home && !space) return;
     if (space?.visibleToOthers === false) {
       delete row.title;
+      row.notices = row.notices?.map(notice => ({ ...notice, body: notice.plain }));
       if (row.agents) row.agents = row.agents.map(({ threadId }) => ({ threadId }));
     }
     threads.push(row);
@@ -131,7 +133,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
         agents: row.tabs?.filter(tab => tab.kind === "agent").map(tab => ({ threadId: tab.childId, title: tab.title })),
         ...activity(row, spaceId),
         ...(row.handoff && { handoff: { ...row.handoff, lastError: undefined } }), ...(row.arrived && { arrived: true }),
-        unread: row.unread, archived: !!row.archivedAt });
+        unread: row.unread, notices: row.notices, archived: !!row.archivedAt });
     }
   }
   for (const row of history) {
@@ -142,7 +144,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
     const live = host.threads.get(row.live?.threadId);
     add({ environmentId, originRef: row.ref, liveThreadId: live?.id, title: row.title, date: live?.lastMessageAt ?? row.createdAt,
       ...activity(live, row.spaceId),
-      unread: live?.unread, spaceId: row.spaceId, archived: true });
+      unread: live?.unread, notices: live?.notices, spaceId: row.spaceId, archived: true });
   }
   return { environments, threads, spaces, home, homeId: home ? primary : undefined, defaultEnvironmentId: primary };
 }
@@ -222,7 +224,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     const contact = catalog?.contact;
     const thread = contact && pool.hosts.get(contact.environmentId)?.threads.get(contact.threadId);
     const waiting = thread?.workState == null ? thread?.pendingRuntimeRequest : thread.workState === "waiting";
-    const inbox = { unread: catalog?.unread ?? 0, waitingJobs: catalog?.waitingJobs,
+    const inbox = { unread: catalog?.unread ?? 0, notices: catalog?.notices, waitingJobs: catalog?.waitingJobs,
       integrationActions: catalog?.integrationActions?.filter(a => a.origin && a.origin.threadId !== contact?.threadId),
       taskLinks: catalog?.taskLinks, decisions: catalog?.decisions, decisionsPartial: catalog?.decisionsPartial,
       contactWaiting: waiting ?? catalog?.contactWaiting, contactPresence: catalog?.contactPresence };

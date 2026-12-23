@@ -82,6 +82,7 @@ export const sections = {
   guidance: t("Rules & Skills", "Zasady i umiejętności"),
   mcp: t("MCP & Tools", "MCP i narzędzia"),
   scheduled: t("Scheduled tasks", "Zaplanowane zadania"),
+  dictation: t("Dictation", "Dyktowanie"),
   storage: t("Threads & storage", "Wątki i miejsce na dysku"),
   computer: t("This computer & Sync", "Ten komputer i Sync"),
 };
@@ -2122,6 +2123,8 @@ export function start() {
     openIntegrations: () => show("integrations"),
     refreshLimits: () => reloadLimits?.(),
     openSignIn: url => Nostreka.openProviderSignIn(win(), url),
+    microphone: { get: () => Services.prefs.getStringPref("nostreka.microphone", ""),
+      set: label => label ? Services.prefs.setStringPref("nostreka.microphone", label) : Services.prefs.clearUserPref("nostreka.microphone") },
     copy: text => Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper).copyString(text),
     authorize(authorizationUrl, attempt) {
       const { authorize } = ChromeUtils.importESModule("resource:///modules/NostrekaSignIn.sys.mjs");

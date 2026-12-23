@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 export function computerSettings({
   get, element, button, option, message, t, show, selection, select, otherComputers,
-  openPanel, refreshLimits, openSignIn, copy, authorize, openIntegrations,
+  openPanel, refreshLimits, openSignIn, copy, authorize, openIntegrations, microphone,
   isShown = id => !get("panel-" + id).hidden,
 }) {
   const providerDetails = get("providerDetails");
@@ -10,7 +10,7 @@ export function computerSettings({
   let managementKey, chipsKey, page, panel, auth;
   let latestReadId = 0, reading = false;
   let mcpSession, mcpView;
-  let storageSession, storageView;
+  let storageSession, storageView, dictationSession, dictationView;
   message("providerModel", t("You can change the model and provider in Pro.",
     "Model i dostawcę możesz zmienić w widoku Pro."));
   message("refreshManagement", t("Check again", "Sprawdź ponownie"));
@@ -83,6 +83,16 @@ export function computerSettings({
         storageSession?.abort();
         storageSession = storageView = null;
         get("storageDetails").replaceChildren();
+      },
+    },
+    dictation: {
+      details: get("dictationDetails"),
+      requires: ["dictation.state", "dictation.choose"],
+      read: readDictation,
+      clear() {
+        dictationSession?.abort();
+        dictationSession = dictationView = null;
+        get("dictationDetails").replaceChildren();
       },
     },
   };
@@ -571,6 +581,26 @@ export function computerSettings({
           call: (method, input) => current.request(method, input) });
       }
       await storageView.load();
+      if (panel === current) message("managementStatus", refresh ? t("Status updated.", "Status odświeżony.") : "");
+    } catch {
+      if (panel === current) managementUnavailable();
+    } finally {
+      if (panel === current) refreshManagement.disabled = false;
+    }
+  }
+
+  async function readDictation(refresh, current) {
+    refreshManagement.disabled = true;
+    message("managementStatus", t("Checking…", "Sprawdzam…"));
+    try {
+      if (!dictationView) {
+        const { signal } = dictationSession = new AbortController();
+        const { dictationSettings } = await import("./dictation-setup.js");
+        if (panel !== current) return;
+        dictationView = dictationSettings(get("dictationDetails"), { signal, microphone, openLink: openSignIn,
+          call: (method, input) => current.request(method, input) });
+      }
+      await dictationView.load();
       if (panel === current) message("managementStatus", refresh ? t("Status updated.", "Status odświeżony.") : "");
     } catch {
       if (panel === current) managementUnavailable();

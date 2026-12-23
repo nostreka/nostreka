@@ -5,6 +5,7 @@
 @import "./mcp-servers.css";
 @import "./scheduled-tasks.css";
 @import "./threads-storage.css";
+@import "./dictation.css";
 @font-face {
   font-family: Schibsted;
   src: url("SchibstedGrotesk-Latin.woff2") format("woff2");

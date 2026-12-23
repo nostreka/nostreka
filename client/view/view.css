@@ -4,6 +4,7 @@
 @import "katex/dist/katex.min.css";
 @import "./conversation.css";
 @import "./composer.css";
+@import "./dictation.css";
 @import "./guidance.css";
 @import "./integrations.css";
 @import "./usage.css";

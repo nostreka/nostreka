@@ -32,7 +32,7 @@ export async function call(method, params = {}) {
     if (generation !== active) throw new DOMException("View changed", "AbortError");
     params = { ...metadata, base64 };
   }
-  if (method === "attachFiles" || (method === "respond" && params.files?.length)) {
+  if (method === "attachFiles" || (["respond", "dictate"].includes(method) && params.files?.length)) {
     const active = generation;
     const files = [];
     for (const file of params.files) {

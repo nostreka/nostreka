@@ -351,6 +351,17 @@ On a session channel, `capabilities` returns a random `challenge`. For provider 
 
 A conversation connection of the computer's owner can also ask whether dictation is ready and send a recording of up to five minutes. The host transcribes it with the engine chosen here and ignores what a client would prefer. Other people with access to the computer cannot use it, because the owner would pay for their recordings and an online service would receive them.
 
+### Dictate messages
+
+Press the microphone in a message box, speak and press it again. The text appears at the caret and is never sent on its own. Press Esc to discard the recording. If transcription fails, the recording stays until you try again or discard it.
+
+The first press on a computer asks how dictation should work there. Change it later under **Dictation** in computer settings:
+
+- **Local model** downloads once (528 MB for English, Polish and 12 other languages, more for others) and needs no account. Recordings stay on your computers.
+- **Online service** sends recordings to OpenAI, xAI, OpenRouter or ElevenLabs with your own key. The key stays on the computer that runs the thread.
+
+The web app uses whatever is set up on the thread's computer. Only that computer's owner can dictate with it. An app such as Wispr Flow types into the message box by itself and needs no setup.
+
 ### Choose thread defaults and clean up storage
 
 Open **Threads & storage** in computer settings and choose a computer. Set the permissions for new threads, whether a thread resumes when a limit renews, and whether agents compact idle threads and suggest the next message. Existing threads keep their permissions.

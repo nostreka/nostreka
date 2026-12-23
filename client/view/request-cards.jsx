@@ -21,6 +21,10 @@ const errors = new Map([
   ["This link request was already answered.", "Na tę prośbę już odpowiedziano."],
   ["This link request no longer exists.", "Tej prośby już nie ma."],
   ["This belongs to the environment's owner.", "Może to zrobić tylko właściciel tego komputera."],
+  ["Update Nostreka AI on this computer.", "Zaktualizuj Nostreka AI na tym komputerze."],
+  ["Adding a project requires a full-access link.", "Dodanie projektu wymaga połączenia z pełnym dostępem."],
+  ["Unlock Fleet on an installed computer to make a new link.", "Aby utworzyć połączenie, odblokuj Flotę w zainstalowanej aplikacji."],
+  ["Check the link switches for both computers in Fleet.", "Sprawdź przełączniki połączeń obu komputerów we Flocie."],
   ["That computer is offline.", "Ten komputer jest offline."],
   ["Paste a pairing code from that computer.", "Wklej kod parowania z tamtego komputera."],
   ["Couldn’t send the answer. Try again.", "Nie udało się wysłać odpowiedzi. Spróbuj jeszcze raz."],
@@ -101,7 +105,7 @@ function LinkCard({ item, host, disabled, send, links }) {
   const manual = choice === other;
   const address = item.url ?? draft.address.trim();
   const needsCode = manual || machine?.needsCode;
-  const ready = !!choice && (machine?.linked || ((!manual || address) && (!needsCode || draft.code.trim())));
+  const ready = !!choice && !machine?.fleet && (machine?.linked || ((!manual || address) && (!needsCode || draft.code.trim())));
   const edit = patch => setDraft({ ...draft, ...patch });
   return <div className="approval-body">
     {item.reason?.trim() && <Markdown text={item.reason} links={links} />}
@@ -117,9 +121,13 @@ function LinkCard({ item, host, disabled, send, links }) {
         onChange={e => edit({ address: e.target.value, code: "" })} /></label>}
     {manual && address && <small className="warning">{t("This is not one of your known computers. The pairing code goes to ",
       "To nie jest żaden ze znanych komputerów. Kod parowania trafi na ")}<bdi>{URL.canParse(address) ? new URL(address).origin : address}</bdi></small>}
+    {machine?.fleet && <small className="warning">{machine.offline
+      ? t("This computer is offline.", "Ten komputer jest offline.")
+      : t("In Fleet, turn on links for both computers. If already on, update Nostreka AI on both computers.",
+        "We Flocie włącz połączenia na obu komputerach. Jeśli są już włączone, zaktualizuj Nostreka AI na obu komputerach.")}</small>}
     {needsCode && <SecretInput label={t("Pairing code from that computer", "Kod parowania z tamtego komputera")} disabled={disabled}
       value={draft.code} onChange={e => edit({ code: e.target.value })} />}
-    {choice && !machine?.linked && <label className="secret-field"><span>{t("What agents may do there", "Co agenci mogą tam robić")}</span>
+    {choice && !machine?.fleet && !machine?.linked && <label className="secret-field"><span>{t("What agents may do there", "Co agenci mogą tam robić")}</span>
       <select value={draft.access} disabled={disabled} onChange={e => edit({ access: e.target.value })}>
         {access.map(row => <option key={row.id} value={row.id}>{row.label}</option>)}</select></label>}
     <Actions label={machine?.linked ? t("Use this link", "Użyj tego połączenia") : t("Link", "Połącz")} decline={t("Decline", "Odrzuć")}

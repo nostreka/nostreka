@@ -6,6 +6,7 @@ import { connectHome } from "../client/home.mjs";
 import { openBrowserChannel } from "../client/browser-channel.mjs";
 import { readResource, threadReadSocket } from "../client/thread-read.mjs";
 import { requirePerson, requirePersonal } from "../shared/seszat.mjs";
+import { answerLinkRequest } from "../shared/host-grant.mjs";
 import { serveProviders } from "../shared/providers.mjs";
 import { hostUpdate } from "./updates.mjs";
 import { serveDevice } from "../web/channel.mjs";
@@ -64,7 +65,10 @@ export async function serveHost({ home, saved, route, channel, current, host, te
       const { until } = await operator.unwrap({ sender: sessionManager, box }, purpose);
       return until;
     });
-    return serveProviders(channel, host, current, release, hostUpdate, verify);
+    return serveProviders(channel, host, current, release, {
+      hostUpdate, verify,
+      answerLink: sessionManager ? undefined : (input, signal) => answerLinkRequest(saved.home ?? home, host, input, signal),
+    });
   }
   const access = new AbortController();
   let probe;

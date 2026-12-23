@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { attachControl } from "../shared/control.mjs";
@@ -60,6 +61,17 @@ function history(file, operator) {
       return true;
     },
   };
+}
+
+// The engine deletes this row only after it has stopped all work under the
+// grant. Leave the withdrawal pending in Fleet while that is still in flight.
+function peerRetired(file, id) {
+  const path = join(dirname(file), "peers.sqlite");
+  if (!existsSync(path)) return true;
+  try {
+    using peers = new DatabaseSync(path, { readOnly: true, timeout: 100 });
+    return !peers.prepare("SELECT 1 FROM peers WHERE id=?").get(id);
+  } catch { return false; }
 }
 
 export function operator(saved, client, update, { file, services, select, reconcile, observe, onHint, onStatus, signal, people }) {
@@ -224,6 +236,7 @@ export function operator(saved, client, update, { file, services, select, reconc
       if (reconcile) await reconcile(wanted);
       if (!current()) return;
       for (const route of status.routes ?? []) if (route.host === client.id && route.pending) {
+        if (route.service === "peer" && !peerRetired(file, route.id)) continue;
         await client.retire(route.id);
         if (!current()) return;
       }

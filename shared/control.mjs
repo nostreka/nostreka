@@ -329,7 +329,7 @@ export async function attachControl(origin, info, {
     if (closed) return;
     try { message(JSON.parse(event.data)); } catch { close(4000); }
   };
-  socket.onopen = () => send({ ticket: info.ticket, wire: 2, services, sessionManage, ...(web === true && { web: true }) });
+  socket.onopen = () => send({ ticket: info.ticket, wire: 2, services, sessionManage, ...(!web && services.includes("host") && { peer: 1 }), ...(web === true && { web: true }) });
   socket.onclose = event => close(event.code);
   socket.onerror = () => close(4000);
   return ready.promise;

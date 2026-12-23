@@ -7,6 +7,7 @@
 // Frames on stdin and stdout: a 4-byte little-endian length, then kind 0 with
 // UTF-8 JSON, or kind 1 with a binary chunk: channel (u32 LE), sequence
 // (u32 LE), ID length (u16 LE), the JSON ID and the bytes.
+import { openPeer } from "./peer.mjs";
 import { serveHost } from "./listener.mjs";
 
 // Frames own stdout. Anything a library logs goes to stderr instead.
@@ -263,7 +264,7 @@ async function open({ ch, route, host, tet }) {
   const current = () => channel.active;
   try {
     if (route.service === "manage") {
-      await serveHost({ saved: init.saved, route, channel, current, host });
+      await serveHost({ home: init.home, saved: init.saved, route, channel, current, host });
       post({ t: "opened", ch, ok: current() });
       return;
     }
@@ -379,6 +380,13 @@ async function handle(message) {
       receiver = (await import("../shared/guidance.mjs")).guidanceReceiver(init.saved.environmentId);
       break;
     case "open": void open(message); break;
+    case "peer-open": {
+      const { ch, route } = message;
+      const channel = shim(ch);
+      openPeer(init.home, init.saved, route, channel, () => channel.active && !init.external)
+        .then(() => post({ t: "opened", ch, ok: channel.active }), () => channel.close());
+      break;
+    }
     case "browser-open": void openBrowser(message); break;
     case "storage-open": void openStorage(message); break;
     case "storage-down":

@@ -610,6 +610,8 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
   apply.routingAllowed = environmentId => !!control?.active && fleet.has(home) &&
     services.get(home)?.environmentId === environmentId;
 
+  apply.managementRoute = operator => [...management.values()].find(route => route.host === operator)?.id;
+
   apply.openProviders = (id, onState, stop) => {
     const route = management.get(id);
     if (!route || !control?.active) fail(403, "Provider management unavailable.");

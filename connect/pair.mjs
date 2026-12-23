@@ -205,6 +205,12 @@ async function main(home, command, args) {
       if ((await client.status()).status === "connected") await client.remove(client.id);
       else await client.cancel();
     } catch (error) { if (error.status !== 401) throw error; }
+    // The operator may have exited already. Record explicit unpairing so
+    // the engine can end work even if no listener sees the directory event.
+    if (!values.tet && !values.browser && !values.seszat && lstatSync(file + ".fleet.sqlite", { throwIfNoEntry: false })) {
+      using history = new DatabaseSync(file + ".fleet.sqlite", { timeout: 1000 });
+      history.prepare("INSERT OR IGNORE INTO blocked VALUES (?)").run(client.id);
+    }
     removeBinding(file, saved);
     if (!values.tet && !values.browser) forgetBrowser(saved.home ?? home, client.id, !saved.person);
     return;

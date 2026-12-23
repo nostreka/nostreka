@@ -480,6 +480,13 @@ impl Service for ListenerService {
     fn open(&self, route: Route, channel: Channel, events: mpsc::UnboundedReceiver<ChannelEvent>, current: Current) -> BoxFuture<'static, bool> {
         let listener = self.0.clone();
         Box::pin(async move {
+            if route.service == "peer" {
+                if listener.existing.is_some() || !current.get() {
+                    channel.close();
+                    return false;
+                }
+                return listener.worker.open_outbound(&route, channel, events, None).await;
+            }
             if matches!(route.service.as_str(), "storage" | "browser") {
                 if !listener.receives_outbound(&route) || !current.get() {
                     channel.close();
@@ -679,7 +686,9 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
     let select = {
         let (listener, services) = (listener.clone(), services.clone());
         Arc::new(move |r: &Route| {
-            if r.side == "host" {
+            if r.service == "peer" {
+                !external
+            } else if r.side == "host" {
                 r.service == "manage" || services.contains(&r.service)
             } else {
                 listener.receives_guidance(r) || listener.receives_outbound(r)
@@ -707,7 +716,7 @@ pub async fn run(root: &Path, home: &Path, external: bool) -> AppResult<()> {
         &path,
         client,
         routes,
-        Options { services, select, reconcile, observer: Some(Arc::new(ListenerObserver(listener.clone()))) },
+        Options { services, peer: !external, select, reconcile, observer: Some(Arc::new(ListenerObserver(listener.clone()))) },
     )
     .map_err(denied)?;
     {

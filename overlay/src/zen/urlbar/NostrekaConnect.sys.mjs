@@ -230,8 +230,11 @@ export function fleetHosts(pins, roster) {
 
 function serves(services, service) {
   return service === "manage" ? services.some(s => s === "host" || s === "tet")
+    : service === "peer" ? services.includes("host")
     : services.includes(service === "guidance" ? "tet" : service);
 }
+
+const peerEnabled = h => h.services.includes("host") && h.roles?.peer === true;
 
 function guidanceScope(value, access) {
   requireValid(value?.access === access, 403);
@@ -864,6 +867,7 @@ export class Connect {
       pin.placement = fleet.hosts.some(h => h.placement === "open") ? "existing-only" : "open";
     }
     pin.roles = { home: services.includes("tet") && !fleet.hosts.some(h => h.services.includes("tet")),
+      ...(services.includes("host") && { peer: true }),
       agents: services.includes("tools") && agents };
     const check = () => requireValid(this.#fleet === fleet, 403);
     const device = await this.inspectFleetHost(id);
@@ -1244,7 +1248,7 @@ export class Connect {
 
   // An installed manager reviews the legacy pins once. Directory routes can
   // suggest choices here, but only confirmed, encrypted pins authorize grants.
-  async saveFleetRoles({ home, agents, host, enabled, reviewed }) {
+  async saveFleetRoles({ home, agents, host, enabled, reviewed, peer, reviewPeers }) {
     const fleet = this.#fleet, manager = this.#manager;
     requireValid(this.canManageProviders, 403);
     const { key, salt, devices, previous } = fleet;
@@ -1258,7 +1262,16 @@ export class Connect {
       requireValid((homes.length ? homes.some(h => h.id === home) : home === null) &&
         Array.isArray(agents) && agents.every(id => listed.some(h => h.id === id && h.services.includes("tools"))));
       hosts = fleet.hosts.map(h => listed.includes(h)
-        ? { ...h, roles: { home: h.id === home, agents: agents.includes(h.id) } } : h);
+        ? { ...h, roles: { ...h.roles, home: h.id === home, agents: agents.includes(h.id) } } : h);
+    } else if (reviewPeers !== undefined || peer !== undefined) {
+      requireValid(typeof enabled === "boolean" && status.peer === 1, 409);
+      const selected = reviewPeers === undefined ? [peer] : reviewPeers;
+      const eligible = listed.filter(h => h.services.includes("host") &&
+        status.devices.some(d => d.id === h.id && !d.blocked && !d.pending && d.approvedBy === manager.id));
+      requireValid(Array.isArray(selected) && selected.length && selected.every(id =>
+        eligible.some(h => h.id === id && (!reviewPeers || h.roles.peer === undefined))), 409);
+      if (reviewPeers) requireValid(eligible.every(h => h.roles.peer !== undefined || selected.includes(h.id)), 409);
+      hosts = fleet.hosts.map(h => selected.includes(h.id) ? { ...h, roles: { ...h.roles, peer: enabled } } : h);
     } else {
       requireValid(typeof enabled === "boolean" &&
         listed.some(h => h.id === host && h.services.includes("tools")), 409);
@@ -1397,19 +1410,27 @@ export class Connect {
         routes.some(r => !r.pending && r.service === "tools" && r.device === home?.id && r.host === h.id)));
       return { proposal: { home: home?.id ?? null, agents: agents.map(h => h.id) } };
     }
-    if (!manager) return {};
+    if (!manager) return status.peer === 1 ? { peer: true } : {};
 
     const home = homes.find(h => h.roles.home === true);
     const live = hosts.filter(h => devices.some(d => d.id === h.id && d.operator && !d.pending &&
       !d.blocked && d.approvedBy === manager.id));
     const mutations = routes.filter(r => !r.pending && r.service === "tools" && homes.some(h => h.id === r.device) &&
       hosts.some(h => h.id === r.host && h.services.includes("tools") && !h.roles.agents)).map(r => ({ revoke: r.id }));
+    const peers = live.filter(peerEnabled);
+    if (status.peer === 1) {
+      for (const route of routes) if (route.service === "peer" && !route.pending &&
+          [route.host, route.device].some(id => fleet.hosts.some(h => h.id === id && h.roles?.peer === false))) {
+        mutations.push({ revoke: route.id });
+      }
+    }
     function add(host, peer, service) {
       // A pending withdrawal owns the tuple until its host retires it.
       if (host === peer || routes.some(r => r.host === host.id && r.device === peer.id && r.service === service)) return;
       mutations.push({ host: host.id, device: peer.id, service, backupWriter: peer === home });
     }
     const useHome = live.includes(home) && (!active.size || active.size === 1 && active.has(home.id));
+    if (status.peer === 1) for (const host of peers) for (const peer of peers) add(host, peer, "peer");
     for (const host of live) {
       if (useHome && host.services.includes("tools") && host.roles.agents === true) add(host, home, "tools");
       if (host.services.includes("storage")) {
@@ -1441,14 +1462,15 @@ export class Connect {
       }
       // A second manager may have switched this host off while the grant
       // was in flight, before the new route was visible to its withdrawal.
-      if (route?.service === "tools") {
+      if (route?.service === "tools" || route?.service === "peer") {
         const current = await manager.#request("vault", {});
         if (current.box !== box) {
           requireValid(typeof current.box === "string" && current.box.length <= 65536, 409);
           const context = manager.#vaultContext();
           const { sealed } = await open(fleet.key, context, decode(current.box).subarray(32));
           const value = await open(manager.#ownerKey, context + "/owner", sealed);
-          if (!value.hosts.some(h => h.id === route.host && h.roles?.agents === true) ||
+          if (route.service === "peer" ? ![route.host, route.device].every(id => value.hosts.some(h => h.id === id && peerEnabled(h))) :
+              !value.hosts.some(h => h.id === route.host && h.roles?.agents === true) ||
               !value.hosts.some(h => h.id === route.device && h.roles?.home === true)) {
             await manager.revoke(route.id);
           }
@@ -1457,6 +1479,10 @@ export class Connect {
       }
     }
     check();
+    if (status.peer === 1) {
+      const reviewPeers = live.filter(h => h.services.includes("host") && h.roles.peer === undefined).map(h => h.id);
+      return { peer: true, ...(reviewPeers.length && { reviewPeers }) };
+    }
     return {};
   }
 
@@ -1587,6 +1613,7 @@ export class Connect {
     const operator = devices.find(d => d.id === host && !d.blocked && !d.pending && d.operator && d.approvedBy === this.id);
     requireValid(operator && serves(operator.services, service), 403);
     const peerServices = service === "tools" ? ["tet"]
+      : service === "peer" ? ["host"]
       : ["use", "sync", "import"].includes(guidance?.access) ? ["tools"]
       : service === "storage" && device ? ["tet", "host", "tools"]
       : null;
@@ -1628,7 +1655,7 @@ export class Connect {
       requireValid([host, device, id].every(validId) && host !== device && issuer === pin &&
         issuer === await fingerprint(sender) && ["control", "offline"].includes(route.mode) &&
         typeof service === "string" && /^[a-z0-9-]{1,32}$/.test(service), 403);
-      if (!["tet", "tools", "host", "guidance", "storage", "manage", "browser"].includes(service)) continue;
+      if (!["tet", "tools", "host", "guidance", "storage", "manage", "browser", "peer"].includes(service)) continue;
       const sessionManage = route.sessionManage === 1;
       requireValid(route.sessionManage === undefined || sessionManage && service === "manage", 403);
       if (!operatorPin && sessionManage) {
@@ -1636,7 +1663,7 @@ export class Connect {
         if (!fleet.hosts.some(h => h.id === host && h.manage === id)) continue;
       }
       const pinned = !operatorPin && fleet.hosts.some(h => h.id === host && (sessionManage ? h.manage === id : serves(h.services, service)));
-      requireValid(operatorPin ? side === "host" || service === "tools" || service === "guidance" || service === "storage" || service === "browser" :
+      requireValid(operatorPin ? side === "host" || service === "tools" || service === "guidance" || service === "storage" || service === "browser" || service === "peer" :
         side === "device" && service !== "tools" && (!this.#credentials.mobile || service !== "guidance") &&
         (pinned || fleet.web && status.sessionManage === 1 && ["host", "tet", "storage"].includes(service)), 403);
       if (service === "manage") {
@@ -1658,6 +1685,9 @@ export class Connect {
       // new envelopes, but leave this tab on the pins it actually unlocked.
       if (!operatorPin && !pinned) continue;
       if (service === "manage") requireValid((sessionManage || !web) && expires === undefined && tetRouteId === undefined, 403);
+      if (service === "peer") requireValid(operatorPin && self.services.includes("host") &&
+        !self.session && !self.temporary && !self.web && !web && !route.web && !guidance && !tetRouteId &&
+        expires === undefined && route.expires === undefined && route.tetRouteId === undefined, 403);
       if (service === "browser") {
         if (!operatorPin && !fleet.installed) continue;
         requireValid(!web && !route.web && expires === undefined && route.expires === undefined && !tetRouteId && !guidance &&

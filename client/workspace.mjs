@@ -63,7 +63,7 @@ async function picked({ path, name, mime, size, modified, base64 }, stream) {
   }
 }
 
-export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked, localOwner = () => false, followThread = follow, standaloneLibrary }) {
+export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFile = picked, localOwner = () => false, followThread = follow, standaloneLibrary }) {
   let standalonePost;
   function setStandalone(spec) {
     standaloneLibrary = spec;
@@ -1791,7 +1791,7 @@ export function workspace({ hosts, emit, native, watchJobs, pickedFile = picked,
           throw error;
         }
       }
-      return answerCard(withChoices(v, host, row), threadId, params, hosts, host);
+      return answerCard(withChoices(v, host, row), threadId, params, hosts, host, row.kind === "link" ? answerLink : undefined);
     }
     if (decision || row.kind !== "question" || (dismiss && (!row.dismissible || files.length || answers)) ||
         questionIds.some(id => !row.questions.some(q => q.id === id)))

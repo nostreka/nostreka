@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { openPeer } from "../connect/peer.mjs";
 import { lstatSync, watch } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
@@ -183,6 +184,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     }
   }
   const update = connectRoutes(async (route, channel, current) => {
+    if (route.service === "peer") return openPeer(local, saved, route, channel, current);
     if (route.side === "host") {
       if (local) return serve(local, saved, null, route, channel, current, undefined, undefined, notifications?.register);
       if (route.service === "manage") {
@@ -360,7 +362,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
               after = data.revision;
             }
           },
-          select: r => r.side === "device" ? (r.service === "tools" || r.service === "storage" || (browser && r.service === "browser"))
+          select: r => r.service === "peer" ? !!local : r.side === "device" ? (r.service === "tools" || r.service === "storage" || (browser && r.service === "browser"))
             : ["tet", "guidance", "manage"].includes(r.service) || (local && r.service === "host"),
           onHint(routeId) {
             const target = storageTargets.get(routeId);

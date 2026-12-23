@@ -36,8 +36,12 @@ export function cardChoices(card, read, hosts, host) {
   const machines = read.map(({ environmentId, label }) =>
     ({ environmentId, label: hosts.get(environmentId)?.name ?? label, linked: true }));
   for (const row of hosts.values()) {
-    if (row !== host && row.ready && !linked.has(row.environmentId) && addresses(row).length)
-      machines.push({ environmentId: row.environmentId, label: row.name, needsCode: !direct(row) });
+    if (row === host || linked.has(row.environmentId)) continue;
+    if (row.routeId || !direct(row)) {
+      machines.push({ environmentId: row.environmentId, label: row.name, fleet: true, offline: !row.ready });
+    } else if (row.ready && addresses(row).length) {
+      machines.push({ environmentId: row.environmentId, label: row.name });
+    }
   }
   // Two computers on separate networks can share a private address, so only a single match names one.
   const named = card.url ? [...hosts.values()].filter(row => addresses(row).some(url => originOf(url) === originOf(card.url))) : [];
@@ -48,6 +52,7 @@ async function linkAnswer(card, { environmentId, url, access, pairingCode }, hos
   if (card.machines?.some(row => row.environmentId === environmentId && row.linked)) return { type: "use-existing", environmentId };
   if (!environmentId) return { type: "link", urls: [card.url ?? url], access, pairingCode };
   const target = hosts.get(environmentId);
+  if (target && (target.routeId || !direct(target))) fail(409, "Check the link switches for both computers in Fleet.");
   if (!target?.ready) fail(409, "That computer is offline.");
   if (!pairingCode) {
     if (!direct(target)) fail(400, "Paste a pairing code from that computer.");
@@ -59,7 +64,7 @@ async function linkAnswer(card, { environmentId, url, access, pairingCode }, hos
 
 const known = new Set(["SecretRequestError", "PeerLinkRequestError", "ThreadHandoffError", "EnvironmentAuthorizationError"]);
 
-export async function answerCard(card, threadId, params, hosts, host) {
+export async function answerCard(card, threadId, params, hosts, host, answerLink) {
   const target = { threadId, ...(card.id && { turnItemId: card.id }) };
   const { dismiss, values, environmentId, projectId } = params;
   const decline = { type: "decline" };
@@ -73,8 +78,19 @@ export async function answerCard(card, threadId, params, hosts, host) {
     }
     if (card.kind === "secret") await host.client.rpc(WS_METHODS.secretsAnswerRequest, { ...target,
       answer: dismiss ? decline : { type: "save", ...(card.fields ? { values } : { secret: values[""] }) } });
-    else await host.client.rpc(WS_METHODS.peerLinksAnswerRequest, { ...target,
-      answer: dismiss ? decline : await linkAnswer(card, params, hosts) });
+    else {
+      const answer = dismiss ? decline : await linkAnswer(card, params, hosts);
+      if (answer.type === "link") {
+        if (!answerLink) fail(403, "Unlock Fleet on an installed computer to make a new link.");
+        await answerLink(host, { ...target, answer });
+      } else {
+        await host.client.rpc(WS_METHODS.peerLinksAnswerRequest, { ...target, answer }).catch(error => {
+          if (error._tag === "EnvironmentAuthorizationError" || error.status === 403)
+            fail(426, "Update Nostreka AI on this computer.");
+          throw error;
+        });
+      }
+    }
   } catch (error) {
     if (error.status || error.name === "AbortError") throw error;
     if (card.kind === "handoff" && error._tag === "ThreadHandoffError") {

@@ -65,7 +65,7 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
   void syncBrowserLocale(service, languages, true).catch(() => {});
   const { client, route } = service;
   const { tab, worker } = descriptor;
-  const mine = () => record.controller === "owner" && record.owner === route.device;
+  const mine = (row = record) => row.controller === "owner" && row.owner === route.device;
   const frames = [];
   let terminal, waiting, control, bytes = 0, refreshing = false, dirty = false;
   let outstanding = 0, uploading = 0, room, shown, repeat = false, delivered = false;
@@ -123,10 +123,12 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
   }
   // Tell the view about tabs its page has opened since the view began.
   function announce(rows) {
-    for (const { tab: tabId, front } of rows) {
+    for (const row of rows) {
+      const { tab: tabId, front } = row;
       if (seen.has(tabId)) continue;
       seen.add(tabId);
-      if (terminal || !mine()) continue;
+      // An agent can have opened it just before this device took over.
+      if (terminal || !mine() || !mine(row)) continue;
       frames.push({ type: "opened", tabId, front: front === true });
       waiting?.resolve();
     }

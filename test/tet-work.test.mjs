@@ -6,7 +6,7 @@ import test from "node:test";
 import { serveWork, workClient } from "../build/seszat/connect/work.mjs";
 import { createMatters } from "../build/seszat/tet/matters.mjs";
 import { createConversations } from "../build/seszat/tet/conversations.mjs";
-import { workResult } from "../build/seszat/tet/jobs.mjs";
+import { browserBrief, workResult } from "../build/seszat/tet/jobs.mjs";
 import { EnvironmentResourceNotFoundError } from "../build/seszat/node_modules/@seszat/contracts/dist/index.js";
 import { SeszatHttpError } from "../build/seszat/node_modules/@seszat/sdk/dist/index.js";
 
@@ -137,13 +137,13 @@ test("an existing thread has one linked matter even when adopted twice", async (
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000), space = "personal", wakes = [];
   const ref = { source: "seszat", environmentId: "work", threadId: "plan" };
-  let receipts = 0, now = 0;
+  let receipts = 0, now = 0, sent;
   let result = { runId: "done", userMessageId: "direct", status: "completed", asked: true, answer: "Old result" };
   const matters = createMatters(db, {
     home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
     allowed: () => true, jobInSpace: () => true, recent: () => ({}), startEvent: (_, event) => wakes.push(event),
     jobResult: () => result,
-    control: (_, action) => action === "write" ? { runId: "next" } : {},
+    control: (_, action, params) => { if (action === "write") sent = params.text; return { runId: "next" }; },
   });
   const adopt = () => matters.adopt(space, { messageId: crypto.randomUUID() }, ref, "Worker", false, signal, () => {
     receipts++;
@@ -177,6 +177,8 @@ test("an existing thread has one linked matter even when adopted twice", async (
   assert.notEqual(again.status, "cancelled");
   assert.equal(receipts, 1);
   assert.equal((await matters.write(space, { id: again.id, text: "Dalej" }, {}, signal)).accepted, true);
+  // Adopted threads never got the initial work brief, so Tet’s write must carry the checkout rule.
+  assert.equal(sent, "Dalej\n\n" + browserBrief);
 });
 
 // A standing matter that a scheduled review writes to must wake Tet with each report the review asks for, even after a

@@ -4,7 +4,7 @@ import * as DateTime from "effect/DateTime";
 import { fail, granted } from "../shared/seszat.mjs";
 import { createEvents, requeued } from "./events.mjs";
 import { createIdeas } from "./ideas.mjs";
-import { requestKey } from "./jobs.mjs";
+import { browserBrief, requestKey } from "./jobs.mjs";
 import { investigate, review } from "./observer.mjs";
 import { isQuietTime, sourceVersions } from "./watch-guidance.mjs";
 
@@ -661,7 +661,8 @@ export function createMatters(db, {
         ...(files.length && { files: files.map(f => f.name) }), acknowledged: false });
       row = saveJob(row, data, "Write unconfirmed.");
       changed();
-      const message = !report ? words : "Revision " + revision + (origin ? " from Tet. Keep the existing limits." : ".") + "\n" + words;
+      const message = !report ? words + (origin ? "\n\n" + browserBrief : "") :
+        "Revision " + revision + (origin ? " from Tet. Keep the existing limits." : ".") + "\n" + words;
       sending.add(commandId);
       let sent;
       try {

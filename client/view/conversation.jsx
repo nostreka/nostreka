@@ -21,6 +21,7 @@ import { TimelineMinimap } from "../t3/TimelineMinimap.jsx";
 import { buildTimelineRows } from "../t3/timelineRows.js";
 import { ReplySelection } from "./replies.jsx";
 import { Panel, ProResults, withTurnChanges } from "./panel.jsx";
+import { ThreadStatus } from "./thread-status.jsx";
 import { Composer, GuidanceButton, Queue } from "./composer.jsx";
 import { canPreview, fileKey, Preview } from "./artifacts.jsx";
 import { changesLabel, fileTab, openFileTab, tabsLabel, useFileTabs } from "./thread-tabs.jsx";
@@ -156,7 +157,7 @@ function Status({ state, isDocument, focus, live }) {
           running ? <p className="working truncate">{label}</p> :
             state.backgroundWork && !error ? <p className="muted truncate" title={state.backgroundWork.description}>
               {t("Running in the background", "Działa w tle")}{state.backgroundWork.description && `: ${state.backgroundWork.description}`}</p> :
-            !state.loading && !error && state.modelRequired && !model?.available ? <p className="warning">
+            !state.loading && !error && !state.limit && state.modelRequired && !model?.available ? <p className="warning">
               {model ? t("The selected model is unavailable.", "Wybrany model jest niedostępny.") :
                 state.modelOptions?.length ? t("Choose a model.", "Wybierz model.") :
                 t("No models available here.", "Brak dostępnych modeli w tym wątku.")}{" "}
@@ -661,6 +662,7 @@ function Conversation({ ref, state }) {
         </div>
         <footer className="column" inert={helpersOpen}>
           <Status state={state} focus={focusComposer} isDocument={isDocument} live={liveWork && !preview} />
+          <ThreadStatus state={state} />
           <Queue key={"queue-" + state.accessRevision} messages={queue} state={state} composer={composer} />
           <Requests ref={requestList} key={state.accessRevision} state={state} composer={composer} preview={preview} links={links}
             visible={visible && !helpersOpen} showThread={() => {
@@ -674,7 +676,7 @@ function Conversation({ ref, state }) {
               setAddress(value => value === address ? null : value);
               requestAnimationFrame(focusComposer);
             }} />}
-          {!readOnly && <Composer ref={composer} state={state} history={messages} sent={bottom} onPoint={setPoint} jump={links.jump}
+          {!readOnly && <Composer ref={composer} state={state} pro={showWork} history={messages} sent={bottom} onPoint={setPoint} jump={links.jump}
             preview={ref => showPreview(fileKey(ref))} />}
         </footer>
       </div>

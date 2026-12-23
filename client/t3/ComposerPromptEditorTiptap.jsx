@@ -211,6 +211,10 @@ export function ComposerPromptEditorTiptap({ ref, text, cursor, placeholder, rea
       editor.commands.focus(undefined, { scrollIntoView: false });
       revealCaretInEditor(editor);
     },
+    prefix(text) {
+      replacePrompt(editor, text + value(editor));
+      editor.commands.focus("end");
+    },
     append(text) {
       if (!editor.isEditable || editor.view.composing) return false;
       const before = value(editor);

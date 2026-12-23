@@ -185,6 +185,8 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
     </>;
   }
   return <>
+    {message.freshContext && <p className="session-start" role="separator">
+      {t("New session. The model doesn’t see earlier messages.", "Nowa sesja. Model nie widzi wcześniejszych wiadomości.")}</p>}
     <article className={kind} tabIndex={-1} data-message={message.id} aria-label={message.author}
       data-reply={canReply ? "" : undefined}>{row}</article>
     {message.consultations?.map(check => <Consultation key={check.id} check={check} links={links} />)}

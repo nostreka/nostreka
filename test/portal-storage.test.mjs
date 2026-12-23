@@ -77,7 +77,7 @@ test("browser storage resumes a >50 MiB upload, verifies a Range and isolates st
     const { uploadId } = await first.exchange.uploadStart(space, { path, size: bytes.length, sha256 });
     await first.exchange.uploadChunk(space, uploadId, 0, bytes.subarray(0, chunk));
     first.link.stop(4000);
-    await assert.rejects(first.exchange.hello(), { status: 503, message: "Storage host is offline." });
+    await assert.rejects(first.exchange.hello(), { status: 503, message: "The computer with these files is offline." });
 
     const { link, exchange } = await dial();
     let { offset } = await exchange.uploadStatus(space, uploadId);

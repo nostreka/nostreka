@@ -256,8 +256,10 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
           await request("cancelQueued", { targetRunId: queuedRunId, messageId: id });
         } catch (reason) {
           if (reason.name === "AbortError") throw reason;
-          return setError(t("Withdrawal not confirmed. Check the conversation before sending again.",
-            "Brak potwierdzenia wycofania. Sprawdź rozmowę przed ponownym wysłaniem."));
+          return setError(tet ? t("Withdrawal not confirmed. Check the conversation before sending again.",
+            "Brak potwierdzenia wycofania. Sprawdź rozmowę przed ponownym wysłaniem.") :
+            t("Withdrawal not confirmed. Check the thread before sending again.",
+              "Brak potwierdzenia wycofania. Sprawdź wątek przed ponownym wysłaniem."));
         }
         if (withdrawOnly) return setWithdrawn({ message, incoming });
       }
@@ -397,12 +399,12 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
         run: () => models.current.open("effort") });
     }
     if (state.autoRouting || state.chatModes?.some(mode => mode.available)) {
-      commands.push({ command: "modes", description: state.autoRouting ? t("Choose Auto tier", "Wybierz poziom Auto") : t("Choose chat mode", "Wybierz tryb rozmowy"),
+      commands.push({ command: "modes", description: state.autoRouting ? t("Choose Auto tier", "Wybierz poziom Auto") : t("Choose mode", "Wybierz tryb"),
         run: () => models.current.open("modes") });
     }
   }
   if (!blocked && state.commands) {
-    if (state.commands.compact) commands.push({ command: "compact", description: t("Summarize the conversation to free up context", "Streść rozmowę, żeby zwolnić kontekst"),
+    if (state.commands.compact) commands.push({ command: "compact", description: t("Summarize the thread to free up context", "Streść wątek, żeby zwolnić kontekst"),
       run: () => request("threadCommand", { command: "/compact" }).catch(report) });
     if (state.commands.clear) commands.push({ command: "clear", description: t("Start a new session with the next message", "Zacznij nową sesję od następnej wiadomości"),
       run: () => setFresh(true) });

@@ -68,7 +68,7 @@ export class NostrekaFiles extends ZenLibrarySearchSection {
                 @click=${() => this.#open(file.openThread)}
                 title=${file.conversation}
               >
-                Open conversation
+                Open thread
               </button>
             `
           : nothing
@@ -103,8 +103,8 @@ export class NostrekaFiles extends ZenLibrarySearchSection {
         </button>
         <button
           class="nostreka-file-more"
-          title="Versions and conversation"
-          aria-label=${`Versions and conversation for ${file.title}`}
+          title="Versions and thread"
+          aria-label=${`Versions and thread for ${file.title}`}
           aria-expanded=${String(expanded)}
           @click=${() => {
             this.expanded = expanded ? null : file.key;

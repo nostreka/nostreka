@@ -158,7 +158,7 @@ export function stream(threadId, tab, canvas, handlers) {
       }
       if (incoming.code === 4404 && tab.remoteBrowser) return fail({ status: 410 });
       return fail(incoming.code === 4404 ? t("This tab was closed.", "Karta została zamknięta.") :
-        incoming.code === 4503 ? t("The host browser needs setup.", "Przeglądarka na hoście wymaga konfiguracji.") :
+        incoming.code === 4503 ? t("The browser on the computer needs setup.", "Przeglądarka na komputerze wymaga konfiguracji.") :
           disconnected);
     }
     // A revocation can overtake a large binary read. Retire the document

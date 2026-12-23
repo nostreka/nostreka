@@ -447,7 +447,7 @@ export function createOwnerLibraryController({
 
   async function editGuidance(input) {
     if (mode === "local") {
-      if (!onLocalEditGuidance) fail(403, "Guidance editing is unavailable on this host.");
+      if (!onLocalEditGuidance) fail(403, "Guidance editing is unavailable on this computer.");
       return onLocalEditGuidance(input);
     }
     // If the targeted entry is provided by a local-only Git repository on this host (and not

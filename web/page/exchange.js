@@ -37,8 +37,8 @@ export function binaryExchange(channel) {
       signal?.removeEventListener("abort", abort);
       if (signal?.aborted) return reject(signal.reason);
       if (!reply && action === "call") return reject(failure(503,
-        "No confirmation received. Check the conversation before repeating this action."));
-      if (!reply) return reject(action === "poll" ? failure(410, "Reopen this conversation.") :
+        "No confirmation received. Check the thread before repeating this action."));
+      if (!reply) return reject(action === "poll" ? failure(410, "Reopen this thread.") :
         failure(503, "This computer is offline. Try again when it reconnects."));
       if (reply.status !== 200) return reject(failure(reply.status, reply.error || "Couldn’t complete the request."));
       const { value } = reply;
@@ -80,7 +80,7 @@ export function binaryExchange(channel) {
 export function storageExchange(channel, { activityTimeoutMs = 30_000, writeTimeoutMs = 8_000 } = {}) {
   const pending = new Map();
   let next = 0, closed;
-  const disconnected = () => closed ?? failure(503, "Storage host is offline.");
+  const disconnected = () => closed ?? failure(503, "The computer with these files is offline.");
   const previous = channel.onclose;
   channel.onclose = code => {
     closed = code === 4003 ? failure(401, "Storage access ended.") : disconnected();
@@ -102,7 +102,7 @@ export function storageExchange(channel, { activityTimeoutMs = 30_000, writeTime
     let timer, sink, writer, expected, received = 0, settled = false;
     function touch() {
       clearTimeout(timer);
-      timer = setTimeout(() => abort(failure(503, "Storage host timed out.")), activityTimeoutMs);
+      timer = setTimeout(() => abort(failure(503, "The computer with these files did not answer in time.")), activityTimeoutMs);
     }
     function finish() {
       if (settled) return;
@@ -349,6 +349,8 @@ export function searchResults(results, current, hasHome, spaceId = "personal") {
   let truncated = false;
   const missed = new Set();
   const miss = name => { if (name) missed.add(name); };
+  // Each computer reports its own name. The page shows the one from Fleet.
+  const missEnvironment = env => miss(current.environments?.find(e => e.environmentId === env.environmentId)?.name ?? env.name);
   if (!current.home && hasHome) miss("Tet");
   const answeredEnvs = new Set();
   let answeredTet = false;
@@ -360,13 +362,17 @@ export function searchResults(results, current, hasHome, spaceId = "personal") {
     if (result.host.request !== result.request || result.host.session !== result.session) {
       partial = true;
       if (isTet) miss("Tet");
-      else for (const env of result.host.nav?.environments ?? []) miss(env.name);
+      else for (const env of result.host.nav?.environments ?? []) missEnvironment(env);
       continue;
     }
     const { host, value } = result;
     partial ||= !!value.partial;
     truncated ||= !!value.truncated;
-    for (const name of value.missed ?? []) miss(name);
+    for (const name of value.missed ?? []) {
+      const env = host.nav?.environments?.find(e => e.name === name);
+      if (env) missEnvironment(env);
+      else miss(name);
+    }
     for (const hit of value.hits) {
       const { environmentId, threadId } = hit.ref;
       if (host.route.service === "tet") {

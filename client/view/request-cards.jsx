@@ -77,8 +77,8 @@ function SecretCard({ item, disabled, send, links }) {
       value={values[field.name] ?? ""} onChange={e => setValues({ ...values, [field.name]: e.target.value })}
       onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); } }} />)}
     <small className="row"><LockKeyhole aria-hidden />{item.shared ?
-      t("Kept out of the conversation. This agent’s commands can read it for 24 hours.",
-        "Nie trafi do rozmowy. Polecenia tego agenta mogą go odczytać przez 24 godziny.") :
+      t("Kept out of the thread. This agent’s commands can read it for 24 hours.",
+        "Nie trafi do wątku. Polecenia tego agenta mogą go odczytać przez 24 godziny.") :
       t("Stored securely. The agent never sees it.", "Zapisany bezpiecznie. Agent go nie zobaczy.")}</small>
     <Actions label={t("Save", "Zapisz")} decline={t("Decline", "Odrzuć")} {...{ ready, disabled, submit, send }} />
   </div>;
@@ -175,8 +175,8 @@ function HandoffCard({ item, disabled, send }) {
   const projectId = project || suggested?.id;
   return <div className="approval-body">
     <small>{machines.length
-      ? t("The conversation and code move together, including uncommitted changes. This copy becomes read-only.",
-        "Przeniesiesz rozmowę i kod, także lokalne zmiany. Ta kopia będzie tylko do odczytu.")
+      ? t("The thread and code move together, including uncommitted changes. This copy becomes read-only.",
+        "Przeniesiesz wątek i kod, także lokalne zmiany. Ta kopia będzie tylko do odczytu.")
       : t("In Fleet, confirm the list and turn on “Link to my other computers” for both computers.",
         "We Flocie potwierdź listę i włącz „Połącz z pozostałymi komputerami” na obu komputerach.")}</small>
     {machines.length ? <Choices label={t("Computer", "Komputer")} value={machine?.environmentId} disabled={disabled}

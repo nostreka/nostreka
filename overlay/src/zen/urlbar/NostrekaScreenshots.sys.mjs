@@ -293,7 +293,7 @@ export function installScreenshots(win, locale, targetsFor) {
       }, pl ? "Nie udało się zapisać obrazu." : "Couldn’t save the image."), "action", "downloads");
       const actions = element("div", "shot-row", copy, save, button(retry, start, "", "arrow-rotate-anticlockwise", true));
       const select = element("select");
-      select.setAttribute("aria-label", pl ? "Przestrzeń" : "Space");
+      select.setAttribute("aria-label", "Space");
       const input = element("input");
       input.type = "search";
       input.autocomplete = "off";
@@ -301,7 +301,7 @@ export function installScreenshots(win, locale, targetsFor) {
       input.setAttribute("aria-label", input.placeholder);
       const list = element("div", "destinations");
       const section = element("div", "dest", element("div", "shot-row",
-        element("strong", "", pl ? "Dodaj do rozmowy" : "Add to conversation"), select),
+        element("strong", "", pl ? "Dodaj do wątku" : "Add to thread"), select),
         element("label", "search", icon("search-glass"), input), list);
       panel.replaceChildren(header(heading), preview(), actions, section, warning);
       const normalize = s => s.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replaceAll("ł", "l");
@@ -350,7 +350,7 @@ export function installScreenshots(win, locale, targetsFor) {
       };
       if (blob.size > 10 * 1024 * 1024) {
         refresh = null;
-        section.replaceChildren(pl ? "Do rozmowy możesz dodać obraz do 10 MiB." : "Choose an image up to 10 MiB for a conversation.");
+        section.replaceChildren(pl ? "Do wątku możesz dodać obraz do 10 MiB." : "Choose an image up to 10 MiB for a thread.");
       } else refresh();
       win.requestAnimationFrame(() => (section.hidden || !input.isConnected ? copy : input).focus());
     }

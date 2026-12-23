@@ -18,14 +18,14 @@ const changed = "Sprawa się zmieniła. Spróbuj jeszcze raz.";
 const cardErrors = new Map([
   ["This matter changed.", changed],
   ["Work changed.", changed],
-  ["This conversation changed.", "Rozmowa się zmieniła. Spróbuj jeszcze raz."],
+  ["This conversation changed.", "Wątek się zmienił. Spróbuj jeszcze raz."],
   ["Matter unavailable.", "Ta sprawa jest niedostępna."],
-  ["Open the matter’s Space first.", "Najpierw otwórz przestrzeń tej sprawy."],
+  ["Open the matter’s Space first.", "Najpierw otwórz Space tej sprawy."],
   ["Nothing is running in this matter.", "Pomocnik już nie pracuje nad tą sprawą."],
   ["Stop already requested.", "Prośba o zatrzymanie już została wysłana."],
   ["This approval changed.", "Prośba o zgodę się zmieniła. Sprawdź ją ponownie."],
   ["This job request changed.", "Prośba pomocnika się zmieniła. Sprawdź ją ponownie."],
-  ["This matter was stopped. Start a new matter.", "Praca została przerwana. Zacznij nową sprawę."],
+  ["This matter was stopped. Start a new matter.", "Praca została zatrzymana. Zacznij nową sprawę."],
   ["The helper is not waiting for an answer.", "Pomocnik już nie czeka na odpowiedź."],
   ["Write a message.", "Napisz wiadomość."],
   ["Update the work host to run matters.", "Zaktualizuj aplikację na komputerze pomocnika."],
@@ -43,8 +43,8 @@ async function cardAction(action) {
 }
 
 const labels = {
-  idle: t("Idle", "Bezczynny"), working: t("In progress", "W toku"), done: t("Done", "Gotowe"),
-  failed: t("Failed", "Nie udało się"), cancelled: t("Interrupted", "Przerwane"),
+  idle: t("Idle", "Bezczynny"), working: t("Working", "W toku"), done: t("Finished", "Zakończone"),
+  failed: t("Failed", "Nieudane"), cancelled: t("Stopped", "Zatrzymane"),
 };
 const waiting = t("Waiting for you", "Czeka na Ciebie");
 const preparing = t("Tet is preparing a reply", "Tet przygotowuje odpowiedź");
@@ -84,7 +84,7 @@ function ThreadMenu({ state, helper, open }) {
     }}>
     <summary title={label} aria-label={label}><Ellipsis /></summary>
     <div onClick={() => { menu.current.open = false; }}>
-      <button onClick={open}><MessagesSquare />{t("Full conversation", "Cała rozmowa")}</button>
+      <button onClick={open}><MessagesSquare />{t("Full thread", "Cały wątek")}</button>
       {!state.readOnly && !helper.adopted && <button disabled={state.offline || state.loading}
         onClick={e => run(e.currentTarget, () => sendMatter(state, helper, { addToChats: true }))}>
         <Plus />{addToChatsLabel}</button>}
@@ -135,7 +135,7 @@ function CheckDetails({ check, links }) {
       {(check.canStop || needsReply(check)) && <button className="accent" onClick={() => links.showHelper(check.id)}>
         {needsReply(check) ? t("Review request", "Zobacz prośbę") : t("View current status", "Zobacz, co się dzieje")}</button>}
       <button disabled={links.offline} onClick={e => run(e.currentTarget, () => links.openThread(check.thread))}>
-        {t("Full conversation", "Pełna rozmowa")}<ArrowUpRight aria-hidden /></button>
+        {t("Full thread", "Cały wątek")}<ArrowUpRight aria-hidden /></button>
     </div>
   </div>;
 }
@@ -216,7 +216,7 @@ export function HelperReply({ row, links, state }) {
           {t("View current status", "Zobacz, co się dzieje")}</button>}
         {last && <button aria-expanded={!!expanded}
           onClick={e => links.resizeMessage(e.currentTarget, () => setHiddenThrough(expanded ? last.id : null))}>
-          {expanded ? <><ChevronUp />{t("Collapse conversation", "Zwiń rozmowę")}</> :
+          {expanded ? <><ChevronUp />{t("Collapse thread", "Zwiń wątek")}</> :
             <><ChevronDown />{t("Messages", "Wiadomości")} · {followups.length}</>}
         </button>}
         {reply.text && <CopyText text={[reply.text, reply.question].filter(Boolean).join("\n\n")} />}
@@ -236,14 +236,14 @@ export function FollowUp({ helper, state, drafts, close }) {
   }}>
     <div className="row"><Reply /><bdi className="grow truncate">{helper.title}</bdi>
       <Tool icon={X} label={t("Back to Tet", "Wróć do Teta")} action={close} /></div>
-    {stale && <small role="alert">{t("The conversation changed. Reopen it before sending.",
-      "Rozmowa się zmieniła. Sprawdź ją przed wysłaniem.")}</small>}
+    {stale && <small role="alert">{t("The thread changed. Reopen it before sending.",
+      "Wątek się zmienił. Sprawdź go przed wysłaniem.")}</small>}
     <Pending item={item} state={state} expanded answers={drafts} visible={!stale}
       sendLabel={t("Send", "Wyślij") + " · " + helper.title} onReply={async ({ answers, files }) => {
         const text = answerText(item, answers) || files.map(f => f.name).join(", ");
         const receipt = await sendMatter(state, helper, { text, files });
-        if (receipt?.pending) flash(t("Delivery unconfirmed. Check the conversation before sending again.",
-          "Brak potwierdzenia. Przed ponowną wysyłką sprawdź rozmowę."));
+        if (receipt?.pending) flash(t("Delivery unconfirmed. Check the thread before sending again.",
+          "Brak potwierdzenia. Przed ponowną wysyłką sprawdź wątek."));
         close();
       }} />
   </div>;
@@ -277,7 +277,7 @@ export function Helpers({ helpers, waiting, working, state, links, openTab, visi
       <div className="row wrap">
         <h2 className="grow">{t("Helpers", "Pomocnicy")}</h2>
         {working > 0 && <button className="accent" aria-pressed={filter === "working"}
-          onClick={() => setFilter(filter === "working" ? null : "working")}>{t("In progress", "W toku")} · {working}</button>}
+          onClick={() => setFilter(filter === "working" ? null : "working")}>{t("Working", "W toku")} · {working}</button>}
         {waiting > 0 && <button className="waiting" aria-pressed={filter === "waiting"}
           onClick={() => setFilter(filter === "waiting" ? null : "waiting")}>{t("Waiting for you", "Czekają na Ciebie")} · {waiting}</button>}
       </div>
@@ -397,7 +397,7 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
       </details>}
       <div className="matter-actions row wrap">
         <button className="accent" disabled={state.offline}
-          onClick={e => run(e.currentTarget, () => cardAction(() => links.openThread(thread)))}>{t("Full conversation", "Pełna rozmowa")}</button>
+          onClick={e => run(e.currentTarget, () => cardAction(() => links.openThread(thread)))}>{t("Full thread", "Cały wątek")}</button>
         {!adopted && !matter.added && <button disabled={disabled}
           onClick={e => run(e.currentTarget, () => send({ addToChats: true }))}>{addToChatsLabel}</button>}
         {matter.canDismiss && <button disabled={disabled}

@@ -23,7 +23,8 @@ export const cardReads = {
 export function cardChoices(card, read, hosts, host) {
   if (!read || read.error) return { ...card, unavailable: read?.error };
   if (card.kind === "handoff") return { ...card, machines: read.map(option => {
-    const { environmentId, label, reason, reasonCode, projectSelectionRequired } = option;
+    const { environmentId, reason, reasonCode, projectSelectionRequired } = option;
+    const label = hosts.get(environmentId)?.name ?? option.label;
     if (!projectSelectionRequired) return { environmentId, label, reason, reasonCode };
     const projects = new Map((option.projectChoices ?? []).map(project => [project.id, project]));
     for (const project of hosts.get(environmentId)?.projects ?? []) if (!project.archivedAt) projects.set(project.id, project);
@@ -61,7 +62,7 @@ async function linkAnswer(card, { environmentId, url, access, pairingCode }, hos
     ({ credential: pairingCode } = await target.client.createPairingCredential({ purpose: "peer-link", access, label: "Nostreka link" })
       .catch(() => fail(400, "Paste a pairing code from that computer.")));
   }
-  return { type: "link", environmentId, label: target.name, urls: addresses(target), access, pairingCode };
+  return { type: "link", environmentId, label: target.ownName ?? target.name, urls: addresses(target), access, pairingCode };
 }
 
 const known = new Set(["SecretRequestError", "PeerLinkRequestError", "ThreadHandoffError", "EnvironmentAuthorizationError"]);

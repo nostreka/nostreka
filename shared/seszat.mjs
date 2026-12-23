@@ -191,7 +191,7 @@ export function granted(host) {
 }
 
 function requireOnline(host) {
-  if (!granted(host)) fail(403, "Host access is unavailable.");
+  if (!granted(host)) fail(403, "Access to this computer is unavailable.");
   if (!host.ready) fail(503, host.name + " is offline. Your draft is still here.");
   return host;
 }
@@ -409,7 +409,7 @@ async function automaticModel(host, projectId, signal) {
       if (!result.pending) break;
     }
   }
-  if (!result.modelSelection) fail(409, "No model is ready on this host.");
+  if (!result.modelSelection) fail(409, "No model is ready on this computer.");
   checkUsage(config, result.modelSelection);
   return result.modelSelection;
 }
@@ -421,7 +421,7 @@ export async function send(host, ref, message, {
   applicationAgentId, freshContext = false, runtimeMode: shownMode,
 } = {}) {
   const { threadId } = ref;
-  if (ref.environmentId !== host.environmentId) fail(503, "Reconnect to the host.");
+  if (ref.environmentId !== host.environmentId) fail(503, "Reconnect to the computer.");
   const check = () => {
     signal?.throwIfAborted();
     requireOnline(host);
@@ -433,7 +433,7 @@ export async function send(host, ref, message, {
     // An application names its own model. Without one, the host chooses.
     if (applicationAgentId) {
       if (!host.config?.environment.capabilities.threadModelRouting) {
-        fail(503, "Automatic model selection is unavailable on this host. Your draft is still here.");
+        fail(503, "Automatic model selection is unavailable on this computer. Your draft is still here.");
       }
     } else if (automatic) modelSelection = await automaticModel(host, projectId, signal);
     const runtimeMode = applicationAgentId || (!modelSelection && automatic) ? undefined :

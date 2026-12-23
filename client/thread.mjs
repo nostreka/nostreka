@@ -122,7 +122,7 @@ export function follow(host, threadId, focusId, update, resume, parentThreadId) 
     const seen = new Set();
     while (state.historyCursor && pages.has(state.historyCursor)) {
       const cursor = state.historyCursor;
-      if (seen.has(cursor)) fail(502, "Incomplete conversation history.");
+      if (seen.has(cursor)) fail(502, "Incomplete thread history.");
       seen.add(cursor);
       const page = pages.get(cursor);
       state = applyThreadHistoryPage(state, cursor, page);
@@ -141,7 +141,7 @@ export function follow(host, threadId, focusId, update, resume, parentThreadId) 
     const page = await client.threads.getHistoryPage(threadId, { cursor, throughEntryId: focus || undefined });
     signal.throwIfAborted();
     if (cache !== details) return false;
-    if (page.detached || page.nextCursor === cursor) fail(409, "History changed. Reopen this conversation.");
+    if (page.detached || page.nextCursor === cursor) fail(409, "History changed. Reopen this thread.");
     pages.set(cursor, page);
     render();
     return true;
@@ -180,12 +180,12 @@ export function follow(host, threadId, focusId, update, resume, parentThreadId) 
     try { latest = current = withHistory(base); }
     catch {
       invalidate();
-      update({ error: "Couldn’t load the whole conversation." });
+      update({ error: "Couldn’t load the whole thread." });
       return;
     }
     if (!rendering) {
       rendering = paint().catch(() => {
-        if (!signal.aborted) warn({ error: "Couldn’t load the whole conversation." });
+        if (!signal.aborted) warn({ error: "Couldn’t load the whole thread." });
       }).finally(() => {
         rendering = null;
         if (latest) render();

@@ -119,6 +119,16 @@ grep -q '</svg>' "$horizon"
 cp client/view/integration.js "$zen/src/zen/urlbar/NostrekaIntegration.sys.mjs"
 cp client/view/{integrations,usage,computer-settings,mcp-servers,scheduled-tasks,threads-storage,dictation}.css "$zen/src/zen/migration/"
 cp client/view/{ui,integrations,sign-ins,usage,usage-data,computer-settings,mcp-servers,scheduled-tasks,threads-storage,permission-modes,dictation-setup,tet-model,tet-settings,memory,guidance,guidance-data,guidance-session,guidance-git}.js "$zen/src/zen/migration/"
+# A tab shared from this browser runs the page script of remote tabs. An agent works the same way in both.
+./build-seszat.sh --remote-tabs
+read -r _ remote_tabs < client/remote-tabs.sha256
+{
+  echo 'function pageScript() {'
+  for file in map text login menu controls; do
+    tar -xzOf "${SESZAT_INPUTS:-upstream}/$remote_tabs" "${remote_tabs%.tar.gz}/remote_tabs/$file.js"
+  done
+  echo '}'
+} > "$zen/src/zen/urlbar/NostrekaPageScript.js"
 cp docs/assets/fonts/{SchibstedGrotesk-Latin.woff2,OFL.txt} "$zen/src/zen/migration/"
 echo "Prepared $zen"
 if [[ "${1-}" == --prepare ]]; then

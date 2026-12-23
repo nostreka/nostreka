@@ -138,7 +138,7 @@ export function browserBroker(worker, manage) {
               "forward", "reload", "hover", "leave", "drag", "range", "find", "escape", "edit", "paste", "insert", "wheel",
               "select", "dialog", "upload", "login", "passkey", "popups", "menu", "image"]
             : ["go", "point", "mouseDrag", "hover", "edit", "insert", "key", "sync", "inspect", "snapshot", "select", "dialog", "wheel", "download", "upload",
-              "resize"];
+              "resize", "scheme"];
           if (!command || !allowed.includes(command.op)) return refused("request");
           const data = command.op === "upload" && command.step === "data";
           if (data ? !contents?.length || contents.length > uploadChunk : contents) return refused("request");

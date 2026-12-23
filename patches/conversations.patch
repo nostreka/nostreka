@@ -295,7 +295,7 @@ diff --git a/src/zen/urlbar/moz.build b/src/zen/urlbar/moz.build
 index 8d3670e..6661674 100644
 --- a/src/zen/urlbar/moz.build
 +++ b/src/zen/urlbar/moz.build
-@@ -3,6 +3,30 @@
+@@ -3,6 +3,33 @@
  # file, You can obtain one at http://mozilla.org/MPL/2.0/.
  
  EXTRA_JS_MODULES += [
@@ -305,6 +305,7 @@ index 8d3670e..6661674 100644
 +  "NostrekaConversations.sys.mjs",
 +  "NostrekaDevServer.sys.mjs",
 +  "NostrekaDiagnostics.sys.mjs",
++  "NostrekaFiles.sys.mjs",
 +  "NostrekaGuidance.sys.mjs",
 +  "NostrekaHost.sys.mjs",
 +  "NostrekaIntegration.sys.mjs",
@@ -312,7 +313,9 @@ index 8d3670e..6661674 100644
 +  "NostrekaMenu.sys.mjs",
 +  "NostrekaNotifications.sys.mjs",
 +  "NostrekaPageChild.sys.mjs",
++  "NostrekaPageScript.js",
 +  "NostrekaPlaces.sys.mjs",
++  "NostrekaPrompts.sys.mjs",
 +  "NostrekaRemoteSignIn.sys.mjs",
 +  "NostrekaRemoteSignInChild.sys.mjs",
 +  "NostrekaScreenshots.sys.mjs",

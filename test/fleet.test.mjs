@@ -600,7 +600,7 @@ test("a mobile recipient retains all native content services, while web rejects 
   await phone.allowFleet(selection);
   assert.equal(devices.find(d => d.id === phone.id).session, true);
   const profile = phone.mobileProfile();
-  assert.deepEqual(profile.credentials, { ...own, owner: owner.id, sealed: true, mobile: true });
+  assert.deepEqual(profile.credentials, { ...own, owner: owner.id, sealed: true, mobile: true, vaultRevision: 2 });
   assert.deepEqual(profile.hosts, [{ id: host.id, name: "One", services: ["host", "tet"] }]);
   await assert.rejects(phone.inspectFleetHost(host.id), denied);
   assert.throws(() => phone.webProfile(), denied);

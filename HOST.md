@@ -8,7 +8,7 @@ Closing the browser disconnects the client. Jobs can continue on the host. Ordin
 
 Skip this step if you [connect to another computer](#connect-to-another-host). A browser with no local host can still open conversations, use Tet and send work to a paired computer.
 
-- **On a desktop with Nostreka**, open **Fleet → Hosts → This computer** and enable Nostreka AI. The browser downloads the latest signed release, verifies its Ed25519 signature and checksum, installs it under `~/.local/share/nostreka/ai`, enables the local host and checks for updates in the background.
+- **On a desktop with Nostreka**, open **Fleet → Hosts → This computer** and choose **Install and enable Nostreka AI**. The browser downloads the latest signed release, verifies its Ed25519 signature and checksum, installs it under `~/.local/share/nostreka/ai`, enables the local host and checks for updates in the background.
 - **On a headless or additional computer** (Linux x86-64 or macOS Apple silicon), run one command to install Nostreka AI and link `~/.local/bin/nostreka-ai` and `~/.local/bin/ntsk`:
 
 ```sh
@@ -80,6 +80,24 @@ npm install --prefix ./claude --ignore-scripts --omit=optional \
 On startup the host registers the Claude driver and usage reader if it finds the SDK under `claude/node_modules/`. Only install into a private directory you control. Keep the same OS user, CLI and `CLAUDE_CONFIG_DIR` to resume existing conversations. After a normal restart, check the model picker. The host's routing policy determines which jobs can use Claude. [Tet conversations use Codex](#tet-as-a-personal-assistant). Temporary runs use their own configured generator.
 
 To turn off the integration, move the `claude` directory created above outside the engine data directory while the host is stopped. Leave the CLI's own data and provider sessions in place.
+
+### Turn on other agent harnesses
+
+Codex and Claude Code are on by default. Antigravity, fx, Kiro, Muse Code, OpenCode and Pi are off until you turn them on. Install the CLI on the host and sign in to it, then use its switch in **Fleet → Providers**.
+
+You can also set this in the engine's `userdata/settings.json`, by default `~/.local/share/nostreka/host/userdata/settings.json`, while the host is stopped. Agents from the [ACP registry](https://agentclientprotocol.com/) have no switch until you add them here with their registry ID:
+
+```json
+{
+  "providerInstances": {
+    "opencode": { "driver": "opencode", "enabled": true },
+    "antigravity": { "driver": "antigravity", "enabled": true },
+    "devin": { "driver": "acpRegistry", "enabled": true, "config": { "agentId": "devin" } }
+  }
+}
+```
+
+Keep the other settings in the file.
 
 ## Start a conversation
 
@@ -483,7 +501,7 @@ Attachments on your request travel with the brief. Answer questions in Helpers o
 
 For browser work, enable agent browser access and server Chromium on the work host. In Fleet, allow this device to use both Tet and the work host. When the helper needs you on a page, open the matter in Helpers and choose **Take over page**. On desktop it opens a native tab under the helper's thread. On the web the page opens beside Tet. [Watch, take control, sign in privately and hand back the page](#browse-with-an-agent), then choose **Hand back to helper**. Approve the helper's request in Helpers before it submits a form.
 
-These pages use isolated sessions. Closing a page or restarting the host loses its login. Plan to sign in again after a restart. Seszat 1.2.13 requires the environment owner for server browsing. Use a personal work environment for each person who needs this feature.
+These pages use isolated sessions. Closing a page or restarting the host loses its login. Plan to sign in again after a restart. Only the owner of the environment can use server browsing. Use a personal work environment for each person who needs this feature.
 
 Workers with `seszat_attachment_download` and `seszat_attachment_publish` can read an input under a separate system account and publish files, including PDFs, Word documents and images. The home keeps a copy of a result’s files, so they stay available when the work host is offline. A page published with `html_render` opens inline in the result. An ordinary HTML attachment stays a file.
 

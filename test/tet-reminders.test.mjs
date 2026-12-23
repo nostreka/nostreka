@@ -272,8 +272,9 @@ test("a waiting sign-in request holds later occurrences until answered, and a fa
   assert.equal(matters.waitingJobs().length, 1);
   assert.equal(cards().at(-1).state, "takeover");
   assert.equal(cards().at(-1).cardAt, firstCardAt);
-  // "Do it now" points the person to the waiting request instead of starting a second helper.
-  await assert.rejects(matters.manage("personal", id, "run"), { status: 409 });
+  // "Do it now" returns the task with waiting: true instead of starting a second helper.
+  const waitingRun = await matters.manage("personal", id, "run");
+  assert.equal(waitingRun.waiting, true);
   assert.equal(started.size, 3);
 
   // Person signs in and hands the page back; the waiting run finishes with the current state.
@@ -296,11 +297,19 @@ test("a waiting sign-in request holds later occurrences until answered, and a fa
   assert.equal(cards().at(-1).replies[0].text, "The extranet returned 503 and could not be checked.");
   assert.equal(matters.cardStates().some(card => card.id === cards().at(-1).id), true);
 
-  // Day 7: a crashed run is never silent either.
+  // Day 7: a finished run whose report ends with a question must not hold back the next due time.
   await tick("2026-05-13T06:00:00Z");
   assert.equal(started.size, 5);
-  stateByThread.set(latestThread(), { status: "failed" });
+  stateByThread.set(latestThread(), { status: "completed", report: report({ summary: "One new notice.", question: "Shall I also check the archive?" }) });
   await tick("2026-05-13T06:05:00Z");
+  assert.equal(cards().at(-1).state, "question");
+  assert.equal(matters.waitingJobs().length, 0);
+
+  // Day 8: next due time starts normally even though the report's question was ignored, and a crashed run is never silent.
+  await tick("2026-05-14T06:00:00Z");
+  assert.equal(started.size, 6);
+  stateByThread.set(latestThread(), { status: "failed" });
+  await tick("2026-05-14T06:05:00Z");
   assert.equal(cards().at(-1).state, "failed");
   assert.equal(matters.cardStates().some(card => card.id === cards().at(-1).id && card.state === "failed"), true);
 });

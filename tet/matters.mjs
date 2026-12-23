@@ -956,13 +956,12 @@ export function createMatters(db, {
   const occurrences = (s, taskId) => sql.all`SELECT id,status,data,checkpoint FROM tet_matters WHERE kind='job' AND spaceId=${s}
     AND json_extract(data,'$.taskId')=${taskId} ORDER BY json_extract(data,'$.due') DESC`;
 
-  // An earlier run waiting for the person (takeover, question or approval) keeps later due times from piling up requests.
+  // An earlier run with an open pending request keeps later due times from piling up requests.
   function waitingOccurrence(s, taskId) {
     return occurrences(s, taskId).find(row => {
       if (!["active", "delivered"].includes(row.status)) return false;
       const data = JSON.parse(row.data);
-      if (!data.work || stopped(data) || !jobInSpace(s, data.work.ref)) return false;
-      return !!JSON.parse(row.checkpoint)?.card || ["takeover", "question", "approval"].includes(data.state);
+      return data.work && JSON.parse(row.checkpoint)?.card && !stopped(data) && jobInSpace(s, data.work.ref);
     });
   }
 
@@ -1017,7 +1016,7 @@ export function createMatters(db, {
       if (dormant(s)) fail(409, "Restore this Space to run its tasks.");
       if (!await allowed(s, JSON.parse(row.origin))) fail(403, "Source unavailable.");
       if (!current(row)) fail(409, "The task changed.");
-      if (waitingOccurrence(s, row.id)) fail(409, "An earlier run of this task is waiting for you. Answer it in your conversation with Tet first.");
+      if (waitingOccurrence(s, row.id)) return { ...view(row), waiting: true };
       const at = now();
       plan(row, data, at);
       soon(occurrenceId(row.id, at));

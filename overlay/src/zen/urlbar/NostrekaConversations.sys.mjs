@@ -2,6 +2,7 @@
 
 import { groupOpenThreads, spaceFoldSummary, waitingAction, waitingCount } from "./NostrekaIntegration.sys.mjs";
 import { matchesShortcut, shortcutTooltip } from "./NostrekaShortcuts.sys.mjs";
+import { polish as pl, t } from "./NostrekaLanguage.sys.mjs";
 
 const icons = {
   clear: "M4 20h16M7 16l9-12 4 3-9 12c-2 1-5 1-7-1 1-1 2-1 3-2Z",
@@ -173,7 +174,6 @@ export function keepSectionOrder(win) {
 // Settlements can arrive separately. Keep every confirmed close undoable until the toast expires.
 export function showUndo(win, undo) {
   const doc = win.document;
-  const pl = /^pl\b/i.test(Services.locale.requestedLocale);
   let toast = doc.getElementById("nostreka-undo");
   if (!toast) {
     toast = doc.createElement("div");
@@ -208,7 +208,6 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
   const workspaces = win.gZenWorkspaces;
   const area = doc.getElementById("zen-tabbox-wrapper");
   if (!workspaces || !area) return;
-  const pl = /^pl\b|-PL$/i.test(locale);
   const title = pl ? "Wątki" : "Threads";
   const compose = pl ? "Nowy wątek" : "New thread";
   const labels = pl ? { draft: "Szkic", waiting: "Czeka na Ciebie", running: "W toku", background: "W tle",
@@ -370,7 +369,6 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     control("nostreka-finished", "finished", (pl ? "Zakończone" : "Finished") + " · " + ended,
       shown, "nostreka-show-ended", ended && !folded);
   }
-  const t = (en, polish) => pl ? polish : en;
   const foldedSpaces = new Set();
   const headNodes = new Map();
   const groupsBox = element("div", "nostreka-space-groups");
@@ -1087,7 +1085,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
           hide(false);
           try { await row.open(); } catch { onError(); }
         };
-        items.append(waitingAction(row.action, link, element, (en, polish) => pl ? polish : en, decide, selectedActions, onError));
+        items.append(waitingAction(row.action, link, element, t, decide, selectedActions, onError, locale));
         continue;
       }
       const name = row.tet ? "Tet" : hit?.title || row.title || compose;

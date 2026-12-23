@@ -471,7 +471,7 @@ function backgroundLabel(thread, open, pl) {
   if (open && thread.backgroundDescription) parts.push(thread.backgroundDescription);
   if (thread.lastRunEnded) {
     const minutes = Math.max(0, Math.floor((Date.now() - thread.lastRunEnded) / 60000));
-    const elapsed = new Intl.RelativeTimeFormat(pl ? "pl" : "en", { numeric: "auto" })
+    const elapsed = new Intl.RelativeTimeFormat(locale, { numeric: "auto" })
       .format(minutes < 60 ? -minutes : -Math.floor(minutes / 60), minutes < 60 ? "minute" : "hour");
     parts.push((pl ? "Ostatni przebieg zakończony " : "Last run ended ") + elapsed);
   }
@@ -491,7 +491,6 @@ function syncTabTooltip(tab) {
 }
 
 function describeThread(tab, state, thread, open, unread, offline) {
-  const pl = /^pl\b/i.test(Services.locale.requestedLocale);
   const label = state === "background" ? backgroundLabel(thread, open, pl) :
     state === "waiting" ? (pl ? "Czeka na Ciebie" : "Waiting for you") :
     state === "running" ? (pl ? "W toku" : "Working") :
@@ -571,7 +570,7 @@ function sidebarPlacement(view, owner) {
 }
 
 const placeholderLabels = new Set(["", "Conversation", "Nostreka", "about:blank", placeholder,
-  "Offline", "Unavailable", "New conversation", "New thread", "Nowy wątek", "Finished", "Zakończono", "Zakończone"]);
+  "Offline", "Unavailable", "Niedostępne", "New conversation", "New thread", "Nowy wątek", "Finished", "Zakończono", "Zakończone"]);
 
 function sidebarState(tab, view, owner, thread, item) {
   const saved = view.lastPlacement;
@@ -706,10 +705,10 @@ function mark(tab) {
   const description = describeThread(tab, state, thread, open, unread,
     state === "offline" && (owner?.setup ||
       (missingDraftProject(view, owner)
-        ? "Project unavailable"
+        ? t("Project unavailable", "Projekt niedostępny")
         : owner
-          ? owner.name + (owner.denied ? " · Access denied" : " · Offline. Reconnecting…")
-          : offline ? hostName + " · Offline. Open Fleet to reconnect." : t("Computer unavailable. Open Fleet to pair.", "Komputer niedostępny. Otwórz Flotę, żeby go sparować."))));
+          ? owner.name + (owner.denied ? t(" · Access denied", " · Brak dostępu") : t(" · Offline. Reconnecting…", " · Offline. Łączę ponownie…"))
+          : offline ? hostName + t(" · Offline. Open Fleet to reconnect.", " · Offline. Otwórz Flotę, żeby połączyć ponownie.") : t("Computer unavailable. Open Fleet to pair.", "Komputer niedostępny. Otwórz Flotę, żeby go sparować."))));
   const content = tab.querySelector(".tab-content");
   const group = groupCatalog();
   const groupSpace = !hidden && !view.mode && group?.spaces.length
@@ -736,12 +735,12 @@ function mark(tab) {
     const archive = source && catalog?.history.find(row => row.ref.source === source.source &&
       row.ref.threadId === source.threadId && row.ref.environmentId === source.environmentId);
     let title = thread?.title || (view.mode === "space" ? view.title || listedSpace(view.spaceId)?.name || "Space" : view.mode === "spaces" ? "Spaces" :
-      source ? archive?.title || "History" : t("New thread", "Nowy wątek"));
+      source ? archive?.title || t("History", "Historia") : t("New thread", "Nowy wątek"));
     if (view.mode === "tet") title = "Tet";
     else if (view.threadId && !thread?.title && view.offlineLabel) title = view.offlineLabel;
-    else if (!thread && view.sealedDraft) title = "Draft · " + hostName;
-    if (hidden) title = state === "offline" ? "Unavailable" : description ||
-      (/^pl\b/i.test(Services.locale.requestedLocale) ? "Zakończone" : "Finished");
+    else if (!thread && view.sealedDraft) title = t("Draft · ", "Szkic · ") + hostName;
+    if (hidden) title = state === "offline" ? t("Unavailable", "Niedostępne") : description ||
+      t("Finished", "Zakończone");
     if (tab.label !== title && (!tab.zenStaticLabel || hidden)) {
       tab.ownerDocument.defaultView.gBrowser._setTabLabel(tab, title, {
         isContentTitle: true,
@@ -751,7 +750,7 @@ function mark(tab) {
   }
   syncTabTooltip(tab);
   if (tab.hasAttribute("nostreka-helper")) {
-    tab.setAttribute("aria-label", (/^pl\b/i.test(Services.locale.requestedLocale) ? "Pomocnik Teta: " : "Tet’s helper: ") + tab.label);
+    tab.setAttribute("aria-label", t("Tet’s helper: ", "Pomocnik Teta: ") + tab.label);
   } else tab.removeAttribute("aria-label");
 }
 
@@ -2419,7 +2418,7 @@ function markThreadTab(tab, view, owner, item, hidden, space) {
   if (state) tab.setAttribute("nostreka-status", state);
   else tab.removeAttribute("nostreka-status");
   notice(tab, owner, unavailable);
-  let title = item?.title || view.offlineLabel || "Unavailable";
+  let title = item?.title || view.offlineLabel || t("Unavailable", "Niedostępne");
   // Tet can revoke a cross-Space link even while the worker is offline.
   if (!hidden && !item && kind === "tasks") {
     const task = taskTabs(view, threadFor(view), space).find(t => t.spaceId === view.threadTab.spaceId);
@@ -2428,12 +2427,12 @@ function markThreadTab(tab, view, owner, item, hidden, space) {
   }
   describeThread(tab, state, child, !hidden && !view.shared && (!space || space.open), false,
     unavailable && (owner?.name || computerName(view)) +
-      (owner?.denied ? " · Access denied" : owner?.ready || hidden ? " · Unavailable" : " · Offline"));
+      (owner?.denied ? t(" · Access denied", " · Brak dostępu") : owner?.ready || hidden ? t(" · Unavailable", " · Niedostępne") : " · Offline"));
   if (item?.kind === "changes") {
-    if (/^pl\b/i.test(Services.locale.requestedLocale) && title === "Changes") title = "Zmiany";
+    if (title === "Changes") title = t("Changes", "Zmiany");
     if (item.plus || item.minus) title += "  +" + (item.plus || 0) + " −" + (item.minus || 0);
   }
-  if (hidden) title = "Unavailable";
+  if (hidden) title = t("Unavailable", "Niedostępne");
   if (tab.label !== title && (!tab.zenStaticLabel || hidden)) {
     tab.ownerDocument.defaultView.gBrowser._setTabLabel(tab, title, { isContentTitle: true, _zenChangeLabelFlag: true });
   }
@@ -2800,7 +2799,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
         prAttention: thread.pullRequests?.some(pr => pr.attention),
         stoppable: !away(owner) && !!(busy(thread) || thread.runningSubagentCount),
         background: thread.workState === "background" &&
-          backgroundLabel(thread, !homes || listedSpace(spaceId)?.open, /^pl\b/i.test(Services.locale.requestedLocale)),
+          backgroundLabel(thread, !homes || listedSpace(spaceId)?.open, pl),
         async open(hit) {
           if (hit?.source === "seszat") await broker("resolve", { ref: hit, spaceId: contactSpace });
           if (hostFor(owner.environmentId) !== owner || owner.denied || !owner.threads.has(thread.id)) return;
@@ -2847,7 +2846,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
     }
     for (const { id, spaceId, name } of catalog.integrationSignIns ?? []) {
       rows.push({ spaceId, title: name, integration: id, refs: [], status: "waiting", time: 0,
-        source: /^pl\b/i.test(Services.locale.requestedLocale) ? "Wymagane logowanie" : "Sign in required",
+        source: t("Sign in required", "Wymagane logowanie"),
         open: () => openSettings(win, "integrations", { integrationId: id }) });
     }
     for (const { spaceId, title, issue } of catalog.decisions ?? []) {
@@ -3314,7 +3313,6 @@ function commandBadge(tab, count) {
     };
     tab.querySelector(".tab-label-container")?.after(button);
   }
-  const pl = /^pl\b/i.test(Services.locale.requestedLocale);
   button.textContent = count + (pl ? " w tle" : " in background");
 }
 
@@ -3325,7 +3323,6 @@ function setCloseHeld(tab, held, state, thread, open) {
     // Fluent translates newly inserted tabs asynchronously and would overwrite this tooltip.
     button.removeAttribute("data-l10n-id");
     button.setAttribute("aria-disabled", thread?.backgroundCommands?.length ? "false" : "true");
-    const pl = /^pl\b/i.test(Services.locale.requestedLocale);
     if (thread?.backgroundCommands?.length) {
       button.setAttribute("tooltiptext", pl ? "Pokaż polecenia w tle" : "Show background commands");
       return;

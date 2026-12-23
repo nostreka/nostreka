@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
-import { freshNotices, groupOpenThreads, isWorkingMoveError, moveReviewLines, noticeDefault, noticeKinds, sees, spaceFoldSummary, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
+import { freshNotices, groupOpenThreads, isWorkingMoveError, moveReviewLines, noticeDefault, noticeKinds, noticeText, sees, spaceFoldSummary, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
 import { jobPages, normalize, searchTerms, waitingRows } from "./exchange.js";
 import { button, confirm, dialog, el, icon, locale, noConfirmation, notSent, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
@@ -20,7 +20,7 @@ const get = id => document.getElementById(id);
 const narrow = matchMedia("(width < 670px)");
 const threads = t("Threads", "Wątki");
 const compose = t("New thread", "Nowy wątek");
-const settledLabel = t("Settled", "Zakończone");
+const settledLabel = t("Settled", "Dokończone");
 const archived = t("Archived", "Archiwum");
 const groupVisibility = new Map();
 const listLimits = new Map();
@@ -1015,7 +1015,7 @@ function announce(data) {
     setTimeout(() => {
       if (onScreen.has(id)) return;
       // Tabs share the tag, so the browser keeps one notification.
-      const notification = new Notification(title, { body, tag: id });
+      const notification = new Notification(title, { body: noticeText(body, t), tag: id });
       notification.onclick = () => {
         window.focus();
         notification.close();

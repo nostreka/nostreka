@@ -263,11 +263,15 @@ Choose **Take over** to use the page and **Hand back** to return control. Wait f
 
 Browser supports public HTTPS pages. Each work host and thread starts with separate site storage. During takeover you can choose to share logins across your threads for new tabs. Existing tabs keep their original setting. Storage never carries over from the desktop profile.
 
-Choose **Private sign-in** and wait for confirmation. Check the site address in the remote tab before typing or pasting from your password manager. Browser supports password fields and one-time codes, including a single paste into a site that splits the code across boxes. Only text from your paste travels to Firefox. Your desktop password manager cannot autofill the remote site directly.
+Choose **Private sign-in** and wait for confirmation. Check the site address in the remote tab before typing or pasting from your password manager. Browser supports password fields and one-time codes, including a single paste into a site that splits the code across boxes. Only text from your paste travels to Firefox.
 
 Private control hides the page from agents and other viewers. It survives reconnects and an explicit takeover on a second owner device. Use a Browser host you trust, as Firefox and the site receive your input there. Other tabs that already share site storage may gain the same sign-in. Finish signing in and check what is visible before choosing **Share again**. This lets the agent see the page and act on the signed-in account.
 
-Remote Firefox cannot use passkeys or USB keys from your device. If a site offers approval on another device, you can complete that step there while keeping this tab private. For a site that requires a local authenticator, a file picker or private network access, use a local tab. Its sign-in stays local.
+In the Nostreka browser a sign-in page opens over the remote tab once you have private control. It has the real address of the site and only its sign-in fields, so password manager extensions and saved passwords work as usual. The page itself is local and loads nothing from the site. What you submit goes to remote Firefox, which fills the form and sends it. Close the page to type in the remote tab instead. **Sign in from this computer** opens it again.
+
+When a site asks for a passkey or a security key, the same page opens while you control the tab, private or not. Check the address before you confirm. The key stays on your device and only the signed answer goes to the site. A USB key needs no setup. Passkeys work through an extension that provides them, such as a password manager. Nostreka cannot use the passkeys stored in macOS yet. The web app and the phone cannot answer such a request.
+
+For a site that needs private network access, use a local tab. Its sign-in stays local.
 
 In the desktop browser, choose **Keep as separate tab** during private control to move the page out of the conversation. **Return to thread** puts the same page back. Moving it leaves control and sign-in state unchanged.
 

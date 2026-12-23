@@ -32,7 +32,7 @@ function browser() {
   const tabs = ["one", "two"].map(tab => ({ tab, environment: "work", thread: "thread", peer: "agent", version: 1,
     generation: 1, partition: "thread", controller: "executor", owner: null, private: false }));
   const jobs = [], saved = new Set();
-  const connect = browserBroker({ id: "boot", hello: { settings, uploads: true }, async call(q) {
+  const connect = browserBroker({ id: "boot", hello: { settings, uploads: true, signIn: true }, async call(q) {
     if (q.op === "reopen") return { meta: saved.has(q.tab) ? { record: { ...tabs[0], tab: "again" } } : { refused: "expired" } };
     if (q.op === "catalog") return { meta: { catalog: { revision: 1, tabs: structuredClone(tabs) } } };
     const record = tabs.find(row => row.tab === q.tab);
@@ -309,6 +309,24 @@ test("file contents arrive in order beside other input", { timeout: 10000 }, asy
 });
 
 // One device's slow pages must not make the broker drop every device while Firefox is still working.
+// A password or a signed answer goes from the window to the worker once. The page showing the tab must never receive it.
+test("a sign-in passes beside the viewer and ends with its control", { timeout: 10000 }, async t => {
+  const { connect, jobs } = browser();
+  const service = await attach(t, connect);
+  const { meta } = await service.client.call({ op: "control", tab: "one", worker: "boot", generation: 1, controller: "owner", private: true });
+  const { viewer, epoch } = await watch(t, service, "one");
+  assert.equal(epoch, meta.record.generation);
+  const values = [{ id: 3, text: "secret" }];
+  const sent = viewer.signIn(epoch, { op: "login", rev: 1, values, submit: true });
+  await until(() => jobs.length === 1);
+  assert.deepEqual(jobs[0].q.command, { op: "login", rev: 1, values, submit: true, loginEditor: "codepoints" });
+  assert.equal(jobs[0].q.as.role, "owner");
+  jobs[0].finish();
+  assert.deepEqual(await sent, { refused: undefined });
+  await assert.rejects(viewer.signIn(epoch - 1, { op: "passkey", id: 1, error: "NotAllowedError" }), /changed/);
+  assert.equal(jobs.length, 1);
+});
+
 test("only a worker that stops replying is disconnected", { timeout: 10000 }, async t => {
   const home = await mkdtemp(join(tmpdir(), "browser-worker-"));
   const ids = [];

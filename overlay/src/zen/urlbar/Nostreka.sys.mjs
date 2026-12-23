@@ -33,6 +33,7 @@ import {
 import { createTetBrowser, installTet } from "./NostrekaTet.sys.mjs";
 import { installConversations, keepSectionOrder, showUndo } from "./NostrekaConversations.sys.mjs";
 export { sortSidebarRows, sidebarInsertionPoint } from "./NostrekaConversations.sys.mjs";
+import { remoteSignIn } from "./NostrekaRemoteSignIn.sys.mjs";
 import { installScreenshots } from "./NostrekaScreenshots.sys.mjs";
 import { installShortcuts } from "./NostrekaShortcuts.sys.mjs";
 import { installMenu, menuAction } from "./NostrekaMenu.sys.mjs";
@@ -1292,13 +1293,19 @@ async function handle(entry, method, params, current = () => valid(entry)) {
         if (!params.ref?.fileId) throw new Error("Missing file");
         break;
       case "threadMediaOpen": case "threadMediaSend": case "threadMediaRead":
-      case "threadMediaClose": case "threadSessionClose": case "threadSessionReopen":
+      case "threadMediaClose": case "threadSessionClose": case "threadSessionReopen": case "remoteSignIn":
         if (!["preview", "device"].includes(view.threadTab.kind)) throw new Error("Inactive media");
         break;
       default: throw new Error("Read-only thread tab");
     }
   }
   switch (method) {
+    case "remoteSignIn": {
+      const { id: viewer, epoch, login, passkey, open, visible, host, ended, hidden } = params;
+      return remoteSignIn(win, tab ?? win.gBrowser.selectedTab, { viewer, ended, hidden, login, passkey,
+        open: open === true, visible: visible === true, host,
+        reply: command => call("remoteSignIn", { id: viewer, epoch, command }) });
+    }
     case "openThreadTab": return openThreadTab(entry, params);
     case "threadTabComment": return threadTabComment(entry, params);
     case "threadDeviceOpen": {

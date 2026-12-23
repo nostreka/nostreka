@@ -73,6 +73,7 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
     const next = { type: "control", renderer: "gecko-v1", remoteBrowser: true,
       epoch: record.generation, generation: record.generation, private: record.private,
       ...(service.info.describe && mine() && !record.private && { describe: true }),
+      ...(service.info.signIn && { signIn: true }),
       controller: mine() ? "you" : record.controller === "owner" ? "another-viewer" : "agent",
       interactive: mine(), canOperate: mine(), uploads: service.info.uploads === true, loginScope: record.partition === "shared" ? "shared" : "thread",
       newTabScope: settings.scope, transport: service.channel.path };
@@ -202,6 +203,15 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
       .catch(drop)
       .finally(() => { outstanding--; release(); });
   }
+  // The window sends this itself. The values and the signed answer never pass
+  // through the page that shows the remote tab.
+  async function signIn(epoch, command) {
+    if (terminal) fail(403, "Browser access ended.");
+    if (!service.info.signIn || !mine() || record.generation !== epoch) fail(409, "The remote tab changed.");
+    const { meta } = await client.call({ tab, worker, generation: record.generation, op: "command",
+      command: { ...command, loginEditor: "codepoints" } });
+    return { refused: meta.refused };
+  }
   function receive(result, id, generation) {
     if (terminal || generation !== record.generation) return;
     const { record: next, ...meta } = result.meta;
@@ -222,6 +232,6 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
     }
     waiting?.resolve();
   }
-  return { send, read, close, get terminal() { return terminal; },
+  return { send, signIn, read, close, get terminal() { return terminal; },
     get privateControl() { return !terminal && mine() && record.private; } };
 }

@@ -143,7 +143,7 @@ export function computerSettings({
     if (managementKey === key) return;
     managementKey = key;
     const channel = JSON.stringify([selectedComputer, route?.id]);
-    const keep = holding && page !== next && channel === channelKey;
+    const keep = holding && channel === channelKey;
     if (!keep) closeManagement();
     else if (!holdsSecret(page)) closePage(page);
     channelKey = channel;

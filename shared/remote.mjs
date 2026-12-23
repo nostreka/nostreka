@@ -162,7 +162,8 @@ export function receiveFiles(metadata, signal) {
 }
 
 // A home grant carries the owner's library and Tet conversation. Live host
-// sessions, work commands and the guidance editor have separate grants.
+// sessions and work commands have separate grants. Only a permanently paired
+// device also gets the guidance editor.
 const homeMethods = new Set([
   ...spaceFileMethods,
   "identity", "changes", "catalog", "panel", "projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask",
@@ -183,12 +184,14 @@ export function channelTransport(channel) {
   return { mode, relayLimited, retryAt: relayLimited ? channel.limitedUntil : null };
 }
 
-export function homeGrant(tet, native = false) {
+export function homeGrant(tet, native = false, guidance) {
   const { owner, homeEnvironmentId } = tet;
   const post = tet.request ?? tetRequest(tet);
   async function request({ method, spaceId, params = {} }, signal) {
     if (method === "reference" && params.ref?.source === "seszat") method = "contactReference";
     const routing = native && ["routingSettings", "updateModelRouting", "resetModelRouting"].includes(method);
+    // The editor refuses every method and parameter outside an `edit` grant.
+    if (guidance && !homeMethods.has(method) && !routing) return guidance({ method, spaceId, params }, signal);
     if ((!homeMethods.has(method) && !routing) ||
         (method !== "contactReference" && params.ref?.source === "seszat") ||
         params.statement?.source === "seszat" || params.thread?.source === "seszat" ||
@@ -219,8 +222,9 @@ export function homeGrant(tet, native = false) {
 }
 
 // `notifications(key)` stores a phone's notification key for this route's device.
-// Only a permanent host or Tet route offers it.
-export function serveRemote(channel, { host, tet, client, current, notifications }) {
+// `guidance(call, signal)` edits the owner's Rules & Skills (connect/guidance.mjs).
+// Only a permanent host or Tet route offers them.
+export function serveRemote(channel, { host, tet, client, current, notifications, guidance }) {
   if (Boolean(host) === Boolean(tet)) throw new Error("Serve exactly one host or Tet home.");
   const active = new Map();
   const uploads = new Map();
@@ -235,9 +239,9 @@ export function serveRemote(channel, { host, tet, client, current, notifications
       person: person && { subject: person.subject, expiresAt: person.expiresAt },
       ...(notifications && { notifications: true }) } };
   } else {
-    post = homeGrant(tet, true).request;
+    post = homeGrant(tet, true, guidance).request;
     hello = { tet: { owner: tet.owner, homeEnvironmentId: tet.homeEnvironmentId,
-      ...(notifications && { notifications: true }) } };
+      ...(guidance && { guidance: true }), ...(notifications && { notifications: true }) } };
   }
 
   const binary = channel.binary === true;
@@ -638,7 +642,7 @@ export async function remote(channel) {
       const metadata = files.map(({ name, mime, base64 }) => ({ name, mime, size: Buffer.byteLength(base64, "base64") }));
       return exchange({ call: { ...call, params: { ...call.params, files: metadata } } }, signal, null, files);
     }
-    return { tet: { owner, homeEnvironmentId, remote: true, request, hostLoad, transport: () => channelTransport(channel) } };
+    return { tet: { owner, homeEnvironmentId, remote: true, guidance: tet.guidance === true, request, hostLoad, transport: () => channelTransport(channel) } };
   }
 
   async function fetch(input, init) {

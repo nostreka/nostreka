@@ -100,7 +100,7 @@ class SidebarSync {
     if (!home) return;
     const editor = this.#editors.find(e => e.host === home.id && e.guidance.homeEnvironmentId === homeEnvironmentId &&
       e.guidance.spaceId === spaceId);
-    return { home, grant: editor?.id };
+    return { home, route: homes[0].id, grant: editor?.id };
   }
   get canSetupFleet() {
     const credentials = this.#client?.credentials();
@@ -427,7 +427,7 @@ class SidebarSync {
             !routes.some(r => r.id === route.id && !r.pending)) {
           broker("revokeProviders", { routeId: route.id }).catch(() => {});
         }
-        if (route.service === "guidance" && route.device === this.#client.id && !route.pending &&
+        if (["guidance", "tet"].includes(route.service) && route.device === this.#client.id && !route.pending &&
             !routes.some(r => r.id === route.id)) this.#editorRevoked(route.id);
       }
     }

@@ -10,7 +10,7 @@ import { hostUpdate } from "./updates.mjs";
 import { serveDevice } from "../web/channel.mjs";
 import { attach } from "../web/host.mjs";
 import { serveWork } from "./work.mjs";
-import { serveGuidance } from "./guidance.mjs";
+import { guidanceEditor, serveGuidance } from "./guidance.mjs";
 
 // Each channel owns a separate scoped session. The monitor verifies the
 // running installation and revokes that session on EOF, including a crash.
@@ -93,7 +93,8 @@ export async function serveHost({ home, saved, route, channel, current, host, te
     // and host and Tet notifiers stay separate so one route can never write the other's keys.
     const permanent = !route.web && route.expires === undefined;
     const service = route.service === "tet"
-      ? { tet, client: probe, current, ...(tetNotifications && permanent && { notifications: key => tetNotifications(route.device, key) }) }
+      ? { tet, client: probe, current, guidance: permanent ? await guidanceEditor(tet, route.device, current) : undefined,
+        ...(tetNotifications && permanent && { notifications: key => tetNotifications(route.device, key) }) }
       : { host, client: probe, current, ...(notifications && permanent && { notifications: key => notifications(route.device, key) }) };
     // Only a permanent host grant can bind a native session. Neither the
     // hello frame nor the directory supplies the identity or lifetime.

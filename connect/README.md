@@ -11,6 +11,8 @@ Use the same HTTPS origin and account on each device. Signing in at `/login` let
 
 **Unlock Fleet automatically on this computer** is selected by default during setup and unlock. On the first unlock after upgrading, leave it checked to have Nostreka protect a derived key in this profile. Anyone using the profile can then manage Fleet. **Lock Fleet** clears the saved key and ends access to conversations on this computer. Your existing pairings stay in place. On a shared computer, clear the checkbox before unlocking.
 
+While Fleet is unlocked, you can edit your own Rules & Skills in every Space from the installed browser. Locking Fleet, disconnecting or removing the device ends this. If Tet home runs an older version, the browser asks you to allow editing for each Space.
+
 A [private terminal](OWNER.md#start-without-the-desktop-app) can initialize service access without sidebar sync.
 
 ## Add another profile
@@ -58,7 +60,7 @@ Without Tet, the web client opens a new thread on the computer you chose last. T
 
 Connect ends sessions after 30 days without use. Resuming a session keeps its existing access. To reach a host added later, lock the browser or tab, sign in and unlock Fleet again.
 
-The website keeps the Fleet passphrase, management keys, unsent drafts and conversation data out of the saved credential. Each tab checks access again when it resumes. Reloading or closing a tab discards its drafts. Editing instructions requires the passphrase again and applies to one Space in that tab only, for up to 30 minutes.
+The website keeps the Fleet passphrase, management keys, unsent drafts and conversation data out of the saved credential. Each tab checks access again when it resumes. Reloading or closing a tab discards its drafts. On the web, editing instructions requires the passphrase again and applies to one Space in that tab only, for up to 30 minutes.
 
 Locking leaves your account signed in. To sign out as well, choose **Account → Manage devices → Sign out**. If the browser loses its site data or cannot reach Connect during removal, remove the old device from an unlocked manager.
 

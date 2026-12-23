@@ -1,5 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 
+// The owner's permanently paired device edits every Space over its Tet route,
+// under the rules of an `edit` grant. The home still checks each Space.
+export async function guidanceEditor(tet, device, current) {
+  if (!tet?.guidance && !tet?.socket) return;
+  const { guidanceGrant } = await import("../shared/guidance.mjs");
+  const { homeEnvironmentId } = tet;
+  return (call, signal) => guidanceGrant(tet, { device, current, signal, permanent: true,
+    guidance: { access: "edit", homeEnvironmentId, spaceId: call.spaceId } })(call);
+}
+
 // The operator has checked the local person, the channel and both endpoints.
 // Only the owner's authenticated envelope supplies the private scope.
 export async function serveGuidance(channel, route, tet, current) {

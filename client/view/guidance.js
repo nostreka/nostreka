@@ -484,7 +484,7 @@ export async function guidance(state, settings, intent, page) {
       section(rows, "instruction", true), section(rows, "skill", true),
       showAll,
       data.limited && editable && button(edit, () => unlock(), "secondary"),
-      !page && sync, share, access?.grant && button(web ? t("End editing in this tab…", "Cofnij edycję w tej karcie…") :
+      !page && sync, share, access?.grant && !access.direct && button(web ? t("End editing in this tab…", "Cofnij edycję w tej karcie…") :
         t("End editing in this browser…", "Cofnij edycję w tej przeglądarce…"), async () => {
         if (await request("revokeGuidance", { spaceId, grant: access.grant })) close();
       }, "guidance-revoke"), advanced);

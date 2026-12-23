@@ -168,8 +168,8 @@ function HandoffCard({ item, disabled, send }) {
     <small>{machines.length
       ? t("The conversation and code move together, including uncommitted changes. This copy becomes read-only.",
         "Przeniesiesz rozmowę i kod, także lokalne zmiany. Ta kopia będzie tylko do odczytu.")
-      : t("Computers need a direct link. Connect alone isn’t enough.",
-        "Komputery muszą być połączone bezpośrednio. Sam Connect nie wystarczy.")}</small>
+      : t("In Fleet, confirm the list and turn on “Link to my other computers” for both computers.",
+        "We Flocie potwierdź listę i włącz „Połącz z pozostałymi komputerami” na obu komputerach.")}</small>
     {machines.length ? <Choices label={t("Computer", "Komputer")} value={machine?.environmentId} disabled={disabled}
       rows={machines.map(row => ({ id: row.environmentId, label: row.label,
         reason: row.reason && (reasons[row.reasonCode] ?? cardError(row.reason)),

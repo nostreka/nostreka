@@ -64,6 +64,7 @@ async function providers(legacy = false, request, authorize) {
     computerSettings({ get, element, message, button, selection, t,
       select(id) { selectedComputer = id; }, openPanel: (...args) => Hosts.providerPanel(...args) })`, {
     get, element, pairFleet, sync, Hosts, URL, setTimeout, clearTimeout, signedIn: () => true, offline: () => false, t: en => en,
+    thisComputer: "This computer",
     message: (id, value) => { get(id).textContent = value; },
     button: (label, click) => Object.assign(element("button", label), { click }),
   });
@@ -73,6 +74,28 @@ async function providers(legacy = false, request, authorize) {
   const button = label => list.querySelectorAll("button").find(b => b.textContent === label);
   return { get, list, button, render, pages, refresh, pairFleet, sync, keys, notify, closes: () => closes };
 }
+
+// An externally hosted engine must open on its Fleet grant instead of a second, unusable local chip.
+test("computer settings select the browser’s own Fleet computer without a personal host", () => {
+  const pairFleet = { recipient: "browser", devices: { b: { computer: "browser" } }, hosts: [
+    { id: "a", name: "Laptop", services: ["host"] }, { id: "b", name: "Studio", services: ["host"] },
+  ] };
+  const Hosts = { localAvailable: true, host: { enabled: false }, allHosts: () => [] };
+  const sync = { devices: [], services: [{ host: "b", device: "browser", id: "grant", service: "manage" }] };
+  const select = () => runInNewContext(desktop + '\nselection("providers")', {
+    Hosts, sync, pairFleet, signedIn: () => true, offline: () => false, thisComputer: "This computer",
+  });
+  const own = select();
+  assert.equal(own.route.id, "grant");
+  assert.deepEqual(Array.from(own.hosts, h => h.name), ["Laptop", "Studio · This computer"]);
+  delete pairFleet.devices.b;
+  assert.equal(select().selectedComputer, "a");
+  Hosts.host.enabled = true;
+  assert.equal(select().selectedComputer, "");
+  Hosts.host.enabled = false;
+  Hosts.localAvailable = false;
+  assert.equal(select().selectedComputer, "");
+});
 
 // Browser activation can expire during authorization. A cancelled or unclicked link must never accept the registry prompt.
 test("registry sign-in waits for a direct click after web authorization", async () => {

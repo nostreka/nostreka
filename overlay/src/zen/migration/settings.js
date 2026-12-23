@@ -60,6 +60,7 @@ function icon(kind) {
     guidance: "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",
     mcp: "M3 8h18v12H3zM9 8V4h6v4M3 13h6m6 0h6M9 11h6v4H9z",
     scheduled: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2",
+    dictation: "M12 2a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V5a3 3 0 0 1 3-3M5 11a7 7 0 0 0 14 0M12 18v4M8 22h8",
     storage: "M3 5h18v6H3zM3 13h18v6H3zM7 8h.2M7 16h.2",
     computer: "M2 4h20v13H2zM12 17v4m-5 0h10",
     browser: "M4 5h16v12H4zM2 20h20",
@@ -89,6 +90,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     guidance: t("Rules & Skills", "Zasady i umiejętności"),
     mcp: t("MCP & Tools", "MCP i narzędzia"),
     scheduled: t("Scheduled tasks", "Zaplanowane zadania"),
+    dictation: t("Dictation", "Dyktowanie"),
     storage: t("Threads & storage", "Wątki i miejsce na dysku"),
     computer: t("This computer & Sync", "Ten komputer i Sync"),
   };
@@ -2039,29 +2041,35 @@ window.addEventListener("DOMContentLoaded", async () => {
   let selectedComputer = "", requestedComputer;
   function selection(section) {
     const hosts = pairFleet?.hosts.filter(h => h.services.some(s => s === "host" || s === "tet")) ?? [];
+    const locked = signedIn() && !pairFleet;
+    const fleetOnly = Hosts.localAvailable && !Hosts.host.enabled && (locked || hosts.length > 0);
+    const here = fleetOnly && hosts.find(h => pairFleet.devices[h.id]?.computer === pairFleet.recipient);
     const requested = Hosts.allHosts().find(h => h.environmentId === requestedComputer);
     if (requested?.routeId && pairFleet) selectedComputer = hostRoute(requested)?.host ?? "";
     if ((!signedIn() || pairFleet) && !hosts.some(h => h.id === selectedComputer)) selectedComputer = "";
+    if (fleetOnly && !selectedComputer && !requestedComputer) selectedComputer = here?.id ?? hosts[0]?.id ?? "";
     const route = sync.services.find(r => r.service === "manage" && r.device === pairFleet?.recipient &&
       r.host === selectedComputer && !r.pending);
     const online = sync.devices.find(d => d.id === selectedComputer)?.online;
     const available = !Hosts.managed && Hosts.host.enabled && Hosts.host.ready;
-    const locked = signedIn() && !pairFleet;
-    const key = JSON.stringify([section, Hosts.managed, selectedComputer, route?.id, locked, selectedComputer ? online : available,
+    const key = JSON.stringify([section, Hosts.managed, selectedComputer, route?.id, locked, fleetOnly, selectedComputer ? online : available,
       selectedComputer && (offline() || sync.routeError), requestedComputer,
       section === "usage" && [available, sync.services.filter(r => r.service === "manage").map(r => [r.id, r.pending])]]);
-    const local = { id: "", name: t("This computer", "Ten komputer") };
-    return { hosts: [local, ...hosts], selectedComputer, key, route, allow };
+    const choices = hosts.map(h => ({ id: h.id, name: h === here ? h.name + " · " + thisComputer : h.name }));
+    if (!fleetOnly) choices.unshift({ id: "", name: thisComputer });
+    return { hosts: choices, selectedComputer, key, route, allow };
 
     function allow(access, page, managementUnavailable) {
       get("managementRevoke").replaceChildren();
-      get("managementSetup").hidden = !!selectedComputer || available || Hosts.managed;
+      get("managementSetup").hidden = fleetOnly || !!selectedComputer || available || Hosts.managed;
       get("managementFooter").hidden = true;
       if (locked) {
         access.append(button(t("Unlock Fleet", "Odblokuj Flotę"), () => {
           show("fleet");
           get("passphrase").focus();
         }));
+        if (fleetOnly) return message("managementHint", t("Unlock Fleet to manage this computer.",
+          "Odblokuj Flotę, żeby zarządzać tym komputerem."));
         access.append(element("small", t("Unlock Fleet to manage other computers.",
           "Odblokuj Flotę, żeby zarządzać innymi komputerami.")));
       }
@@ -2120,6 +2128,8 @@ window.addEventListener("DOMContentLoaded", async () => {
     openIntegrations: () => show("integrations"),
     refreshLimits: () => reloadLimits?.(),
     openSignIn: url => Nostreka.openProviderSignIn(win(), url),
+    microphone: { get: () => Services.prefs.getStringPref("nostreka.microphone", ""),
+      set: label => label ? Services.prefs.setStringPref("nostreka.microphone", label) : Services.prefs.clearUserPref("nostreka.microphone") },
     copy: text => Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper).copyString(text),
     authorize(authorizationUrl, attempt) {
       const { authorize } = ChromeUtils.importESModule("resource:///modules/NostrekaSignIn.sys.mjs");

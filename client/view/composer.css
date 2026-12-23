@@ -534,3 +534,26 @@
 .outbox .row small:not(.grow) { max-width: 40%; font-size: 12px; }
 .outbox textarea { width: 100%; padding: 8px; border-radius: 12px; background: var(--raised); border: 1px solid var(--line); resize: none; }
 .outbox:has(~ .answering) { display: none; }
+.compose-actions > .tool.dictate { width: 35px; min-height: 35px; border-radius: 50%; flex: none; color: var(--muted); box-shadow: none; }
+.compose-actions > .tool.dictate:hover:enabled { background: var(--fog); color: var(--ink); }
+.compose-actions > .tool.dictate.listening { background: var(--tint); color: var(--blue); }
+.compose-actions > .tool.dictate.listening svg { width: 13px; height: 13px; fill: currentColor; }
+.dictation-strip { gap: 8px; }
+.dictation-strip i { flex: none; width: 9px; height: 9px; margin-inline: 3px; border-radius: 50%; background: light-dark(#dc2627, #f75c61); }
+.dictation-strip time { font-variant-numeric: tabular-nums; color: var(--muted); }
+.dictation-strip.failed { color: var(--warning, inherit); }
+.composer .context .dictation-strip .tool:has(svg + *), .composer .context .dictation-strip.failed .tool:not(:last-child) { width: auto; gap: 5px; padding-inline: 8px; border-radius: 8px; }
+.dictation-strip .lucide-loader-circle { flex: none; width: 15px; height: 15px; }
+@media (prefers-reduced-motion: no-preference) {
+  .dictation-strip .lucide-loader-circle { animation: dictation-turn 1s steps(8) infinite; }
+}
+@keyframes dictation-turn { to { rotate: 1turn; } }
+.compose-menu.dictation-panel { inset-inline: 10px; max-width: none; max-height: min(75cqh, 480px); padding: 12px 14px; font-size: 13px; }
+.dictation-panel > .row { align-items: center; }
+.dictation-panel > small { display: block; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); }
+.dictation-panel small { color: var(--muted); }
+.dictation-panel p { margin: 6px 0; }
+.composer .dictation-panel button { width: auto; font-size: 13px; padding: 6px 11px; border: 1px solid var(--line); }
+.composer .dictation-panel button.primary { color: white; background: var(--blue); border-color: transparent; }
+.composer .dictation-panel button.tool { border: 0; padding: 4px; }
+.dictation-panel :is(input[type=password], select) { padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit; }

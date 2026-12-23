@@ -37,7 +37,7 @@ export function cardChoices(card, read, hosts, host) {
     ({ environmentId, label: hosts.get(environmentId)?.name ?? label, linked: true }));
   for (const row of hosts.values()) {
     if (row === host || linked.has(row.environmentId)) continue;
-    if (row.routeId || !direct(row)) {
+    if (row.routeId || row.browserRouteId || !direct(row)) {
       machines.push({ environmentId: row.environmentId, label: row.name, fleet: true, offline: !row.ready,
         peerStatus: row.peerStatus ?? "update" });
     } else if (row.ready && addresses(row).length) {

@@ -456,6 +456,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
           const match = route && route.personalHome === spec.personalHome && route.environmentId === environmentId &&
             route.url === url && host.personal && !host.person && route.authorized() && route.online();
           host.browserRouteId = match ? route.id : undefined;
+          host.peerStatus = match ? route.peerStatus : undefined;
           delete host.tabs;
           direct?.abort();
           if (match) {

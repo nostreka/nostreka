@@ -324,6 +324,7 @@ test("personal Fleet tabs work in either startup order and stop on local revocat
     await new Promise(resolve => setImmediate(resolve));
     await refresh();
     assert.equal(events.at(-1).browserRouteId, profile.id);
+    assert.equal(shell.peerStatus, "update");
     assert.equal(pool.hosts.get(environmentId), shell);
     const input = { threadId: "work", runId: "run", access: "control", routeId: profile.id };
     assert.throws(() => shell.tabs.prepare({ ...input, runId: "old" }));
@@ -335,6 +336,7 @@ test("personal Fleet tabs work in either startup order and stop on local revocat
     assert.equal(direct, before);
     assert.equal(events.at(-1).stale, true);
     assert.equal(shell.tabs, undefined);
+    assert.equal(shell.peerStatus, undefined);
     await refresh();
     const tabs = shell.tabs;
     assert.equal(tabs.prepare(input).routeId, profile.id);

@@ -636,10 +636,14 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
   };
 
   apply.hostLoad = async routeId => {
-    if (local?.id === routeId && local.host?.ready && fleet.has(routeId)) {
-      const host = local.host;
+    if (local?.id === routeId && fleet.has(routeId)) {
+      const entry = local;
+      const host = entry.browserOnly ? pool.hosts.get(entry.environmentId) : entry.host;
+      const current = () => local === entry && host?.ready && fleet.has(routeId) &&
+        (!entry.browserOnly || host.browserRouteId === routeId && entry.authorized() && entry.online());
+      if (!current()) return null;
       const sample = await readHostLoad(host.client, AbortSignal.any([host.controller.signal, AbortSignal.timeout(12000)])).catch(() => null);
-      return local?.host === host && host.ready && fleet.has(routeId) ? { ...sample, peerStatus: host.peerStatus } : null;
+      return current() ? { ...sample, peerStatus: host.peerStatus } : null;
     }
     const service = services.get(routeId);
     const allowed = () => control?.active && fleet.has(routeId) && services.get(routeId) === service;

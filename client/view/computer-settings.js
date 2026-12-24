@@ -315,14 +315,15 @@ export function computerSettings({
   function maintenance(row, item, actions) {
     const { instanceId, driver, updateState, install, versionAdvisory: advisory } = row;
     const pending = setup.pending.get(driver);
-    const running = updating(row) || pending === "update";
+    const checking = pending === "update" && !updating(row); // The computer hasn't said yet whether it waits or runs.
+    const running = updating(row) || checking;
     const active = installing(install);
     const failed = install?.phase === "failed" || updateState?.status === "failed";
     if (running || active || pending) {
       const progress = element("div");
       progress.className = "provider-progress";
       progress.setAttribute("role", "status");
-      const label = running ? updateState?.status === "queued" ? t("Queued", "W kolejce") : t("Updating…", "Aktualizuję…")
+      const label = checking ? t("Checking…", "Sprawdzam…") : running ? updateState?.status === "queued" ? t("Queued", "W kolejce") : t("Updating…", "Aktualizuję…")
         : install?.phase === "verifying" ? t("Verifying…", "Sprawdzam…")
         : install?.phase === "extracting" ? t("Extracting…", "Rozpakowuję…") : t("Installing…", "Instaluję…");
       const bar = element("progress");

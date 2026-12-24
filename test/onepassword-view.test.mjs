@@ -91,6 +91,10 @@ test("1Password is read only on a click and the key is sent once", async t => {
   assert.deepEqual(sent.splice(0), [undefined, { action: "connect", key }, undefined]);
   assert.match(root.textContent, /Couldn’t confirm/);
   fails = false;
+  // The limit outlives a disconnect, so it can be there before any key was given.
+  reply = { ...reply, problem: "limit" };
+  await connect();
+  assert.match(root.textContent, /limit.*The key wasn’t saved/);
   reply = { ...reply, problem: "key" };
   await connect();
   assert.match(root.textContent, /refused the key/);

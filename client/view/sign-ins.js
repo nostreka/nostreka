@@ -72,14 +72,14 @@ const states = {
 };
 const hint = (...children) => el("small", "muted", ...children);
 
-function problemText({ problem, connected, pausedUntil, vaults }) {
-  const unsaved = connected ? "" : t(" The key wasn’t saved.", " Klucz nie został zapisany.");
+function problemText({ problem, connected, pausedUntil, vaults }, connecting) {
+  const unsaved = !connecting || connected ? "" : t(" The key wasn’t saved.", " Klucz nie został zapisany.");
   switch (problem) {
     case "key": return t("1Password refused the key. Check that you copied all of it, or create a new one.",
       "1Password odrzucił klucz. Sprawdź, czy jest skopiowany w całości, albo utwórz nowy.");
     case "limit": return (pausedUntil ? t(`The limit of requests to 1Password is reached until ${date(pausedUntil)}.`,
       `Limit zapytań do 1Password jest wyczerpany do ${date(pausedUntil)}.`) :
-      t("The limit of requests to 1Password is reached.", "Limit zapytań do 1Password jest wyczerpany.")) + (unsaved ||
+      t("The limit of requests to 1Password is reached.", "Limit zapytań do 1Password jest wyczerpany.")) + (!connected ? unsaved :
       t(" Until then the browser can’t sign in by itself.", " Do tego czasu przeglądarka nie zaloguje się sama."));
     case "offline": return t("1Password didn’t answer. Try again in a moment.",
       "1Password nie odpowiedział. Spróbuj ponownie za chwilę.") + unsaved;
@@ -120,7 +120,7 @@ function onePassword({ name, call, signal }) {
     if (state?.available === false) return box.replaceChildren(el("strong", "", "1Password"), ...(name ? [hint(name)] : []),
       hint(t("Update Browser to connect 1Password.", "Zaktualizuj usługę Browser, żeby połączyć 1Password.")));
     if (!item.isConnected) box.replaceChildren(item);
-    const problem = state && problemText(state);
+    const problem = state && problemText(state, target?.action === "connect");
     status.className = "warning";
     status.textContent = !state ? t("Browser is unavailable.", "Usługa Browser jest niedostępna.") :
       [failed && t("Couldn’t confirm the change. This is how it is now.", "Nie udało się potwierdzić zmiany. Tak jest teraz."),

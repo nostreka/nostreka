@@ -119,27 +119,6 @@ export const pageBack = "The page is yours again";
 // would be untrue. Seszat's own words tell its question from one a helper wrote.
 export const pageLost = ({ id, page, questions }) => !page && (!!id?.startsWith("page:") ||
   !!questions?.some(q => q.id === "takeover" && q.options?.some(o => o.label === pageBack)));
-// The hand-backs that Browser confirmed to this client. If a request still waits a minute later, whatever should have
-// told the agent did not, and "the page is back" is then a true answer to offer. Not while the person has the page again.
-export const answerAfter = 60_000;
-export function handBacks(now = Date.now) {
-  const rows = new Map(), listeners = new Set();
-  return {
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    at: id => rows.get(id)?.at,
-    // Whether that says anything new about a request.
-    changed(tabId, { take, request }) {
-      if (!take && request) rows.set(request, { tabId });
-      const here = [...rows.values()].filter(row => row.tabId === tabId);
-      for (const row of here) row.at = take ? undefined : now();
-      if (here.length) for (const listener of listeners) listener();
-      return here.length > 0;
-    },
-  };
-}
 export const pageBackText = t => t("The page is yours again.", "Oddaję stronę.");
 export const pageReply = text =>
   /^Page request for tab \S+\n([^]*)\nTake a fresh preview_snapshot before continuing\.$/.exec(text ?? "")?.[1];

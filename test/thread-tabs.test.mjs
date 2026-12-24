@@ -1130,78 +1130,31 @@ test("the web panel follows a window and returns, whichever of list and view cha
 });
 
 // A thread can have several pages, and taking control of the wrong one would interrupt an agent.
-test("following a page request opens only its own tab and asks for control once", async t => {
-  globalThis.document = { documentElement: { dataset: {} } };
-  globalThis.window = new EventTarget();
+test("following a page request opens only its own tab", async t => {
+  Object.assign(globalThis, { document: { documentElement: { dataset: {} } }, window: new EventTarget() });
   t.after(() => { delete globalThis.window; delete globalThis.document; });
-  const { choose, comeBack, did, exposed, firstFocus, followPage, leave, once, privately, rearm, reopenedHelp, repeat, showPage, takesControl } = await import("../client/view/page-request.js");
+  const { askedRequest, firstFocus, followPage, keyOf, look, showPage } = await import("../client/view/pages.js");
   const remote = tab => ({ browser: "browser", worker: "boot", peer: "work", thread: "thread", tab });
   const row = tabId => ({ kind: "preview", tabId, remoteBrowser: remote(tabId) });
   const tabs = [row("other"), row("page")];
   const page = { tabId: "page", remoteBrowser: remote("page"), step: "code", field: "field", private: true };
+  const asked = askedRequest({ id: "page:1", createdAt: "2026-12-24T00:00:00.000Z", page, questions: [{ question: "Enter the code" }] });
   const opened = [];
   const open = (tab, options) => { opened.push([tab, options]); return "opened"; };
-  assert.equal(followPage(page, "Enter the code", { tabs, open }), "opened");
-  const [[tab, { beside, help }]] = opened;
-  assert.equal(tab, tabs[1]);
-  assert.equal(beside, true);
-  assert.deepEqual([help.page, help.instruction], [page, "Enter the code"]);
   for (const list of [undefined, [tabs[0]], [{ ...tabs[1], remoteBrowser: { ...remote("page"), worker: "restarted" } }]])
-    assert.throws(() => followPage(page, "", { tabs: list, open }));
-  assert.equal(opened.length, 1);
+    assert.throws(() => followPage(asked, { tabs: list, open }));
+  assert.deepEqual([opened.length, look(keyOf(tabs[1])).request], [0, null]);
+  assert.equal(followPage(asked, { tabs, open }), "opened");
+  const [[tab, { beside, help }]] = opened;
+  assert.deepEqual([tab, beside, help.asked.page, help.asked.instruction], [tabs[1], true, page, "Enter the code"]);
+  // Only the page it is about gets the focus and the request.
+  assert.deepEqual(tabs.map(firstFocus), [false, true]);
+  assert.equal(look(keyOf(tabs[0])).request, null);
 
   // An older question names no page and no mode, so its tab opens without asking for control.
   showPage(tabs[0], "Enter the code", open);
-  const [shownTab, { help: shown }] = opened[1];
-  assert.equal(shownTab, tabs[0]);
-  assert.deepEqual([shown.passive, shown.instruction, shown.page.private], [true, "Enter the code", undefined]);
-
-  assert.equal(once(help, "control"), true);
-  assert.equal(once(help, "control"), false);
-  repeat(help, "field");
-  assert.equal(did(help, "control"), true);
-  // Only following a request to a known page takes control, once, and never from another device.
-  const control = controller => ({ controller, private: false }), fresh = more => ({ id: "fresh", page, ...more });
-  const takes = (help, controller = "agent", ready = true) => takesControl(help, control(controller), ready);
-  const waiting = fresh();
-  assert.equal(takes(waiting, "agent", false), false);
-  assert.deepEqual([takes(waiting), takes(waiting)], [true, false]);
-  const taken = fresh();
-  assert.deepEqual([takes(taken, "another-viewer"), takes(taken)], [false, false]);
-  assert.equal(takes(shown), false);
-  assert.equal(takes(fresh(), "you"), true);
-  assert.equal(takes(fresh({ page: { ...page, private: false } }), "you"), false);
-  // The request has the first focus once. A list, a file or the same page opened again keeps the panel's own.
-  assert.deepEqual([firstFocus(null, undefined), firstFocus(null, row("page")), firstFocus(help, undefined), firstFocus(help, row("other"))],
-    [false, false, false, false]);
-  assert.equal(firstFocus(help, row("page")), true);
-  once(help, "focus");
-  assert.equal(firstFocus(help, row("page")), false);
-  // A request the person has left never takes control later, but a glance at another window is not leaving.
-  const [glance, away, closed] = ["glance", "away", "closed"].map(id => ({ id, page }));
-  comeBack(glance, 5_000);
-  comeBack(away, 60_000);
-  leave(closed);
-  assert.deepEqual([glance, away, closed].map(help => once(help, "control")), [true, false, false]);
-  // Losing a race for the page is a reason to ask again, unless the person has left meanwhile.
-  const racing = { id: "racing", page }, abandoned = { id: "abandoned", page };
-  for (const help of [racing, abandoned]) once(help, "control");
-  leave(abandoned);
-  for (const help of [racing, abandoned]) rearm(help);
-  assert.deepEqual([racing, abandoned].map(help => once(help, "control")), [true, false]);
-  // Another window of this device can share a page meant to be private. Private itself does for any request.
-  const shared = { controller: "you", private: false }, hidden = { controller: "you", private: true };
-  assert.deepEqual([exposed(help, shared), exposed(help, hidden), exposed(help, { ...shared, controller: "agent" })], [true, false, false]);
-  const asked = { id: "shared", page: { ...page, private: false } };
-  assert.deepEqual([exposed(asked, shared), exposed(asked, hidden)], [false, false]);
-  choose(asked, true);
-  assert.deepEqual([privately(asked), exposed(asked, shared), exposed(asked, hidden)], [true, true, false]);
-  // The person asks again by opening an expired page. Its new tab has the same fields.
-  const again = reopenedHelp(help, row("new"));
-  assert.deepEqual(again.page, { ...page, tabId: "new", remoteBrowser: remote("new") });
-  assert.equal(once(again, "control"), true);
-  assert.equal(again.passive, undefined);
-  assert.equal(reopenedHelp(shown, row("new")).passive, true);
+  assert.deepEqual(opened[1], [tabs[0], { beside: true, help: { note: { tabId: "other", instruction: "Enter the code" } } }]);
+  assert.equal(look(keyOf(tabs[0])).request, null);
 });
 
 // The window hands a request to the page's own view, but a restored tab must not take control by itself.
@@ -1214,7 +1167,7 @@ test("the desktop tells only the requested page about a request and never saves 
     add({ id: tabId, parentThreadId: row.id, threadTab: { kind: "preview", tabId } }));
   for (const item of [parent, tab, other]) item.linkedBrowser.focus = () => {};
   const entry = { win, tab: parent, view: api.viewFor(parent) };
-  const help = { id: "request", instruction: "Enter the code", page: { tabId: "page", private: true } };
+  const help = { asked: { id: "request", instruction: "Enter the code", page: { tabId: "page", private: true } }, taken: true, private: true };
   await api.handle(entry, "openThreadTab", { tab: row.tabs[1], help }, () => true);
   assert.equal(api.viewFor(other).pendingHelp, undefined);
   await api.handle(entry, "openThreadTab", { tab: row.tabs[0], help }, () => true);
@@ -1249,9 +1202,9 @@ test("an open desktop page hears of a request at once and a reloaded one does no
     for (let i = 0; i < 10 && !sent.length; i++) await setImmediate();
     assert.equal(sent[0]?.value?.threadTab?.tabId, "page", JSON.stringify(sent));
   }
-  const helps = () => sent.filter(({ event }) => event?.type === "pageHelp").map(({ event }) => event.help.id);
+  const helps = () => sent.filter(({ event }) => event?.type === "pageHelp").map(({ event }) => event.help.asked.id);
   const follow = id => api.handle({ win, tab: parent, view: api.viewFor(parent) }, "openThreadTab",
-    { tab: row.tabs[0], help: { id, instruction: "Enter the code", page: { tabId: "page" } } }, () => true);
+    { tab: row.tabs[0], help: { asked: { id, instruction: "Enter the code", page: { tabId: "page" } } } }, () => true);
   await follow("before it loaded");
   await load();
   assert.deepEqual(helps(), ["before it loaded"]);
@@ -1358,23 +1311,24 @@ test("a page goes back only when its viewer says that everything arrived", async
   // Closing or reloading the view takes away what it still held.
   const closed = open();
   await setImmediate();
-  const lost = closed.view.change({ take: false });
+  const lost = closed.view.settle();
   closed.view.close();
-  assert.deepEqual(plain(await lost), { changed: false, unsent: true });
+  assert.equal(await lost, false);
+  assert.deepEqual(plain(await closed.view.change({ take: false })), { changed: false, unsent: true });
   await setImmediate();
   assert.deepEqual(closed.calls, ["threadMediaOpen", "threadMediaClose"]);
 
   const { calls, settled, view } = open();
   await setImmediate();
-  const refused = view.change({ take: false });
+  const refused = view.settle();
   settled[0].resolve(false);
-  assert.deepEqual(plain(await refused), { changed: false, unsent: true });
+  assert.equal(await refused, false);
   // The person was told and tries again.
-  const back = view.change({ take: false });
-  await setImmediate();
-  assert.deepEqual(calls, ["threadMediaOpen"]);
+  const again = view.settle();
   settled[1].resolve(true);
-  assert.deepEqual(plain(await back), { changed: true });
+  assert.equal(await again, true);
+  assert.deepEqual(calls, ["threadMediaOpen"]);
+  assert.deepEqual(plain(await view.change({ take: false })), { changed: true });
   assert.deepEqual(calls, ["threadMediaOpen", "threadMediaControl"]);
 });
 
@@ -1390,7 +1344,7 @@ test("closing a view cancels a takeover that was not sent yet", async () => {
   const take = view.change({ take: true, epoch: 1 });
   view.close();
   sending.resolve();
-  assert.deepEqual({ ...await take }, { changed: false });
+  assert.deepEqual({ ...await take }, { changed: false, unsent: true });
   await setImmediate();
   assert.deepEqual(calls, ["threadMediaOpen", "threadMediaSend", "threadMediaClose"]);
 });

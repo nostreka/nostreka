@@ -16,7 +16,7 @@ import { HandoffNotice } from "./request-cards.jsx";
 import { Requests } from "./requests.jsx";
 import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
-import { firstFocus, followPage, pageTab } from "./page-request.js";
+import { arrive, askedCard, askedRequest, firstFocus, followPage, hear, keyOf, look, pageTab } from "./pages.js";
 import { conversationContent, foldWork, followTab, helperAuthors, switchView, withHandBacks, withWorkLog } from "./details.js";
 import { linkedFile } from "./file-links.js";
 import { openReference, PartialJobs, Record, Tool, useGrace } from "./controls.jsx";
@@ -227,7 +227,7 @@ function tabLinks(state, open, current) {
       throw new Error(state.mode === "tet" ? t("Open this link from the conversation.", "Otwórz ten link z rozmowy.") :
         t("Open this link from the thread.", "Otwórz ten link z wątku."));
     },
-    followPage: item => followPage(item.page, item.questions[0].question, { tabs: current.current.threadTabs, open, request: item.id }),
+    followPage: item => followPage(askedRequest(item), { tabs: current.current.threadTabs, open }),
     openPreview: state.threadTabs && (tabId => {
       const tab = current.current.threadTabs?.find(t => t.kind === "preview" && t.tabId === tabId);
       if (!tab) throw new Error(t("This preview is no longer available.", "Ten podgląd nie jest już dostępny."));
@@ -238,8 +238,9 @@ function tabLinks(state, open, current) {
 
 function NativeThreadTab({ state, ref }) {
   // The window tells this view when the person followed a request to its page.
-  const [help, setHelp] = useState(null);
-  useImperativeHandle(ref, () => ({ follow: setHelp }), []);
+  const [note, setNote] = useState();
+  useImperativeHandle(ref, () => ({ follow: help => help.asked ? arrive(help) : setNote(help.note) }), []);
+  useLayoutEffect(() => hear(state), [state]);
   const tab = state.threadTab;
   const visible = useVisible();
   const current = useRef();
@@ -250,7 +251,7 @@ function NativeThreadTab({ state, ref }) {
     (path, line, pick) => request("threadTabComment", { path, line, pick }).catch(report) : null;
   return <div className="conversation native-tab">
     {state.inspectable ? <Panel key={state.accessRevision} state={state} active={visible} tab={tab} links={links}
-      close={close} comment={comment} help={help} handedBack={done => setHelp(help => help === done ? null : help)} pin={() => openThreadTab(tab, { pinned: true })} /> :
+      close={close} comment={comment} note={note} pin={() => openThreadTab(tab, { pinned: true })} /> :
       <p className="empty" role="status">{state.error || (state.offline ? "Offline" : state.loading ?
         t("Loading…", "Wczytywanie…") : t("Tab unavailable.", "Karta niedostępna."))}</p>}
   </div>;
@@ -286,8 +287,9 @@ function Conversation({ ref, state }) {
   const showWork = detailed && !tet && !recordKind;
   const [wide, setWide] = useState(false);
   const [panel, setPanel] = useState(null);
-  // The page request the person followed. It outlasts a closed panel and ends when the page is handed back.
-  const [help, setHelp] = useState(null);
+  // What an older host's question says about the page the person went to.
+  const [note, setNote] = useState();
+  useLayoutEffect(() => hear(state), [state]);
   const [files, setFiles] = useFileTabs(state);
   const [full, setFull] = useState(false);
   const canInspect = tet ? !!state.threadTabs?.length : state.inspectable && (showWork || !!state.threadTabs);
@@ -302,7 +304,7 @@ function Conversation({ ref, state }) {
       return openThreadTab(tab, options);
     }
     panelOrigin.current ??= document.activeElement;
-    if (options?.help) setHelp(options.help);
+    if (options?.help) setNote(options.help.note);
     if (tab?.kind === "file") setFiles(files => openFileTab(files, tab, options?.pinned));
     setSelection(s => s.shown ? { key: s.key } : s);
     setPanel({ tab, access: state.accessRevision });
@@ -310,7 +312,7 @@ function Conversation({ ref, state }) {
   const openTeam = useCallback(() => openTab(null), [openTab]);
   useLayoutEffect(() => {
     setPanel(null);
-    setHelp(null);
+    setNote();
     setFull(false);
     lastPreview.current = null;
     panelOrigin.current = null;
@@ -419,7 +421,7 @@ function Conversation({ ref, state }) {
   const overlay = panelOpen && !preview && (full || !wide);
   useLayoutEffect(() => {
     // A followed request takes the focus itself.
-    if (overlay && !firstFocus(help, tab)) container.current.querySelector(".pro-panel .panel-bar button:enabled:not(.maximize)")?.focus();
+    if (overlay && !firstFocus(tab)) container.current.querySelector(".pro-panel .panel-bar button:enabled:not(.maximize)")?.focus();
   }, [overlay, panel]);
   function closePanel(restore = true) {
     const origin = panelOrigin.current;
@@ -438,7 +440,8 @@ function Conversation({ ref, state }) {
     if (next !== tab) return setPanel({ tab: next, access: state.accessRevision });
     if (!tet) return;
     if (!state.threadTabs?.length) closePanel(false);
-    else if (tab && !state.threadTabs.some(item => item.tabId === tab.tabId)) {
+    // The list can lose an expired page before the reply leads the person to its new tab.
+    else if (tab && !state.threadTabs.some(item => item.tabId === tab.tabId) && [null, "failed"].includes(look(keyOf(tab)).again)) {
       setPanel({ tab: null, access: state.accessRevision });
     }
   }, [tet, panel, native, state.threadTabs, state.accessRevision]);
@@ -610,7 +613,7 @@ function Conversation({ ref, state }) {
   useEffect(() => {
     if (!wanted || offline || state.loading || state.quiet) return;
     const item = requests.find(r => r.id === wanted.id), matter = state.matters?.find(m => m.request?.id === wanted.id);
-    const asked = (item ?? matter?.request)?.page;
+    const card = item ?? matter?.request, asked = card?.page && (item ? askedRequest : askedCard)(card);
     if (wanted.show && (item || matter)) {
       setWanted(null);
       if (item) requestList.current?.show(item.id);
@@ -763,7 +766,7 @@ function Conversation({ ref, state }) {
         remove={tab => setFiles(items => items.filter(item => item !== tab))}
         pin={() => setFiles(items => openFileTab(items, tab, true))}
         full={full} maximize={() => setFull(!full)} close={closePanel}
-        comment={comment} help={help} handedBack={done => setHelp(help => help === done ? null : help)} />}
+        comment={comment} note={note} />}
     </div>
     {drag && <div className="drop-target" role="status"><span>{t("Drop files to attach", "Upuść pliki, aby je dołączyć")}</span></div>}
   </div>;

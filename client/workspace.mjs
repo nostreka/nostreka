@@ -18,12 +18,12 @@ import { chunkSize } from "./space-download.mjs";
 import { connectHome, followContact, spaceFileMethods, spaceFileReads, tetRequest } from "./home.mjs";
 import { allowedModes, inspect, modelLabel } from "./inspection.mjs";
 import { peekThread } from "./notices.mjs";
-import { handBacks, pageLost } from "./view/integration.js";
+import { pageLost } from "./view/integration.js";
 import { follow } from "./thread.mjs";
 import { controlCommand } from "./background-commands.mjs";
 import { goalControls, threadCommands } from "./thread-status.mjs";
 import { matchMediaTab, openDevice } from "./thread-tabs.mjs";
-import { browserRequest, closeRemoteTab, keptSignIns, remoteViewer, reopenRemoteTab } from "./browser-service.mjs";
+import { browserRequest, closeRemoteTab, keptSignIns, pageHolders, remoteViewer, reopenRemoteTab } from "./browser-service.mjs";
 import { mediaSession } from "./thread-media.mjs";
 import { excerpt, searchQuery, searchThreads, threadsFirst } from "./search.mjs";
 import { AUTO_TIERS, availableMode, draftPermissions, modeChoice, picker } from "./models.mjs";
@@ -90,6 +90,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (entry && native) {
       const stop = new AbortController();
       browserHosts.set(id, { ...entry, stop, signal: stop.signal });
+      const unwatch = entry.client?.subscribe?.(() => { if (recordsWanted) void readPageRecords(); });
+      stop.signal.addEventListener("abort", () => unwatch?.(), { once: true });
+      if (recordsWanted) void readPageRecords();
     }
     if (entry || revoked) {
       redialing.delete(id);
@@ -742,10 +745,40 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     return action;
   }
 
-  const returned = handBacks();
-  function withReturn(card, id = card?.id) {
-    const returnedAt = card?.page && returned.at(id);
-    return returnedAt ? { ...card, returnedAt } : card;
+  // The question and its page show in documents of their own, so the question's hears from Browser through here whether the
+  // page is back. Nothing is asked while no page request waits.
+  const pageRecords = new Map();
+  let recordsWanted = "", reading = false, again = false;
+  const pagesAsked = v => [...v.live.requests ?? [], ...v.childApprovals ?? [], ...contactWork(v)?.matters?.map(m => m.request) ?? []]
+    .flatMap(card => card?.page?.remoteBrowser ? [card.page.remoteBrowser] : []);
+  async function readPageRecords() {
+    again = true;
+    if (reading) return;
+    reading = true;
+    try {
+      while (again) {
+        again = false;
+        const wanted = Map.groupBy([...views.values()].flatMap(pagesAsked), remote => remote.browser);
+        const changed = new Set();
+        for (const [id, remotes] of wanted) {
+          const service = browserHosts.get(id);
+          const tabs = new Set(remotes.map(remote => remote.tab));
+          for (const [tab, holder] of service ? await pageHolders(service, tabs).catch(() => []) : []) {
+            if (JSON.stringify(pageRecords.get(tab)) !== JSON.stringify(holder)) changed.add(tab);
+            pageRecords.set(tab, holder);
+          }
+        }
+        const asked = new Set([...wanted.values()].flat().map(remote => remote.tab));
+        for (const tab of pageRecords.keys()) if (!asked.has(tab)) pageRecords.delete(tab);
+        if (changed.size) for (const v of views.values()) if (pagesAsked(v).some(remote => changed.has(remote.tab))) push(v);
+      }
+    } finally { reading = false; }
+  }
+  function watchPages() {
+    const wanted = [...new Set([...views.values()].flatMap(pagesAsked).map(remote => remote.tab))].sort().join();
+    if (wanted === recordsWanted) return;
+    recordsWanted = wanted;
+    if (wanted) void readPageRecords();
   }
 
   function state(v) {
@@ -775,7 +808,6 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const withFiles = item => item.result ? { ...item, files: matterFiles(v, item) } : item;
     const matters = contactWork(v)?.matters?.map(matter => ({
       ...withFiles(matter), replies: matter.replies?.map(withFiles),
-      ...(matter.request && { request: withReturn(matter.request, matter.request.requestId) }),
       ...(matter.adopted && { adopted: { ...matter.adopted, host: hosts.get(matter.thread?.environmentId)?.name ?? matter.adopted.host } }),
     }));
     const jobThreads = !homeOffline && !v.contactOffline && !readOnly(v) && contactWork(v)?.jobThreads;
@@ -819,7 +851,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       pageRevision: v.mode === "tet" ? catalog?.pageRevision : undefined,
       memoryRevision: memoryRevision(v), guidanceHome: guidanceHome(v),
       requests: v.contactOnly && !catalog?.tetQuestions ? [] :
-        [...live.requests.map(card => withChoices(v, host, card)), ...v.childApprovals ?? []].map(card => withReturn(card)),
+        [...live.requests.map(card => withChoices(v, host, card)), ...v.childApprovals ?? []],
+      // What a page needs to know about its requests, see hear in client/view/pages.js.
+      threadsRead: v.mode === "thread" && host?.ready && v.ref && modelSelection ? threadsRead(v, host) : undefined,
+      pageRecords: native && pagesAsked(v).flatMap(remote => pageRecords.has(remote.tab) ? [{ remote, holder: pageRecords.get(remote.tab) }] : []) || undefined,
       mode: v.mode, section: v.section, query: v.query, accessRevision,
       watches: v.panel.watches?.filter(visible),
       jobs: v.panel.jobs?.filter(job => visible(job) && !matters?.some(m => same(m.thread, job.ref))),
@@ -866,6 +901,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   }
   function push(v) {
     if (v.mode === "guidance" || !active(v)) return;
+    if (native) watchPages();
     syncWork(v);
     // Once the attempt is queued or running, the failed turn stops offering it. Withdrawing it offers it anew.
     if (!v.live.messages.some(m => m.id === v.retry?.failedId && m.error?.retryMessageId)) v.retry = undefined;
@@ -1037,6 +1073,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     v.resume = undefined;
   }
 
+  // This thread and its subagents, as far as every request they wait with is known here. Any other one is over.
+  const threadsRead = (v, host) => [v.ref.threadId, ...[...host.threads.values()].filter(row => row.parentId === v.ref.threadId &&
+    (!row.approval && !row.asks || v.childrenRead?.has(row.id))).map(row => row.id)];
+
   // The person started the parent, not its subagents, so what only the person can answer also waits in the parent.
   async function readChildApprovals(v, host, again = true) {
     if (!hasThread(v)) return;
@@ -1047,6 +1087,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const key = [...children.map(row => row.approval ?? row.asks), ...pages].join("\n");
     if (key === (v.childApprovalKey ?? "")) return;
     v.childApprovalKey = key;
+    v.childrenRead = undefined;
     try {
       const requests = await Promise.all(children.map(async ({ id, title }) => {
         const { projection } = await host.client.threads.getSnapshot(id, { bounded: true });
@@ -1054,6 +1095,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       }));
       if (!active(v) || v.childApprovalKey !== key) return;
       v.childApprovals = requests.flat();
+      v.childrenRead = new Set(children.map(row => row.id));
       // The new tab can be listed a moment before Seszat moves the question there.
       if (again && v.childApprovals.some(r => r.page && !pages.includes(r.page.tabId))) setTimeout(() => {
         if (!active(v) || v.childApprovalKey !== key) return;
@@ -2028,8 +2070,6 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         // still finds out by itself.
         if (result.changed && !change.take && change.request)
           void Promise.try(() => host.client.rpc(WS_METHODS.previewList, { threadId })).catch(() => {});
-        // The question can be in another view than its page.
-        if (result.changed && returned.changed(viewer.tab.tabId, change)) for (const view of views.values()) push(view);
         return result;
       }
       function checkViewer() {

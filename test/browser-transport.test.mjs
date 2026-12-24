@@ -563,7 +563,7 @@ test("a hand-back names the request it answers, and only where Browser can keep 
     const { viewer, epoch } = await watch(t, service, "one");
     await viewer.change({ take: true, epoch, request: "page:1" });
     const control = await viewer.read();
-    assert.equal(control.returns, returns === true ? true : undefined);
+    assert.equal(control.returned, returns === true ? null : undefined);
     const target = { op: "control", worker: "boot", tab: "one", generation: control.epoch };
     for (const more of [{ controller: "executor", request: "x".repeat(129) }, { controller: "executor", request: 7 },
       { controller: "executor", request: "" }, { controller: "owner", request: "page:1" }])
@@ -697,8 +697,10 @@ test("a hand-back is answered after its viewer has closed", { timeout: 10000 }, 
       followThread: (_, threadId, focus, handle) => (handler = { handle }) && ({ threadId, stop() {}, projection: () => projection }) });
     t.after(() => app.dispose());
     await app.open({ id: "view", environmentId: "work", threadId: "thread", threadTab: tab });
-    handler.handle({ requests: ["page:1", "page:2"].map(id => ({ id, page: { tabId: "one" } })), messages: [], modelSelection: {} });
-    seen = () => latest.requests.map(row => row.returnedAt);
+    // The question is in a view of its own, which hears from Browser through its state.
+    await app.open({ id: "question", environmentId: "work", threadId: "thread" });
+    handler.handle({ requests: [{ id: "page:1", page: { tabId: "one", remoteBrowser: tab.remoteBrowser } }], messages: [], modelSelection: {} });
+    seen = () => latest.pageRecords.map(({ remote, holder }) => [remote.tab, holder.controller, holder.returned]);
     app.setBrowserHost(operator, service);
     const { id } = await app.call("view", "threadMediaOpen", { threadId: "thread", tab });
     return (method, change) => app.call("view", method, { id, change });
@@ -712,7 +714,7 @@ test("a hand-back is answered after its viewer has closed", { timeout: 10000 }, 
     return (method, change) => pages.call(method, { id, change });
   }
   for (const open of [desktop, web]) {
-    const { connect, tabs } = browser(), gate = Promise.withResolvers();
+    const { connect, tabs } = browser({ returns: true }), gate = Promise.withResolvers();
     const call = await open(connect, gate.promise);
     assert.deepEqual(await call("threadMediaControl", { take: true, epoch: 1 }), { changed: true });
     const epoch = tabs[0].generation, back = call("threadMediaControl", { take: false, epoch, request: "page:1" });
@@ -720,8 +722,8 @@ test("a hand-back is answered after its viewer has closed", { timeout: 10000 }, 
     await call("threadMediaClose");
     gate.resolve();
     assert.deepEqual(await back, { changed: true });
-    // The desktop's question can be in another view than its page. It learns when this request's page went back.
-    if (open === desktop) assert.deepEqual(seen().map(at => typeof at), ["number", "undefined"]);
+    // Whoever has the page by now, Browser's record says that this request's page went back.
+    if (open === desktop) await until(() => JSON.stringify(seen()) === '[["one","you","page:1"]]');
     // The desktop asks the work host for the tabs once, so that Seszat looks at Browser now. The answer does not matter.
     await delay(5);
     assert.deepEqual(asked.splice(0), open === desktop ? [["preview.list", { threadId: "thread" }]] : []);

@@ -11,9 +11,9 @@ import { ComposerPendingApprovalActions } from "../t3/ComposerPendingApprovalAct
 import { needsReply } from "./details.js";
 import { CopyText, PartialJobs, Record, Tool } from "./controls.jsx";
 import { addToChatsLabel, work } from "./actions.js";
-import { followPage, pageTab, showPage } from "./page-request.js";
-import { pageBackText, pageLost } from "./integration.js";
-import { pageLostText, Pending, stillWaits, usePageBack } from "./requests.jsx";
+import { askedCard, followPage, pageTab, showPage, useReturned } from "./pages.js";
+import { pageLost } from "./integration.js";
+import { pageBackNote, pageLostText, Pending } from "./requests.jsx";
 import { flash, report as showError, request, run, t } from "./ui.js";
 
 const changed = "Sprawa się zmieniła. Spróbuj jeszcze raz.";
@@ -69,8 +69,7 @@ const matterPages = ({ thread }, tabs) => tabs?.filter(t => t.job?.threadId === 
 export function followMatter({ thread, request }, tabs, open) {
   const pages = matterPages({ thread }, tabs), instruction = request.questions.find(q => q.header === "Takeover")?.question;
   if (!request.page) return showPage(pages[0], instruction, open);
-  // Tet's card has an ID of its own. Browser and the helper's Seszat know the question by theirs.
-  return followPage(request.page, instruction, { tabs: pages, open, request: request.requestId, key: request.requestId ?? request.id });
+  return followPage(askedCard(request), { tabs: pages, open });
 }
 
 const helperEditor = replyEditor(t("Reply to the helper…", "Odpowiedz pomocnikowi…"));
@@ -317,7 +316,7 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
   const status = matter.state;
   const [drafts] = useState(() => new Map());
   const [sending, setSending] = useState(false);
-  const back = usePageBack(pending, pending?.requestId);
+  const asked = pending?.page && askedCard(pending), returned = useReturned(asked);
   const disabled = sending || state.offline || state.readOnly || state.loading;
   const label = progress(matter);
   const finished = ["done", "cancelled", "failed"].includes(status);
@@ -337,9 +336,9 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
   </article>;
   const pages = matterPages(matter, state.threadTabs);
   const lost = !!pending && pageLost(pending);
-  const tab = pending?.page ? pageTab(pending.page, pages) : lost ? undefined : pages?.[0];
-  // An older question or an older home: Browser can't tell the helper that the page is back.
-  const confirms = !!pending && !pending.requestId;
+  const tab = asked ? pageTab(asked, pages) : lost ? undefined : pages?.[0];
+  // An older question, home or Browser: nobody tells the helper that the page is back.
+  const confirms = !!pending && (!pending.requestId || ["older", "confirm"].includes(returned)), back = pageBackNote[returned];
   const takeover = pending?.questions?.find(q => q.header === "Takeover")?.question;
   const { adopted } = matter;
   const editor = adopted ? agentEditor : helperEditor;
@@ -376,11 +375,8 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
       {status === "takeover" && pending && <>
         <p dir="auto">{takeover}</p>
         {pending.page && <small><bdi>{pending.page.origin}</bdi></small>}
-        {back && <small role="status">{stillWaits}</small>}
-        {lost ? <small>{pageLostText}</small> : back ? <div className="row wrap">
-          <button className="primary" disabled={disabled}
-            onClick={e => run(e.currentTarget, () => send({ text: pageBackText(t) }))}>{pageBackText(t)}</button>
-        </div> : <div className="row wrap">
+        {back && <small role="status">{back}</small>}
+        {lost ? <small>{pageLostText}</small> : !back && <div className="row wrap">
           <button className="primary" disabled={!tab || disabled}
             onClick={e => run(e.currentTarget, () => followMatter(matter, state.threadTabs, openTab))}>
             <Globe />{t("Take over page", "Przejmij stronę")}</button>

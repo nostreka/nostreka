@@ -86,6 +86,16 @@ export async function keptSignIns(service, action, { site, keep } = {}) {
   return { available: true, sites, kept: settings.scope === "shared" };
 }
 
+// Who has a tab, as shared/remote-pages.mjs wants it. `returned` names the last request that a hand-back answered. An older
+// Browser keeps no such note.
+const pageHolder = ({ route, info }, { controller, owner, generation, private: hidden, returned }) => ({ canOperate: true, generation, private: hidden,
+  controller: controller !== "owner" ? "agent" : owner === route.device ? "you" : "another-viewer",
+  ...(info.returns && { returned: returned ?? null }) });
+export async function pageHolders(service, tabs) {
+  const { meta } = await service.client.call({ op: "catalog" });
+  return (meta.tabs ?? []).filter(row => tabs.has(row.tab)).map(row => [row.tab, pageHolder(service, row)]);
+}
+
 // Two of these can wait on the host for the page to change, and four while a
 // person drags something in the page. The moves of the drag take four more.
 const maxOutstanding = 10;
@@ -116,7 +126,7 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
       ...(service.info.signIn && { signIn: true }),
       ...(service.info.keptFields && mine() && { keptFields: true }),
       // The last request answered by a hand-back of this tab, from whichever window.
-      ...(service.info.returns && { returns: true, returned: record.returned }),
+      ...(service.info.returns && { returned: record.returned ?? null }),
       controller: mine() ? "you" : record.controller === "owner" ? "another-viewer" : "agent",
       interactive: mine(), canOperate: mine(), uploads: service.info.uploads === true, loginScope: record.partition === "shared" ? "shared" : "thread",
       newTabScope: settings.scope, canStay: service.info.keptSignIns === true, transport: service.channel.path };

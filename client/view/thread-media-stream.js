@@ -9,7 +9,7 @@ const denied = t("You don’t have access to this view.", "Nie masz dostępu do 
 // after navigation has to yield its ID for cleanup, so use the bridge directly.
 export function stream(threadId, tab, canvas, handlers) {
   let id, pipelined, stopped = false, writing = false, parts = [], painted = false;
-  let origin, interactive = false, written = Promise.resolve(), changing, epoch;
+  let origin, interactive = false, written = Promise.resolve(), changing;
   const { stage } = handlers;
   const size = () => {
     const scale = Math.min(window.devicePixelRatio, 2);
@@ -77,21 +77,22 @@ export function stream(threadId, tab, canvas, handlers) {
     queue.push(data);
     if (!writing) written = write();
   }
-  // Take a Browser tab or hand it back, after whatever the person did in it. The answer is Browser's own.
-  // An agent that gets the page back must find in it what the person typed, or not get it. So a view that
+  // Take a Browser tab or hand it back. The answer is Browser's own, also when the view closes meanwhile. An agent that
+  // gets the page back must find in it what the person typed, or not get it, so `settle` comes first and a view that
   // closes before that keeps the page.
   function change(change) {
-    const began = Date.now();
     async function run() {
-      const arrived = change.take || await viewer?.settled() !== false;
       await written;
-      // The page can also have changed hands meanwhile, which takes its viewer away.
-      if (stopped || !arrived) return { changed: false, ...(!change.take && (stopped || epoch === change.epoch) && { unsent: true }) };
-      return call("threadMediaControl", { id, change: { ...change, ...(!change.take && { waited: Date.now() - began }) } });
+      return stopped ? { changed: false, unsent: true } : call("threadMediaControl", { id, change });
     }
     const sent = run();
     changing = sent.catch(() => {});
     return sent;
+  }
+  async function settle() {
+    const arrived = await viewer.settled();
+    await written;
+    return arrived && !stopped;
   }
 
   async function draw(message) {
@@ -192,7 +193,7 @@ export function stream(threadId, tab, canvas, handlers) {
     if (incoming?.type === "gecko" && incoming.error === "expired") viewer.expire(incoming.id);
     if (incoming?.type === "control" && incoming.renderer === "gecko-v1" && sequence > lastControl) {
       lastControl = sequence;
-      ({ interactive, epoch } = incoming);
+      ({ interactive } = incoming);
       watchSize(false);
       handlers.control(incoming);
     }
@@ -241,5 +242,5 @@ export function stream(threadId, tab, canvas, handlers) {
     draining = false;
   }
   void open().catch(fail);
-  return { send, change, close, viewer, get id() { return id; }, get stopped() { return stopped; } };
+  return { send, settle, change, close, viewer, get id() { return id; }, get stopped() { return stopped; } };
 }

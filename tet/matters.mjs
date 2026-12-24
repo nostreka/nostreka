@@ -886,9 +886,9 @@ export function createMatters(db, {
   function pendingCard(id, data, result) {
     if (!result.request || stoppedRun(data, result.runId)) return null;
     // A page opened again moves its question to another tab, and that is still the same card.
-    const { page, ...question } = result.request, key = requestKey(result);
-    return { key, card: { ...result.request, id: hash([id, page ? requestKey({ ...result, request: question }) : key]), job: data.title,
-      ...(page && { requestId: question.id }) } };
+    const { page, createdAt, ...question } = result.request, key = requestKey(result);
+    return { key, card: { ...question, page, id: hash([id, page ? requestKey({ ...result, request: question }) : key]), job: data.title,
+      ...(page && { requestId: question.id, requestedAt: createdAt }) } };
   }
 
   // The host can list a running thread before acknowledging the start. Hide it

@@ -4,16 +4,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { workspace } from "../build/seszat/client/workspace.mjs";
-import { handBacks, jobKey, jobRequest, pageLost, pageNeed, pageSite, pageStep } from "../client/view/integration.js";
+import { jobKey, jobRequest, pageLost, pageNeed, pageSite, pageStep } from "../client/view/integration.js";
 
 const environmentId = "host", tab = "page";
 const page = { tabId: tab, remoteBrowser: { browser: "browser", worker: "boot", peer: "work", thread: "thread", tab },
   origin: "https://www.shop.example", step: "code", field: "kept", private: true };
-const answers = { takeover: "The page is yours again" };
+const answers = { takeover: "The page is yours again" }, at = "2026-12-24T00:00:00.000Z";
+// The view's own modules expect a page around them.
+function browserPage(t) {
+  const document = Object.assign(new EventTarget(), { documentElement: { dataset: {} }, hidden: false });
+  Object.assign(globalThis, { document, window: new EventTarget() });
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.window;
+  });
+}
 
 function seszat(threadId, asked = page, id = "takeover") {
   const thread = { id: threadId, modelSelection: { model: "test", instanceId: "codex" } };
-  const request = { id: "request", status: "pending", kind: "user_input", userOnly: true, responseCapability: { type: "message" } };
+  const request = { id: "request", status: "pending", kind: "user_input", userOnly: true, responseCapability: { type: "message" }, createdAt: at };
   const item = { type: "user_input_request", threadId, requestId: request.id, responseMode: "message", ...(asked && { page: asked }),
     questions: [{ id, header: "Takeover", question: "Enter the code", options: [{ label: answers.takeover }] }] };
   const projection = { thread, messages: [], runs: [], subagents: [], visibleTurnItems: [], turnItems: [item], runtimeRequests: [request] };
@@ -54,7 +63,9 @@ async function open(t, engine, threadId) {
 test("a subagent's page request waits in its parent and takes words in its own thread", { timeout: 5000 }, async t => {
   const engine = seszat("child"), { app, until } = await open(t, engine, "thread");
   const { requests: [request] } = await until(state => state.requests.length);
-  assert.deepEqual([request.childId, request.job, request.page], ["child", "Buyer", page]);
+  assert.deepEqual([request.childId, request.job, request.page, request.createdAt], ["child", "Buyer", page, at]);
+  // A request that these threads don't name any more is over. Of any other thread this view can't tell.
+  assert.deepEqual((await until(state => state.threadsRead?.length > 1)).threadsRead, ["thread", "child"]);
   // For example why it cannot be done.
   await app.call("view", "respond", { threadId: "thread", requestId: "request", answers: { takeover: "I have no phone here." } });
   assert.deepEqual(engine.heard, [{ takeover: "I have no phone here." }]);
@@ -81,39 +92,45 @@ test("a subagent's page request follows its page to another tab", { timeout: 800
   await shows("third");
 });
 
-// The card can still list a request that was just answered. Nothing may lead the person into it, or answer it, again.
-test("a request ends with its hand-back, and an attempt that came too late outlives the view", async t => {
-  Object.assign(globalThis, { document: { documentElement: { dataset: {} } }, window: new EventTarget() });
-  t.after(() => {
-    delete globalThis.document;
-    delete globalThis.window;
-  });
-  const { firstFocus, helpHere, isOver, leave, markReturned, missed, rearm, reopenedHelp, takesControl, waitingRequests } = await import("../client/view/page-request.js");
-  const tab = { kind: "preview", tabId: "page", remoteBrowser: page.remoteBrowser };
-  const card = (id, more) => ({ id, page: { ...page, ...more }, questions: [{ id: "takeover", header: "Takeover", question: "Enter " + id }] });
-  const state = { requests: [card("page:1"), card("page:2", { tabId: "other" }), { id: "plain", questions: [] }],
-    matters: [{}, { request: { ...card("hash"), requestId: "page:3" } }] };
-  const waits = () => waitingRequests(tab, state).map(row => [row.request, row.instruction]);
-  // An older home sends only an ID of its own. Nothing can name the question for Browser, but it still ends.
-  const older = { matters: [{ request: card("own") }] }, [unnamed] = waitingRequests(tab, older);
-  assert.deepEqual([unnamed.request, unnamed.key], [undefined, "own"]);
-  assert.equal(markReturned(helpHere(unnamed).key), true);
-  assert.deepEqual(waitingRequests(tab, older), []);
-  assert.deepEqual(waits(), [["page:1", "Enter page:1"], ["page:3", "Enter hash"]]);
-  assert.deepEqual(waitingRequests({ kind: "device", deviceId: "pixel" }, state), []);
-  const help = helpHere(waitingRequests(tab, state)[0]), again = reopenedHelp(help, { tabId: "new" });
-  assert.equal(firstFocus(help, tab), true);
-  // Coming to a page this way takes nothing by itself.
-  const agent = { controller: "agent", private: false };
-  assert.equal(takesControl(help, agent, true), false);
-  assert.equal(rearm(help, 4), true);
-  assert.equal(missed(help), 4);
-  assert.equal(takesControl(help, agent, true), true);
-  leave(help);
-  assert.equal(rearm(help, 5), false);
-  assert.deepEqual([markReturned("page:1"), markReturned("page:1"), markReturned(undefined)], [true, false, false]);
-  assert.deepEqual([isOver(help), isOver(again), firstFocus(help, tab)], [true, true, false]);
-  assert.deepEqual(waits(), [["page:3", "Enter hash"]]);
+// The card, the window and Browser hear of a request at different times. Nothing may lead the person into it again.
+test("a request ends with its hand-back, whichever view still shows it", async t => {
+  browserPage(t);
+  const { firstFocus, followPage, hear, helpFor, keyOf, look, takeFocus } = await import("../client/view/pages.js");
+  const tab = { kind: "preview", tabId: "page", remoteBrowser: page.remoteBrowser }, key = keyOf(tab), opened = [];
+  const card = { id: "own", requestId: "page:1", requestedAt: at, page, questions: [{ id: "takeover", header: "Takeover", question: "Enter the code" }] };
+  const { askedCard } = await import("../client/view/pages.js");
+  const tet = { mode: "tet", matters: [{}, { request: card }] };
+  hear(tet);
+  // Showing a card leads nobody anywhere.
+  assert.deepEqual([look(key).request, firstFocus(tab)], [null, false]);
+  followPage(askedCard(card), { tabs: [tab], open: (...args) => opened.push(args) });
+  assert.deepEqual([opened[0][0], opened[0][1].help.asked.id, look(key).request.instruction], [tab, "page:1", "Enter the code"]);
+  assert.equal(helpFor(tab).asked.id, "page:1");
+  assert.deepEqual([firstFocus(tab), takeFocus(key), firstFocus(tab), takeFocus(key)], [true, true, false, false]);
+  const record = returned => ({ ...tet, pageRecords: [{ remote: page.remoteBrowser, holder: { canOperate: true, controller: "agent", generation: 3, private: false, returned } }] });
+  hear(record("page:0"));
+  assert.equal(look(key).request.id, "page:1");
+  hear(record("page:1"));
+  hear(tet);
+  assert.deepEqual([look(key).request, helpFor(tab)], [null, undefined]);
+});
+
+// A desktop runs for weeks and a home can have hundreds of helpers. One page's news must not redraw the others.
+test("a page's view stays the same until something about its own tab changes", async t => {
+  browserPage(t);
+  const { hear, keyOf, look } = await import("../client/view/pages.js");
+  const remotes = Array.from({ length: 300 }, (_, i) => ({ ...page.remoteBrowser, thread: "many" + i, tab: "many" + i }));
+  const state = generation => ({ mode: "tet", matters: remotes.map((remoteBrowser, i) => ({ request: { id: "card" + i, requestId: "page:many" + i, requestedAt: at,
+    page: { ...page, tabId: "many" + i, remoteBrowser }, questions: [{ question: "Enter the code" }] } })),
+  pageRecords: remotes.map((remote, i) => ({ remote, holder: { canOperate: true, controller: "agent", generation: i ? 1 : generation, private: false, returned: null } })) });
+  const looks = () => remotes.map(remoteBrowser => look(keyOf({ remoteBrowser })));
+  hear(state(1));
+  const before = looks();
+  hear(structuredClone(state(1)));
+  assert.ok(looks().every((view, i) => view === before[i]));
+  hear(structuredClone(state(2)));
+  assert.deepEqual(looks().flatMap((view, i) => view === before[i] ? [] : [i]), [0]);
+  assert.equal(looks()[0].holder.generation, 2);
 });
 
 // Seszat sends the agent English words of its own. The conversation must not show them as the person's.
@@ -150,7 +167,7 @@ test("a question that lost its page offers no ready answer and stays generic", {
   const { OrchestrationV2TurnItem } = await import("../build/seszat/node_modules/@seszat/contracts/dist/index.js");
   const { describeThread } = await import("../build/seszat/client/notices.mjs");
   const { pendingRequests } = await import("../build/seszat/client/transcript.mjs");
-  const at = "2026-12-24T00:00:00.000Z", id = "page:1";
+  const id = "page:1";
   const sent = { id: "item", threadId: "thread", runId: "run", nodeId: "node", providerThreadId: null, providerTurnId: null, nativeItemRef: null,
     parentItemId: null, ordinal: 1, status: "waiting", title: null, startedAt: at, completedAt: null, updatedAt: at, type: "user_input_request",
     requestId: id, responseMode: "message", page, questions: [{ id: "takeover", header: "Takeover", question: "Pay at /checkout?token=1",
@@ -175,24 +192,6 @@ test("a question that lost its page offers no ready answer and stays generic", {
   // It still reaches the person in the parent of a subagent.
   const { until } = await open(t, seszat("child", null), "thread");
   assert.equal((await until(state => state.requests.length)).requests[0].childId, "child");
-});
-
-// The ready answer may appear only where it is true: this client handed the page back and nobody here took it again.
-test("only a confirmed hand-back of a request counts, and only while the page stays back", () => {
-  let now = 0, heard = 0;
-  const log = handBacks(() => now), stop = log.subscribe(() => heard++);
-  assert.equal(log.changed("page", { take: true }), false);
-  assert.equal(log.changed("page", { take: false }), false);
-  assert.equal(log.changed("page", { take: false, request: "one" }), true);
-  assert.deepEqual([log.at("one"), log.at("other")], [0, undefined]);
-  now = 10;
-  assert.equal(log.changed("other", { take: true }), false);
-  assert.equal(log.changed("page", { take: true }), true);
-  assert.equal(log.at("one"), undefined);
-  now = 20;
-  assert.equal(log.changed("page", { take: false }), true);
-  assert.deepEqual([log.at("one"), heard], [20, 3]);
-  stop();
 });
 
 // Two helpers can wait with the same title, and the list can change between the drawing and the click.

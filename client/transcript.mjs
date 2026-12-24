@@ -135,7 +135,7 @@ export function pendingRequests(projection) {
     const item = items.get(id);
     if (item?.type === "user_input_request" && request.kind === "user_input") {
       requests.push({ id, kind: "question", prompt: item.title || "Question", questions: item.questions,
-        dismissible: responseCapability.type === "message", ...(item.page && { page: item.page }) });
+        dismissible: responseCapability.type === "message", ...(item.page && { page: item.page, ...(request.createdAt && { createdAt: iso(request.createdAt) }) }) });
     } else if (item?.type === "approval_request" && request.kind === item.requestKind &&
                responseCapability.type === "live") {
       const { prompt, reason, appName, pushHooks, fullAccessOverride, options } = item;

@@ -631,7 +631,8 @@ test("a helper whose page came back goes on with the same work", async () => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000), space = "personal", sent = [], dismissed = [], wakes = [];
   const page = tab => ({ tabId: tab, remoteBrowser: { tab }, origin: "https://www.shop.example", step: "code", field: "kept", private: true });
-  const request = tab => ({ id: "page:1", kind: "question", dismissible: true, page: page(tab),
+  const createdAt = "2026-12-24T00:00:00.000Z";
+  const request = tab => ({ id: "page:1", kind: "question", dismissible: true, createdAt, page: page(tab),
     questions: [{ id: "takeover", header: "Takeover", question: "Enter the code", options: [{ label: "The page is yours again" }] }] });
   let now = 0, result = { runId: "one", userMessageId: "brief", status: "waiting", request: request("old") };
   const matters = createMatters(db, {
@@ -651,7 +652,7 @@ test("a helper whose page came back goes on with the same work", async () => {
   await check();
   const first = card();
   // Browser and Seszat know the question by its own ID, the card keeps Tet's.
-  assert.deepEqual([first.state, first.request.page, first.request.requestId], ["takeover", page("old"), "page:1"]);
+  assert.deepEqual([first.state, first.request.page, first.request.requestId, first.request.requestedAt], ["takeover", page("old"), "page:1", createdAt]);
   assert.notEqual(first.request.id, "page:1");
   assert.deepEqual(matters.waitingJobs().map(job => [job.page, job.requestId]), [[{ step: "code", site: "shop.example" }, first.request.id]]);
   assert.deepEqual(matters.cardStates().map(row => [row.thread.threadId, row.request.page.tabId]), [["Order", "old"]]);

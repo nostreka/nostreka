@@ -2906,9 +2906,9 @@ function splitBeside(win, parent, tab) {
 
 // The person followed an agent's request to this page. Its view hears of that once. A restored
 // tab or a reload only shows the page, because taking control has to be somebody's choice.
-function helpOnPage(tab, { id, page, instruction, passive, request, key }) {
+function helpOnPage(tab, { asked, taken, private: hidden, note }) {
   const view = viewFor(tab);
-  const event = { type: "pageHelp", help: { id, page, instruction, passive, request, key } };
+  const event = { type: "pageHelp", help: { asked, taken, private: hidden, note } };
   const entry = sessions.get(view.id);
   if (entry?.ready && valid(entry)) push(entry, event);
   else view.pendingHelp = event;
@@ -2955,7 +2955,7 @@ async function openThreadTab(entry, { tab: requested, beside, pinned, focusId, h
   root.dismissedTabs?.delete(key);
   const children = threadChildren(parent);
   let tab = children.find(child => threadTabKey(viewFor(child).threadTab) === key);
-  if (ref.kind !== "preview" || help?.page?.tabId !== ref.tabId) help = null;
+  if (ref.kind !== "preview" || (help?.asked?.page.tabId ?? help?.note?.tabId) !== ref.tabId) help = null;
   if (tab && help) helpOnPage(tab, help);
   if (tab && viewFor(tab).separateThreadTab && !tet) return focusTab(win, tab, focusId);
   parent.removeAttribute("nostreka-folded");

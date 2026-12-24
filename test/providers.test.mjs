@@ -357,6 +357,7 @@ test("management adapts install progress, ACP, accounts, Codex resets and MCP si
     ["provider.mcpSignIn.start", { threadId: "thread", providerThreadId: "provider", server: "docs" }],
     ["provider.mcpSignIn.complete", { threadId: "thread", providerThreadId: "provider", server: "docs",
       callbackUrl: "https://example.org" }],
+    ["provider.mcpStartupMessage", { instanceId, name: "docs", definedBy: "settings", projectId: null }],
     ["provider.consumeResetCredit", { instanceId }],
     ["provider.consumeResetCredit", { sourceId: "hub", accountId: "account", creditId: "credit" }],
   ]) {

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+mod support;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -38,7 +40,7 @@ fn write_executable(path: &Path, content: impl AsRef<[u8]>, mode: u32) {
 
 fn copy_executable(src: &Path, dst: &Path, mode: Option<u32>) {
     let _guard = EXEC_LOCK.write().unwrap_or_else(|e| e.into_inner());
-    fs::copy(src, dst).unwrap();
+    support::copy_binary(src, dst);
     if let Some(mode) = mode {
         fs::set_permissions(dst, fs::Permissions::from_mode(mode)).unwrap();
     }
@@ -72,7 +74,7 @@ fn cli_help_and_signed_browser_install_update() {
     let bad_install = output(Command::new(bin_nostreka_install()).arg("--bogus"));
     assert_eq!(bad_install.status.code(), Some(2));
 
-    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-int-").unwrap();
+    let tmp = support::temp_dir("nostreka-int-");
     let platform = sys::current_platform().unwrap();
     let pub_key = "-----BEGIN PUBLIC KEY-----\nTESTKEY1\n-----END PUBLIC KEY-----\n";
 
@@ -293,7 +295,7 @@ fn cli_help_and_signed_browser_install_update() {
 /// --attach framing (without browserProof), and session revocation on pipe close.
 #[test]
 fn session_readiness_framing_and_revoke_on_close() {
-    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-sess-").unwrap();
+    let tmp = support::temp_dir("nostreka-sess-");
     let home = tmp.path().join("host");
     let userdata = home.join("userdata");
     let project = tmp.path().join("project");
@@ -517,7 +519,7 @@ fn wait_exit(child: &mut std::process::Child, limit: Duration) -> std::process::
 /// ready (a long migration), and a stop request during such a startup no longer stopping it.
 #[test]
 fn registered_service_waits_for_slow_engine() {
-    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-slow-").unwrap();
+    let tmp = support::temp_dir("nostreka-slow-");
     let xdg = tmp.path().join("xdg");
     let base = xdg.join("nostreka");
     let home = base.join("host");
@@ -629,7 +631,7 @@ process.stdin.on("data", (chunk) => {{
 /// release erasing the failure of the armed one.
 #[test]
 fn legacy_upgrade_and_armed_release_attempts() {
-    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-upg-").unwrap();
+    let tmp = support::temp_dir("nostreka-upg-");
     let xdg = tmp.path().join("xdg");
     let base = xdg.join("nostreka");
     let home = base.join("host");
@@ -817,7 +819,7 @@ fn legacy_upgrade_and_armed_release_attempts() {
 /// Connect directory, and an engine database copy for a release without a migration.
 #[test]
 fn failed_migrating_release_restores_its_database_copies() {
-    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-copy-").unwrap();
+    let tmp = support::temp_dir("nostreka-copy-");
     let base = tmp.path().join("xdg/nostreka");
     let home = base.join("host");
     let userdata = home.join("userdata");
@@ -945,7 +947,7 @@ fn failed_migrating_release_restores_its_database_copies() {
 /// engine database copy, keeps the failed release's WAL, or forgets to record the failure.
 #[test]
 fn rollback_disarms_or_switches_back_and_records_the_failure() {
-    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-rollback-").unwrap();
+    let tmp = support::temp_dir("nostreka-rollback-");
     let base = fs::canonicalize(tmp.path()).unwrap().join("nostreka");
     let home = base.join("host");
     let userdata = home.join("userdata");
@@ -1015,7 +1017,7 @@ fn rollback_disarms_or_switches_back_and_records_the_failure() {
 /// Catches lost overrides, shell expansion, unsafe symlink targets and a missing `nostreka-ai mcp` path when starting an engine.
 #[test]
 fn engine_reads_trusted_agent_env_at_start() {
-    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-env-").unwrap();
+    let tmp = support::temp_dir("nostreka-env-");
     let root = tmp.path();
     let base = root.join("nostreka");
     fs::create_dir(&base).unwrap();
@@ -1075,7 +1077,7 @@ printf '%s\n' "$GIT_SSH_COMMAND" "$NOSTREKA_AGENT_SESSION" "$NTSK_AUTHOR" > obse
 /// start, on a computer without the library the bundled Node needs.
 #[test]
 fn missing_libatomic_is_named_before_anything_is_installed() {
-    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-libs-").unwrap();
+    let tmp = support::temp_dir("nostreka-libs-");
     let pkg = tmp.path().join("pkg");
     stage_pkg(&pkg, "null", "i1\n", Some(bin_nostreka_ai()), false);
     copy_executable(bin_nostreka_install(), &pkg.join("nostreka-install"), None);
@@ -1106,7 +1108,7 @@ fn missing_libatomic_is_named_before_anything_is_installed() {
 /// variables from `agent.env`, or with a file value overriding the host's own settings.
 #[test]
 fn connect_listener_reads_agent_env() {
-    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-listen-env-").unwrap();
+    let tmp = support::temp_dir("nostreka-listen-env-");
     let root = tmp.path();
     let home = root.join("host");
     let userdata = home.join("userdata");
@@ -1296,7 +1298,7 @@ fn serve_connect(state: Arc<Mutex<FakeConnect>>) -> u16 {
 /// being delivered once Connect can record it.
 #[test]
 fn update_cycle_waits_for_the_slot_and_reports_failures() {
-    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-slot-").unwrap();
+    let tmp = support::temp_dir("nostreka-slot-");
     let base = fs::canonicalize(tmp.path()).unwrap().join("nostreka");
     let home = base.join("host");
     let secrets = home.join("userdata/secrets");
@@ -1440,7 +1442,7 @@ fn update_cycle_waits_for_the_slot_and_reports_failures() {
 /// and record the outcome for a later status read.
 #[test]
 fn fleet_update_control_rolls_back_at_the_next_start() {
-    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-control-").unwrap();
+    let tmp = support::temp_dir("nostreka-control-");
     let base = fs::canonicalize(tmp.path()).unwrap().join("nostreka");
     let home = base.join("host");
     for d in [&base, &home, &home.join("userdata")] {

@@ -560,7 +560,7 @@ export function computerSettings({
     box.scrollIntoView?.({ block: "nearest" });
   }
 
-  async function readMcp(refresh, current) {
+  async function readMcp(refresh, current, capabilities) {
     refreshManagement.disabled = true;
     message("managementStatus", t("Checking…", "Sprawdzam…"));
     try {
@@ -568,7 +568,7 @@ export function computerSettings({
         const { signal } = mcpSession = new AbortController();
         const { mcpServers } = await import("./mcp-servers.js");
         if (panel !== current) return;
-        mcpView = mcpServers(get("mcpDetails"), { signal, openIntegrations,
+        mcpView = mcpServers(get("mcpDetails"), { signal, openIntegrations, methods: capabilities.methods,
           call: (method, input) => current.request(method, input),
           authorize });
       }

@@ -76,6 +76,7 @@ open(path, "w", encoding="utf-8").write(updated)
 PY
   "$root/build-seszat.sh" --upstream
   input_dir=${SESZAT_INPUTS:-upstream}
+  input_dir=$(python3 seszat/cache.py path "$input_dir" seszat/SHA256SUMS)
   mkdir -p "$temp/src"
   tar -xzf "$input_dir/seszat-$ver-source.tar.gz" -C "$temp/src" --strip-components=1
   patch -d "$temp/src" -p1 -F 0 --dry-run < "$root/seszat/standalone.patch" >/dev/null
@@ -99,7 +100,6 @@ case $key in
   *) echo 'Expected SESZAT_TARGET linux-x64 or darwin-arm64' >&2; exit 2 ;;
 esac
 target=$lab/$key
-engine=$lab/engine
 mkdir -p "$target"
 name=nostreka-ai
 folder=seszat
@@ -119,67 +119,60 @@ viewer_revision=${viewer_archive#remote-tabs-}
 viewer_revision=${viewer_revision%.tar.gz}
 [[ $viewer_revision =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid Remote Tabs revision' >&2; exit 1; }
 if [[ $mode == --upstream || $mode == --remote-tabs ]]; then
-  temp=''
-  tasks_temp=''
-  viewer_temp=''
-  trap 'rm -rf -- "${temp:-}" "${tasks_temp:-}" "${viewer_temp:-}"' EXIT
-  # Everything here downloads again, so workspace cleanup may drop it: https://bford.info/cachedir/
   mkdir -p "$input_dir"
-  echo 'Signature: 8a477f597d28d172789f06886806bc55' > "$input_dir/CACHEDIR.TAG"
-  if [[ $mode == --upstream ]] && ! ([[ -f "$input_dir/SHA256SUMS" ]] && cmp -s seszat/SHA256SUMS "$input_dir/SHA256SUMS" &&
-     (cd "$input_dir" && "${sha[@]}" -c "$root/seszat/SHA256SUMS" >/dev/null 2>&1)); then
-    url=https://github.com/nostreka/seszat/releases/download/v$release
-    temp=$(mktemp -d "$lab/.upstream.XXXXXXXX")
-    (
-      cd "$temp"
-      while read -r _ archive; do
-        curl --fail --location --retry 2 -o "$archive" "$url/$archive"
-      done < "$root/seszat/SHA256SUMS"
-      "${sha[@]}" -c "$root/seszat/SHA256SUMS"
-    )
-    mkdir -p "$input_dir"
-    rm -f "$input_dir"/seszat-*.tgz "$input_dir"/seszat-*-source.tar.gz "$input_dir"/SHA256SUMS
-    cp "$temp"/* seszat/SHA256SUMS "$input_dir/"
+  if [[ $input_dir == upstream ]]; then
+    echo 'Signature: 8a477f597d28d172789f06886806bc55' > "$input_dir/CACHEDIR.TAG"
   fi
-  if [[ $mode == --upstream ]] && ! ([[ -f "$input_dir/tasks/SHA256SUMS" ]] && cmp -s tasks/SHA256SUMS "$input_dir/tasks/SHA256SUMS" &&
-     (cd "$input_dir/tasks" && "${sha[@]}" -c "$root/tasks/SHA256SUMS" >/dev/null 2>&1)); then
-    tasks_url=https://github.com/nostreka/tasks/releases/download/v$tasks_release
-    tasks_temp=$(mktemp -d "$lab/.tasks-upstream.XXXXXXXX")
-    (
-      cd "$tasks_temp"
-      while read -r _ archive; do
-        curl --fail --location --retry 2 -o "$archive" "$tasks_url/$archive"
-      done < "$root/tasks/SHA256SUMS"
-      "${sha[@]}" -c "$root/tasks/SHA256SUMS"
-    )
-    mkdir -p "$input_dir/tasks"
-    rm -f "$input_dir/tasks"/ntsk-*.tar.gz "$input_dir/tasks"/tasks-source.tar.gz "$input_dir/tasks"/SHA256SUMS
-    cp "$tasks_temp"/* tasks/SHA256SUMS "$input_dir/tasks/"
+  if [[ $mode == --upstream ]]; then
+    python3 seszat/cache.py download "$input_dir" seszat/SHA256SUMS \
+      "https://github.com/nostreka/seszat/releases/download/v$release"
+    python3 seszat/cache.py download "$input_dir/tasks" tasks/SHA256SUMS \
+      "https://github.com/nostreka/tasks/releases/download/v$tasks_release"
   fi
-  if ! (cd "$input_dir" && "${sha[@]}" -c "$root/client/remote-tabs.sha256" >/dev/null 2>&1); then
-    viewer_temp=$(mktemp -d "$lab/.remote-tabs.XXXXXXXX")
-    curl --fail --location --retry 2 -o "$viewer_temp/$viewer_archive" \
-      "https://codeload.github.com/nostreka/remote-tabs/tar.gz/$viewer_revision"
-    (cd "$viewer_temp" && "${sha[@]}" -c "$root/client/remote-tabs.sha256")
-    cp "$viewer_temp/$viewer_archive" "$input_dir/"
-  fi
+  python3 seszat/cache.py download "$input_dir" client/remote-tabs.sha256 \
+    "https://codeload.github.com/nostreka/remote-tabs/tar.gz/$viewer_revision"
   exit 0
 fi
+
+# One checkout owns one client/node_modules and one published runtime per target.
+exec 9>"$lab/stage.lock"
+python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
+work=$(mktemp -d "$target/.stage.XXXXXXXX")
+published=$stage
+cleanup() {
+  if [[ -d $work/previous && ! -e $published ]]; then mv "$work/previous" "$published"; fi
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
+stage=$work/$folder
+engine_inputs() {
+  SESZAT_TARGET=$key bash seszat/inputs.sh --engine
+}
+if [[ $mode == --restage ]]; then
+  engine_inputs | cmp - "$published/engine.sha256" || {
+    echo 'Engine inputs changed. Run ./build-seszat.sh --package.' >&2; exit 1
+  }
+  if [[ $native == darwin-* ]]; then
+    cp -cR "$published" "$stage"
+  else
+    cp -R --reflink=auto "$published" "$stage"
+  fi
+else
+  inputs=$(python3 seszat/cache.py path "$input_dir" seszat/SHA256SUMS)
+fi
 if [[ $mode == --client ]]; then
-  inputs=$(cd "$input_dir" && pwd -P)
   (cd "$inputs" && grep -E '  seszat-(contracts|sdk)-' "$root/seszat/SHA256SUMS" | "${sha[@]}" -c -)
   deps=seszat/client
   archives=$inputs
 elif [[ $mode != --restage ]]; then
-  inputs=$(cd "$input_dir" && pwd -P)
   cmp seszat/SHA256SUMS "$inputs/SHA256SUMS"
   (cd "$inputs" && "${sha[@]}" -c "$root/seszat/SHA256SUMS")
-  cmp tasks/SHA256SUMS "$inputs/tasks/SHA256SUMS"
-  (cd "$inputs/tasks" && "${sha[@]}" -c "$root/tasks/SHA256SUMS")
+  tasks=$(python3 seszat/cache.py path "$input_dir/tasks" tasks/SHA256SUMS)
+  cmp tasks/SHA256SUMS "$tasks/SHA256SUMS"
+  (cd "$tasks" && "${sha[@]}" -c "$root/tasks/SHA256SUMS")
   if [[ $mode == --smoke ]]; then
     # Exercise the unchanged release in isolation, including its own provider dependencies.
-    cd "$lab"
-    rm -rf stock; mkdir stock; cd stock
+    cd "$work"
     echo '{"private":true}' > package.json
     npm install --no-fund --no-audit --ignore-scripts --prefer-offline \
       "$inputs"/seszat-{contracts,sdk,server}-"$release".tgz
@@ -189,46 +182,34 @@ elif [[ $mode != --restage ]]; then
     node --input-type=module -e 'import "@seszat/contracts"; import { createSeszatClient } from "@seszat/sdk"'
     exit 0
   fi
-  bash seszat/inputs.sh --engine > "$target/engine.sha256"
-  if [[ $mode == --prepare ]] ||
-     ! [[ -f "$engine/engine.sha256" && -s "$engine/artifacts/seszat-contracts-$release.tgz" &&
-          -s "$engine/artifacts/seszat-sdk-$release.tgz" && -s "$engine/artifacts/seszat-server-$release.tgz" ]] ||
-     ! cmp -s "$target/engine.sha256" "$engine/engine.sha256"; then
-    rm -rf "$engine"; mkdir -p "$engine"
-    tar -xzf "$inputs/seszat-$release-source.tar.gz" -C "$engine" --strip-components=1
-    (
-      cd "$engine"
-      patch -p1 -F 0 < "$root/seszat/standalone.patch"
-      pnpm install --frozen-lockfile
-      if [[ $mode != --prepare ]]; then
-        pnpm build
-        pnpm run pack
-      fi
-    )
-    if [[ $mode == --prepare ]]; then exit 0; fi
-    cp "$target/engine.sha256" "$engine/engine.sha256"
+  source_archive=$inputs/seszat-$release-source.tar.gz
+  if [[ $mode == --prepare ]]; then
+    mkdir "$work/engine"
+    python3 seszat/cache.py prepare "$work/engine" "$source_archive"
+    rm -rf "$lab/engine"
+    mv "$work/engine" "$lab/engine"
+    exit 0
   fi
   deps=seszat/tools
-  archives=$engine/artifacts
 fi
 if [[ $mode != --restage ]]; then
-  runtime=$target/$folder-runtime
-  rm -rf "$runtime"; mkdir "$runtime"
-  cp "$deps"/package{,-lock}.json "$runtime/"
-  npm ci --prefix "$runtime" --os "${key%-*}" --cpu "${key#*-}" --ignore-scripts \
+  mkdir "$stage"
+  cp "$deps"/package{,-lock}.json "$stage/"
+  npm ci --prefix "$stage" --os "${key%-*}" --cpu "${key#*-}" --ignore-scripts \
     --include=optional --no-fund --no-audit --prefer-offline
-  python3 seszat/stage.py "$key" "$release" "$runtime" "$archives" "$mode"
-  if [[ $mode != --client ]]; then
-    tasks_stage=$(mktemp -d "$target/.tasks-stage.XXXXXXXX")
-    tar -xzf "$inputs/tasks/ntsk-$key.tar.gz" -C "$tasks_stage"
-    mkdir -p "$runtime/tasks"
-    cp "$tasks_stage/ntsk" "$runtime/ntsk"
-    chmod 755 "$runtime/ntsk"
-    cp "$tasks_stage/LICENSE" "$tasks_stage/NOTICE" "$runtime/tasks/"
-    rm -rf "$tasks_stage"
-    cp "$target/engine.sha256" "$runtime/"
+  if [[ $mode == --client ]]; then
+    python3 seszat/stage.py "$key" "$release" "$stage" "$archives" "$mode"
+  else
+    engine_inputs > "$stage/engine.sha256"
+    python3 seszat/cache.py packages "$source_archive" "$key" "$release" "$stage"
+    tasks_stage=$work/tasks
+    mkdir "$tasks_stage"
+    tar -xzf "$tasks/ntsk-$key.tar.gz" -C "$tasks_stage"
+    mkdir -p "$stage/tasks"
+    cp "$tasks_stage/ntsk" "$stage/ntsk"
+    chmod 755 "$stage/ntsk"
+    cp "$tasks_stage/LICENSE" "$tasks_stage/NOTICE" "$stage/tasks/"
   fi
-  rm -rf "$stage"; mv "$runtime" "$stage"
 fi
 if [[ $mode == --client ]]; then
   host_bin=nostreka-install
@@ -257,7 +238,7 @@ if [[ $mode == --client ]]; then
   cp shared/{seszat,providers,management,answer,remote,notify,media,routes,transport,control,channel,storage-protocol,browser-protocol,dictation,parallel,spaces}.mjs "$stage/shared/"
   bash seszat/inputs.sh --client > "$stage/inputs.sha256"
 else
-  bash seszat/inputs.sh --engine | cmp - "$stage/engine.sha256" || {
+  engine_inputs | cmp - "$stage/engine.sha256" || {
     echo 'Engine inputs changed. Run ./build-seszat.sh --package.' >&2; exit 1
   }
   rm -rf "$stage"/{browser,client,connect,defaults,overlay,shared,storage,tet,web}
@@ -321,8 +302,8 @@ if [[ ! -d client/node_modules || "$(cat client/node_modules/.ci-lock.sha256 2>/
   printf '%s\n' "$client_lock_sum" > client/node_modules/.ci-lock.sha256
 fi
 (cd "$input_dir" && "${sha[@]}" -c "$root/client/remote-tabs.sha256")
-viewer=$(mktemp -d "$lab/.viewer.XXXXXXXX")
-trap 'rm -rf -- "$viewer"' EXIT
+viewer=$work/viewer
+mkdir "$viewer"
 tar -xzf "$input_dir/$viewer_archive" -C "$viewer" --strip-components=1
 node client/build-view.js "$stage/client/view" "$viewer/remote_tabs/static" "$viewer_revision"
 if [[ $mode != --client ]]; then
@@ -335,8 +316,6 @@ if [[ $mode != --client ]]; then
   } > "$stage/client/NOTICES.txt"
   mv "$stage/client/NOTICES.txt" "$stage/client/NOTICES"
 fi
-echo "Staged $stage"
-if [[ -z $mode ]]; then exit 0; fi
 test -x "$stage/node"
 for file in client/{main,workspace,transcript}.mjs client/view/{index.html,app.js,view.css,preview.html,gecko.html} \
     client/NOTICES shared/{seszat,providers,management,answer,remote,notify,media,routes,transport,control,channel}.mjs node_modules/@seszat/{sdk,contracts}/package.json; do
@@ -354,10 +333,15 @@ else
     test -s "$stage/$file" || { echo "Missing $file" >&2; exit 1; }
   done
 fi
+if [[ -e $published ]]; then mv "$published" "$work/previous"; fi
+mv "$stage" "$published"
+stage=$published
+echo "Staged $stage"
+if [[ -z $mode ]]; then exit 0; fi
 out=$root/build/archives
 mkdir -p "$out"
 file="$name-$key.tar.gz"
-python3 - "$stage" "$target/$file" "$name" <<'PY'
+python3 - "$stage" "$work/$file" "$name" <<'PY'
 import gzip
 import sys
 import tarfile
@@ -373,7 +357,6 @@ with gzip.GzipFile(sys.argv[2], 'wb', compresslevel=4, mtime=0) as stream:
     with tarfile.open(fileobj=stream, mode='w') as archive:
         archive.add(sys.argv[1], arcname=sys.argv[3], filter=release_entry)
 PY
-mv "$target/$file" "$out/$file"
-cd "$out"
-"${sha[@]}" "$file" > "$file.sha256"
+(cd "$work" && "${sha[@]}" "$file" > "$file.sha256")
+mv "$work/$file" "$work/$file.sha256" "$out/"
 echo "Built $out/$file"

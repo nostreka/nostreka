@@ -22,6 +22,9 @@ const cleanup = { storageCleanup: Schema.optionalKey(Schema.Struct(
 const settingsSchema = Schema.Struct({ ...pick(ServerSettingsPatch.fields, settingsKeys), ...cleanup });
 const name = Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(128));
 const instance = ProviderSetupInput.fields;
+// McpStartupMessageInput in the engine's contracts, which a host pinned to an older engine doesn't have.
+const mcpFailure = Schema.Struct({ ...instance, name: Schema.String.check(Schema.isMaxLength(1024)),
+  definedBy: Schema.Literals(["agent", "settings", "project"]), projectId: Schema.NullOr(name) });
 
 // The engine already redacts secrets. Project again here so inline values, secret
 // references and later additions to the settings schema cannot reach the device.
@@ -228,6 +231,8 @@ export function hostManagement(client, rpc, signal, providerRow, { voice, answer
     }],
     "provider.mcpSignIn.start": [ProviderMcpSignInStartInput],
     "provider.mcpSignIn.complete": [ProviderMcpSignInCompleteInput],
+    // The agent's own words, which can hold a secret. The engine gives them to the owner alone.
+    "provider.mcpStartupMessage": [mcpFailure],
     "server.getStorageCleanupReport": [empty, () => snapshot(client, signal, "server.getStorageCleanupReport", {})],
     "server.getDatabaseStorage": [empty, () => snapshot(client, signal, "server.getDatabaseStorage", {})],
     // Previews wait for each other on the engine, so a new one replaces the one nobody waits for.

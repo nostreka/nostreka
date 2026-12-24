@@ -4,7 +4,7 @@ import test from "node:test";
 
 globalThis.window = new EventTarget();
 globalThis.document = { documentElement: { dataset: {} } };
-const { exposesSecret, readPasted } = await import("../client/view/mcp-servers.js");
+const { exposesSecret, problemText, readPasted } = await import("../client/view/mcp-servers.js");
 
 // Documentation snippets come in several shapes, and a value read as plain would be stored readable.
 test("pasted JSON fills servers in every common shape and marks written values secret", () => {
@@ -31,4 +31,22 @@ test("a secret in an argument or address is noticed", () => {
     ["https://example.org/mcp"]]) assert.ok(!exposesSecret({ type: "stdio", args }), args.join(" "));
   assert.ok(exposesSecret({ type: "http", url: "https://example.org/mcp?token=x" }));
   assert.ok(!exposesSecret({ type: "http", url: "https://example.org/mcp?team=x" }));
+});
+
+// Each text is a claim. An older host, an unknown code and a hidden message must not read as "no reason given".
+test("a failed server says what the agent reported and nothing more", () => {
+  const failed = { provider: "Codex", definedBy: "agent" };
+  const hint = "Check its configuration on the selected computer.";
+  assert.equal(problemText({ ...failed, reason: { code: "http-status", value: "500" }, hasMessage: true }),
+    "Codex couldn’t start it. The server answered with HTTP 500. " + hint);
+  assert.equal(problemText({ ...failed, reason: null }), "Codex couldn’t start it. It didn’t say why. " + hint);
+  assert.equal(problemText(failed), "Codex couldn’t start it. " + hint);
+  for (const reason of [undefined, { code: "from-a-newer-engine" }, { code: "constructor" }]) {
+    assert.match(problemText({ ...failed, reason, hasMessage: true }), /Its message is hidden/);
+  }
+  assert.doesNotMatch(problemText({ ...failed, hasMessage: true }, true), /hidden/);
+  const signIn = { ...failed, signIn: { threadId: "t", providerThreadId: "p" } };
+  assert.match(problemText({ ...signIn, signInExpired: true }), /^The sign-in expired/);
+  assert.match(problemText({ ...signIn, signInExpired: false }), /Nobody has signed in yet/);
+  assert.match(problemText(signIn), /isn’t one yet, or it expired/);
 });

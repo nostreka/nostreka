@@ -524,6 +524,8 @@ export function createMatters(db, {
 
   function settleChange(data, change, outcome) {
     Object.assign(change, outcome);
+    delete change.message;
+    delete change.after;
     if (!data.consultation && change.acknowledged && !change.returned && !change.stop && !change.origin && change.publishedAt == null)
       change.publishedAt = publicationTime(data);
   }
@@ -661,12 +663,16 @@ export function createMatters(db, {
       const revision = nextRevision(changes);
       // The card's log shows the chosen answers and Tet's words, never the helper's question again.
       const chosen = question ? question.questions.filter(item => answers?.[item.id] !== undefined).map(item => [answers[item.id]].flat().join(", ")) : [];
+      const message = !report ? words : "Revision " + revision + (origin ? " from Tet. Keep the existing limits." : ".") + "\n" + words;
+      // While the question is open, no earlier answer to it can have been sent. This one replaces it.
+      if (question) for (const change of changes) if (change.message && change.answer === question.id) settleChange(data, change, { returned: true });
       changes.push({ revision, commandId, origin, text: origin ? [...chosen, text].join("\n") : text,
         ...(answering && { answer: question?.id ?? true }),
+        // The question can be gone before its answer gets through, so keep what resend needs. Files are never kept.
+        ...(question && !files.length && { message, after: latest.inputs?.at(-1)?.id }),
         ...(files.length && { files: files.map(f => f.name) }), acknowledged: false });
       row = saveJob(row, data, "Write unconfirmed.");
       changed();
-      const message = !report ? words : "Revision " + revision + (origin ? " from Tet. Keep the existing limits." : ".") + "\n" + words;
       sending.add(commandId);
       let sent;
       try {
@@ -725,8 +731,9 @@ export function createMatters(db, {
   }
 
   // Look up each write whose acknowledgement was lost. A write the host never
-  // received is returned instead of being sent again. An answer whose question
-  // still waits did not land; one whose question is gone did.
+  // received is returned instead of being sent again, except an answer that
+  // resend can finish. An answer to a live question did not land if the question
+  // still waits, and did if it is gone.
   // Writes are looked up before the run is read; answers once its waiting request is known.
   async function reconcile(s, data, signal, waiting) {
     let updated = false;
@@ -736,12 +743,32 @@ export function createMatters(db, {
         settleChange(data, change, waiting === change.answer ? { returned: true } : { acknowledged: true });
       } else {
         const found = await control(s, "write", { ref: data.work.ref, commandId: change.commandId, lookup: true }, signal);
-        if (found?.pending) continue;
+        if (found?.pending || (!found && change.message)) continue;
         settleChange(data, change, found ? { acknowledged: true, runId: found.runId ?? null } : { returned: true });
       }
       updated = true;
     }
     return updated;
+  }
+
+  // Finish an answer that never arrived, under its own command ID. Once somebody wrote in the thread, another
+  // question waits or the work was stopped, it could come too late or twice, so it goes back to the person instead.
+  async function resend(s, id, data, change, inputs = [], pending, signal) {
+    const late = inputs.length > inputs.findIndex(input => input.id === change.after) + 1 ||
+      (pending && pending.card.id !== change.answer) ||
+      data.changes.slice(data.changes.indexOf(change)).some(later => later.stop && !later.returned);
+    let outcome = { returned: true };
+    if (!late) {
+      // A refusal here means that the first attempt to close the question came through late. The next check goes on.
+      if (pending) await respond({ requestId: change.answer, dismiss: true }, signal);
+      try {
+        const sent = await control(s, "write", { ref: data.work.ref, text: change.message, commandId: change.commandId, report: delegated(data) }, signal);
+        outcome = { acknowledged: true, runId: sent?.runId ?? null };
+      } catch (error) { if (!refused(error)) throw error; }
+    }
+    settle(id, change.commandId, outcome);
+    soon(id);
+    return true;
   }
 
   // Bring the ledger up to the thread's newest turn and see which turns the person started.
@@ -1446,6 +1473,9 @@ export function createMatters(db, {
       if (data.adopted && result.status === "idle") return advance(row, "active", day, null);
       if (!result.runId || !runStatuses.includes(result.status)) throw new Error("Missing work result.");
       const pending = pendingCard(row.id, data, result);
+      // The run read here ended before the answer it waits for, so it is judged on the next check.
+      const unsent = data.changes?.find(change => change.message);
+      if (unsent) return await valid() && resend(s, row.id, data, unsent, result.inputs, pending, signal);
       let updated = await reconcile(s, data, signal, pending?.card.id ?? null);
       updated = record(data, result, result) || updated;
       // A stop whose acknowledgement was lost is settled by its run: a cancelled run means it landed,
@@ -1769,7 +1799,7 @@ export function createMatters(db, {
         // A matter that rested past its week with nothing left to settle sleeps even when its host is unreachable.
         const data = JSON.parse(row.data);
         // An outage must not spend the day's allowance on retries of optional checks.
-        const delay = row.kind !== "job" ? (checkable(row) ? 5 : 30) * minute : running(data) ? 15_000 : idle(data);
+        const delay = row.kind !== "job" ? (checkable(row) ? 5 : 30) * minute : running(data) || openWrites(data) ? 15_000 : idle(data);
         const rest = delay == null && !(data.changes ?? []).some(unsettled);
         if (advance(row, rest ? "delivered" : "active", delay ?? 60 * minute, JSON.parse(row.checkpoint), unknown)) mutated = true;
       } finally { checking.delete(row.id); }

@@ -232,17 +232,19 @@ export function onePassword(home, sdk = "@1password/sdk") {
       state.problem = problem ?? null;
       write(file, state);
       if (problem) return "silent";
-      // The password and the code go out once each. A second page can ask for the user name again.
+      // The password and the code go out once each. A second page can ask for the user name again, and
+      // a code field that appears beside the password needs the password with it.
       const sent = new Set();
       for (let round = 0; ; round++) {
-        if (sent.has("password") && form.fields.includes("password")) {
+        const { fields, origin, target } = form;
+        const newCode = fields.includes("otp") && !sent.has("otp");
+        if (sent.has("password") && fields.includes("password") && !newCode) {
           state.refused[id] = Date.now();
           write(file, state);
           return "refused";
         }
-        const { fields, origin, target } = form;
         if (round === 3 || !fields.length || !fits(login, form) ||
-            !fields.every(field => values[field] && (field === "username" || !sent.has(field)))) return "check";
+            !fields.every(field => values[field] && (field === "username" || newCode || !sent.has(field)))) return "check";
         if (!claimed.has(origin) && !claim(origin)) return "earlier";
         claimed.add(origin);
         if (left() < fillTime) return "unsure";

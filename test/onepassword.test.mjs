@@ -467,6 +467,29 @@ test("the list is read again for a missing site at most once an hour", async t =
   assert.equal(world.seen.length, 10);
 });
 
+test("a code field beside the password is no refusal, and neither is a fill that the worker refused", async t => {
+  const world = await account(t), vault = world.open(), origin = "https://shop.example";
+  const both = ["username", "password"], all = [...both, "otp"];
+  const run = async (...replies) => {
+    await vault.manage({ action: "connect", key: world.key });
+    const values = [];
+    const kind = await vault.signIn(form(origin), { signal: new AbortController().signal, started() {},
+      fill: async q => { values.push(Object.keys(q.values)); return replies.shift(); } });
+    return [kind, values, Object.keys(JSON.parse(readFileSync(world.file, "utf8")).refused).length];
+  };
+  const shows = fields => ({ filled: true, signIn: form(origin, fields) });
+  assert.deepEqual(await run(shows(all), { filled: true }), ["done", [both, all], 0]);
+  // Whatever the page shows next, the password never goes out a third time.
+  assert.deepEqual(await run(shows(all), shows(all)), ["refused", [both, all], 1]);
+  assert.deepEqual(await run(shows(all), shows(both)), ["refused", [both, all], 1]);
+  for (const reason of ["unsent", "unfinished"]) {
+    assert.deepEqual(await run({ refused: reason }), ["unsure", [both], 0]);
+    assert.deepEqual(await run(shows(all), { refused: reason }), ["unsure", [both, all], 0]);
+  }
+  world.otp = null;
+  assert.deepEqual(await run(shows(all)), ["check", [both], 0]);
+});
+
 test("a page that asks for more than the login has ends with a reason", async t => {
   const world = await account(t), vault = world.open();
   world.otp = null;

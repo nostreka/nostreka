@@ -593,6 +593,17 @@ test("Tet model_routing inspect reports each work host's effective routing, sour
   const afterSync = await agent.inspectModelRouting(signal);
   assert.equal(afterSync.hosts.find(h => h.environmentId === "hephaistos").routingSource, "fleet");
   assert.equal(afterSync.hosts.find(h => h.environmentId === "draugr").routingSource, "local");
+
+  // An agent sees which computer ignores the policy and why, and only values its models accept.
+  const read = await agent.modelPolicy(signal);
+  assert.equal(read.revision, "fleet-1");
+  assert.deepEqual(read.hosts, [
+    { name: "Hephaistos", online: true, followsPolicy: true },
+    { name: "Draugr", online: true, followsPolicy: false, ownPolicy: localPolicy },
+  ]);
+  const opus = read.models.find(m => m.model === "opus-5.5");
+  assert.deepEqual([opus.harness, opus.family, opus.hosts], ["claudeAgent", "anthropic", ["Hephaistos", "Draugr"]]);
+  assert.ok(opus.options.effort.includes("max"));
 });
 
 // Catches detectNewModels staying blind to work-host catalogs and never seeding a baseline before the first policy save.

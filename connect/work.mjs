@@ -284,6 +284,7 @@ export function serveWork(channel, path, grant, host) {
         models: routingCatalog(config),
         revision: current?.revision ?? null,
         override,
+        ...(override ? { policy: current.policy } : {}),
         ...(includeRuntime ? {
           routingSource: !current ? "default" : override ? "local" : "fleet",
           ...(current?.policy ? { policy: current.policy } : {}),

@@ -1097,6 +1097,32 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     };
   }
 
+  // What an agent needs to change the policy: the document, which computers follow it and what it may contain.
+  async function modelPolicy(signal) {
+    const { document, hosts: catalog } = await fleetCatalog(signal, { includeRuntime: true });
+    const models = new Map();
+    for (const host of catalog) {
+      for (const { harness, slug, modelFamily, controls } of host.models ?? []) {
+        const id = harness + "/" + slug;
+        if (!models.has(id)) models.set(id, { harness, model: slug, family: modelFamily, hosts: [], options: {} });
+        const entry = models.get(id);
+        entry.hosts.push(host.name);
+        for (const control of controls) {
+          const values = control.type === "boolean" ? [true, false] : control.options.map(o => o.id);
+          entry.options[control.id] = [...new Set([...entry.options[control.id] ?? [], ...values])];
+        }
+      }
+    }
+    return {
+      revision: document?.revision ?? null, policy: document?.policy ?? null,
+      hosts: catalog.filter(h => h.environmentId !== home.environmentId).map(h => ({
+        name: h.name, online: h.ready, ...(h.ready && { followsPolicy: h.routingSource === "fleet" }),
+        ...(h.override && h.policy && { ownPolicy: h.policy }),
+      })),
+      models: [...models.values()],
+    };
+  }
+
   async function updateModelRouting(args, signal) {
     const [catalog, document] = await Promise.all([fleetCatalog(signal), routingDocument(home.client, signal)]);
     if ((document?.revision ?? null) !== args.expectedRevision) fail(409, "Model routing changed. Refresh before saving.");
@@ -1604,7 +1630,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     }
   }
   return {
-    kata, taskReviews, inspectModelRouting, updateModelRouting, integrations,
+    kata, taskReviews, inspectModelRouting, modelPolicy, updateModelRouting, integrations,
     memoryRevision: skills.revision,
     // Pending integration actions and recent receipts for clients. One from a Space not visible here shows only
     // that something waits.

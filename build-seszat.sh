@@ -268,8 +268,10 @@ else
   cp overlay/src/zen/urlbar/NostrekaConnect.sys.mjs "$stage/overlay/src/zen/urlbar/"
   cp shared/*.mjs "$stage/shared/"
   cp storage/*.mjs "$stage/storage/"
-  cp browser/{broker,main,runtime,worker}.mjs "$stage/browser/"
+  cp browser/{broker,main,onepassword,onepassword-read,runtime,worker}.mjs "$stage/browser/"
   cp tet/{*.mjs,LICENSE-Nod,NOTICE} "$stage/tet/"
+  # Neither npm tarball includes the license of its repository.
+  for package in sdk sdk-core; do cp seszat/1password-LICENSE "$stage/node_modules/@1password/$package/LICENSE"; done
   cat > "$stage/NOTICE" <<EOF
 Nostreka AI revision: $revision
 Corresponding source archive: nostreka-ai-$revision-source.tar
@@ -328,7 +330,7 @@ if [[ $mode == --client ]]; then
 else
   test -x "$stage/nostreka-ai"
   test -x "$stage/ntsk"
-  for file in tasks/{LICENSE,NOTICE} web/main.mjs web/page/{index.html,portal.js,exchange.js} browser/{broker,main,runtime,worker}.mjs connect/{owner.mjs,directory.mjs,gecko.mjs,OWNER.md} overlay/src/zen/urlbar/NostrekaConnect.sys.mjs \
+  for file in tasks/{LICENSE,NOTICE} web/main.mjs web/page/{index.html,portal.js,exchange.js} browser/{broker,main,onepassword,onepassword-read,runtime,worker}.mjs node_modules/@1password/{sdk/dist/sdk.js,sdk-core/nodejs/core_bg.wasm} connect/{owner.mjs,directory.mjs,gecko.mjs,OWNER.md} overlay/src/zen/urlbar/NostrekaConnect.sys.mjs \
       shared/{host-grant,library-parser,library-store,git-sources,owner-library}.mjs tet/{main,tasks,devices,library-main}.mjs node_modules/@seszat/server/dist/bin.mjs; do
     test -s "$stage/$file" || { echo "Missing $file" >&2; exit 1; }
   done

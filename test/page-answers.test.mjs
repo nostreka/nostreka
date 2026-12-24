@@ -3,6 +3,7 @@
 // the question where the person is, in words that give nothing away.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { summary } from "../build/seszat/client/hosts.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
 import { jobKey, jobRequest, pageLost, pageNeed, pageSite, pageStep } from "../client/view/integration.js";
 
@@ -36,7 +37,7 @@ function seszat(threadId, asked = page, id = "takeover") {
   } };
 }
 
-async function open(t, engine, threadId) {
+async function open(t, engine, threadId, native) {
   const providers = [{ instanceId: "codex", driver: "codex", enabled: true, installed: true, models: [] }];
   const client = { threads: engine.threads, async *subscribe(method, input, { signal }) {
     const thread = { id: threadId, modelSelection: { model: "test", instanceId: "codex" } };
@@ -45,11 +46,11 @@ async function open(t, engine, threadId) {
     yield { kind: "synchronized" };
     if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve));
   } };
-  const threads = new Map([["thread", { id: "thread", tabs: [{ kind: "preview", tabId: tab, remoteBrowser: page.remoteBrowser }] }], ["child", { id: "child", title: "Buyer", parentId: "thread", nested: true, asks: "request:1" }],
+  const threads = new Map([["thread", { id: "thread", tabs: [{ kind: "preview", tabId: tab, remoteBrowser: page.remoteBrowser }] }], ["child", { id: "child", title: "Buyer", parentId: "thread", nested: true, waits: "request:1" }],
     ["stranger", { id: "stranger" }]]);
   const host = { environmentId, client, ready: true, controller: new AbortController(), browserOperator: "work", projects: [], threads, config: { providers, settings: {}, environment: { capabilities: {} } } };
   let state, wake = () => {};
-  const app = workspace({ hosts: new Map([[environmentId, host]]), emit(type, data) {
+  const app = workspace({ hosts: new Map([[environmentId, host]]), ...(native && { native: async () => {} }), emit(type, data) {
     if (type === "view" && data.update.state) { ({ state } = data.update); wake(); }
   } });
   t.after(() => app.dispose());
@@ -73,6 +74,50 @@ test("a subagent's page request waits in its parent and takes words in its own t
   const quiet = await open(t, seszat("child", null, "secret"), "thread");
   await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal((await quiet.until(() => true)).requests.length, 0);
+});
+
+// The host's summary names only one waiting request. What stands behind it still waits, and the page must not go back
+// without its name.
+for (const client of ["desktop", "web"]) test(client + ": a subagent's ordinary question ends neither its page request nor its approval", { timeout: 8000 }, async t => {
+  browserPage(t);
+  const { hear, keyOf, look, arrive, askedRequest } = await import("../client/view/pages.js");
+  const own = { ...page, remoteBrowser: { ...page.remoteBrowser, tab: client, thread: "child" }, tabId: client };
+  const engine = seszat("child", own), { projection } = engine, id = "page:" + client, later = "2026-12-24T00:01:00.000Z";
+  engine.item.requestId = projection.runtimeRequests[0].id = id;
+  projection.runtimeRequests.push({ id: "push", status: "pending", kind: "command", responseCapability: { type: "live" }, createdAt: at });
+  projection.turnItems.push({ type: "approval_request", threadId: "child", requestId: "push", requestKind: "command", prompt: "Push?" });
+  const { app, until, threads, host } = await open(t, engine, "thread", client === "desktop");
+  const question = { id: "tone", status: "pending", kind: "user_input", responseCapability: { type: "message" }, createdAt: later };
+  // As Seszat's shell sums it up: the newest question, although others wait behind it.
+  const say = (pending, updatedAt) => {
+    threads.set("child", summary({ id: "child", title: "Buyer", updatedAt, status: "running", lineage: { relationshipToParent: "subagent", parentThreadId: "thread" },
+      pendingRuntimeRequest: pending && { id: pending.id, kind: pending.kind, createdAt: pending.createdAt, ...(pending.userOnly && { userOnly: true }) } }, host, "waiting"));
+    app.changed(host, [threads.get("child")]);
+  };
+  const reads = until(state => { hear(state); return state.requests.length === 2 && state.requests[0].id === id; });
+  say(projection.runtimeRequests[0], at);
+  const [asked] = (await reads).requests, key = keyOf(asked.page);
+  arrive({ asked: askedRequest(asked) });
+  assert.equal(look(key).shown.request, id);
+
+  projection.runtimeRequests.push(question);
+  projection.turnItems.push({ type: "user_input_request", threadId: "child", requestId: "tone", responseMode: "message", questions: [{ id: "tone", header: "Question", question: "Which tone?" }] });
+  let shown, all = [];
+  const watch = until(state => { hear(state); shown = look(key).shown.request; all.push([state.requests.map(r => r.id).join(), shown]); return false; });
+  void watch;
+  say(question, later);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.deepEqual([...new Set(all.map(String))], [[id + ",push", id].join()]);
+
+  // Answered by the parent. The page request goes on waiting until the subagent itself says otherwise.
+  question.status = "resolved";
+  say(projection.runtimeRequests[0], "2026-12-24T00:02:00.000Z");
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(shown, id);
+  projection.runtimeRequests[0].status = projection.runtimeRequests[1].status = "resolved";
+  say(null, "2026-12-24T00:03:00.000Z");
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(shown, null);
 });
 
 // Only the parent's tabs change when the person opens an expired page again.

@@ -27,8 +27,9 @@ export function threadEvent(thread, parent) {
   const question = request?.kind === "user_input" ? { kind: "question", key: request.id, requestId: request.id, at: time(request.createdAt),
     ...(request.userOnly && { userOnly: true }) } : null;
   // The parent agent answers a subagent's questions and reads its result. Only what no agent may answer needs the person.
+  // The shell names only one request, so one for the person can wait behind (`behind`) a question for the parent.
   if (subagent(thread)) return parent && !parent.archivedAt && !hidden(parent) && !subagent(parent) ?
-    approval ?? (question?.userOnly ? question : null) : null;
+    approval ?? (question && !question.userOnly ? { ...question, behind: true } : question) : null;
   if (question) return question;
   if (approval) return approval;
   const tasks = thread.pendingBackgroundTasks ?? [];
@@ -51,6 +52,19 @@ export function threadEvent(thread, parent) {
   if (thread.latestRunBackgroundWake === true &&
       tasks.some(task => task.kind === "monitor" && !task.taskId.startsWith("pull-request-watch:"))) return null;
   return { kind: "finished", key: thread.latestRunId, at };
+}
+
+// What a subagent asks the person. Its parent agent answers everything else.
+export const forPerson = card => card.kind === "approval" || !!card.page || pageLost(card);
+
+// The event of a subagent's newest request for the person that its shell does not name, or null.
+export async function eventBehind(client, threadId) {
+  const { projection } = await client.threads.getSnapshot(threadId, { bounded: true });
+  const rows = new Map(projection.runtimeRequests.map(row => [row.id, row]));
+  const [event] = pendingRequests(projection).filter(forPerson).map(({ id, kind }) =>
+    ({ kind, key: id, requestId: id, at: time(rows.get(id).createdAt), ...(kind === "question" && { userOnly: true }) }))
+    .sort((a, b) => b.at - a.at);
+  return event ?? null;
 }
 
 // What a notification says when it may not show the content.
@@ -112,7 +126,28 @@ const started = Date.now() - 60_000;
 export function threadNotices(host, notify) {
   const { client, controller: { signal } } = host;
   const texts = new Map();
+  // The last event of each subagent, for as long as a question for its parent stands before it.
+  const behind = new Map();
   let shells = new Map(), previous = new Map();
+
+  function childEvent(thread, event) {
+    const known = behind.get(thread.id);
+    if (!event?.behind) {
+      event ? behind.set(thread.id, { event }) : behind.delete(thread.id);
+      return event;
+    }
+    const at = event.requestId + ":" + time(thread.updatedAt);
+    if (known?.at === at) return known.event;
+    const next = { at, event: known?.event ?? null };
+    behind.set(thread.id, next);
+    void eventBehind(client, thread.id).then(found => {
+      if (signal.aborted || behind.get(thread.id) !== next) return;
+      next.event = found;
+      refresh();
+      // The next change to the subagent reads it again.
+    }, () => { if (behind.get(thread.id) === next) delete next.at; });
+    return next.event;
+  }
 
   async function read(id, thread, event) {
     if (!texts.has(id)) texts.set(id, undefined);
@@ -132,7 +167,8 @@ export function threadNotices(host, notify) {
       const child = subagent(thread);
       const parent = shells.get(thread.lineage?.parentThreadId);
       const shown = child ? parent : thread;
-      const event = shown && ownsThread(host, thread) && ownsThread(host, shown) ? threadEvent(thread, parent) : null;
+      const said = shown && ownsThread(host, thread) && ownsThread(host, shown) ? threadEvent(thread, parent) : null;
+      const event = child ? childEvent(thread, said) : said;
       if (!event || event.at < Date.now() - notificationWindow) continue;
       const { kind, at } = event;
       if ((kind === "failed" || kind === "finished") && !host.threads.get(thread.id)?.unread) continue;
@@ -156,6 +192,7 @@ export function threadNotices(host, notify) {
         bare ? { title: "Nostreka", body: text } : { body: notificationText(child ? `${thread.title}\n${text}` : text, 300) }) });
     }
     for (const id of texts.keys()) if (!current.has(id)) texts.delete(id);
+    for (const id of behind.keys()) if (!shells.has(id)) behind.delete(id);
     const present = new Set(updates?.map(row => row.id)), extra = [];
     for (const id of new Set([...previous.keys(), ...next.keys(), ...present])) {
       const row = host.threads.get(id);

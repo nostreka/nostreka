@@ -1590,15 +1590,15 @@ test("a parent shows and answers its subagents' approvals", { timeout: 3000 }, a
     config: { providers: [], settings: {}, environment: { capabilities: {} } },
     client: { threads: { getSnapshot: async id => (assert.equal(id, "child"), { projection }),
       respondToRequest: async (id, { decision }) => { answers.push([id, decision]); } } },
-    threads: new Map([["parent", { id: "parent" }], ["child", child], ["other", { id: "other", approval: "x", parentId: "another" }]]) };
+    threads: new Map([["parent", { id: "parent" }], ["child", child], ["other", { id: "other", waits: "x", parentId: "another" }]]) };
   let update;
   const app = workspace({ hosts: new Map([[environmentId, host]]),
     emit(type, data) { if (type === "view") update?.resolve(data.update.state.requests); },
     followThread: (_, threadId) => ({ threadId, stop() {}, promptSuggestion() {}, projection() {} }) });
   t.after(() => app.dispose());
   assert.deepEqual((await app.open({ id: "view", environmentId, threadId: "parent" })).requests, []);
-  const change = approval => {
-    const row = { ...child, approval };
+  const change = waits => {
+    const row = { ...child, waits };
     host.threads.set("child", row);
     update = Promise.withResolvers();
     app.changed(host, [row]);

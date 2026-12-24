@@ -17,8 +17,7 @@ import { answerCard, cardChoices, cardReads } from "./cards.mjs";
 import { chunkSize } from "./space-download.mjs";
 import { connectHome, followContact, spaceFileMethods, spaceFileReads, tetRequest } from "./home.mjs";
 import { allowedModes, inspect, modelLabel } from "./inspection.mjs";
-import { peekThread } from "./notices.mjs";
-import { pageLost } from "./view/integration.js";
+import { forPerson, peekThread } from "./notices.mjs";
 import { follow } from "./thread.mjs";
 import { controlCommand } from "./background-commands.mjs";
 import { goalControls, threadCommands } from "./thread-status.mjs";
@@ -1075,27 +1074,29 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
 
   // This thread and its subagents, as far as every request they wait with is known here. Any other one is over.
   const threadsRead = (v, host) => [v.ref.threadId, ...[...host.threads.values()].filter(row => row.parentId === v.ref.threadId &&
-    (!row.approval && !row.asks || v.childrenRead?.has(row.id))).map(row => row.id)];
+    (!row.waits || v.childrenRead?.get(row.id) === row.waits)).map(row => row.id)];
 
   // The person started the parent, not its subagents, so what only the person can answer also waits in the parent.
   async function readChildApprovals(v, host, again = true) {
     if (!hasThread(v)) return;
     const children = host?.ready && granted(host) ? [...host.threads.values()].filter(row =>
-      row.parentId === v.ref.threadId && (row.approval || row.asks) && !row.recipient) : [];
+      row.parentId === v.ref.threadId && row.waits && !row.recipient) : [];
     // A page opened again moves its question to the new tab without another change to the child.
-    const pages = children.some(row => row.asks) ? (host.threads.get(v.ref.threadId)?.tabs ?? []).flatMap(tab => tab.kind === "preview" ? tab.tabId : []) : [];
-    const key = [...children.map(row => row.approval ?? row.asks), ...pages].join("\n");
+    const pages = children.length ? (host.threads.get(v.ref.threadId)?.tabs ?? []).flatMap(tab => tab.kind === "preview" ? tab.tabId : []) : [];
+    const key = [...children.map(row => row.waits), ...pages].join("\n");
     if (key === (v.childApprovalKey ?? "")) return;
     v.childApprovalKey = key;
     v.childrenRead = undefined;
+    const read = new Map(children.map(row => [row.id, row.waits]));
     try {
       const requests = await Promise.all(children.map(async ({ id, title }) => {
         const { projection } = await host.client.threads.getSnapshot(id, { bounded: true });
-        return pendingRequests(projection).filter(r => r.kind === "approval" || r.page || pageLost(r)).map(r => ({ ...r, childId: id, job: title }));
+        // Its parent agent answers any other question.
+        return pendingRequests(projection).filter(forPerson).map(r => ({ ...r, childId: id, job: title }));
       }));
       if (!active(v) || v.childApprovalKey !== key) return;
       v.childApprovals = requests.flat();
-      v.childrenRead = new Set(children.map(row => row.id));
+      v.childrenRead = read;
       // The new tab can be listed a moment before Seszat moves the question there.
       if (again && v.childApprovals.some(r => r.page && !pages.includes(r.page.tabId))) setTimeout(() => {
         if (!active(v) || v.childApprovalKey !== key) return;

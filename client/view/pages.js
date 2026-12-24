@@ -43,13 +43,17 @@ function run(effect) {
   } else if (type === "problem" && !(effect.problem === "unknown" && shown.has(tab))) notice(problems[effect.problem]);
 }
 
+let told = state, hearing = false;
+function tell() {
+  if (hearing || told === state) return;
+  told = state;
+  for (const listener of listeners) listener();
+}
 export function dispatch(event) {
   if (event.type === "release") withdraw(...Object.values(problems));
   const next = step(state, event);
-  if (next.state !== state) {
-    state = next.state;
-    for (const listener of listeners) listener();
-  }
+  state = next.state;
+  tell();
   for (const effect of next.effects) run(effect);
 }
 
@@ -183,18 +187,25 @@ export function helpFor(tab) {
 // threads it knows completely, and `pageRecords` is what the desktop hears from Browser.
 export function hear({ mode, offline, loading, requests = [], matters, threadsRead = [], pageRecords = [] }) {
   if (offline || loading) return;
-  const paged = requests.filter(card => card.page);
-  if (mode === "tet") {
-    dispatch({ type: "listed", source: "contact",
-      asked: paged.map(card => askedOnCard({ ...card, requestId: card.id, requestedAt: card.createdAt }, card.page, instructionOf(card.questions))) });
-    if (matters) dispatch({ type: "listed", source: "helpers", asked: matters.flatMap(({ request: card }) => card?.page ? [askedCard(card)] : []) });
-  } else {
-    if (paged.length) dispatch({ type: "thread", asked: paged.map(askedBy) });
-    // Only what a thread named itself is over without it. It may not have heard of the rest yet.
-    const threads = new Set(threadsRead), ids = new Set(paged.map(card => card.id)), ended = [];
-    for (const { id, own, page } of state.waiting.values()) if (own && threads.has(page.remoteBrowser.thread) && !ids.has(id)) ended.push(id);
-    for (const { back, remote } of state.tabs.values()) if (back && threads.has(remote.thread) && !ids.has(back.request)) ended.push(back.request);
-    if (ended.length) dispatch({ type: "ended", requests: ended });
+  // The views hear of it all at once.
+  hearing = true;
+  try {
+    const paged = requests.filter(card => card.page);
+    if (mode === "tet") {
+      dispatch({ type: "listed", source: "contact",
+        asked: paged.map(card => askedOnCard({ ...card, requestId: card.id, requestedAt: card.createdAt }, card.page, instructionOf(card.questions))) });
+      if (matters) dispatch({ type: "listed", source: "helpers", asked: matters.flatMap(({ request: card }) => card?.page ? [askedCard(card)] : []) });
+    } else {
+      if (paged.length) dispatch({ type: "thread", asked: paged.map(askedBy) });
+      // Only what a thread named itself is over without it. It may not have heard of the rest yet.
+      const threads = new Set(threadsRead), ids = new Set(paged.map(card => card.id)), ended = [];
+      for (const { id, own, page } of state.waiting.values()) if (own && threads.has(page.remoteBrowser.thread) && !ids.has(id)) ended.push(id);
+      for (const { back, remote } of state.tabs.values()) if (back && threads.has(remote.thread) && !ids.has(back.request)) ended.push(back.request);
+      if (ended.length) dispatch({ type: "ended", requests: ended });
+    }
+    for (const { remote, holder } of pageRecords) dispatch({ type: "record", tab: refOf(remote), holder });
+  } finally {
+    hearing = false;
   }
-  for (const { remote, holder } of pageRecords) dispatch({ type: "record", tab: refOf(remote), holder });
+  tell();
 }

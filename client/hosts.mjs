@@ -122,7 +122,7 @@ export function handoffStatus(handoff) {
   return { state, environmentId, threadId, handoffId, label, lastError };
 }
 
-function summary(thread, host, workState) {
+export function summary(thread, host, workState) {
   const { id, title, createdBy, updatedAt, createdAt, projectId, worktreePath, latestRunId,
     activeRunId, pendingRuntimeRequest, settledAt, archivedAt, latestVisibleMessage, runningSubagentCount } = thread;
   // The compact shell omits message bodies. A visit, title edit or settlement
@@ -161,9 +161,8 @@ function summary(thread, host, workState) {
     canSnooze: !approval && !thread.pendingGuestMessageCount && !["queued", "preparing", "starting"].includes(thread.status),
     ...(child && { parentId: thread.lineage.parentThreadId, providerNative: isProviderNativeSubagentThread(thread),
       live: isLiveSubagentShell(thread),
-      ...(approval && { approval: pendingRuntimeRequest.id + ":" + time(updatedAt) }),
-      // Its parent agent answers any other question of a subagent.
-      ...(!approval && pendingRuntimeRequest?.userOnly && { asks: pendingRuntimeRequest.id + ":" + time(updatedAt) }),
+      // The summary names only one request. Others can wait behind it, so only reading the subagent tells what it asks.
+      ...(pendingRuntimeRequest && { waits: pendingRuntimeRequest.id + ":" + time(updatedAt) }),
       status: thread.activityRunStatus || thread.latestRunStatus || thread.status }),
     runningSubagentCount, unread: reply > time(personal?.lastVisitedAt),
     ...(thread.status === "failed" && ended > time(personal?.lastVisitedAt) &&

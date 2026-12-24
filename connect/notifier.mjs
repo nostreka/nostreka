@@ -8,7 +8,7 @@ import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { createSeszatClient } from "@seszat/sdk";
-import { describeThread, pageNotice, subagent, threadEvent } from "../client/notices.mjs";
+import { describeThread, eventBehind, pageNotice, subagent, threadEvent } from "../client/notices.mjs";
 import {
   notificationConversation, notificationEventId, notificationPlaintext, notificationStore, notificationWindow, notifyMessage,
 } from "../shared/notify.mjs";
@@ -41,7 +41,11 @@ export function hostNotifier({ file, work, environmentId, person, send, log = co
   async function consider(host, client, thread, parent, signal, report, retry) {
     // The phone opens a subagent's approval in the parent.
     const shown = subagent(thread) ? parent : thread;
-    const event = shown && ownsThread(host, thread) && ownsThread(host, shown) ? threadEvent(thread, parent) : null;
+    let event = shown && ownsThread(host, thread) && ownsThread(host, shown) ? threadEvent(thread, parent) : null;
+    if (event?.behind && !delegated(shown.id)) {
+      event = await eventBehind(client, thread.id);
+      if (signal.aborted) return;
+    }
     const since = store.since;
     if (!event || since === null || event.at < since || event.at < Date.now() - notificationWindow ||
         delegated(shown.id)) return;

@@ -964,6 +964,44 @@ test("the phone hears of a page request by its site and step, and a newer one fo
   assert.notEqual(first, other);
 });
 
+// The shell names only the newest question of a thread.
+test("a subagent's page request stays announced while a question for its parent stands before it", async t => {
+  const { notifier } = scratch(t), a = phone(), sent = [], controller = new AbortController();
+  t.after(() => controller.abort());
+  const time = minutes => new Date(Date.now() + minutes * 60_000).toISOString(), createdAt = time(1);
+  const projection = pageRequest("child", "r1", pageAt("one"));
+  Object.assign(projection.runtimeRequests[0], { createdAt });
+  projection.runtimeRequests.push({ id: "tone", kind: "user_input", status: "pending", responseCapability: { type: "message" }, createdAt: time(2) });
+  projection.turnItems.push({ threadId: "child", type: "user_input_request", requestId: "tone", questions: [{ id: "q", question: "Which tone?" }] });
+  const parent = shell({ id: "parent", title: "Order", status: "running" });
+  const child = (id, minutes, more) => shell({ id: "child", title: "Buyer", status: "running", updatedAt: time(minutes),
+    lineage: { relationshipToParent: "subagent", parentThreadId: "parent" }, pendingRuntimeRequest: id && { id, kind: "user_input", createdAt: time(minutes), ...more } });
+
+  // The phone hears of it although no shell ever named it, and only once.
+  const phoneClient = fakeClient({ child: projection }), current = notifier({ send: async message => { sent.push(message); return true; }, createClient: () => phoneClient });
+  current.register("phone-a", { publicKey: a.publicKey, kinds: ["question"] });
+  current.setHost(local);
+  phoneClient.push([child("tone", 2), parent]);
+  await until(() => sent.length);
+  phoneClient.push([child("r1", 3, { userOnly: true }), parent]);
+  await delay(100);
+  assert.deepEqual(sent.map(m => openBox(a.privateKey, m.eventId, m.recipients[0].box)).map(m => [m.title, m.body, m.threadId]), [["shop.example", "Enter a code", "parent"]]);
+
+  const client = fakeClient({ child: projection }), host = { client, controller, environmentId: "e", ready: true, projects: [],
+    threads: new Map([["parent", { id: "parent" }], ["child", { id: "child", nested: true }]]) };
+  const notices = threadNotices(host, () => {}), row = host.threads.get("parent"), told = () => row.notices?.map(n => [n.requestId, n.page?.step]);
+  notices.refresh([child("r1", 1, { userOnly: true }), parent], []);
+  await until(() => row.notices);
+  notices.refresh([child("tone", 2), parent], []);
+  assert.deepEqual(told(), [["r1", "code"]]);
+  await delay(20);
+  assert.deepEqual(told(), [["r1", "code"]]);
+  // Only an ordinary question is left, which the parent answers.
+  projection.runtimeRequests[0].status = "resolved";
+  notices.refresh([child("tone", 4), parent], []);
+  await until(() => !row.notices);
+});
+
 test("computers show the same words, and a hidden Space shows neither the site nor the step", async t => {
   const controller = new AbortController();
   t.after(() => controller.abort());
@@ -1042,7 +1080,7 @@ test("a page request whose page is unknown names nothing, and is described once 
 
 // A question about a page is not a message to read. Once somebody has dealt with it, its notification only misleads.
 test("a page request's notification goes away with it, while Tet's messages stay", async () => {
-  const notice = (id, more) => ({ id, kind: "tet-message", at: Date.now() + 1000, title: id, body: "Enter a code", ...more });
+  const soon = Date.now() + 1000, notice = (id, more) => ({ id, kind: "tet-message", at: soon, title: id, body: "Enter a code", ...more });
   const page = notice("page", { tag: "tab", requestId: "r" }), message = notice("message");
   const read = path => readFileSync(new URL("../" + path, import.meta.url), "utf8");
   const open = [], base = { freshNotices, noticeText, noticeDefault: () => true, t: en => en, Date, Map, Set, JSON };

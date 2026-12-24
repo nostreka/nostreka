@@ -24,6 +24,7 @@ let ownerLibrary;
 let ownerLibraryDb;
 let ownerLibraryClient;
 let ownerLibraryHost;
+let ownerLibraryRetry = null;
 let repositoryWatch;
 let ownerGitSources;
 let tasksBridge;
@@ -164,6 +165,26 @@ async function watchThreadRepositories() {
   }
 }
 
+// The engine can drop this connection while the host session goes on. Until the library
+// is registered again, no new thread can start.
+function retryOwnerLibrary() {
+  ownerLibraryRetry ??= setTimeout(() => {
+    ownerLibraryRetry = null;
+    void enqueueOwnerLibrary(syncOwnerLibraryAttachment);
+  }, 5000);
+}
+
+async function watchOwnerLibraryClient(client) {
+  try {
+    for await (const { phase } of client.subscribeState()) if (phase !== "connected") break;
+  } catch { /* The connection is gone either way. */ }
+  await enqueueOwnerLibrary(async () => {
+    if (ownerLibraryClient !== client) return; // Closed here on purpose.
+    retryOwnerLibrary();
+    await detachOwnerLibraryClient();
+  });
+}
+
 async function syncOwnerLibraryAttachment() {
   const controller = await ensureOwnerLibrary({ createIfMissing: false });
   const needed = !!controller && controller.shouldRegister();
@@ -203,17 +224,19 @@ async function syncOwnerLibraryAttachment() {
     } else {
       await requirePersonal(client);
     }
+    if (pendingLocalHost !== host || !controller.shouldRegister()) {
+      await client.close().catch(() => {});
+      return;
+    }
+    await controller.attach(client);
   } catch {
-    await client.close().catch(() => {});
-    return;
-  }
-  if (pendingLocalHost !== host || !controller.shouldRegister()) {
+    retryOwnerLibrary();
     await client.close().catch(() => {});
     return;
   }
   ownerLibraryClient = client;
   ownerLibraryHost = { person: host.person, environmentOwnerSubject };
-  await controller.attach(client);
+  void watchOwnerLibraryClient(client);
   void watchThreadRepositories().catch(() => {});
 }
 

@@ -145,8 +145,12 @@ export function threadNotices(host, notify) {
       if (signal.aborted || behind.get(thread.id) !== next) return;
       next.event = found;
       refresh();
-      // The next change to the subagent reads it again.
-    }, () => { if (behind.get(thread.id) === next) delete next.at; });
+      // Only the next change to the subagent or some time reads it again.
+    }, () => setTimeout(() => {
+      if (signal.aborted || behind.get(thread.id) !== next) return;
+      delete next.at;
+      refresh();
+    }, 5000).unref());
     return next.event;
   }
 

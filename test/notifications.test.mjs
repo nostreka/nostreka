@@ -1004,6 +1004,23 @@ test("a subagent's page request stays announced while a question for its parent 
   projection.runtimeRequests[0].status = "resolved";
   notices.refresh([child("tone", 4), parent], []);
   await until(() => !row.notices);
+  // A reading that fails just when the request ends is repeated by itself, and not with every other news.
+  projection.runtimeRequests[0].status = "pending";
+  notices.refresh([child("r1", 5, { userOnly: true }), parent], []);
+  await until(() => row.notices);
+  projection.runtimeRequests[0].status = "resolved";
+  const { getSnapshot } = client.threads;
+  const silent = child(null, 5);
+  let failed = 0;
+  client.threads.getSnapshot = async () => { failed++; throw new Error("Offline"); };
+  for (let i = 0; i < 5; i++) {
+    notices.refresh([silent, parent], []);
+    await delay(5);
+  }
+  assert.deepEqual([failed, row.notices.length], [1, 1]);
+  client.threads.getSnapshot = getSnapshot;
+  await delay(5100);
+  assert.equal(row.notices, undefined);
   // With nothing announced, nobody reads it any more.
   const { reads } = client;
   notices.refresh([child(null, 5), parent], []);

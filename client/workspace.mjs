@@ -1090,23 +1090,25 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       if (!row.waits && !child) continue;
       if (!child) children.set(row.id, child = { cards: [], reads: 0 });
       const wanted = row.waits || child.cards.length ? ["read", row.waits, ...tabs].join("\n") : "";
-      // A reading through an earlier connection may never come back.
-      if (child.reading && child.reading.generation !== host.generation) child.reading = child.wanted = undefined;
-      if (child.wanted === wanted) continue;
+      // A reading through an earlier connection may never come back, and a new one is a reason to repeat what failed.
+      const last = child.reading ?? child.failed;
+      if (last && last.generation !== host.generation) child.reading = child.failed = child.wanted = undefined;
+      if (child.wanted === wanted || child.failed && child.failed.waits === row.waits) continue;
       child.wanted = wanted;
       child.known = !wanted;
       if (wanted && !child.reading) void readChild(v, host, row, child, tabs);
     }
   }
-  async function readChild(v, host, { id, title }, child, tabs) {
-    const { wanted, cards: before } = child, turn = { generation: host.generation }, current = () => active(v) && v.children.get(id) === child;
+  async function readChild(v, host, { id, title, waits }, child, tabs) {
+    const { wanted, cards: before } = child, turn = { generation: host.generation, waits }, current = () => active(v) && v.children.get(id) === child;
     const again = delay => child.timer = setTimeout(() => {
       if (!current()) return;
-      child.wanted = undefined;
+      child.wanted = child.failed = undefined;
       readChildren(v, hosts.get(v.environmentId));
     }, delay).unref();
     clearTimeout(child.timer);
     child.reading = turn;
+    child.failed = undefined;
     let cards;
     try {
       const { projection } = await host.client.threads.getSnapshot(id, { bounded: true });
@@ -1116,9 +1118,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (!current() || child.reading !== turn) return;
     child.reading = undefined;
     if (!cards) {
-      // It ends nothing. The next change or connection reads this one again, or a moment does.
-      child.wanted = undefined;
-      return again(5000);
+      // It ends nothing. Only its own next change, a new connection or some time reads this one again.
+      child.failed = turn;
+      again(5000);
+      return readChildren(v, hosts.get(v.environmentId));
     }
     const pending = new Set(cards.map(card => card.id));
     const over = before.flatMap(card => pending.has(card.id) ? [] : card.id);
@@ -1141,8 +1144,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     return row.recipient || (child ? child.known : !row.waits) ? [[row.id, [host.generation, child?.reads, row.waits].join(":")]] : [];
   }));
   async function waitingRequests(v, askerId) {
+    if (!hasThread(v)) fail(409, "Thread changed.");
     const host = online(hosts, v.environmentId);
-    if (askerId !== v.ref?.threadId && host.threads.get(askerId)?.parentId !== v.ref?.threadId) fail(404, "Thread unavailable.");
+    if (askerId !== v.ref.threadId && host.threads.get(askerId)?.parentId !== v.ref.threadId) fail(404, "Thread unavailable.");
     const { projection } = await host.client.threads.getSnapshot(askerId, { bounded: true });
     return projection.runtimeRequests.filter(row => row.status === "pending").map(row => row.id);
   }

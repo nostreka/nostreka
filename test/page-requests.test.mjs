@@ -74,6 +74,10 @@ async function family(t, client) {
         pendingRuntimeRequest: row && { id: row.id, kind: row.kind, createdAt: row.createdAt, ...(row.userOnly && { userOnly: true }) } }, host, row ? "waiting" : "running"));
       await changed(id);
     },
+    async draft() {
+      await app.open({ id: "draft", environmentId });
+      return app.call("draft", "waitingRequests", {});
+    },
     async nudge() { await changed("parent"); },
     async reconnect() { host.generation++; app.changed(host); await rest(); } };
 }
@@ -200,6 +204,27 @@ for (const client of ["desktop", "web"]) {
     await new Promise(resolve => setTimeout(resolve, 5100));
     await rest();
     assert.deepEqual([cards(), reads], [["b"], ["seller"]]);
+  });
+
+  run("a subagent that refuses is not asked again whenever another one answers", async ({ ask, sum, open, reading, mapped, reads }) => {
+    const ids = Array.from({ length: 20 }, (_, i) => "child" + i), refused = id => id.slice(5) % 2;
+    for (const id of ids) await sum(id, ask(id, "page" + id, 1), 1);
+    let pause = 0;
+    reading(async id => {
+      if (refused(id)) throw new Error("Forbidden");
+      await new Promise(resolve => setTimeout(resolve, pause += 5));
+      return mapped(id);
+    });
+    await open("parent");
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.deepEqual([...reads].sort(), [...ids].sort());
+    // Its own news is a reason to try at once.
+    await sum("child1", ask("child1", "more", 2, "question"), 2);
+    assert.deepEqual(reads.slice(20), ["child1"]);
+  });
+
+  run("a draft has no thread to ask about", async ({ draft }) => {
+    await assert.rejects(draft(), { status: 409 });
   });
 
   run("without a waiting request no subagent is read", async ({ sum, open, nudge, reads }) => {

@@ -200,7 +200,9 @@ test("the portal calls every computer by its Fleet name", { timeout: 10_000 }, a
         { environmentId: "env", name: "Hephaistos-Seszat", ready: true } : { environmentId: "nas-env", name: "Athena-Seszat", ready: true }] };
       if (action === "call") return { kind: "handoff", machines: machines() };
       return { id: "host-view", version: 1, state: { environmentId: "env", threadId: "thread", host: "Hephaistos-Seszat",
-        handoff: { state: "departed", ...machines()[0] }, requests: [{ id: "move", machines: machines() }, { id: "question" }],
+        handoff: { state: "departed", ...machines()[0] }, requests: [{ id: "move", machines: machines() }, { id: "question" },
+          // An older host gives the address of a secret the name that now means a page of the remote Browser.
+          { id: "secret", kind: "secret", page: { url: "https://dash.example/", host: "dash.example" } }, { id: "asks", kind: "question", page: { tabId: "tab" } }],
         matters: [{ id: "m", thread: { environmentId: "nas-env" }, adopted: { agent: "Codex", host: "Athena-Seszat" } }] } };
     } });
   const { portal } = page;
@@ -212,6 +214,8 @@ test("the portal calls every computer by its Fleet name", { timeout: 10_000 }, a
   assert.deepEqual([host, handoff.label, matters[0].adopted.host], ["Hephaistos", "Athena", "Athena"]);
   // A computer outside this browser's grants keeps the name it was given.
   assert.deepEqual(Array.from(requests[0].machines, row => row.label), ["Athena", "Zeus"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(Array.from(requests).slice(2))),
+    [{ id: "secret", kind: "secret", site: { url: "https://dash.example/", host: "dash.example" } }, { id: "asks", kind: "question", page: { tabId: "tab" } }]);
   const options = await portal.post("call", { id: value.id, method: "handoffOptions", params: {} });
   assert.deepEqual(Array.from(options.value.machines, row => row.label), ["Athena", "Zeus"]);
 });

@@ -186,11 +186,34 @@ export function helpFor(tab) {
   return { asked, taken, private: hidden };
 }
 
-// Every state of a conversation or a page says what its thread asks, and Tet's what its helpers ask. `threadsRead` are the
-// threads it knows completely, and `pageRecords` is what the desktop hears from Browser. A subagent can ask about a page
-// of its parent, so only who asked says whose reading can end a request.
+// What a thread asked is over only once that thread says so: its own conversation stops naming it, or a reading that began
+// later comes back without it. A host's summary of it can be behind. A subagent can ask about a page of its parent, so
+// this keeps who asked, and `own` once its own conversation has named it.
 const askers = new Map();
-export function hear({ mode, threadId, offline, loading, requests = [], matters, threadsRead = [], pageRecords = [] }) {
+const end = ids => ids.length && dispatch({ type: "ended", requests: ids });
+// `marks` has the threads whose requests this conversation knows, each with a mark that changes when it is worth asking.
+function settle(threadId, marks, ids) {
+  const ask = new Map(), over = [];
+  for (const [id, asker] of askers) {
+    const { thread, own } = asker, mark = thread === threadId ? "own" : marks[thread];
+    if (state.over.has(id)) askers.delete(id);
+    else if (ids.has(id)) asker.mark = undefined;
+    else if (own && thread === threadId) over.push(id);
+    else if (mark !== undefined && (asker.mark !== mark || asker.again <= Date.now())) {
+      Object.assign(asker, { mark, again: undefined });
+      ask.set(thread, [...ask.get(thread) ?? [], id]);
+    }
+  }
+  end(over);
+  for (const [askerId, asked] of ask) request("waitingRequests", { threadId, askerId }).then(
+    waiting => end(asked.filter(id => !waiting.includes(id))),
+    // It ends nothing. The next news of this conversation asks again.
+    () => { for (const id of asked) if (askers.has(id)) askers.get(id).again = Date.now() + 2000; });
+}
+
+// Every state of a conversation or a page says what its thread and its subagents ask, and Tet's what its helpers ask.
+// `requestsOver` are those that a reading ended, and `pageRecords` is what the desktop hears from Browser.
+export function hear({ mode, threadId, offline, loading, requests = [], matters, childMarks, requestsOver = [], pageRecords = [] }) {
   if (offline || loading) return;
   // The views hear of it all at once.
   hearing = true;
@@ -202,12 +225,10 @@ export function hear({ mode, threadId, offline, loading, requests = [], matters,
       if (matters) dispatch({ type: "listed", source: "helpers", asked: matters.flatMap(({ request: card }) => card?.page && askedCard(card) || []) });
     } else {
       if (paged.length) dispatch({ type: "thread", asked: paged.map(askedBy) });
-      // Only what a thread named itself is over without it. It may not have heard of the rest yet.
-      const ids = new Set(paged.map(card => card.id));
-      for (const { id, childId } of paged) askers.set(id, childId ?? threadId);
-      const ended = [...askers].flatMap(([id, thread]) => threadsRead.includes(thread) && !ids.has(id) ? id : []);
-      for (const id of ended) askers.delete(id);
-      if (ended.length) dispatch({ type: "ended", requests: ended });
+      for (const { id, childId } of paged) askers.set(id, { thread: childId ?? threadId, own: !childId || askers.get(id)?.own });
+      end(requestsOver.filter(id => !state.over.has(id)));
+      // An older host does not say what it knows.
+      if (childMarks) settle(threadId, childMarks, new Set(paged.map(card => card.id)));
     }
     for (const { remote, holder } of pageRecords) dispatch({ type: "record", tab: refOf(remote), holder });
   } finally {

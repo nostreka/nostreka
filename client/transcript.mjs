@@ -166,9 +166,9 @@ function pendingCards({ thread, visibleTurnItems, messages, runs }) {
     if (sourceThreadId !== thread.id || item.threadId !== thread.id) return [];
     const { id, type, label, reason, url, environmentId } = item;
     if (type === "secret_request" && item.secretStatus === "pending") {
-      const page = url && secretRequestPageUrl(url);
+      const site = url && secretRequestPageUrl(url);
       return [{ id, kind: "secret", prompt: label, reason, placeholder: item.placeholder, fields: item.fields,
-        shared: item.delivery === "file", page: page ? { url: page.href, host: page.host } : undefined }];
+        shared: item.delivery === "file", site: site ? { url: site.href, host: site.host } : undefined }];
     }
     if (type === "link_request" && item.linkStatus === "pending" && !ignored(item))
       return [{ id, kind: "link", prompt: url || label || item.hint || "", reason, url, environmentId, hint: item.hint,

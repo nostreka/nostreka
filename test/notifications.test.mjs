@@ -996,10 +996,19 @@ test("a subagent's page request stays announced while a question for its parent 
   assert.deepEqual(told(), [["r1", "code"]]);
   await delay(20);
   assert.deepEqual(told(), [["r1", "code"]]);
+  // Nor does a shell end it that names nothing, because it can be behind.
+  notices.refresh([child(null, 3), parent], []);
+  await delay(20);
+  assert.deepEqual(told(), [["r1", "code"]]);
   // Only an ordinary question is left, which the parent answers.
   projection.runtimeRequests[0].status = "resolved";
   notices.refresh([child("tone", 4), parent], []);
   await until(() => !row.notices);
+  // With nothing announced, nobody reads it any more.
+  const { reads } = client;
+  notices.refresh([child(null, 5), parent], []);
+  notices.refresh([child(null, 6), parent], []);
+  assert.equal(client.reads, reads);
 });
 
 test("computers show the same words, and a hidden Space shows neither the site nor the step", async t => {

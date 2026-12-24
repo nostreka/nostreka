@@ -1608,6 +1608,7 @@ test("a parent shows and answers its subagents' approvals", { timeout: 3000 }, a
   assert.deepEqual(requests.map(r => [r.id, r.job, r.prompt]), [["a", "Review", "rm -r repos/app"]]);
   await app.call("view", "respond", { threadId: "parent", requestId: "a", decision: "accept" });
   assert.deepEqual(answers, [["child", "accept"]]);
+  projection.runtimeRequests[0].status = "resolved";
   assert.deepEqual(await change(undefined), []);
 });
 

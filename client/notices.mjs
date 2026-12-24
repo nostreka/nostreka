@@ -16,6 +16,8 @@ export const subagent = thread => thread.lineage?.relationshipToParent === "suba
 const hidden = ({ id, deletedAt, lineage, delegatedFrom, applicationAgent }) => !!deletedAt || lineage?.sideChat === true ||
   lineage?.workflowStep === true || id.startsWith("maintenance-work:") || delegatedFrom != null || applicationAgent != null;
 
+const announcedBy = parent => parent && !parent.archivedAt && !hidden(parent) && !subagent(parent);
+
 // The event a thread's shell announces, with the phase rules of projectThreadAwarenessV2
 // in Seszat's shared/agentAwareness.ts. `key` tells one wait or run from the next.
 // `parent` is the shell of the thread that started a subagent.
@@ -28,8 +30,7 @@ export function threadEvent(thread, parent) {
     ...(request.userOnly && { userOnly: true }) } : null;
   // The parent agent answers a subagent's questions and reads its result. Only what no agent may answer needs the person.
   // The shell names only one request, so one for the person can wait behind (`behind`) a question for the parent.
-  if (subagent(thread)) return parent && !parent.archivedAt && !hidden(parent) && !subagent(parent) ?
-    approval ?? (question && !question.userOnly ? { ...question, behind: true } : question) : null;
+  if (subagent(thread)) return announcedBy(parent) ? approval ?? (question && !question.userOnly ? { ...question, behind: true } : question) : null;
   if (question) return question;
   if (approval) return approval;
   const tasks = thread.pendingBackgroundTasks ?? [];
@@ -126,17 +127,17 @@ const started = Date.now() - 60_000;
 export function threadNotices(host, notify) {
   const { client, controller: { signal } } = host;
   const texts = new Map();
-  // The last event of each subagent, for as long as a question for its parent stands before it.
+  // The last event of each subagent. Its shell can name another request, or be behind, so only reading it ends that event.
   const behind = new Map();
   let shells = new Map(), previous = new Map();
 
-  function childEvent(thread, event) {
+  function childEvent(thread, event, announced) {
     const known = behind.get(thread.id);
-    if (!event?.behind) {
+    if (event ? !event.behind : !announced || !known?.event) {
       event ? behind.set(thread.id, { event }) : behind.delete(thread.id);
       return event;
     }
-    const at = event.requestId + ":" + time(thread.updatedAt);
+    const at = event?.requestId + ":" + time(thread.updatedAt);
     if (known?.at === at) return known.event;
     const next = { at, event: known?.event ?? null };
     behind.set(thread.id, next);
@@ -168,7 +169,7 @@ export function threadNotices(host, notify) {
       const parent = shells.get(thread.lineage?.parentThreadId);
       const shown = child ? parent : thread;
       const said = shown && ownsThread(host, thread) && ownsThread(host, shown) ? threadEvent(thread, parent) : null;
-      const event = child ? childEvent(thread, said) : said;
+      const event = child ? childEvent(thread, said, shown && !hidden(thread) && announcedBy(parent)) : said;
       if (!event || event.at < Date.now() - notificationWindow) continue;
       const { kind, at } = event;
       if ((kind === "failed" || kind === "finished") && !host.threads.get(thread.id)?.unread) continue;

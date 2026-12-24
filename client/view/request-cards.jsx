@@ -86,8 +86,8 @@ function SecretCard({ item, disabled, send, links }) {
   const submit = () => { if (ready && !disabled) send({ values: filled }); };
   return <div className="approval-body">
     {item.reason?.trim() && <Markdown text={item.reason} links={links} />}
-    {item.page && <button type="button" className="secondary" onClick={e => run(e.currentTarget, () => request("openLink", { url: item.page.url }))}>
-      {t("Open ", "Otwórz ") + item.page.host}<ArrowUpRight aria-hidden /></button>}
+    {item.site && <button type="button" className="secondary" onClick={e => run(e.currentTarget, () => request("openLink", { url: item.site.url }))}>
+      {t("Open ", "Otwórz ") + item.site.host}<ArrowUpRight aria-hidden /></button>}
     {fields.map(field => <SecretInput key={field.name} hidden={field.secret !== false} disabled={disabled}
       label={field.optional ? field.label + t(" (optional)", " (opcjonalnie)") : field.label} placeholder={field.placeholder}
       value={values[field.name] ?? ""} onChange={e => setValues({ ...values, [field.name]: e.target.value })}

@@ -1042,8 +1042,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (fields?.environmentId) current.environmentId = fields.environmentId;
       if (fields?.host !== undefined) fields.host = names.get(host.route.host) ?? fields.host;
       if (fields?.handoff) fields.handoff = renamed(fields.handoff);
-      if (fields?.requests) fields.requests = fields.requests.map(card =>
-        card.machines ? { ...card, machines: card.machines.map(renamed) } : card);
+      // `page` is only a page of the remote Browser. An older host also calls the address of a secret so.
+      if (fields?.requests) fields.requests = fields.requests.map(({ page, ...card }) => ({ ...card,
+        ...(page && { [card.kind === "secret" ? "site" : "page"]: page }), ...(card.machines && { machines: card.machines.map(renamed) }) }));
       if (fields?.matters) fields.matters = fields.matters.map(matter => matter.adopted ?
         { ...matter, adopted: { ...matter.adopted, host: computer(matter.thread?.environmentId, matter.adopted.host) } } : matter);
       if (value.navigation) {

@@ -4,6 +4,7 @@ import { AuthOrchestrationReadScope, isListedThreadLineage, ORCHESTRATION_V2_WS_
 import { DOMParser, onErrorStopParsing } from "@xmldom/xmldom";
 import * as Schema from "effect/Schema";
 import { belongsToThread, expandTranscript, pendingRequests, publishedFile, readAttachment, renderedPage } from "../client/transcript.mjs";
+import { pageBack, pageReply } from "../client/view/integration.js";
 import { ownsThread } from "./lineage.mjs";
 import { fail, granted, liveRef, send } from "../shared/seszat.mjs";
 
@@ -98,8 +99,9 @@ export function workBrief(text, messageId, files, consultation = false) {
     "Open every page, from the first one, in the shared browser: preview_open with open=true and no profileId on this work host. Keep the shared tab open. " +
     "The person's sign-ins are kept there, so this never counts as background browsing. Don't use agent-browser or another browser or profile, even to look first " +
     "and even if other rules or skills prefer one, unless the person asked for it. " +
-    "When a page needs the person, for example to sign in, enter a one-time code or pass a captcha, ask through a pending request whose question starts with the " +
-    "line Takeover, followed by what they should do there in plain words, such as signing in to the operator's site. " +
+    "When a page needs the person, for example to sign in, enter a one-time code or pass a captcha, use preview_request_takeover if you have it. " +
+    "Tell them there in plain words what to do, such as signing in to the operator's site, and end your turn. Only without that tool, " +
+    "ask through a pending request whose question starts with the line Takeover, followed by the same words. " +
     "When they want to stay signed in to a site, bring them to that page the same way: the choice is there. " +
     "Never ask for credentials. Pause until they hand the page back, then check preview_status and get a fresh snapshot. " +
     "Never press a button that pays, places a paid order, starts a paid subscription or begins a trial that later charges. " +
@@ -127,6 +129,9 @@ function opens(messageId, turn, runs) {
   const answer = messageId.startsWith("async-answer:") || !!(previous && runReport(runs, previous)?.question);
   return answer ? { answers: true } : { starts: turn.id };
 }
+
+// Handing a page back is the step the helper asked for. An answer in words can be anything, so it counts as the person's own.
+const back = ({ id, text }) => id.startsWith("async-answer:page:") && { handedBack: pageReply(text) === pageBack };
 
 // Only the newest run asked for a report can owe it, and the report belongs to exactly one
 // run: the one executing when it was submitted, which is the asked run or a later turn
@@ -443,9 +448,10 @@ export async function workResult(host, target = {}, signal) {
     const report = runReport(runs, run);
     // The home learns every run after the last one it knows, so none is skipped between checks.
     const known = runs.findIndex(candidate => candidate.id === target.after);
-    // A run Seszat resumes after a restart, or one that answers the previous run's question, continues that run.
+    // A run Seszat resumes after a restart, or one that answers a question, continues the run before it. An answer about
+    // a page names the run that asked, because others can have come in between. An older Seszat doesn't.
     const previous = runs[runs.indexOf(run) - 1];
-    const continues = run.restartContinuationOfRunId ?? (run.userMessageId?.startsWith("async-answer:") ? previous?.id : undefined);
+    const continues = run.pageContinuationOfRunId ?? run.restartContinuationOfRunId ?? (run.userMessageId?.startsWith("async-answer:") ? previous?.id : undefined);
     // Include direct steers and live answers, which do not start a run. A restart is a system notice.
     const inputs = [];
     if (!target.runId && !target.statusOnly) {
@@ -453,7 +459,7 @@ export async function workResult(host, target = {}, signal) {
         message.threadId === threadId && personMessage(message)), message => message.runId);
       for (const turn of runs) {
         for (const message of messages.get(turn.id) ?? []) {
-          inputs.push({ id: message.id, at: time(message.createdAt), ...opens(message.id, turn, runs) });
+          inputs.push({ id: message.id, at: time(message.createdAt), ...opens(message.id, turn, runs), ...back(message) });
         }
       }
       // A long turn can push the message that opened it out of the snapshot.
@@ -463,7 +469,8 @@ export async function workResult(host, target = {}, signal) {
         catch { if (signal?.aborted) return unknown(); }
         // Only messages someone else wrote name an author.
         if (found?.target?.role === "user" && !found.target.author && found.target.runId === run.id && found.target.turnItemId) {
-          inputs.push({ id: run.userMessageId, at: time(found.target.createdAt), ...opens(run.userMessageId, run, runs) });
+          inputs.push({ id: run.userMessageId, at: time(found.target.createdAt), ...opens(run.userMessageId, run, runs),
+            ...back({ id: run.userMessageId, text: found.target.text }) });
         }
       }
     }

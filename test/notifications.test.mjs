@@ -7,13 +7,15 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { runInNewContext } from "node:vm";
 import { threadEvent, threadNotices } from "../build/seszat/client/notices.mjs";
-import { freshNotices } from "../build/seszat/client/view/integration.js";
+import { freshNotices, noticeText, spaceActivity } from "../build/seszat/client/view/integration.js";
 import { hostNotifier } from "../build/seszat/connect/notifier.mjs";
 import { notificationPlaintext, notificationWindow, notifyMessage, openBox, sealBox } from "../build/seszat/shared/notify.mjs";
 import { serveRemote } from "../build/seszat/shared/remote.mjs";
 import { createMatters } from "../build/seszat/tet/matters.mjs";
 import { contactEvents, matterCardEvent, tetNotifier } from "../build/seszat/tet/notifier.mjs";
+import { threadNavigation } from "../build/seszat/web/host.mjs";
 
 const vector = JSON.parse(readFileSync(new URL("./fixtures/notify-box-v1.json", import.meta.url), "utf8"));
 const host = { name: "Test", environmentId: "environment-1", url: "https://host.invalid", auth: { type: "bearer", token: "test" } };
@@ -922,4 +924,254 @@ test("a pending integration action is announced once, privately, and never after
   quiet = false;
   await delay(100);
   assert.equal(sent.length, 2);
+});
+
+// A lock screen must never show the agent's words, an address or a page title, and one tab must not pile up requests.
+const pageAt = (tabId, step = "code", origin = "https://www.shop.example") => ({ tabId, origin, step, private: true,
+  remoteBrowser: { browser: "b", worker: "w", peer: "p", thread: "t", tab: tabId } });
+const secrets = /token|Pay|checkout|Secret/;
+const pageRequest = (threadId, requestId, page) => ({ thread: { id: threadId, title: "Secret title" },
+  runtimeRequests: [{ id: requestId, kind: "user_input", status: "pending", userOnly: true, responseCapability: { type: "message" } }],
+  turnItems: [{ threadId, type: "user_input_request", requestId, title: "Secret", page,
+    questions: [{ id: "takeover", header: "Takeover", question: "Pay at https://shop.example/checkout?token=1" }] }] });
+
+test("the phone hears of a page request by its site and step, and a newer one for the same tab replaces it", async t => {
+  const { notifier } = scratch(t), a = phone(), sent = [], projections = {
+    first: pageRequest("first", "r1", pageAt("one")), again: pageRequest("again", "r2", pageAt("one", "password")),
+    other: pageRequest("other", "r3", pageAt("two", "page")), child: pageRequest("child", "r4", pageAt("three", "card")) };
+  const client = fakeClient(projections);
+  const current = notifier({ send: async message => { sent.push(message); return true; }, createClient: () => client });
+  current.register("phone-a", { publicKey: a.publicKey, kinds: ["question"] });
+  current.setHost(local);
+  const later = new Date(Date.now() + 60_000).toISOString();
+  const waits = (id, requestId, more) => shell({ id, title: "Secret thread", status: "running",
+    pendingRuntimeRequest: { id: requestId, kind: "user_input", userOnly: true, createdAt: later }, ...more });
+  const parent = shell({ id: "parent", title: "Parent", status: "running", activeRunId: "run" });
+  const rows = [parent];
+  for (const row of [waits("first", "r1"), waits("again", "r2"), waits("other", "r3"),
+    waits("child", "r4", { lineage: { relationshipToParent: "subagent", parentThreadId: "parent" } })]) {
+    client.push(rows.concat(row));
+    rows.push(row);
+    await until(() => sent.length === rows.length - 1);
+  }
+  const read = sent.map(({ eventId, recipients: [{ box }] }) => openBox(a.privateKey, eventId, box));
+  assert.deepEqual(read.map(({ title, body, threadId, requestId }) => [title, body, threadId, requestId]), [
+    ["shop.example", "Enter a code", "first", "r1"], ["shop.example", "Finish signing in", "again", "r2"],
+    ["shop.example", "An agent needs you on this page", "other", "r3"], ["shop.example", "Enter card details", "parent", undefined]]);
+  assert.doesNotMatch(JSON.stringify(read), secrets);
+  const [first, again, other] = sent.map(message => message.eventId);
+  assert.equal(first, again);
+  assert.notEqual(first, other);
+});
+
+// The shell names only the newest question of a thread.
+test("a subagent's page request stays announced while a question for its parent stands before it", async t => {
+  const { notifier } = scratch(t), a = phone(), sent = [], controller = new AbortController();
+  t.after(() => controller.abort());
+  const time = minutes => new Date(Date.now() + minutes * 60_000).toISOString(), createdAt = time(1);
+  const projection = pageRequest("child", "r1", pageAt("one"));
+  Object.assign(projection.runtimeRequests[0], { createdAt });
+  projection.runtimeRequests.push({ id: "tone", kind: "user_input", status: "pending", responseCapability: { type: "message" }, createdAt: time(2) });
+  projection.turnItems.push({ threadId: "child", type: "user_input_request", requestId: "tone", questions: [{ id: "q", question: "Which tone?" }] });
+  const parent = shell({ id: "parent", title: "Order", status: "running" });
+  const child = (id, minutes, more) => shell({ id: "child", title: "Buyer", status: "running", updatedAt: time(minutes),
+    lineage: { relationshipToParent: "subagent", parentThreadId: "parent" }, pendingRuntimeRequest: id && { id, kind: "user_input", createdAt: time(minutes), ...more } });
+
+  // The phone hears of it although no shell ever named it, and only once.
+  const phoneClient = fakeClient({ child: projection }), current = notifier({ send: async message => { sent.push(message); return true; }, createClient: () => phoneClient });
+  current.register("phone-a", { publicKey: a.publicKey, kinds: ["question"] });
+  current.setHost(local);
+  phoneClient.push([child("tone", 2), parent]);
+  await until(() => sent.length);
+  phoneClient.push([child("r1", 3, { userOnly: true }), parent]);
+  await delay(100);
+  assert.deepEqual(sent.map(m => openBox(a.privateKey, m.eventId, m.recipients[0].box)).map(m => [m.title, m.body, m.threadId]), [["shop.example", "Enter a code", "parent"]]);
+
+  const client = fakeClient({ child: projection }), host = { client, controller, environmentId: "e", ready: true, projects: [],
+    threads: new Map([["parent", { id: "parent" }], ["child", { id: "child", nested: true }]]) };
+  const notices = threadNotices(host, () => {}), row = host.threads.get("parent"), told = () => row.notices?.map(n => [n.requestId, n.page?.step]);
+  notices.refresh([child("r1", 1, { userOnly: true }), parent], []);
+  await until(() => row.notices);
+  notices.refresh([child("tone", 2), parent], []);
+  assert.deepEqual(told(), [["r1", "code"]]);
+  await delay(20);
+  assert.deepEqual(told(), [["r1", "code"]]);
+  // Nor does a shell end it that names nothing, because it can be behind.
+  notices.refresh([child(null, 3), parent], []);
+  await delay(20);
+  assert.deepEqual(told(), [["r1", "code"]]);
+  // Only an ordinary question is left, which the parent answers.
+  projection.runtimeRequests[0].status = "resolved";
+  notices.refresh([child("tone", 4), parent], []);
+  await until(() => !row.notices);
+  // A reading that fails just when the request ends is repeated by itself, and not with every other news.
+  projection.runtimeRequests[0].status = "pending";
+  notices.refresh([child("r1", 5, { userOnly: true }), parent], []);
+  await until(() => row.notices);
+  projection.runtimeRequests[0].status = "resolved";
+  const { getSnapshot } = client.threads;
+  const silent = child(null, 5);
+  let failed = 0;
+  client.threads.getSnapshot = async () => { failed++; throw new Error("Offline"); };
+  for (let i = 0; i < 5; i++) {
+    notices.refresh([silent, parent], []);
+    await delay(5);
+  }
+  assert.deepEqual([failed, row.notices.length], [1, 1]);
+  client.threads.getSnapshot = getSnapshot;
+  await delay(5100);
+  assert.equal(row.notices, undefined);
+  // With nothing announced, nobody reads it any more.
+  const { reads } = client;
+  notices.refresh([child(null, 5), parent], []);
+  notices.refresh([child(null, 6), parent], []);
+  assert.equal(client.reads, reads);
+});
+
+test("computers show the same words, and a hidden Space shows neither the site nor the step", async t => {
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const old = new Date(Date.now() - 3_600_000).toISOString();
+  const client = fakeClient({ asks: pageRequest("asks", "r1", pageAt("one", "field")) });
+  const host = { client, controller, environmentId: "e", ready: true, projects: [], threads: new Map([["asks", { id: "asks", title: "Secret thread" }]]) };
+  const notices = threadNotices(host, () => {});
+  notices.refresh([shell({ id: "asks", status: "running",
+    pendingRuntimeRequest: { id: "r1", kind: "user_input", userOnly: true, createdAt: old } })], []);
+  // The list needs it also for a request from before this start.
+  const row = host.threads.get("asks");
+  await until(() => row.notices);
+  const [notice] = row.notices;
+  assert.deepEqual([notice.title, notice.body, notice.requestId, notice.page], ["shop.example", "Fill in a field", "r1", { step: "field", site: "shop.example" }]);
+  assert.equal(noticeText(notice.body, (_, polish) => polish), "Wypełnij pole");
+  row.workState = "waiting";
+  const listed = visibleToOthers => threadNavigation(new Map([["e", host]]), "e", { history: [], threadSpaces: { '["e","asks"]': "s" },
+    spaces: [{ id: "s", name: "S", visibleToOthers }] }, true).threads;
+  const [open] = listed(true), [hidden] = listed(false);
+  assert.deepEqual(open.notices[0].page, notice.page);
+  assert.equal(hidden.title, undefined);
+  assert.equal(hidden.notices[0].body, "Waiting for your answer.");
+  assert.doesNotMatch(JSON.stringify(hidden), /shop|field|Fill/);
+  const activity = rows => spaceActivity("s", [{ id: "s", visibleToOthers: rows !== hidden }], [rows]).threads[0];
+  assert.deepEqual(activity(open).page, notice.page);
+  assert.equal(activity(hidden).page, undefined);
+  // Even a private row can say whether its request still waits.
+  assert.deepEqual([activity(open).requestId, activity(hidden).requestId], ["r1", "r1"]);
+});
+
+test("Tet's card for a page request names the site only where its Space is visible", () => {
+  const card = { id: "m", title: "Secret order", state: "takeover", stopping: false, cardAt: 1, thread: { environmentId: "work", threadId: "job" },
+    request: { id: "r", kind: "question", page: pageAt("one"), questions: [{ question: "Pay at https://shop.example/checkout?token=1" }] } };
+  const shown = matterCardEvent(card);
+  assert.deepEqual([shown.title, shown.body, shown.requestId, shown.page], ["shop.example", "Enter a code", "r", { step: "code", site: "shop.example" }]);
+  assert.doesNotMatch(JSON.stringify(shown), secrets);
+  const hidden = matterCardEvent(card, false);
+  assert.deepEqual([hidden.title, hidden.body, hidden.page, hidden.tag, hidden.requestId], ["Tet", "Waiting for your answer.", undefined, undefined, undefined]);
+  // This home is older than the helper's Seszat, which asked for a page.
+  const lost = matterCardEvent({ ...card, request: { ...card.request, page: undefined,
+    questions: [{ id: "takeover", question: "Pay at https://shop.example/checkout?token=1", options: [{ label: "The page is yours again" }] }] } });
+  assert.deepEqual([lost.title, lost.body, lost.tag], ["Tet", "Waiting for your answer.", undefined]);
+  // A host from before page requests.
+  const older = matterCardEvent({ ...card, request: { ...card.request, page: undefined, questions: [{ question: "Sign in." }] } });
+  assert.deepEqual([older.title, older.body, older.tag], ["Secret order", "Secret order\nSign in.", undefined]);
+});
+
+// While nobody knows which page a request is about, a subagent's or thread's own title could already say too much.
+test("a page request whose page is unknown names nothing, and is described once it can be read", async t => {
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const later = new Date(Date.now() + 1000).toISOString(), at = Date.now();
+  const projections = { child: Promise.reject(new Error("Offline")), lost: pageRequest("lost", "r2", undefined), late: pageRequest("late", "r3", pageAt("two")) };
+  // The snapshot can lack the question for a moment.
+  const [question] = projections.late.turnItems.splice(0);
+  projections.child.catch(() => {});
+  projections.lost.turnItems[0].questions[0].options = [{ label: "The page is yours again" }];
+  const host = { client: fakeClient(projections), controller, environmentId: "e", ready: true, projects: [],
+    threads: new Map(["parent", "child", "lost", "late"].map(id => [id, { id, title: "Secret " + id }])) };
+  const asks = (id, requestId, more) => shell({ id, title: "Secret " + id, status: "running",
+    pendingRuntimeRequest: { id: requestId, kind: "user_input", userOnly: true, createdAt: later }, ...more });
+  const notices = threadNotices(host, () => {});
+  notices.refresh([shell({ id: "parent", title: "Secret parent", status: "running", activeRunId: "run" }), asks("lost", "r2"), asks("late", "r3"),
+    asks("child", "r1", { lineage: { relationshipToParent: "subagent", parentThreadId: "parent" } })], []);
+  const of = id => host.threads.get(id).notices?.[0];
+  await until(() => of("parent") && of("lost") && of("late"));
+  for (const id of ["parent", "lost", "late"]) assert.deepEqual([of(id).title, of(id).body, of(id).tag], ["Nostreka", "Waiting for your answer.", undefined]);
+  assert.doesNotMatch(JSON.stringify([of("parent"), of("lost"), of("late")]), /Secret|Pay|token/);
+  projections.late.turnItems.push(question);
+  projections.child = pageRequest("child", "r1", pageAt("one"));
+  t.mock.method(Date, "now", () => at + 40_000);
+  notices.refresh();
+  await until(() => of("parent")?.tag && of("late")?.tag);
+  assert.deepEqual([of("parent").title, of("parent").body], ["shop.example", "Enter a code"]);
+});
+
+// A question about a page is not a message to read. Once somebody has dealt with it, its notification only misleads.
+test("a page request's notification goes away with it, while Tet's messages stay", async () => {
+  const soon = Date.now() + 1000, notice = (id, more) => ({ id, kind: "tet-message", at: soon, title: id, body: "Enter a code", ...more });
+  const page = notice("page", { tag: "tab", requestId: "r" }), message = notice("message");
+  const read = path => readFileSync(new URL("../" + path, import.meta.url), "utf8");
+  const open = [], base = { freshNotices, noticeText, noticeDefault: () => true, t: en => en, Date, Map, Set, JSON };
+
+  const alerted = [], alerts = { showAlert(alert) { alerted.push(alert); open.push(alert.name); }, closeAlert: name => open.splice(open.indexOf(name), 1) };
+  const desktop = runInNewContext(read("overlay/src/zen/urlbar/NostrekaNotifications.sys.mjs").replace(/^import .*$/gm, "").replaceAll("export ", "") + "\nupdateNotifications", {
+    ...base, noticeKinds: () => [], console, Ci: {}, Cc: { "@mozilla.org/alerts-service;1": { getService: () => alerts } },
+    Components: { Constructor: () => function (alert) { return alert; } }, Services: { prefs: { getBoolPref: () => true } } });
+  const show = rows => desktop(rows, { onScreen: () => false, open() {} });
+  show([page, message]);
+  assert.deepEqual(open, ["nostreka:tab", "nostreka:message"]);
+  show([message]);
+  show([]);
+  assert.deepEqual(open, ["nostreka:message"]);
+  // Its Space gets hidden while it is on screen.
+  const site = { ...notice("space", { tag: "other" }), title: "bank.example" }, hidden = { ...site, title: "Nostreka", body: "Waiting for your answer." };
+  show([message, site]);
+  assert.deepEqual(open, ["nostreka:message", "nostreka:other"]);
+  assert.deepEqual([alerted.at(-1).title, alerted.at(-1).silent], ["bank.example", false]);
+  show([message, { ...hidden, later: true }]);
+  assert.equal(alerted.at(-1).title, "bank.example");
+  show([message, hidden]);
+  assert.deepEqual([open.length, alerted.at(-1).title, alerted.at(-1).text, alerted.at(-1).silent], [2, "Nostreka", hidden.body, true]);
+
+  open.length = 0;
+  const led = [], opened = [], source = read("web/page/web.js");
+  class Notification {
+    static permission = "granted";
+    constructor(title, { body }) { Object.assign(this, { title, body }); open.push(this); }
+    close() { open.splice(open.indexOf(this), 1); this.onclose?.(); }
+  }
+  const context = { ...base, Notification, BroadcastChannel: class { postMessage() {} }, setTimeout: (run, ms) => setTimeout(run, ms / 10),
+    window: { Notification, focus() {}, localStorage: { getItem: () => '{"on":true}' } }, document: { hasFocus: () => false }, slot: "s", location: { hash: "#space/personal", pathname: "/", search: "" },
+    history: { replaceState(_, __, url) { opened.push(url); } }, view: {}, report() {},
+    portal: { lead(route) { led.push({ ...route }); } }, resetView() { context.view = null; },
+    async open(route) { opened.push({ ...route }); if (away) throw Object.assign(new Error("Offline"), { status: 503 }); } };
+  let away = false;
+  const announce = runInNewContext(source.slice(source.indexOf("const noticeSlot ="), source.indexOf("function openNotifications()")) + "\nannounce", context);
+  // Answered before it was even shown.
+  announce({ notices: [notice("early", { tag: "tab" })], threads: [] });
+  announce({ notices: [page, message], threads: [] });
+  await until(() => open.length === 2);
+  announce({ notices: [message], threads: [] });
+  announce({ notices: [], threads: [] });
+  assert.deepEqual(open.map(({ title }) => title), ["message"]);
+  // The Space gets hidden within the half second before it shows, and again while one is on screen.
+  announce({ notices: [message, site], threads: [] });
+  announce({ notices: [message, hidden], threads: [] });
+  await until(() => open.length === 2);
+  assert.deepEqual([open[1].title, open[1].body], ["Nostreka", hidden.body]);
+  announce({ notices: [message, site], threads: [] });
+  announce({ notices: [message, hidden], threads: [] });
+  assert.deepEqual([open.length, open[1].title], [2, "Nostreka"]);
+  announce({ notices: [message], threads: [] });
+  // Clicked while nothing is open or its computer is away, it leads there once that is back.
+  announce({ notices: [notice("locked", { tag: "tab", requestId: "r" })], threads: [] });
+  await until(() => open.length === 2);
+  context.view = null;
+  open.at(-1).onclick();
+  const route = { mode: "tet", spaceId: "personal", follow: "r" };
+  assert.deepEqual([led.splice(0), opened.splice(0)], [[route], ["/"]]);
+  context.view = {};
+  away = true;
+  announce({ notices: [notice("away", { tag: "tab", requestId: "r" })], threads: [] });
+  await until(() => open.at(-1).title === "away");
+  await open.at(-1).onclick();
+  assert.deepEqual([led, opened, context.view], [[route], [route], null]);
 });

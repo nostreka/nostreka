@@ -17,12 +17,12 @@ import { answerCard, cardChoices, cardReads } from "./cards.mjs";
 import { chunkSize } from "./space-download.mjs";
 import { connectHome, followContact, spaceFileMethods, spaceFileReads, tetRequest } from "./home.mjs";
 import { allowedModes, inspect, modelLabel } from "./inspection.mjs";
-import { peekThread } from "./notices.mjs";
+import { forPerson, peekThread } from "./notices.mjs";
 import { follow } from "./thread.mjs";
 import { controlCommand } from "./background-commands.mjs";
 import { goalControls, threadCommands } from "./thread-status.mjs";
 import { matchMediaTab, openDevice } from "./thread-tabs.mjs";
-import { browserRequest, closeRemoteTab, keptSignIns, remoteViewer, reopenRemoteTab } from "./browser-service.mjs";
+import { browserRequest, closeRemoteTab, keptSignIns, pageHolders, remoteViewer, reopenRemoteTab } from "./browser-service.mjs";
 import { mediaSession } from "./thread-media.mjs";
 import { excerpt, searchQuery, searchThreads, threadsFirst } from "./search.mjs";
 import { AUTO_TIERS, availableMode, draftPermissions, modeChoice, picker } from "./models.mjs";
@@ -89,6 +89,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (entry && native) {
       const stop = new AbortController();
       browserHosts.set(id, { ...entry, stop, signal: stop.signal });
+      const unwatch = entry.client?.subscribe?.(() => { if (recordsWanted) void readPageRecords(); });
+      stop.signal.addEventListener("abort", () => unwatch?.(), { once: true });
+      if (recordsWanted) void readPageRecords();
     }
     if (entry || revoked) {
       redialing.delete(id);
@@ -741,6 +744,42 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     return action;
   }
 
+  // The question and its page show in documents of their own, so the question's hears from Browser through here whether the
+  // page is back. Nothing is asked while no page request waits.
+  const pageRecords = new Map();
+  let recordsWanted = "", reading = false, again = false;
+  const pagesAsked = v => [...v.live.requests ?? [], ...childCards(v), ...contactWork(v)?.matters?.map(m => m.request) ?? []]
+    .flatMap(card => card?.page?.remoteBrowser ? [card.page.remoteBrowser] : []);
+  async function readPageRecords() {
+    again = true;
+    if (reading) return;
+    reading = true;
+    try {
+      while (again) {
+        again = false;
+        const wanted = Map.groupBy([...views.values()].flatMap(pagesAsked), remote => remote.browser);
+        const changed = new Set();
+        for (const [id, remotes] of wanted) {
+          const service = browserHosts.get(id);
+          const tabs = new Set(remotes.map(remote => remote.tab));
+          for (const [tab, holder] of service ? await pageHolders(service, tabs).catch(() => []) : []) {
+            if (JSON.stringify(pageRecords.get(tab)) !== JSON.stringify(holder)) changed.add(tab);
+            pageRecords.set(tab, holder);
+          }
+        }
+        const asked = new Set([...wanted.values()].flat().map(remote => remote.tab));
+        for (const tab of pageRecords.keys()) if (!asked.has(tab)) pageRecords.delete(tab);
+        if (changed.size) for (const v of views.values()) if (pagesAsked(v).some(remote => changed.has(remote.tab))) push(v);
+      }
+    } finally { reading = false; }
+  }
+  function watchPages() {
+    const wanted = [...new Set([...views.values()].flatMap(pagesAsked).map(remote => remote.tab))].sort().join();
+    if (wanted === recordsWanted) return;
+    recordsWanted = wanted;
+    if (wanted) void readPageRecords();
+  }
+
   function state(v) {
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
@@ -811,7 +850,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       pageRevision: v.mode === "tet" ? catalog?.pageRevision : undefined,
       memoryRevision: memoryRevision(v), guidanceHome: guidanceHome(v),
       requests: v.contactOnly && !catalog?.tetQuestions ? [] :
-        [...live.requests.map(card => withChoices(v, host, card)), ...v.childApprovals ?? []],
+        [...live.requests.map(card => withChoices(v, host, card)), ...childCards(v)],
+      // What a page needs to know about its requests, see hear in client/view/pages.js.
+      childMarks: v.mode === "thread" && host?.ready && v.ref && modelSelection ? childMarks(v, host) : undefined,
+      requestsOver: v.requestsOver,
+      pageRecords: native && pagesAsked(v).flatMap(remote => pageRecords.has(remote.tab) ? [{ remote, holder: pageRecords.get(remote.tab) }] : []) || undefined,
       mode: v.mode, section: v.section, query: v.query, accessRevision,
       watches: v.panel.watches?.filter(visible),
       jobs: v.panel.jobs?.filter(job => visible(job) && !matters?.some(m => same(m.thread, job.ref))),
@@ -858,6 +901,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   }
   function push(v) {
     if (v.mode === "guidance" || !active(v)) return;
+    if (native) watchPages();
     syncWork(v);
     // Once the attempt is queued or running, the failed turn stops offering it. Withdrawing it offers it anew.
     if (!v.live.messages.some(m => m.id === v.retry?.failedId && m.error?.retryMessageId)) v.retry = undefined;
@@ -1029,26 +1073,82 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     v.resume = undefined;
   }
 
-  // The person started the parent, not its subagents, so their approvals also wait in the parent.
-  async function readChildApprovals(v, host) {
-    if (!hasThread(v)) return;
-    const children = host?.ready && granted(host) ? [...host.threads.values()].filter(row =>
-      row.parentId === v.ref.threadId && row.approval && !row.recipient) : [];
-    const key = children.map(row => row.approval).join("\n");
-    if (key === (v.childApprovalKey ?? "")) return;
-    v.childApprovalKey = key;
-    try {
-      const requests = await Promise.all(children.map(async ({ id, title }) => {
-        const { projection } = await host.client.threads.getSnapshot(id, { bounded: true });
-        return pendingRequests(projection).filter(r => r.kind === "approval").map(r => ({ ...r, childId: id, job: title }));
-      }));
-      if (!active(v) || v.childApprovalKey !== key) return;
-      v.childApprovals = requests.flat();
-      push(v);
-    } catch {
-      // The next change to a child reads them again.
-      if (v.childApprovalKey === key) v.childApprovalKey = undefined;
+  // The person started the parent, not its subagents, so what only the person can answer also waits in the parent. A summary
+  // is only a reason to read a subagent: it can be behind, and names one request at most. Only a reading that started with a
+  // request and came back without it ends that request.
+  const subagents = (v, host) => [...host.threads.values()].filter(row => row.parentId === v.ref.threadId);
+  const childCards = v => [...v.children?.values() ?? []].flatMap(child => child.cards);
+  function readChildren(v, host) {
+    if (!hasThread(v) || !host?.ready) return;
+    const children = v.children ??= new Map();
+    const rows = granted(host) ? subagents(v, host).filter(row => !row.recipient) : [], listed = new Set(rows.map(row => row.id));
+    for (const id of children.keys()) if (!listed.has(id)) children.delete(id);
+    // A page opened again moves its question to the new tab without another change to the child.
+    const tabs = (host.threads.get(v.ref.threadId)?.tabs ?? []).flatMap(tab => tab.kind === "preview" ? tab.tabId : []);
+    for (const row of rows) {
+      let child = children.get(row.id);
+      if (!row.waits && !child) continue;
+      if (!child) children.set(row.id, child = { cards: [], reads: 0 });
+      const wanted = row.waits || child.cards.length ? ["read", row.waits, ...tabs].join("\n") : "";
+      // A reading through an earlier connection may never come back, and a new one is a reason to repeat what failed.
+      const last = child.reading ?? child.failed;
+      if (last && last.generation !== host.generation) child.reading = child.failed = child.wanted = undefined;
+      if (child.wanted === wanted || child.failed && child.failed.waits === row.waits) continue;
+      child.wanted = wanted;
+      child.known = !wanted;
+      if (wanted && !child.reading) void readChild(v, host, row, child, tabs);
     }
+  }
+  async function readChild(v, host, { id, title, waits }, child, tabs) {
+    const { wanted, cards: before } = child, turn = { generation: host.generation, waits }, current = () => active(v) && v.children.get(id) === child;
+    const again = delay => child.timer = setTimeout(() => {
+      if (!current()) return;
+      child.wanted = child.failed = undefined;
+      readChildren(v, hosts.get(v.environmentId));
+    }, delay).unref();
+    clearTimeout(child.timer);
+    child.reading = turn;
+    child.failed = undefined;
+    let cards;
+    try {
+      const { projection } = await host.client.threads.getSnapshot(id, { bounded: true });
+      // Its parent agent answers any other question.
+      cards = pendingRequests(projection).filter(forPerson).map(r => ({ ...r, childId: id, job: title }));
+    } catch {}
+    if (!current() || child.reading !== turn) return;
+    child.reading = undefined;
+    if (!cards) {
+      // It ends nothing. Only its own next change, a new connection or some time reads this one again.
+      child.failed = turn;
+      again(5000);
+      return readChildren(v, hosts.get(v.environmentId));
+    }
+    const pending = new Set(cards.map(card => card.id));
+    const over = before.flatMap(card => pending.has(card.id) ? [] : card.id);
+    if (over.length) v.requestsOver = [...v.requestsOver ?? [], ...over];
+    child.cards = cards;
+    child.reads++;
+    child.known = child.wanted === wanted;
+    // The new tab can be listed a moment before Seszat moves the question there.
+    const behind = cards.some(card => card.page && !tabs.includes(card.page.tabId));
+    if (behind && !child.behind) again(2000);
+    child.behind = behind;
+    if (!child.known) child.wanted = undefined;
+    readChildren(v, hosts.get(v.environmentId));
+    push(v);
+  }
+  // Which subagents this view has nothing left to read of, and a mark that changes with whatever could make a page that
+  // still holds a request of theirs ask again.
+  const childMarks = (v, host) => Object.fromEntries(subagents(v, host).flatMap(row => {
+    const child = v.children?.get(row.id);
+    return row.recipient || (child ? child.known : !row.waits) ? [[row.id, [host.generation, child?.reads, row.waits].join(":")]] : [];
+  }));
+  async function waitingRequests(v, askerId) {
+    if (!hasThread(v)) fail(409, "Thread changed.");
+    const host = online(hosts, v.environmentId);
+    if (askerId !== v.ref.threadId && host.threads.get(askerId)?.parentId !== v.ref.threadId) fail(404, "Thread unavailable.");
+    const { projection } = await host.client.threads.getSnapshot(askerId, { bounded: true });
+    return projection.runtimeRequests.filter(row => row.status === "pending").map(row => row.id);
   }
 
   function refresh() {
@@ -1384,8 +1484,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
           void recoverSend(v);
         }
       }
-      if (!updates || !host.ready || removed.length || updates.some(row => row.parentId === v.ref?.threadId))
-        void readChildApprovals(v, host);
+      if (!updates || !host.ready || removed.length || updates.some(row => row.parentId === v.ref?.threadId || row.id === v.ref?.threadId))
+        readChildren(v, host);
       if (!updates || !host.ready || removed.length || (v.mode !== "spaces" && !updates.length) ||
           updates.some(row => row.id === v.ref?.threadId && (row.tabs !== v.lastTabs || row.pullRequests !== v.lastPullRequests ||
             row.backgroundCommands !== v.lastCommands || moveAction(v, host)?.blocked !== v.lastMoveBlock)) ||
@@ -1466,7 +1566,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     }
     ensure(v);
     subscribe(v);
-    void readChildApprovals(v, host);
+    readChildren(v, host);
     if (v.outbox.pending) void recoverSend(v);
     return state(v);
   }
@@ -1852,7 +1952,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     }
     function pending() {
       check();
-      const row = v.live.requests.find(r => r.id === requestId) ?? v.childApprovals?.find(r => r.id === requestId);
+      const row = v.live.requests.find(r => r.id === requestId) ?? childCards(v).find(r => r.id === requestId);
       if (!row || (row.childId && host.threads.get(row.childId)?.parentId !== threadId))
         fail(409, "This request changed.");
       return row;
@@ -1930,13 +2030,13 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         questionIds, files: uploads, dismiss }, signal);
     }
     if (dismiss) {
-      await host.client.threads.dismissUserInput(threadId, requestId);
+      await host.client.threads.dismissUserInput(row.childId ?? threadId, requestId);
       return;
     }
     const attachments = await outgoing(uploads, host, signal);
     const attachmentsByQuestionId = Object.groupBy(attachments, (_, i) => questionIds[i]);
     pending();
-    await host.client.threads.respondToRequest(threadId, { requestId, answers, feedback,
+    await host.client.threads.respondToRequest(row.childId ?? threadId, { requestId, answers, feedback,
       ...(attachments.length && { attachmentsByQuestionId }) });
   }
 
@@ -2007,7 +2107,12 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       viewer.signal.throwIfAborted();
       if (method === "threadMediaControl") {
         if (!viewer.session?.change) fail(400, "Unavailable for this tab.");
-        return viewer.session.change(params.change);
+        const { change } = params, result = await viewer.session.change(change);
+        // Seszat looks at Browser when somebody asks for the thread's tabs, so the agent goes on at once. Without this it
+        // still finds out by itself.
+        if (result.changed && !change.take && change.request)
+          void Promise.try(() => host.client.rpc(WS_METHODS.previewList, { threadId })).catch(() => {});
+        return result;
       }
       function checkViewer() {
         viewer.signal.throwIfAborted();
@@ -2189,7 +2294,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (v.threadTab && method === "reference" && params.ref?.fileId)
       return { ref: visibleFile(v, params.ref).ref, spaceId: currentSpace(v) };
     if (v.threadTab && !["inspectThread", "readThreadResource", "previewFile", "workDetail", "resolveTask", "threadMediaOpen",
-      "threadMediaSend", "threadMediaRead", "threadMediaControl", "threadMediaClose", "threadSessionClose", "threadSessionReopen", "separateThreadTab", "remoteSignIn", "threadTabOpened"].includes(method))
+      "threadMediaSend", "threadMediaRead", "threadMediaControl", "threadMediaClose", "threadSessionClose", "threadSessionReopen", "separateThreadTab", "remoteSignIn", "threadTabOpened", "waitingRequests"].includes(method))
       fail(403, "Use the thread to perform this action.");
     const { signal } = v.cancel;
     const space = currentSpace(v);
@@ -2210,6 +2315,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     };
     let result;
     switch (method) {
+      case "waitingRequests": return waitingRequests(v, params.askerId);
       case "threadMediaOpen": case "threadMediaSend": case "threadMediaRead": case "threadMediaControl": case "threadMediaClose":
       case "threadDeviceOpen": case "threadSessionClose": case "threadSessionReopen": case "separateThreadTab": case "remoteSignIn": case "threadTabOpened":
         return media(v, method, params, transfer);

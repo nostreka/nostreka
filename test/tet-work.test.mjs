@@ -626,6 +626,188 @@ test("a final report Tet read after its correction wakes Tet no more and spends 
   assert.doesNotMatch(wakes[0].text, /asked to be told/);
 });
 
+// Browser tells the helper's Seszat that the page is back. Tet only sees the helper go on, still owing the same report.
+test("a helper whose page came back goes on with the same work", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000), space = "personal", sent = [], dismissed = [], wakes = [];
+  const page = tab => ({ tabId: tab, remoteBrowser: { tab }, origin: "https://www.shop.example", step: "code", field: "kept", private: true });
+  const createdAt = "2026-12-24T00:00:00.000Z";
+  const request = tab => ({ id: "page:1", kind: "question", dismissible: true, createdAt, page: page(tab),
+    questions: [{ id: "takeover", header: "Takeover", question: "Enter the code", options: [{ label: "The page is yours again" }] }] });
+  let now = 0, result = { runId: "one", userMessageId: "brief", status: "waiting", request: request("old") };
+  const matters = createMatters(db, {
+    home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+    allowed: () => true, jobInSpace: () => true, recent: () => ({}), deliver() {},
+    startEvent: (s, event, signal, claim) => captureWake(matters, wakes, event, claim),
+    jobResult: () => result,
+    respondJob: (_, __, { dismiss }) => { dismissed.push(dismiss); },
+    control(_, action, { text }) { sent.push(text); return { runId: "two" }; },
+  });
+  const start = title => matters.launch(space, { source: "seszat", environmentId: "home", threadId: "tet", messageId: title },
+    { commandId: crypto.randomUUID(), title }, signal,
+    () => ({ ref: { source: "seszat", threadId: title, environmentId: "worker" }, messageId: "brief" }));
+  const { id } = await start("Order");
+  const check = async () => { now += 60_000; await matters.check(signal, true); };
+  const card = (title = "Order") => matters.contactWork(() => true).matters.find(row => row.title === title);
+  await check();
+  const first = card();
+  // Browser and Seszat know the question by its own ID, the card keeps Tet's.
+  assert.deepEqual([first.state, first.request.page, first.request.requestId, first.request.requestedAt], ["takeover", page("old"), "page:1", createdAt]);
+  assert.notEqual(first.request.id, "page:1");
+  assert.deepEqual(matters.waitingJobs().map(job => [job.page, job.requestId]), [[{ step: "code", site: "shop.example" }, first.request.id]]);
+  assert.deepEqual(matters.cardStates().map(row => [row.thread.threadId, row.request.page.tabId]), [["Order", "old"]]);
+  // Opened again in another tab it is the same card, with the same draft of an answer.
+  result = { ...result, request: request("new") };
+  await check();
+  assert.deepEqual([card().request.id, card().request.page.tabId], [first.request.id, "new"]);
+
+  const inputs = [{ id: "brief", at: 1, starts: "one" }, { id: "async-answer:page:1", at: 2, answers: true, handedBack: true }];
+  result = { runId: "two", userMessageId: "async-answer:page:1", status: "working", asked: true, continues: "one", runs: ["one", "two"], inputs };
+  now += 3000;
+  await matters.check(signal, true);
+  assert.deepEqual([card().state, card().request, card().log], ["working", undefined, []]);
+  assert.equal(matters.waitingJobs().length, 0);
+  const report = { summary: "The lamp is on its way.", verified: ["order number"], notVerified: [], files: [], revision: 1 };
+  result = { ...result, status: "completed", report };
+  await check();
+  await check();
+  // The report counts as the first one it owed: no missing report, and no wake because the person had stepped in.
+  assert.deepEqual([card().state, card().report?.summary, !!card().missingReport], ["done", report.summary, false]);
+  assert.deepEqual([wakes, sent, dismissed], [[], [], []]);
+  assert.equal(matters.read(space, id).intervened, undefined);
+  assert.equal(JSON.parse(db.prepare("SELECT data FROM tet_matters WHERE id=?").get(id).data).intervened, undefined);
+
+  // In words, for example why it cannot be done, it stays an ordinary answer from the card.
+  result = { runId: "one", userMessageId: "brief", status: "waiting", request: request("old") };
+  const other = await start("Other");
+  await check();
+  const { runId, request: { id: requestId } } = card("Other");
+  await matters.onCard({ id: other.id, spaceId: space, runId, requestId, commandId: crypto.randomUUID(),
+    text: "I have no phone here.", answers: { takeover: "I have no phone here." }, files: [] }, () => true, signal);
+  assert.deepEqual([dismissed, sent.length], [[true], 1]);
+  assert.match(sent[0], /Enter the code: I have no phone here\.$/);
+});
+
+// Only the text tells a returned page from an answer in words, which can ask for anything.
+test("a work host tells a returned page from an answer in words", async () => {
+  const environmentId = "worker", threadId = "work", wrap = words => "Page request for tab t\n" + words + "\nTake a fresh preview_snapshot before continuing.";
+  const marks = async (id, text) => {
+    const run = { id: "two", threadId, ordinal: 2, status: "running", userMessageId: id };
+    const projection = { thread: { id: threadId }, turnItems: [], visibleTurnItems: [], runtimeRequests: [],
+      runs: [{ id: "one", threadId, ordinal: 1, status: "completed", userMessageId: "brief" }, run],
+      messages: [{ id: "brief", threadId, runId: "one", role: "user", createdBy: "user", text: "Order it" }, { id, threadId, runId: "two", role: "user", createdBy: "user", text }] };
+    const client = { threads: { getSnapshot: async () => ({ projection }) }, getState: async () => ({ phase: "connected", environmentId, generation: 1 }),
+      getDescriptor: async () => ({ environmentId }), getSessionState: async () => ({ authenticated: true, scopes: ["orchestration:read"] }) };
+    const { inputs } = await workResult({ ready: true, environmentId, client }, { threadId, messageId: "brief", inputsOnly: true });
+    return inputs.map(input => input.handedBack);
+  };
+  assert.deepEqual(await marks("async-answer:page:1", wrap("The page is yours again")), [undefined, true]);
+  assert.deepEqual(await marks("async-answer:page:1", wrap("I have no phone here.")), [undefined, false]);
+  assert.deepEqual(await marks("async-answer:tone", "The page is yours again"), [undefined, undefined]);
+  // Another turn can come between the question and its answer. Seszat links even an answer in words to the turn that asked.
+  const continued = async (linked, text) => {
+    const run = (id, ordinal, status, userMessageId, more) => ({ id, threadId, ordinal, status, userMessageId, ...more });
+    const projection = { thread: { id: threadId }, turnItems: [], visibleTurnItems: [], runtimeRequests: [], messages: [],
+      runs: [run("one", 1, "completed", "brief"), run("between", 2, "completed", "more"),
+        run("two", 3, "running", "async-answer:page:1", linked && { pageContinuationOfRunId: "one" })] };
+    const client = { threads: { getSnapshot: async () => ({ projection }), readMessageContext: async () => text && { target: { role: "user", runId: "two", turnItemId: "item", text } } }, getState: async () => ({ phase: "connected", environmentId, generation: 1 }),
+      getDescriptor: async () => ({ environmentId }), getSessionState: async () => ({ authenticated: true, scopes: ["orchestration:read"] }) };
+    const result = await workResult({ ready: true, environmentId, client }, { threadId, messageId: "brief", inputsOnly: true });
+    return text ? result : result.continues;
+  };
+  assert.deepEqual([await continued(true), await continued(false)], ["one", "between"]);
+  // A long turn pushed the message out of the snapshot, so it is read on its own.
+  for (const [text, handedBack] of [[wrap("The page is yours again"), true], [wrap("I cannot sign in."), false]])
+    assert.deepEqual((await continued(true, text)).inputs.map(input => input.handedBack), [handedBack]);
+});
+
+// The hand-back opens a turn in the helper's thread without Tet. It must neither look like the person taking the work
+// over, which would silence Tet for good, nor lose the report that the turn still owes.
+test("a turn after a hand-back is judged like the one that asked for the page", async () => {
+  const signal = AbortSignal.timeout(10000), space = "personal", reply = "async-answer:page:1";
+  const report = { summary: "Two new messages.", verified: [], notVerified: [], files: [], revision: 1 };
+  const request = { id: "page:1", kind: "question", dismissible: true, page: { tabId: "t", remoteBrowser: { tab: "t" }, origin: "https://shop.example", step: "password", private: true },
+    questions: [{ id: "takeover", header: "Takeover", question: "Sign in", options: [{ label: "The page is yours again" }] }] };
+  async function after(last, { between, handedBack, linked, foreign } = {}) {
+    using db = new DatabaseSync(":memory:");
+    const wakes = [], runs = {};
+    let now = 0, result = { runId: "one", userMessageId: "brief", asked: true, status: "waiting", request, runs: ["one"] };
+    const matters = createMatters(db, {
+      home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+      allowed: () => true, jobInSpace: () => true, recent: () => ({}), deliver() {}, storeFiles() {},
+      startEvent: (s, event, signal, claim) => captureWake(matters, wakes, event, claim),
+      jobResult: (_, __, ___, at) => at?.runId ? runs[at.runId] : result,
+      control: () => ({ runId: "between" }),
+    });
+    const origin = { source: "seszat", environmentId: "home", threadId: "tet", messageId: "ask" };
+    const { id } = await matters.launch(space, origin, { commandId: crypto.randomUUID(), title: "Messages" }, signal,
+      () => ({ ref: { source: "seszat", threadId: "work", environmentId: "worker" }, messageId: "brief" }));
+    const check = async () => { now += 60_000; await matters.check(signal, true); };
+    await check();
+    runs.one = { runId: "one", userMessageId: "brief", asked: true, status: "completed" };
+    if (between) {
+      const commandId = crypto.randomUUID();
+      await matters.write(space, { id, commandId, text: "Check the notices too." }, { ...origin, messageId: "more" }, signal);
+      runs.between = { runId: "between", userMessageId: commandId, asked: true, status: "completed", report: { ...report, summary: "I need the sign-in.", revision: 2 } };
+      result = { ...runs.between, request, inputs: [{ id: commandId, at: now, starts: "between" }], runs: ["one", "between"] };
+      await check();
+      await check();
+      wakes.length = 0;
+    }
+    if (between) {
+      // The page can wait for a day. The card still changes as soon as the helper has it back, and an answer can go out meanwhile.
+      const read = () => db.prepare("SELECT revision, nextCheck FROM tet_matters WHERE id=?").get(id);
+      now += 24 * 60 * 60_000;
+      await matters.check(signal, true);
+      const { revision, nextCheck } = read();
+      assert.equal(nextCheck - now, 3000);
+      now += 3000;
+      await matters.check(signal, true);
+      assert.equal(read().revision, revision);
+      const waiting = result;
+      result = { runId: "two", userMessageId: reply, asked: last.asked ?? true, status: "working", continues: "one", runs: ["one", "between", "two"], inputs: [] };
+      now += 3000;
+      await matters.check(signal, true);
+      const [card] = matters.contactWork(() => true).matters;
+      assert.deepEqual([waiting.request.id, card.state, card.request], ["page:1", "working", undefined]);
+    }
+    if (foreign) {
+      runs.between = { runId: "between", userMessageId: "theirs", asked: true, status: "completed" };
+      result = { ...runs.between, status: "waiting", request, runs: ["one", "between"] };
+      await check();
+    }
+    // An older Seszat names no run, so the home takes the one before.
+    runs.two = { runId: "two", userMessageId: reply, asked: true, continues: foreign || between && !linked ? "between" : "one", ...last };
+    result = { ...runs.two, inputs: [{ id: reply, at: now, answers: true, ...(handedBack !== undefined && { handedBack }) }],
+      runs: between || foreign ? ["one", "between", "two"] : ["one", "two"] };
+    for (let i = 0; i < 4; i++) await check();
+    const { intervened, runs: ledger } = JSON.parse(db.prepare("SELECT data FROM tet_matters WHERE id=?").get(id).data);
+    const run = ledger.find(run => run.runId === "two");
+    if (between) assert.equal(ledger.find(run => run.runId === "between").publishedAt != null, true);
+    return { wakes, intervened: !!intervened, published: run.publishedAt != null, required: run.reportRequired,
+      missing: !!matters.contactWork(() => true).matters[0].missingReport };
+  }
+  // An older work host sends no mark.
+  for (const handedBack of [true, undefined]) {
+    const failed = await after({ status: "failed" }, { handedBack });
+    assert.deepEqual([failed.intervened, failed.wakes.length], [false, 1]);
+    assert.match(failed.wakes[0].text, /turn failed/);
+    assert.equal((await after({ status: "completed" }, { handedBack })).missing, true);
+    for (const linked of [true, false]) {
+      const late = await after({ status: "completed", report: { ...report, revision: 2 } }, { between: true, handedBack, linked });
+      assert.deepEqual([late.intervened, late.required, late.published], [false, true, true]);
+    }
+  }
+  // Another agent asked for this report in the thread, and its page came back. It is news to Tet, not an answer to the person.
+  const theirs = await after({ status: "completed", report }, { foreign: true, handedBack: true });
+  assert.deepEqual([theirs.required, theirs.published, theirs.wakes.length], [false, false, 1]);
+  assert.match(theirs.wakes[0].text, /Another agent asked/);
+  // Seszat no longer asks for a report that was delivered meanwhile.
+  assert.equal((await after({ status: "completed", asked: false }, { between: true, handedBack: true })).required, false);
+  // Words typed in the helper's thread are the person's own.
+  assert.equal((await after({ status: "failed", asked: false }, { handedBack: false })).intervened, true);
+});
+
 // A worker must get the actual inputs, and a contact must never answer a replaced request or fetch a different run's file.
 test("a tools grant carries the brief, exact requests and finished files back to Tet", async t => {
   using db = new DatabaseSync(":memory:");

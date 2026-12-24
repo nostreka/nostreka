@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUp, ChevronDown, ChevronLeft, FileText, Plus, Shield, X } from "lucide-react";
+import { ArrowUp, ChevronDown, ChevronLeft, FileText, Globe, Plus, Shield, X } from "lucide-react";
 import { ComposerPendingApprovalActions } from "../t3/ComposerPendingApprovalActions.jsx";
 import { ComposerPendingUserInputPanel } from "../t3/ComposerPendingUserInputPanel.jsx";
 import {
@@ -10,7 +10,9 @@ import { splitTransferredFiles } from "../t3/workspaceFileDrop";
 import { fileError, submitOnEnter } from "./composer.jsx";
 import { cardError, cards } from "./request-cards.jsx";
 import { Tool } from "./controls.jsx";
-import { hostError, report, request, t } from "./ui.js";
+import { pageBack, pageBackText, pageLost, pageNeed, pageSite } from "./integration.js";
+import { askedRequest, useReturned } from "./pages.js";
+import { hostError, report, request, run, t } from "./ui.js";
 
 // A web tab can switch conversations without unloading. Keep File objects in that
 // tab only, separate from the persisted message and from any other request.
@@ -23,8 +25,34 @@ function start(item) {
   }])) };
 }
 
+// A request whose page went back is over. Browser keeps the note, so its agent goes on as soon as its computer can.
+export const pageBackNote = {
+  answered: t("The page is back. The agent goes on when its computer answers.", "Strona jest oddana. Agent ruszy dalej, gdy odpowie jego komputer."),
+  changed: t("Somebody has the page again. The agent goes on when it is handed back.", "Strona jest znów w użyciu. Agent ruszy dalej, gdy zostanie oddana."),
+  over: t("This request no longer waits for you.", "Ta prośba już na Ciebie nie czeka."),
+};
+
+// Handing the page back there answers this question. Words are for everything else.
+function PageCard({ page, instruction, disabled, follow, returned, answer }) {
+  const back = pageBackNote[returned];
+  return <div className="approval-body page-request">
+    <p dir="auto">{instruction}</p>
+    <small><bdi>{page.origin}</bdi></small>
+    {back ? <small role="status">{back}</small> : <div className="row wrap">
+      <button type="button" className="primary" disabled={disabled} onClick={e => run(e.currentTarget, follow)}>
+        <Globe aria-hidden />{t("Take over page", "Przejmij stronę")}</button>
+      {["older", "confirm"].includes(returned) &&
+        <button type="button" className="secondary" disabled={disabled} onClick={answer}>{pageBackText(t)}</button>}
+    </div>}
+  </div>;
+}
+
+export const pageLostText = t("Update Nostreka to open this page from here. You can still answer in words.",
+  "Zaktualizuj Nostrekę, żeby otworzyć stąd tę stronę. Możesz też odpowiedzieć słowami.");
+
 export function Pending({ item, state, answers, expanded, show, hide, answered, links, visible, onReply, textOnly, sendLabel }) {
   const { questions = [] } = item;
+  const returned = useReturned(item.page && askedRequest(item));
   const card = cards[item.kind];
   const approval = item.kind === "approval";
   const Icon = card?.icon ?? (approval && Shield);
@@ -44,7 +72,9 @@ export function Pending({ item, state, answers, expanded, show, hide, answered, 
   const files = questions.flatMap(question => fields[question.id].files);
   const header = q?.header || item.prompt;
   const question = (state.helper || (state.mode === "tet" && !item.job)) && header === "Question" ? t("Question", "Pytanie") : header;
-  const heading = (item.job ? item.job + " · " : "") + (card?.heading ?? (approval ? t("Approval required", "Potrzebna zgoda") : question));
+  const lost = item.kind === "question" && pageLost(item);
+  const heading = (item.job ? item.job + " · " : "") + (item.page ? pageNeed({ step: item.page.step, site: pageSite(item.page.origin) }, t) :
+    lost ? t("An agent needs you on a page", "Agent potrzebuje Cię na stronie") : card?.heading ?? (approval ? t("Approval required", "Potrzebna zgoda") : question));
   const title = card ? card.title(item) : approval ? item.prompt : q?.question || item.prompt;
   const last = index === questions.length - 1;
   const selected = !!field?.selectedOptionValues?.length;
@@ -178,6 +208,9 @@ export function Pending({ item, state, answers, expanded, show, hide, answered, 
         </div> : card ? <card.Body item={item} host={state.host} disabled={blocked} send={send} links={links} /> :
           approval ? <ComposerPendingApprovalActions approval={item} disabled={blocked}
           feedback={draft.feedback} onFeedback={feedback => change({ ...draft, feedback })} onRespondToApproval={send} t={t} /> :
+          item.page ? <PageCard page={item.page} instruction={q.question} disabled={blocked} follow={() => links.followPage(item)}
+            returned={returned} answer={() => send({ answers: { [q.id]: pageBack }, files: [], questionIds: [] })} /> :
+          lost ? <div className="approval-body page-request"><p dir="auto">{q.question}</p><small>{pageLostText}</small></div> :
           q && <ComposerPendingUserInputPanel key={q.id} activeQuestion={q} field={field} disabled={blocked}
             panel={panel} links={links} answerBoxFocused={answerBoxFocused} inline={!!onReply}
             source={{ source: state.mode === "tet" ? "tet" : "seszat", environmentId: state.environmentId, threadId: state.threadId }}
@@ -192,7 +225,8 @@ export function Pending({ item, state, answers, expanded, show, hide, answered, 
           </div>)}
         </div>}
         {custom && <textarea data-chat-composer-body="" ref={input} key={q.id} dir="auto" rows={1} aria-label={q.question}
-          placeholder={item.reply || (selected ? t("Write an answer instead…", "Własna odpowiedź zamiast wyboru…") :
+          placeholder={item.reply || (item.page || lost ? t("Or answer in words, for example why it can’t be done…",
+            "Albo odpowiedz słowami, na przykład dlaczego się nie da…") : selected ? t("Write an answer instead…", "Własna odpowiedź zamiast wyboru…") :
             t("Write your own answer…", "Wpisz własną odpowiedź…"))}
           value={field.customAnswer} onChange={event => update({
             selectedOptionValues: undefined, displaced: undefined,
@@ -220,7 +254,7 @@ export function Pending({ item, state, answers, expanded, show, hide, answered, 
           {selected && field.displaced && <button className="recover-answer" onClick={() =>
             update({ selectedOptionValues: undefined, customAnswer: field.displaced, displaced: undefined })}>
             {t("Restore draft", "Przywróć szkic")}</button>}
-          <button className="primary" disabled={!canAdvance} onClick={advance} aria-label={caption}>
+          <button className={item.page ? "secondary" : "primary"} disabled={!canAdvance} onClick={advance} aria-label={caption}>
             {item.addressed ? <ArrowUp aria-hidden /> : caption}
           </button>
         </div>
@@ -298,7 +332,7 @@ function RequestList({ ref, requests, scope, drafts, state, composer, preview, v
     select(null);
     if (refocus) requestAnimationFrame(() => { if (!saved.active) composer.current?.focus(); });
   }
-  useImperativeHandle(ref, () => ({ hide }));
+  useImperativeHandle(ref, () => ({ hide, show(id) { showThread?.(); select(id); } }));
   if (!requests.length) return null;
   return <div className={"request-stack" + (expanded ? " answering" : "")} aria-live="polite">
     {requests.map(item => item.id !== answered && !saved.done.has(item.id) && <Pending key={item.id} item={item} state={state} answers={saved.answers} links={links} visible={visible}

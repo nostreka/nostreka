@@ -177,6 +177,10 @@
 .approval-body > small { align-items: start; }
 .approval-body > small svg { width: 13px; height: 13px; margin-top: 2px; }
 .approval-body > .secondary { justify-self: start; }
+.page-request { overflow-wrap: anywhere; }
+.page-request p { margin: 0; white-space: pre-line; }
+.page-request button { min-height: 36px; }
+@media (pointer: coarse) { .page-request button { min-height: 44px; } }
 .secret-field { display: grid; gap: 4px; font-size: 13px; }
 .secret-field > .row { gap: 4px; }
 .masked { -webkit-text-security: disc; }

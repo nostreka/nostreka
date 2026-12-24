@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
-import { createRef, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { ArrowDown, ArrowLeft, ChevronDown, Ellipsis, Eye, Folder, Layers, MessageSquare, MessagesSquare, Minimize2, PanelRight, SquareArrowOutUpRight, Server, SquareTerminal, X } from "lucide-react";
 import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
 import { useTimelineFollow } from "../t3/useTimelineFollow";
-import { hostError, report, request, run, sendLater, t } from "./ui.js";
+import { flash, hostError, report, request, run, sendLater, t } from "./ui.js";
 import { chooseSpace, currentSpace, notifications, onlySpaces } from "./spaces.js";
 import { withGuidance } from "./guidance-data.js";
 import { BackgroundCommands } from "./background-commands.jsx";
 import { GuidanceRequests } from "./guidance-cards.jsx";
-import { BackgroundChecks, FollowUp, Helpers } from "./matters.jsx";
+import { BackgroundChecks, FollowUp, followMatter, Helpers } from "./matters.jsx";
 import { PullRequests } from "./pull-requests.jsx";
 import { HandoffNotice } from "./request-cards.jsx";
 import { Requests } from "./requests.jsx";
 import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
-import { firstFocus } from "./page-request.js";
-import { conversationContent, foldWork, followTab, helperAuthors, switchView, withWorkLog } from "./details.js";
+import { arrive, askedCard, askedRequest, firstFocus, followPage, hear, keyOf, look, pageTab } from "./pages.js";
+import { conversationContent, foldWork, followTab, helperAuthors, switchView, withHandBacks, withWorkLog } from "./details.js";
 import { linkedFile } from "./file-links.js";
 import { openReference, PartialJobs, Record, Tool, useGrace } from "./controls.jsx";
 import { MessagesTimeline, keyExtractor as rowKey } from "../t3/MessagesTimeline.jsx";
@@ -228,6 +228,7 @@ function tabLinks(state, open, current) {
       throw new Error(state.mode === "tet" ? t("Open this link from the conversation.", "Otwórz ten link z rozmowy.") :
         t("Open this link from the thread.", "Otwórz ten link z wątku."));
     },
+    followPage: item => followPage(askedRequest(item), { tabs: current.current.threadTabs, open }),
     openPreview: state.threadTabs && (tabId => {
       const tab = current.current.threadTabs?.find(t => t.kind === "preview" && t.tabId === tabId);
       if (!tab) throw new Error(t("This preview is no longer available.", "Ten podgląd nie jest już dostępny."));
@@ -238,8 +239,9 @@ function tabLinks(state, open, current) {
 
 function NativeThreadTab({ state, ref }) {
   // The window tells this view when the person followed a request to its page.
-  const [help, setHelp] = useState(null);
-  useImperativeHandle(ref, () => ({ follow: setHelp }), []);
+  const [note, setNote] = useState();
+  useImperativeHandle(ref, () => ({ follow: help => help.asked ? arrive(help) : setNote(help.note) }), []);
+  useLayoutEffect(() => hear(state), [state]);
   const tab = state.threadTab;
   const visible = useVisible();
   const current = useRef();
@@ -250,7 +252,7 @@ function NativeThreadTab({ state, ref }) {
     (path, line, pick) => request("threadTabComment", { path, line, pick }).catch(report) : null;
   return <div className="conversation native-tab">
     {state.inspectable ? <Panel key={state.accessRevision} state={state} active={visible} tab={tab} links={links}
-      close={close} comment={comment} help={help} handedBack={done => setHelp(help => help === done ? null : help)} pin={() => openThreadTab(tab, { pinned: true })} /> :
+      close={close} comment={comment} note={note} pin={() => openThreadTab(tab, { pinned: true })} /> :
       <p className="empty" role="status">{state.error || (state.offline ? "Offline" : state.loading ?
         t("Loading…", "Wczytywanie…") : t("Tab unavailable.", "Karta niedostępna."))}</p>}
   </div>;
@@ -263,7 +265,7 @@ function Conversation({ ref, state }) {
   const container = useRef(null);
   const { requests, offline, readOnly, libraryAvailable, spaceId, feeds, recordKind } = state;
   const snapshot = useSyncExternalStore(state.guidance?.subscribe ?? noSubscription, state.guidance?.snapshot ?? emptyGuidance);
-  const messages = withGuidance(helperAuthors(state.messages, state), snapshot?.data?.writes);
+  const messages = withGuidance(withHandBacks(helperAuthors(state.messages, state), t), snapshot?.data?.writes);
   const scroll = useRef(null);
   const composer = useRef(null);
   const requestList = useRef(null);
@@ -286,8 +288,9 @@ function Conversation({ ref, state }) {
   const showWork = detailed && !tet && !recordKind;
   const [wide, setWide] = useState(false);
   const [panel, setPanel] = useState(null);
-  // The page request the person followed. It outlasts a closed panel and ends when the page is handed back.
-  const [help, setHelp] = useState(null);
+  // What an older host's question says about the page the person went to.
+  const [note, setNote] = useState();
+  useLayoutEffect(() => hear(state), [state]);
   const [files, setFiles] = useFileTabs(state);
   const [full, setFull] = useState(false);
   const canInspect = tet ? !!state.threadTabs?.length : state.inspectable && (showWork || !!state.threadTabs);
@@ -302,7 +305,7 @@ function Conversation({ ref, state }) {
       return openThreadTab(tab, options);
     }
     panelOrigin.current ??= document.activeElement;
-    if (options?.help) setHelp(options.help);
+    if (options?.help) setNote(options.help.note);
     if (tab?.kind === "file") setFiles(files => openFileTab(files, tab, options?.pinned));
     setSelection(s => s.shown ? { key: s.key } : s);
     setPanel({ tab, access: state.accessRevision });
@@ -310,7 +313,7 @@ function Conversation({ ref, state }) {
   const openTeam = useCallback(() => openTab(null), [openTab]);
   useLayoutEffect(() => {
     setPanel(null);
-    setHelp(null);
+    setNote();
     setFull(false);
     lastPreview.current = null;
     panelOrigin.current = null;
@@ -419,7 +422,7 @@ function Conversation({ ref, state }) {
   const overlay = panelOpen && !preview && (full || !wide);
   useLayoutEffect(() => {
     // A followed request takes the focus itself.
-    if (overlay && !firstFocus(help, tab)) container.current.querySelector(".pro-panel .panel-bar button:enabled:not(.maximize)")?.focus();
+    if (overlay && !firstFocus(tab)) container.current.querySelector(".pro-panel .panel-bar button:enabled:not(.maximize)")?.focus();
   }, [overlay, panel]);
   function closePanel(restore = true) {
     const origin = panelOrigin.current;
@@ -438,7 +441,8 @@ function Conversation({ ref, state }) {
     if (next !== tab) return setPanel({ tab: next, access: state.accessRevision });
     if (!tet) return;
     if (!state.threadTabs?.length) closePanel(false);
-    else if (tab && !state.threadTabs.some(item => item.tabId === tab.tabId)) {
+    // The list can lose an expired page before the reply leads the person to its new tab.
+    else if (tab && !state.threadTabs.some(item => item.tabId === tab.tabId) && [null, "failed"].includes(look(keyOf(tab)).again)) {
       setPanel({ tab: null, access: state.accessRevision });
     }
   }, [tet, panel, native, state.threadTabs, state.accessRevision]);
@@ -602,7 +606,36 @@ function Conversation({ ref, state }) {
     flushDraft() { composer.current?.flushDraft(); },
     draftStatus() { return recipient ? null : composer.current?.draftStatus(); },
     currentDraft() { return composer.current?.currentDraft(); },
+    followRequest(id, show) { setWanted({ id, show, until: Date.now() + 8000 }); },
   }));
+  // The person came here from a notification or, with `show`, from a list, which leads only to the question. Only the current state says whether the request still waits and in
+  // which tab. That tab and a subagent's request can arrive a moment after the conversation.
+  const [wanted, setWanted] = useState(null);
+  useEffect(() => {
+    if (!wanted || offline || state.loading || state.quiet) return;
+    const item = requests.find(r => r.id === wanted.id), matter = state.matters?.find(m => m.request?.id === wanted.id);
+    const card = item ?? matter?.request, asked = card?.page && (item ? askedRequest : askedCard)(card);
+    if (wanted.show && (item || matter)) {
+      setWanted(null);
+      if (item) requestList.current?.show(item.id);
+      else setShowHelpers(matter.id);
+      return;
+    }
+    if (asked && pageTab(asked, state.threadTabs)) {
+      setWanted(null);
+      // Nobody waits for this promise, unlike after a click on the card.
+      Promise.try(() => item ? links.followPage(item) : followMatter(matter, state.threadTabs, openTab)).catch(report);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setWanted(null);
+      if (matter) setShowHelpers(matter.id);
+      flash(asked ? t("This page can’t be opened here. It may be closed, or this device has no access to the computer it runs on.",
+        "Nie można tu otworzyć tej strony. Mogła zostać zamknięta albo to urządzenie nie ma dostępu do komputera, na którym działa.") :
+        t("This request no longer waits for you.", "Ta prośba już na Ciebie nie czeka."));
+    }, Math.max(0, wanted.until - Date.now()));
+    return () => clearTimeout(timer);
+  }, [wanted, state]);
 
   const drop = makeWorkspaceFileDropHandlers({
     setDragActive: active => setDrag(active && !readOnly && !offline),
@@ -734,7 +767,7 @@ function Conversation({ ref, state }) {
         remove={tab => setFiles(items => items.filter(item => item !== tab))}
         pin={() => setFiles(items => openFileTab(items, tab, true))}
         full={full} maximize={() => setFull(!full)} close={closePanel}
-        comment={comment} help={help} handedBack={done => setHelp(help => help === done ? null : help)} />}
+        comment={comment} note={note} />}
     </div>
     {drag && <div className="drop-target" role="status"><span>{t("Drop files to attach", "Upuść pliki, aby je dołączyć")}</span></div>}
   </div>;
@@ -783,6 +816,7 @@ export function conversation(main) {
     draft(next) { flush(); flushSync(() => ref.current?.draft(next)); },
     comment({ path, line, pick }) { flush(); flushSync(() => ref.current?.comment?.(path, line, pick)); },
     follow(help) { flush(); flushSync(() => page.current?.follow(help)); },
+    followRequest(id, show) { flush(); flushSync(() => ref.current?.followRequest(id, show)); },
     flushDraft() { ref.current?.flushDraft(); },
     draftStatus() { flush(); return ref.current?.draftStatus(); },
     focus() { flush(); ref.current?.focus(); },

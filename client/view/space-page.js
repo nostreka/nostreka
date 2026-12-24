@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { buildPendingUserInputAnswers, togglePendingUserInputOptionSelection } from "../t3/pendingUserInput";
 import { submitOnEnter } from "./composer.jsx";
-import { heldSpaces } from "./integration.js";
+import { heldSpaces, pageLost, pageNeed, pageSite } from "./integration.js";
 import { details } from "./project.js";
 import { spaceFiles } from "./space-files.js";
 import { currentSpace } from "./spaces.js";
@@ -23,7 +23,7 @@ const openCount = n => t(n + " open", n + (["one", "few"].includes(plural.select
 const updateHome = t("Update Nostreka AI on the computer with Tet to see tasks and recent documents here.",
   "Zaktualizuj Nostreka AI na komputerze z Tetem, żeby zobaczyć tu zadania i ostatnie dokumenty.");
 // Only one choice among ready answers fits here. Everything else is answered in the thread.
-const quick = ({ kind, questions }) => kind === "question" && questions.length === 1 && !questions[0].multiSelect && questions[0].options?.length > 0;
+const quick = ({ kind, questions, id }) => kind === "question" && !pageLost({ id, questions }) && questions.length === 1 && !questions[0].multiSelect && questions[0].options?.length > 0;
 
 // Where the person left each Space: the tab and filter, and with unchanged access also what was on the page, the scroll
 // position and the row they left from. A reload starts fresh.
@@ -198,13 +198,15 @@ export function spacePage(main) {
     const ref = { environmentId, threadId };
     const name = hidden ? t("Private thread", "Prywatny wątek") : thread.title || t("Untitled", "Bez tytułu");
     const first = question?.questions?.[0];
-    const text = question?.kind === "approval" ? question.prompt : first?.question;
-    const link = button(text || name, () => request("openListedThread", ref), "space-link");
+    // A subagent's question is not in what was read, but the list knows what it is about.
+    const page = question?.page ? { step: question.page.step, site: pageSite(question.page.origin) } : thread.page;
+    const text = page ? pageNeed(page, t) : question?.kind === "approval" ? question.prompt : first?.question;
+    const link = button(text || name, () => request("openListedThread", { ...ref, requestId: thread.requestId }), "space-link");
     // How it ended comes first in the person's language, then the message as the agent gave it.
     const note = text ? name : status === "waiting" ? statuses.waiting :
       ["failed", "limit"].includes(status) ? [statuses[status], line].filter(Boolean).join(" · ") : line || statuses[status];
     const body = el("div", "grow", link, note && el("p", text ? "muted" : "muted space-line", note));
-    if (text && question && quick(question)) {
+    if (text && question && !page && quick(question)) {
       const options = el("div", "space-answers", ...first.options.map((option, index) => {
         const choice = button(option.label, () => answer(ref, question, first, option), index ? "secondary" : "primary");
         if (option.description) choice.title = choice.ariaDescription = option.description;
@@ -219,10 +221,10 @@ export function spacePage(main) {
     return el("div", "space-item" + (thread.unread ? " unread" : ""), mark(thread), body, close);
   }
 
-  function waitingRow({ waiting, title }) {
+  function waitingRow({ waiting, title, page }) {
     return el("div", "space-item", mark({ status: "waiting" }), el("div", "grow",
       button(title || t("Open thread", "Otwórz wątek"), () => request("openWaiting", { key: waiting, spaceId: space.id }), "space-link"),
-      el("p", "muted", statuses.waiting)));
+      el("p", "muted", page ? pageNeed(page, t) : statuses.waiting)));
   }
 
   function decisionRow({ issue, project, name, title }) {
@@ -308,7 +310,7 @@ export function spacePage(main) {
     const busy = shown.filter(row => row.status === "running" || row.status === "background");
     const mine = shown.filter(row => !busy.includes(row));
     const questions = mine.filter(row => row.status === "waiting");
-    const items = [...questions.map(describe), ...waiting.map(row => ({ key: row.key, waiting: row.key, title: row.title ?? "" })),
+    const items = [...questions.map(describe), ...waiting.map(row => ({ key: row.key, waiting: row.key, title: row.title ?? "", page: row.page })),
       ...decisions.map(row => ({ key: row.project + "#" + row.issue, ...row })), ...mine.filter(row => !questions.includes(row)).map(describe)];
     turnRows.sync(items);
     workRows.sync(busy.map(describe));

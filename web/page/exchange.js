@@ -303,7 +303,7 @@ export function portalNavigation(executors, homes, names) {
     if (!space) return;
     if (hide || space.visibleToOthers === false) {
       delete row.title;
-      row.notices = row.notices?.map(notice => ({ ...notice, body: notice.plain }));
+      row.notices = row.notices?.map(({ title, page, ...notice }) => ({ ...notice, body: notice.plain }));
       if (row.agents) row.agents = row.agents.map(({ threadId }) => ({ threadId }));
     }
     threads.push(row);
@@ -347,8 +347,9 @@ export function waitingRows({ threads, decisions = [], contactWaiting, waitingJo
   if (contactWaiting) rows.push({ tet: true, title: "Tet", waiting: true });
   // Tet can relay a job question even on devices without the worker grant.
   for (const job of waitingJobs) {
+    const { environmentId, threadId } = job;
     if (threads.some(row => row.environmentId === job.environmentId && (row.threadId ?? row.liveThreadId) === job.threadId)) continue;
-    rows.push({ tet: true, spaceId: job.spaceId, title: job.title, waiting: true });
+    rows.push({ tet: true, spaceId: job.spaceId, title: job.title, page: job.page, requestId: job.requestId, job: { environmentId, threadId }, waiting: true });
   }
   for (const action of integrationActions) {
     if (!action.origin || (action.status !== "pending" && !selected.has(action.id))) continue;

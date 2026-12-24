@@ -8,7 +8,7 @@ import * as exchanges from "../build/seszat/web/page/exchange.js";
 import { readHosts } from "../build/seszat/shared/transport.mjs";
 
 // A portal page over fake channels. `reply(host, action, data)` is what each computer answers.
-function portalPage(t, { routes, names = new Map(), status = {}, reply }) {
+function portalPage(t, { routes, names = new Map(), status = {}, reply, browserTabs, opened: asked }) {
   const window = new EventTarget();
   t.after(() => window.dispatchEvent(new Event("pagehide")));
   const document = Object.assign(new EventTarget(), { hidden: false });
@@ -46,8 +46,8 @@ function portalPage(t, { routes, names = new Map(), status = {}, reply }) {
     return control;
   }
   const source = readFileSync(new URL("../build/seszat/web/page/portal.js", import.meta.url), "utf8");
-  const connectPortal = runInNewContext(source.replace(/^import .*$/gm, "").replace("export function", "function") +
-    "\nconnectPortal", { ...exchanges, connectRoute, readHosts, attachControl, document, window, crypto, AbortController, AbortSignal,
+  const connectPortal = runInNewContext(source.replace(/^import .*$/gm, "").replace("export function", "function")
+    .replace('import("./browser.js")', "Promise.resolve({ browserTabs })") + "\nconnectPortal", { ...exchanges, browserTabs, connectRoute, readHosts, attachControl, document, window, crypto, AbortController, AbortSignal,
     BroadcastChannel: class { close() {} }, isSecureContext: true, location: {}, setTimeout, clearTimeout, setInterval, clearInterval,
     localStorage: { getItem() {} }, forgetDevice() {}, t: en => en, button() {},
     device: async () => ({ client, names }) });
@@ -56,7 +56,10 @@ function portalPage(t, { routes, names = new Map(), status = {}, reply }) {
     resetView() { page.resets++; page.view = null; }, renderNav() {},
     guidanceChanged() {}, forget() {}, pause() {}, active: () => page.view, restore: () => ({}),
     async open(route) {
-      const next = { ...route, environmentId: "env", threadId: "thread", mode: "thread" };
+      asked?.push({ ...route });
+      // This page has only one thread to show.
+      const { operator, contact, grant, ...rest } = route;
+      const next = { ...rest, environmentId: "env", threadId: "thread", mode: "thread" };
       portal.target(next);
       const { value } = await portal.post("open", next);
       page.view = { route: next, id: value.id };
@@ -124,6 +127,69 @@ test("only a session with Browser access can use kept sign-ins", { timeout: 10_0
   await assert.rejects(call("browser", "signIns"), { status: 503 });
 });
 
+// A notification can be clicked while the page has no computer yet, or lost the one it had.
+test("a clicked notification leads to its request once its computer is back", { timeout: 10_000 }, async t => {
+  const tet = { id: "grant-home", host: "home", service: "tet", web: true, mode: "control" }, opened = [];
+  let home = { home: true, homeId: "home-env", environments: [], threads: [], spaces: [{ id: "personal" }] };
+  const wait = Promise.withResolvers();
+  const page = portalPage(t, { routes: [tet, hostRoute("mac")], opened,
+    async reply(host, action) {
+      if (action !== "navigation") return { id: "view", version: 1, state: { environmentId: "env", threadId: "thread" } };
+      if (host !== "home") return { environments: [{ environmentId: "env", ready: true }], threads: [] };
+      await wait.promise;
+      return home;
+    } });
+  const { portal } = page, route = { mode: "tet", spaceId: "personal", follow: "page:1" };
+  const last = () => (({ mode, follow, environmentId, grant }) => ({ mode, follow, environmentId, grant }))(opened.at(-1));
+  // Before the first connection. Tet's home answers last, and nothing else opens in its place.
+  const started = page.start();
+  portal.lead(route);
+  await delay(50);
+  assert.equal(opened.length, 0);
+  wait.resolve();
+  await started;
+  assert.deepEqual(last(), { mode: "tet", follow: "page:1", environmentId: "home-env", grant: "grant-home" });
+  // A later reconnection shows the conversation without leading there again.
+  portal.unavailable(page.view);
+  while (opened.length < 2) await delay(5);
+  assert.equal(last().follow, undefined);
+  // The view is gone when the person clicks, and it is about a thread.
+  page.view = null;
+  portal.lead({ environmentId: "env", threadId: "thread", follow: "page:2", operator: "gone", grant: "old" });
+  while (opened.length < 3) await delay(5);
+  assert.deepEqual(last(), { mode: undefined, follow: "page:2", environmentId: "env", grant: "grant-mac" });
+});
+
+// Seszat looks at Browser when it is asked for the thread's tabs. Otherwise the agent waits up to 15 seconds for its page.
+test("a hand-back that answers a request lets the work host look at once", { timeout: 10_000 }, async t => {
+  const asked = [], tab = { kind: "preview", tabId: "page", remoteBrowser: { browser: "browser", tab: "page", peer: "mac" } };
+  let changed = true;
+  const page = portalPage(t, { status: { browserSessions: 1 },
+    routes: [hostRoute("mac"), { id: "grant-browser", host: "browser", service: "browser", web: true, mode: "control" }],
+    browserTabs: () => ({ shows: id => id === "viewer" ? "page" : undefined, open: async () => ({ id: "viewer" }), call: async () => ({ changed }), leave() {}, close() {} }),
+    reply(_, action, data) {
+      if (action === "navigation") return { environments: [{ environmentId: "env", ready: true }], threads: [] };
+      if (action !== "call") return { id: "host-view", version: 1, state: { environmentId: "env", threadId: "thread", threadTabs: [tab] } };
+      asked.push([data.method, JSON.parse(JSON.stringify(data.params))]);
+      throw new Error("Offline");
+    } });
+  await page.start();
+  const call = (method, params) => page.portal.post("call", { id: page.view.id, method, params });
+  const { value: { id } } = await call("threadMediaOpen", { threadId: "thread", tab });
+  const change = async (change, moved = true) => {
+    changed = moved;
+    assert.deepEqual((await call("threadMediaControl", { id, change })).value, { changed: moved });
+    await delay(20);
+    return asked.splice(0);
+  };
+  const named = { kind: "preview", tabId: "page" };
+  // The answer does not matter, and here it is an error.
+  assert.deepEqual(await change({ take: false, request: "page:1" }), [["threadTabOpened", { tab: named, tabId: "page" }]]);
+  assert.deepEqual(await change({ take: false, request: "page:1" }, false), []);
+  assert.deepEqual(await change({ take: false }), []);
+  assert.deepEqual(await change({ take: true }), []);
+});
+
 // Catches a computer that the portal calls by the name from its pairing instead of the one in Fleet.
 test("the portal calls every computer by its Fleet name", { timeout: 10_000 }, async t => {
   const machines = () => [{ environmentId: "nas-env", label: "Athena-Seszat" }, { environmentId: "stranger", label: "Zeus" }];
@@ -134,7 +200,9 @@ test("the portal calls every computer by its Fleet name", { timeout: 10_000 }, a
         { environmentId: "env", name: "Hephaistos-Seszat", ready: true } : { environmentId: "nas-env", name: "Athena-Seszat", ready: true }] };
       if (action === "call") return { kind: "handoff", machines: machines() };
       return { id: "host-view", version: 1, state: { environmentId: "env", threadId: "thread", host: "Hephaistos-Seszat",
-        handoff: { state: "departed", ...machines()[0] }, requests: [{ id: "move", machines: machines() }, { id: "question" }],
+        handoff: { state: "departed", ...machines()[0] }, requests: [{ id: "move", machines: machines() }, { id: "question" },
+          // An older host gives the address of a secret the name that now means a page of the remote Browser.
+          { id: "secret", kind: "secret", page: { url: "https://dash.example/", host: "dash.example" } }, { id: "asks", kind: "question", page: { tabId: "tab" } }],
         matters: [{ id: "m", thread: { environmentId: "nas-env" }, adopted: { agent: "Codex", host: "Athena-Seszat" } }] } };
     } });
   const { portal } = page;
@@ -146,6 +214,8 @@ test("the portal calls every computer by its Fleet name", { timeout: 10_000 }, a
   assert.deepEqual([host, handoff.label, matters[0].adopted.host], ["Hephaistos", "Athena", "Athena"]);
   // A computer outside this browser's grants keeps the name it was given.
   assert.deepEqual(Array.from(requests[0].machines, row => row.label), ["Athena", "Zeus"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(Array.from(requests).slice(2))),
+    [{ id: "secret", kind: "secret", site: { url: "https://dash.example/", host: "dash.example" } }, { id: "asks", kind: "question", page: { tabId: "tab" } }]);
   const options = await portal.post("call", { id: value.id, method: "handoffOptions", params: {} });
   assert.deepEqual(Array.from(options.value.machines, row => row.label), ["Athena", "Zeus"]);
 });

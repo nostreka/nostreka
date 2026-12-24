@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { pageBackText } from "./integration.js";
 
 export function needsReply(matter) {
   return !matter.stopping && !matter.replyPending && ["question", "approval", "takeover"].includes(matter.state);
@@ -74,6 +75,13 @@ export function helperAuthors(messages, { helper, environmentId, threadId }) {
     const text = message.text?.replace(/^(?:Revision \d+ from Tet\. Keep the existing limits\.|Tet delegated this matter\. This brief is revision 1 and the full scope\.(?: Write your reports for the person in (?:Polish|English)\.)?)\r?\n/, "");
     return { ...message, text, agent: true, author: "Tet", fromTet: true };
   });
+}
+
+// Handing a page back is the person's own act, so it reads in their language.
+export function withHandBacks(messages, t) {
+  const back = m => m.handedBack || m.answers?.some(a => a.handedBack);
+  return !messages.some(back) ? messages : messages.map(m => !back(m) ? m : { ...m, ...(m.handedBack && { text: pageBackText(t) }),
+    ...(m.answers && { answers: m.answers.map(a => a.handedBack ? { ...a, answer: pageBackText(t) } : a) }) });
 }
 
 // The tab to show in the panel after its list changed. `next` names a tab that the page opened,

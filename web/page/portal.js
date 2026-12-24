@@ -775,7 +775,16 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     // The page in the tab opened another one. The host lists it for this conversation.
     if (shown && method === "threadTabOpened") return { value: await view.host.request("call", { id: view.id, method,
       params: { tab: { kind: "preview", tabId: shown }, tabId: params.tabId } }, signal) };
-    if (shown) return { value: await browser.call(method, params, signal) };
+    if (shown) {
+      const value = await browser.call(method, params, signal);
+      const { change } = params;
+      // The host asks for its thread's tabs for this, and then Seszat looks at Browser at once and lets the agent go on.
+      if (method === "threadMediaControl" && value.changed && !change.take && change.request && view) {
+        void Promise.try(() => view.host.request("call", { id: view.id, method: "threadTabOpened",
+          params: { tab: { kind: "preview", tabId: shown }, tabId: shown } })).catch(() => {});
+      }
+      return { value };
+    }
     const tab = view?.threadTabs?.find(t => t.kind === "preview" && t.tabId === params.tab?.tabId);
     const remote = tab?.remoteBrowser;
     if (!remote) return;
@@ -1033,8 +1042,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (fields?.environmentId) current.environmentId = fields.environmentId;
       if (fields?.host !== undefined) fields.host = names.get(host.route.host) ?? fields.host;
       if (fields?.handoff) fields.handoff = renamed(fields.handoff);
-      if (fields?.requests) fields.requests = fields.requests.map(card =>
-        card.machines ? { ...card, machines: card.machines.map(renamed) } : card);
+      // `page` is only a page of the remote Browser. An older host also calls the address of a secret so.
+      if (fields?.requests) fields.requests = fields.requests.map(({ page, ...card }) => ({ ...card,
+        ...(page && { [card.kind === "secret" ? "site" : "page"]: page }), ...(card.machines && { machines: card.machines.map(renamed) }) }));
       if (fields?.matters) fields.matters = fields.matters.map(matter => matter.adopted ?
         { ...matter, adopted: { ...matter.adopted, host: computer(matter.thread?.environmentId, matter.adopted.host) } } : matter);
       if (value.navigation) {
@@ -1054,6 +1064,23 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }
   }
 
+  // A notification was clicked while nothing is open. It leads there as soon as its computer is connected.
+  function lead(route) {
+    saved = { ...route };
+    opening = null;
+    if (client) refresh();
+  }
+
+  // The computer and the access it belongs to can have changed since the notification appeared.
+  function aim() {
+    const { operator, grant, contact, ...route } = saved;
+    try {
+      target(route);
+      saved = route;
+      return true;
+    } catch { return false; }
+  }
+
   function unavailable(view) {
     if (view !== active()) return;
     resetView();
@@ -1065,20 +1092,23 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (signal.aborted) return;
     const nav = navigation();
     if (active()) {
+      // It led there once. Coming back later only shows the conversation.
+      if (saved?.follow) saved = {};
       guidanceChanged();
       return renderNav(nav);
     }
     if (opening) return;
     // A different service can finish connecting before the one that owns the saved conversation.
-    const owner = saved.operator && [...hosts.values()].find(host => selected(host, saved));
-    if (saved.operator && !owner) forgetSaved();
+    let owner = saved.operator && [...hosts.values()].find(host => selected(host, saved));
+    if (saved.follow && !owner?.nav && aim()) owner = [...hosts.values()].find(host => selected(host, saved));
+    if (saved.operator && !owner && !saved.follow) forgetSaved();
     const ready = nav.home || nav.environments.some(row => row.ready);
     // Opening usually takes about a second. Explain the wait only when it drags on.
     if (slow !== null && (owner ? owner.request && !owner.nav : !ready && [...hosts.values()].some(host => host.request))) {
       slow ??= setTimeout(() => { slow = null; refresh(); }, 4000);
       return gate(t("Connecting…", "Łączenie…"), "");
     }
-    if (owner && (!owner.request || !owner.nav)) {
+    if (saved.follow && !owner || owner && (!owner.request || !owner.nav)) {
       return gate(t("Waiting for your computer", "Czekam na połączenie z komputerem"),
         t("Your thread will open when it connects. Your draft stays in this tab.",
           "Wątek otworzy się po połączeniu. Szkic zostaje w tej karcie."), ...(ready ? [available()] : []), exit());
@@ -1512,7 +1542,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const access = await device(gate, signal);
       if (!access || signal.aborted) return;
       ({ client, names, trusted } = access);
-      saved = restore(client.id);
+      saved = saved?.follow ? saved : restore(client.id);
       // A hidden tab keeps its channels, so coming back shows the conversation at once.
       // Withdrawal still closes them right away, and every return checks the grants.
       document.addEventListener("visibilitychange", () => {
@@ -1651,7 +1681,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       return browser.signIns(route, action, target);
     },
   } : undefined;
-  return { start, post, wake, target, browserAccess, signIns, leave, lockLabel, unavailable, navigation, hostLoad, guidance, computers,
+  return { start, post, wake, target, browserAccess, signIns, leave, lockLabel, unavailable, lead, navigation, hostLoad, guidance, computers,
     replyHost, homeGrant: () => grants("tet")[0]?.route.grant, spaceOf: archive => historyRow(archive)?.spaceId,
     defaultHost: () => defaultHost(client.id, trusted),
     saveDefaultHost: environmentId => saveDefaultHost(client.id, trusted, environmentId),

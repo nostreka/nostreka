@@ -423,6 +423,12 @@ test("the viewer says whether the person's input has arrived", { timeout: 3000 }
   port.postMessage({ type: "settled", attempt: 1, ok: false });
   port.postMessage({ type: "settled", attempt: 2, ok: true });
   assert.equal(await wait, true);
+  // A computer that slept wakes up with an old answer, and its timer has not run yet.
+  const asleep = viewer.settled(), at = Date.now();
+  t.mock.method(Date, "now", () => at + 26_000);
+  port.postMessage({ type: "settled", attempt: 3, ok: true });
+  assert.equal(await asleep, false);
+  t.mock.restoreAll();
   // What a closed or reloaded viewer still held never arrives.
   for (const leave of [() => viewer.detach(), () => attach(true)]) {
     await attach(true);

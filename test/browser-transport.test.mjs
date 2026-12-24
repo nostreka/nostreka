@@ -32,7 +32,7 @@ function browser(features = {}, manage) {
   const settings = { scope: "thread", revision: 0 };
   const tabs = ["one", "two"].map(tab => ({ tab, environment: "work", thread: "thread", peer: "agent", version: 1,
     generation: 1, partition: "thread", controller: "executor", owner: null, private: false }));
-  const jobs = [], saved = new Set(), closed = [], ended = [];
+  const jobs = [], saved = new Set(), closed = [], ended = [], controls = [];
   const connect = browserBroker({ id: "boot", hello: { settings, uploads: true, signIn: true, ...features }, async call(q) {
     if (q.op === "run") return { meta: { generation: 3 } };
     if (q.op === "disconnect") ended.push(q);
@@ -41,9 +41,10 @@ function browser(features = {}, manage) {
     const record = tabs.find(row => row.tab === q.tab);
     if (q.op === "control") {
       if (q.generation !== record.generation) return { meta: { refused: "controller" } };
+      controls.push(q);
       const owner = q.controller === "owner";
       Object.assign(record, { controller: q.controller, owner: owner ? q.as.peer : null, private: q.private,
-        generation: record.generation + 1, version: record.version + 1 });
+        generation: record.generation + 1, version: record.version + 1, ...(q.request && { returned: q.request }) });
       return { meta: { record: { ...record } } };
     }
     if (q.op === "stay") {
@@ -56,7 +57,7 @@ function browser(features = {}, manage) {
     jobs.push(job);
     return job.promise;
   } }, manage);
-  return { connect, jobs, tabs, saved, closed, ended };
+  return { connect, jobs, tabs, saved, closed, ended, controls };
 }
 
 // Real AES-GCM endpoints over in-memory links. Every connection is one device.
@@ -553,6 +554,33 @@ test("taking and handing back act only on the control period on screen", { timeo
   assert.deepEqual(await viewer.change({ take: false, epoch: mine }), { changed: false });
 });
 
+// Seszat answers the agent's question from the tab's record, also when the person's view is long gone.
+test("a hand-back names the request it answers, and only where Browser can keep it", { timeout: 10000 }, async t => {
+  for (const returns of [true, undefined, "yes"]) {
+    const { connect, tabs, controls } = browser({ returns });
+    const agent = await attach(t, connect, random(), "executor"), service = await attach(t, connect);
+    assert.deepEqual([agent.info.returns, service.info.returns], [undefined, returns === true ? true : undefined]);
+    const { viewer, epoch } = await watch(t, service, "one");
+    await viewer.change({ take: true, epoch, request: "page:1" });
+    const control = await viewer.read();
+    assert.equal(control.returned, returns === true ? null : undefined);
+    const target = { op: "control", worker: "boot", tab: "one", generation: control.epoch };
+    for (const more of [{ controller: "executor", request: "x".repeat(129) }, { controller: "executor", request: 7 },
+      { controller: "executor", request: "" }, { controller: "owner", request: "page:1" }])
+      assert.equal((await service.client.call({ ...target, ...more })).meta.refused, "request");
+    assert.equal(tabs[0].controller, "owner");
+    // An older Browser gets the page back without it, and the person confirms in the conversation.
+    assert.deepEqual(await viewer.change({ take: false, epoch: control.epoch, request: "page:1" }), { changed: true });
+    assert.deepEqual(controls.map(q => [q.controller, q.request]), [["owner", undefined], ["executor", returns === true ? "page:1" : undefined]]);
+    // Every window hears which request that was, also after somebody takes the page again.
+    const { viewer: later } = await watch(t, await attach(t, connect), "one");
+    assert.deepEqual(await later.change({ take: true, epoch: tabs[0].generation }), { changed: true });
+    let next;
+    do next = await later.read(); while (next?.controller !== "you");
+    assert.equal(next.returned, returns === true ? "page:1" : undefined);
+  }
+});
+
 // The web page loads this file only when it first shows a tab, so its view can come from before an update. Its message
 // can have waited behind others and does not say what the person had on screen.
 test("a view from before an update ends only a private period it started itself", { timeout: 10000 }, async t => {
@@ -649,7 +677,8 @@ test("a page goes back only after a sign-in from this computer was answered", { 
 
 // The person often puts the phone away or closes the tab right after Hand back.
 test("a hand-back is answered after its viewer has closed", { timeout: 10000 }, async t => {
-  const tab = { kind: "preview", tabId: "one", remoteBrowser: descriptor("one") };
+  const tab = { kind: "preview", tabId: "one", remoteBrowser: descriptor("one") }, asked = [];
+  let handler, latest, seen;
   async function desktop(connect, gate) {
     const service = await attach(t, connect), { client } = service;
     service.client = { ...client, async call(body, ...rest) {
@@ -661,12 +690,17 @@ test("a hand-back is answered after its viewer has closed", { timeout: 10000 }, 
       return result;
     } };
     const projection = { thread: { id: "thread" }, messages: [], runs: [], subagents: [], visibleTurnItems: [], turnItems: [], runtimeRequests: [] };
-    const host = { environmentId: "work", client: {}, ready: true, controller: new AbortController(), projects: [], browserOperator: "agent",
+    const work = { async rpc(method, params) { asked.push([method, params]); throw new Error("Offline"); } };
+    const host = { environmentId: "work", client: work, ready: true, controller: new AbortController(), projects: [], browserOperator: "agent",
       config: { environment: { capabilities: {} }, providers: [], settings: {} }, threads: new Map([["thread", { id: "thread", tabs: [tab] }]]) };
-    const app = workspace({ hosts: new Map([["work", host]]), native: async () => {}, emit() {},
-      followThread: (_, threadId) => ({ threadId, stop() {}, projection: () => projection }) });
+    const app = workspace({ hosts: new Map([["work", host]]), native: async () => {}, emit(type, { update }) { if (type === "view" && update.state) latest = update.state; },
+      followThread: (_, threadId, focus, handle) => (handler = { handle }) && ({ threadId, stop() {}, projection: () => projection }) });
     t.after(() => app.dispose());
     await app.open({ id: "view", environmentId: "work", threadId: "thread", threadTab: tab });
+    // The question is in a view of its own, which hears from Browser through its state.
+    await app.open({ id: "question", environmentId: "work", threadId: "thread" });
+    handler.handle({ requests: [{ id: "page:1", page: { tabId: "one", remoteBrowser: tab.remoteBrowser } }], messages: [], modelSelection: {} });
+    seen = () => latest.pageRecords.map(({ remote, holder }) => [remote.tab, holder.controller, holder.returned]);
     app.setBrowserHost(operator, service);
     const { id } = await app.call("view", "threadMediaOpen", { threadId: "thread", tab });
     return (method, change) => app.call("view", method, { id, change });
@@ -680,14 +714,19 @@ test("a hand-back is answered after its viewer has closed", { timeout: 10000 }, 
     return (method, change) => pages.call(method, { id, change });
   }
   for (const open of [desktop, web]) {
-    const { connect, tabs } = browser(), gate = Promise.withResolvers();
+    const { connect, tabs } = browser({ returns: true }), gate = Promise.withResolvers();
     const call = await open(connect, gate.promise);
     assert.deepEqual(await call("threadMediaControl", { take: true, epoch: 1 }), { changed: true });
-    const epoch = tabs[0].generation, back = call("threadMediaControl", { take: false, epoch });
+    const epoch = tabs[0].generation, back = call("threadMediaControl", { take: false, epoch, request: "page:1" });
     await until(() => tabs[0].generation > epoch);
     await call("threadMediaClose");
     gate.resolve();
     assert.deepEqual(await back, { changed: true });
+    // Whoever has the page by now, Browser's record says that this request's page went back.
+    if (open === desktop) await until(() => JSON.stringify(seen()) === '[["one","you","page:1"]]');
+    // The desktop asks the work host for the tabs once, so that Seszat looks at Browser now. The answer does not matter.
+    await delay(5);
+    assert.deepEqual(asked.splice(0), open === desktop ? [["preview.list", { threadId: "thread" }]] : []);
   }
 });
 
@@ -796,6 +835,30 @@ test("owner locale sync seeds once, updates on viewer open and skips old workers
   const legacy = await attach(t, legacyConnect, "desktop-a");
   assert.equal(await syncBrowserLocale(legacy, ["pl", "en-US", "en"], true), null);
   assert.equal(legacyCalls, 0);
+});
+
+// The person decides to stay signed in on the very page a helper asked about. It loads again in another container, still
+// private and theirs, and only a hand-back of what they see now may give it to the agent.
+test("staying signed in keeps a requested page with the person until they hand it back", { timeout: 10000 }, async t => {
+  const { connect, jobs, tabs } = browser({ keptFields: true, keptSignIns: true });
+  const service = await attach(t, connect);
+  const { viewer, epoch } = await watch(t, service, "one");
+  assert.deepEqual(await viewer.change({ take: true, private: true, epoch }), { changed: true });
+  const before = await viewer.read();
+  await viewer.send({ type: "stay" });
+  const after = await viewer.read();
+  assert.deepEqual([after.controller, after.private, after.loginScope, after.keptFields], ["you", true, "shared", true]);
+  assert.ok(after.epoch > before.epoch);
+  const reveal = (id, epoch) => viewer.send({ type: "gecko", epoch, id, command: { op: "reveal", kept: "field" } });
+  await reveal(1, before.epoch);
+  await reveal(2, after.epoch);
+  await until(() => jobs.length);
+  assert.deepEqual(jobs.map(({ q }) => [q.tab, q.generation, q.command.kept]), [["one", after.epoch, "field"]]);
+  jobs[0].resolve({ meta: { found: true, record: { ...tabs[0] } }, bytes: Buffer.alloc(0) });
+  assert.deepEqual(await viewer.change({ take: false, epoch: before.epoch }), { changed: false });
+  assert.deepEqual([tabs[0].controller, tabs[0].private], ["owner", true]);
+  assert.deepEqual(await viewer.change({ take: false, epoch: after.epoch }), { changed: true });
+  assert.deepEqual([tabs[0].tab, tabs[0].controller, tabs[0].partition], ["one", "executor", "shared"]);
 });
 
 // An agent must never keep, list or clear sign-ins, an older worker must not be asked, and the person's choice must keep the tab private and in their hands.

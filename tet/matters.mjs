@@ -4,6 +4,7 @@ import * as DateTime from "effect/DateTime";
 import { fail, granted } from "../shared/seszat.mjs";
 import { createEvents, requeued } from "./events.mjs";
 import { createIdeas } from "./ideas.mjs";
+import { pageSite } from "../client/view/integration.js";
 import { requestKey } from "./jobs.mjs";
 import { investigate, review } from "./observer.mjs";
 import { isQuietTime, sourceVersions } from "./watch-guidance.mjs";
@@ -181,12 +182,15 @@ function added(data) {
   return !!data.addCommandId || !delegated(data);
 }
 
-// What the person wrote in the thread itself, without Tet or the card.
+const pageAnswer = id => !!id?.startsWith("async-answer:page:");
+
+// What the person wrote in the thread itself, without Tet or the card. Handing a page back is the step the helper
+// asked for, not the person taking its work over. An older work host does not tell it from an answer in words.
 function directInputs(data, result) {
   if (!result.inputs?.length) return [];
   const known = new Set([data.work.messageId]);
   for (const change of data.changes ?? []) if (!change.returned && !change.stop) known.add(change.messageId ?? change.commandId);
-  return result.inputs.filter(input => !known.has(input.id));
+  return result.inputs.filter(input => !known.has(input.id) && !(input.handedBack ?? pageAnswer(input.id)));
 }
 
 const hasDirectInput = (data, result) => directInputs(data, result).length > 0;
@@ -821,9 +825,12 @@ export function createMatters(db, {
       const continues = item.continues ?? (change?.answer || directAnswer ? prior?.runId : undefined);
       const previous = continues && runs.find(r => r.runId === continues);
       const brief = item.userMessageId === data.work.messageId && !!item.userMessageId;
-      const outside = !data.adopted && !!item.asked && !brief && !change && !continues;
+      // What goes on from another agent's request stays that agent's.
+      const outside = !data.adopted && !!item.asked && !brief && !change && (!continues || !!previous?.outside);
       // Once a continuation inherited the destination, settling its parent cannot undo that.
       const reportRequired = delegated(data) && !outside && (brief || !!change || run.reportRequired === true ||
+        // Seszat asks a turn that goes on for the report that is still owed, whatever came in between.
+        (!!item.asked && !!continues) ||
         (!!previous?.reportRequired && !previous.outside && (!previous.delivered || !!previous.report?.question)));
       const next = { ...run, status: item.status, reportRequired,
         ...(item.answer && !item.report && { answer: reportRequired ? item.answer : item.answer.slice(0, 4000) }),
@@ -911,8 +918,10 @@ export function createMatters(db, {
 
   function pendingCard(id, data, result) {
     if (!result.request || stoppedRun(data, result.runId)) return null;
-    const key = requestKey(result);
-    return { key, card: { ...result.request, id: hash([id, key]), job: data.title } };
+    // A page opened again moves its question to another tab, and that is still the same card.
+    const { page, createdAt, ...question } = result.request, key = requestKey(result);
+    return { key, card: { ...question, page, id: hash([id, page ? requestKey({ ...result, request: question }) : key]), job: data.title,
+      ...(page && { requestId: question.id, requestedAt: createdAt }) } };
   }
 
   // The host can list a running thread before acknowledging the start. Hide it
@@ -1541,7 +1550,9 @@ export function createMatters(db, {
       // The current request is independent of previously delivered replies.
       const requestChanged = pending?.card.id !== previous?.card?.id;
       if (requestChanged && pending) data.cardAt = now();
-      if (updated || requestChanged || subject !== result) {
+      // A page opened again is the same question in another tab.
+      const moved = pending?.card.page?.tabId !== previous?.card?.page?.tabId;
+      if (updated || requestChanged || moved || subject !== result) {
         Object.assign(row, saveJob(row, data, openWrites(data) ? row.risk : null, pending));
         changed();
       }
@@ -1554,6 +1565,12 @@ export function createMatters(db, {
         // Settled and delivered: rest until the person or Tet writes again, asked about daily while it keeps files.
         if (subject.status === "cancelled" && data.changes?.some(stopFor)) {
           return advance(row, added(data) ? "delivered" : "cancelled", day, null);
+        }
+        // Nobody reports that a page came back, and the card must not ask for it while the helper is already working.
+        // Polling must not invalidate an in-flight answer.
+        if (pending?.card.page && row.status === "active" && !(row.risk && !openWrites(data))) {
+          sql.run`UPDATE tet_matters SET nextCheck=${now() + jobInterval} WHERE id=${row.id} AND revision=${row.revision}`;
+          return;
         }
         // The work host reports a turn that answers the open question, so checking less often is enough.
         const delay = idle(data) ?? (pending ? 60 * minute : null);
@@ -1902,7 +1919,7 @@ export function createMatters(db, {
         if (state === "done" && run?.delivered && silent(data, run)) continue;
         const request = ["approval", "question", "takeover"].includes(state) && !stopping
           ? JSON.parse(row.checkpoint)?.card : undefined;
-        result.push({ id: row.id, spaceId: row.spaceId, title: data.title, state, stopping, cardAt: data.cardAt, request, run, agreed: data.agreed });
+        result.push({ id: row.id, spaceId: row.spaceId, thread: data.work.ref, title: data.title, state, stopping, cardAt: data.cardAt, request, run, agreed: data.agreed });
       }
       return result;
     },
@@ -1926,7 +1943,8 @@ export function createMatters(db, {
     waitingJobs: () => contactJobs().map(row => {
       const { work, title } = JSON.parse(row.data);
       const { environmentId, threadId } = work.ref;
-      return { environmentId, threadId, spaceId: row.spaceId, title };
+      const { page, id: requestId } = JSON.parse(row.checkpoint).card;
+      return { environmentId, threadId, spaceId: row.spaceId, title, ...(page && { page: { step: page.step, site: pageSite(page.origin) }, requestId }) };
     }),
     // Writes and answers move a matter's check up and re-arm this timer themselves.
     events, nextTimer: () => nextDue(true), nextDue: () => nextDue(false) };

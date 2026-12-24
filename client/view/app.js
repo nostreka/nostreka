@@ -26,7 +26,7 @@ let main = document.querySelector("main");
 let view;
 let previous;
 let cleared = false;
-let pendingHandoff, pendingState, pendingDraft, pendingComment, pendingHelp;
+let pendingHandoff, pendingState, pendingDraft, pendingComment, pendingHelp, pendingRequest;
 
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape" || event.isComposing || !(previous?.tetPopover || previous?.backToTet) ||
@@ -165,7 +165,7 @@ subscribe(event => {
   if (event.type === "clear" && !event.temporary) forgetFileDrafts();
   if (event.type === "open") {
     cleared = false;
-    pendingState = pendingDraft = pendingComment = pendingHelp = null;
+    pendingState = pendingDraft = pendingComment = pendingHelp = pendingRequest = null;
     previous = null;
     return render(event.state);
   }
@@ -176,7 +176,7 @@ subscribe(event => {
     pendingSettings = false;
     clearAnswers();
     clearFileTabs();
-    pendingState = pendingDraft = pendingComment = pendingHelp = null;
+    pendingState = pendingDraft = pendingComment = pendingHelp = pendingRequest = null;
     replace();
     forgetSpacePages();
     clearTimelinePositions();
@@ -192,6 +192,7 @@ subscribe(event => {
     if (event.type === "draft") pendingDraft = event.draft;
     if (event.type === "threadTabComment") pendingComment = event;
     if (event.type === "pageHelp") pendingHelp = event.help;
+    if (event.type === "followRequest") pendingRequest = event;
   } else if (event.type === "state") receive(event.state);
   else if (event.type === "helperUnavailable") report(new Error(t("Couldn’t open this thread.", "Nie udało się otworzyć wątku.")));
   else if (event.type === "computerSettings") {
@@ -224,6 +225,7 @@ subscribe(event => {
     else openGuidance();
   }
   else if (event.type === "threadTabComment" && previous?.nativeTabs === true && !previous.threadTab) view.comment?.(event);
+  else if (event.type === "followRequest") view.followRequest?.(event.requestId, event.show);
   else if (event.type === "pageHelp" && previous?.threadTab) view.follow?.(event.help);
   else if (event.type === "draftHosts" && previous?.mode === "thread" && !previous.threadId)
     render({ ...previous, draftHosts: event.hosts });
@@ -249,9 +251,10 @@ async function ready() {
     const state = await request("ready");
     if (cleared) return;
     render({ ...(pendingState || state), draft: pendingDraft || state.draft });
+    if (pendingRequest) view.followRequest?.(pendingRequest.requestId, pendingRequest.show);
     if (pendingHelp && previous.threadTab) view.follow?.(pendingHelp);
     if (pendingComment && previous.nativeTabs === true && !previous.threadTab) view.comment?.(pendingComment);
-    pendingState = pendingDraft = pendingComment = pendingHelp = null;
+    pendingState = pendingDraft = pendingComment = pendingHelp = pendingRequest = null;
   } catch (error) {
     if (cleared || view) return;
     main.replaceChildren(el("section", "empty", el("p", "", t("Couldn’t open this view.", "Nie udało się otworzyć tego widoku.")), button(t("Retry", "Spróbuj ponownie"), ready, "secondary")));

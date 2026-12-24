@@ -92,12 +92,44 @@ export const noticeKinds = t => [["question", t("Questions", "Pytania")], ["appr
   ["tet-reminder", t("Reminders", "Przypomnienia")]];
 export const noticeDefault = kind => kind !== "finished";
 
+// What an agent needs a person for on a page. Fixed words, so neither the agent nor the page can put anything here.
+const pageSteps = {
+  code: ["Enter a code", "Wpisz kod"],
+  password: ["Finish signing in", "Dokończ logowanie"],
+  card: ["Enter card details", "Podaj dane karty"],
+  field: ["Fill in a field", "Wypełnij pole"],
+  page: ["An agent needs you on this page", "Agent potrzebuje Cię na tej stronie"],
+};
+export const pageStep = step => (pageSteps[step] ?? pageSteps.page)[0];
+// The end of a host name says whose site it is, so a long one loses its beginning.
+export function pageSite(origin) {
+  const host = URL.parse(origin)?.hostname.replace(/^www\./, "") ?? "";
+  return host.length > 40 ? "…" + host.slice(-39) : host;
+}
+export function pageNeed({ step, site }, t) {
+  if (step === "page" || !pageSteps[step]) return t("An agent needs you on " + site, "Agent potrzebuje Cię na " + site);
+  const [en, pl] = pageSteps[step];
+  return t(en + " on " + site, pl + " na " + site);
+}
+
+// The answer that hands a page back, as Seszat and Tet put it to the agent. The agent keeps these words, the
+// person reads their own language.
+export const pageBack = "The page is yours again";
+// An app older than Seszat loses the page on the way. Nobody can then hand the page back here, so its ready answer
+// would be untrue. Seszat's own words tell its question from one a helper wrote.
+export const pageLost = ({ id, page, questions }) => !page && (!!id?.startsWith("page:") ||
+  !!questions?.some(q => q.id === "takeover" && q.options?.some(o => o.label === pageBack)));
+export const pageBackText = t => t("The page is yours again.", "Oddaję stronę.");
+export const pageReply = text =>
+  /^Page request for tab \S+\n([^]*)\nTake a fresh preview_snapshot before continuing\.$/.exec(text ?? "")?.[1];
+
 // The home describes an event without its content in English. Translate that where the notification is shown.
 const plainNotices = {
   "Waiting for your answer.": "Czeka na Twoją odpowiedź.",
   "Approval needed.": "Potrzebna jest Twoja zgoda.",
   "The agent run failed.": "Przebieg agenta się nie udał.",
   "The agent finished.": "Agent skończył pracę.",
+  ...Object.fromEntries(Object.values(pageSteps)),
 };
 export const noticeText = (body, t) => t(body, plainNotices[body] ?? body);
 
@@ -246,6 +278,14 @@ export function moveReviewLines({ readers = [], unavailable = [] } = {}, t) {
   ].filter(Boolean);
 }
 
+// The page request a listed thread waits with. The row can be older than the answer, so whoever opens it asks again.
+export const pageRequestOf = row => row.notices?.find(notice => notice.tag)?.requestId;
+
+// A row for a helper's question on a device that cannot see its thread. Two can have the same title, and the list can
+// change before the click, so the row itself says which thread and which page request it is about.
+export const jobKey = ({ environmentId, threadId, requestId }) => "tet/" + JSON.stringify([environmentId, threadId, requestId]);
+export const jobRequest = key => JSON.parse(key.slice(4))[2] ?? undefined;
+
 // What goes on in one Space, for its page. `rows` describe threads the way the web list does. The page follows the
 // rule of that list: a Space hidden from others shows neither titles nor what was said.
 export function spaceActivity(spaceId, spaces, rows, { decisions = [], waiting = [], loading = false } = {}) {
@@ -260,12 +300,14 @@ export function spaceActivity(spaceId, spaces, rows, { decisions = [], waiting =
     if (!threadId || !inside.has(row.spaceId) || row.unplaced || row.hiddenHelper || row.archived || over) return [];
     const hidden = inside.get(row.spaceId).visibleToOthers === false;
     // A second question on a thread that already waited has its own notice.
+    const page = status === "waiting" ? row.notices?.find(notice => notice.page)?.page : undefined;
+    const requestId = status === "waiting" ? pageRequestOf(row) : undefined;
     const ask = status === "waiting" ? row.notices?.find(notice => ["question", "approval"].includes(notice.kind))?.id : undefined;
     return [{ environmentId, threadId, status, unread: !!unread, hidden, time: Date.parse(row.date) || 0,
-      ...(!hidden && { title, ...(status === "background" && { line: row.backgroundDescription }) }), ...(ask && { ask }),
+      ...(!hidden && { title, ...(page && { page }), ...(status === "background" && { line: row.backgroundDescription }) }), ...(ask && { ask }), ...(requestId && { requestId }),
       closable: ["", "failed", "limit"].includes(status) && !row.stoppable }];
   }).sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || (!a.status && b.unread - a.unread) || b.time - a.time);
-  return { loading, threads, waiting: waiting.filter(row => inside.has(row.spaceId)).map(({ key, title }) => ({ key, title })),
+  return { loading, threads, waiting: waiting.filter(row => inside.has(row.spaceId)).map(({ key, title, page }) => ({ key, title, ...(page && { page }) })),
     decisions: decisions.flatMap(({ spaceId: project, issue, title }) => {
       const space = inside.get(project);
       return space?.parentId ? [{ project, issue, title, name: space.name }] : [];

@@ -5,7 +5,9 @@
 // control socket; Connect relays only the encrypted box. The browser and the
 // web app read the same events from the catalog.
 import { setTimeout as delay } from "node:timers/promises";
+import { pageNotice } from "../client/notices.mjs";
 import { eventPrefix } from "../client/transcript.mjs";
+import { pageLost } from "../client/view/integration.js";
 import {
   notificationConversation, notificationEventId, notificationPlaintext, notificationStore, notificationText, notificationWindow,
   notifyMessage,
@@ -23,7 +25,7 @@ const interimPhase = phase => phase === "commentary" || phase === "partial_answe
 // settled person turn, explicit `say` messages from event turns, due reminders,
 // other Tet notices and pending questions. Interim text, active runs, wake
 // messages (`tet-event:`) and private event turns stay silent.
-export function contactEvents(projection, { isEventRun } = {}) {
+export function contactEvents(projection, { isEventRun, environmentId } = {}) {
   const thread = projection?.thread;
   if (!thread?.id || thread.deletedAt || thread.archivedAt) return [];
   const threadId = thread.id;
@@ -130,10 +132,11 @@ export function contactEvents(projection, { isEventRun } = {}) {
     const item = (projection.turnItems ?? []).find(row => row.threadId === threadId &&
       row.type === "user_input_request" && row.requestId === request.id);
     if (!item?.questions?.length || item.questionAnswer) continue;
-    const body = item.questions.map(q => q.question).filter(Boolean).join("\n") || item.title || "Waiting for your answer.";
+    const body = pageLost({ id: request.id, ...item }) ? "Waiting for your answer." : item.questions.map(q => q.question).filter(Boolean).join("\n") || item.title || "Waiting for your answer.";
     const at = time(request.createdAt) || time(item.startedAt) || time(item.updatedAt);
     const key = "question:" + request.id;
-    events.push({ kind: "tet-message", subject: key, key, at, title: "Tet", body, requestId: request.id });
+    events.push({ kind: "tet-message", subject: key, key, at, title: "Tet", body, requestId: request.id,
+      ...(item.page && pageNotice(item.page, environmentId)) });
   }
 
   return events;
@@ -144,11 +147,13 @@ export function contactEvents(projection, { isEventRun } = {}) {
 export function matterCardEvent(card, canSee = true) {
   if (!card || card.stopping) return null;
   const at = card.cardAt || 0;
-  const title = canSee && card.title ? card.title : "Tet";
-  const withTitle = detail => canSee && card.title && detail && !detail.startsWith(card.title)
+  // Without its page nobody knows what the words of a page request, or of the matter it belongs to, reveal.
+  const lost = !!card.request && pageLost(card.request), named = canSee && !lost;
+  const title = named && card.title ? card.title : "Tet";
+  const withTitle = detail => named && card.title && detail && !detail.startsWith(card.title)
     ? `${card.title}\n${detail}` : detail;
   if (["approval", "question", "takeover"].includes(card.state) && card.request?.id) {
-    const detail = !canSee
+    const detail = !named
       ? (card.state === "approval" ? "Approval needed." : "Waiting for your answer.")
       : card.request.kind === "approval"
         ? ([card.request.prompt, card.request.detail].filter(Boolean).join("\n") || "Approval needed.")
@@ -161,6 +166,7 @@ export function matterCardEvent(card, canSee = true) {
       title,
       body: withTitle(detail),
       ...(canSee && { requestId: card.request.id }),
+      ...(canSee && card.request.page && pageNotice(card.request.page, card.thread.environmentId)),
     };
   }
   if (card.state === "question" && !card.request && card.run?.delivered && card.run.report?.question) {
@@ -211,7 +217,7 @@ export function integrationActionEvent(action, canSee = true) {
 }
 
 const sameEvent = (a, b) => !!a && !!b && a.kind === b.kind && a.key === b.key && a.at === b.at &&
-  a.title === b.title && a.body === b.body && a.requestId === b.requestId;
+  a.title === b.title && a.body === b.body && a.requestId === b.requestId && a.tag === b.tag;
 
 // `file` keeps the registered phone keys and reserved events. `send(message)`
 // resolves true once the Connect control socket took the message. `log`
@@ -279,7 +285,8 @@ export function tetNotifier({ file, home, contact, cards, actions, visible, isEv
     if (!plaintext) return report("Skipped a phone notification that does not fit Connect's limit.");
     // Read the keys right before sealing: a phone may have rotated its key or lost its route.
     const message = notifyMessage({
-      eventId,
+      // The phone replaces a notification with the same event ID, and one tab waits for only one request.
+      eventId: event.tag ? notificationEventId(store.secret, event.tag) : eventId,
       kind: event.kind,
       conversation: notificationConversation(store.secret, home.environmentId, threadId),
       plaintext,
@@ -360,7 +367,7 @@ export function tetNotifier({ file, home, contact, cards, actions, visible, isEv
             if (message.role === "user" && message.createdBy === "user" && !message.applicationEvent) lastInput = Math.max(lastInput, time(message.createdAt));
           }
           let news = false;
-          for (const event of contactEvents(state.projection, { isEventRun })) {
+          for (const event of contactEvents(state.projection, { isEventRun, environmentId: home.environmentId })) {
             current.set(event.subject, event);
             if (sameEvent(seenContact.get(event.subject), event)) continue;
             news = true;
@@ -427,7 +434,7 @@ export function tetNotifier({ file, home, contact, cards, actions, visible, isEv
     notices() {
       return [...seenContact.values(), ...seenCards.values()].filter(event => event.at >= now() - notificationWindow && !(event.expiresAt <= now()))
         .map(event => ({ id: event.kind + ":" + event.key, kind: event.kind, at: event.at, title: event.title,
-          body: notificationText(event.body, 300), requestId: event.requestId, later: waitsForMorning(event) || undefined }));
+          body: notificationText(event.body, 300), requestId: event.requestId, page: event.page, tag: event.tag, later: waitsForMorning(event) || undefined }));
     },
     close() {
       if (closed) return;

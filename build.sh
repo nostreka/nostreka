@@ -65,7 +65,11 @@ else
     git init -q "$zen"
   fi
   if ! git -C "$zen" rev-parse --verify --quiet HEAD >/dev/null; then
-    git -C "$zen" fetch --no-tags --depth=1 https://github.com/zen-browser/desktop.git "$revision"
+    if [[ -n ${NOSTREKA_BUILD_CACHE:-} ]]; then
+      python3 seszat/cache.py zen "$zen" "$revision"
+    else
+      git -C "$zen" fetch --no-tags --depth=1 https://github.com/zen-browser/desktop.git "$revision"
+    fi
     git -C "$zen" checkout --quiet --detach "$revision"
   fi
 fi

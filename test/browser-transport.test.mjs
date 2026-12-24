@@ -94,6 +94,29 @@ async function attach(t, connect, device = random(), scope = "owner", session, d
   return { route, channel, client, info, device, signal: lost.signal };
 }
 
+test("the owner lists pages across conversations without capturing or taking them", async t => {
+  const { connect, tabs, jobs, controls } = browser();
+  Object.assign(tabs[0], { title: "https://example.org/private", origin: "https://example.org/path", edited: true });
+  Object.assign(tabs[1], { thread: "other", private: true, controller: "owner", owner: "elsewhere",
+    title: "Private", origin: "https://example.org", edited: true });
+  let route, channel;
+  await attach(t, connect, random(), "owner", "web", dialed => { ({ route, channel } = dialed); });
+  const pages = browserTabs((_, handlers) => { queueMicrotask(() => handlers.onopen(channel)); return channel; });
+  t.after(() => pages.close());
+  const rows = await pages.catalog(route);
+  assert.deepEqual(rows, [
+    { remote: descriptor("one"), environmentId: "work", title: "", origin: "https://example.org",
+      controller: "agent", edited: true, private: false, idle: 0 },
+    { remote: { ...descriptor("two"), thread: "other" }, environmentId: "work", title: "", origin: "",
+      controller: "another-viewer", edited: false, private: true, idle: 0 },
+  ]);
+  tabs[0].thread = "moved";
+  await assert.rejects(pages.open(route, rows[0].remote, rows[0]), { status: 410 });
+  tabs.length = 0;
+  assert.deepEqual(await pages.catalog(route), []);
+  assert.deepEqual([jobs, controls], [[], []]);
+});
+
 const descriptor = tab => ({ browser: operator, worker: "boot", tab, thread: "thread", peer: "agent" });
 async function watch(t, service, tab) {
   const viewer = await remoteViewer(service, descriptor(tab), "work", new AbortController().signal);

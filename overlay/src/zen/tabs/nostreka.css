@@ -785,12 +785,12 @@ nostreka-files {
   }
 }
 
-:is(#nostreka-conversations, .nostreka-tabbar, #nostreka-recent) {
+:is(#nostreka-conversations, .nostreka-tabbar, #nostreka-remote-tabs, #nostreka-recent) {
   -moz-window-dragging: no-drag;
   font: 400 13px/1.35 "Inter", system-ui, sans-serif;
   text-align: start;
 }
-:is(#nostreka-conversations, .nostreka-tabbar, #nostreka-recent) :is(button,input,select) {
+:is(#nostreka-conversations, .nostreka-tabbar, #nostreka-remote-tabs, #nostreka-recent) :is(button,input,select) {
   appearance: none;
   padding: 0;
   margin: 0;
@@ -802,7 +802,7 @@ nostreka-files {
   min-width: 0;
   min-height: 0;
 }
-:is(#nostreka-conversations, .nostreka-tabbar, #nostreka-recent) button {
+:is(#nostreka-conversations, .nostreka-tabbar, #nostreka-remote-tabs, #nostreka-recent) button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -811,8 +811,8 @@ nostreka-files {
   border-radius: 8px;
   text-align: start;
 }
-:is(#nostreka-conversations, .nostreka-tabbar, #nostreka-recent) button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
-:is(#nostreka-conversations, .nostreka-tabbar, #nostreka-recent) svg {
+:is(#nostreka-conversations, .nostreka-tabbar, #nostreka-remote-tabs, #nostreka-recent) button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+:is(#nostreka-conversations, .nostreka-tabbar, #nostreka-remote-tabs, #nostreka-recent) svg {
   display: block; flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor;
   stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
 }
@@ -859,7 +859,7 @@ nostreka-files {
     box-shadow: 0 0 0 1px light-dark(#8ea5d42e, #a9c4ff24), 0 3px 10px -3px #0a1c4040;
   }
 }
-:is(#nostreka-conversations, .nostreka-tabbar) {
+:is(#nostreka-conversations, .nostreka-tabbar, #nostreka-remote-tabs) {
   font: 400 13.5px/18px NostrekaInter, system-ui;
   letter-spacing: -.1px;
   color: light-dark(#142748, #f1f6ff);
@@ -1017,6 +1017,36 @@ nostreka-files {
   & .threads { margin: 0; width: 36px; padding: 0; }
   & .threads svg:not(.offline) { display: block; width: 18px; height: 18px; }
 }
+#nostreka-remote-tabs {
+  order: -3; margin: 8px var(--zen-toolbox-padding) 0; padding: 6px 6px 0;
+  position: relative; min-width: 0;
+  &::before { content: ""; position: absolute; inset: 0 14px auto; height: 1px; background: var(--rim); }
+  & .remote-bar { display: flex; align-items: center; gap: 4px; }
+  & button:not(:disabled):hover { background: color-mix(in srgb, currentColor 7%, transparent); }
+  & .remote-toggle {
+    flex: 1; padding-inline: 8px; justify-content: start; color: inherit;
+    font: 670 15.5px/20px Schibsted, system-ui; letter-spacing: -.45px;
+    & span:first-of-type { overflow: hidden; text-overflow: ellipsis; }
+    & svg:last-child { width: 14px; color: var(--dim); }
+    &[aria-expanded=true] svg:last-child { transform: rotate(90deg); }
+  }
+  & .remote-count { font: 600 12px NostrekaInter, system-ui; color: var(--dim); }
+  & .remote-reload { width: 32px; color: var(--dim); }
+  & .remote-page {
+    display: flex; justify-content: start; width: 100%; padding-inline: 8px; height: 44px;
+    &:disabled { color: var(--dim); cursor: default; }
+    & svg { color: var(--dim); }
+    & span, & small { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    & small { font-size: 11.5px; line-height: 16px; color: var(--dim); }
+  }
+  & .remote-notice { padding: 6px 8px; color: var(--dim); font-size: 12px; }
+}
+:root:not([zen-sidebar-expanded=true]) #nostreka-remote-tabs {
+  padding-inline: 0;
+  & button { justify-content: center; padding-inline: 0; }
+  & span, & .remote-page span, & .remote-toggle svg:last-child, & .remote-reload { display: none; }
+  & .remote-notice { padding-inline: 0; overflow-wrap: anywhere; }
+}
 .nostreka-tabbar { display: none; }
 :root[zen-sidebar-expanded=true] {
   & .workspace-arrowscrollbox:has(> #nostreka-conversations) {
@@ -1157,7 +1187,7 @@ nostreka-files {
     &.drop { background: light-dark(#dfe9fe, #364868) !important; }
   }
 }
-:root:is([inDOMFullscreen],[customizing]) :is(#nostreka-conversations, #nostreka-space-groups, .nostreka-tabbar, #nostreka-recent, .nostreka-space-tray) { display: none; }
+:root:is([inDOMFullscreen],[customizing]) :is(#nostreka-conversations, #nostreka-space-groups, .nostreka-tabbar, #nostreka-remote-tabs, #nostreka-recent, .nostreka-space-tray) { display: none; }
 :root[zen-sidebar-expanded=true]:not([customizing]) #navigator-toolbox:has(#nostreka-conversations) {
   --tile: light-dark(#ffffffa8, #ffffff12);
   --tile-rim: inset 0 0 0 1px light-dark(#1a2f5a0a, #ffffff0a);

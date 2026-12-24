@@ -3193,6 +3193,66 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
   return rows;
 }
 
+function browserRoutes() {
+  const device = sync.fleet?.recipient;
+  return !device || sync.routeError ? [] : sync.services.filter(r =>
+    !r.pending && r.service === "browser" && r.device === device);
+}
+
+// Resolve the live preview, including a subagent page projected into the parent.
+function remotePageTarget({ remote, environmentId }) {
+  const owner = hostFor(environmentId);
+  if (!owner?.ready || owner.denied || (hostRoutes && owner.routeId && !hostRoutes.has(owner.routeId)))
+    return { offline: true };
+  const source = owner.threads.get(remote.thread);
+  const thread = source?.parentId ? owner.threads.get(source.parentId) : source;
+  if (!thread || thread.nested || thread.archivedAt || thread.settledAt) return {};
+  const item = thread.tabs?.find(tab => tab.kind === "preview" && tab.tabId === remote.tab && tab.remoteBrowserState !== "expired" &&
+    sameBrowserTab(tab.remoteBrowser, remote));
+  if (!item) return {};
+  const placement = sidebarPlacement({ environmentId, threadId: thread.id }, owner);
+  const space = catalog?.spaces.find(s => s.id === (placement || "personal"));
+  const hidden = catalogPending || (!catalog && (selectedHome || sync.tetRouteId || sync.hasHomePin)) ||
+    placement === null || (catalog?.threadSpaces && placement === undefined) ||
+    space?.visibleToOthers === false || (placement && !space);
+  return { owner, thread, item, hidden };
+}
+
+function sameBrowserTab(a, b) {
+  return a && a.tab === b.tab && a.worker === b.worker && a.browser === b.browser &&
+    a.peer === b.peer && a.thread === b.thread;
+}
+
+function remoteTabsFor(win) {
+  return {
+    routes: browserRoutes,
+    connected: () => sync.connected,
+    load: route => sync.browserAdmin(sync.fleet, route.host, "catalog"),
+    describe(page) {
+      const { thread, item, hidden, offline } = remotePageTarget(page);
+      const masked = page.private || hidden || !item;
+      const title = page.private ? t("Private tab", "Karta prywatna") :
+        (!masked && (page.title || page.origin)) || t("Remote tab", "Zdalna karta");
+      const controller = page.controller === "you" ? t("You", "Ty") :
+        page.controller === "another-viewer" ? t("Another device", "Inne urządzenie") : "Agent";
+      const reason = offline ? t("Computer offline", "Komputer offline") :
+        !item ? t("Thread unavailable", "Wątek niedostępny") : "";
+      return { title, detail: [reason, controller, !masked && thread.title].filter(Boolean).join(" · "),
+        disabled: !item, locked: !!(page.private || hidden) };
+    },
+    async open(page) {
+      const route = browserRoutes().find(r => r.host === page.remote.browser);
+      if (!route) throw new Error("Browser unavailable");
+      const pages = await this.load(route);
+      const { owner, thread, item } = remotePageTarget(page);
+      if (!windows.has(win) || !item || !pages.some(row => row.environmentId === page.environmentId &&
+          sameBrowserTab(row.remote, page.remote))) throw new Error("Remote tab unavailable");
+      const parent = openTabFor(win, owner, thread.id) ?? openView(win, threadView(owner, thread), true);
+      return openThreadTab({ win, tab: parent, view: viewFor(parent) }, { tab: item });
+    },
+  };
+}
+
 function openLinkedThread(win, host, threadId, parentThreadId) {
   if (!parentThreadId) return openThread(win, host, threadId);
   const parent = openTabFor(win, host, parentThreadId) ??
@@ -4672,6 +4732,7 @@ export function initWindow(win) {
     }
     const conversations = installConversations(win, {
       locale,
+      remoteTabs: managed ? null : remoteTabsFor(win),
       parentOf(tab) {
         const view = viewFor(tab);
         if (view?.separateThreadTab) return null;

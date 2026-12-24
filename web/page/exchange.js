@@ -342,6 +342,23 @@ export function portalNavigation(executors, homes, names) {
     defaultEnvironmentId: executors.length === 1 ? environments[0]?.environmentId ?? null : null };
 }
 
+// What this page may say about a remote tab, and the thread it opens in. Browser knows nothing about Spaces,
+// so a tab from a hidden Space, or from one that nobody can name now, is concealed.
+export function remoteTabPlace({ environmentId, remote: { peer, thread } }, executors, homes, nav) {
+  const host = executors.find(h => h.route.host === peer);
+  const environment = host?.nav?.environments.some(e => e.environmentId === environmentId) &&
+    nav.environments.find(e => e.environmentId === environmentId);
+  const row = environment && nav.threads.find(row => row.environmentId === environmentId &&
+    ([row.threadId, row.liveThreadId].includes(thread) || row.agents?.some(agent => agent.threadId === thread)));
+  const spaceId = row?.spaceId ?? nav.assignments.find(({ ref }) => ref.environmentId === environmentId && ref.threadId === thread)?.spaceId;
+  const space = nav.spaces.find(space => space.id === spaceId);
+  const hidden = space => space.visibleToOthers === false;
+  const concealed = homes.length > 0 && (!nav.home || (space && !row?.unplaced ? hidden(space) : nav.spaces.some(hidden)));
+  const reason = homes.length && !nav.home ? "tet" : !host ? "access" : !host.request ? "offline" : !host.nav ? "loading" :
+    !row ? "thread" : !environment.ready ? "offline" : row.archived || row.settled || space?.archived ? "closed" : null;
+  return { row, space, concealed, reason, agent: row?.agents?.find(agent => agent.threadId === thread) };
+}
+
 export function waitingRows({ threads, decisions = [], contactWaiting, waitingJobs = [], integrationActions = [], integrationSignIns = [], contact }, selected = new Set()) {
   const rows = threads.filter(row => row.waiting);
   if (contactWaiting) rows.push({ tet: true, title: "Tet", waiting: true });

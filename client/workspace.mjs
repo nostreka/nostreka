@@ -22,7 +22,7 @@ import { follow } from "./thread.mjs";
 import { controlCommand } from "./background-commands.mjs";
 import { goalControls, threadCommands } from "./thread-status.mjs";
 import { matchMediaTab, openDevice } from "./thread-tabs.mjs";
-import { browserRequest, closeRemoteTab, keptSignIns, pageHolders, remoteViewer, reopenRemoteTab } from "./browser-service.mjs";
+import { browserRequest, closeRemoteTab, keptSignIns, pageHolders, remoteTabCatalog, remoteViewer, reopenRemoteTab } from "./browser-service.mjs";
 import { mediaSession } from "./thread-media.mjs";
 import { excerpt, searchQuery, searchThreads, threadsFirst } from "./search.mjs";
 import { AUTO_TIERS, availableMode, draftPermissions, modeChoice, picker } from "./models.mjs";
@@ -119,11 +119,12 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     return browserHosts.get(id);
   }
   const signInActions = { browserSignIns: "signIns", browserSignOut: "signOut", browserSignOutAll: "signOutAll", browserKeepSignIns: "keepSignIns" };
-  // Native Fleet settings only. This never goes through a conversation's call API.
+  // Native owner controls only. This never goes through a conversation's call API.
   async function browserAdmin(method, { host, routeId, tab, worker, generation, tabSet, liveTabs, site, keep }) {
     const service = browserHosts.get(host);
     if (!service || service.route.id !== routeId || service.info.scope !== "owner")
       fail(403, "Browser access unavailable.");
+    if (method === "browserCatalog") return remoteTabCatalog(service);
     const request = body => browserRequest(service, body);
     const action = signInActions[method];
     if (action) return keptSignIns(service, action, { site, keep });

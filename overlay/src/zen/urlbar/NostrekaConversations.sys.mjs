@@ -5,6 +5,8 @@ import { matchesShortcut, shortcutTooltip } from "./NostrekaShortcuts.sys.mjs";
 import { polish as pl, t } from "./NostrekaLanguage.sys.mjs";
 
 const icons = {
+  globe: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2c-6 6-6 14 0 20 6-6 6-14 0-20Z",
+  refresh: "M20 5v6h-6m6 0a8 8 0 1 0-1.6 6",
   clear: "M4 20h16M7 16l9-12 4 3-9 12c-2 1-5 1-7-1 1-1 2-1 3-2Z",
   disclosure: "m9 6 6 6-6 6",
   finished: "m5 12 4 4L19 6",
@@ -203,7 +205,7 @@ export function showUndo(win, undo) {
 }
 
 
-export function installConversations(win, { locale, parentOf, expand, canClearThread, clearThread, hasHome, openSpaces, openSpace, space, shortcutSpace, spaces, groupSpaces, spaceOfTab, moveTabToSpace, selectedSpaceMode, syncTooltip, entries, sources, selected: selectedView, waitingRows, decide, wake, search, similar, create, stop, onError }) {
+export function installConversations(win, { locale, remoteTabs, parentOf, expand, canClearThread, clearThread, hasHome, openSpaces, openSpace, space, shortcutSpace, spaces, groupSpaces, spaceOfTab, moveTabToSpace, selectedSpaceMode, syncTooltip, entries, sources, selected: selectedView, waitingRows, decide, wake, search, similar, create, stop, onError }) {
   const doc = win.document;
   const workspaces = win.gZenWorkspaces;
   const area = doc.getElementById("zen-tabbox-wrapper");
@@ -316,6 +318,88 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
   });
   const tabbar = element("div", "nostreka-tabbar", element("span", "", pl ? "Karty" : "Tabs"), clearPages, newTab);
   for (const type of ["mousedown", "click", "dblclick"]) tabbar.addEventListener(type, e => e.stopPropagation());
+
+  const remoteToggle = button("remote-toggle", "globe", t("Remote tabs", "Zdalne karty"), () => {
+    remoteList.hidden = !remoteList.hidden;
+    reloadRemote();
+  }, true);
+  remoteToggle.setAttribute("aria-expanded", "false");
+  const remoteCount = element("span", "remote-count");
+  remoteToggle.append(remoteCount, icon("disclosure"));
+  const remoteReload = button("remote-reload", "refresh", t("Refresh remote tabs", "Odśwież zdalne karty"), reloadRemote);
+  const remoteList = element("div", "remote-list");
+  remoteList.hidden = remoteReload.hidden = true;
+  const remoteBox = element("div", "", element("div", "remote-bar", remoteToggle, remoteReload), remoteList);
+  remoteBox.id = "nostreka-remote-tabs";
+  for (const type of ["mousedown", "click", "dblclick"]) remoteBox.addEventListener(type, e => e.stopPropagation());
+  let routeIds, request = 0, remotePages = [], notice = "", rendered;
+  function updateRemote() {
+    const routes = remoteTabs?.routes() ?? [];
+    const key = JSON.stringify(routes.map(route => route.id));
+    remoteBox.hidden = !remoteTabs || (!routes.length && !remoteTabs.connected());
+    if (key !== routeIds) {
+      routeIds = key;
+      if (remoteBox.hidden) remoteList.hidden = true;
+      return reloadRemote();
+    }
+    if (!remoteList.hidden) renderRemote();
+  }
+  async function reloadRemote() {
+    const current = ++request;
+    remotePages = [];
+    remoteCount.textContent = "";
+    remoteReload.hidden = remoteList.hidden;
+    remoteToggle.setAttribute("aria-expanded", String(!remoteList.hidden));
+    rendered = null;
+    remoteList.replaceChildren();
+    if (remoteList.hidden) return;
+    const routes = remoteTabs.routes();
+    if (!routes.length) {
+      notice = t("No Browser access. Check Fleet in Settings.", "Brak dostępu do przeglądarki. Sprawdź Fleet w ustawieniach.");
+      return renderRemote();
+    }
+    notice = t("Loading…", "Wczytywanie…");
+    renderRemote();
+    const results = await Promise.allSettled(routes.map(remoteTabs.load));
+    if (current !== request || win.closed) return;
+    remotePages = results.flatMap(result => result.status === "fulfilled" ? result.value : []).sort((a, b) => a.idle - b.idle);
+    const failed = results.some(result => result.status === "rejected");
+    notice = failed ? (remotePages.length ? t("Some browsers unavailable", "Część przeglądarek jest niedostępna") :
+      t("Browser unavailable", "Przeglądarka niedostępna")) :
+      remotePages.length ? "" : t("No open remote tabs", "Brak otwartych zdalnych kart");
+    if (remotePages.length || !failed) remoteCount.textContent = String(remotePages.length);
+    renderRemote();
+  }
+  function renderRemote() {
+    const rows = remotePages.map(remoteTabs.describe);
+    const key = JSON.stringify([rows, notice]);
+    if (rendered === key) return;
+    rendered = key;
+    const nodes = rows.map(({ title, detail, disabled, locked }, i) => {
+      const page = remotePages[i], current = request;
+      const row = button("remote-page", locked ? "lock" : "globe", title + " · " + detail, async () => {
+        if (row.disabled || current !== request) return;
+        row.disabled = true;
+        try { await remoteTabs.open(page); }
+        catch {
+          if (current !== request) return;
+          notice = t("Tab unavailable. Refresh the list.", "Karta niedostępna. Odśwież listę.");
+          renderRemote();
+        } finally { row.disabled = disabled; }
+      });
+      row.disabled = disabled;
+      row.append(element("span", "", element("span", "", title), element("small", "", detail)));
+      return row;
+    });
+    if (notice) {
+      const message = element("div", "remote-notice", notice);
+      message.setAttribute("role", "status");
+      nodes.push(message);
+    }
+    remoteList.replaceChildren(...nodes);
+  }
+  updateRemote();
+  win.addEventListener("NostrekaFilesChanged", updateRemote);
 
   const jumpNote = element("div");
   jumpNote.id = "nostreka-jump-note";
@@ -459,7 +543,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
       slots.push({ kind: "row", row: r });
       rowMeta.set(r, { hidden: false });
     }
-    let order = -2 - slots.length; // Leave room for Tabs and the optional top New Tab button.
+    let order = -3 - slots.length; // Leave room for Remote tabs, Tabs and New Tab.
     let changed = false;
     const desiredBoxChildren = [];
     for (const slot of slots) {
@@ -693,6 +777,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     if (strip) {
       strip.before(door);
       strip.after(groupsBox);
+      groupsBox.after(remoteBox);
       observer.observe(doc.documentElement, { attributeFilter: ["zen-sidebar-expanded"] });
       folders.observe(workspaces.pinnedTabsContainer, { subtree: true, childList: true });
       countFolders();
@@ -707,6 +792,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     } else {
       door.remove();
       groupsBox.remove();
+      remoteBox.remove();
     }
     layout();
     for (const tab of strip?.querySelectorAll(".tabbrowser-tab[nostreka-thread]") || []) expand(tab);
@@ -1201,6 +1287,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
   }, true);
   win.addEventListener("TabSelect", () => hide(false));
   win.addEventListener("unload", () => {
+    request++;
     endDrag();
     observer.disconnect();
     folders.disconnect();

@@ -3,7 +3,7 @@ import { device, leaveDevice } from "./device.js";
 import { browserSlot, defaultHost, forgetDevice, saveDefaultHost, saveDevice, signInSlot } from "./profile.js";
 import { connectRoute, readHosts, reconcileHandoffs, storageRoute } from "./transport.mjs";
 import { attachControl } from "./control.mjs";
-import { binaryExchange, excludesPersonalGuidance, guidanceSpace, dictationHosts, portalNavigation, searchResults, storageExchange } from "./exchange.js";
+import { binaryExchange, excludesPersonalGuidance, guidanceSpace, dictationHosts, portalNavigation, remoteTabPlace, searchResults, storageExchange } from "./exchange.js";
 import { guidanceSession } from "./channel.mjs";
 import { button, date, t } from "./ui.js";
 
@@ -1673,15 +1673,30 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (status !== 200) throw failure(status, data.error);
     return data.value;
   }
+  const browserNames = () => [...browsers.keys()].map(id => ({ id, name: "Browser " + id.slice(0, 8) }));
   // An older Connect gives no web page access, so there is nothing to offer.
   const signIns = () => browserSessions === 1 ? {
-    browsers: [...browsers.keys()].map(id => ({ id, name: "Browser " + id.slice(0, 8) })),
+    browsers: browserNames(),
     async call(id, action, target) {
       const route = await browserRoute(id);
       return browser.signIns(route, action, target);
     },
   } : undefined;
-  return { start, post, wake, target, browserAccess, signIns, leave, lockLabel, unavailable, lead, navigation, hostLoad, guidance, computers,
+  const remoteTabs = () => browserSessions === 1 ? {
+    browsers: browserNames(),
+    async list(id) {
+      const route = await browserRoute(id, signal);
+      const tabs = await browser.catalog(route);
+      // Access can end while Browser answers.
+      if (browsers.get(id)?.id !== route.id) throw Object.assign(failure(403, "No Browser access."), { code: "browser-access" });
+      return tabs;
+    },
+    places(tabs) {
+      const nav = navigation();
+      return tabs.map(tab => remoteTabPlace(tab, grants("host"), grants("tet"), nav));
+    },
+  } : undefined;
+  return { start, post, wake, target, browserAccess, signIns, remoteTabs, leave, lockLabel, unavailable, lead, navigation, hostLoad, guidance, computers,
     replyHost, homeGrant: () => grants("tet")[0]?.route.grant, spaceOf: archive => historyRow(archive)?.spaceId,
     defaultHost: () => defaultHost(client.id, trusted),
     saveDefaultHost: environmentId => saveDefaultHost(client.id, trusted, environmentId),

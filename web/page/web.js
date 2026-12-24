@@ -3,7 +3,7 @@ import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
 import { freshNotices, groupOpenThreads, isWorkingMoveError, jobKey, jobRequest, moveReviewLines, noticeDefault, noticeKinds, noticeText, pageNeed, pageRequestOf, sees, spaceActivity, spaceFoldSummary, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
 import { jobPages, normalize, searchTerms, waitingRows } from "./exchange.js";
-import { button, confirm, dialog, el, icon, locale, noConfirmation, notSent, openSpaceButton, report, reset, t, tool } from "./ui.js";
+import { button, confirm, dialog, el, flash, icon, locale, noBrowserAccess, noConfirmation, notSent, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
 const query = new URLSearchParams(location.search);
 const callback = query.has("state") && (query.has("code") || query.has("error"));
@@ -17,6 +17,16 @@ if (callback) {
 }
 
 const get = id => document.getElementById(id);
+const remoteTabsLabel = t("Remote tabs", "Zdalne karty");
+const tabsPage = el("section");
+tabsPage.id = "remote-tabs";
+tabsPage.ariaLabel = remoteTabsLabel;
+tabsPage.tabIndex = -1;
+tabsPage.hidden = true;
+document.querySelector("main").after(tabsPage);
+// What each Browser last said, only while the list is open.
+const tabLists = new Map();
+let tabsRead = 0, tabChoice = 0, tabsSignature;
 const narrow = matchMedia("(width < 670px)");
 const threads = t("Threads", "Wątki");
 const compose = t("New thread", "Nowy wątek");
@@ -117,6 +127,7 @@ function resetView() {
   if (portal && view && drafts.has(view.draft)) publish({ type: "flushDraft" });
   view?.controller.abort();
   view = nav = current = null;
+  closeTabs();
   selectedSpaces.clear();
   selectedActions.clear();
   clearTimeout(expiryTimer);
@@ -339,7 +350,7 @@ function browse(show) {
     clearSearch();
     if (nav && current) recent();
   }
-  document.querySelector("main").inert = drawer;
+  document.querySelector("main").inert = tabsPage.inert = drawer;
   get("shortcuts").inert = drawer && narrow.matches;
   if (show) {
     compact(false);
@@ -598,6 +609,128 @@ function recent() {
       !nav.environments.length && !offline.length ? executorHelp() : t("No threads yet.", "Brak wątków.");
     list.append(el("p", "muted", note + (!loading && offline.length ? " Offline: " + offline.join(", ") + "." : "")));
   }
+}
+
+function showTabs() {
+  browse(false);
+  tabsPage.hidden = false;
+  get("desk").classList.add("remote-tabs");
+  refreshSelection();
+  tabsPage.focus();
+  return readTabs();
+}
+
+function closeTabs() {
+  if (tabsPage.hidden) return;
+  tabsPage.hidden = true;
+  get("desk").classList.remove("remote-tabs");
+  ++tabChoice;
+  ++tabsRead;
+  tabLists.clear();
+  tabsSignature = undefined;
+  tabsPage.replaceChildren();
+  if (nav && current) refreshSelection();
+}
+
+async function listTabs(source, id) {
+  try { return { tabs: await source.list(id) }; }
+  catch (error) { return { problem: error.code === "browser-access" ? noBrowserAccess : t("Browser is unavailable.", "Usługa Browser jest niedostępna.") }; }
+}
+
+async function readTabs() {
+  const source = portal?.remoteTabs();
+  if (tabsPage.hidden) return;
+  ++tabChoice;
+  const read = ++tabsRead;
+  renderTabs();
+  await Promise.all(source?.browsers.map(async ({ id }) => {
+    const list = await listTabs(source, id);
+    if (read !== tabsRead) return;
+    tabLists.set(id, list);
+    renderTabs();
+  }) ?? []);
+}
+
+const remoteTabKey = ({ environmentId, remote: { browser, worker, peer, thread, tab } }) =>
+  JSON.stringify([environmentId, browser, worker, peer, thread, tab]);
+
+// Browser confirms that the tab is still there before the thread opens. Another tab never stands in for it.
+async function openRemoteTab(id, tab) {
+  const choice = ++tabChoice, source = portal.remoteTabs(), started = generation;
+  const list = source && await listTabs(source, id);
+  if (!list || tabsPage.hidden || choice !== tabChoice || started !== generation) return;
+  tabLists.set(id, list);
+  renderTabs();
+  if (list.problem) return;
+  const live = list.tabs.find(row => remoteTabKey(row) === remoteTabKey(tab));
+  if (!live) return flash(t("This tab is no longer open.", "Ta karta nie jest już otwarta."));
+  const [{ row, reason }] = source.places([live]);
+  // The list now says why it can't open.
+  if (!reason) return open(rowRoute(row), { showTab: live.remote });
+}
+
+const tabReasons = {
+  tet: t("Available when Tet is online.", "Dostępna, gdy Tet będzie online."),
+  access: t("This device has no access to the computer with its thread.", "To urządzenie nie ma dostępu do komputera z jej wątkiem."),
+  offline: t("The computer hosting this thread is offline.", "Komputer obsługujący wątek jest offline."),
+  loading: t("Connecting to the computer with its thread…", "Łączenie z komputerem z jej wątkiem…"),
+  thread: t("Its thread isn’t available here.", "Jej wątek nie jest tu dostępny."),
+  closed: t("The thread is finished or archived.", "Wątek jest zakończony lub w archiwum."),
+};
+const tabControllers = {
+  agent: t("Agent has control", "Steruje agent"),
+  you: t("You have control", "Ty sterujesz"),
+  "another-viewer": t("Another device has control", "Steruje inne urządzenie"),
+};
+
+function remoteTabRow(browser, tab, { row, space, agent, concealed, reason }) {
+  const { title, origin, controller, edited, idle } = tab, secret = concealed || tab.private;
+  const site = !secret && origin && new URL(origin).host;
+  const name = secret ? t("Private tab", "Prywatna karta") : title || site || t("Untitled", "Bez tytułu");
+  const thread = concealed ? row && t("Private thread", "Prywatny wątek") :
+    row && [row.title || t("Untitled", "Bez tytułu"), agent?.title].filter(Boolean).join(" › ");
+  const where = [site !== name && site, thread, !concealed && nav.spaces.length > 1 && space?.name].filter(Boolean).join(" · ");
+  const state = [tabControllers[controller], !secret && edited && t("Unsaved changes", "Niezapisane zmiany"),
+    idle >= 60 && age(Date.now() - idle * 1000)].filter(Boolean).join(" · ");
+  const body = [el("strong", "truncate", el("bdi", "", name)), where && el("small", "truncate", where), el("small", "", state),
+    reason && el("small", "warning", tabReasons[reason])];
+  const node = reason ? el("div", "remote-tab", ...body) :
+    button(el("span", "remote-tab", ...body), () => openRemoteTab(browser, tab));
+  node.dataset.tab = remoteTabKey(tab);
+  return el("li", "", node);
+}
+
+function renderTabs() {
+  if (tabsPage.hidden) return;
+  const source = portal?.remoteTabs();
+  if (!source) return closeTabs();
+  const { browsers } = source;
+  // A withdrawn Browser takes its tabs along.
+  for (const id of tabLists.keys()) if (!browsers.some(browser => browser.id === id)) tabLists.delete(id);
+  const groups = browsers.map(({ id, name }) => {
+    const { tabs, problem } = tabLists.get(id) ?? {};
+    const sorted = tabs?.toSorted((a, b) => a.idle - b.idle);
+    return { id, name, problem, tabs: sorted, places: sorted && source.places(sorted) };
+  });
+  // Threads change all the time. Draw again only for what the list shows, so a click never loses its button.
+  const signature = JSON.stringify([nav?.spaces.length, groups.map(({ places, ...group }) => [group, places?.map(({ row, space, agent, concealed, reason }) =>
+    [!!row, row?.title, space?.name, agent?.title, concealed, reason])])]);
+  if (signature === tabsSignature) return;
+  tabsSignature = signature;
+  const focused = tabsPage.contains(document.activeElement) && document.activeElement.dataset.tab;
+  const { scrollTop = 0 } = tabsPage.querySelector(".scroll") ?? {};
+  const status = text => Object.assign(el("p", "muted", text), { role: "status" });
+  const content = !browsers.length ? [status(noBrowserAccess)] : groups.every(({ tabs }) => tabs && !tabs.length) ?
+    [status(t("No remote tabs are open.", "Nie ma otwartych zdalnych kart."))] :
+    groups.map(({ id, name, problem, tabs, places }) => el("section", "", browsers.length > 1 && el("h2", "", name),
+      problem ? el("div", "row wrap", status(problem), button(t("Try again", "Spróbuj ponownie"), readTabs, "secondary")) :
+        !tabs ? status(t("Loading…", "Wczytywanie…")) : !tabs.length ? status(t("No open tabs.", "Brak otwartych kart.")) :
+          el("ul", "", ...tabs.map((tab, i) => remoteTabRow(id, tab, places[i])))));
+  if (!tabsPage.firstChild) tabsPage.append(el("header", "row top", el("h1", "grow", remoteTabsLabel),
+    tool(t("Refresh", "Odśwież"), "refresh", readTabs), tool(t("Close", "Zamknij"), "close", closeTabs)), el("div", "scroll", el("div", "column")));
+  tabsPage.querySelector(".column").replaceChildren(...content);
+  tabsPage.querySelector(".scroll").scrollTop = scrollTop;
+  if (focused) (tabsPage.querySelector(`button[data-tab="${CSS.escape(focused)}"]`) ?? tabsPage).focus({ preventScroll: true });
 }
 
 function rowRoute({ environmentId, threadId, originRef, spaceId }) {
@@ -1137,7 +1270,7 @@ function announce(data) {
   }
   const choices = noticeChoices();
   for (const { id, kind, route } of freshNotices(rows, seenNotices, pageOpened)) {
-    if (document.hasFocus() && (route.mode ? current.mode === "tet" :
+    if (document.hasFocus() && tabsPage.hidden && (route.mode ? current.mode === "tet" :
         current.threadId === route.threadId && current.environmentId === route.environmentId)) {
       noticeTabs.postMessage(id);
       continue;
@@ -1265,10 +1398,12 @@ function expressTet() {
 
 function refreshSelection() {
   recent();
+  renderTabs();
   expressTet();
   const working = nav.threads.filter(t => t.running && !t.waiting).length;
   const actions = get("shortcuts");
-  const shortcuts = JSON.stringify([current.mode, nav.home, nav.unread, working]);
+  const remote = !!portal?.remoteTabs(), mode = tabsPage.hidden && current.mode;
+  const shortcuts = JSON.stringify([current.mode, mode, remote, nav.home, nav.unread, working]);
   if (shortcutSignature === shortcuts && actions.childElementCount) return;
   shortcutSignature = shortcuts;
   actions.replaceChildren();
@@ -1277,10 +1412,11 @@ function refreshSelection() {
     contact.title = "Tet";
     contact.prepend(tetFace);
     if (nav.unread) contact.append(el("span", "badge", nav.unread));
-    if (current.mode === "tet") contact.ariaCurrent = "page";
+    if (mode === "tet") contact.ariaCurrent = "page";
     actions.append(contact);
   }
   const list = button(threads, () => {
+    if (!narrow.matches && !tabsPage.hidden && current.mode === "thread") return closeTabs();
     if (!narrow.matches && current.mode === "tet" && lastThread && nav.threads.some(row =>
       row.environmentId === lastThread.environmentId && row.threadId === lastThread.threadId)) {
       return open({ ...lastThread });
@@ -1289,12 +1425,18 @@ function refreshSelection() {
   }, "", "terminal");
   list.title = threads;
   if (working) list.append(el("span", "badge", working));
-  if (current.mode === "thread") list.ariaCurrent = "page";
+  if (mode === "thread") list.ariaCurrent = "page";
   actions.append(list);
+  if (remote) {
+    const tabs = button(remoteTabsLabel, showTabs, "", "globe");
+    tabs.title = remoteTabsLabel;
+    if (!tabsPage.hidden) tabs.ariaCurrent = "page";
+    actions.append(tabs);
+  }
   if (nav.home) {
     const library = button("Spaces", () => open({ mode: "spaces", section: "spaces" }), "", "spaces");
     library.title = "Spaces";
-    if (current.mode === "spaces" || current.mode === "space") library.ariaCurrent = "page";
+    if (mode === "spaces" || mode === "space") library.ariaCurrent = "page";
     actions.append(library);
   }
 }
@@ -1547,6 +1689,7 @@ function manageGuidance(active, grant) {
 }
 
 function update(data, opening) {
+  if (opening) closeTabs();
   view.after = data.version;
   view.seen = data.revision;
   if (data.state) {
@@ -1555,7 +1698,7 @@ function update(data, opening) {
     current = guidanceState({ ...data.state, ...withArchive(view.archive?.state, data.state), platform: "web", unconfirmed: view.pending?.unconfirmed, multipleHosts: environments?.length > 1,
       backToTet: view.fromTet && !data.state.parentThreadId,
       ...(portal && data.state.mode === "tet" && { dictation: portal.dictates() }),
-      ...(portal && { computerSettings: true, browserAccess: portal.browserAccess(), helper: threadHelper(data.navigation || nav, data.state),
+      ...(portal && { computerSettings: true, browserAccess: portal.browserAccess(), showTab: view.showTab, helper: threadHelper(data.navigation || nav, data.state),
         spaceMove: threadSpaceMove(data.navigation || nav, data.state),
         guidanceAccess: opening ? undefined : current?.guidanceAccess }),
       draftHosts: data.state.mode === "thread" && !data.state.threadId && !view.route.originRef && !view.pending ? environments : undefined });
@@ -1598,7 +1741,7 @@ function modes(environmentId) {
     autoTiers: JSON.parse(localStorage.getItem(autoTiersKey(environmentId)) || "{}") };
 }
 
-async function open({ follow, show, ...route }, { reconnect = false, background = reconnect, runtimeMode } = {}) {
+async function open({ follow, show, ...route }, { reconnect = false, background = reconnect, runtimeMode, showTab } = {}) {
   const choice = ++generation;
   opening.hidden = true;
   if (portal && !route.mode && !route.environmentId && !route.threadId && !route.originRef) {
@@ -1699,6 +1842,7 @@ async function open({ follow, show, ...route }, { reconnect = false, background 
     !m.added && !m.adopted && m.thread?.environmentId === route.environmentId && m.thread?.threadId === rootThreadId) :
     last?.fromTet && current.environmentId === route.environmentId && (current.parentThreadId || current.threadId) === rootThreadId);
   view = { route, id: value.id, controller: new AbortController(), draft: draftKey(route), choice: saved.choice, runtimeMode,
+    showTab: reconnect ? last?.showTab : showTab,
     fromTet, sealed, repeats: imported || route.mode === "space",
     binary: value.binary === true, checkpoint: value.checkpoint === true || route.mode === "space", archive };
   if (view.checkpoint) view.pending = JSON.parse(sessionStorage.getItem(sendKey(view)) || "null");
@@ -2364,6 +2508,13 @@ window.addEventListener("keydown", event => {
     }
   }
 });
+tabsPage.addEventListener("keydown", event => {
+  if (event.key !== "Escape" || event.isComposing) return;
+  // The conversation behind the list has its own Escape.
+  event.preventDefault();
+  closeTabs();
+});
+document.addEventListener("visibilitychange", () => { if (!document.hidden) void readTabs(); });
 window.addEventListener("hashchange", () => {
   if (!view) return;
   const route = spaceRoute();
@@ -2389,6 +2540,8 @@ if (callback) {
       if (!current) return;
       current = { ...current, browserAccess: portal.browserAccess() };
       if (opened) publish({ type: "state", state: current });
+      refreshSelection();
+      void readTabs();
     },
     pause() { sessionStorage.removeItem(slot + ".route"); },
     forget(grant) {

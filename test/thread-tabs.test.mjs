@@ -40,7 +40,7 @@ function sidebar(restored = new Promise(() => {})) {
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, forget, viewFor, mark, tabSpaceId, topLevelSpaces, moveTabToSpace, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
     " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, canStopOnSettle, canClearThread, clearThread, closeSettled, showWork, refreshWork, tetView, persist, sessions," +
     " handle, bound, page, release, threadTabDescriptor, decorateState, receive, openNotice, openWaitingThread, listen(next) { bridge = next; }," +
-    " sharedReference, sharedDestination, bindReference, canAutoOpenThread })", context);
+    " sharedReference, sharedDestination, bindReference, canAutoOpenThread, remoteTabsFor })", context);
   const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
     callbacks: { ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
     loaded: true, usingConnect: false, verified: null, selectedHome: null, broker() {} };
@@ -93,6 +93,48 @@ function sidebar(restored = new Promise(() => {})) {
     projects: [...owner.projects.values()], threads: [...owner.threads.values()] });
   return { api, owner, catalog, context, key, ref, parent, child, add, layout, parentOf, toggle, restart, event, connectRoutes, node };
 }
+
+test("the sidebar opens just the named subagent page and rejects an old worker or missing route", async () => {
+  const { api, context, owner, parent, catalog } = sidebar();
+  const tabs = api.remoteTabsFor(parent.ownerDocument.defaultView);
+  const remote = { browser: "firefox", worker: "boot", peer: "computer", thread: "child", tab: "page" };
+  const page = { remote, environmentId: "host", title: "Timetable", controller: "agent" };
+  const item = { kind: "preview", tabId: "page", remoteBrowser: remote };
+  const thread = owner.threads.get("parent");
+  thread.tabs = [{ kind: "preview", tabId: "local" }, item];
+  const route = { id: "owner", service: "browser", device: "me", host: "firefox" };
+  let live = page;
+  Object.assign(context.sync, { services: [route, { ...route, device: "other" }, { ...route, pending: true }],
+    fleet: { recipient: "me" }, async browserAdmin(fleet, host, action) {
+      assert.equal(host, "firefox");
+      assert.equal(action, "catalog");
+      return [live];
+    } });
+  assert.equal(tabs.routes().length, 1);
+  assert.equal(tabs.describe(page).title, "Timetable");
+  assert.match(tabs.describe(page).detail, /Work/);
+  catalog.spaces[0].visibleToOthers = false;
+  assert.equal(tabs.describe(page).locked, true);
+  assert.doesNotMatch(JSON.stringify(tabs.describe(page)), /Timetable|Work/);
+  catalog.spaces[0].visibleToOthers = true;
+  assert.doesNotMatch(JSON.stringify(tabs.describe({ ...page, private: true })), /Timetable|Work/);
+  const opened = [];
+  context.openThreadTab = (entry, { tab }) => opened.push([entry.tab, tab]);
+  await tabs.open(page);
+  assert.equal(opened[0][0], parent);
+  assert.equal(opened[0][1], item);
+  live = { ...page, remote: { ...remote, worker: "replacement" } };
+  await assert.rejects(tabs.open(page), /unavailable/);
+  live = page;
+  item.remoteBrowserState = "expired";
+  await assert.rejects(tabs.open(page), /unavailable/);
+  owner.ready = false;
+  assert.equal(tabs.describe(page).disabled, true);
+  assert.match(tabs.describe(page).detail, /offline/);
+  context.sync.services = [];
+  await assert.rejects(tabs.open(page), /unavailable/);
+  assert.equal(opened.length, 1);
+});
 
 // A work-host reconnect must not cover an attached Browser page or grant its descriptor to a restored tab.
 test("native Browser page remains usable while the work host reconnects", async () => {

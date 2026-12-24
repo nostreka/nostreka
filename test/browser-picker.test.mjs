@@ -52,7 +52,7 @@ function picker(history = []) {
     sources: () => ({ loading: false, offline: ["Hlidskjalf"] }),
     entries: scope => api.conversationRows(win, scope), onError: assert.fail });
   const access = api.installBrowserAccess(win, pickThread);
-  const input = nodes.find(n => n.type === "search");
+  const input = nodes.find(n => n.className === "sheet-query").children.find(n => n.type === "search");
   const list = nodes.find(n => n.className === "sheet-rows");
   const draft = node(null, "browser");
   draft.isConnected = true;

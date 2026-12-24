@@ -1140,7 +1140,7 @@ test("a page request's notification goes away with it, while Tet's messages stay
   }
   const context = { ...base, Notification, BroadcastChannel: class { postMessage() {} }, setTimeout: (run, ms) => setTimeout(run, ms / 10),
     window: { Notification, focus() {}, localStorage: { getItem: () => '{"on":true}' } }, document: { hasFocus: () => false }, slot: "s", location: { hash: "#space/personal", pathname: "/", search: "" },
-    history: { replaceState(_, __, url) { opened.push(url); } }, view: {}, report() {},
+    history: { replaceState(_, __, url) { opened.push(url); } }, view: {}, alone: false, report() {},
     portal: { lead(route) { led.push({ ...route }); } }, resetView() { context.view = null; },
     async open(route) { opened.push({ ...route }); if (away) throw Object.assign(new Error("Offline"), { status: 503 }); } };
   let away = false;

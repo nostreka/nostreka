@@ -90,6 +90,15 @@ dialog a.devices { display:block; text-align:center; color:var(--ink); text-unde
 #desk:has(.storage-list, .space-row) #landscape { opacity:.24 }
 #desk > .empty:not([hidden]) + main { display:none }
 #desk > .empty { font:inherit; letter-spacing:0 }
+#desk.remote-tabs > main, #desk > .empty:not([hidden]) ~ #remote-tabs { display:none }
+#remote-tabs { display:flex; flex-direction:column; height:100dvh; outline:0 }
+#remote-tabs ul { list-style:none; margin:0; padding:0 }
+#remote-tabs li { border-bottom:1px solid var(--line) }
+#remote-tabs h2 { font-size:14px; margin-bottom:4px }
+#remote-tabs li > button { width:100%; justify-content:start; text-align:start; padding:0; border-radius:0 }
+#remote-tabs li > button:hover:enabled { background:var(--glass) }
+#remote-tabs .remote-tab { display:grid; flex:1; padding:11px 8px }
+#remote-tabs .remote-tab strong { font-size:14px }
 #desk:has(.previewing) :is(#side, #outside) { display:none }
 #desk:has(.previewing) main { grid-column:1 / -1 }
 #side { position:relative; display:flex; flex-direction:column; padding:0 11px 12px; height:100dvh }
@@ -215,7 +224,7 @@ dialog a.devices { display:block; text-align:center; color:var(--ink); text-unde
   #recent .passage { font-size:13px }
   #collapse { display:none }
   #desk { --sidebar:0px; display:flex; flex-direction:column }
-  #desk main { height:auto; flex:1; min-height:0 }
+  #desk main, #remote-tabs { height:auto; flex:1; min-height:0 }
   #side { order:1; flex:none; height:auto; background:var(--paper); border:0; padding:4px 4px max(4px,env(safe-area-inset-bottom)); border-top:1px solid var(--line) }
   #shortcuts { flex-direction:row; gap:1px }
   #shortcuts button { flex:1; flex-direction:column; justify-content:center; text-align:center; font-size:clamp(9px,2.7vw,11px); padding:0; gap:4px; height:54px }
@@ -315,6 +324,6 @@ dialog a.devices { display:block; text-align:center; color:var(--ink); text-unde
   #desk.browse #collapse { display:none }
 }
 @media (830px <= width < 1086px) {
-  #desk:not(.browse):has(> main > .conversation > .conversation-body > .pro-panel) { grid-template-columns:minmax(0,1fr) }
-  #desk:not(.browse):has(> main > .conversation > .conversation-body > .pro-panel) #side { display:none }
+  #desk:not(.browse, .remote-tabs):has(> main > .conversation > .conversation-body > .pro-panel) { grid-template-columns:minmax(0,1fr) }
+  #desk:not(.browse, .remote-tabs):has(> main > .conversation > .conversation-body > .pro-panel) #side { display:none }
 }

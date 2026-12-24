@@ -637,6 +637,27 @@ function Conversation({ ref, state }) {
     return () => clearTimeout(timer);
   }, [wanted, state]);
 
+  // The person chose this exact page from the web's list of remote tabs. The thread can list it a moment after it opens.
+  const [chosen, setChosen] = useState(null);
+  useEffect(() => {
+    if (state.showTab) setChosen({ key: keyOf({ remoteBrowser: state.showTab }), until: Date.now() + 8000 });
+  }, [state.showTab]);
+  useEffect(() => {
+    if (!chosen || offline || state.loading) return;
+    const tab = state.threadTabs?.find(tab => tab.kind === "preview" && tab.remoteBrowserState !== "expired" &&
+      tab.tabId === tab.remoteBrowser?.tab && keyOf(tab) === chosen.key);
+    if (tab) {
+      setChosen(null);
+      openTab(tab);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setChosen(null);
+      flash(t("This tab can’t be opened here. It may be closed.", "Nie można tu otworzyć tej karty. Mogła zostać zamknięta."));
+    }, Math.max(0, chosen.until - Date.now()));
+    return () => clearTimeout(timer);
+  }, [chosen, state]);
+
   const drop = makeWorkspaceFileDropHandlers({
     setDragActive: active => setDrag(active && !readOnly && !offline),
     addFiles: files => composer.current?.add(files),

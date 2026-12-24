@@ -8,6 +8,7 @@ import {
   isOver,
   NO_PAGES,
   placeOf,
+  requestOf,
   returnedPage,
   step,
   tabKey,
@@ -28,14 +29,16 @@ const pageOf = (hidden, on = remote) => ({
   private: hidden,
 });
 
-// Two requests of a thread for one tab, the second one newer.
+// Requests of a thread for one tab, each newer than the one before it.
 const at = (minute) => new Date(Date.UTC(2026, 11, 24, 1, minute)).toISOString();
 const A = askedInThread("A", at(1), pageOf(false), "Fill in the name");
 const B = askedInThread("B", at(2), pageOf(true), "Enter the code");
+const C = askedInThread("C", at(3), pageOf(false), "Pick a date");
 // What Tet's home sends for a helper: the card has its own ID, and Seszat only knows `requestId`.
 const card = (id, requestId, hidden = false) => ({
   id,
-  ...(requestId && { requestId, requestedAt: at(requestId === "A" ? 1 : 2) }),
+  requestId,
+  requestedAt: at(requestId === "A" ? 1 : 2),
   page: pageOf(hidden),
   questions: [{ id: "takeover", question: "Go on here" }],
 });
@@ -47,7 +50,7 @@ const onAgain = (asked) => ({ ...asked, page: pageOf(asked.page.private, reopene
 const follow = (asked) => ({ type: "follow", environmentId, asked });
 const thread = (...asked) => ({ type: "thread", asked });
 const cards = (...asked) => ({ type: "listed", source: "helpers", asked });
-/** What the thread itself says about requests that do not wait any more. */
+/** What the thread itself says about requests that do not wait any more. That is final. */
 const ended = (...requests) => ({ type: "ended", requests });
 const viewed = { type: "viewed", tab: { environmentId, remote } };
 /** What Browser's record says. `returned` names the request that the last hand-back answered. */
@@ -300,16 +303,93 @@ const replacing = [
     shows: { request: "B" },
   },
   {
-    name: "of two requests made at the same time, the ID decides in any order",
-    events: [thread({ ...B, at: A.at }), thread(A), viewed, you(4)],
+    name: "a hidden Space takes nothing from a request that its thread names",
+    events: [
+      cards(onCard(card("c2", "B", true))),
+      thread(B),
+      cards(),
+      follow(onCard(card("c2", "B", true))),
+      viewed,
+      agent(4),
+    ],
+    does: ["take private 4"],
+    shows: { request: "B" },
+  },
+  {
+    name: "what only a list knew is not offered while the list leaves it out",
+    events: [cards(onCard(card("c2", "B", true))), cards(), viewed, you(4)],
+    does: [],
+    shows: { request: null, mine: true },
+  },
+  {
+    name: "and is back once it is listed again",
+    events: [
+      cards(onCard(card("c2", "B", true))),
+      cards(),
+      viewed,
+      you(4),
+      cards(onCard(card("c2", "B", true))),
+    ],
     does: [],
     shows: { request: "B", exposed: true },
   },
   {
-    name: "a card that leaves its list is over, also for the thread",
-    events: [cards(onCard(card("c1", "A"))), cards(), thread(A), viewed, you(4)],
+    name: "a request that the person has taken stays when the list leaves it out",
+    events: [
+      cards(onCard(card("c2", "B", true))),
+      follow(onCard(card("c2", "B", true))),
+      viewed,
+      agent(4),
+      replied(1, true),
+      you(5, true),
+      cards(),
+      ...handBack("B", 5, 2),
+    ],
+    does: ["take private 4", "settle", "release 5 for B"],
+    answers: { B: "answered" },
+  },
+  {
+    name: "until its thread ends it",
+    events: [
+      follow(onCard(card("c2", "B", true))),
+      viewed,
+      you(5, true),
+      cards(),
+      ended("B"),
+      cards(onCard(card("c2", "B", true))),
+    ],
     does: [],
     shows: { request: null, mine: true },
+  },
+  {
+    name: "an end counts also for a request that is learned later",
+    events: [
+      ended("B"),
+      cards(onCard(card("c2", "B", true))),
+      follow(onCard(card("c2", "B", true))),
+      viewed,
+      agent(4),
+    ],
+    does: [],
+    shows: { request: null },
+  },
+  {
+    name: "and for what is older on the tab",
+    events: [ended("B"), thread(B), thread(A), viewed, you(4)],
+    does: [],
+    shows: { request: null, mine: true },
+  },
+  {
+    name: "whatever is older on the tab is over, also if nobody has named it yet",
+    events: [thread(A), thread(B)],
+    does: [],
+    over: ["A"],
+  },
+  {
+    name: "of two requests made at the same time, the ID decides in any order",
+    events: [thread({ ...B, at: A.at }), thread(A), viewed, you(4)],
+    does: [],
+    shows: { request: "B", exposed: true },
   },
   {
     name: "nothing is forgotten after hundreds of other requests",
@@ -329,34 +409,10 @@ const replacing = [
     shows: { request: null },
   },
   {
-    name: "a dated request keeps its place, and an undated private card makes it private",
-    events: [thread(A), follow(onCard(card("c1", undefined, true))), viewed, you(4)],
-    does: [],
-    shows: { request: "A", exposed: true },
-  },
-  {
     name: "a withdrawn request uncovers the page",
     events: [viewed, you(4), thread(B), take("B", 4, true), replied(1, false), ended("B")],
     does: ["take private 4"],
     shows: { request: null, mine: true, exposed: false },
-  },
-  {
-    name: "a card of an older Tet home is never followed by itself",
-    events: [viewed, you(4), cards(onCard(card("c1", undefined, true)))],
-    does: [],
-    shows: { request: null, mine: true },
-  },
-  {
-    name: "two such cards with the same words are two requests",
-    events: [
-      cards(onCard(card("c1", undefined)), onCard(card("c2", undefined, true))),
-      follow(onCard(card("c1", undefined))),
-      viewed,
-      you(4),
-      follow(onCard(card("c2", undefined, true))),
-    ],
-    does: ["take private 4"],
-    shows: { request: "card:c2", exposed: true },
   },
   {
     name: "a card's request makes room when its own list names the next one",
@@ -536,6 +592,103 @@ const handing = [
     shows: { request: "B" },
   },
   {
+    name: "a card without an ID has no page that went back, whatever is unknown about a tab",
+    events: [viewed],
+    does: [],
+    answers: { "": null },
+  },
+  {
+    name: "nor with an older Browser, which names no request either",
+    events: [viewed, older("agent", 4)],
+    does: [],
+    answers: { "": null },
+  },
+  {
+    name: "a request chosen while the page goes back is taken once after that, in its own mode",
+    events: [
+      follow(A),
+      viewed,
+      you(5, true),
+      release("A", 5),
+      settled(1),
+      follow(B),
+      you(5, true),
+      replied(1, true),
+      replied(2, true),
+      you(7, true, { returned: "A" }),
+      agent(8, { returned: "A" }),
+    ],
+    does: ["settle", "release 5 for A", "take private 6"],
+    shows: { request: "B", mine: false },
+    answers: { A: "answered", B: null },
+  },
+  {
+    name: "also when only Browser's record tells that the page went back",
+    events: [
+      follow(A),
+      viewed,
+      you(5),
+      release("A", 5),
+      settled(1),
+      follow(B),
+      agent(6, { returned: "A" }),
+      replied(1, null),
+    ],
+    does: ["settle", "release 5 for A", "take private 6"],
+    shows: { request: "B", pending: "private" },
+  },
+  {
+    name: "if the page does not go back, the person has it for the new request",
+    events: [
+      follow(A),
+      viewed,
+      you(5, true),
+      release("A", 5),
+      settled(1),
+      follow(B),
+      replied(1, false, { kept: true }),
+      agent(6),
+    ],
+    does: ["settle", "release 5 for A", "kept"],
+    shows: { request: "B", mine: false },
+  },
+  {
+    name: "and in shared control it is taken in private, as the new request asks",
+    events: [
+      follow(A),
+      viewed,
+      you(5),
+      release("A", 5),
+      settled(1),
+      follow(B),
+      replied(1, false, { kept: true }),
+      replied(2, true),
+      agent(7),
+    ],
+    does: ["settle", "release 5 for A", "kept", "take private 5"],
+    shows: { request: "B", mine: false },
+  },
+  {
+    name: "lost input keeps the page here, for the new request too",
+    events: [
+      follow(A),
+      viewed,
+      you(5, true),
+      release("A", 5),
+      follow(B),
+      settled(1, false),
+      agent(6),
+    ],
+    does: ["settle", "unsent"],
+    shows: { request: "B", mine: false },
+  },
+  {
+    name: "a request that nobody chose meanwhile is not taken",
+    events: [follow(A), viewed, you(5), release("A", 5), settled(1), thread(B), replied(1, true)],
+    does: ["settle", "release 5 for A"],
+    shows: { request: "B", mine: false, pending: null },
+  },
+  {
     name: "a silent host leaves nothing to confirm, because Browser keeps the note",
     events: [
       follow(A),
@@ -591,18 +744,6 @@ const handing = [
     shows: { answered: null },
     answers: { B: null },
   },
-  {
-    name: "a card of an older Tet home leaves it to the person too",
-    events: [
-      follow(onCard(card("c1", undefined))),
-      viewed,
-      you(5),
-      ...handBack("card:c1", 5, 1),
-      agent(6),
-    ],
-    does: ["settle", "release 5"],
-    answers: { "card:c1": "confirm" },
-  },
 ];
 
 const reopening = [
@@ -615,7 +756,7 @@ const reopening = [
   },
   {
     name: "after the person left, it takes nothing",
-    events: [follow(B), reopen("B"), leave(1), opened(1), agent(1, { tab: AGAIN })],
+    events: [thread(B), follow(B), reopen("B"), leave(1), opened(1), agent(1, { tab: AGAIN })],
     does: ["reopen"],
     tab: AGAIN,
     shows: { request: "B", mine: false },
@@ -726,6 +867,49 @@ const reopening = [
     does: [],
   },
   {
+    name: "a card that still names the old tab leads to where its request waits",
+    events: [thread(onAgain(B)), follow(onCard(card("c2", "B", true))), agent(1, { tab: AGAIN })],
+    does: ["take private 1 again"],
+    tab: AGAIN,
+    shows: { request: "B", visit: 1, private: true },
+  },
+  {
+    name: "a newer request on the old tab leaves the one that moved alone",
+    events: [
+      thread(B),
+      thread(onAgain(B)),
+      follow(onAgain(B)),
+      thread(C),
+      agent(1, { tab: AGAIN }),
+    ],
+    does: ["take private 1 again"],
+    over: ["A"],
+    tab: AGAIN,
+    shows: { request: "B" },
+  },
+  {
+    name: "what is older than a request that is over stays over on the new tab",
+    events: [
+      thread(B),
+      ended("B"),
+      reopen(null),
+      opened(1),
+      thread(A),
+      holder("you", 1, false, { tab: AGAIN }),
+    ],
+    does: ["reopen"],
+    over: ["A", "B"],
+    tab: AGAIN,
+    shows: { request: null, mine: true },
+  },
+  {
+    name: "a request that was replaced on the new tab does not come back on the old one",
+    events: [thread(onAgain(B)), thread(onAgain(C)), thread(B), viewed, you(4)],
+    does: [],
+    over: ["A", "B"],
+    shows: { request: null, mine: true },
+  },
+  {
     name: "it leaves both tabs when it is over",
     events: [follow(B), viewed, thread(onAgain(B)), ended("B")],
     does: [],
@@ -811,6 +995,19 @@ const recovering = [
     events: [...lost.slice(0, 5), closed, viewed, you(5, true), replied(1, null), replied(2, true)],
     does: ["settle", "release 5 for B", "fence private 5", "not-released"],
     shows: { request: "B", mine: true },
+  },
+  {
+    name: "a Browser that leaves the page here ends the hand-back like any other",
+    events: [
+      ...lost.slice(0, 5),
+      closed,
+      viewed,
+      you(5, true),
+      replied(1, null),
+      replied(2, false, { kept: true }),
+    ],
+    does: ["settle", "release 5 for B", "fence private 5", "kept"],
+    shows: { request: "B", mine: true, pending: null },
   },
   {
     name: "and says that nobody knows only if that got lost too",
@@ -961,7 +1158,10 @@ export function play({ events, tab = TAB, answers = {} }) {
     does,
     looks,
     shows: { ...view, request: view.request?.id ?? null },
-    answers: Object.fromEntries(Object.keys(answers).map((id) => [id, returnedPage(state, id)])),
+    over: [A, B, C].filter((asked) => isOver(state, asked)).map(({ id }) => id),
+    answers: Object.fromEntries(
+      Object.keys(answers).map((id) => [id, returnedPage(state, id || undefined)]),
+    ),
   };
 }
 
@@ -976,12 +1176,14 @@ export const RULES = {
   counted: "At most one hand-back of this app counts for a request.",
   honest:
     "A hand-back does not happen any more once the person was told that it failed, or works on the page again.",
-  over: "A request that is over never comes back on a page that still exists, and nowhere once everything has arrived.",
+  over: "What its thread ended, Browser named as handed back or a newer request replaced is over for good, also if it is learned only later.",
+  kept: "A request that still waits is never over because a list leaves it out.",
   outlined: "Every view of the page is asked for the field of a request once, in its own period.",
   answered: "What a view answers counts only for that view.",
   next: "When everything has arrived, the person can take over what waits and hand it back.",
 };
 
+const isNewer = (a, b) => a.at > b.at || (a.at === b.at && a.id > b.id);
 const HOLD = { you: "you", other: "another-viewer", agent: "agent" };
 
 /** Two pages, a second device, late and lost messages, driven by one seed. */
@@ -1003,7 +1205,6 @@ class World {
   own = new Set();
   named = [];
   dead = new Set();
-  notes = new Map();
   listed = new Set();
   accepted = new Set();
   failed = new Set();
@@ -1016,7 +1217,8 @@ class World {
       t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
-    for (const name of ["one", "two"]) this.pages.push({ name, tabs: 0, waits: null });
+    for (const name of ["one", "two"])
+      this.pages.push({ name, tabs: 0, waits: null, hidden: false });
     for (const page of this.pages) this.openTab(page);
   }
 
@@ -1057,7 +1259,10 @@ class World {
   tellHost(ended, named) {
     if (ended) this.channels.thread.push({ type: "ended", requests: [ended.id] });
     if (named) this.channels.thread.push({ type: "thread", asked: [this.asked(named)] });
-    const waiting = this.pages.flatMap(({ waits }) => (waits ? [this.asked(waits)] : []));
+    // Tet leaves out what belongs to a hidden Space. The thread itself goes on naming it.
+    const waiting = this.pages.flatMap(({ waits, hidden }) =>
+      waits && !hidden ? [this.asked(waits)] : [],
+    );
     this.channels.list.push({ type: "listed", source: "helpers", asked: waiting });
   }
 
@@ -1130,7 +1335,11 @@ class World {
   }
 
   follow(asked) {
-    const place = () => tabKey(placeOf(this.state, asked.page.remoteBrowser));
+    // The function says where the request waits, also if the card names another tab.
+    const place = () => {
+      const { page } = requestOf(this.state, asked.id) ?? asked;
+      return tabKey(placeOf(this.state, page.remoteBrowser));
+    };
     this.open(place, () => {
       // A view that is already open can take the page at once.
       this.way = { id: asked.id, used: false };
@@ -1146,6 +1355,15 @@ class World {
     if (kind === "release") this.send({ type: "release", tab: key, shown });
     else this.send({ type: "take", tab: key, shown, private: this.chance(0.3) });
     this.pressed = null;
+  }
+
+  /** A newer request for the same tab is the end of the one before it. */
+  replace() {
+    const place = ({ page }) => tabKey(placeOf(this.state, page.remoteBrowser));
+    const told = [...this.told.values()];
+    for (const one of told)
+      if (told.some((other) => place(other) === place(one) && isNewer(other, one)))
+        this.dead.add(one.id);
   }
 
   /** Keeps the books about what the app was told, then lets it act. */
@@ -1165,25 +1383,20 @@ class World {
       }
     if (event.type === "follow") name(event.asked);
     if (event.type === "ended") event.requests.forEach((id) => this.dead.add(id));
+    this.replace();
     if (event.type === "listed") {
-      const ids = new Set(event.asked.map(({ id }) => id));
-      for (const id of this.listed) if (!ids.has(id)) this.dead.add(id);
-      this.listed = ids;
+      this.listed = new Set(event.asked.map(({ id }) => id));
       event.asked.forEach(name);
+      this.replace();
     }
     if (event.type === "replied" && event.result?.changed) {
       const { operation, change } = this.released ?? {};
-      if (operation === event.operation && change.request) {
-        this.dead.add(change.request);
-        this.notes.set(event.tab, change.request);
-      }
+      if (operation === event.operation && change.request) this.dead.add(change.request);
     }
     if (event.type === "holder" && event.holder) {
-      this.notes.set(event.tab, event.holder.returned);
+      if (event.holder.returned) this.dead.add(event.holder.returned);
       this.frame = event.holder.generation;
     }
-    // Browser's note counts for a request that the app knows. It keeps only the last one.
-    for (const id of this.notes.values()) if (this.told.has(id)) this.dead.add(id);
     const before = this.state;
     const { state, effects } = step(before, event);
     this.state = state;
@@ -1238,36 +1451,34 @@ class World {
     }
   }
 
-  /** The newest request that anybody ever named for a tab, unless it is over or waits elsewhere. */
+  /** The newest request of a tab, unless it is over, waits elsewhere or only a list knew it. */
   newestAt(key) {
     const place = (asked) => tabKey(placeOf(this.state, asked.page.remoteBrowser));
     const [newest] = this.named
       .filter((asked) => place(asked) === key)
-      .sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : -1));
+      .sort((a, b) => (isNewer(a, b) ? -1 : 1));
     if (!newest || this.dead.has(newest.id)) return null;
+    if (!this.own.has(newest.id) && !this.listed.has(newest.id)) return null;
     return place(this.told.get(newest.id)) === key ? newest : null;
   }
 
   check() {
     for (const [key, { live }] of this.state.tabs) {
       const view = viewOf(this.state, key);
-      if (view.request && this.dead.has(view.request.id) && this.pageOfTab(key))
-        this.fail("over", view.request.id);
+      if (view.request && this.dead.has(view.request.id)) this.fail("over", view.request.id);
       if (!live || !view.mine) continue;
-      if (this.way?.key === key && this.way.id === view.request?.id) this.way.used = true;
+      // Having the page counts as control for the request, unless it is just going back.
+      if (view.pending !== "release" && this.way?.key === key && this.way.id === view.request?.id)
+        this.way.used = true;
       const newest = this.newestAt(key);
       if (newest && view.request?.id !== newest.id) this.fail("covered", newest);
       if (view.request?.page.private && !view.holder.private) this.fail("covered", newest);
     }
-    this.checkOver(false);
-  }
-
-  checkOver(arrived) {
-    for (const id of this.dead) {
-      const asked = this.told.get(id);
-      if (!asked || isOver(this.state, asked)) continue;
-      if (arrived || this.pageOfTab(tabKey(placeOf(this.state, asked.page.remoteBrowser))))
-        this.fail("over", id);
+    for (const [id, asked] of this.told)
+      if (this.dead.has(id) && !isOver(this.state, asked)) this.fail("over", id);
+    for (const { waits, record } of this.pages) {
+      const asked = waits && record.returned !== waits.id && this.told.get(waits.id);
+      if (asked && isOver(this.state, asked)) this.fail("kept", waits.id);
     }
   }
 
@@ -1297,6 +1508,11 @@ class World {
       if (this.chance(0.5)) return;
     }
     this.wire.splice(this.wire.indexOf(one), 1);
+    // During an update Browser leaves every page where it is, whatever is still on its way.
+    if (lossy && this.chance(0.05)) {
+      this.wire = this.wire.filter((other) => other.tab !== tab || !other.lost);
+      return reply({ changed: false, kept: true });
+    }
     const { record } = page ?? {};
     const fits =
       record?.generation === change.epoch && (change.take || record.controller === "you");
@@ -1337,6 +1553,10 @@ class World {
       () => this.ask(page),
       () => this.chance(0.3) && this.end(page),
       () => this.read(page),
+      () => {
+        page.hidden = !page.hidden;
+        this.tellHost();
+      },
       () => this.change(page, "other", { private: this.chance(0.3) }),
       () =>
         page.record.controller === "other" &&
@@ -1376,7 +1596,6 @@ class World {
     this.drain();
     for (const one of this.pages) this.read(one);
     this.drain();
-    this.checkOver(true);
     const { waits } = page;
     if (waits) this.follow(this.asked(waits));
     else this.open(tabKey(page.remote));

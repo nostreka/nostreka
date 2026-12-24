@@ -81,7 +81,7 @@ test("a subagent's page request waits in its parent and takes words in its own t
 for (const client of ["desktop", "web"]) test(client + ": a subagent's ordinary question ends neither its page request nor its approval", { timeout: 8000 }, async t => {
   browserPage(t);
   const { hear, keyOf, look, arrive, askedRequest } = await import("../client/view/pages.js");
-  const own = { ...page, remoteBrowser: { ...page.remoteBrowser, tab: client, thread: "child" }, tabId: client };
+  const own = { ...page, remoteBrowser: { ...page.remoteBrowser, tab: client }, tabId: client };
   const engine = seszat("child", own), { projection } = engine, id = "page:" + client, later = "2026-12-24T00:01:00.000Z";
   engine.item.requestId = projection.runtimeRequests[0].id = id;
   projection.runtimeRequests.push({ id: "push", status: "pending", kind: "command", responseCapability: { type: "live" }, createdAt: at });
@@ -114,6 +114,9 @@ for (const client of ["desktop", "web"]) test(client + ": a subagent's ordinary 
   say(projection.runtimeRequests[0], "2026-12-24T00:02:00.000Z");
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(shown, id);
+  // The person comes back to the parent, which has not read its subagent yet. The page belongs to the parent, the request doesn't.
+  hear({ mode: "thread", threadId: "thread", requests: [], threadsRead: ["thread"] });
+  assert.equal(look(key).shown.request, id);
   projection.runtimeRequests[0].status = projection.runtimeRequests[1].status = "resolved";
   say(null, "2026-12-24T00:03:00.000Z");
   await new Promise(resolve => setTimeout(resolve, 100));

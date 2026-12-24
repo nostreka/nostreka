@@ -7,9 +7,10 @@ import { tabKey, viewOf, NO_PAGES } from "../shared/remote-pages.mjs";
 import { CASES, explore, play } from "./remote-pages.cases.mjs";
 
 for (const [group, rows] of Object.entries(CASES)) for (const row of rows) test(group + ": " + row.name, () => {
-  const { does, looks, shows, answers } = play(row);
+  const { does, looks, over, shows, answers } = play(row);
   assert.deepEqual(does, row.does);
   if (row.looks) assert.deepEqual(looks, row.looks);
+  if (row.over) assert.deepEqual(over, row.over);
   for (const [name, value] of Object.entries(row.shows ?? {})) assert.deepEqual(shows[name], value, name);
   assert.deepEqual(answers, row.answers ?? {});
 });

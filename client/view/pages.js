@@ -81,7 +81,7 @@ const placeFor = ({ id, page }) => placeOf(state, requestOf(state, id)?.page.rem
 // What a question about a page can still say. "over" is one that was answered or replaced. "older" is a Browser that notes
 // no request. There the person confirms it, but not while somebody still has the page.
 export const useReturned = asked => useSyncExternalStore(subscribe, () => {
-  if (!asked?.known) return null;
+  if (!asked) return null;
   const returned = returnedPage(state, asked.id);
   if (returned || isOver(state, asked)) return returned ?? "over";
   const { holder } = look(tabKey(placeFor(asked)));
@@ -102,10 +102,12 @@ export function openViewer(tab, viewer) {
 
 const absence = 10_000;
 // The person is here for one visit. It ends when they go to another tab, or stay away for longer than a glance.
-export function visitPage(key) {
+export function visitPage(tab) {
+  const key = keyOf(tab);
   if (key === null) return;
-  const { visit } = look(key);
-  const leave = () => dispatch({ type: "leave", tab: key, visit });
+  const { visit } = look(key), place = () => tabKey(placeOf(state, tab.remoteBrowser));
+  // A page opened again takes the person along to its new tab, and they can leave before that one shows.
+  const leave = () => dispatch({ type: "leave", tab: place(), visit: place() === key ? visit : look(place()).visit });
   let away = document.hidden ? Date.now() : null;
   const seen = () => {
     if (document.hidden) return void (away ??= Date.now());
@@ -117,7 +119,8 @@ export function visitPage(key) {
   return () => {
     shown.delete(key);
     document.removeEventListener("visibilitychange", seen);
-    leave();
+    if (place() === key) leave();
+    else queueMicrotask(() => shown.has(place()) || leave());
   };
 }
 
@@ -184,8 +187,10 @@ export function helpFor(tab) {
 }
 
 // Every state of a conversation or a page says what its thread asks, and Tet's what its helpers ask. `threadsRead` are the
-// threads it knows completely, and `pageRecords` is what the desktop hears from Browser.
-export function hear({ mode, offline, loading, requests = [], matters, threadsRead = [], pageRecords = [] }) {
+// threads it knows completely, and `pageRecords` is what the desktop hears from Browser. A subagent can ask about a page
+// of its parent, so only who asked says whose reading can end a request.
+const askers = new Map();
+export function hear({ mode, threadId, offline, loading, requests = [], matters, threadsRead = [], pageRecords = [] }) {
   if (offline || loading) return;
   // The views hear of it all at once.
   hearing = true;
@@ -193,14 +198,15 @@ export function hear({ mode, offline, loading, requests = [], matters, threadsRe
     const paged = requests.filter(card => card.page);
     if (mode === "tet") {
       dispatch({ type: "listed", source: "contact",
-        asked: paged.map(card => askedOnCard({ ...card, requestId: card.id, requestedAt: card.createdAt }, card.page, instructionOf(card.questions))) });
-      if (matters) dispatch({ type: "listed", source: "helpers", asked: matters.flatMap(({ request: card }) => card?.page ? [askedCard(card)] : []) });
+        asked: paged.map(card => askedOnCard({ ...card, requestId: card.id, requestedAt: card.createdAt }, card.page, instructionOf(card.questions))).filter(Boolean) });
+      if (matters) dispatch({ type: "listed", source: "helpers", asked: matters.flatMap(({ request: card }) => card?.page && askedCard(card) || []) });
     } else {
       if (paged.length) dispatch({ type: "thread", asked: paged.map(askedBy) });
       // Only what a thread named itself is over without it. It may not have heard of the rest yet.
-      const threads = new Set(threadsRead), ids = new Set(paged.map(card => card.id)), ended = [];
-      for (const { id, own, page } of state.waiting.values()) if (own && threads.has(page.remoteBrowser.thread) && !ids.has(id)) ended.push(id);
-      for (const { back, remote } of state.tabs.values()) if (back && threads.has(remote.thread) && !ids.has(back.request)) ended.push(back.request);
+      const ids = new Set(paged.map(card => card.id));
+      for (const { id, childId } of paged) askers.set(id, childId ?? threadId);
+      const ended = [...askers].flatMap(([id, thread]) => threadsRead.includes(thread) && !ids.has(id) ? id : []);
+      for (const id of ended) askers.delete(id);
       if (ended.length) dispatch({ type: "ended", requests: ended });
     }
     for (const { remote, holder } of pageRecords) dispatch({ type: "record", tab: refOf(remote), holder });

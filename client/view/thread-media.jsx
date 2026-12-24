@@ -714,7 +714,7 @@ export function ThreadMedia({ tab, state, open, close, comment, note: shown }) {
   const [refused, setRefused] = useState();
   const desktop = refused?.access === state.browserAccess && refused?.reason;
   // A later choice to come here begins another visit, which an earlier one does not end.
-  useLayoutEffect(() => visitPage(key), [key, visit]);
+  useLayoutEffect(() => visitPage(tab), [key, visit]);
   // The button that had the focus goes away with the request.
   const asked = !!page.request, before = useRef(asked);
   useLayoutEffect(() => {

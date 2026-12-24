@@ -66,10 +66,12 @@ function tone(matter) {
 const replyEditor = reply => ({ id: "reply", reply, questions: [{ id: "text", question: reply, options: [] }] });
 // The page a helper needs help with, among the tabs of its own thread.
 const matterPages = ({ thread }, tabs) => tabs?.filter(t => t.job?.threadId === thread.threadId && t.job.environmentId === thread.environmentId);
+// An older home or question names no request that could be followed, only a page or not even that.
+const olderPage = ({ page }, pages) => page ? pages?.find(tab => tab.tabId === page.tabId) : pages?.[0];
 export function followMatter({ thread, request }, tabs, open) {
   const pages = matterPages({ thread }, tabs), instruction = request.questions.find(q => q.header === "Takeover")?.question;
-  if (!request.page) return showPage(pages[0], instruction, open);
-  return followPage(askedCard(request), { tabs: pages, open });
+  const asked = request.page && askedCard(request);
+  return asked ? followPage(asked, { tabs: pages, open }) : showPage(olderPage(request, pages), instruction, open);
 }
 
 const helperEditor = replyEditor(t("Reply to the helper…", "Odpowiedz pomocnikowi…"));
@@ -336,9 +338,9 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
   </article>;
   const pages = matterPages(matter, state.threadTabs);
   const lost = !!pending && pageLost(pending);
-  const tab = asked ? pageTab(asked, pages) : lost ? undefined : pages?.[0];
+  const tab = asked ? pageTab(asked, pages) : pending && !lost ? olderPage(pending, pages) : undefined;
   // An older question, home or Browser: nobody tells the helper that the page is back.
-  const confirms = !!pending && (!pending.requestId || ["older", "confirm"].includes(returned)), back = pageBackNote[returned];
+  const confirms = !!pending && (!asked || ["older", "confirm"].includes(returned)), back = pageBackNote[returned];
   const takeover = pending?.questions?.find(q => q.header === "Takeover")?.question;
   const { adopted } = matter;
   const editor = adopted ? agentEditor : helperEditor;

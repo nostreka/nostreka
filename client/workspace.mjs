@@ -2370,6 +2370,12 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       if (method === "resolveTask") return library(method, v.spaceId, { uid: params.uid }, v.cancel.signal);
       if (method === "spaceStorageBindings") return library(method, v.spaceId, {}, v.cancel.signal);
       if (method === "spaceStorageStatus" || method === "recreateSpaceFolder") return storageCall(v, method, {});
+      if (method === "taskBoard") return library(method, v.spaceId, {}, v.cancel.signal);
+      if (method === "changeTasks") return library(method, v.spaceId, { changes: params.changes }, v.cancel.signal);
+      if (method === "answerTask") {
+        const { project, ref, action, text } = params;
+        return library(method, v.spaceId, { project, ref, action, text }, v.cancel.signal);
+      }
       if (["spaceTasks", "spaceDocuments"].includes(method) && !space.kataProject) return library(method, v.spaceId, {}, v.cancel.signal);
       // The page of a Space opens the tasks of its projects in place.
       const project = params.project === undefined ? space :

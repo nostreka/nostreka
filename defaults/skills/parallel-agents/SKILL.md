@@ -42,6 +42,8 @@ Resolve ordinary ambiguities within the brief. Surface decisions that
 change scope or require additional authority. Before yielding with work
 outstanding, make sure someone owns the next action and can resume it.
 Keep claims and remaining obligations current in the owning tracker.
+Message another session only when it has a step to take. Record a release or
+a result on the task it concerns, so finished sessions stay finished.
 
 Inspect the changes and supporting evidence yourself. Reconcile conflicting
 findings against the original request and verify the combined behavior

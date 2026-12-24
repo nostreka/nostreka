@@ -35,7 +35,64 @@ result. Confirm prerequisites before closing a blocker. For example, an
 API that needs to be live requires a deployment check. For implementation
 tickets, follow `implementing` on handing over owner-only checks.
 
+When your change touches an area, look through its open tickets before you
+finish. You can tell now which ones the change settled, and nobody will be
+able to check that as cheaply later. Close those with evidence and correct
+the ones whose facts changed. Leave out tickets that are paused. On one that
+somebody else has claimed, leave a comment instead.
+
+## Show how the work stands
+
+The person follows the work on the task board, without reading comments.
+Keep `nostreka.now` on the ticket you work on current. Replace it whenever
+the stage changes and write it in the person's language.
+
+```sh
+ntsk --project <project> meta set <ref> nostreka.now --json-value \
+  '{"state":"waiting","text":"What is true now.","next":"What happens next.","at":"<UTC time>"}'
+```
+
+- `state` is `working`, `review`, `waiting` (for a result outside your
+  control), `check` (you still have to verify it), `live`, `decide` (the
+  person has to choose) or `accept` (ready for the person to try).
+- `text` says in one to three sentences what works, what does not and since
+  when. `next` says what comes next. For `decide` write one question with your
+  recommendation, for `accept` the steps to try and what should happen.
+- A result from CI or an app store is a fact to wait for. A planned release
+  is an arrangement. Question it when the ticket is first in line.
+- `answered` means the person has decided. Their words are in `text` and in
+  the last comment. Follow them and set `working` when you take it up.
+- The label `needs-decision` shows the ticket as waiting for the person
+  whatever `nostreka.now` says. Remove it once they have decided.
+
+Record a merge, a release or a finding on the ticket it concerns. Message
+another thread only when it has a step to take, never just to inform it.
+
+## Follow the person's settings
+
+Read the ticket's metadata before you claim it. These keys belong to the
+person. Change them only when they ask for it.
+
+- `nostreka.paused`: leave the ticket alone until the person resumes it.
+- `nostreka.involve` is `accept`: finish the work, set `accept` in
+  `nostreka.now` and leave the ticket open. Closing it is refused until the
+  person accepts the result.
+- `nostreka.involve` is `decide`: bring the important choices to the person
+  as `decide` before you build on them. Without this key make them yourself
+  and report the result.
+- `nostreka.deep`: compare real alternatives and test the assumptions before
+  you settle on a solution.
+- `nostreka.watch`: the person follows this ticket closely.
+- Priority 0 is first in line, ahead of every other ticket.
+
 ## Ticket quality
+
+Write the title, description, comments and closing message in the language
+the person uses with you, and keep identifiers and quoted messages as they
+are. The title names the effect on people, so that the person understands it
+in a list three months later. Quote the person's own request in the
+description beside your acceptance criteria. The next agent can then check
+the wish itself and not only your reading of it.
 
 Write for someone picking up the ticket weeks later in a changed codebase.
 Describe the behavior, checkable acceptance criteria and any likely scope

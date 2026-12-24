@@ -308,9 +308,9 @@ export function spaceActivity(spaceId, spaces, rows, { decisions = [], waiting =
       closable: ["", "failed", "limit"].includes(status) && !row.stoppable }];
   }).sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || (!a.status && b.unread - a.unread) || b.time - a.time);
   return { loading, threads, waiting: waiting.filter(row => inside.has(row.spaceId)).map(({ key, title, page }) => ({ key, title, ...(page && { page }) })),
-    decisions: decisions.flatMap(({ spaceId: project, issue, title }) => {
+    decisions: decisions.flatMap(({ spaceId: project, issue, title, accept }) => {
       const space = inside.get(project);
-      return space?.parentId ? [{ project, issue, title, name: space.name }] : [];
+      return space?.parentId ? [{ project, issue, title, name: space.name, ...(accept && { accept }) }] : [];
     }) };
 }
 

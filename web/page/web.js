@@ -1985,7 +1985,9 @@ async function submit(active, method, params, call) {
       ...(active.repeats && { repeat: previous?.checkpoint }), ...(continuing(active) && { bytes: params.files.reduce((sum, { file }) => sum + file.size, 0) }) });
     if (checkpoint.operationId !== operationId || !opening.hidden) throw new DOMException("View changed", "AbortError");
     prepared = true;
-    saveSend(active, { ...active.pending, operationId, checkpoint });
+    // A task handed over from the page of a Space leaves the text in its field alone, also when its reply is lost.
+    const apart = active.route.mode === "space" && method === "send" && draft(active.draft).text?.trim() !== params.text;
+    saveSend(active, { ...active.pending, operationId, checkpoint, ...(apart && { edited: true }) });
     const sent = await call(method, params, operationId);
     saveSend(active, null);
     return sent;

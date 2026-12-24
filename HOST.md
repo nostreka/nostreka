@@ -393,7 +393,7 @@ Paste the JSON from a server's documentation to fill in the form. Nothing is sav
 
 Servers from an agent's own configuration are listed separately. Copying one asks for its secret values again and leaves the file as it is.
 
-A failed start or a missing or expired sign-in shows up after an agent has tried to use the server. Sign in while that conversation's agent session is still open. Each agent keeps its own sign-in.
+A failed start or a missing or expired sign-in shows up after an agent has tried to use the server. For a failed start you also see the cause, such as a missing command or an HTTP status. What the server itself wrote is left out, because it can contain a secret. Claude Code doesn't tell an expired sign-in from a missing one. Sign in while that conversation's agent session is still open. Each agent keeps its own sign-in.
 
 ### Assign a managed browser
 

@@ -122,6 +122,22 @@ const userError = text => Object.assign(new Error(text), { userSafe: true });
 const failed = () => t("Couldn’t save. Check the connection and try again.",
   "Nie udało się zapisać. Sprawdź połączenie i spróbuj ponownie.");
 
+/** What a person reads about a server an agent couldn’t use. Older hosts send neither a reason nor `signInExpired`. */
+export function problemText({ provider, signIn, signInExpired, definedBy, reason }) {
+  if (signIn) {
+    if (signInExpired === undefined) return t(provider + " needs a sign-in. There isn’t one yet, or it expired.",
+      provider + " wymaga logowania. Jeszcze go nie było albo wygasło.");
+    return signInExpired ? t("The sign-in expired. Sign in again so that " + provider + " can use it.",
+      "Logowanie wygasło. Zaloguj się ponownie, żeby " + provider + " mógł z niego korzystać.") :
+      t(provider + " needs a sign-in. Nobody has signed in yet.", provider + " wymaga logowania. Nikt się jeszcze nie zalogował.");
+  }
+  const cause = reason ? t(" Reason: ", " Powód: ") + reason.replace(/\.$/, "") + "." :
+    reason === null ? t(" It didn’t say why.", " Nie podał powodu.") : "";
+  return t(provider + " couldn’t start it.", provider + " nie może go uruchomić.") + cause + " " + (definedBy === "settings" ?
+    t("Check the fields under Edit, then start a new thread.", "Sprawdź pola w edycji, a potem zacznij nowy wątek.") :
+    t("Check its configuration on the selected computer.", "Sprawdź jego konfigurację na wybranym komputerze."));
+}
+
 /**
  * The MCP servers one computer gives its coding agents. `call` reaches that computer's management
  * methods. `authorize(url, signal)` opens a sign-in page and resolves with the address it returns to.
@@ -188,14 +204,9 @@ export function mcpServers(root, { call, authorize, openIntegrations, signal }) 
   }
 
   function problem(failure) {
-    const { name, provider, instanceId, signIn, definedBy } = failure;
+    const { name, instanceId, signIn, definedBy } = failure;
     const key = JSON.stringify([instanceId, name, definedBy, failure.projectId]);
-    const row = el("div", "mcp-problem", el("p", "warning", signIn ?
-      t(provider + " needs a sign-in. There isn’t one yet, or it expired.", provider + " wymaga logowania. Jeszcze go nie było albo wygasło.") :
-      definedBy === "settings" ? t(provider + " couldn’t start it. Check the fields under Edit, then start a new thread.",
-        provider + " nie może go uruchomić. Sprawdź pola w edycji, a potem zacznij nowy wątek.") :
-        t(provider + " couldn’t start it. Check its configuration on the selected computer.",
-          provider + " nie może go uruchomić. Sprawdź jego konfigurację na wybranym komputerze.")));
+    const row = el("div", "mcp-problem", el("p", "warning", problemText(failure)));
     if (signingIn?.key === key) row.append(signingIn.box);
     else if (signIn) row.append(button(t("Sign in", "Zaloguj"), () => startSignIn(key, name, signIn)));
     return row;

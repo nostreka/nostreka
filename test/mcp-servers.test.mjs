@@ -4,7 +4,7 @@ import test from "node:test";
 
 globalThis.window = new EventTarget();
 globalThis.document = { documentElement: { dataset: {} } };
-const { exposesSecret, readPasted } = await import("../client/view/mcp-servers.js");
+const { exposesSecret, problemText, readPasted } = await import("../client/view/mcp-servers.js");
 
 // Documentation snippets come in several shapes, and a value read as plain would be stored readable.
 test("pasted JSON fills servers in every common shape and marks written values secret", () => {
@@ -31,4 +31,17 @@ test("a secret in an argument or address is noticed", () => {
     ["https://example.org/mcp"]]) assert.ok(!exposesSecret({ type: "stdio", args }), args.join(" "));
   assert.ok(exposesSecret({ type: "http", url: "https://example.org/mcp?token=x" }));
   assert.ok(!exposesSecret({ type: "http", url: "https://example.org/mcp?team=x" }));
+});
+
+// An older host sends no reason and no expiry. Reading that as "no reason given" or "never signed in" would be a claim nobody made.
+test("a failed server says what the agent reported and nothing more", () => {
+  const failed = { provider: "Codex", definedBy: "agent" };
+  assert.match(problemText({ ...failed, reason: "HTTP 500" }), /Reason: HTTP 500\. Check/);
+  assert.match(problemText({ ...failed, reason: "It is not shown." }), /not shown\. Check/);
+  assert.match(problemText({ ...failed, reason: null }), /Codex couldn’t start it\. It didn’t say why\./);
+  assert.doesNotMatch(problemText(failed), /[Rr]eason|say why/);
+  const signIn = { ...failed, signIn: { threadId: "t", providerThreadId: "p" } };
+  assert.match(problemText({ ...signIn, signInExpired: true }), /^The sign-in expired/);
+  assert.match(problemText({ ...signIn, signInExpired: false }), /Nobody has signed in yet/);
+  assert.match(problemText(signIn), /isn’t one yet, or it expired/);
 });

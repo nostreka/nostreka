@@ -702,7 +702,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     }
     if ([
       "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp",
-      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentListSpaces", "agentEditSpace", "placeThread", "undoGuidance", "resolveGuidanceProposal",
+      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentListSpaces", "agentEditSpace", "agentReadModelPolicy", "agentEditModelPolicy", "placeThread", "undoGuidance", "resolveGuidanceProposal",
       "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
     ].includes(method)) {
       if (!ownerRequest) fail(403, "Guidance access unavailable.");
@@ -730,6 +730,11 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       if (method === "placeThread") {
         if (s !== "personal") fail(403, "Thread placement requires the Personal sync scope.");
         return placeThread(p, signal);
+      }
+      if (method === "agentReadModelPolicy" || method === "agentEditModelPolicy") {
+        if (s !== "personal") fail(403, "Model policy requires the Personal sync scope.");
+        if (!home.ready) fail(503, "Tet is offline.");
+        return method === "agentReadModelPolicy" ? assistant.modelPolicy(signal) : assistant.updateModelRouting(p, signal);
       }
       // Tet asks from its own Space. A host's request names the calling conversation, resolved as for its files.
       if (method === "agentListSpaces" || method === "agentEditSpace") {

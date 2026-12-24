@@ -387,6 +387,37 @@ async function runStdioMcp(env = process.env) {
       return error ? failed(error) : { content: [{ type: "text", text: JSON.stringify(value) }] };
     },
   );
+  server.registerTool(
+    "read_model_policy",
+    {
+      description: "Read the policy Auto uses to choose models on all the person's computers. Returns its revision, the models of " +
+        "each tier (routine, standard, complex, all_in), whether each computer follows it, and the models and option values available now.",
+      inputSchema: z.strictObject({}),
+      annotations: { readOnlyHint: true },
+    },
+    async () => {
+      const { value, error } = await callHome("/models/read", {});
+      return error ? failed(error) : { content: [{ type: "text", text: JSON.stringify(value) }] };
+    },
+  );
+  server.registerTool(
+    "edit_model_policy",
+    {
+      description: "Replace the policy Auto uses to choose models, when the person asks. It applies to every computer that follows it, " +
+        "from the next task. Call read_model_policy first and send its whole policy back with only the requested changes. " +
+        "The order of models in a tier has no effect: Auto rotates between them by remaining limits.",
+      inputSchema: z.strictObject({
+        expectedRevision: z.string().max(64).nullable().describe("The revision from read_model_policy, or null when no policy is saved."),
+        policy: z.record(z.string(), z.unknown()).describe("{ schemaVersion: 2, boostedFamilies?: [family], classes: { routine, standard, " +
+          "complex, all_in } }. Each class is { enabled, targets: [{ harness, model, options: [{ id, value }] }] }."),
+      }),
+      annotations: { readOnlyHint: false },
+    },
+    async args => {
+      const { value, error } = await callHome("/models/edit", args);
+      return error ? failed(error) : { content: [{ type: "text", text: JSON.stringify(value) }] };
+    },
+  );
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }

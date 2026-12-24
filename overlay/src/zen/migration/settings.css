@@ -383,7 +383,7 @@ details[open] > summary::before { transform: rotate(45deg); }
 .candidate label { flex: 1 1 118px; color: var(--sub); font-size: 13px; }
 .candidate label:first-child { flex-basis: 210px; }
 .candidate select { display: block; width: 100%; margin-top: 3px; color: CanvasText; font-size: 14px; }
-.candidate .actions { gap: 4px; }
+[data-models] small { display: inline; margin-left: 6px; }
 .candidate button { padding-inline: 9px; }
 #modelActions { margin-top: 18px; }
 #modelFeedback { flex: 1 1 220px; }

@@ -2650,7 +2650,27 @@ export function start(mark) {
     }
   }
 
+  const effortOf = target => {
+    const control = catalogEntry(target)?.controls.find(c => c.reasoning);
+    const value = target.options.find(o => o.id === control?.id)?.value;
+    return value ? efforts[value] || value : "";
+  };
+
+  // The header lists the models being edited, so it never shows the result of another policy.
+  function describeTier(level) {
+    const tier = draft?.policy.classes[level];
+    const targets = tier?.targets ?? editor.tiers.find(row => row.complexity === level)?.alternatives ?? [];
+    const root = get("tiers").querySelector(`[data-models="${level}"]`);
+    root.replaceChildren(...(tier?.enabled === false ? [element("strong", t("Disabled", "Wyłączony"))] :
+      targets.length ? targets.map(target => {
+        const row = element("div");
+        row.append(element("strong", target.model), element("small", effortOf(target)));
+        return row;
+      }) : [element("strong", t("No models", "Brak modeli"))]));
+  }
+
   function modelFeedback() {
+    levels.forEach(describeTier);
     const problem = validateDraft();
     const conflict = draft.revision !== editor.revision;
     get("saveModels").disabled = !!problem || !draft.dirty || conflict;
@@ -2680,9 +2700,13 @@ export function start(mark) {
       const row = element("div");
       row.className = "candidate";
       const entry = catalogEntry(target);
-      row.append(modelChoice((index + 1) + ". " + t("Model · harness", "Model · narzędzie"), modelId(entry ?? target),
+      row.append(modelChoice(t("Model · harness", "Model · narzędzie"), modelId(entry ?? target),
         Array.from(editor.models, ([id, m]) => [id, m.slug + " · " + m.harness]), id => {
-          targets[index] = targetFor(editor.models.get(id));
+          const model = editor.models.get(id);
+          // Keep the effort and other choices the new model also has.
+          const options = target.options.filter(({ id, value }) => model.controls.some(c => c.id === id &&
+            (c.type === "boolean" ? typeof value === "boolean" : c.options.some(o => o.id === value))));
+          targets[index] = { ...targetFor(model), options };
           redraw(index);
         }));
       for (const control of entry?.controls ?? []) {
@@ -2698,26 +2722,12 @@ export function start(mark) {
             change();
           }));
       }
-      const actions = element("div");
-      actions.className = "actions";
-      for (const [offset, symbol, label] of [[-1, "↑", t("Move up", "Przenieś wyżej")], [1, "↓", t("Move down", "Przenieś niżej")]]) {
-        const next = index + offset;
-        const move = button(symbol, () => {
-          [targets[index], targets[next]] = [targets[next], targets[index]];
-          redraw(next);
-        });
-        move.title = label;
-        move.setAttribute("aria-label", label + " · " + target.model);
-        move.disabled = next < 0 || next >= targets.length;
-        actions.append(move);
-      }
       const remove = button(t("Remove", "Usuń"), () => {
         targets.splice(index, 1);
         redraw(Math.min(index, targets.length - 1));
       });
       remove.setAttribute("aria-label", remove.textContent + " · " + target.model);
-      actions.append(remove);
-      row.append(actions);
+      row.append(remove);
       panel.append(row);
     });
     const first = Array.from(editor.models.values()).find(m => !targets.some(row => catalogEntry(row) === m)) ??
@@ -2735,33 +2745,18 @@ export function start(mark) {
   }
 
   function drawModels(open = expandedTiers()) {
-    const { tiers, families, hosts, revision } = editor;
+    const { tiers, families, hosts, revision, measured } = editor;
     const list = get("tiers");
     list.replaceChildren();
     for (const level of levels) {
       const tier = tiers.find(row => row.complexity === level);
-      const winner = tier?.winner;
       const preview = element("div");
       preview.className = "tier-preview";
       const selection = element("div");
-      selection.append(element("strong", winner?.model || (tier?.enabled === false ? t("Disabled", "Wyłączony") :
-        tier?.status === "waiting" ? t("Waiting", "Oczekuje") : t("No available model", "Brak dostępnego modelu"))));
-      if (winner) {
-        const controls = catalogEntry(winner)?.controls ?? [];
-        const effort = tier.reasoning;
-        const values = winner.options.map(({ id, value }) => {
-          const control = controls.find(c => c.id === id);
-          if (id === effort?.id || control?.reasoning) return t("Effort · ", "Wysiłek · ") + (efforts[value] || value);
-          return (control ? controlLabel(control) : id) + " · " + (typeof value === "boolean" ? (value ? t("On", "Wł.") : t("Off", "Wył.")) : value);
-        });
-        if (effort && !winner.options.some(o => o.id === effort.id)) {
-          values.push(t("Effort · ", "Wysiłek · ") + (efforts[effort.value] || effort.value || t("Default", "Domyślny")));
-        }
-        selection.append(element("small", [familyName(winner.modelFamily), ...values].join(" · ")));
-      }
+      selection.dataset.models = level;
       const limits = element("div");
       const shown = new Set();
-      for (const { modelFamily, headroom } of tier?.alternatives ?? []) {
+      for (const { modelFamily, headroom } of measured && tier?.alternatives || []) {
         if (shown.has(modelFamily)) continue;
         shown.add(modelFamily);
         const value = Number.isFinite(headroom) ? Math.round(headroom * 100) + "%" : "—";
@@ -2786,6 +2781,7 @@ export function start(mark) {
       } else row.append(preview);
       list.append(row);
     }
+    levels.forEach(describeTier);
     get("boosts").replaceChildren();
     get("routingList").replaceChildren();
     get("modelActions").hidden = !draft;
@@ -2809,12 +2805,23 @@ export function start(mark) {
       const label = element("div");
       label.append(element("strong", host.name), element("small", host.unsupported ?
         t("Sync unavailable", "Synchronizacja niedostępna") : !host.ready ? "Offline" :
-        host.override ? t("Local override", "Ustawienia lokalne") :
+        host.override ? t("Uses its own models", "Używa własnych modeli") + (host.policy ? ": " +
+          [...new Set(Object.values(host.policy.classes).flatMap(c => c.enabled ? c.targets.map(target => target.model) : []))].join(", ") : "") :
         host.revision !== revision ? t("Sync pending", "Czeka na synchronizację") :
-        revision ? t("Uses Fleet policy", "Używa ustawień Floty") : t("Automatic defaults", "Ustawienia domyślne")));
+        revision ? t("Uses the shared models", "Używa wspólnych modeli") : t("Automatic defaults", "Ustawienia domyślne")));
       row.append(label);
-      if (host.override && revision) row.append(button(t("Use Fleet policy", "Użyj ustawień Floty"),
+      const actions = element("div");
+      actions.className = "actions";
+      if (host.override && host.policy && draft) actions.append(button(t("Use on all computers", "Użyj na wszystkich"), () => {
+        draft.policy = structuredClone(host.policy);
+        draft.policy.boostedFamilies ??= [];
+        draft.dirty = true;
+        drawModels();
+        get("saveModels").focus();
+      }));
+      if (host.override && revision) actions.append(button(t("Switch to shared", "Przejdź na wspólne"),
         () => saveModels({ environmentId: host.environmentId, hostRevision: host.revision, expectedRevision: revision })));
+      if (actions.childElementCount) row.append(actions);
       get("routingList").append(row);
     }
     get("routingHosts").hidden = !get("routingList").children.length;
@@ -2894,25 +2901,25 @@ export function start(mark) {
     // The selected conversation host can have a local override. Only seed Fleet from Tet.
     const seedTiers = access.homeEnvironmentId ? settings?.tiers ?? [] : tiers;
     const missingPreview = settings && !settings.currentPolicy && !seedTiers.length;
-    editor = { ...settings, access, scope, tiers, seedTiers, hosts, models, aliases, families };
+    // A computer with its own policy measures its own models, not the ones edited here.
+    const measured = !live?.length || !hosts.some(h => h.environmentId === owner.environmentId && h.override);
+    editor = { ...settings, access, scope, tiers, seedTiers, hosts, models, aliases, families, measured };
     if (settings && !missingPreview) {
       draft = pendingDraft?.scope === scope ? pendingDraft : startDraft();
       pendingDraft = null;
     }
     const name = live?.length ? hostLabel(owner) : settings?.host;
-    const override = live?.length && hosts.some(h => h.environmentId === owner.environmentId && h.override);
-    message("modelHost", name ? t("Live preview · ", "Podgląd na żywo · ") + name +
-      (override ? t(" · Local override", " · Ustawienia lokalne") : "") : "");
+    message("modelHost", measured && name ? t("Headroom measured on ", "Zapas zmierzony na: ") + name : "");
     message("modelStatus", !settings ? t("Editing unavailable. Check your connection and access to Tet.",
       "Edycja niedostępna. Sprawdź połączenie i dostęp do Teta.") :
       missingPreview ? t("Couldn’t load the initial Auto settings. Select Refresh to try again before editing.",
         "Nie udało się wczytać początkowych ustawień Auto. Przed edycją wybierz Odśwież, żeby spróbować ponownie.") :
       !models.size ? t("Connect a provider to add models.", "Połącz się z dostawcą, żeby dodać modele.") :
       !tiers.length ? t("Preview unavailable.", "Podgląd niedostępny.") : "");
-    message("tierHint", (draft ? (pairFleet && access.homeEnvironmentId ?
-      t("Expand a tier to edit the Fleet policy.", "Rozwiń poziom, żeby zmienić ustawienia Floty.") :
-      t("Expand a tier to edit models on this computer.", "Rozwiń poziom, żeby zmienić modele na tym komputerze.")) + " " : "") +
-      t("Percentages show headroom by family.", "Procenty pokazują zapas dla każdej rodziny."));
+    message("tierHint", t("Auto rotates between a tier’s models and picks those with more headroom more often.",
+      "Auto wybiera na zmianę spośród modeli poziomu, częściej te z większym zapasem.") + (measured ? " " +
+      t("At 100%, the limit lasts until it resets. A dash means it’s used up.",
+        "Przy 100% limit wystarczy do odnowienia. Kreska oznacza, że się skończył.") : ""));
     if (!draft && !tiers.length) return;
     drawModels(expandedScope === scope ? openTiers : new Set());
     modelEditor.hidden = false;

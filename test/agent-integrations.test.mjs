@@ -93,8 +93,8 @@ async function setup(t, tasks) {
       env: { NOSTREKA_HOME: pairedHome, SESZAT_THREAD_ID: "thread-owner", ...env } }));
     t.after(() => client.close());
     const names = (await client.listTools()).tools.map(tool => tool.name).sort();
-    assert.deepEqual(names, ["call_integration", "edit_space", "find_integration_tools", "list_documents", "list_spaces",
-      "read_document", "write_document"]);
+    assert.deepEqual(names, ["call_integration", "edit_model_policy", "edit_space", "find_integration_tools", "list_documents",
+      "list_spaces", "read_document", "read_model_policy", "write_document"]);
     return async (name, args) => {
       const result = await client.callTool({ name, arguments: args });
       responses.push(JSON.stringify(result));
@@ -111,6 +111,11 @@ const parsed = result => JSON.parse(result.content[0].text);
 test("an owner turn on a paired host finds and calls its Space's integrations through the nostreka server", { timeout: 20000 }, async t => {
   const { home, fake, secret, descriptor, responses, connect } = await setup(t);
   const call = await connect({ NTSK_SERVER: descriptor.url, NTSK_AUTH_TOKEN: descriptor.token });
+
+  // The model policy reaches the home, whose engine is offline here.
+  for (const [name, args] of [["read_model_policy", {}], ["edit_model_policy", { expectedRevision: null, policy: {} }]]) {
+    assert.match((await call(name, args)).content[0].text, /Tet is offline/);
+  }
 
   const found = parsed(await call("find_integration_tools", {}));
   assert.deepEqual(found.tools.map(tool => [tool.integration, tool.name, tool.class]),
@@ -144,7 +149,8 @@ test("a turn without the owner bridge environment is refused integrations and ke
   const call = await connect({});
 
   for (const [name, args] of [["find_integration_tools", {}], ["call_integration", { integration: "house", tool: "forecast", args: { city: "Jasionna" } }],
-    ["list_spaces", {}], ["edit_space", { space: null, name: "Intruder" }]]) {
+    ["list_spaces", {}], ["edit_space", { space: null, name: "Intruder" }],
+    ["read_model_policy", {}], ["edit_model_policy", { expectedRevision: null, policy: {} }]]) {
     const refused = await call(name, args);
     assert.equal(refused.isError, true);
     assert.match(refused.content[0].text, /only in the owner's own conversations/);

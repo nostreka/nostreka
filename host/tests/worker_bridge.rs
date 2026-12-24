@@ -321,7 +321,7 @@ async fn worker_sends_phone_notifications_through_the_listener() {
 }
 
 /// Catches the owner's Rules & Skills staying away from the engine after it drops
-/// the connection or refuses the registration, which stops every new thread.
+/// the connection or cannot be reached, which stops every new thread.
 #[tokio::test]
 async fn worker_registers_the_owner_library_again_after_losing_the_engine() {
     let root = stage(&[
@@ -338,7 +338,8 @@ async fn worker_registers_the_owner_library_again_after_losing_the_engine() {
 "#,
         ),
     ]);
-    // The first connection drops once registered, the second cannot register and the third stays.
+    // The first connection drops once registered. The second fails, which leaves the SDK's
+    // connect() pending without reconnection. The third stays.
     let sdk = root.join("node_modules/@seszat/sdk");
     std::fs::create_dir_all(&sdk).unwrap();
     std::fs::write(sdk.join("package.json"), r#"{ "type": "module", "exports": "./index.mjs" }"#).unwrap();
@@ -350,9 +351,8 @@ export function createSeszatClient({ url }) {
   const id = ++count, log = event => appendFileSync(new URL(url), `${event} ${id}\n`);
   const closed = Promise.withResolvers(), dropped = Promise.withResolvers();
   return {
-    async connect() {},
+    connect: () => id === 2 ? new Promise(() => {}) : Promise.resolve(),
     async register() {
-      if (id === 2) throw new Error("The server did not acknowledge application agent registration.");
       log("registered");
       if (id === 1) dropped.resolve();
     },
@@ -373,7 +373,7 @@ export function createSeszatClient({ url }) {
     worker.set_local_host(Some(json!({ "url": format!("file://{}", log.display()) })));
     let expected = "registered 1\nclosed 1\nclosed 2\nregistered 3\n";
     let mut seen = String::new();
-    for _ in 0..200 {
+    for _ in 0..400 {
         seen = std::fs::read_to_string(&log).unwrap_or_default();
         if seen == expected {
             break;

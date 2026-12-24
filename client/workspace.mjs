@@ -22,7 +22,7 @@ import { follow } from "./thread.mjs";
 import { controlCommand } from "./background-commands.mjs";
 import { goalControls, threadCommands } from "./thread-status.mjs";
 import { matchMediaTab, openDevice } from "./thread-tabs.mjs";
-import { browserRequest, closeRemoteTab, inviteTab, keptSignIns, pageHolders, personalTab, remoteTabCatalog, remoteViewer, reopenRemoteTab } from "./browser-service.mjs";
+import { browserRequest, closeRemoteTab, inviteTab, keptSignIns, onePassword, pageHolders, personalTab, remoteTabCatalog, remoteViewer, reopenRemoteTab } from "./browser-service.mjs";
 import { mediaSession } from "./thread-media.mjs";
 import { excerpt, searchQuery, searchThreads, threadsFirst } from "./search.mjs";
 import { AUTO_TIERS, availableMode, draftPermissions, modeChoice, picker } from "./models.mjs";
@@ -179,6 +179,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const request = body => browserRequest(service, body);
     const action = signInActions[method];
     if (action) return keptSignIns(service, action, { site, keep });
+    if (method === "browserOnePassword") return onePassword(service, target);
     if (method === "browserCloseTab") {
       if (worker !== service.info.worker || !tab || !Number.isSafeInteger(generation))
         fail(409, "Tab changed.");

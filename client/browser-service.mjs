@@ -132,6 +132,14 @@ export async function keptSignIns(service, action, { site, keep } = {}) {
   return { available: true, sites, kept: settings.scope === "shared" };
 }
 
+// The logins from 1Password that a Browser may use, for sign-ins.js. The key goes out once, and no reply has it.
+export async function onePassword(service, { action = "status", key } = {}) {
+  if (service.info.onePassword !== true) return { available: false };
+  const { onePassword: state } = await browserRequest(service, { op: "onepassword", action, ...(key && { key }) });
+  if (!state) fail(503, "Browser unavailable.");
+  return { ...state, available: true };
+}
+
 // Who has a tab, as shared/remote-pages.mjs wants it. `returned` names the last request that a hand-back answered. An older
 // Browser keeps no such note.
 const pageHolder = ({ route, info }, { controller, owner, generation, private: hidden, returned }) => ({ canOperate: true, generation, private: hidden,

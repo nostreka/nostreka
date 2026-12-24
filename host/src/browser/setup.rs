@@ -414,13 +414,52 @@ pub(super) fn remove(root: &Path, base: &Path, delete: bool) -> AppResult<()> {
         fs::remove_file(bin)?;
     }
     if delete {
-        for dir in [home.join("state"), home.join("profile-prev")] {
-            if dir.exists() {
-                fs::remove_dir_all(dir)?;
-            }
+        delete_profile(&home)?;
+    }
+    Ok(())
+}
+
+/// The profile, and the key that signs its pages in. The pairing and identity stay.
+fn delete_profile(home: &Path) -> AppResult<()> {
+    for dir in [home.join("state"), home.join("profile-prev")] {
+        if dir.exists() {
+            fs::remove_dir_all(dir)?;
+        }
+    }
+    // The count of requests stays, because its limit belongs to the 1Password account.
+    // A crash while saving can leave the temporary file behind.
+    for name in ["onepassword.json", "onepassword.json.tmp"] {
+        let file = home.join("userdata/secrets").join(name);
+        if file.exists() {
+            fs::remove_file(file)?;
         }
     }
     Ok(())
+}
+
+#[test]
+fn deletes_the_1password_key_with_the_profile() {
+    let home = sys::create_temp_dir(&std::env::temp_dir(), "browser-delete-").unwrap();
+    let home = home.path();
+    let kept = [
+        "userdata/secrets/connect.json",
+        "userdata/secrets/onepassword-requests.json",
+        "userdata/environment-id",
+    ];
+    let gone = [
+        "state/profile/cookies.sqlite",
+        "profile-prev/prefs.js",
+        "userdata/secrets/onepassword.json",
+        "userdata/secrets/onepassword.json.tmp",
+    ];
+    for path in kept.iter().chain(&gone) {
+        fs::create_dir_all(home.join(path).parent().unwrap()).unwrap();
+        fs::write(home.join(path), "fixture").unwrap();
+    }
+    delete_profile(home).unwrap();
+    delete_profile(home).unwrap();
+    assert!(kept.iter().all(|path| home.join(path).exists()));
+    assert!(gone.iter().all(|path| !home.join(path).exists()));
 }
 
 /// Retrying a failed first download must use the new installer, while an

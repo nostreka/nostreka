@@ -8,6 +8,7 @@ import { binding, bindingPath, requireBinding } from "../connect/pair.mjs";
 import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
 import { routes } from "../shared/routes.mjs";
 import { browserBroker } from "./broker.mjs";
+import { onePassword } from "./onepassword.mjs";
 import { connectWorker } from "./worker.mjs";
 
 async function manage(op, tabSet) {
@@ -22,7 +23,7 @@ export async function startBrowser(home, onLost) {
   const file = bindingPath(home);
   const mark = join(home, "browser-ready.json");
   const worker = await connectWorker(join(home, "state/gecko.sock"), onLost);
-  const update = routes(browserBroker(worker, manage), () => {});
+  const update = routes(browserBroker(worker, manage, onePassword(home)), () => {});
   let directory, bound, timer, marked;
   function ready(connectedAt) {
     if (Date.now() - marked < 55000) return;

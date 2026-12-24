@@ -44,6 +44,7 @@ export function webPanel(computers, unlock, id, notify, lost) {
   }
 
   return {
+    get criticalUntil() { return until; },
     close() { lifetime.abort(); clearTimeout(timer); },
     async authorize() {
       try { await authorize(); return true; }

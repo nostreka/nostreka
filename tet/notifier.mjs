@@ -147,11 +147,13 @@ export function contactEvents(projection, { isEventRun, environmentId } = {}) {
 export function matterCardEvent(card, canSee = true) {
   if (!card || card.stopping) return null;
   const at = card.cardAt || 0;
-  const title = canSee && card.title ? card.title : "Tet";
-  const withTitle = detail => canSee && card.title && detail && !detail.startsWith(card.title)
+  // Without its page nobody knows what the words of a page request, or of the matter it belongs to, reveal.
+  const lost = !!card.request && pageLost(card.request), named = canSee && !lost;
+  const title = named && card.title ? card.title : "Tet";
+  const withTitle = detail => named && card.title && detail && !detail.startsWith(card.title)
     ? `${card.title}\n${detail}` : detail;
   if (["approval", "question", "takeover"].includes(card.state) && card.request?.id) {
-    const detail = pageLost(card.request) ? "Waiting for your answer." : !canSee
+    const detail = !named
       ? (card.state === "approval" ? "Approval needed." : "Waiting for your answer.")
       : card.request.kind === "approval"
         ? ([card.request.prompt, card.request.detail].filter(Boolean).join("\n") || "Approval needed.")

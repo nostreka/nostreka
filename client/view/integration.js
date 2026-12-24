@@ -281,6 +281,11 @@ export function moveReviewLines({ readers = [], unavailable = [] } = {}, t) {
 // The page request a listed thread waits with. The row can be older than the answer, so whoever opens it asks again.
 export const pageRequestOf = row => row.notices?.find(notice => notice.tag)?.requestId;
 
+// A row for a helper's question on a device that cannot see its thread. Two can have the same title, and the list can
+// change before the click, so the row itself says which thread and which page request it is about.
+export const jobKey = ({ environmentId, threadId, requestId }) => "tet/" + JSON.stringify([environmentId, threadId, requestId]);
+export const jobRequest = key => JSON.parse(key.slice(4))[2] ?? undefined;
+
 // What goes on in one Space, for its page. `rows` describe threads the way the web list does. The page follows the
 // rule of that list: a Space hidden from others shows neither titles nor what was said.
 export function spaceActivity(spaceId, spaces, rows, { decisions = [], waiting = [], loading = false } = {}) {

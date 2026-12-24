@@ -8,7 +8,7 @@ import * as exchanges from "../build/seszat/web/page/exchange.js";
 import { readHosts } from "../build/seszat/shared/transport.mjs";
 
 // A portal page over fake channels. `reply(host, action, data)` is what each computer answers.
-function portalPage(t, { routes, names = new Map(), status = {}, reply, browserTabs }) {
+function portalPage(t, { routes, names = new Map(), status = {}, reply, browserTabs, opened: asked }) {
   const window = new EventTarget();
   t.after(() => window.dispatchEvent(new Event("pagehide")));
   const document = Object.assign(new EventTarget(), { hidden: false });
@@ -56,7 +56,10 @@ function portalPage(t, { routes, names = new Map(), status = {}, reply, browserT
     resetView() { page.resets++; page.view = null; }, renderNav() {},
     guidanceChanged() {}, forget() {}, pause() {}, active: () => page.view, restore: () => ({}),
     async open(route) {
-      const next = { ...route, environmentId: "env", threadId: "thread", mode: "thread" };
+      asked?.push({ ...route });
+      // This page has only one thread to show.
+      const { operator, contact, grant, ...rest } = route;
+      const next = { ...rest, environmentId: "env", threadId: "thread", mode: "thread" };
       portal.target(next);
       const { value } = await portal.post("open", next);
       page.view = { route: next, id: value.id };
@@ -122,6 +125,39 @@ test("only a session with Browser access can use kept sign-ins", { timeout: 10_0
   const { browsers, call } = await offered([browser], { browserSessions: 1 });
   assert.deepEqual(Array.from(browsers, row => row.id), ["browser"]);
   await assert.rejects(call("browser", "signIns"), { status: 503 });
+});
+
+// A notification can be clicked while the page has no computer yet, or lost the one it had.
+test("a clicked notification leads to its request once its computer is back", { timeout: 10_000 }, async t => {
+  const tet = { id: "grant-home", host: "home", service: "tet", web: true, mode: "control" }, opened = [];
+  let home = { home: true, homeId: "home-env", environments: [], threads: [], spaces: [{ id: "personal" }] };
+  const wait = Promise.withResolvers();
+  const page = portalPage(t, { routes: [tet, hostRoute("mac")], opened,
+    async reply(host, action) {
+      if (action !== "navigation") return { id: "view", version: 1, state: { environmentId: "env", threadId: "thread" } };
+      if (host !== "home") return { environments: [{ environmentId: "env", ready: true }], threads: [] };
+      await wait.promise;
+      return home;
+    } });
+  const { portal } = page, route = { mode: "tet", spaceId: "personal", follow: "page:1" };
+  const last = () => (({ mode, follow, environmentId, grant }) => ({ mode, follow, environmentId, grant }))(opened.at(-1));
+  // Before the first connection. Tet's home answers last, and nothing else opens in its place.
+  const started = page.start();
+  portal.lead(route);
+  await delay(50);
+  assert.equal(opened.length, 0);
+  wait.resolve();
+  await started;
+  assert.deepEqual(last(), { mode: "tet", follow: "page:1", environmentId: "home-env", grant: "grant-home" });
+  // A later reconnection shows the conversation without leading there again.
+  portal.unavailable(page.view);
+  while (opened.length < 2) await delay(5);
+  assert.equal(last().follow, undefined);
+  // The view is gone when the person clicks, and it is about a thread.
+  page.view = null;
+  portal.lead({ environmentId: "env", threadId: "thread", follow: "page:2", operator: "gone", grant: "old" });
+  while (opened.length < 3) await delay(5);
+  assert.deepEqual(last(), { mode: undefined, follow: "page:2", environmentId: "env", grant: "grant-mac" });
 });
 
 // Seszat looks at Browser when it is asked for the thread's tabs. Otherwise the agent waits up to 15 seconds for its page.

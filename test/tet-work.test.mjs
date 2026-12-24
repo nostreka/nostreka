@@ -704,16 +704,20 @@ test("a work host tells a returned page from an answer in words", async () => {
   assert.deepEqual(await marks("async-answer:page:1", wrap("I have no phone here.")), [undefined, false]);
   assert.deepEqual(await marks("async-answer:tone", "The page is yours again"), [undefined, undefined]);
   // Another turn can come between the question and its answer. Seszat links even an answer in words to the turn that asked.
-  const continued = async linked => {
+  const continued = async (linked, text) => {
     const run = (id, ordinal, status, userMessageId, more) => ({ id, threadId, ordinal, status, userMessageId, ...more });
     const projection = { thread: { id: threadId }, turnItems: [], visibleTurnItems: [], runtimeRequests: [], messages: [],
       runs: [run("one", 1, "completed", "brief"), run("between", 2, "completed", "more"),
         run("two", 3, "running", "async-answer:page:1", linked && { pageContinuationOfRunId: "one" })] };
-    const client = { threads: { getSnapshot: async () => ({ projection }), readMessageContext: async () => null }, getState: async () => ({ phase: "connected", environmentId, generation: 1 }),
+    const client = { threads: { getSnapshot: async () => ({ projection }), readMessageContext: async () => text && { target: { role: "user", runId: "two", turnItemId: "item", text } } }, getState: async () => ({ phase: "connected", environmentId, generation: 1 }),
       getDescriptor: async () => ({ environmentId }), getSessionState: async () => ({ authenticated: true, scopes: ["orchestration:read"] }) };
-    return (await workResult({ ready: true, environmentId, client }, { threadId, messageId: "brief", inputsOnly: true })).continues;
+    const result = await workResult({ ready: true, environmentId, client }, { threadId, messageId: "brief", inputsOnly: true });
+    return text ? result : result.continues;
   };
   assert.deepEqual([await continued(true), await continued(false)], ["one", "between"]);
+  // A long turn pushed the message out of the snapshot, so it is read on its own.
+  for (const [text, handedBack] of [[wrap("The page is yours again"), true], [wrap("I cannot sign in."), false]])
+    assert.deepEqual((await continued(true, text)).inputs.map(input => input.handedBack), [handedBack]);
 });
 
 // The hand-back opens a turn in the helper's thread without Tet. It must neither look like the person taking the work

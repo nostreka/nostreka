@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
-import { freshNotices, groupOpenThreads, isWorkingMoveError, moveReviewLines, noticeDefault, noticeKinds, noticeText, pageNeed, pageRequestOf, sees, spaceActivity, spaceFoldSummary, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
+import { freshNotices, groupOpenThreads, isWorkingMoveError, jobKey, jobRequest, moveReviewLines, noticeDefault, noticeKinds, noticeText, pageNeed, pageRequestOf, sees, spaceActivity, spaceFoldSummary, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
 import { jobPages, normalize, searchTerms, waitingRows } from "./exchange.js";
 import { button, confirm, dialog, el, icon, locale, noConfirmation, notSent, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
@@ -1101,7 +1101,7 @@ function toldVoices() {
 const noticeSlot = "nostreka.notifications";
 const seenNotices = new Set(), onScreen = new Set();
 // What waits now, and the notifications still on screen.
-let waitingNotices = new Set();
+let waitingNotices = new Map();
 const shownNotices = new Map();
 const pageOpened = Date.now();
 // Another tab can be the one the person is looking at.
@@ -1124,15 +1124,19 @@ function announce(data) {
     for (const notice of notices) rows.push({ ...notice, title: notice.title || title || "Nostreka",
       route: notice.tag ? { ...route, follow: notice.requestId } : route });
   }
-  waitingNotices = new Set(rows.map(row => row.id));
-  for (const [id, { kind, tag, notification }] of shownNotices) {
+  waitingNotices = new Map(rows.map(row => [row.id, row]));
+  for (const [id, { kind, tag, title, body, notification }] of shownNotices) {
+    const row = waitingNotices.get(id);
+    if (row && row.title === title && row.body === body) continue;
     // Answered or read elsewhere. Nobody reads Tet's message for the person.
-    if (waitingNotices.has(id) || !tag && ["tet-message", "tet-reminder"].includes(kind)) continue;
+    if (!row && !tag && ["tet-message", "tet-reminder"].includes(kind)) continue;
     shownNotices.delete(id);
     notification.close();
+    // A Space can get hidden, and then what is on screen may say no more than a new notification would.
+    if (row) showNotice(row, true);
   }
   const choices = noticeChoices();
-  for (const { id, kind, title, body, route, tag } of freshNotices(rows, seenNotices, pageOpened)) {
+  for (const { id, kind, route } of freshNotices(rows, seenNotices, pageOpened)) {
     if (document.hasFocus() && (route.mode ? current.mode === "tet" :
         current.threadId === route.threadId && current.environmentId === route.environmentId)) {
       noticeTabs.postMessage(id);
@@ -1140,29 +1144,35 @@ function announce(data) {
     }
     if (!notifying() || !(choices[kind] ?? noticeDefault(kind))) continue;
     setTimeout(() => {
-      if (onScreen.has(id) || !waitingNotices.has(id)) return;
-      // Tabs share the tag, so the browser keeps one notification.
-      // A newer request about the same page takes the place of the earlier one, and is news again.
-      const notification = new Notification(title, { body: noticeText(body, t), tag: tag ?? id, renotify: !!tag });
-      // The browser closed the earlier one with this tag itself.
-      for (const [other, row] of shownNotices) if (tag && row.tag === tag) shownNotices.delete(other);
-      shownNotices.set(id, { kind, tag, notification });
-      notification.onclose = () => { if (shownNotices.get(id)?.notification === notification) shownNotices.delete(id); };
-      // Unlocking looks for the computer and access the conversation belongs to. They are known only now.
-      try { portal?.target(route); } catch { /* It opens as soon as that computer is back. */ }
-      notification.onclick = () => {
-        window.focus();
-        notification.close();
-        // A locked page opens it after unlocking.
-        if (view) open(route).catch(report);
-        else {
-          sessionStorage.setItem(slot + ".route", JSON.stringify(route));
-          // A Space in the address would win over it.
-          if (location.hash.startsWith("#space/")) history.replaceState(null, "", location.pathname + location.search);
-        }
-      };
+      // It can say less by now than half a second ago.
+      if (!onScreen.has(id) && waitingNotices.has(id)) showNotice(waitingNotices.get(id));
     }, 500);
   }
+}
+
+function showNotice({ id, kind, tag, title, body, route }, silent = false) {
+  // Tabs share the tag, so the browser keeps one notification.
+  // A newer request about the same page takes the place of the earlier one, and is news again.
+  const notification = new Notification(title, { body: noticeText(body, t), tag: tag ?? id, renotify: !!tag && !silent, silent });
+  // The browser closed the earlier one with this tag itself.
+  for (const [other, row] of shownNotices) if (tag && row.tag === tag) shownNotices.delete(other);
+  shownNotices.set(id, { kind, tag, title, body, notification });
+  notification.onclose = () => { if (shownNotices.get(id)?.notification === notification) shownNotices.delete(id); };
+  notification.onclick = () => {
+    window.focus();
+    notification.close();
+    if (view) return open({ ...route }).catch(error => {
+      // Its computer is away for a moment.
+      if (!portal || error.status !== 503) return report(error);
+      resetView();
+      portal.lead(route);
+    });
+    // A Space in the address would win over it.
+    if (location.hash.startsWith("#space/")) history.replaceState(null, "", location.pathname + location.search);
+    // Nothing is open yet. It comes first after signing in or connecting.
+    if (portal) portal.lead(route);
+    else sessionStorage.setItem(slot + ".route", JSON.stringify(route));
+  };
 }
 
 function openNotifications() {
@@ -1443,9 +1453,9 @@ function threadSpaceMove(data, state) {
 // The page of a Space cannot see the list of threads. It gets the ones it shows with every change of the list.
 function spaceThreads(state) {
   if (state.mode !== "space" || state.document || state.threadTasks) return;
-  const waiting = nav.waiting.flatMap((row, index) => row.action ? [{ spaceId: row.spaceId, title: row.title, key: "action/" + row.action.id }] :
+  const waiting = nav.waiting.flatMap(row => row.action ? [{ spaceId: row.spaceId, title: row.title, key: "action/" + row.action.id }] :
     row.integration ? [{ spaceId: row.spaceId, title: row.title, key: "integration/" + row.integration }] :
-    row.tet ? [{ spaceId: row.spaceId, title: row.title, page: row.page, key: "tet/" + index }] : []);
+    row.tet ? [{ spaceId: row.spaceId, title: row.title, page: row.page, key: jobKey({ ...row.job, requestId: row.requestId }) }] : []);
   return spaceActivity(state.spaceId, nav.spaces, nav.threads, { decisions: nav.decisions, waiting, loading: !!portal?.threadSources().loading });
 }
 
@@ -2020,7 +2030,7 @@ bind(async (method, params) => {
     case "openWaiting": {
       const [kind] = params.key.split("/");
       if (kind === "integration") return openIntegrations(params.key.slice(12));
-      if (kind === "tet") return openTetRow({ spaceId: params.spaceId, requestId: nav.waiting[Number(params.key.slice(4))]?.requestId });
+      if (kind === "tet") return openTetRow({ spaceId: params.spaceId, requestId: jobRequest(params.key) });
       const row = nav.waiting.find(row => row.action?.id === params.key.slice(7));
       if (!row || (!row.tet && !row.environmentId)) throw new Error(t("Thread unavailable", "Wątek niedostępny"));
       return open(row.tet ? { mode: "tet", focusId: "integration/" + row.action.id } :

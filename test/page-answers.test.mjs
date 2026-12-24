@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { workspace } from "../build/seszat/client/workspace.mjs";
-import { pageLost, pageNeed, pageSite, pageStep } from "../client/view/integration.js";
+import { jobKey, jobRequest, pageLost, pageNeed, pageSite, pageStep } from "../client/view/integration.js";
 
 const environmentId = "host", tab = "page";
 const page = { tabId: tab, remoteBrowser: { browser: "browser", worker: "boot", peer: "work", thread: "thread", tab },
@@ -94,6 +94,11 @@ test("a request ends with its hand-back, and an attempt that came too late outli
   const state = { requests: [card("page:1"), card("page:2", { tabId: "other" }), { id: "plain", questions: [] }],
     matters: [{}, { request: { ...card("hash"), requestId: "page:3" } }] };
   const waits = () => waitingRequests(tab, state).map(row => [row.request, row.instruction]);
+  // An older home sends only an ID of its own. Nothing can name the question for Browser, but it still ends.
+  const older = { matters: [{ request: card("own") }] }, [unnamed] = waitingRequests(tab, older);
+  assert.deepEqual([unnamed.request, unnamed.key], [undefined, "own"]);
+  assert.equal(markReturned(helpHere(unnamed).key), true);
+  assert.deepEqual(waitingRequests(tab, older), []);
   assert.deepEqual(waits(), [["page:1", "Enter page:1"], ["page:3", "Enter hash"]]);
   assert.deepEqual(waitingRequests({ kind: "device", deviceId: "pixel" }, state), []);
   const help = helpHere(waitingRequests(tab, state)[0]), again = reopenedHelp(help, { tabId: "new" });
@@ -119,8 +124,8 @@ test("handing a page back reads in the person's language, and words of their own
   const shown = (words, { recorded = true, asked = page, id = asked ? "takeover" : "other" } = {}) => {
     const thread = { id: "thread", modelSelection: { model: "test" } }, at = "2026-01-01T00:00:00Z";
     const question = { type: "user_input_request", ...(asked && { page: asked }), questions: [{ id, question: "Wpisz kod", options: [{ label: answers.takeover }] }],
-      questionAnswer: { requestId: "request", answers: { [id]: words } } };
-    const message = { type: "user_message", messageId: "async-answer:request", text: asked ? wrapped(words) : words, attachments: [] };
+      questionAnswer: { requestId: asked ? "page:1" : "tone", answers: { [id]: words } } };
+    const message = { type: "user_message", messageId: "async-answer:" + (asked ? "page:1" : "tone"), text: asked ? wrapped(words) : words, attachments: [] };
     const { messages } = transcript({ thread, runs: [], runtimeRequests: [], messages: [], turnItems: [],
       visibleTurnItems: (recorded ? [question, message] : [message]).map(item => ({ sourceThreadId: thread.id, item: { ...item, updatedAt: at } })) }, "host");
     const [{ text, answers: said }] = withHandBacks(messages, pl);
@@ -130,7 +135,8 @@ test("handing a page back reads in the person's language, and words of their own
   assert.deepEqual(shown(answers.takeover, { recorded: false }), ["Oddaję stronę.", undefined]);
   assert.deepEqual(shown("Nie mam telefonu."), ["Nie mam telefonu.", "Nie mam telefonu."]);
   assert.equal(shown(answers.takeover, { asked: null, id: "takeover" })[1], "Oddaję stronę.");
-  // The same words in answer to an ordinary question are the person's own.
+  // The same words in answer to an ordinary question are the person's own, also before its record arrives.
+  assert.deepEqual(shown(answers.takeover, { asked: null, recorded: false }), [answers.takeover, undefined]);
   assert.equal(shown(answers.takeover, { asked: null })[1], answers.takeover);
 
   const plain = [{ id: "1", role: "user", text: answers.takeover }];
@@ -169,6 +175,17 @@ test("a question that lost its page offers no ready answer and stays generic", {
   // It still reaches the person in the parent of a subagent.
   const { until } = await open(t, seszat("child", null), "thread");
   assert.equal((await until(state => state.requests.length)).requests[0].childId, "child");
+});
+
+// Two helpers can wait with the same title, and the list can change between the drawing and the click.
+test("a row for a helper's question carries its own request", async () => {
+  const { waitingRows } = await import("../build/seszat/web/page/exchange.js");
+  const job = (threadId, requestId) => ({ environmentId: "work", threadId, requestId, title: "Order", spaceId: "personal" });
+  const rows = waitingRows({ threads: [], contactWaiting: true, waitingJobs: [job("a", "first"), job("b", "second"), job("c")] });
+  const keys = rows.map(row => jobKey({ ...row.job, requestId: row.requestId }));
+  assert.equal(new Set(keys).size, 4);
+  assert.deepEqual(keys.map(jobRequest), [undefined, "first", "second", undefined]);
+  assert.deepEqual(keys.slice(1), [job("a", "first"), job("b", "second"), job("c")].map(jobKey));
 });
 
 test("a page request is described only by its step and site", () => {

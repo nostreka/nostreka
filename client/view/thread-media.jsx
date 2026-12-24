@@ -516,7 +516,7 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
   // The request arrived while the person already has the page.
   useEffect(() => {
     if (waiting && held && !pending && !unsettled && !readOnly) follow(true);
-  }, [waiting?.request, held, pending, unsettled]);
+  }, [waiting?.key, held, pending, unsettled]);
   function seek() {
     session.current.viewer.reveal(help.page.field, found => {
       once(help, "field");
@@ -747,25 +747,32 @@ export function ThreadMedia({ tab, state, open, close, comment, help: followed, 
   const shown = own?.under === followed ? own?.help ?? followed : followed;
   const help = shown && shown.page.tabId === tab.tabId && !isOver(shown) ? shown : null;
   const waits = waitingRequests(tab, state);
-  const asked = help && !help.passive && waits.some(row => row.request === help.request);
+  const asked = help && !help.passive && waits.some(row => row.key === help.key);
   // This view's list can be a moment older than the request that was followed. Only what appears later is surely newer.
   const begun = useRef(), [sure, setSure] = useState();
-  if (begun.current?.followed !== followed) begun.current = { followed, before: new Set(waits.map(row => row.request)) };
-  const newer = help && !asked ? waits.findLast(row => !begun.current.before.has(row.request)) ?? (sure === help ? waits.at(-1) : undefined) : undefined;
+  if (begun.current?.followed !== followed) begun.current = { followed, before: new Set(waits.map(row => row.key)) };
+  const newer = help && !asked ? waits.findLast(row => !begun.current.before.has(row.key)) ?? (sure === help ? waits.at(-1) : undefined) : undefined;
   function follow(quiet) {
     const next = helpHere(waits.at(-1), quiet);
     setOwn({ under: followed, help: next });
     return next;
   }
+  const listed = useRef(), upToDate = !state.offline && !state.loading;
+  if (asked) listed.current = help;
   useLayoutEffect(() => {
     if (newer) {
       once(help, "over");
       setOwn({ under: followed, help: helpHere(newer, true) });
-    } else if (help && !asked && waits.length) {
-      const timer = setTimeout(setSure, 3000, help);
+    } else if (help && !asked && upToDate && (waits.length || listed.current === help)) {
+      const timer = setTimeout(() => {
+        if (waits.length) return setSure(help);
+        // Somebody answered it in words or the agent took it back, so its instruction says nothing any more.
+        once(help, "over");
+        again();
+      }, 3000);
       return () => clearTimeout(timer);
     }
-  }, [help, asked, newer?.request, waits.length]);
+  }, [help, asked, newer?.key, waits.length, upToDate]);
   // The last request whose field was missing.
   const [changed, setChanged] = useState(null);
   const rows = useRef();
@@ -858,7 +865,7 @@ export function ThreadMedia({ tab, state, open, close, comment, help: followed, 
         // The button that had the focus goes away with the request, unless the person has followed another one.
         if (followedNow.current.help === done) container.current?.focus({ preventScroll: true });
         once(done, "over");
-        markReturned(done.request);
+        markReturned(done.key);
         again();
         handedBack?.(done);
       }} />)}

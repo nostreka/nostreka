@@ -14,9 +14,10 @@ export function pageTab(page, tabs) {
 // The requests that wait on this tab, the newest last. One that was answered by a hand-back can still be listed.
 export function waitingRequests(tab, { requests = [], matters = [] }) {
   // Tet's card has an ID of its own. Browser and the helper's Seszat know the question by theirs.
+  // An older home sends only the first, so no hand-back can name the question then.
   return [...requests.map(card => [card, card.id]), ...matters.map(({ request }) => [request, request?.requestId])]
-    .filter(([card, id]) => card?.page && pageTab(card.page, [tab]) && !returned.has(id))
-    .map(([{ page, questions }, request]) => ({ request, page,
+    .filter(([card, id]) => card?.page && pageTab(card.page, [tab]) && !returned.has(id ?? card.id))
+    .map(([{ id, page, questions }, request]) => ({ request, key: request ?? id, page,
       instruction: (questions.find(q => q.header === "Takeover") ?? questions[0]).question }));
 }
 
@@ -26,9 +27,10 @@ export function markReturned(id) {
   if (!id || returned.has(id)) return false;
   return !!returned.add(id);
 }
-export const isOver = help => did(help, "over") || returned.has(help.request);
+export const isOver = help => did(help, "over") || returned.has(help.key);
 
-const helpFor = (page, instruction, request) => ({ id: crypto.randomUUID(), page, instruction, request });
+// `request` names the question for Browser. `key` tells it from others here, also when nothing can name it.
+const helpFor = (page, instruction, request, key = request) => ({ id: crypto.randomUUID(), page, instruction, request, key });
 
 // An older host's question does not say which page it means, or whether a code or a password waits there.
 // The person sees the instruction above the page and decides whether and how to take control.
@@ -38,24 +40,24 @@ export const showPage = (tab, instruction, open) => open(tab, { beside: true,
 // `page` is what the question carries. `open` is the opener of the current
 // view, which knows the difference between the desktop and the web app.
 // `request` is the ID of that question. Handing the page back answers it.
-export function followPage(page, instruction, { tabs, open, request }) {
+export function followPage(page, instruction, { tabs, open, request, key }) {
   const tab = pageTab(page, tabs);
   if (!tab) throw new Error(t("This page is no longer available.", "Ta strona nie jest już dostępna."));
-  return open(tab, { beside: true, help: helpFor(page, instruction, request) });
+  return open(tab, { beside: true, help: helpFor(page, instruction, request, key) });
 }
 
 // The person came another way, took the page over and so follows its request. Or it took the place of another one, and
 // then nothing happens to the page by itself (`quiet`).
-export function helpHere({ page, instruction, request }, quiet) {
-  const help = helpFor(page, instruction, request);
+export function helpHere({ page, instruction, request, key }, quiet) {
+  const help = helpFor(page, instruction, request, key);
   once(help, "control");
   if (quiet) once(help, "focus");
   return help;
 }
 
 // The Browser gives the fields of an expired tab to the new one, under the same IDs.
-export const reopenedHelp = ({ page, instruction, passive, request }, { tabId, remoteBrowser }) =>
-  ({ ...helpFor({ ...page, tabId, remoteBrowser }, instruction, request), ...(passive && { passive }) });
+export const reopenedHelp = ({ page, instruction, passive, request, key }, { tabId, remoteBrowser }) =>
+  ({ ...helpFor({ ...page, tabId, remoteBrowser }, instruction, request, key), ...(passive && { passive }) });
 
 // A view unmounts whenever its tab is hidden. What a request did must outlive that,
 // or coming back would take control from an agent that has it again.

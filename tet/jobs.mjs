@@ -469,7 +469,8 @@ export async function workResult(host, target = {}, signal) {
         catch { if (signal?.aborted) return unknown(); }
         // Only messages someone else wrote name an author.
         if (found?.target?.role === "user" && !found.target.author && found.target.runId === run.id && found.target.turnItemId) {
-          inputs.push({ id: run.userMessageId, at: time(found.target.createdAt), ...opens(run.userMessageId, run, runs) });
+          inputs.push({ id: run.userMessageId, at: time(found.target.createdAt), ...opens(run.userMessageId, run, runs),
+            ...back({ id: run.userMessageId, text: found.target.text }) });
         }
       }
     }

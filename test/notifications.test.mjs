@@ -1005,7 +1005,7 @@ test("Tet's card for a page request names the site only where its Space is visib
   // This home is older than the helper's Seszat, which asked for a page.
   const lost = matterCardEvent({ ...card, request: { ...card.request, page: undefined,
     questions: [{ id: "takeover", question: "Pay at https://shop.example/checkout?token=1", options: [{ label: "The page is yours again" }] }] } });
-  assert.deepEqual([lost.body, lost.tag], ["Secret order\nWaiting for your answer.", undefined]);
+  assert.deepEqual([lost.title, lost.body, lost.tag], ["Tet", "Waiting for your answer.", undefined]);
   // A host from before page requests.
   const older = matterCardEvent({ ...card, request: { ...card.request, page: undefined, questions: [{ question: "Sign in." }] } });
   assert.deepEqual([older.title, older.body, older.tag], ["Secret order", "Secret order\nSign in.", undefined]);
@@ -1016,24 +1016,27 @@ test("a page request whose page is unknown names nothing, and is described once 
   const controller = new AbortController();
   t.after(() => controller.abort());
   const later = new Date(Date.now() + 1000).toISOString(), at = Date.now();
-  const projections = { child: Promise.reject(new Error("Offline")), lost: pageRequest("lost", "r2", undefined) };
+  const projections = { child: Promise.reject(new Error("Offline")), lost: pageRequest("lost", "r2", undefined), late: pageRequest("late", "r3", pageAt("two")) };
+  // The snapshot can lack the question for a moment.
+  const [question] = projections.late.turnItems.splice(0);
   projections.child.catch(() => {});
   projections.lost.turnItems[0].questions[0].options = [{ label: "The page is yours again" }];
   const host = { client: fakeClient(projections), controller, environmentId: "e", ready: true, projects: [],
-    threads: new Map(["parent", "child", "lost"].map(id => [id, { id, title: "Secret " + id }])) };
+    threads: new Map(["parent", "child", "lost", "late"].map(id => [id, { id, title: "Secret " + id }])) };
   const asks = (id, requestId, more) => shell({ id, title: "Secret " + id, status: "running",
     pendingRuntimeRequest: { id: requestId, kind: "user_input", userOnly: true, createdAt: later }, ...more });
   const notices = threadNotices(host, () => {});
-  notices.refresh([shell({ id: "parent", title: "Secret parent", status: "running", activeRunId: "run" }), asks("lost", "r2"),
+  notices.refresh([shell({ id: "parent", title: "Secret parent", status: "running", activeRunId: "run" }), asks("lost", "r2"), asks("late", "r3"),
     asks("child", "r1", { lineage: { relationshipToParent: "subagent", parentThreadId: "parent" } })], []);
   const of = id => host.threads.get(id).notices?.[0];
-  await until(() => of("parent") && of("lost"));
-  for (const id of ["parent", "lost"]) assert.deepEqual([of(id).title, of(id).body, of(id).tag], ["Nostreka", "Waiting for your answer.", undefined]);
-  assert.doesNotMatch(JSON.stringify([of("parent"), of("lost")]), /Secret|Pay|token/);
+  await until(() => of("parent") && of("lost") && of("late"));
+  for (const id of ["parent", "lost", "late"]) assert.deepEqual([of(id).title, of(id).body, of(id).tag], ["Nostreka", "Waiting for your answer.", undefined]);
+  assert.doesNotMatch(JSON.stringify([of("parent"), of("lost"), of("late")]), /Secret|Pay|token/);
+  projections.late.turnItems.push(question);
   projections.child = pageRequest("child", "r1", pageAt("one"));
   t.mock.method(Date, "now", () => at + 40_000);
   notices.refresh();
-  await until(() => of("parent")?.tag);
+  await until(() => of("parent")?.tag && of("late")?.tag);
   assert.deepEqual([of("parent").title, of("parent").body], ["shop.example", "Enter a code"]);
 });
 
@@ -1044,7 +1047,7 @@ test("a page request's notification goes away with it, while Tet's messages stay
   const read = path => readFileSync(new URL("../" + path, import.meta.url), "utf8");
   const open = [], base = { freshNotices, noticeText, noticeDefault: () => true, t: en => en, Date, Map, Set, JSON };
 
-  const alerts = { showAlert: ({ name }) => open.push(name), closeAlert: name => open.splice(open.indexOf(name), 1) };
+  const alerted = [], alerts = { showAlert(alert) { alerted.push(alert); open.push(alert.name); }, closeAlert: name => open.splice(open.indexOf(name), 1) };
   const desktop = runInNewContext(read("overlay/src/zen/urlbar/NostrekaNotifications.sys.mjs").replace(/^import .*$/gm, "").replaceAll("export ", "") + "\nupdateNotifications", {
     ...base, noticeKinds: () => [], console, Ci: {}, Cc: { "@mozilla.org/alerts-service;1": { getService: () => alerts } },
     Components: { Constructor: () => function (alert) { return alert; } }, Services: { prefs: { getBoolPref: () => true } } });
@@ -1054,19 +1057,29 @@ test("a page request's notification goes away with it, while Tet's messages stay
   show([message]);
   show([]);
   assert.deepEqual(open, ["nostreka:message"]);
+  // Its Space gets hidden while it is on screen.
+  const site = { ...notice("space", { tag: "other" }), title: "bank.example" }, hidden = { ...site, title: "Nostreka", body: "Waiting for your answer." };
+  show([message, site]);
+  assert.deepEqual(open, ["nostreka:message", "nostreka:other"]);
+  assert.deepEqual([alerted.at(-1).title, alerted.at(-1).silent], ["bank.example", false]);
+  show([message, { ...hidden, later: true }]);
+  assert.equal(alerted.at(-1).title, "bank.example");
+  show([message, hidden]);
+  assert.deepEqual([open.length, alerted.at(-1).title, alerted.at(-1).text, alerted.at(-1).silent], [2, "Nostreka", hidden.body, true]);
 
   open.length = 0;
-  const routed = [], opened = [], saved = new Map(), source = read("web/page/web.js");
+  const led = [], opened = [], source = read("web/page/web.js");
   class Notification {
     static permission = "granted";
-    constructor(title) { Object.assign(this, { title }); open.push(this); }
+    constructor(title, { body }) { Object.assign(this, { title, body }); open.push(this); }
     close() { open.splice(open.indexOf(this), 1); this.onclose?.(); }
   }
   const context = { ...base, Notification, BroadcastChannel: class { postMessage() {} }, setTimeout: (run, ms) => setTimeout(run, ms / 10),
     window: { Notification, focus() {}, localStorage: { getItem: () => '{"on":true}' } }, document: { hasFocus: () => false }, slot: "s", location: { hash: "#space/personal", pathname: "/", search: "" },
     history: { replaceState(_, __, url) { opened.push(url); } }, view: {}, report() {},
-    portal: { target(route) { routed.push(route); Object.assign(route, { operator: "home", grant: "g" }); } },
-    open: async route => { opened.push(route); }, sessionStorage: { setItem: (key, value) => saved.set(key, JSON.parse(value)) } };
+    portal: { lead(route) { led.push({ ...route }); } }, resetView() { context.view = null; },
+    async open(route) { opened.push({ ...route }); if (away) throw Object.assign(new Error("Offline"), { status: 503 }); } };
+  let away = false;
   const announce = runInNewContext(source.slice(source.indexOf("const noticeSlot ="), source.indexOf("function openNotifications()")) + "\nannounce", context);
   // Answered before it was even shown.
   announce({ notices: [notice("early", { tag: "tab" })], threads: [] });
@@ -1075,11 +1088,26 @@ test("a page request's notification goes away with it, while Tet's messages stay
   announce({ notices: [message], threads: [] });
   announce({ notices: [], threads: [] });
   assert.deepEqual(open.map(({ title }) => title), ["message"]);
-  // Clicked while the page is locked, it opens after unlocking, which needs the computer and the access it belongs to.
+  // The Space gets hidden within the half second before it shows, and again while one is on screen.
+  announce({ notices: [message, site], threads: [] });
+  announce({ notices: [message, hidden], threads: [] });
+  await until(() => open.length === 2);
+  assert.deepEqual([open[1].title, open[1].body], ["Nostreka", hidden.body]);
+  announce({ notices: [message, site], threads: [] });
+  announce({ notices: [message, hidden], threads: [] });
+  assert.deepEqual([open.length, open[1].title], [2, "Nostreka"]);
+  announce({ notices: [message], threads: [] });
+  // Clicked while nothing is open or its computer is away, it leads there once that is back.
   announce({ notices: [notice("locked", { tag: "tab", requestId: "r" })], threads: [] });
   await until(() => open.length === 2);
   context.view = null;
   open.at(-1).onclick();
-  assert.deepEqual(saved.get("s.route"), { mode: "tet", spaceId: "personal", follow: "r", operator: "home", grant: "g" });
-  assert.deepEqual(opened, ["/"]);
+  const route = { mode: "tet", spaceId: "personal", follow: "r" };
+  assert.deepEqual([led.splice(0), opened.splice(0)], [[route], ["/"]]);
+  context.view = {};
+  away = true;
+  announce({ notices: [notice("away", { tag: "tab", requestId: "r" })], threads: [] });
+  await until(() => open.at(-1).title === "away");
+  await open.at(-1).onclick();
+  assert.deepEqual([led, opened, context.view], [[route], [route], null]);
 });

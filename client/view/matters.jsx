@@ -70,7 +70,7 @@ export function followMatter({ thread, request }, tabs, open) {
   const pages = matterPages({ thread }, tabs), instruction = request.questions.find(q => q.header === "Takeover")?.question;
   if (!request.page) return showPage(pages[0], instruction, open);
   // Tet's card has an ID of its own. Browser and the helper's Seszat know the question by theirs.
-  return followPage(request.page, instruction, { tabs: pages, open, request: request.requestId });
+  return followPage(request.page, instruction, { tabs: pages, open, request: request.requestId, key: request.requestId ?? request.id });
 }
 
 const helperEditor = replyEditor(t("Reply to the helper…", "Odpowiedz pomocnikowi…"));
@@ -337,6 +337,8 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
   const pages = matterPages(matter, state.threadTabs);
   const lost = !!pending && pageLost(pending);
   const tab = pending?.page ? pageTab(pending.page, pages) : lost ? undefined : pages?.[0];
+  // An older question or an older home: Browser can't tell the helper that the page is back.
+  const confirms = !!pending && !pending.requestId;
   const takeover = pending?.questions?.find(q => q.header === "Takeover")?.question;
   const { adopted } = matter;
   const editor = adopted ? agentEditor : helperEditor;
@@ -378,11 +380,11 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
             onClick={e => run(e.currentTarget, () => followMatter(matter, state.threadTabs, openTab))}>
             <Globe />{t("Take over page", "Przejmij stronę")}</button>
           {!tab && <small>{t("Page unavailable", "Strona niedostępna")}</small>}
-          {tab && !pending.page && <button className="secondary" disabled={disabled}
+          {tab && confirms && <button className="secondary" disabled={disabled}
             onClick={e => run(e.currentTarget, () => send({ text: t("The page is yours again.", "Oddaję stronę.") }))}>
             {adopted ? t("Hand back to agent", "Oddaj agentowi") : t("Hand back to helper", "Oddaj pomocnikowi")}</button>}
         </div>}
-        {tab && !pending.page && <small>{t("When you’re done, choose Hand back on the page, then confirm it here.",
+        {tab && confirms && <small>{t("When you’re done, choose Hand back on the page, then confirm it here.",
           "Gdy skończysz, wybierz na stronie „Oddaj stronę”, a potem potwierdź to tutaj.")}</small>}
       </>}
       {(!matter.added || needsReply(matter)) && !matter.stopping && status !== "cancelled" && <Pending key={question.id} expanded item={question}

@@ -255,6 +255,9 @@ export function answerText(id, text) {
 function viewMessage(message, environmentId, item, currentThreadId) {
   const { id, threadId, role, createdAt, context, attachments, streaming } = message;
   const ref = { source: "seszat", environmentId, threadId, messageId: id };
+  // The same words can answer an ordinary question. Only Seszat's lines around them or the request tell.
+  const handedBack = id.startsWith("async-answer:") && (pageReply(message.text) === pageBack ||
+    id.startsWith("async-answer:page:") && message.text === pageBack);
   if (id.startsWith("async-answer:")) message = { ...message, text: answerText(id, message.text) };
   if (role === "system" && message.createdBy === "system" && message.creationSource === "sdk" &&
       message.applicationEvent?.agentId === "tet") {
@@ -292,7 +295,7 @@ function viewMessage(message, environmentId, item, currentThreadId) {
     ...(role === "user" && message.scheduledTaskId && { scheduled: true }), ...visibleContent(message),
     ...(role === "assistant" && message.applicationEvent?.agentId === "tet" && { eventId: message.applicationEvent.eventId }),
     createdAt: iso(createdAt), files, streaming, itemId: item?.id, reaction: item?.reaction,
-    ...(id.startsWith("async-answer:") && message.text === pageBack && { handedBack: true }),
+    ...(handedBack && { handedBack }),
     ...(item?.freshContext && { freshContext: true }), ...(message.answers && { answers: message.answers }),
     canReact: item?.type === "assistant_message" && item.threadId === currentThreadId &&
       item.status === "completed" && !item.streaming && !streaming };

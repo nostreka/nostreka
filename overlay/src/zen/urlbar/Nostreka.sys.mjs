@@ -39,7 +39,7 @@ import { installScreenshots } from "./NostrekaScreenshots.sys.mjs";
 import { locale, polish as pl, t } from "./NostrekaLanguage.sys.mjs";
 import { installShortcuts } from "./NostrekaShortcuts.sys.mjs";
 import { installMenu, menuAction } from "./NostrekaMenu.sys.mjs";
-import { pageBackText, pageNeed, pageRequestOf, sees, spaceActivity } from "./NostrekaIntegration.sys.mjs";
+import { jobKey, jobRequest, pageBackText, pageNeed, pageRequestOf, sees, spaceActivity } from "./NostrekaIntegration.sys.mjs";
 import { updateNotifications } from "./NostrekaNotifications.sys.mjs";
 import { guidanceRevokedTopic, statusTopic, sync } from "./NostrekaSync.sys.mjs";
 import { guidanceAccess } from "./NostrekaGuidance.sys.mjs";
@@ -1428,6 +1428,8 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     }
     if (method === "openWaiting" && view.mode === "space") {
       const row = otherWaiting(win).find(row => row.key === params.key && row.spaceId === spaceId);
+      // The question can be gone or another one by now. The conversation says so.
+      if (!row && params.key?.startsWith("tet/")) return openTetRequest(win, spaceId, jobRequest(params.key), true);
       if (!row?.open) throw new Error("Thread unavailable");
       return void await row.open();
     }
@@ -1936,7 +1938,7 @@ function listedThreads() {
 // What waits for the person besides threads and tasks: an integration's request, a sign-in, a job Tet passes on.
 function otherWaiting(win) {
   return conversationRows(win, undefined, "personal", true).filter(row => !row.issue && !row.tet && !row.refs.length).map(row =>
-    ({ ...row, key: row.action ? "action/" + row.action.id : row.integration ? "integration/" + row.integration : "tet/" + row.title }));
+    ({ ...row, key: row.action ? "action/" + row.action.id : row.integration ? "integration/" + row.integration : row.job }));
 }
 
 function activity({ win, view }) {
@@ -2904,9 +2906,9 @@ function splitBeside(win, parent, tab) {
 
 // The person followed an agent's request to this page. Its view hears of that once. A restored
 // tab or a reload only shows the page, because taking control has to be somebody's choice.
-function helpOnPage(tab, { id, page, instruction, passive, request }) {
+function helpOnPage(tab, { id, page, instruction, passive, request, key }) {
   const view = viewFor(tab);
-  const event = { type: "pageHelp", help: { id, page, instruction, passive, request } };
+  const event = { type: "pageHelp", help: { id, page, instruction, passive, request, key } };
   const entry = sessions.get(view.id);
   if (entry?.ready && valid(entry)) push(entry, event);
   else view.pendingHelp = event;
@@ -3159,7 +3161,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
       const owner = hostFor(job.environmentId);
       if (owner && !owner.denied && owner.threads.has(job.threadId)) continue;
       rows.push({ spaceId: job.spaceId, title: job.title, source: "Tet", refs: [], status: "waiting", time: 0,
-        preview: job.page && pageNeed(job.page, t),
+        preview: job.page && pageNeed(job.page, t), job: jobKey(job),
         open: () => openTetRequest(win, job.spaceId, job.requestId, true) });
     }
     for (const { id, spaceId, name } of catalog.integrationSignIns ?? []) {

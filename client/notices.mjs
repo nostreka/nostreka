@@ -77,6 +77,8 @@ export async function describeThread(client, thread, event) {
   if (request && request.status !== "pending") return null;
   const card = pendingRequests(projection).find(row => row.id === event.requestId);
   if (card?.page) return { page: card.page };
+  // The request came without its question, so nobody can tell yet what it is.
+  if (!card && event.kind === "question") return { ...fallback, bare: true, partial: true };
   // Without its page nobody knows what the agent's words reveal.
   if (card?.kind === "question" && pageLost(card)) return { ...fallback, bare: true };
   // Any other card of a subagent shows only in its own conversation.
@@ -116,8 +118,9 @@ export function threadNotices(host, notify) {
     if (!texts.has(id)) texts.set(id, undefined);
     // What failed is read again with a later change. Only a page request is marked for the person alone.
     const text = await describeThread(client, thread, event).catch(() => ({ text: plain[event.kind],
-      ...(event.userOnly && { bare: true, retryAt: Date.now() + 30_000 }) }));
+      ...(event.userOnly && { bare: true, partial: true }) }));
     if (signal.aborted || !texts.has(id)) return;
+    if (text?.partial) text.retryAt = Date.now() + 30_000;
     texts.set(id, text);
     refresh();
   }

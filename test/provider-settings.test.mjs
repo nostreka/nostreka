@@ -126,17 +126,19 @@ test("registry sign-in waits for a direct click after web authorization", async 
 // A browser can close before the agent responds. Only the computer knows when the account can sign in again.
 test("registry sign-in follows the accepted prompt until a retry, sign-out or leaving Providers", async t => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
-  for (const end of ["retry", "finished", "leave", "window", "limit"]) {
+  for (const end of ["retry", "finished", "leave", "window", "limit", "slow", "expired"]) {
     const action = { url: "https://example.org/sign-in", elicitationId: "first" };
     const row = { enabled: true, instanceId: "test", displayName: "Agent", installed: true, driver: "acpRegistry",
       auth: { status: "unknown", action } };
     let reads = 0, probes = 0;
+    const tracked = end === "slow" || end === "expired";
+    const deadline = Date.now() + 600_000;
     const web = end === "retry" || end === "leave" || end === "window";
     const ui = await providers(false, async (method, input) => {
       if (method === "getHostSettings") return {};
       if (method === "server.acceptAcpRegistryUrlAuth") {
         delete row.auth.action;
-        return { accepted: true };
+        return tracked ? { accepted: true, openUntil: new Date(deadline).toISOString() } : { accepted: true };
       }
       assert.equal(method, "listProviders");
       reads++;
@@ -158,11 +160,24 @@ test("registry sign-in follows the accepted prompt until a retry, sign-out or le
       ui.render();
     }
     const initial = reads;
+    if (tracked) {
+      t.mock.timers.tick(180_000);
+      await setImmediate();
+      assert.equal(reads, initial + 1);
+      assert.equal(probes, 0);
+      if (end === "slow") row.auth.canLogout = true;
+      else {
+        row.auth.action = { ...action, elicitationId: "replacement" };
+        t.mock.timers.tick(420_000);
+        await setImmediate();
+      }
+    }
     for (let i = 0; i < 25; i++) {
       t.mock.timers.tick(4000);
       await setImmediate();
     }
-    if (end === "retry") assert.ok(ui.button("Sign in"));
+    if (end === "retry" || end === "expired") assert.ok(ui.button("Sign in"));
+    if (end === "slow") assert.ok(ui.button("Sign out"));
     if (end === "finished") {
       assert.ok(ui.button("Sign out"));
       assert.equal(reads, initial + 1);

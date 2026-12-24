@@ -777,7 +777,12 @@ export function computerSettings({
       if (current !== panel) return false;
       if (method === "server.acceptAcpRegistryUrlAuth" && result?.accepted && setup) {
         const now = Date.now();
-        setup.signIn = { ...input, refreshAt: now + 60_000, until: Math.min(now + 90_000, current.criticalUntil ?? Infinity) };
+        const deadline = Date.parse(result.openUntil ?? "");
+        const tracked = Number.isFinite(deadline);
+        // Allow one cached read after the host closes the link and offers a retry.
+        const until = tracked ? deadline + 4000 : now + 90_000;
+        setup.signIn = { ...input, refreshAt: tracked ? Infinity : now + 60_000,
+          until: Math.min(until, current.criticalUntil ?? Infinity) };
         await readProviders(false);
       } else if (refresh) await readProviders(true);
       return true;

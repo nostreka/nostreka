@@ -126,14 +126,15 @@ test("registry sign-in waits for a direct click after web authorization", async 
 // A browser can close before the agent responds. Only the computer knows when the account can sign in again.
 test("registry sign-in follows the accepted prompt until a retry, sign-out or leaving Providers", async t => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
-  for (const end of ["retry", "finished", "leave", "window", "limit", "slow", "expired"]) {
+  for (const end of ["retry", "finished", "leave", "return", "late", "window", "limit", "slow", "expired"]) {
     const action = { url: "https://example.org/sign-in", elicitationId: "first" };
     const row = { enabled: true, instanceId: "test", displayName: "Agent", installed: true, driver: "acpRegistry",
       auth: { status: "unknown", action } };
     let reads = 0, probes = 0;
     const tracked = end === "slow" || end === "expired";
     const deadline = Date.now() + 600_000;
-    const web = end === "retry" || end === "leave" || end === "window";
+    const leaves = end === "leave" || end === "return" || end === "late";
+    const web = end === "retry" || leaves || end === "window";
     const ui = await providers(false, async (method, input) => {
       if (method === "getHostSettings") return {};
       if (method === "server.acceptAcpRegistryUrlAuth") {
@@ -144,7 +145,7 @@ test("registry sign-in follows the accepted prompt until a retry, sign-out or le
       reads++;
       if (input.refresh) {
         probes++;
-        if (end === "retry") row.auth.action = { ...action, elicitationId: "next" };
+        if (end !== "limit") row.auth.action = { ...action, elicitationId: "next" };
       }
       return [structuredClone(row)];
     }, web ? async () => true : undefined, end === "window" ? Date.now() + 3000 : undefined);
@@ -153,13 +154,20 @@ test("registry sign-in follows the accepted prompt until a retry, sign-out or le
     await setImmediate();
     assert.equal(ui.button("Sign in"), undefined);
     if (end === "finished") row.auth.canLogout = true;
-    if (end === "leave") {
-      ui.get("panel-providers").hidden = true;
-      ui.get("panel-storage").hidden = true;
-      ui.get("panel-dictation").hidden = true;
+    if (leaves) {
+      for (const page of ["providers", "storage", "dictation"]) ui.get("panel-" + page).hidden = true;
       ui.render();
     }
     const initial = reads;
+    if (end === "return" || end === "late") {
+      t.mock.timers.tick(end === "late" ? 300_000 : 8000);
+      await setImmediate();
+      assert.equal(reads, initial);
+      ui.get("panel-providers").hidden = false;
+      ui.render();
+      await setImmediate();
+      assert.equal(probes, end === "late" ? 1 : 0);
+    }
     if (tracked) {
       t.mock.timers.tick(180_000);
       await setImmediate();
@@ -176,14 +184,14 @@ test("registry sign-in follows the accepted prompt until a retry, sign-out or le
       t.mock.timers.tick(4000);
       await setImmediate();
     }
-    if (end === "retry" || end === "expired") assert.ok(ui.button("Sign in"));
+    if (["retry", "return", "late", "expired"].includes(end)) assert.ok(ui.button("Sign in"), end);
     if (end === "slow") assert.ok(ui.button("Sign out"));
     if (end === "finished") {
       assert.ok(ui.button("Sign out"));
       assert.equal(reads, initial + 1);
     }
     if (end === "leave" || end === "window") assert.equal(reads, initial);
-    assert.equal(probes, end === "retry" || end === "limit" ? 1 : 0);
+    assert.equal(probes, ["retry", "return", "late", "limit"].includes(end) ? 1 : 0, end);
     const stopped = reads;
     t.mock.timers.tick(30_000);
     await setImmediate();

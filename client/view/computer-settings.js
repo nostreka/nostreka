@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
+// Browser sign-ins by computer, still followed after leaving Providers and coming back.
+const signIns = new Map();
+
 export function computerSettings({
   get, element, button, option, message, t, locale, show, selection, select, otherComputers,
   openPanel, refreshLimits, openSignIn, copy, authorize, openIntegrations, microphone,
@@ -7,7 +10,7 @@ export function computerSettings({
   const providerDetails = get("providerDetails");
   const providerList = get("providerList");
   const refreshManagement = get("refreshManagement");
-  let managementKey, chipsKey, channelKey, page, panel, auth;
+  let managementKey, chipsKey, channelKey, computer, page, panel, auth;
   let latestReadId = 0, reading = false;
   let mcpSession, mcpView;
   let storageSession, storageView, dictationSession, dictationView;
@@ -142,6 +145,7 @@ export function computerSettings({
     }
     if (managementKey === key) return;
     managementKey = key;
+    computer = selectedComputer;
     const channel = JSON.stringify([selectedComputer, route?.id]);
     const keep = holding && channel === channelKey;
     if (!keep) closeManagement();
@@ -199,7 +203,7 @@ export function computerSettings({
   });
 
   function waitingForSignIn(rows) {
-    const signIn = setup.signIn;
+    const signIn = signIns.get(computer);
     if (!signIn || Date.now() >= signIn.until) return false;
     const row = rows.find(row => row.instanceId === signIn.instanceId);
     if (!row?.enabled || row.applicationOnly || row.driver !== "acpRegistry") return false;
@@ -218,6 +222,13 @@ export function computerSettings({
     }
     const readId = ++latestReadId;
     if (progressTimer) clearTimeout(progressTimer);
+    const signIn = setup && signIns.get(computer);
+    // After a timed-out probe, cached snapshots alone may never offer another link.
+    const probe = !!signIn && Date.now() >= signIn.refreshAt;
+    if (probe) {
+      signIn.refreshAt = Infinity;
+      signIn.until = Math.max(signIn.until, Date.now() + 30_000);
+    }
     if (!background) {
       reading = true;
       configureActions(true);
@@ -230,7 +241,7 @@ export function computerSettings({
         providerUsage = { accessSwitch, windowName };
       }
       const [rows, settings] = await Promise.all([
-        current.request("listProviders", { refresh }),
+        current.request("listProviders", { refresh: refresh || probe }),
         setup && !background && current.request("getHostSettings"),
       ]);
       if (panel !== current || readId !== latestReadId) return;
@@ -251,17 +262,13 @@ export function computerSettings({
       }
       if (setup) {
         setup.rows = rows;
-        if (!waitingForSignIn(rows)) setup.signIn = null;
+        const waiting = waitingForSignIn(rows);
+        if (!waiting) signIns.delete(computer);
         const maintaining = rows.some(row => updating(row) || installing(row.install));
-        if (maintaining || setup.signIn) {
+        if (maintaining || waiting) {
           progressTimer = setTimeout(() => {
-            if (panel !== current || !setup) return;
-            const waiting = setup.signIn && Date.now() < setup.signIn.until;
-            if (!maintaining && !waiting) return;
-            // After a timed-out probe, cached snapshots alone may never offer another link.
-            const probe = !!waiting && Date.now() >= setup.signIn.refreshAt;
-            if (probe) setup.signIn.refreshAt = Infinity;
-            readProviders(probe, current, null, true);
+            if (panel !== current || !setup || (!maintaining && Date.now() >= signIns.get(computer)?.until)) return;
+            readProviders(false, current, null, true);
           }, maintaining ? 2000 : 4000);
         }
       }
@@ -781,8 +788,8 @@ export function computerSettings({
         const tracked = Number.isFinite(deadline);
         // Allow one cached read after the host closes the link and offers a retry.
         const until = tracked ? deadline + 4000 : now + 90_000;
-        setup.signIn = { ...input, refreshAt: tracked ? Infinity : now + 60_000,
-          until: Math.min(until, current.criticalUntil ?? Infinity) };
+        signIns.set(computer, { ...input, refreshAt: tracked ? Infinity : now + 60_000,
+          until: Math.min(until, current.criticalUntil ?? Infinity) });
         await readProviders(false);
       } else if (refresh) await readProviders(true);
       return true;

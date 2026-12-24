@@ -1139,14 +1139,14 @@ test("a card returns a lost reply with files once and keeps approvals separate f
 });
 
 // Closing the question and sending the answer are two calls. Whichever acknowledgement is lost, the helper must get the
-// answer exactly once, and never after the person wrote in the thread, answered again or stopped the work.
+// answer exactly once, and never after somebody went on in the thread, the person answered again or stopped the work.
 test("an answer on a card reaches the helper once when the connection drops", async () => {
   const signal = AbortSignal.timeout(5000), spaceId = "personal", visible = () => true;
   async function lose(at, meanwhile) {
     using db = new DatabaseSync(":memory:");
     const request = { id: "ask", kind: "question", dismissible: true, questions: [{ id: "address", question: "Adres" }] };
     const brief = { id: "brief", at: 1 }, sent = [], wakes = [];
-    let now = 0, offline = false, open = true, result = { runId: "one", status: "waiting", userMessageId: "brief", inputs: [brief], request };
+    let now = 0, offline = false, open = true, arriving = at === "sending slowly", result = { runId: "one", status: "waiting", userMessageId: "brief", inputs: [brief], request };
     const drop = () => { offline = true; throw Object.assign(new Error("Connection lost."), { status: 503 }); };
     const online = () => { if (offline) throw Object.assign(new Error("Offline."), { status: 503 }); };
     const matters = createMatters(db, {
@@ -1165,13 +1165,15 @@ test("an answer on a card reaches the helper once when the connection drops", as
       },
       control(_, action, { text, commandId, lookup }) {
         online();
-        if (action === "stop") { result = { ...result, status: "cancelled", request: undefined }; return null; }
+        // The turn that asked has ended, so there is only its question to close.
+        if (action === "stop") throw Object.assign(new Error("This job is no longer running."), { status: 409 });
         const found = sent.find(row => row.commandId === commandId);
+        if (lookup && found && arriving) { arriving = false; return { pending: true }; }
         if (lookup || found) return found ? { runId: "two" } : null;
         if (at === "before sending") { at = null; drop(); }
         sent.push({ commandId, text });
         result = { runId: "two", status: "working", userMessageId: commandId, inputs: [brief, { id: commandId, at: 2, answers: true }] };
-        if (at === "sending") { at = null; drop(); }
+        if (at?.startsWith("sending")) { at = null; drop(); }
         return { runId: "two" };
       },
     });
@@ -1186,19 +1188,25 @@ test("an answer on a card reaches the helper once when the connection drops", as
     await check();
     assert.equal(card().log[0].status, "unconfirmed");
     offline = false;
-    await meanwhile?.({ matters, card, id, write: input => { result = { ...result, inputs: [brief, input] }; } });
+    await meanwhile?.({ matters, card, id, db, turn: next => { result = { ...result, ...next }; } });
     await check();
     await check();
     assert.deepEqual(wakes, []);
     return { sent: sent.map(row => row.text), status: card().log[0].status, receipt: await matters.onCard(reply, visible, signal),
       stored: db.prepare("SELECT data FROM tet_matters").get().data.includes("Adres") };
   }
-  for (const at of ["before closing", "closing", "before sending", "sending"]) {
+  for (const at of ["before closing", "closing", "before sending", "sending", "sending slowly"]) {
     const { sent, status, receipt, stored } = await lose(at);
     assert.deepEqual([at, sent, status, receipt.accepted, stored], [at, ["Revision 2.\nAdres: Lipowa 8"], "delivered", true, false]);
   }
-  const direct = await lose("closing", ({ write }) => write({ id: "async-answer:ask", at: 2, answers: true }));
-  assert.deepEqual([direct.sent, direct.status], [[], "returned"]);
+  // The person writes to the turn that asked, or another agent starts a new one. Its message is no input of the person.
+  for (const next of [{ inputs: [{ id: "brief", at: 1 }, { id: "async-answer:ask", at: 2, answers: true }] }, { runId: "agent", status: "working" }]) {
+    const { sent, status } = await lose("closing", ({ turn }) => turn(next));
+    assert.deepEqual([sent, status], [[], "returned"]);
+  }
+  // The version before gives the answer up but leaves its message behind.
+  const downgraded = await lose("closing", ({ db }) => db.exec("UPDATE tet_matters SET data=json_set(data,'$.changes[0].returned',json('true'))"));
+  assert.deepEqual([downgraded.sent, downgraded.status], [[], "returned"]);
   const again = await lose("before closing", ({ matters, card, id }) => matters.onCard({ id, spaceId, runId: "one", commandId: crypto.randomUUID(),
     requestId: card().request.id, text: "Lipowa 9", answers: { address: "Lipowa 9" }, files: [] }, visible, signal));
   assert.deepEqual([again.sent, again.status], [["Revision 3.\nAdres: Lipowa 9"], "returned"]);

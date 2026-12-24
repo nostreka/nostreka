@@ -54,7 +54,8 @@ export function nativeLibraries(worker, native, read = inspect) {
   const jxl = pixelDeps.find(name => name.startsWith("libjxl.so."));
   const [major, minor] = (jxl ?? "").slice("libjxl.so.".length).split(".").map(Number);
   check(major >= 1 || (major === 0 && minor >= 11), "libpixels.so needs shared JPEG XL 0.11 or newer.");
-  const needed = new Set(["liblz4.so.1", ...pixelDeps, ...read(required(worker, "bin/python3"))]);
+  const needed = new Set(["liblz4.so.1", ...pixelDeps, ...read(required(worker, "remote_tabs/libconfine.so")),
+    ...read(required(worker, "bin/python3"))]);
   for (const entry of readdirSync(lib, { recursive: true, withFileTypes: true })) {
     if (!entry.isDirectory() && /\.so(\.|$)/.test(entry.name)) {
       check(!system.has(entry.name), "Do not bundle glibc or its loader.");
@@ -134,7 +135,7 @@ async function assemble(spec, output) {
       "=== Remote Tabs ===", source("LICENSE"), "=== CPython ===", readFileSync(required(worker, "NOTICES"), "utf8")];
     mkdirSync(join(worker, "remote_tabs"));
     mkdirSync(join(worker, "bench"));
-    for (const file of sources.concat("pixels.c")) {
+    for (const file of sources.concat("pixels.c", "confine.c")) {
       writeFileSync(join(worker, "remote_tabs", file), source("remote_tabs/" + file));
     }
     writeFileSync(join(worker, "bench/fixture.html"), source("bench/fixture.html"));
@@ -143,6 +144,9 @@ async function assemble(spec, output) {
     execFileSync("/usr/bin/cc", ["-O3", "-std=c11", "-fPIC", "-shared", "-DHAVE_JXL", "-I" + join(sdk, "include"),
       "-Wl,--build-id=none", "-Wl,-z,defs", "-o", "remote_tabs/libpixels.so", "remote_tabs/pixels.c",
       required(sdk, "lib/libdeflate.so"), required(sdk, "lib/libjxl.so")], { cwd: worker, env });
+    // Firefox loads this instead of Mesa. It locks the process before pages can draw with WebGL.
+    execFileSync("/usr/bin/cc", ["-O2", "-std=gnu11", "-fPIC", "-shared", "-Wl,--build-id=none", "-Wl,-z,defs",
+      "-o", "remote_tabs/libconfine.so", "remote_tabs/confine.c", "-ldl"], { cwd: worker, env });
     for (const name of nativeLibraries(worker, sdk)) {
       notices.push("=== " + name + " ===", readFileSync(required(sdk, "notices/" + name), "utf8"));
     }

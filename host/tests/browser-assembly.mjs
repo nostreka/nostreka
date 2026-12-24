@@ -35,6 +35,7 @@ test("copy and re-verify the codec and Python closure including notices and the 
   writeFileSync(join(worker, "lib/libpython3.12.so.1.0"), elf("libm.so.6"));
   writeFileSync(join(worker, "lib/python3.12/lib-dynload/_ctypes.so"), elf("libffi.so.8"));
   writeFileSync(join(worker, "remote_tabs/libpixels.so"), elf("libdeflate.so.0", "libjxl.so.0.11"));
+  writeFileSync(join(worker, "remote_tabs/libconfine.so"), elf("libc.so.6"));
   const libraries = { "libdeflate.so.0": [], "liblz4.so.1": [], "libffi.so.8": [],
     "libjxl.so.0.11": ["libbrotlienc.so.1", "libhwy.so.1"], "libbrotlienc.so.1": ["libbrotlicommon.so.1"],
     "libbrotlicommon.so.1": [], "libhwy.so.1": ["libstdc++.so.6"], "libstdc++.so.6": ["libgcc_s.so.1"],

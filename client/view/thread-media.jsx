@@ -3,10 +3,10 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ArrowLeft, ArrowRight, Copy, Crosshair, House, Keyboard, KeyRound, LockKeyhole, Minus, MousePointer2, PanelsTopLeft, Plus, Power, RotateCw, Trash, X } from "lucide-react";
 import { Tool } from "./controls.jsx";
-import { flash, noBrowserAccess, report, request, run, t } from "./ui.js";
+import { flash, noBrowserAccess, notice, report, request, run, t } from "./ui.js";
 import { bindInput, screenPoint } from "./thread-media-input.js";
 import { geckoViewer } from "./gecko-viewer.js";
-import { choose, comeBack, did, exposed, leave, once, privately, reopenedHelp, repeat, takesControl } from "./page-request.js";
+import { choose, comeBack, did, exposed, leave, once, privately, rearm, reopenedHelp, repeat, takesControl } from "./page-request.js";
 import { stream } from "./thread-media-stream.js";
 
 const privateLogin = t("Private sign-in", "Prywatne logowanie");
@@ -430,10 +430,15 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
     since.current = epoch;
     setPending(kind);
     try {
-      if (await session.current.change({ ...next, epoch })) return done?.();
-      // Somebody else changed who has the page first.
-      missed.current = epoch;
-      late?.();
+      const { changed, unsent } = await session.current.change({ ...next, epoch });
+      if (changed) return done?.();
+      if (unsent) notice(t("Your last input didn’t arrive, so the page wasn’t handed back. Check it and try again.",
+        "Ostatnio wpisane dane nie dotarły, więc strona nie została oddana. Sprawdź ją i spróbuj ponownie."));
+      else {
+        // Somebody else changed who has the page first.
+        missed.current = epoch;
+        late?.();
+      }
     } catch {
       flash(notConfirmed);
     }
@@ -450,7 +455,7 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
     if (!help || !control || pending || error || readOnly || control.epoch !== undefined && control.epoch === missed.current) return;
     if (!takesControl(help, control, enabled)) return;
     // Following a request asked for the page, not for the moment that was on screen.
-    take(privately(help), () => repeat(help, "control"));
+    take(privately(help), () => rearm(help));
   }, [help, control, pending, error, enabled]);
   useEffect(() => setConfirm(""), [control?.epoch]);
   function seek() {
@@ -498,7 +503,9 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
     elsewhere || control?.controller === "another-viewer" ? watching : t("Waiting for the screen…", "Czekam na obraz…");
   const place = separate ? t("Return to thread", "Przenieś do wątku") :
     t("Keep as separate tab", "Zachowaj jako osobną kartę");
-  const framed = gecko && !error && !pending && (!control.private || locked && !readOnly);
+  // While the page goes back, its viewer stays to send what the person typed last.
+  const parting = pending === "release" && mine && !readOnly;
+  const framed = gecko && !error && (!pending || parting) && (!control.private || locked && !readOnly);
   // One button gives the page back, or takes it over from somebody else in the mode asked for.
   const actionButton = !readOnly && <button className={help ? "primary" : mine ? "secondary" : "accent"} disabled={!enabled}
     onClick={() => !mine ? take(wantsPrivate) : device || control.private === false ? release() : setConfirm("release")}>{action}</button>;
@@ -563,8 +570,8 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
         <span ref={pointer} hidden className="media-pointer"><MousePointer2 /></span>
       </div>
       {framed ?
-        <GeckoFrame key={`${control.epoch}:${!!act}`} session={session.current} epoch={control.epoch}
-          interactive={!!act} uploads={control.uploads} title={screenLabel} inert={!!confirm}
+        <GeckoFrame key={`${control.epoch}:${!!act || parting}`} session={session.current} epoch={control.epoch}
+          interactive={!!act || parting} uploads={control.uploads} title={screenLabel} inert={!!confirm || parting}
           fields={control.keptFields} seek={seek}
           seeking={arrived && help.page.field && !did(help, "field") ? help.id : null} /> :
       (error || !painted) && <div className="preview-message" role="status">

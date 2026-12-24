@@ -389,6 +389,36 @@ test("only a viewer in control looks for a kept field", { timeout: 3000 }, async
   assert.deepEqual(found, [["second", false]]);
 });
 
+// Fast typing waits inside the viewer, one action behind another. Taking the viewer away before that loses the rest.
+test("a viewer is settled only after its last input was answered", { timeout: 3000 }, async t => {
+  const sent = [], viewer = geckoViewer(message => sent.push(message.id));
+  t.after(() => viewer.detach());
+  let port, settled = false;
+  viewer.attach({ postMessage(message, origin, ports) { [port] = ports; } }, 1, true);
+  const answer = wire => viewer.receive({ gecko: wire, total: 4, start: true }, Uint8Array.of(0, 0, 0, 0));
+  await viewer.settled();
+  port.onmessage = ({ data: { id } }) => { if (id === 1) port.postMessage({ id: 3, command: { op: "insert" } }); };
+  port.postMessage({ id: 1, command: { op: "key" } });
+  port.postMessage({ id: 2, command: { op: "sync" } });
+  await delay(20);
+  const wait = viewer.settled().then(() => { settled = true; });
+  await delay(150);
+  assert.equal(settled, false);
+  answer(sent[0]);
+  await delay(20);
+  assert.equal(sent.length, 3);
+  await delay(150);
+  assert.equal(settled, false);
+  answer(sent[2]);
+  await wait;
+  // A closed view has nothing to wait for.
+  port.postMessage({ id: 4, command: { op: "key" } });
+  await delay(20);
+  const closed = viewer.settled();
+  viewer.detach();
+  await closed;
+});
+
 // Expiry must overtake delayed reads, credit unread bytes and leave the next watch request usable.
 test("an expired Gecko transfer does not stall the next sync", { timeout: 3000 }, async t => {
   const socket = channel();

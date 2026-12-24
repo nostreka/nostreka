@@ -530,23 +530,56 @@ test("taking and handing back act only on the control period on screen", { timeo
   t.after(() => viewer.close());
   const control = ({ client }, more) => client.call({ op: "control", tab: "one", worker: "boot", generation: tabs[0].generation, ...more });
   const { epoch } = await viewer.read();
-  assert.equal(await viewer.change({ take: true, epoch }), true);
+  assert.deepEqual(await viewer.change({ take: true, epoch }), { changed: true });
   const shared = tabs[0].generation;
   // Another window of this device makes the page private. Handing back what is on screen would show it to the agent.
   await control(service, { controller: "owner", private: true });
   for (const change of [{ take: false, epoch: shared }, { take: true, epoch: shared }, { take: false }]) {
     const record = structuredClone(tabs[0]);
-    assert.equal(await viewer.change(change), false);
+    assert.deepEqual(await viewer.change(change), { changed: false });
     assert.deepEqual(tabs[0], record);
   }
-  assert.equal(await viewer.change({ take: false, epoch: tabs[0].generation }), true);
+  assert.deepEqual(await viewer.change({ take: false, epoch: tabs[0].generation }), { changed: true });
   assert.equal(tabs[0].controller, "executor");
   // Another device that takes the page has not handed it back, nor has its own hand-back come from here.
-  assert.equal(await viewer.change({ take: true, epoch: tabs[0].generation }), true);
+  assert.deepEqual(await viewer.change({ take: true, epoch: tabs[0].generation }), { changed: true });
   const mine = tabs[0].generation;
   await control(other, { controller: "owner" });
   await control(other, { controller: "executor" });
-  assert.equal(await viewer.change({ take: false, epoch: mine }), false);
+  assert.deepEqual(await viewer.change({ take: false, epoch: mine }), { changed: false });
+});
+
+// The web page loads this file only when it first shows a tab, so its view can come from before an update.
+test("a view from before an update can still take and hand back a page", { timeout: 10000 }, async t => {
+  const { connect, tabs } = browser();
+  const { viewer } = await watch(t, await attach(t, connect), "one");
+  await viewer.send({ type: "takeControl", private: true });
+  assert.deepEqual([tabs[0].controller, tabs[0].private], ["owner", true]);
+  await viewer.send({ type: "releaseControl" });
+  assert.equal(tabs[0].controller, "executor");
+});
+
+// The worker drops input that still waits when the page changes hands. The agent would then go on with an empty field.
+test("a page goes back only after what the person typed has arrived", { timeout: 10000 }, async t => {
+  for (const refused of [undefined, "stale"]) {
+    const { connect, jobs, tabs } = browser();
+    const { viewer, epoch } = await watch(t, await attach(t, connect), "one");
+    await viewer.change({ take: true, epoch });
+    const { generation } = tabs[0];
+    const input = (id, op) => viewer.send({ type: "gecko", epoch: generation, id, command: { op, n: id } });
+    await input(1, "insert");
+    // Waiting for the page to change is no input. It can last for seconds.
+    await input(2, "sync");
+    const back = viewer.change({ take: false, epoch: generation });
+    await until(() => jobs.length === 2);
+    await delay(20);
+    assert.equal(tabs[0].controller, "owner");
+    jobs[0].resolve({ meta: { ...(refused ? { refused } : { record: { ...tabs[0] } }) }, bytes: Buffer.alloc(0) });
+    assert.deepEqual(await back, refused ? { changed: false, unsent: true } : { changed: true });
+    assert.equal(tabs[0].controller, refused ? "owner" : "executor");
+    // The person looks at it and hands it back again.
+    if (refused) assert.deepEqual(await viewer.change({ take: false, epoch: generation }), { changed: true });
+  }
 });
 
 // The person often puts the phone away or closes the tab right after Hand back.

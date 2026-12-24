@@ -9,7 +9,7 @@ const denied = t("You don’t have access to this view.", "Nie masz dostępu do 
 // after navigation has to yield its ID for cleanup, so use the bridge directly.
 export function stream(threadId, tab, canvas, handlers) {
   let id, pipelined, stopped = false, writing = false, parts = [], painted = false;
-  let origin, interactive = false, written = Promise.resolve(), changing;
+  let origin, interactive = false, written = Promise.resolve(), changing, returning = false, lost = false;
   const { stage } = handlers;
   const size = () => {
     const scale = Math.min(window.devicePixelRatio, 2);
@@ -25,7 +25,8 @@ export function stream(threadId, tab, canvas, handlers) {
     stopWatchingSize?.();
     viewer?.detach();
     replies.clear();
-    queue.length = 0;
+    // The last input still goes ahead of the page that goes back.
+    if (!returning) queue.length = 0;
     parts = [];
     canvas.width = 0;
     // A page handed back in this moment goes back first.
@@ -46,12 +47,16 @@ export function stream(threadId, tab, canvas, handlers) {
   async function write() {
     writing = true;
     try {
-      while (!stopped && queue.length) {
+      while ((!stopped || returning) && queue.length) {
         // Flush the events accumulated during one round trip in a single request.
         const data = pipelined && queue.length > 1 ? queue.splice(0) : queue.shift();
-        await request("threadMediaSend", { id, data });
+        await call("threadMediaSend", { id, data });
       }
-    } catch (error) { fail(error); }
+    } catch (error) {
+      lost = true;
+      queue.length = 0;
+      fail(error);
+    }
     finally { writing = false; }
   }
   function send(data) {
@@ -75,10 +80,19 @@ export function stream(threadId, tab, canvas, handlers) {
     if (!writing) written = write();
   }
   // Take a Browser tab or hand it back, after whatever the person did in it. The answer is Browser's own.
-  async function change(change) {
-    const sent = written.then(() => call("threadMediaControl", { id, change }));
+  // An agent that gets the page back must find in it what the person typed, or not get it.
+  function change(change) {
+    async function run() {
+      if (!change.take) await viewer?.settled();
+      await written;
+      if (change.take && stopped) return { changed: false };
+      if (!change.take && lost) return { changed: false, unsent: true };
+      return call("threadMediaControl", { id, change });
+    }
+    returning ||= !change.take;
+    const sent = run().finally(() => { returning = false; });
     changing = sent.catch(() => {});
-    return (await sent).changed;
+    return sent;
   }
 
   async function draw(message) {

@@ -2007,7 +2007,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       viewer.signal.throwIfAborted();
       if (method === "threadMediaControl") {
         if (!viewer.session?.change) fail(400, "Unavailable for this tab.");
-        return { changed: await viewer.session.change(params.change) };
+        return viewer.session.change(params.change);
       }
       function checkViewer() {
         viewer.signal.throwIfAborted();

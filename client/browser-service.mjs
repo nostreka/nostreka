@@ -90,6 +90,8 @@ export async function keptSignIns(service, action, { site, keep } = {}) {
 // person drags something in the page. The moves of the drag take four more.
 const maxOutstanding = 10;
 const maxUploads = 8;
+// What the person does in a page, unlike looking at it.
+const inputs = ["edit", "insert", "paste", "key", "select", "point"];
 const backlog = 8 * 1024 * 1024;
 
 // Adapt the direct Browser channel to the existing sandboxed Gecko viewer.
@@ -226,6 +228,9 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
       const { meta } = await client.call({ ...target, op: "stay" });
       return meta.record && !meta.refused ? apply(meta.record, meta.settings) : refresh();
     }
+    // A web page that was open during an update still speaks like this. It does not say what it had on screen.
+    if (data.type === "takeControl" || data.type === "releaseControl")
+      return void await change({ take: data.type === "takeControl", private: data.private, epoch: generation });
     if (data.type !== "gecko") fail(400, "Invalid remote browser action.");
     const { command, id, epoch } = data;
     if (generation !== epoch || !Number.isSafeInteger(id) || id < 1 || typeof command?.op !== "string") return;
@@ -252,7 +257,12 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
       if (terminal || generation !== record.generation) return;
     }
     outstanding++;
-    void client.call({ ...target, op: "command", command })
+    const sent = client.call({ ...target, op: "command", command });
+    if (inputs.includes(command.op)) {
+      const arrived = sent.then(({ meta }) => !meta.refused, () => false).finally(() => typing.delete(arrived));
+      typing.add(arrived);
+    }
+    void sent
       .then(result => receive(result, id, generation))
       .catch(drop)
       .finally(() => { outstanding--; release(); });
@@ -260,20 +270,24 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
   // Take the page or hand it back, and tell whether Browser did that. The person decided about the page as it was
   // on screen in `epoch`. Another window can have taken it or made it private since, and handing that back would
   // show it to the agent unasked. The view can be gone before the reply, which still belongs to this one call.
+  // The worker drops what still waits when the page changes hands, so a hand-back goes after the last input.
+  const typing = new Set();
   async function change({ take, private: hidden, epoch }) {
+    if (!take && epoch === record.generation && (await Promise.all(typing)).includes(false))
+      return { changed: false, unsent: true };
     const { generation } = record;
     if (epoch !== generation || take && terminal) {
       publish();
-      return false;
+      return { changed: false };
     }
     const { meta } = await client.call({ tab, worker, generation, op: "control",
       controller: take ? "owner" : "executor", private: hidden === true });
     if (!meta.record || meta.refused) {
       void refresh();
-      return false;
+      return { changed: false };
     }
     apply(meta.record);
-    return true;
+    return { changed: true };
   }
   // The window sends this itself. The values and the signed answer never pass
   // through the page that shows the remote tab.

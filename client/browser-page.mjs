@@ -102,7 +102,7 @@ export function browserTabs(dial) {
         for (const input of inputs) await viewer.session.send(input);
         return;
       }
-      if (method === "threadMediaControl") return { changed: await viewer.session.change(change) };
+      if (method === "threadMediaControl") return viewer.session.change(change);
       if (method !== "threadMediaRead") throw failure(400, "Unavailable for a Browser tab.");
       // Number replies in the order of the requests, as a work host does.
       if (viewer.reads >= 2) throw failure(409, "Too many media reads.");

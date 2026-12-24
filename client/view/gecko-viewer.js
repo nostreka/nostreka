@@ -1,19 +1,43 @@
 // SPDX-License-Identifier: MPL-2.0
+// What the person does in a page. Reading and scrolling can end at any time.
+const inputs = ["edit", "insert", "paste", "key", "select", "point"];
+const quiet = 120;
+
 // A new document can start numbering requests at 1 again. Keep wire IDs
 // unique for the entire media session so late patches never cross grants.
 export function geckoViewer(send, ready, signIn, menu) {
   let next = 0, port, packet, pick, token = 0, reveals = false, sought, attempt = 0;
   const pending = new Map();
+  // The viewer sends one action at a time and keeps the next ones, so it has nothing left only a moment after
+  // the last one was answered.
+  const typing = new Set();
+  let last = 0, timer, waiter;
+  function rest() {
+    clearTimeout(timer);
+    if (!waiter || port && typing.size) return;
+    const left = port ? last + quiet - Date.now() : 0;
+    if (left > 0) return void (timer = setTimeout(rest, left));
+    waiter.resolve();
+    waiter = null;
+  }
+  function done(wire) {
+    pending.delete(wire);
+    if (typing.delete(wire)) last = Date.now();
+    rest();
+  }
   function detach() {
     port?.close();
     port = packet = pick = sought = null;
     reveals = false;
     pending.clear();
+    typing.clear();
+    rest();
     signIn?.(null);
   }
   function request(epoch, command, id, bytes) {
     const wire = ++next;
     if (id !== undefined) pending.set(wire, id);
+    if (id !== undefined && inputs.includes(command.op)) typing.add(wire);
     send({ type: "gecko", epoch, id: wire, command, ...(bytes && { base64: new Uint8Array(bytes).toBase64() }) });
   }
   // The viewer repeats the number, so a late result never ends a newer search for the same field.
@@ -68,7 +92,7 @@ export function geckoViewer(send, ready, signIn, menu) {
     if (packet?.wire === wire) packet = null;
     if (!pending.has(wire)) return;
     port.postMessage({ id: pending.get(wire), error: "expired" });
-    pending.delete(wire);
+    done(wire);
   }
   function receive({ gecko, total, start, more }, bytes) {
     if (!pending.has(gecko)) return;
@@ -85,7 +109,7 @@ export function geckoViewer(send, ready, signIn, menu) {
     if (packet.offset !== total) throw new Error("Incomplete viewer reply.");
     const raw = packet.raw.buffer;
     port.postMessage({ id: pending.get(gecko), raw }, [raw]);
-    pending.delete(gecko);
+    done(gecko);
     packet = null;
   }
   return {
@@ -94,6 +118,13 @@ export function geckoViewer(send, ready, signIn, menu) {
       if (!pick && !finish) return;
       pick = finish;
       port?.postMessage({ type: "pick", token: finish ? ++token : null });
+    },
+    // Resolves once everything the person typed or clicked has been answered, or the page is gone.
+    settled() {
+      waiter ??= Promise.withResolvers();
+      const { promise } = waiter;
+      rest();
+      return promise;
     },
     // Outline a kept field once the viewer can. An older one never answers.
     reveal(kept, finish) {

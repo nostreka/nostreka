@@ -65,5 +65,10 @@ export function takesControl(help, control, ready) {
 // A request takes control only while the person is on their way to its page. Closing the view ends that and
 // so does a longer absence, but not a glance at another window.
 const absence = 10_000;
-export const leave = help => once(help, "control");
+export function leave(help) {
+  stateOf(help).left = true;
+  return once(help, "control");
+}
+// The page changed hands before the request could take it. That is a reason to ask again only while it is followed.
+export const rearm = help => !stateOf(help).left && repeat(help, "control");
 export const comeBack = (help, away) => away > absence && leave(help);

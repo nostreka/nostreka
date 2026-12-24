@@ -320,86 +320,109 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
   for (const type of ["mousedown", "click", "dblclick"]) tabbar.addEventListener(type, e => e.stopPropagation());
 
   const remoteToggle = button("remote-toggle", "globe", t("Remote tabs", "Zdalne karty"), () => {
-    remoteList.hidden = !remoteList.hidden;
-    reloadRemote();
+    remotePanel.hidden = !remotePanel.hidden;
+    remoteToggle.setAttribute("aria-expanded", String(!remotePanel.hidden));
+    remoteReload.hidden = remotePanel.hidden;
+    if (!remotePanel.hidden) reloadRemote();
   }, true);
   remoteToggle.setAttribute("aria-expanded", "false");
   const remoteCount = element("span", "remote-count");
   remoteToggle.append(remoteCount, icon("disclosure"));
-  const remoteReload = button("remote-reload", "refresh", t("Refresh remote tabs", "Odśwież zdalne karty"), reloadRemote);
+  const remoteReload = button("remote-reload", "refresh", t("Refresh remote tabs", "Odśwież zdalne karty"), () => reloadRemote());
+  const remoteNew = button("remote-new", "plus", t("New remote tab", "Nowa zdalna karta"), () => remoteTabs.create().catch(onError));
+  const remoteSearch = element("input");
+  remoteSearch.type = "search";
+  remoteSearch.placeholder = t("Search remote tabs", "Szukaj zdalnych kart");
+  remoteSearch.setAttribute("aria-label", remoteSearch.placeholder);
+  remoteSearch.addEventListener("input", renderRemote);
+  remoteSearch.addEventListener("keydown", event => {
+    if (event.key === "Enter") remoteList.querySelector("button.remote-page")?.click();
+    event.stopPropagation();
+  });
   const remoteList = element("div", "remote-list");
-  remoteList.hidden = remoteReload.hidden = true;
-  const remoteBox = element("div", "", element("div", "remote-bar", remoteToggle, remoteReload), remoteList);
+  const remotePanel = element("div", "remote-panel", remoteSearch, remoteList);
+  remotePanel.hidden = remoteReload.hidden = true;
+  const remoteBox = element("div", "", element("div", "remote-bar", remoteToggle, remoteReload, remoteNew), remotePanel);
   remoteBox.id = "nostreka-remote-tabs";
   for (const type of ["mousedown", "click", "dblclick"]) remoteBox.addEventListener(type, e => e.stopPropagation());
-  let routeIds, request = 0, remotePages = [], notice = "", rendered;
+  let routeIds, request = 0, remotePages = [], notice = "", rendered, setup = false;
   function updateRemote() {
-    const routes = remoteTabs?.routes() ?? [];
-    const key = JSON.stringify(routes.map(route => route.id));
-    remoteBox.hidden = !remoteTabs || (!routes.length && !remoteTabs.connected());
+    remoteBox.hidden = !remoteTabs;
+    if (!remoteTabs) return;
+    const key = JSON.stringify([remoteTabs.routes().map(route => route.id), remoteTabs.connected(), remoteTabs.configured()]);
     if (key !== routeIds) {
       routeIds = key;
-      if (remoteBox.hidden) remoteList.hidden = true;
+      remotePages = [];
+      remoteSearch.value = remoteCount.textContent = "";
       return reloadRemote();
     }
-    if (!remoteList.hidden) renderRemote();
+    renderRemote();
   }
   async function reloadRemote() {
+    if (!remoteTabs) return;
     const current = ++request;
-    remotePages = [];
-    remoteCount.textContent = "";
-    remoteReload.hidden = remoteList.hidden;
-    remoteToggle.setAttribute("aria-expanded", String(!remoteList.hidden));
-    rendered = null;
-    remoteList.replaceChildren();
-    if (remoteList.hidden) return;
     const routes = remoteTabs.routes();
-    if (!routes.length) {
-      notice = t("No Browser access. Check Fleet in Settings.", "Brak dostępu do przeglądarki. Sprawdź Fleet w ustawieniach.");
+    setup = !routes.length;
+    if (setup) {
+      notice = !remoteTabs.connected() ? t("Sign in and unlock Fleet to use remote tabs.", "Zaloguj się i odblokuj Flotę, żeby korzystać ze zdalnych kart.") :
+        remoteTabs.configured() ? t("Enable remote tab access for this computer in Fleet.", "Włącz dostęp tego komputera do zdalnych kart we Flocie.") :
+        t("Start on your computer and continue on your phone in the same live tab. Add a remote browser in Fleet.",
+          "Zacznij na komputerze i kontynuuj na telefonie w tej samej otwartej karcie. Dodaj zdalną przeglądarkę we Flocie.");
       return renderRemote();
     }
-    notice = t("Loading…", "Wczytywanie…");
-    renderRemote();
+    if (!remotePages.length) {
+      notice = t("Loading…", "Wczytywanie…");
+      renderRemote();
+    }
     const results = await Promise.allSettled(routes.map(remoteTabs.load));
     if (current !== request || win.closed) return;
-    remotePages = results.flatMap(result => result.status === "fulfilled" ? result.value : []).sort((a, b) => a.idle - b.idle);
+    remotePages = results.flatMap(result => result.status === "fulfilled" ? result.value : []);
+    remoteTabs.reconcile(remotePages);
     const failed = results.some(result => result.status === "rejected");
+    setup = failed;
     notice = failed ? (remotePages.length ? t("Some browsers unavailable", "Część przeglądarek jest niedostępna") :
       t("Browser unavailable", "Przeglądarka niedostępna")) :
       remotePages.length ? "" : t("No open remote tabs", "Brak otwartych zdalnych kart");
-    if (remotePages.length || !failed) remoteCount.textContent = String(remotePages.length);
+    remoteCount.textContent = failed ? "" : String(remotePages.length);
     renderRemote();
   }
   function renderRemote() {
-    const rows = remotePages.map(remoteTabs.describe);
-    const key = JSON.stringify([rows, notice]);
+    const query = normalized(remoteSearch.value.trim());
+    remoteSearch.hidden = !remotePages.length && !query;
+    const rows = remotePages.map(page => ({ page, ...remoteTabs.describe(page) }))
+      .filter(row => !query || normalized([row.title, row.detail, row.site].filter(Boolean).join(" ")).includes(query))
+      .sort((a, b) => Number(b.waiting) - Number(a.waiting) || a.page.idle - b.page.idle);
+    const key = JSON.stringify([rows.map(({ page, ...row }) => [page.remote, page.environmentId, row]), notice, setup]);
     if (rendered === key) return;
     rendered = key;
-    const nodes = rows.map(({ title, detail, disabled, locked }, i) => {
-      const page = remotePages[i], current = request;
+    const nodes = rows.map(({ page, title, detail, locked, waiting }) => {
       const row = button("remote-page", locked ? "lock" : "globe", title + " · " + detail, async () => {
-        if (row.disabled || current !== request) return;
+        if (row.disabled) return;
         row.disabled = true;
         try { await remoteTabs.open(page); }
         catch {
-          if (current !== request) return;
+          if (!row.isConnected) return;
           notice = t("Tab unavailable. Refresh the list.", "Karta niedostępna. Odśwież listę.");
           renderRemote();
-        } finally { row.disabled = disabled; }
+        } finally { row.disabled = false; }
       });
-      row.disabled = disabled;
+      row.toggleAttribute("data-waiting", waiting);
       row.append(element("span", "", element("span", "", title), element("small", "", detail)));
       return row;
     });
-    if (notice) {
-      const message = element("div", "remote-notice", notice);
+    if (notice || !rows.length) {
+      const message = element("div", "remote-notice", notice || t("No matching tabs", "Brak pasujących kart"));
       message.setAttribute("role", "status");
       nodes.push(message);
     }
+    if (setup) nodes.push(button("remote-action", "globe", t("Open Fleet", "Otwórz Flotę"), remoteTabs.setup, true));
+    else if (!remotePages.length && remoteCount.textContent === "0") nodes.push(button("remote-action", "plus",
+      t("New remote tab", "Nowa zdalna karta"), () => remoteNew.click(), true));
     remoteList.replaceChildren(...nodes);
   }
   updateRemote();
   win.addEventListener("NostrekaFilesChanged", updateRemote);
+  win.addEventListener("NostrekaBrowserChanged", reloadRemote);
 
   const jumpNote = element("div");
   jumpNote.id = "nostreka-jump-note";

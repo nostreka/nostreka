@@ -643,8 +643,8 @@ export function start(mark) {
     }
     destination(t("Another computer", "Inny komputer"), t("Use Nostreka there or pair through a terminal.",
       "Użyj zainstalowanej tam Nostreki albo połącz przez terminal."), pairElsewhere);
-    destination(serviceNames.browser, t("Keep tabs open for you and your agents on a Linux x86-64 computer.",
-      "Wspólne karty dla Ciebie i agentów pozostaną otwarte na komputerze z Linuksem x86-64."), () => terminal(true));
+    destination(serviceNames.browser, t("Start on your computer and continue on your phone in the same live tab. Requires Linux x86-64.",
+      "Zacznij na komputerze i kontynuuj na telefonie w tej samej otwartej karcie. Wymaga Linuksa x86-64."), () => terminal(true));
     pairPanel.append(button(t("Cancel", "Anuluj"), () => pairPage()));
   });
 
@@ -778,6 +778,8 @@ export function start(mark) {
       "Twoje pozostałe komputery od razu dostaną dostęp. W przeglądarce internetowej i na telefonie zaloguj się ponownie.")));
     const browserHosts = new Map();
     if (services.includes("browser")) {
+      pairPanel.append(element("p", t("Remote tabs have their own sign-ins. Personal tabs stay yours until you invite an agent.",
+        "Zdalne karty mają osobne logowania. Karty osobiste widzisz tylko Ty, dopóki nie zaprosisz agenta.")));
       pairPanel.append(element("p", t("Your installed Nostreka clients can view and control remote tabs. Choose which of your computers’ agents can use them.",
         "W zainstalowanej Nostrece możesz oglądać i przejmować zdalne karty. Wybierz, z których komputerów agenci mogą ich używać.")));
       if (!fleet.hosts.some(h => h.services.includes("browser"))) {
@@ -808,6 +810,11 @@ export function start(mark) {
               "Wklej cały Owner ID do terminala i tam potwierdź połączenie. Nie wpisuj tam swojej frazy."));
         pairPanel.querySelector("h2").append(" · ", element("bdi", privateName));
         if (!local) ownerFields(pairPanel);
+        if (services.includes("browser")) {
+          pairPanel.append(element("p", t("After confirming, open your first HTTPS page here or use + next to Remote tabs.",
+            "Po potwierdzeniu otwórz pierwszą stronę HTTPS tutaj lub użyj przycisku + obok zdalnych kart.")),
+            button(t("New remote tab", "Nowa zdalna karta"), () => Nostreka.newRemoteTab(win())));
+        }
         if (services.includes("tools")) pairPanel.append(element("p",
           t("After connecting tools to Tet, you can sync Rules, Skills and Tasks with Tet home on supported computers.",
             "Po połączeniu narzędzi z Tetem możesz synchronizować Zasady, Umiejętności i Zadania z domem Teta na obsługiwanych komputerach.")));
@@ -3180,6 +3187,16 @@ export function start(mark) {
   for (const type of ["wheel", "pointerdown", "keydown"]) window.addEventListener(type, leave, { capture: true, passive: true });
   function goTo(part, panel) {
     leave();
+    if (panel === "fleet" && part === "browser" && pairFleet && pairPanel.hidden && !Hosts.managed) {
+      if (!pairFleet.hosts.some(h => h.services.includes("browser"))) return terminal(true);
+      const access = get("roster").querySelector(`[data-focus="browser:${CSS.escape(pairFleet.recipient)}"]`);
+      if (access) {
+        access.closest("details").open = true;
+        access.focus();
+        access.scrollIntoView({ block: "center" });
+      }
+      return;
+    }
     place = part && get("panel-" + panel)?.querySelector(`[data-subcategory="${part}"]`);
     if (!place) return;
     settled.observe(get("panel-" + panel));

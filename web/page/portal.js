@@ -16,7 +16,7 @@ const loadLimit = 20_000;
 const storageEnded = () => failure(401, "Storage access ended.");
 const serviceFor = route => ["tet", "spaces", "space"].includes(route.mode) || route.originRef ? "tet" : "host";
 
-export function connectPortal({ gate, resetView, renderNav, open, active, restore, forget, pause, guidanceChanged, browsersChanged, modes, notifying }) {
+export function connectPortal({ gate, resetView, renderNav, open, active, restore, forget, pause, guidanceChanged, browsersChanged, modes, notifying, aside = () => false }) {
   const hosts = new Map();
   const management = new Map();
   const panels = new Map();
@@ -1097,7 +1097,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       guidanceChanged();
       return renderNav(nav);
     }
-    if (opening) return;
+    // Somebody is using a remote tab without a conversation. One that opened behind it would close it.
+    if (opening || aside()) return;
     // A different service can finish connecting before the one that owns the saved conversation.
     let owner = saved.operator && [...hosts.values()].find(host => selected(host, saved));
     if (saved.follow && !owner?.nav && aim()) owner = [...hosts.values()].find(host => selected(host, saved));
@@ -1514,7 +1515,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         return gate(t("Update required", "Wymagana aktualizacja"),
           t("Reload to use the latest version.", "Odśwież stronę, aby użyć najnowszej wersji."), retry());
       }
-      if (!active()) gate(t("Can’t reach Connect", "Brak połączenia z Connect"),
+      if (!active() && !aside()) gate(t("Can’t reach Connect", "Brak połączenia z Connect"),
         t("Check your connection. We’ll keep trying.", "Sprawdź połączenie z siecią. Spróbujemy ponownie."), exit());
     } finally {
       watching = false;
@@ -1673,7 +1674,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (status !== 200) throw failure(status, data.error);
     return data.value;
   }
-  const browserNames = () => [...browsers.keys()].map(id => ({ id, name: "Browser " + id.slice(0, 8) }));
+  // New tabs go to the default Browser. An earlier one only keeps those it has.
+  const browserNames = () => [...browsers].map(([id, route]) => ({ id, name: "Browser " + id.slice(0, 8),
+    opens: route.browser?.placement === "open" }));
   // An older Connect gives no web page access, so there is nothing to offer.
   const signIns = () => browserSessions === 1 ? {
     browsers: browserNames(),
@@ -1682,21 +1685,46 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       return browser.signIns(route, action, target);
     },
   } : undefined;
+  async function onBrowser(id, run) {
+    const route = await browserRoute(id, signal);
+    const value = await run(route);
+    // Access can end while Browser answers.
+    if (browsers.get(id)?.id !== route.id) throw Object.assign(failure(403, "No Browser access."), { code: "browser-access" });
+    return value;
+  }
+  // The computer that runs the agents of a thread, as Browser knows it.
+  const threadTarget = (environmentId, threadId) =>
+    ({ peer: executor(environmentId).route.host, environment: environmentId, thread: threadId });
+  // A page watched outside a conversation needs no work host. Browser checks this device by itself.
+  const watcher = {};
   const remoteTabs = () => browserSessions === 1 ? {
     browsers: browserNames(),
-    async list(id) {
-      const route = await browserRoute(id, signal);
-      const tabs = await browser.catalog(route);
-      // Access can end while Browser answers.
-      if (browsers.get(id)?.id !== route.id) throw Object.assign(failure(403, "No Browser access."), { code: "browser-access" });
-      return tabs;
-    },
+    list: id => onBrowser(id, route => browser.catalog(route)),
+    capabilities: id => onBrowser(id, route => browser.capabilities(route)),
+    personal: (id, url, ref) => onBrowser(id, route => browser.personal(route, url, ref)),
+    invite: (id, tab, target, ref) => onBrowser(id, route => browser.invite(route, tab, target, ref)),
+    end: (id, { remote, environmentId }) => onBrowser(id, route => browser.end(route, remote, environmentId)),
+    reopen: (id, { remote }) => onBrowser(id, route => browser.reopen(route, remote)),
+    open: (id, { remote, environmentId }, stop) =>
+      onBrowser(id, route => browser.open(route, remote, { view: watcher, environmentId, signal: stop })),
+    media: (method, params) => browser.call(method, params),
     places(tabs) {
       const nav = navigation();
       return tabs.map(tab => remoteTabPlace(tab, grants("host"), grants("tet"), nav));
     },
+    threadTarget,
+    // Threads that an agent can be invited in now. One in a hidden Space has no title here.
+    threads() {
+      const { threads, environments, spaces } = navigation();
+      return threads.flatMap(row => {
+        const { environmentId, title } = row, threadId = row.threadId ?? row.liveThreadId;
+        const computer = environments.find(e => e.environmentId === environmentId);
+        if (!threadId || !title || !computer?.ready || row.archived || row.settled || row.hiddenHelper || row.unplaced) return [];
+        return [{ environmentId, threadId, title, date: row.date, computer: computer.name, space: spaces.find(s => s.id === row.spaceId) }];
+      });
+    },
   } : undefined;
-  return { start, post, wake, target, browserAccess, signIns, remoteTabs, leave, lockLabel, unavailable, lead, navigation, hostLoad, guidance, computers,
+  return { start, post, wake, target, resume: refresh, browserAccess, signIns, remoteTabs, leave, lockLabel, unavailable, lead, navigation, hostLoad, guidance, computers,
     replyHost, homeGrant: () => grants("tet")[0]?.route.grant, spaceOf: archive => historyRow(archive)?.spaceId,
     defaultHost: () => defaultHost(client.id, trusted),
     saveDefaultHost: environmentId => saveDefaultHost(client.id, trusted, environmentId),

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
 import { ArrowLeft, ArrowRight, Copy, Crosshair, House, Keyboard, KeyRound, LockKeyhole, Minus, MousePointer2, PanelsTopLeft, Plus, Power, RotateCw, Trash, X } from "lucide-react";
 import { Tool } from "./controls.jsx";
 import { flash, noBrowserAccess, notice, report, request, run, t } from "./ui.js";
@@ -188,7 +189,7 @@ function GeckoFrame({ session, epoch, interactive, uploads, title, inert, fields
     }} />;
 }
 
-function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop, readOnly, native, separate, comment,
+function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop, readOnly, native, separate, comment, directBrowser, relatedThread,
   note, handedBack }) {
   // What Seszat and Browser say about a tab of the person's own Browser. Another host's preview or device has only the
   // state below.
@@ -525,7 +526,10 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
   const parting = pending === "release" && mine && !readOnly;
   const framed = gecko && !error && (!pending || parting) && (!control.private || locked && !readOnly);
   // One button gives the page back, or takes it over from somebody else in the mode asked for.
-  const actionButton = !readOnly && <button className={help ? "primary" : mine ? "secondary" : "accent"} disabled={!enabled}
+  const actionButton = !readOnly && mine && control.personal && !control.invited ?
+    locked && <button className="secondary" disabled={!enabled} onClick={() => take(false)}>
+      {t("End private sign-in", "Zakończ prywatne logowanie")}</button> :
+    !readOnly && <button className={help ? "primary" : mine ? "secondary" : "accent"} disabled={!enabled}
     onClick={() => !mine ? take(wantsPrivate) : device || control.private === false ? release() : setConfirm("release")}>{action}</button>;
   return <>
     {help && <HelpBar tab={key} help={help} site={gecko && !framed && (error || !pending)} changed={asking.missing}>{!error && actionButton}</HelpBar>}
@@ -547,7 +551,18 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
         run(event.currentTarget, () => signIn(true));
       }}>
         <KeyRound />{t("Sign in from this computer", "Zaloguj z tego komputera")}</button>}
-      {native && locked && <button className="secondary" disabled={!act} onClick={event => run(event.currentTarget, () =>
+      {native && directBrowser && relatedThread && <>
+        <button className="secondary" onClick={event => run(event.currentTarget, () =>
+          request("openThreadTab", { tab: null, beside: false }))}>{t("Open thread", "Otwórz wątek")}</button>
+        <button className="secondary" onClick={event => run(event.currentTarget, () =>
+          request("openThreadTab", { tab: null, beside: true }))}>{t("Show side by side", "Pokaż obok siebie")}</button>
+      </>}
+      {native && control?.personal && !readOnly && !error && (control.invited || mine && !locked) &&
+        <button className="secondary" disabled={!enabled} onClick={event => run(event.currentTarget, () =>
+          request("inviteRemoteTab", { id: session.current.id, epoch: control.epoch, detach: control.invited }))}>
+          {control.invited ? t("Detach agent", "Odłącz agenta") : t("Invite agent…", "Zaproś agenta…")}
+        </button>}
+      {native && !directBrowser && locked && <button className="secondary" disabled={!act} onClick={event => run(event.currentTarget, () =>
         request("separateThreadTab", { id: session.current.id, separate: !separate }))}>{place}</button>}
       {!device && !locked && !readOnly && (!asking.request || mine) && <button className="secondary" disabled={!enabled || !privateAvailable}
         title={privateAvailable ? t("Hide this tab from agents and other viewers", "Ukryj kartę przed agentami i innymi osobami") :
@@ -605,6 +620,7 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
         <p>{confirm === "release" ? t("Let agents and other viewers see this page again, including anything still on screen?",
           "Pozwolić agentom i innym osobom znów widzieć tę stronę wraz z tym, co jest na ekranie?") : device ?
           t("End the device session for this thread? The device will stay on.", "Zakończyć sesję w tym wątku? Urządzenie pozostanie włączone.") :
+          directBrowser || control?.personal ? t("Close this remote tab on all devices?", "Zamknąć tę zdalną kartę na wszystkich urządzeniach?") :
           t("Close this tab for everyone in the thread?", "Zamknąć tę kartę dla wszystkich w wątku?")}</p>
         <div className="row wrap end">
           <button onClick={() => setConfirm("")}>{cancel}</button>
@@ -687,6 +703,15 @@ function Expired({ threadId, tab, view, openRow, close, note }) {
   </div>;
 }
 
+// The web shell can show one Browser page without mounting a conversation.
+export function remoteTab(root) {
+  const react = createRoot(root);
+  return {
+    show: props => react.render(<ThreadMedia key={keyOf(props.tab)} {...props} />),
+    close: () => react.unmount(),
+  };
+}
+
 // `note` is what an older host's question says about this page, see showPage in pages.js.
 export function ThreadMedia({ tab, state, open, close, comment, note: shown }) {
   const key = keyOf(tab), page = usePage(key), { visit } = page;
@@ -702,7 +727,8 @@ export function ThreadMedia({ tab, state, open, close, comment, note: shown }) {
     const back = typeof next === "string";
     // The web shows its tabs in one panel, which switches as soon as the thread lists the tab.
     if (state.platform === "web") return open({ ...tab, next: back ? next : next.tabId }, { help });
-    const row = back ? rows.current?.find(t => t.kind === "preview" && t.tabId === next) : next;
+    const row = !back ? next : rows.current?.find(t => t.kind === "preview" && t.tabId === next) ??
+      (state.directBrowser && { kind: "preview", tabId: next });
     if (row) await request("openThreadTab", { tab: row, help });
     if (replace) await close();
   }
@@ -757,7 +783,8 @@ export function ThreadMedia({ tab, state, open, close, comment, note: shown }) {
       current.openedAt, current.sessionThreadId, attempt])}
       threadId={state.threadId} tab={current} host={state.host} readOnly={state.readOnly || state.archived} native={!!state.threadTab}
       expired={() => setExpired(true)} desktop={reason => setRefused({ reason, access: state.browserAccess })}
-      close={close} openRow={openRow} separate={state.separateThreadTab === true} comment={comment} retry={() => retry(value => value + 1)}
+      close={close} openRow={openRow} separate={state.separateThreadTab === true} comment={state.directBrowser ? null : comment}
+      directBrowser={state.directBrowser} relatedThread={state.relatedThread} retry={() => retry(value => value + 1)}
       note={note} handedBack={() => setBack(latest.current)} />)}
   </section>;
 }

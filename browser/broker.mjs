@@ -26,6 +26,7 @@ export function browserBroker(worker, manage) {
     const keptFields = worker.hello.keptFields === true;
     // A hand-back can name the request it answers. Seszat reads that from the tab and answers it.
     const returns = owner && worker.hello.returns === true;
+    const personalTabs = owner && worker.hello.personalTabs === true;
     const runs = new Map();
     const session = { channel, owner, ready: false };
     // Each tab of a web session has its own channel. Together they are one device.
@@ -70,6 +71,7 @@ export function browserBroker(worker, manage) {
           ...(owner && worker.hello.signIn && { signIn: true }),
           ...(keptSignIns && { keptSignIns }),
           ...(keptFields && { keptFields }),
+          ...(personalTabs && { personalTabs }),
           ...(returns && { returns }) } };
       }
       if (!session.ready) return refused("incompatible");
@@ -112,7 +114,11 @@ export function browserBroker(worker, manage) {
       const namespace = owner ? peer : createHash("sha256").update(JSON.stringify([peer, environment, thread])).digest("base64url");
       const ref = namespace + ":" + id;
       let request;
-      if (op === "open" && !owner) {
+      if (op === "personal" && personalTabs) {
+        // Placement governs executors. Every owner grant has "existing-only",
+        // so changing the default Browser never disconnects the person's tabs.
+        request = { op, as, url: body.url, ref };
+      } else if (op === "open" && !owner) {
         if (assignment.placement !== "open" || body.assignment !== assignment.generation)
           return refused("existing-only");
         request = { op, as, url: body.url, ref };
@@ -133,7 +139,13 @@ export function browserBroker(worker, manage) {
       } else {
         if (body.worker !== worker.id || !name(tab)) return refused("expired");
         if (!Number.isSafeInteger(generation)) return refused("controller");
-        if (op === "control" && owner) {
+        if (op === "invite" && personalTabs) {
+          const target = body.target;
+          if (target !== null && (!name(target?.peer) || target.peer === "@personal" ||
+              !name(target.environment) || !name(target.thread))) return refused("request");
+          request = { op, tab, as, generation, ref, target: target && {
+            peer: target.peer, environment: target.environment, thread: target.thread } };
+        } else if (op === "control" && owner) {
           const named = body.request !== undefined;
           if (named && (!returns || body.controller !== "executor" || !name(body.request) || body.request.length > 128)) return refused("request");
           request = { op, tab, as, generation, controller: body.controller, private: body.private === true, ref,
@@ -170,7 +182,7 @@ export function browserBroker(worker, manage) {
       if (meta.closed) generations.delete(tab);
       // The page opened a tab. Every device of the owner looks for it now.
       if (meta.opened) changed();
-      if (["control", "close", "settings", "open", "reopen", "stay", "signout", "signoutall"].includes(op) || op === "command" && !meta.refused &&
+      if (["control", "close", "settings", "open", "personal", "invite", "reopen", "stay", "signout", "signoutall"].includes(op) || op === "command" && !meta.refused &&
           (["go", "point", "mouseDrag", "key", "insert", "select", "dialog", "login", "passkey"].includes(request.command.op) ||
             request.command.step === "attach" || request.command.op === "grab" && request.command.step === "end")) changed();
       const usable = () => valid() && (!meta.record ||

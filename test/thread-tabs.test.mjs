@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { groupOpenThreads, sees, tetOfflineMoveNote } from "../client/view/integration.js";
+import { groupOpenThreads, pageRequestOf, sees, tetOfflineMoveNote } from "../client/view/integration.js";
 import { setImmediate } from "node:timers/promises";
 import { backgroundCommands, controlCommand } from "../client/background-commands.mjs";
 import { threadStates } from "../build/seszat/client/hosts.mjs";
@@ -39,7 +39,7 @@ function sidebar(restored = new Promise(() => {})) {
   context.createTetBrowser = runInNewContext(chrome("Tet") + "\ncreateTetBrowser", { pl: false });
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, forget, viewFor, mark, tabSpaceId, topLevelSpaces, moveTabToSpace, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
     " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, canStopOnSettle, canClearThread, clearThread, closeSettled, showWork, refreshWork, tetView, persist, sessions," +
-    " handle, bound, page, release, threadTabDescriptor, decorateState, receive, listen(next) { bridge = next; }," +
+    " handle, bound, page, release, threadTabDescriptor, decorateState, receive, openNotice, openWaitingThread, listen(next) { bridge = next; }," +
     " sharedReference, sharedDestination, bindReference, canAutoOpenThread })", context);
   const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
     callbacks: { ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
@@ -1259,6 +1259,51 @@ test("an open desktop page hears of a request at once and a reloaded one does no
   assert.deepEqual(helps(), ["before it loaded", "while open"]);
   await load();
   assert.deepEqual(helps(), []);
+});
+
+// A notification can be hours old. Its click must reach the conversation once, which then asks what still waits.
+test("a notification about a page leads its conversation to the request, open or not yet loaded", async () => {
+  const { api, context, owner, parent, ref } = sidebar();
+  const win = parent.ownerDocument.defaultView;
+  Object.assign(win, { focus() {}, windowState: 1, STATE_MINIMIZED: 2 });
+  context.BrowserWindowTracker = { orderedWindows: [win] };
+  context.Services.prefs = { getStringPref: (_, fallback) => fallback, getBoolPref: (_, fallback) => fallback };
+  context.guidanceAccess = () => null;
+  context.catalog.history = [];
+  context.pageRequestOf = pageRequestOf;
+  win.document.defaultView = win;
+  win.gBrowser.getTabForBrowser = browser => parent.linkedBrowser === browser ? parent : undefined;
+  Object.assign(parent.linkedBrowser, { focus() {}, ownerDocument: win.document });
+  const view = Object.assign(api.viewFor(parent), { id: "view" }), notice = { ...ref, requestId: "request", tag: "page" };
+  await api.openNotice(notice);
+  assert.equal(win.gBrowser.selectedTab, parent);
+  assert.deepEqual(JSON.parse(JSON.stringify(view.pendingRequest)), { type: "followRequest", requestId: "request" });
+  const sent = [];
+  api.listen({ send: message => sent.push(JSON.parse(JSON.stringify(message))) });
+  context.broker = async method => method === "open" ? { mode: "thread", threadId: ref.threadId, threadTabs: [] } : undefined;
+  const principal = { originNoSuffix: "local", originAttributes: {}, equals: other => other === principal };
+  const browsingContext = { embedderElement: parent.linkedBrowser,
+    currentWindowGlobal: { documentPrincipal: principal, documentURI: { specIgnoringRef: api.page(view) } } };
+  browsingContext.top = parent.linkedBrowser.browsingContext = browsingContext;
+  api.receive(null, { requestId: "ready", method: "ready", params: {} }, { browsingContext, principal });
+  const follows = () => sent.filter(({ event }) => event?.type === "followRequest").length;
+  for (let i = 0; i < 20 && !follows(); i++) await setImmediate();
+  assert.equal(follows(), 1);
+  await api.openNotice(notice);
+  assert.equal(follows(), 2);
+  // A row of the list leads only to the question, which may have been answered since the list was drawn.
+  const thread = owner.threads.get(ref.threadId);
+  await api.openWaitingThread(win, owner, thread);
+  assert.equal(follows(), 2);
+  Object.assign(thread, { workState: "waiting", notices: [{ kind: "question", tag: "page", requestId: "request" }] });
+  await api.openWaitingThread(win, owner, thread);
+  assert.deepEqual(sent.at(-1).event, { type: "followRequest", requestId: "request", show: true });
+  assert.equal(follows(), 3);
+  // Any other notification opens the thread as before.
+  await api.openNotice({ ...ref, requestId: "request" });
+  assert.equal(follows(), 3);
+  owner.threads.delete(ref.threadId);
+  await assert.rejects(async () => api.openNotice(notice), /unavailable/);
 });
 
 function mediaStream(overrides) {

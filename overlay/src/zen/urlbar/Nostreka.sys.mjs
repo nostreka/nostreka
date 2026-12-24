@@ -39,7 +39,7 @@ import { installScreenshots } from "./NostrekaScreenshots.sys.mjs";
 import { locale, polish as pl, t } from "./NostrekaLanguage.sys.mjs";
 import { installShortcuts } from "./NostrekaShortcuts.sys.mjs";
 import { installMenu, menuAction } from "./NostrekaMenu.sys.mjs";
-import { sees, spaceActivity } from "./NostrekaIntegration.sys.mjs";
+import { pageBackText, pageNeed, pageRequestOf, sees, spaceActivity } from "./NostrekaIntegration.sys.mjs";
 import { updateNotifications } from "./NostrekaNotifications.sys.mjs";
 import { guidanceRevokedTopic, statusTopic, sync } from "./NostrekaSync.sys.mjs";
 import { guidanceAccess } from "./NostrekaGuidance.sys.mjs";
@@ -1836,6 +1836,10 @@ function receive(_, message, context) {
         push(entry, view.pendingComment);
         delete view.pendingComment;
       }
+      if (view.pendingRequest) {
+        push(entry, view.pendingRequest);
+        delete view.pendingRequest;
+      }
       if (view.pendingHelp) {
         push(entry, view.pendingHelp);
         delete view.pendingHelp;
@@ -1961,7 +1965,7 @@ async function offScreen(win, spec, run, starter = {}) {
 
 async function listedThread(win, owner, threadId, spaceId, method, params) {
   const thread = owner.threads.get(threadId);
-  if (method === "openListedThread") return void await openThread(win, owner, threadId);
+  if (method === "openListedThread") return void await openWaitingThread(win, owner, thread);
   if (method === "closeThread") {
     if (params.settled === false) {
       await dispatch(owner, { type: "thread.unsettle", threadId, reason: "user" });
@@ -2062,9 +2066,9 @@ function notices() {
       const open = catalog ? space && space.visibleToOthers !== false : !selectedHome;
       // Tet places a new thread within a moment. Wait for it, so a hidden Space never shows its title.
       const later = catalogPending || (catalog?.available && placement === undefined);
-      for (const { plain, ...notice } of thread.notices) {
-        rows.push({ ...notice, later, environmentId, threadId: thread.id,
-          ...(open ? { title: thread.title } : { title: "Nostreka", body: plain }) });
+      for (const { plain, page, ...notice } of thread.notices) {
+        rows.push({ ...notice, later, environmentId, threadId: thread.id, page: open ? page : undefined,
+          ...(open ? { title: notice.title ?? thread.title } : { title: "Nostreka", body: plain }) });
       }
     }
   }
@@ -2077,7 +2081,30 @@ function onScreen({ tet, environmentId, threadId }) {
     (tet ? view.mode === "tet" && !view.helperBrowser : view.environmentId === environmentId && view.threadId === threadId));
 }
 
-async function openNotice({ tet, environmentId, threadId, requestId }) {
+// A request can be answered or have moved to another tab since it was announced. The conversation knows, so it
+// goes on from there. A locked or loading view hears of it once it is ready.
+function followRequest(view, requestId, show) {
+  if (!view || !requestId) return;
+  const event = { type: "followRequest", requestId, show }, entry = sessions.get(view.id);
+  if (entry?.ready && valid(entry)) push(entry, event);
+  else view.pendingRequest = event;
+}
+
+async function openTetRequest(win, spaceId, requestId, show) {
+  await openTet(win, spaceId);
+  const panel = panels.get(win);
+  followRequest(panel?.full ? viewFor(existingTetTab(win)) : panelViews.get(panel?.browser), requestId, show);
+}
+
+// A row leads to the question itself, and says so if it was answered since.
+async function openWaitingThread(win, owner, thread, focusId) {
+  const requestId = !focusId && status(thread) === "waiting" && pageRequestOf(thread);
+  await openThread(win, owner, thread.id, focusId);
+  const tab = requestId && openTabFor(win, owner, thread.id);
+  if (tab) followRequest(viewFor(tab), requestId, true);
+}
+
+async function openNotice({ tet, environmentId, threadId, requestId, tag }) {
   let win = BrowserWindowTracker.orderedWindows.find(w => windows.has(w));
   if (!win) {
     win = await BrowserWindowTracker.promiseOpenWindow();
@@ -2085,7 +2112,16 @@ async function openNotice({ tet, environmentId, threadId, requestId }) {
   }
   if (win.windowState === win.STATE_MINIMIZED) win.restore();
   win.focus();
+  // Only a page request has a tag.
+  if (tag && !tet) {
+    const owner = hostFor(environmentId);
+    if (!owner?.threads.has(threadId)) throw new Error("Thread unavailable");
+    const tab = openTabFor(win, owner, threadId) ?? openView(win, threadView(owner, owner.threads.get(threadId)), true);
+    followRequest(viewFor(tab), requestId);
+    return focusTab(win, tab);
+  }
   if (!tet) return openHostThread(win, environmentId, threadId);
+  if (tag) return openTetRequest(win, "personal", requestId);
   // An integration's request can come from another thread.
   const request = requestId && conversationRows(win, undefined, "personal", true).find(row => row.action?.id === requestId);
   return request?.open ? request.open() : openTet(win);
@@ -2264,6 +2300,7 @@ function clearView(view, tab) {
   delete view.query;
   delete view.pendingComment;
   delete view.pendingHelp;
+  delete view.pendingRequest;
   if (view.mode === "tet") {
     delete view.originRef;
     delete view.focusId;
@@ -2867,9 +2904,9 @@ function splitBeside(win, parent, tab) {
 
 // The person followed an agent's request to this page. Its view hears of that once. A restored
 // tab or a reload only shows the page, because taking control has to be somebody's choice.
-function helpOnPage(tab, { id, page, instruction, passive }) {
+function helpOnPage(tab, { id, page, instruction, passive, request }) {
   const view = viewFor(tab);
-  const event = { type: "pageHelp", help: { id, page, instruction, passive } };
+  const event = { type: "pageHelp", help: { id, page, instruction, passive, request } };
   const entry = sessions.get(view.id);
   if (entry?.ready && valid(entry)) push(entry, event);
   else view.pendingHelp = event;
@@ -3011,6 +3048,12 @@ function threadSources() {
 
 // Never persist the list. The latest tab state is authoritative even when the
 // user already sent or cleared a draft from an earlier close of that thread.
+// What the person is needed for on a page, in the words of the list.
+function needOf({ notices }) {
+  const page = notices?.find(notice => notice.page)?.page;
+  return page && pageNeed(page, t);
+}
+
 function conversationRows(win, scope, contactSpace = scope, waiting = false, selectedActions) {
   const rows = [];
   const id = ref => JSON.stringify([ref.environmentId, ref.threadId]);
@@ -3066,7 +3109,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
       if (!spaceId || (scope && spaceId !== scope)) continue;
       const saved = local.get(key);
       rows.push({ spaceId, hiddenHelper, title: past?.title || thread.title, source: owner.name, refs: past ? [ref, past.ref] : [ref],
-        time: Date.parse(thread.lastMessageAt) || 0, preview: thread.preview, draft: saved?.draft,
+        time: Date.parse(thread.lastMessageAt) || 0, preview: needOf(thread) ?? (thread.handedBack ? pageBackText(t) : thread.preview), draft: saved?.draft,
         shareUnavailable: !!(thread.archivedAt || thread.settledAt),
         closedId: saved?.closedId,
         status: away(owner) ? "offline" : shownStatus(thread), unread: thread.unread,
@@ -3080,7 +3123,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
           if (hit && (spaceOf(ref) !== spaceId || isContactThread(owner, thread.id))) return;
           if (saved && !hit) return saved.open();
           if (["chatgpt", "backup"].includes(hit?.source)) return openReference(win, { ref: hit, spaceId });
-          return openThread(win, owner, thread.id, hit?.messageId);
+          return openWaitingThread(win, owner, owner.threads.get(thread.id), hit?.messageId);
         } });
     }
   }
@@ -3116,7 +3159,8 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
       const owner = hostFor(job.environmentId);
       if (owner && !owner.denied && owner.threads.has(job.threadId)) continue;
       rows.push({ spaceId: job.spaceId, title: job.title, source: "Tet", refs: [], status: "waiting", time: 0,
-        open: () => openTet(win, job.spaceId) });
+        preview: job.page && pageNeed(job.page, t),
+        open: () => openTetRequest(win, job.spaceId, job.requestId, true) });
     }
     for (const { id, spaceId, name } of catalog.integrationSignIns ?? []) {
       rows.push({ spaceId, title: name, integration: id, refs: [], status: "waiting", time: 0,

@@ -8,7 +8,7 @@ import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { createSeszatClient } from "@seszat/sdk";
-import { describeThread, subagent, threadEvent } from "../client/notices.mjs";
+import { describeThread, pageNotice, subagent, threadEvent } from "../client/notices.mjs";
 import {
   notificationConversation, notificationEventId, notificationPlaintext, notificationStore, notificationWindow, notifyMessage,
 } from "../shared/notify.mjs";
@@ -59,7 +59,7 @@ export function hostNotifier({ file, work, environmentId, person, send, log = co
     if (!reserved) return;
     let body;
     try {
-      body = store.keys().some(row => row.kinds.includes(event.kind)) ? await describeThread(client, thread, event) : "";
+      body = store.keys().some(row => row.kinds.includes(event.kind)) ? await describeThread(client, thread, event) : { text: "" };
     } catch {
       report("Could not read a thread for a phone notification. It will be tried again.");
     }
@@ -68,11 +68,14 @@ export function hostNotifier({ file, work, environmentId, person, send, log = co
     if (body === null) return;
     // Phones open a request only in the thread that made it, so a subagent's request ID stays out.
     const own = shown === thread;
-    const plaintext = notificationPlaintext({ kind: event.kind, title: shown.title, body: own ? body : `${thread.title}\n${body}`,
+    const page = body.page && pageNotice(body.page, environmentId);
+    const plaintext = notificationPlaintext({ kind: event.kind, title: page ? page.title : body.bare ? "Nostreka" : shown.title,
+      body: page ? page.body : own || body.bare ? body.text : `${thread.title}\n${body.text}`,
       environmentId, threadId: shown.id, ...(own && event.requestId && { requestId: event.requestId }), sentAt: new Date().toISOString() });
     if (!plaintext) return report("Skipped a phone notification that does not fit Connect's limit.");
     // Read the keys again: a phone may have rotated its key, dropped the kind or lost its route meanwhile.
-    const message = notifyMessage({ eventId, kind: event.kind, conversation: notificationConversation(store.secret,
+    // The phone replaces a notification with the same event ID, and one tab waits for only one request.
+    const message = notifyMessage({ eventId: page ? notificationEventId(store.secret, page.tag) : eventId, kind: event.kind, conversation: notificationConversation(store.secret,
       environmentId, shown.id), plaintext, keys: store.keys() });
     if (message && !await send(message)) store.release(eventId);
   }

@@ -12,6 +12,7 @@ import { threadTabs } from "./thread-tabs.mjs";
 import { hostDictation } from "../shared/dictation.mjs";
 import { deviceScreenshot, openMedia } from "../shared/media.mjs";
 import { threadNotices } from "./notices.mjs";
+import { pageBack, pageReply } from "./view/integration.js";
 import { bindThreadReads, readResource } from "./thread-read.mjs";
 import { backgroundCommands } from "./background-commands.mjs";
 import { answerText } from "./transcript.mjs";
@@ -161,6 +162,8 @@ function summary(thread, host, workState) {
     ...(child && { parentId: thread.lineage.parentThreadId, providerNative: isProviderNativeSubagentThread(thread),
       live: isLiveSubagentShell(thread),
       ...(approval && { approval: pendingRuntimeRequest.id + ":" + time(updatedAt) }),
+      // Its parent agent answers any other question of a subagent.
+      ...(!approval && pendingRuntimeRequest?.userOnly && { asks: pendingRuntimeRequest.id + ":" + time(updatedAt) }),
       status: thread.activityRunStatus || thread.latestRunStatus || thread.status }),
     runningSubagentCount, unread: reply > time(personal?.lastVisitedAt),
     ...(thread.status === "failed" && ended > time(personal?.lastVisitedAt) &&
@@ -179,7 +182,8 @@ function summary(thread, host, workState) {
     lastMessageId: latestVisibleMessage?.id, lastRole: latestVisibleMessage?.role,
     lastMessageAt: last ? new Date(last).toISOString() : createdAt,
     preview: answerText(latestVisibleMessage?.id, latestVisibleMessage?.text)?.replace(/\[[^\]\n]+\]\(t3-context:\/\/[^)]+\)/g, "")
-      .replace(/\s+/gu, " ").trim().slice(0, 200), settledAt, archivedAt };
+      .replace(/\s+/gu, " ").trim().slice(0, 200),
+    ...(pageReply(latestVisibleMessage?.text) === pageBack && { handedBack: true }), settledAt, archivedAt };
 }
 
 function projects(rows = []) {

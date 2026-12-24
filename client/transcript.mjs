@@ -9,6 +9,7 @@ import { activeRunStatuses, supersededWork, turnFolds } from "./t3/turnFolds.mjs
 import { commandDisplayText } from "./t3/commandLabel.mjs";
 import { expandable, stepId } from "./work-detail.mjs";
 import { parallel } from "../shared/parallel.mjs";
+import { pageBack, pageLost, pageReply } from "./view/integration.js";
 
 const validId = Schema.is(ChatAttachmentId);
 const validUpload = Schema.is(AgentAttachmentCreateUploadUrlInput);
@@ -134,7 +135,7 @@ export function pendingRequests(projection) {
     const item = items.get(id);
     if (item?.type === "user_input_request" && request.kind === "user_input") {
       requests.push({ id, kind: "question", prompt: item.title || "Question", questions: item.questions,
-        dismissible: responseCapability.type === "message" });
+        dismissible: responseCapability.type === "message", ...(item.page && { page: item.page }) });
     } else if (item?.type === "approval_request" && request.kind === item.requestKind &&
                responseCapability.type === "live") {
       const { prompt, reason, appName, pushHooks, fullAccessOverride, options } = item;
@@ -247,7 +248,8 @@ function visibleContent({ role, text, context }) {
 // separate history page. Never forward provider attachment paths in that window.
 export function answerText(id, text) {
   if (!id?.startsWith("async-answer:")) return text;
-  return text.replace(/^Attached (?:file|image) ("(?:[^"\\]|\\.)*"): ".*[/\\]attachments[/\\].*$/gm, "$1");
+  // The person said only what stands between the lines for the agent.
+  return (pageReply(text) ?? text).replace(/^Attached (?:file|image) ("(?:[^"\\]|\\.)*"): ".*[/\\]attachments[/\\].*$/gm, "$1");
 }
 
 function viewMessage(message, environmentId, item, currentThreadId) {
@@ -290,6 +292,7 @@ function viewMessage(message, environmentId, item, currentThreadId) {
     ...(role === "user" && message.scheduledTaskId && { scheduled: true }), ...visibleContent(message),
     ...(role === "assistant" && message.applicationEvent?.agentId === "tet" && { eventId: message.applicationEvent.eventId }),
     createdAt: iso(createdAt), files, streaming, itemId: item?.id, reaction: item?.reaction,
+    ...(id.startsWith("async-answer:") && message.text === pageBack && { handedBack: true }),
     ...(item?.freshContext && { freshContext: true }), ...(message.answers && { answers: message.answers }),
     canReact: item?.type === "assistant_message" && item.threadId === currentThreadId &&
       item.status === "completed" && !item.streaming && !streaming };
@@ -379,6 +382,7 @@ function questionReply(item) {
   return { text, attachments, answers: item.questions.map(({ id, question, options }) => ({ question,
     // A choice is submitted as its value. The person picked its label.
     answer: answered(id, value => options?.find(option => option.value === value)?.label ?? value),
+    ...((item.page || pageLost({ id: item.questionAnswer.requestId, questions: item.questions })) && answered(id) === pageBack && { handedBack: true }),
     ...(attachmentsByQuestionId[id]?.length && { fileIds: attachmentsByQuestionId[id].map(file => file.id) }) })) };
 }
 

@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { answerText, pendingRequests } from "./transcript.mjs";
 import { commandDisplayText } from "./t3/commandLabel.mjs";
 import { notificationText, notificationWindow } from "../shared/notify.mjs";
+import { pageLost, pageSite, pageStep } from "./view/integration.js";
 import { ownsThread } from "../shared/seszat.mjs";
 
 const time = value => Date.parse(value?.toJSON?.() ?? value) || 0;
@@ -23,9 +24,12 @@ export function threadEvent(thread, parent) {
   if (hidden(thread)) return null;
   const approval = request && !["user_input", "auth_refresh"].includes(request.kind) ?
     { kind: "approval", key: request.id, requestId: request.id, at: time(request.createdAt) } : null;
-  // The parent agent answers a subagent's questions and reads its result. Only an approval needs the person.
-  if (subagent(thread)) return parent && !parent.archivedAt && !hidden(parent) && !subagent(parent) ? approval : null;
-  if (request?.kind === "user_input") return { kind: "question", key: request.id, requestId: request.id, at: time(request.createdAt) };
+  const question = request?.kind === "user_input" ? { kind: "question", key: request.id, requestId: request.id, at: time(request.createdAt),
+    ...(request.userOnly && { userOnly: true }) } : null;
+  // The parent agent answers a subagent's questions and reads its result. Only what no agent may answer needs the person.
+  if (subagent(thread)) return parent && !parent.archivedAt && !hidden(parent) && !subagent(parent) ?
+    approval ?? (question?.userOnly ? question : null) : null;
+  if (question) return question;
   if (approval) return approval;
   const tasks = thread.pendingBackgroundTasks ?? [];
   // The newest mark wins, as subagentUserWait keys it, so a re-mark is a new wait.
@@ -53,21 +57,32 @@ export function threadEvent(thread, parent) {
 const plain = { question: "Waiting for your answer.", approval: "Approval needed.", failed: "The agent run failed.",
   finished: "The agent finished." };
 
-// The text under the thread title. Null when the request is no longer pending.
+// A page request is told only by its site and a fixed text, wherever it is announced. The agent's own words, a path or
+// a title of the page could carry what belongs to nobody else. While its page is unknown, not even the thread is named
+// (`bare`). `tag` stays the same for every request about one tab.
+export const pageNotice = ({ tabId, origin, step }, environmentId) => ({ title: pageSite(origin), body: pageStep(step),
+  page: { step, site: pageSite(origin) }, tag: JSON.stringify(["page", environmentId, tabId]) });
+
+// The text under the thread title, or the page a request asks for. Null when there is nothing for the person any more.
 export async function describeThread(client, thread, event) {
-  const fallback = plain[event.kind];
-  if (event.kind === "failed") return thread.lastError || fallback;
+  const fallback = { text: plain[event.kind] };
+  if (event.kind === "failed") return { text: thread.lastError || fallback.text };
   if (event.kind === "finished") {
     const message = thread.latestVisibleMessage;
-    return message?.role === "assistant" ? message.text : fallback;
+    return message?.role === "assistant" ? { text: message.text } : fallback;
   }
   if (!event.requestId) return fallback;
   const { projection } = await client.threads.getSnapshot(thread.id, { bounded: true });
   const request = projection.runtimeRequests?.find(row => row.id === event.requestId);
   if (request && request.status !== "pending") return null;
   const card = pendingRequests(projection).find(row => row.id === event.requestId);
-  if (card?.kind === "question") return card.questions.map(row => row.question).join("\n") || card.prompt;
-  if (card?.kind === "approval") return [card.prompt, card.detail].filter(Boolean).join("\n");
+  if (card?.page) return { page: card.page };
+  // Without its page nobody knows what the agent's words reveal.
+  if (card?.kind === "question" && pageLost(card)) return { ...fallback, bare: true };
+  // Any other card of a subagent shows only in its own conversation.
+  if (event.kind === "question" && subagent(thread)) return null;
+  if (card?.kind === "question") return { text: card.questions.map(row => row.question).join("\n") || card.prompt };
+  if (card?.kind === "approval") return { text: [card.prompt, card.detail].filter(Boolean).join("\n") };
   return fallback;
 }
 
@@ -98,8 +113,10 @@ export function threadNotices(host, notify) {
   let shells = new Map(), previous = new Map();
 
   async function read(id, thread, event) {
-    texts.set(id, undefined);
-    const text = await describeThread(client, thread, event).catch(() => plain[event.kind]);
+    if (!texts.has(id)) texts.set(id, undefined);
+    // What failed is read again with a later change. Only a page request is marked for the person alone.
+    const text = await describeThread(client, thread, event).catch(() => ({ text: plain[event.kind],
+      ...(event.userOnly && { bare: true, retryAt: Date.now() + 30_000 }) }));
     if (signal.aborted || !texts.has(id)) return;
     texts.set(id, text);
     refresh();
@@ -118,16 +135,22 @@ export function threadNotices(host, notify) {
       if ((kind === "failed" || kind === "finished") && !host.threads.get(thread.id)?.unread) continue;
       const id = [thread.id, kind, event.key ?? at].join(":");
       current.add(id);
-      // No client announces what is older than itself, so only a new event is worth reading.
+      // No client announces what is older than itself, so only a new event is worth reading. The lists also say
+      // what a page is needed for.
       if (!texts.has(id)) {
-        if (at < started) texts.set(id, plain[kind]);
+        if (at < started && !event.userOnly) texts.set(id, { text: plain[kind] });
         else void read(id, thread, event);
       }
-      const text = texts.get(id);
-      if (!text) continue;
-      const body = notificationText(child ? `${thread.title}\n${text}` : text, 300);
+      const known = texts.get(id);
+      if (!known) continue;
+      const { text, page, bare, retryAt } = known;
+      if (retryAt <= Date.now()) {
+        known.retryAt = Infinity;
+        void read(id, thread, event);
+      }
       if (!next.has(shown.id)) next.set(shown.id, []);
-      next.get(shown.id).push({ id, kind, at, body, plain: plain[kind] });
+      next.get(shown.id).push({ id, kind, at, plain: plain[kind], ...(page ? { ...pageNotice(page, host.environmentId), requestId: event.requestId } :
+        bare ? { title: "Nostreka", body: text } : { body: notificationText(child ? `${thread.title}\n${text}` : text, 300) }) });
     }
     for (const id of texts.keys()) if (!current.has(id)) texts.delete(id);
     const present = new Set(updates?.map(row => row.id)), extra = [];

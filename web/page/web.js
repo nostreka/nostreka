@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
-import { freshNotices, groupOpenThreads, isWorkingMoveError, moveReviewLines, noticeDefault, noticeKinds, noticeText, sees, spaceActivity, spaceFoldSummary, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
+import { freshNotices, groupOpenThreads, isWorkingMoveError, moveReviewLines, noticeDefault, noticeKinds, noticeText, pageNeed, pageRequestOf, sees, spaceActivity, spaceFoldSummary, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
 import { jobPages, normalize, searchTerms, waitingRows } from "./exchange.js";
 import { button, confirm, dialog, el, icon, locale, noConfirmation, notSent, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
@@ -604,6 +604,13 @@ function rowRoute({ environmentId, threadId, originRef, spaceId }) {
   return threadId ? { environmentId, threadId, archive: originRef, spaceId } : { environmentId, originRef, spaceId };
 }
 
+const openTetRow = ({ spaceId, requestId }) => open({ mode: "tet", spaceId, ...(requestId && { follow: requestId, show: true }) });
+// A waiting page request goes along, so the conversation can say when it was answered meanwhile.
+function openRow(row) {
+  const follow = row.waiting && pageRequestOf(row);
+  return open({ ...rowRoute(row), ...(follow && { follow, show: true }) });
+}
+
 function appendThreads(list, rows, { grouped = false, inlineSpace = false, spaceOfRow, key } = {}) {
   let offset = 0;
   const initial = key ? listLimits.get(key) || 40 : 40;
@@ -626,8 +633,8 @@ function appendThreads(list, rows, { grouped = false, inlineSpace = false, space
         }, selectedActions, report));
         continue;
       }
-      const b = button("", () => row.integration ? openIntegrations(row.integration) : open(row.tet ? { mode: "tet", spaceId } :
-        row.issue ? { mode: "space", spaceId, section: { issue: row.issue } } : rowRoute(row)));
+      const b = button("", () => row.integration ? openIntegrations(row.integration) : row.tet ? openTetRow(row) :
+        row.issue ? open({ mode: "space", spaceId, section: { issue: row.issue } }) : openRow(row));
       if ((threadId && threadId === (current.parentThreadId || current.threadId) && environmentId === current.environmentId) ||
           (originRef && originRef.threadId === view.route.originRef?.threadId)) b.ariaCurrent = "page";
       if (currentTopSpaces.length > 1 && !waiting && !row.tet && !row.issue && !row.integration && (threadId || originRef)) {
@@ -660,6 +667,8 @@ function appendThreads(list, rows, { grouped = false, inlineSpace = false, space
       } else if (source) {
         title.append(el("small", "truncate", source));
       }
+      const page = row.waiting && (row.page ?? row.notices?.find(notice => notice.page)?.page);
+      if (page) title.append(el("small", "truncate", pageNeed(page, t)));
       b.append(title);
       if (row.unread) {
         title.classList.add("unread");
@@ -1091,6 +1100,9 @@ function toldVoices() {
 // The choice stays in this browser. Nothing shows until the person turns it on and the browser agrees.
 const noticeSlot = "nostreka.notifications";
 const seenNotices = new Set(), onScreen = new Set();
+// What waits now, and the notifications still on screen.
+let waitingNotices = new Set();
+const shownNotices = new Map();
 const pageOpened = Date.now();
 // Another tab can be the one the person is looking at.
 const noticeTabs = new BroadcastChannel("nostreka-notices");
@@ -1103,15 +1115,24 @@ const notifying = () => noticeChoices().on === true && window.Notification?.perm
 
 function announce(data) {
   const rows = (data.notices ?? []).map(notice => ({ ...notice,
-    route: { mode: "tet", focusId: notice.requestId && "integration/" + notice.requestId } }));
+    route: notice.tag ? { mode: "tet", spaceId: "personal", follow: notice.requestId } :
+      { mode: "tet", focusId: notice.requestId && "integration/" + notice.requestId } }));
   for (const { environmentId, threadId, liveThreadId, spaceId, title, notices, hiddenHelper } of data.threads) {
     // A thread Tet started speaks through Tet's card.
     if (!notices || hiddenHelper !== undefined) continue;
     const route = { environmentId, threadId: threadId || liveThreadId, spaceId };
-    for (const notice of notices) rows.push({ ...notice, title: title || "Nostreka", route });
+    for (const notice of notices) rows.push({ ...notice, title: notice.title || title || "Nostreka",
+      route: notice.tag ? { ...route, follow: notice.requestId } : route });
+  }
+  waitingNotices = new Set(rows.map(row => row.id));
+  for (const [id, { kind, tag, notification }] of shownNotices) {
+    // Answered or read elsewhere. Nobody reads Tet's message for the person.
+    if (waitingNotices.has(id) || !tag && ["tet-message", "tet-reminder"].includes(kind)) continue;
+    shownNotices.delete(id);
+    notification.close();
   }
   const choices = noticeChoices();
-  for (const { id, kind, title, body, route } of freshNotices(rows, seenNotices, pageOpened)) {
+  for (const { id, kind, title, body, route, tag } of freshNotices(rows, seenNotices, pageOpened)) {
     if (document.hasFocus() && (route.mode ? current.mode === "tet" :
         current.threadId === route.threadId && current.environmentId === route.environmentId)) {
       noticeTabs.postMessage(id);
@@ -1119,13 +1140,26 @@ function announce(data) {
     }
     if (!notifying() || !(choices[kind] ?? noticeDefault(kind))) continue;
     setTimeout(() => {
-      if (onScreen.has(id)) return;
+      if (onScreen.has(id) || !waitingNotices.has(id)) return;
       // Tabs share the tag, so the browser keeps one notification.
-      const notification = new Notification(title, { body: noticeText(body, t), tag: id });
+      // A newer request about the same page takes the place of the earlier one, and is news again.
+      const notification = new Notification(title, { body: noticeText(body, t), tag: tag ?? id, renotify: !!tag });
+      // The browser closed the earlier one with this tag itself.
+      for (const [other, row] of shownNotices) if (tag && row.tag === tag) shownNotices.delete(other);
+      shownNotices.set(id, { kind, tag, notification });
+      notification.onclose = () => { if (shownNotices.get(id)?.notification === notification) shownNotices.delete(id); };
+      // Unlocking looks for the computer and access the conversation belongs to. They are known only now.
+      try { portal?.target(route); } catch { /* It opens as soon as that computer is back. */ }
       notification.onclick = () => {
         window.focus();
         notification.close();
-        open(route).catch(report);
+        // A locked page opens it after unlocking.
+        if (view) open(route).catch(report);
+        else {
+          sessionStorage.setItem(slot + ".route", JSON.stringify(route));
+          // A Space in the address would win over it.
+          if (location.hash.startsWith("#space/")) history.replaceState(null, "", location.pathname + location.search);
+        }
       };
     }, 500);
   }
@@ -1411,7 +1445,7 @@ function spaceThreads(state) {
   if (state.mode !== "space" || state.document || state.threadTasks) return;
   const waiting = nav.waiting.flatMap((row, index) => row.action ? [{ spaceId: row.spaceId, title: row.title, key: "action/" + row.action.id }] :
     row.integration ? [{ spaceId: row.spaceId, title: row.title, key: "integration/" + row.integration }] :
-    row.tet ? [{ spaceId: row.spaceId, title: row.title, key: "tet/" + index }] : []);
+    row.tet ? [{ spaceId: row.spaceId, title: row.title, page: row.page, key: "tet/" + index }] : []);
   return spaceActivity(state.spaceId, nav.spaces, nav.threads, { decisions: nav.decisions, waiting, loading: !!portal?.threadSources().loading });
 }
 
@@ -1554,7 +1588,7 @@ function modes(environmentId) {
     autoTiers: JSON.parse(localStorage.getItem(autoTiersKey(environmentId)) || "{}") };
 }
 
-async function open(route, { reconnect = false, background = reconnect, runtimeMode } = {}) {
+async function open({ follow, show, ...route }, { reconnect = false, background = reconnect, runtimeMode } = {}) {
   const choice = ++generation;
   opening.hidden = true;
   if (portal && !route.mode && !route.environmentId && !route.threadId && !route.originRef) {
@@ -1688,6 +1722,8 @@ async function open(route, { reconnect = false, background = reconnect, runtimeM
     expressTet();
   }
   if (choice !== generation) return;
+  // Only this once. A reload shows the conversation without taking control of the page again.
+  if (follow) publish({ type: "followRequest", requestId: follow, show });
   recover(view);
   void observe(view);
   if (route.archive) void observeArchive(view);
@@ -1979,12 +2015,12 @@ bind(async (method, params) => {
     case "openListedThread": {
       const row = nav.threads.find(row => row.environmentId === params.environmentId && row.threadId === params.threadId);
       if (!row) throw new Error(t("Thread unavailable", "Wątek niedostępny"));
-      return open(rowRoute(row));
+      return openRow(row);
     }
     case "openWaiting": {
       const [kind] = params.key.split("/");
       if (kind === "integration") return openIntegrations(params.key.slice(12));
-      if (kind === "tet") return open({ mode: "tet", spaceId: params.spaceId });
+      if (kind === "tet") return openTetRow({ spaceId: params.spaceId, requestId: nav.waiting[Number(params.key.slice(4))]?.requestId });
       const row = nav.waiting.find(row => row.action?.id === params.key.slice(7));
       if (!row || (!row.tet && !row.environmentId)) throw new Error(t("Thread unavailable", "Wątek niedostępny"));
       return open(row.tet ? { mode: "tet", focusId: "integration/" + row.action.id } :

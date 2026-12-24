@@ -1083,7 +1083,10 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           : undefined;
         const waitingJobs = assistant.background.waitingJobs();
         for (const job of waitingJobs) {
-          if (!spaces.find(space => space.id === job.spaceId)?.visibleToOthers) delete job.title;
+          if (spaces.find(space => space.id === job.spaceId)?.visibleToOthers) continue;
+          delete job.title;
+          delete job.page;
+          delete job.requestId;
         }
         const waiting = [...(decisions?.tasks ?? [])];
         for (const task of assistant.taskReviews?.waiting() ?? []) {

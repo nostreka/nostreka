@@ -19,16 +19,19 @@ export const enableNotification = (kind, enabled) => Services.prefs.setBoolPref(
 // `rows` is everything that waits now. `onScreen` tells whether the person is looking at its conversation.
 export function updateNotifications(rows, { onScreen, open }) {
   const current = new Set(rows.map(row => row.id));
-  for (const [id, kind] of shown) {
+  for (const [id, { kind, tag }] of shown) {
     // Answered or read elsewhere, for example on the phone. Nobody reads Tet's message for the person.
-    if (current.has(id) || kind === "tet-message" || kind === "tet-reminder") continue;
+    // A page request, which has a tag, is not something to read.
+    if (current.has(id) || !tag && ["tet-message", "tet-reminder"].includes(kind)) continue;
     shown.delete(id);
-    service().closeAlert("nostreka:" + id);
+    service().closeAlert("nostreka:" + (tag ?? id));
   }
   for (const row of freshNotices(rows, seen, started)) {
     if (!notificationEnabled(row.kind) || onScreen(row)) continue;
-    const alert = new AlertNotification({ name: "nostreka:" + row.id, title: row.title, text: noticeText(row.body, t), textClickable: true });
-    shown.set(row.id, row.kind);
+    // A newer request about the same page takes the place of the earlier one.
+    const alert = new AlertNotification({ name: "nostreka:" + (row.tag ?? row.id), title: row.title, text: noticeText(row.body, t), textClickable: true });
+    for (const [id, { tag }] of shown) if (row.tag && tag === row.tag) shown.delete(id);
+    shown.set(row.id, { kind: row.kind, tag: row.tag });
     try {
       service().showAlert(alert, (_subject, topic) => {
         if (topic === "alertclickcallback") open(row);

@@ -112,7 +112,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
     if (home && !space) return;
     if (space?.visibleToOthers === false) {
       delete row.title;
-      row.notices = row.notices?.map(notice => ({ ...notice, body: notice.plain }));
+      row.notices = row.notices?.map(({ title, page, ...notice }) => ({ ...notice, body: notice.plain }));
       if (row.agents) row.agents = row.agents.map(({ threadId }) => ({ threadId }));
     }
     threads.push(row);

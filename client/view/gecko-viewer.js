@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // What a viewer from before `settle` must have finished: everything the person does in a page.
-const inputs = ["edit", "insert", "paste", "key", "select", "point", "dialog", "upload"];
+const inputs = ["edit", "insert", "paste", "key", "select", "point", "grab", "dialog", "upload"];
 const quiet = 500;
 // The viewer answers within 20 seconds.
 const settleMs = 25_000;

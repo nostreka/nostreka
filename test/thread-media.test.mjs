@@ -478,6 +478,12 @@ test("an older viewer has settled a moment after its last input was accepted", {
     }
     assert.equal(await both, ok);
   }
+  // What the person drags has to land too.
+  port.postMessage({ id: 7, command: { op: "grab", step: "end" } });
+  await delay(20);
+  const dropped = viewer.settled();
+  answer(sent.at(-1), { refused: "stale" });
+  assert.equal(await dropped, false);
   port.postMessage({ id: 4, command: { op: "dialog" } });
   await delay(20);
   const closed = viewer.settled();

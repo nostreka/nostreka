@@ -221,7 +221,7 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
   const granted = device ? control?.canOperate : !control?.interactive || control.canOperate;
   const available = !!control && !error && !readOnly && granted && (control.remoteBrowser || control.controller !== "another-viewer");
   // Until it is clear whether a hand-back happened, the person can neither type here nor hand it back again.
-  const unsettled = unsure?.tabId === tab.tabId;
+  const unsettled = !!unsure && unsure.tabId === tab.tabId;
   const enabled = available && !pending && !unsettled;
   const act = enabled && mine;
   const input = !gecko && act && painted && !confirm && !menu && !control.dialog;

@@ -757,9 +757,9 @@ export function createMatters(db, {
 
   // Finish an answer that never arrived, under its own command ID. Once a new turn began, the person wrote in the
   // thread, another question waits or the work was stopped, it could come too late or twice, so it goes back instead.
-  async function resend(s, id, data, change, { runId, inputs = [] }, pending, signal) {
-    // It arrived after the lookup. The next one finds it.
-    if (inputs.some(input => input.id === change.commandId)) return void soon(id, jobInterval);
+  async function resend(s, id, data, change, { runId, userMessageId, inputs = [] }, pending, signal) {
+    // It arrived after the lookup. The next one finds it. A long thread's inputs can leave out the message that opened the turn.
+    if (userMessageId === change.commandId || inputs.some(input => input.id === change.commandId)) return void soon(id, jobInterval);
     const late = runId !== change.after.runId || inputs.length > inputs.findIndex(input => input.id === change.after.input) + 1 ||
       (pending && pending.card.id !== change.answer) ||
       data.changes.slice(data.changes.indexOf(change)).some(later => later.stop && !later.returned);

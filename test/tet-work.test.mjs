@@ -1146,7 +1146,7 @@ test("an answer on a card reaches the helper once when the connection drops", as
     using db = new DatabaseSync(":memory:");
     const request = { id: "ask", kind: "question", dismissible: true, questions: [{ id: "address", question: "Adres" }] };
     const brief = { id: "brief", at: 1 }, sent = [], wakes = [];
-    let now = 0, offline = false, open = true, arriving = at === "sending slowly", result = { runId: "one", status: "waiting", userMessageId: "brief", inputs: [brief], request };
+    let now = 0, offline = false, open = true, arriving = at.startsWith("sending slowly"), result = { runId: "one", status: "waiting", userMessageId: "brief", inputs: [brief], request };
     const drop = () => { offline = true; throw Object.assign(new Error("Connection lost."), { status: 503 }); };
     const online = () => { if (offline) throw Object.assign(new Error("Offline."), { status: 503 }); };
     const matters = createMatters(db, {
@@ -1172,7 +1172,8 @@ test("an answer on a card reaches the helper once when the connection drops", as
         if (lookup || found) return found ? { runId: "two" } : null;
         if (at === "before sending") { at = null; drop(); }
         sent.push({ commandId, text });
-        result = { runId: "two", status: "working", userMessageId: commandId, inputs: [brief, { id: commandId, at: 2, answers: true }] };
+        result = { runId: "two", status: "working", userMessageId: commandId,
+          inputs: at === "sending slowly, cut off" ? [brief] : [brief, { id: commandId, at: 2, answers: true }] };
         if (at?.startsWith("sending")) { at = null; drop(); }
         return { runId: "two" };
       },
@@ -1195,7 +1196,7 @@ test("an answer on a card reaches the helper once when the connection drops", as
     return { sent: sent.map(row => row.text), status: card().log[0].status, receipt: await matters.onCard(reply, visible, signal),
       stored: db.prepare("SELECT data FROM tet_matters").get().data.includes("Adres") };
   }
-  for (const at of ["before closing", "closing", "before sending", "sending", "sending slowly"]) {
+  for (const at of ["before closing", "closing", "before sending", "sending", "sending slowly", "sending slowly, cut off"]) {
     const { sent, status, receipt, stored } = await lose(at);
     assert.deepEqual([at, sent, status, receipt.accepted, stored], [at, ["Revision 2.\nAdres: Lipowa 8"], "delivered", true, false]);
   }

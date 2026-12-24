@@ -426,13 +426,12 @@ fn delete_profile(home: &Path) -> AppResult<()> {
             fs::remove_dir_all(dir)?;
         }
     }
-    let secrets = home.join("userdata/secrets");
-    for name in ["onepassword.json", "onepassword-requests.json"] {
-        // A crash while saving can leave the temporary file behind.
-        for file in [secrets.join(name), secrets.join(format!("{name}.tmp"))] {
-            if file.exists() {
-                fs::remove_file(file)?;
-            }
+    // The count of requests stays, because its limit belongs to the 1Password account.
+    // A crash while saving can leave the temporary file behind.
+    for name in ["onepassword.json", "onepassword.json.tmp"] {
+        let file = home.join("userdata/secrets").join(name);
+        if file.exists() {
+            fs::remove_file(file)?;
         }
     }
     Ok(())
@@ -442,13 +441,16 @@ fn delete_profile(home: &Path) -> AppResult<()> {
 fn deletes_the_1password_key_with_the_profile() {
     let home = sys::create_temp_dir(&std::env::temp_dir(), "browser-delete-").unwrap();
     let home = home.path();
-    let kept = ["userdata/secrets/connect.json", "userdata/environment-id"];
+    let kept = [
+        "userdata/secrets/connect.json",
+        "userdata/secrets/onepassword-requests.json",
+        "userdata/environment-id",
+    ];
     let gone = [
         "state/profile/cookies.sqlite",
         "profile-prev/prefs.js",
         "userdata/secrets/onepassword.json",
         "userdata/secrets/onepassword.json.tmp",
-        "userdata/secrets/onepassword-requests.json",
     ];
     for path in kept.iter().chain(&gone) {
         fs::create_dir_all(home.join(path).parent().unwrap()).unwrap();

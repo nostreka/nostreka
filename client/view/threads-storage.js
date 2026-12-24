@@ -14,6 +14,14 @@ const kinds = [
 
 // The engine explains itself in English. A reason missing here stays in English.
 const reasons = [
+  [/^Thread is pinned$|^An owning Seszat thread is pinned\.$/, "Wątek jest przypięty"],
+  [/^The workspace has not reached its inactivity threshold\.$/, "Od ostatniej aktywności minęło za mało czasu"],
+  [/^The workspace still contains ignored files\.$/, "Katalog zawiera pliki ignorowane przez Git"],
+  [/^The workspace contains modified or untracked source files\.$/, "Katalog zawiera zmiany lub nowe pliki"],
+  [/^Oldest idle checkout above the managed budget\.$/, "Najdłużej nieużywany katalog ponad limitem"],
+  [/^Oldest idle checkout eligible under disk pressure\.$/, "Przy braku miejsca ten katalog można usunąć jako pierwszy"],
+  [/^The workspace is expired and would be removed by --apply\.$/, "Upłynął czas przechowywania katalogu"],
+  [/^Source is retained; --apply would remove generated data: (.+)\.$/, "Kod zostaje. Do usunięcia są wygenerowane pliki z $1"],
   [/^Inactive for (\d+) of (\d+) days?$/, "Bez aktywności od $1 z $2 dni"],
   [/^Inactive for (\d+) days?$/, "Dni bez aktywności: $1"],
   [/^Has uncommitted changes \((\d+) files?\)$/, "Ma niezapisane w commicie zmiany (pliki: $1)"],
@@ -88,6 +96,131 @@ export function previewGroups({ entries, categories }) {
 const list = ({ listed, more }) => el("ul", "storage-list", ...listed.map(entryRow),
   more > 0 && el("li", "", t("More worktrees not listed here: ", "Pozostałe worktree, których tu nie widać: ") + more));
 
+function managedReport({ managedStorage, entries }) {
+  if (!managedStorage) return el("p", "error", t("No storage estimate available.", "Brak danych o zajętym miejscu."));
+  const { volumes, idleLogicalBytes, expiredBuildBytes, expiredDependencyBytes, protectedCount, largest, complete } = managedStorage;
+  const titles = new Map(entries.filter(e => e.threadTitle).map(e => [e.threadId, e.threadTitle]));
+  const row = (label, value) => el("li", "row", el("span", "", label), el("strong", "", value));
+  const measured = bytes => !complete && !bytes ? "—" : space({ bytes, bytesComplete: complete });
+  return el("div", "box", el("h3", "", t("Agent storage", "Miejsce zajmowane przez agentów")),
+    !complete && el("p", "", t("Incomplete scan. Some folders could not be measured.",
+      "Nie udało się zmierzyć wszystkich folderów. Wyniki są częściowe.")),
+    el("ul", "storage-list",
+      row(t("Idle worktrees in budget", "Nieaktywne worktree objęte limitem"), measured(idleLogicalBytes)),
+      row(t("Expired builds", "Wyniki kompilacji po terminie"), measured(expiredBuildBytes)),
+      row(t("Expired dependencies", "Zależności po terminie"), measured(expiredDependencyBytes)),
+      row(t("Protected folders", "Chronione foldery"), !complete && !protectedCount ? "—" : protectedCount),
+      ...volumes.map(({ volume, active, reservedBytes }) => row(
+        t("Volume ", "Wolumin ") + volume + t(" · active setups: ", " · w trakcie przygotowania: ") + active, size(reservedBytes))),
+      !volumes.length && row(t("Reserved now", "Obecnie zarezerwowane"), size(0))),
+    largest.length > 0 && el("h3", "", t("Largest measured worktrees", "Największe zmierzone worktree")),
+    largest.length > 0 && el("ul", "storage-list", ...largest.map(({ threadId, logicalBytes, reclaimableBytes, reason }) =>
+      el("li", "", el("div", "row", el("strong", "", titles.get(threadId) || threadId), size(logicalBytes)),
+        el("small", "", why(reason)), el("small", "", reclaimableBytes === null ?
+          t("Space to reclaim unknown", "Nie wiadomo, ile miejsca można odzyskać") :
+          t("Could reclaim ", "Można odzyskać ") + size(reclaimableBytes))))),
+    el("small", "", t("Sizes count file contents. Copies and links can share disk space.",
+      "Rozmiary wynikają z długości plików. Kopie i dowiązania mogą współdzielić miejsce na dysku.")));
+}
+
+function agentStorage({ call, check, signal, setBusy, onSave }) {
+  const section = el("section", "agent-storage"), report = el("div"), status = el("p"), hint = el("small");
+  section.hidden = true;
+  status.setAttribute("role", "status");
+  let saved, busy = false;
+  const fields = [
+    ["managedBudgetGiB", t("Idle worktree budget", "Limit dla nieaktywnych worktree"), "GiB"],
+    ["setupReserveGiB", t("Reserve per setup", "Rezerwa na przygotowanie worktree"), "GiB"],
+    ["childTempMinutes", t("Subagent temporary files", "Pliki tymczasowe subagentów"), "min"],
+    ["tempHours", t("Thread temporary files", "Pliki tymczasowe wątków"), "h"],
+    ["buildHours", t("Build outputs", "Wyniki kompilacji"), "h"],
+    ["dependencyHours", t("Installed dependencies", "Zainstalowane zależności"), "h"],
+    ["finishedHours", t("Finished worktrees", "Worktree zakończonych wątków"), "h"],
+    ["inactiveHours", t("Other idle worktrees", "Pozostałe nieaktywne worktree"), "h"],
+  ].map(([key, title, unit]) => {
+    const input = el("input");
+    input.type = "number";
+    input.min = unit === "GiB" ? 0 : 1;
+    input.max = unit === "GiB" ? 1048576 : unit === "min" ? 525600 : 8760;
+    input.required = key !== "managedBudgetGiB";
+    if (!input.required) input.placeholder = t("No limit", "Bez limitu");
+    input.ariaLabel = title + " (" + unit + ")";
+    input.addEventListener("input", () => { report.replaceChildren(); status.textContent = ""; update(); });
+    return { key, input, nested: unit !== "GiB", node: el("li", "storage-days",
+      el("strong", "", title), el("span", "", input, unit)) };
+  });
+  const preview = button(t("Preview agent storage", "Sprawdź zajęte miejsce"), () => submit(false));
+  const save = button(t("Save limits", "Zapisz limity"), () => submit(true));
+  section.append(el("h2", "", t("Agent workspaces", "Katalogi robocze agentów")),
+    el("p", "", t("Only idle worktrees managed by this computer count toward the budget. Clear the budget to turn it off. Pin a thread to protect its files.",
+      "Limit dotyczy tylko nieaktywnych worktree zarządzanych przez ten komputer. Puste pole wyłącza limit. Przypnij wątek, żeby chronić jego pliki.")),
+    el("ul", "", ...fields.slice(0, 2).map(f => f.node)),
+    el("details", "", el("summary", "", t("How long to keep files", "Jak długo przechowywać pliki")),
+      el("p", "", t("These rules also apply without a budget.", "Te reguły obowiązują też bez limitu.")),
+      el("ul", "", ...fields.slice(2).map(f => f.node))),
+    el("div", "actions", preview, save), hint, status, report);
+
+  function patch() {
+    const changes = {};
+    for (const { key, input, nested } of fields) {
+      const value = input.value === "" ? null : Number(input.value);
+      if (value !== (nested ? saved.managedRetention[key] : saved[key])) {
+        if (nested) (changes.managedRetention ??= {})[key] = value;
+        else changes[key] = value;
+      }
+    }
+    return changes;
+  }
+  function update() {
+    if (!saved) return;
+    for (const { input } of fields) input.disabled = busy;
+    const invalid = fields.find(({ input }) => !input.validity.valid);
+    save.hidden = !invalid && !Object.keys(patch()).length;
+    save.disabled = preview.disabled = busy || !!invalid;
+    hint.textContent = invalid ? invalid.input.ariaLabel + t(" · whole numbers ", " · liczby całkowite ") +
+      invalid.input.min + "–" + invalid.input.max : save.hidden ? "" :
+      t("Saving also starts regular cleanup with the rules already saved on this computer.",
+        "Zapisanie uruchamia też zwykłe czyszczenie według reguł zapisanych na tym komputerze.");
+  }
+  async function submit(write) {
+    const storageCleanup = patch();
+    setBusy(true);
+    status.className = "";
+    status.textContent = write ? t("Saving…", "Zapisuję…") : t("Checking space…", "Sprawdzam miejsce…");
+    report.replaceChildren();
+    try {
+      if (write) {
+        await call("setHostSettings", { storageCleanup });
+        saved = { ...saved, ...storageCleanup, managedRetention: { ...saved.managedRetention, ...storageCleanup.managedRetention } };
+        onSave();
+        status.textContent = t("Limits saved.", "Limity zapisane.");
+      } else {
+        const result = await check(storageCleanup, true);
+        if (signal.aborted) return;
+        report.replaceChildren(managedReport(result));
+        report.scrollIntoView({ block: "nearest" });
+        status.textContent = "";
+      }
+    } catch {
+      if (signal.aborted) return;
+      status.className = "error";
+      status.textContent = write ? failed() : t("Couldn’t check space. Try again.", "Nie udało się sprawdzić miejsca. Spróbuj ponownie.");
+    } finally { setBusy(false); }
+  }
+  return { section, busy(value) { busy = value; update(); }, load(settings) {
+    section.hidden = !settings;
+    const edits = saved && patch();
+    saved = settings;
+    if (!saved) return;
+    for (const { key, input, nested } of fields) {
+      if (!Object.hasOwn((nested ? edits?.managedRetention : edits) ?? {}, key))
+        input.value = (nested ? saved.managedRetention[key] : saved[key]) ?? "";
+    }
+    report.replaceChildren();
+    update();
+  } };
+}
+
 /** One computer's thread defaults and storage. `call` reaches the management methods named in `methods`. */
 export function threadsStorage(root, { call, methods, signal }) {
   const canPreview = methods.includes("server.previewStorageCleanup");
@@ -155,6 +288,11 @@ export function threadsStorage(root, { call, methods, signal }) {
   const saveDays = button(t("Save", "Zapisz"), storeDays);
   const cleanUp = button(t("Clean up now", "Wyczyść teraz"), showPreview);
   const preview = el("div"), last = el("div"), database = el("section");
+  const agents = agentStorage({ call, check, signal, onSave: edited, setBusy(value) {
+    working = value;
+    preview.inert = value;
+    update();
+  } });
   root.classList.add("threads-storage");
   root.replaceChildren(
     el("section", "", el("h2", "", t("New threads", "Nowe wątki")),
@@ -168,7 +306,7 @@ export function threadsStorage(root, { call, methods, signal }) {
       !canPreview && el("p", "", t("Update Nostreka AI on this computer to see the space used and clean up now.",
         "Zaktualizuj Nostreka AI na tym komputerze, żeby zobaczyć zajęte miejsce i wyczyścić je teraz.")),
       cleanupStatus, preview, last),
-    database);
+    agents.section, database);
 
   const typed = ({ input }) => input.validity.badInput ? NaN : input.value === "" ? null : Number(input.value);
   const values = () => Object.fromEntries(rows.map(row => [row.field, typed(row)]));
@@ -181,6 +319,7 @@ export function threadsStorage(root, { call, methods, signal }) {
   });
 
   function update() {
+    agents.busy(working);
     const dirty = changed();
     saveDays.hidden = !dirty;
     saveDays.disabled = cleanUp.disabled = working || !valid();
@@ -224,10 +363,11 @@ export function threadsStorage(root, { call, methods, signal }) {
   }
 
   // The space comes from the same check as the list, so an unfinished check for these days serves both.
-  function check(storageCleanup) {
-    const key = JSON.stringify(storageCleanup);
+  function check(storageCleanup, managed = false) {
+    const input = { storageCleanup, ...(managed && { includeManagedStorage: true }) };
+    const key = JSON.stringify(input);
     if (checking?.key === key) return checking.result;
-    const current = checking = { key, result: call("server.previewStorageCleanup", { storageCleanup }) };
+    const current = checking = { key, result: call("server.previewStorageCleanup", input) };
     for (const { usage } of rows) usage.textContent ||= t("Checking space…", "Sprawdzam miejsce…");
     current.result.then(({ categories }) => {
       if (checking !== current || signal.aborted) return;
@@ -326,8 +466,8 @@ export function threadsStorage(root, { call, methods, signal }) {
       el("p", "", !state ? t("Its size isn’t known yet.", "Jej rozmiar nie jest jeszcze znany.") :
         t("Takes ", "Zajmuje ") + size(state.databaseBytes) + ". " + t("Could be reclaimed: ", "Można odzyskać: ") +
         size(state.reclaimableBytes) + "."),
-      state?.incrementalVacuumEnabled && el("p", "", t("Free space returns to the disk by itself.",
-        "Wolne miejsce samo wraca na dysk.")));
+      state?.incrementalVacuumEnabled ? el("p", "", t("Free space returns to the disk by itself.",
+        "Wolne miejsce samo wraca na dysk.")) : "");
   }
 
   function renderSettings(dirty) {
@@ -357,6 +497,7 @@ export function threadsStorage(root, { call, methods, signal }) {
     // Days someone is still editing survive a refresh.
     const dirty = !!saved && changed();
     saved = settings;
+    agents.load(canPreview && saved.managedStorage);
     renderSettings(dirty);
     const fresh = render => value => { if (!signal.aborted && read === latest) render(value); };
     const missing = node => fresh(() => node.replaceChildren(el("p", "", t("Couldn’t read this. Check again.",

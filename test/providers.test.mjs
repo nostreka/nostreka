@@ -407,3 +407,57 @@ test("a cleanup with new days reports the run that removed things, and old engin
   capabilities.storageCleanupPreview = true;
   assert.ok((await request("capabilities")).methods.includes("server.previewStorageCleanup"));
 });
+
+test("managed storage stays separate from manual cleanup and requires host support", async () => {
+  const calls = [], capabilities = { storageCleanupPreview: true };
+  const settings = { usageLimitSources: {}, mcpServers: {}, storageCleanup: {
+    managedBudgetGiB: 0, managedRetention: { buildHours: 3, unknown: true }, logsAfterDays: 12 } };
+  const { request } = providerManager({ async rpc(method, input) {
+    if (method === "server.getConfig") return { environment: { capabilities } };
+    if (method === "server.getSettings") return settings;
+    calls.push({ method, input });
+    return { managedStorage: { complete: false } };
+  } });
+  const storageCleanup = { managedBudgetGiB: null, setupReserveGiB: 0, managedRetention: { tempHours: 1 } };
+  const preview = { storageCleanup, includeManagedStorage: true };
+  await request("capabilities");
+  assert.ok(!("managedStorage" in await request("getHostSettings")));
+  await assert.rejects(request("setHostSettings", { storageCleanup }));
+  await assert.rejects(request("server.previewStorageCleanup", preview));
+  capabilities.managedStorage = true;
+  await request("capabilities");
+  const view = await request("getHostSettings");
+  assert.equal(view.managedStorage.managedBudgetGiB, 0);
+  assert.equal(view.managedStorage.setupReserveGiB, 5);
+  assert.equal(view.managedStorage.managedRetention.buildHours, 3);
+  assert.equal(view.managedStorage.managedRetention.tempHours, 2);
+  assert.ok(!("unknown" in view.managedStorage.managedRetention));
+  assert.ok(!("managedRetention" in view.storageCleanup));
+  await assert.rejects(request("server.runStorageCleanup", { storageCleanup }));
+  for (const managedRetention of [{ unknown: true }, { tempHours: 0 }, { buildHours: 1.5 }]) {
+    await assert.rejects(request("setHostSettings", { storageCleanup: { managedRetention } }));
+  }
+  assert.deepEqual(calls, []);
+  assert.equal((await request("server.previewStorageCleanup", preview)).managedStorage.complete, false);
+  await request("setHostSettings", { storageCleanup });
+  assert.deepEqual(calls, [
+    { method: "server.previewStorageCleanup", input: preview },
+    { method: "server.updateSettings", input: { patch: { storageCleanup } } },
+  ]);
+});
+
+test("an agent preview does not cancel the regular storage section's usage scan", async () => {
+  const signals = [];
+  const { request } = providerManager({ async rpc(method, input, signal) {
+    if (method === "server.getConfig") return { environment: { capabilities: {
+      storageCleanupPreview: true, managedStorage: true } } };
+    signals.push(signal);
+    return {};
+  } });
+  await request("capabilities");
+  await request("server.previewStorageCleanup", {});
+  await request("server.previewStorageCleanup", { includeManagedStorage: true });
+  assert.deepEqual(signals.map(signal => signal.aborted), [false, false]);
+  await request("server.previewStorageCleanup", {});
+  assert.deepEqual(signals.map(signal => signal.aborted), [true, false, false]);
+});

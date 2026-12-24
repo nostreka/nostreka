@@ -115,6 +115,11 @@ export function notice(message, ...actions) {
   if (message) bar.append(el("span", "", message), ...actions, tool(t("Dismiss", "Zamknij"), "close", () => notice()));
 }
 
+// Take back what no longer applies, unless something else is shown by now.
+export function withdraw(...messages) {
+  if (messages.includes(document.querySelector("#notice")?.firstChild?.textContent)) notice();
+}
+
 export function flash(message) {
   if (message) {
     notice(message);

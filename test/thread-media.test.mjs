@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { geckoViewer } from "../client/view/gecko-viewer.js";
 import { bindInput } from "../client/view/thread-media-input.js";
 import { mediaSession } from "../client/thread-media.mjs";
@@ -331,6 +332,163 @@ test("only the current Gecko picking gesture can add a quote", { timeout: 3000 }
   port.postMessage({ type: "picked", token: revoked, item: "revoked" });
   await pick();
   assert.deepEqual(items, ["picked"]);
+});
+
+// The outline follows a person's own request. A page that is only watched must neither offer nor accept it.
+test("only a viewer in control looks for a kept field", { timeout: 3000 }, async t => {
+  const viewer = geckoViewer(() => assert.fail("the search starts in the viewer"));
+  t.after(() => viewer.detach());
+  let port, first, messages;
+  function attach(interactive, fields = true) {
+    messages = [];
+    viewer.attach({ postMessage(message, origin, ports) {
+      first = message;
+      [port] = ports;
+      port.onmessage = ({ data }) => messages.push(data);
+    } }, 1, interactive, false, fields);
+  }
+  const found = [];
+  async function received() {
+    await delay(20);
+    return messages.filter(({ type }) => type === "reveal");
+  }
+  attach(false);
+  assert.equal(first.reveal, undefined);
+  viewer.reveal("field", result => found.push(result));
+  port.postMessage({ type: "revealReady" });
+  port.postMessage({ type: "revealed", kept: "field", found: true });
+  assert.deepEqual(await received(), []);
+
+  // An older Browser gets no offer, and an answer to an earlier view counts for nothing.
+  attach(true, false);
+  assert.equal(first.reveal, undefined);
+  viewer.reveal("field", result => found.push(result));
+  port.postMessage({ type: "revealReady" });
+  port.postMessage({ type: "revealed", kept: "field", found: true });
+  assert.deepEqual(await received(), []);
+
+  attach(true);
+  assert.equal(first.reveal, true);
+  viewer.reveal("field", result => found.push(result));
+  // Nothing was sent yet, so nothing can have been found.
+  port.postMessage({ type: "revealed", kept: "field", found: true });
+  assert.deepEqual(await received(), []);
+  port.postMessage({ type: "revealReady" });
+  assert.deepEqual(await received(), [{ type: "reveal", kept: "field", attempt: 1 }]);
+  // The person follows another request for the same field before the first search ends.
+  viewer.reveal("field", result => found.push(["second", result]));
+  assert.deepEqual((await received()).at(-1), { type: "reveal", kept: "field", attempt: 2 });
+  port.postMessage({ type: "revealed", kept: "field", found: true, attempt: 1 });
+  port.postMessage({ type: "revealed", kept: "field", found: true });
+  port.postMessage({ type: "revealed", kept: "other", found: true, attempt: 2 });
+  await delay(20);
+  assert.deepEqual(found, []);
+  port.postMessage({ type: "revealed", kept: "field", found: false, attempt: 2 });
+  port.postMessage({ type: "revealed", kept: "field", found: true, attempt: 2 });
+  await delay(20);
+  assert.deepEqual(found, [["second", false]]);
+});
+
+// Fast typing waits inside the viewer, one action behind another. Only the viewer knows when all of it has arrived.
+test("the viewer says whether the person's input has arrived", { timeout: 3000 }, async t => {
+  const viewer = geckoViewer(() => {});
+  t.after(() => viewer.detach());
+  let port, first, asked;
+  function attach(interactive) {
+    asked = [];
+    viewer.attach({ postMessage(message, origin, ports) {
+      first = message;
+      [port] = ports;
+      port.onmessage = ({ data }) => asked.push(data);
+    } }, 1, interactive);
+    port.postMessage({ type: "settleReady" });
+    return delay(20);
+  }
+  await attach(false);
+  assert.equal(first.settle, undefined);
+  await attach(true);
+  assert.equal(first.settle, true);
+  // An answer nobody waits for, or one to an earlier question, says nothing about this one.
+  port.postMessage({ type: "settled", attempt: 1, ok: true });
+  await delay(20);
+  let result, wait = viewer.settled().then(ok => { result = ok; });
+  assert.equal(viewer.settled(), viewer.settled());
+  port.postMessage({ type: "settled", attempt: 0, ok: true });
+  await delay(20);
+  assert.deepEqual([asked, result], [[{ type: "settle", attempt: 1 }], undefined]);
+  port.postMessage({ type: "settled", attempt: 1, ok: false });
+  await wait;
+  assert.equal(result, false);
+  wait = viewer.settled();
+  port.postMessage({ type: "settled", attempt: 1, ok: false });
+  port.postMessage({ type: "settled", attempt: 2, ok: true });
+  assert.equal(await wait, true);
+  // What a closed or reloaded viewer still held never arrives.
+  for (const leave of [() => viewer.detach(), () => attach(true)]) {
+    await attach(true);
+    wait = viewer.settled();
+    leave();
+    assert.equal(await wait, false);
+  }
+});
+
+test("an older viewer has settled a moment after its last input was accepted", { timeout: 6000 }, async t => {
+  const sent = [], viewer = geckoViewer(message => sent.push(message.id));
+  t.after(() => viewer.detach());
+  let port, result;
+  assert.equal(await viewer.settled(), true);
+  viewer.attach({ postMessage(message, origin, ports) { [port] = ports; } }, 1, true);
+  function answer(wire, meta = {}) {
+    const json = Buffer.from(JSON.stringify(meta)), raw = new Uint8Array(4 + json.length);
+    new DataView(raw.buffer).setUint32(0, json.length);
+    raw.set(json, 4);
+    viewer.receive({ gecko: wire, total: raw.length, start: true }, raw);
+  }
+  assert.equal(await viewer.settled(), true);
+  // The next key leaves the viewer only after it has shown the answer to this one.
+  port.onmessage = async ({ data: { id } }) => {
+    if (id !== 1) return;
+    await delay(180);
+    port.postMessage({ id: 3, command: { op: "insert" } });
+  };
+  port.postMessage({ id: 1, command: { op: "key" } });
+  port.postMessage({ id: 2, command: { op: "sync" } });
+  await delay(20);
+  const wait = viewer.settled().then(ok => { result = ok; });
+  answer(sent[0]);
+  await delay(300);
+  assert.deepEqual([sent.length, result], [3, undefined]);
+  answer(sent[2], { refused: "stale" });
+  await wait;
+  assert.equal(result, false);
+  // The person was told and hands the page back again.
+  assert.equal(await viewer.settled(), true);
+  // Pieces of a file pass beside the edits. One that arrives later does not make up for a refused edit, but another edit does.
+  for (const [first, second, ok] of [["upload", "insert", false], ["insert", "insert", true]]) {
+    port.postMessage({ id: 5, command: { op: first } });
+    port.postMessage({ id: 6, command: { op: second } });
+    await delay(20);
+    const [one, two] = sent.slice(-2), both = viewer.settled();
+    if (first === "upload") {
+      answer(two, { refused: "stale" });
+      answer(one);
+    } else {
+      answer(one, { refused: "stale" });
+      answer(two);
+    }
+    assert.equal(await both, ok);
+  }
+  // What the person drags has to land too.
+  port.postMessage({ id: 7, command: { op: "grab", step: "end" } });
+  await delay(20);
+  const dropped = viewer.settled();
+  answer(sent.at(-1), { refused: "stale" });
+  assert.equal(await dropped, false);
+  port.postMessage({ id: 4, command: { op: "dialog" } });
+  await delay(20);
+  const closed = viewer.settled();
+  viewer.detach();
+  assert.equal(await closed, false);
 });
 
 // Expiry must overtake delayed reads, credit unread bytes and leave the next watch request usable.

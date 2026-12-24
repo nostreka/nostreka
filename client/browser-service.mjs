@@ -114,6 +114,7 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
       epoch: record.generation, generation: record.generation, private: record.private,
       ...(service.info.describe && mine() && !record.private && { describe: true }),
       ...(service.info.signIn && { signIn: true }),
+      ...(service.info.keptFields && mine() && { keptFields: true }),
       controller: mine() ? "you" : record.controller === "owner" ? "another-viewer" : "agent",
       interactive: mine(), canOperate: mine(), uploads: service.info.uploads === true, loginScope: record.partition === "shared" ? "shared" : "thread",
       newTabScope: settings.scope, canStay: service.info.keptSignIns === true, transport: service.channel.path };
@@ -220,16 +221,21 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
     if (terminal) fail(403, "Browser access ended.");
     const generation = record.generation;
     const target = { tab, worker, generation };
-    if (data.type === "takeControl" || data.type === "releaseControl") {
-      const { meta } = await client.call({ ...target, op: "control",
-        controller: data.type === "takeControl" ? "owner" : "executor", private: data.private === true });
-      if (!meta.record || meta.refused) return refresh();
-      return apply(meta.record);
-    }
     if (data.type === "stay") {
       if (!mine() || !service.info.keptSignIns) fail(403, "Take control before keeping a sign-in.");
       const { meta } = await client.call({ ...target, op: "stay" });
-      return meta.record && !meta.refused ? apply(meta.record, meta.settings) : refresh();
+      if (!meta.record || meta.refused) return refresh();
+      if (hiddenHere === generation) hiddenHere = meta.record.generation;
+      return apply(meta.record, meta.settings);
+    }
+    // A web page that was open during an update still speaks like this. Its message can have waited, and does not say
+    // which control period it means. So it never ends a private one that this view did not start.
+    if (data.type === "takeControl" || data.type === "releaseControl") {
+      const take = data.type === "takeControl";
+      if (!take && record.private && hiddenHere !== generation) fail(409, "Reload the page to hand this tab back.");
+      const { changed } = await change({ take, private: data.private, epoch: generation });
+      if (take && changed && data.private === true) hiddenHere = generation + 1;
+      return;
     }
     if (data.type !== "gecko") fail(400, "Invalid remote browser action.");
     const { command, id, epoch } = data;
@@ -257,19 +263,60 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
       if (terminal || generation !== record.generation) return;
     }
     outstanding++;
-    void client.call({ ...target, op: "command", command })
+    const sent = client.call({ ...target, op: "command", command });
+    // The view answers this one for the person, so the viewer knows nothing about it.
+    if (command.op === "passkey") track(sent);
+    void sent
       .then(result => receive(result, id, generation))
       .catch(drop)
       .finally(() => { outstanding--; release(); });
+  }
+  // Take the page or hand it back, and tell whether Browser did that. The person decided about the page as it was
+  // on screen in `epoch`. Another window can have taken it or made it private since, and handing that back would
+  // show it to the agent unasked. The view can be gone before the reply, which still belongs to this one call.
+  // The worker drops what still waits when the page changes hands. The viewer reports when its input has arrived,
+  // and a sign-in from this computer that passes beside it is waited for here.
+  const answers = new Set();
+  let refusedAt = 0, hiddenHere;
+  function track(sent) {
+    const answer = sent.then(({ meta }) => !meta.refused, () => false).then(ok => {
+      answers.delete(answer);
+      if (!ok) refusedAt = Date.now();
+    });
+    answers.add(answer);
+  }
+  // `waited` is how long ago the person handed the page back. A sign-in refused since then did not reach the page,
+  // and nobody could have read about one refused a second earlier.
+  async function change({ take, private: hidden, epoch, waited = 0 }) {
+    const began = Date.now() - waited - 1000;
+    if (!take && epoch === record.generation) await Promise.all(answers);
+    const arrived = take || refusedAt < began;
+    if (!take) refusedAt = 0;
+    const { generation } = record;
+    if (epoch !== generation) {
+      publish();
+      return { changed: false };
+    }
+    if (terminal || !arrived) return { changed: false, ...(!take && { unsent: true }) };
+    const { meta } = await client.call({ tab, worker, generation, op: "control",
+      controller: take ? "owner" : "executor", private: hidden === true });
+    if (!meta.record || meta.refused) {
+      void refresh();
+      // Anything else, such as an update, leaves the page where it was.
+      return { changed: false, ...(!["controller", "expired", "revoked"].includes(meta.refused) && { kept: true }) };
+    }
+    apply(meta.record);
+    return { changed: true };
   }
   // The window sends this itself. The values and the signed answer never pass
   // through the page that shows the remote tab.
   async function signIn(epoch, command) {
     if (terminal) fail(403, "Browser access ended.");
     if (!service.info.signIn || !mine() || record.generation !== epoch) fail(409, "The remote tab changed.");
-    const { meta } = await client.call({ tab, worker, generation: record.generation, op: "command",
+    const sent = client.call({ tab, worker, generation: record.generation, op: "command",
       command: { ...command, loginEditor: "codepoints" } });
-    return { refused: meta.refused };
+    track(sent);
+    return { refused: (await sent).meta.refused };
   }
   function receive(result, id, generation) {
     if (terminal || generation !== record.generation) return;
@@ -291,6 +338,6 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
     }
     waiting?.resolve();
   }
-  return { send, signIn, read, close, get terminal() { return terminal; },
+  return { send, change, signIn, read, close, get terminal() { return terminal; },
     get privateControl() { return !terminal && mine() && record.private; } };
 }

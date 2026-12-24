@@ -40,10 +40,15 @@ function browser(features = {}, manage) {
     if (q.op === "catalog") return { meta: { catalog: { revision: 1, tabs: structuredClone(tabs), closed: structuredClone(closed) } } };
     const record = tabs.find(row => row.tab === q.tab);
     if (q.op === "control") {
+      if (q.generation !== record.generation) return { meta: { refused: "controller" } };
       const owner = q.controller === "owner";
       Object.assign(record, { controller: q.controller, owner: owner ? q.as.peer : null, private: q.private,
         generation: record.generation + 1, version: record.version + 1 });
       return { meta: { record: { ...record } } };
+    }
+    if (q.op === "stay") {
+      Object.assign(record, { partition: "shared", generation: record.generation + 1, version: record.version + 1 });
+      return { meta: { record: { ...record }, settings: { scope: "shared", revision: 1 } } };
     }
     if (q.op !== "command") return { meta: {} };
     const job = { q, ...Promise.withResolvers() };
@@ -55,7 +60,7 @@ function browser(features = {}, manage) {
 }
 
 // Real AES-GCM endpoints over in-memory links. Every connection is one device.
-async function attach(t, connect, device = random(), scope = "owner", session) {
+async function attach(t, connect, device = random(), scope = "owner", session, dialed) {
   const grant = { id: random(), host: operator, device, service: "browser", secret: random(), mode: "control",
     browser: { host: operator, device, scope, placement: "open", generation: 1,
       ...(session && { session }) }, ...(session === "web" && { web: true }) };
@@ -81,6 +86,7 @@ async function attach(t, connect, device = random(), scope = "owner", session) {
   viewer.relayed(true);
   const route = { ...grant, side: "device" }, { channel } = viewer;
   connect({ ...route, side: "host" }, host.channel, () => !host.closed);
+  if (dialed) return dialed({ route, channel });
   const client = browserClient(channel), info = await client.hello(route);
   const lost = new AbortController(), close = channel.onclose;
   channel.onclose = code => { close(code); lost.abort(); };
@@ -219,7 +225,7 @@ test("a control change withdraws one reply and keeps both devices connected", { 
   // Keep the reply larger than a full Browser receive window.
   jobs[0].finish(randomBytes(1024 * 1024));
   await reading.promise;
-  await one.viewer.send({ type: "takeControl", private: true });
+  await one.viewer.change({ take: true, private: true, epoch: one.epoch });
   const mine = await one.viewer.read();
   assert.deepEqual([mine.controller, mine.private], ["you", true]);
   gate.resolve();
@@ -260,7 +266,8 @@ test("a viewer reopens on the next channel without replaying input", { timeout: 
   const service = await attach(t, connect);
   app.setBrowserHost(operator, service);
   const old = await call("threadMediaOpen", { threadId: "thread", tab });
-  await call("threadMediaSend", { id: old.id, data: { type: "takeControl", private: true } });
+  const { epoch: before } = await call("threadMediaRead", { id: old.id });
+  assert.deepEqual(await call("threadMediaControl", { id: old.id, change: { take: true, private: true, epoch: before } }), { changed: true });
   const { epoch } = await call("threadMediaRead", { id: old.id });
   const send = (id, op) => call("threadMediaSend", { id: old.id, data: { type: "gecko", epoch, id, command: { op, n: id } } });
   await send(1, "attach");
@@ -383,7 +390,7 @@ test("web tabs keep their own channels and a session cannot update or restart Br
     const device = random(), desktop = await attach(t, connect);
     const pages = [await attach(t, connect, device, "owner", "web"), await attach(t, connect, device, "owner", "web")];
     const [first, second] = [await watch(t, pages[0], "one"), await watch(t, pages[1], "one")];
-    await first.viewer.send({ type: "takeControl", private: true });
+    await first.viewer.change({ take: true, private: true, epoch: first.epoch });
     assert.deepEqual([tabs[0].owner, tabs[0].private], [device, true]);
     await second.viewer.read();
     await second.command(1, "attach", 2);
@@ -460,6 +467,228 @@ test("a sign-in passes beside the viewer and ends with its control", { timeout: 
   assert.deepEqual(await sent, { refused: undefined });
   await assert.rejects(viewer.signIn(epoch - 1, { op: "passkey", id: 1, error: "NotAllowedError" }), /changed/);
   assert.equal(jobs.length, 1);
+});
+
+// An agent may name the field it needs help with. Only the person in control can be led there.
+test("an agent keeps a field and only the owner in control reveals it", { timeout: 10000 }, async t => {
+  const { connect, jobs } = browser({ keptFields: true });
+  const agent = await attach(t, connect, random(), "executor");
+  assert.equal(agent.info.keptFields, true);
+  const scope = { environment: "work", thread: "thread", run: "active" };
+  const { meta } = await agent.client.call({ op: "run", ...scope });
+  const ask = command => agent.client.call({ op: "command", ...scope, execution: meta.generation,
+    worker: "boot", tab: "one", generation: 1, command });
+  assert.equal((await ask({ op: "reveal", kept: "field" })).meta.refused, "request");
+  const keeping = ask({ op: "keep", kind: "code" });
+  await until(() => jobs.length === 1);
+  assert.equal(jobs[0].q.as.role, "executor");
+  jobs[0].resolve({ meta: { kept: "field", origin: "https://shop.example" } });
+  assert.deepEqual((({ kept, origin }) => ({ kept, origin }))((await keeping).meta), { kept: "field", origin: "https://shop.example" });
+
+  const service = await attach(t, connect);
+  assert.equal(service.info.keptFields, true);
+  const viewer = await remoteViewer(service, descriptor("one"), "work", new AbortController().signal);
+  t.after(() => viewer.close());
+  const watching = await viewer.read();
+  assert.equal(watching.keptFields, undefined);
+  const reveal = epoch => viewer.send({ type: "gecko", epoch, id: 1, command: { op: "reveal", kept: "field" } });
+  await assert.rejects(reveal(watching.epoch), { status: 403 });
+  await viewer.change({ take: true, private: true, epoch: watching.epoch });
+  const mine = await viewer.read();
+  assert.deepEqual([mine.controller, mine.private, mine.keptFields, mine.released], ["you", true, true, undefined]);
+  await reveal(mine.epoch);
+  await until(() => jobs.length === 2);
+  assert.deepEqual([jobs[1].q.as.role, jobs[1].q.command], ["owner", { op: "reveal", kept: "field" }]);
+  jobs[1].resolve({ meta: { found: true, target: 4, box: [0, 0, 1, 1] }, bytes: image });
+  assert.equal((await reply(viewer)).meta.found, true);
+  assert.equal((await service.client.call({ op: "command", worker: "boot", tab: "one", generation: mine.epoch,
+    command: { op: "keep", kind: "code" } })).meta.refused, "request");
+
+});
+
+// Seszat asks for help without a field when this refusal arrives, so an older worker must never see the command.
+test("a worker that cannot keep fields is never asked to", { timeout: 10000 }, async t => {
+  for (const features of [{}, { keptFields: "yes" }]) {
+    const { connect, jobs } = browser(features);
+    const agent = await attach(t, connect, random(), "executor"), service = await attach(t, connect);
+    assert.deepEqual([agent.info.keptFields, service.info.keptFields], [undefined, undefined]);
+    const scope = { environment: "work", thread: "thread", run: "active" };
+    const { meta } = await agent.client.call({ op: "run", ...scope });
+    const target = { op: "command", worker: "boot", tab: "one" };
+    for (const command of [{ op: "keep", kind: "code" }, { op: "keep", id: 1, rev: 1, y: 0 }]) {
+      const reply = await agent.client.call({ ...target, ...scope, execution: meta.generation, generation: 1, command });
+      assert.equal(reply.meta.refused, "request");
+    }
+    const { meta: { record } } = await service.client.call({ op: "control", worker: "boot", tab: "one", generation: 1, controller: "owner" });
+    const reply = await service.client.call({ ...target, generation: record.generation, command: { op: "reveal", kept: "field" } });
+    assert.equal(reply.meta.refused, "request");
+    assert.equal(jobs.length, 0);
+  }
+});
+
+// Two windows can show one page. A button pressed for what this one shows must not act on what the other one just did.
+test("taking and handing back act only on the control period on screen", { timeout: 10000 }, async t => {
+  const { connect, tabs } = browser();
+  const service = await attach(t, connect), other = await attach(t, connect);
+  const viewer = await remoteViewer(service, descriptor("one"), "work", new AbortController().signal);
+  t.after(() => viewer.close());
+  const control = ({ client }, more) => client.call({ op: "control", tab: "one", worker: "boot", generation: tabs[0].generation, ...more });
+  const { epoch } = await viewer.read();
+  assert.deepEqual(await viewer.change({ take: true, epoch }), { changed: true });
+  const shared = tabs[0].generation;
+  // Another window of this device makes the page private. Handing back what is on screen would show it to the agent.
+  await control(service, { controller: "owner", private: true });
+  for (const change of [{ take: false, epoch: shared }, { take: true, epoch: shared }, { take: false }]) {
+    const record = structuredClone(tabs[0]);
+    assert.deepEqual(await viewer.change(change), { changed: false });
+    assert.deepEqual(tabs[0], record);
+  }
+  assert.deepEqual(await viewer.change({ take: false, epoch: tabs[0].generation }), { changed: true });
+  assert.equal(tabs[0].controller, "executor");
+  // Another device that takes the page has not handed it back, nor has its own hand-back come from here.
+  assert.deepEqual(await viewer.change({ take: true, epoch: tabs[0].generation }), { changed: true });
+  const mine = tabs[0].generation;
+  await control(other, { controller: "owner" });
+  await control(other, { controller: "executor" });
+  assert.deepEqual(await viewer.change({ take: false, epoch: mine }), { changed: false });
+});
+
+// The web page loads this file only when it first shows a tab, so its view can come from before an update. Its message
+// can have waited behind others and does not say what the person had on screen.
+test("a view from before an update ends only a private period it started itself", { timeout: 10000 }, async t => {
+  const { connect, tabs } = browser({ keptSignIns: true });
+  const service = await attach(t, connect);
+  const { viewer } = await watch(t, service, "one");
+  const elsewhere = more => service.client.call({ op: "control", tab: "one", worker: "boot", generation: tabs[0].generation, controller: "owner", ...more });
+  const shown = async () => { for (;;) if ((await viewer.read())?.epoch === tabs[0].generation) return; };
+  const release = () => viewer.send({ type: "releaseControl" });
+  await viewer.send({ type: "takeControl" });
+  await release();
+  assert.equal(tabs[0].controller, "executor");
+  // Another window goes private. This view hears of it before its older release leaves.
+  await viewer.send({ type: "takeControl" });
+  await elsewhere({ private: true });
+  await shown();
+  const record = structuredClone(tabs[0]);
+  await assert.rejects(release(), { status: 409 });
+  assert.deepEqual(tabs[0], record);
+  await elsewhere({ controller: "executor" });
+  await shown();
+  // Its own one can also have moved on by staying signed in.
+  for (const stay of [false, true]) {
+    await viewer.send({ type: "takeControl", private: true });
+    const { generation } = tabs[0];
+    if (stay) await viewer.send({ type: "stay" });
+    assert.deepEqual([tabs[0].private, tabs[0].generation], [true, generation + (stay ? 1 : 0)]);
+    await release();
+    assert.equal(tabs[0].controller, "executor");
+  }
+  await viewer.send({ type: "takeControl", private: true });
+  await elsewhere({ private: true });
+  await shown();
+  await assert.rejects(release(), { status: 409 });
+});
+
+// The viewer still settles while Browser refuses the sign-in, so its refusal comes before the hand-back.
+test("a sign-in refused while the page goes back keeps the page once", { timeout: 10000 }, async t => {
+  const { connect, jobs, tabs } = browser();
+  const { viewer, epoch } = await watch(t, await attach(t, connect), "one");
+  await viewer.change({ take: true, epoch });
+  const { generation } = tabs[0], at = Date.now();
+  const refuse = async () => {
+    const { length } = jobs, sent = viewer.signIn(generation, { op: "login", rev: 1, values: [], submit: true });
+    await until(() => jobs.length > length);
+    jobs.at(-1).resolve({ meta: { refused: "stale" }, bytes: Buffer.alloc(0) });
+    await sent;
+    await delay(1);
+  };
+  const back = waited => viewer.change({ take: false, epoch: generation, waited });
+  await refuse();
+  t.mock.method(Date, "now", () => at + 10_000);
+  assert.deepEqual(await back(11_000), { changed: false, unsent: true });
+  await refuse();
+  // By now the person has read about that one and signed in another way.
+  t.mock.method(Date, "now", () => at + 20_000);
+  assert.deepEqual(await back(500), { changed: true });
+});
+
+// The worker drops what still waits when the page changes hands. The viewer cannot know about a sign-in that passed beside it.
+test("a page goes back only after a sign-in from this computer was answered", { timeout: 10000 }, async t => {
+  const login = (viewer, epoch) => viewer.signIn(epoch, { op: "login", rev: 1, values: [], submit: true });
+  const cancel = (viewer, epoch) => viewer.send({ type: "gecko", epoch, id: 1, command: { op: "passkey", id: 1, error: "NotAllowedError" } });
+  for (const answer of [login, cancel]) for (const refused of [undefined, "stale"]) {
+    const { connect, jobs, tabs } = browser();
+    const { viewer, epoch } = await watch(t, await attach(t, connect), "one");
+    await viewer.change({ take: true, epoch });
+    const { generation } = tabs[0];
+    const sent = answer(viewer, generation);
+    await until(() => jobs.length === 1);
+    const back = viewer.change({ take: false, epoch: generation });
+    await delay(20);
+    assert.equal(tabs[0].controller, "owner");
+    jobs[0].resolve({ meta: refused ? { refused } : { record: { ...tabs[0] } }, bytes: Buffer.alloc(0) });
+    await sent;
+    assert.deepEqual(await back, refused ? { changed: false, unsent: true } : { changed: true });
+    assert.equal(tabs[0].controller, refused ? "owner" : "executor");
+    // The person looks at it and hands it back again.
+    if (refused) assert.deepEqual(await viewer.change({ take: false, epoch: generation }), { changed: true });
+  }
+  // A view that closes while it waits keeps the page.
+  const { connect, jobs, tabs } = browser();
+  const { viewer, epoch } = await watch(t, await attach(t, connect), "one");
+  await viewer.change({ take: true, epoch });
+  const { generation } = tabs[0];
+  void login(viewer, generation);
+  await until(() => jobs.length === 1);
+  const back = viewer.change({ take: false, epoch: generation });
+  viewer.close();
+  jobs[0].finish();
+  assert.deepEqual(await back, { changed: false, unsent: true });
+  assert.equal(tabs[0].generation, generation);
+});
+
+// The person often puts the phone away or closes the tab right after Hand back.
+test("a hand-back is answered after its viewer has closed", { timeout: 10000 }, async t => {
+  const tab = { kind: "preview", tabId: "one", remoteBrowser: descriptor("one") };
+  async function desktop(connect, gate) {
+    const service = await attach(t, connect), { client } = service;
+    service.client = { ...client, async call(body, ...rest) {
+      const result = await client.call(body, ...rest);
+      if (body.controller !== "executor") return result;
+      // Another window of this device can have the page again before the reply arrives.
+      await client.call({ op: "control", tab: "one", worker: "boot", generation: result.meta.record.generation, controller: "owner" });
+      await gate;
+      return result;
+    } };
+    const projection = { thread: { id: "thread" }, messages: [], runs: [], subagents: [], visibleTurnItems: [], turnItems: [], runtimeRequests: [] };
+    const host = { environmentId: "work", client: {}, ready: true, controller: new AbortController(), projects: [], browserOperator: "agent",
+      config: { environment: { capabilities: {} }, providers: [], settings: {} }, threads: new Map([["thread", { id: "thread", tabs: [tab] }]]) };
+    const app = workspace({ hosts: new Map([["work", host]]), native: async () => {}, emit() {},
+      followThread: (_, threadId) => ({ threadId, stop() {}, projection: () => projection }) });
+    t.after(() => app.dispose());
+    await app.open({ id: "view", environmentId: "work", threadId: "thread", threadTab: tab });
+    app.setBrowserHost(operator, service);
+    const { id } = await app.call("view", "threadMediaOpen", { threadId: "thread", tab });
+    return (method, change) => app.call("view", method, { id, change });
+  }
+  async function web(connect) {
+    let route, channel;
+    await attach(t, connect, random(), "owner", "web", dialed => { ({ route, channel } = dialed); });
+    const pages = browserTabs((_, handlers) => { queueMicrotask(() => handlers.onopen(channel)); return channel; });
+    t.after(() => pages.close());
+    const { id } = await pages.open(route, tab.remoteBrowser, { environmentId: "work" });
+    return (method, change) => pages.call(method, { id, change });
+  }
+  for (const open of [desktop, web]) {
+    const { connect, tabs } = browser(), gate = Promise.withResolvers();
+    const call = await open(connect, gate.promise);
+    assert.deepEqual(await call("threadMediaControl", { take: true, epoch: 1 }), { changed: true });
+    const epoch = tabs[0].generation, back = call("threadMediaControl", { take: false, epoch });
+    await until(() => tabs[0].generation > epoch);
+    await call("threadMediaClose");
+    gate.resolve();
+    assert.deepEqual(await back, { changed: true });
+  }
 });
 
 // A sign-in window must appear by itself, and closing itself must lead back instead of reporting a lost tab.
@@ -611,8 +840,8 @@ test("kept sign-ins belong to the owner and need a worker that offers them", { t
       settings.scope = "shared";
       assert.deepEqual(await admin(service, "browserSignIns"), { available: true, kept: true });
       assert.deepEqual(await admin(service, "browserKeepSignIns", { keep: false }), { available: false, kept: false });
-      const { viewer } = await watch(t, service, "one");
-      await viewer.send({ type: "takeControl", private: true });
+      const { viewer, epoch } = await watch(t, service, "one");
+      await viewer.change({ take: true, private: true, epoch });
       assert.equal((await viewer.read()).canStay, false);
       await assert.rejects(viewer.send({ type: "stay" }), { status: 403 });
     }
@@ -621,9 +850,9 @@ test("kept sign-ins belong to the owner and need a worker that offers them", { t
 
   const { connect, sent } = fixture(true);
   const service = await attach(t, connect);
-  const { viewer } = await watch(t, service, "one");
+  const { viewer, epoch } = await watch(t, service, "one");
   await assert.rejects(viewer.send({ type: "stay" }), { status: 403 });
-  await viewer.send({ type: "takeControl", private: true });
+  await viewer.change({ take: true, private: true, epoch });
   assert.equal((await viewer.read()).loginScope, "thread");
   await viewer.send({ type: "stay" });
   const { loginScope, newTabScope, controller, private: hidden } = await viewer.read();

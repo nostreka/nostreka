@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ArrowLeft, ArrowRight, Copy, Crosshair, House, Keyboard, KeyRound, LockKeyhole, Minus, MousePointer2, PanelsTopLeft, Plus, Power, RotateCw, Trash, X } from "lucide-react";
 import { Tool } from "./controls.jsx";
-import { flash, noBrowserAccess, report, request, run, t } from "./ui.js";
+import { flash, noBrowserAccess, notice, report, request, run, t, withdraw } from "./ui.js";
 import { bindInput, screenPoint } from "./thread-media-input.js";
 import { geckoViewer } from "./gecko-viewer.js";
+import { choose, comeBack, did, exposed, leave, once, privately, rearm, reopenedHelp, repeat, takesControl } from "./page-request.js";
 import { stream } from "./thread-media-stream.js";
 
 const privateLogin = t("Private sign-in", "Prywatne logowanie");
@@ -13,6 +14,12 @@ const cancel = t("Cancel", "Anuluj");
 const connecting = t("Connecting…", "Łączenie…");
 const retryLabel = t("Reconnect", "Połącz ponownie");
 const closeLabel = t("Close view", "Zamknij widok");
+const notConfirmed = t("Control change was not confirmed.", "Nie udało się potwierdzić zmiany sterowania.");
+const notSent = t("The page wasn’t handed back because your last input may not have arrived. Check it and try again.",
+  "Strona nie została oddana, bo ostatnio wpisane dane mogły nie dotrzeć. Sprawdź ją i spróbuj ponownie.");
+const notBack = t("The page wasn’t handed back. Try again.", "Strona nie została oddana. Spróbuj ponownie.");
+const backUnknown = t("The connection broke while the page was going back. Open the page to see whether it did.",
+  "Połączenie zerwało się przy oddawaniu strony. Otwórz stronę, żeby sprawdzić, czy została oddana.");
 
 // Start the write in the trusted key/button gesture. The selection only
 // arrives after a network round trip, possibly after activation has expired.
@@ -153,18 +160,41 @@ function menuItem({ type, url, name, kind, bytes }) {
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
-function GeckoFrame({ session, epoch, interactive, uploads, title, inert }) {
+// What the agent asked for stays above the page until the person hands it back.
+// The viewer has its own address bar. Without a page, `site` names the one the agent asked about.
+function HelpBar({ help, site, changed, children }) {
+  const bar = useRef(), text = useId();
+  useLayoutEffect(() => {
+    if (once(help, "focus")) bar.current.focus({ preventScroll: true });
+  }, [help]);
+  return <section ref={bar} tabIndex={-1} className="media-help" aria-describedby={text}
+    aria-label={t("An agent needs your help on this page", "Agent potrzebuje Twojej pomocy na tej stronie")}>
+    <div>
+      <strong role="status">{changed && t("This page has changed", "Ta strona się zmieniła")}</strong>
+      <p id={text} dir="auto">{help.instruction}</p>
+      {site && help.page.origin && <small><bdi>{help.page.origin}</bdi></small>}
+    </div>
+    {children}
+  </section>;
+}
+
+function GeckoFrame({ session, epoch, interactive, uploads, title, inert, fields, seeking, seek, retry }) {
   const bound = useRef(false);
+  // A request can arrive while the person already has the page.
+  useEffect(() => { if (bound.current && seeking) seek(); }, [seeking]);
   useLayoutEffect(() => session.viewer.detach, [session]);
   return <iframe className="media-gecko" title={title} src={`./gecko.html#lang=${t("en", "pl")}`} sandbox="allow-scripts"
     referrerPolicy="no-referrer" inert={inert} onLoad={event => {
-      if (bound.current) return session.viewer.detach();
+      // It loaded again and lost what it still held. Only a new view shows what reached the page.
+      if (bound.current) return retry();
       bound.current = true;
-      session.viewer.attach(event.currentTarget.contentWindow, epoch, interactive, uploads);
+      session.viewer.attach(event.currentTarget.contentWindow, epoch, interactive, uploads, fields);
+      if (seeking) seek();
     }} />;
 }
 
-function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop, readOnly, native, separate, comment }) {
+function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop, readOnly, native, separate, comment,
+  help, changed, setChanged, handedBack, unsure, setUnsure }) {
   const device = tab.kind === "device" && tab.platform;
   const canvas = useRef(), stage = useRef(), viewport = useRef(), session = useRef(), pointer = useRef();
   const [control, setControl] = useState();
@@ -183,11 +213,16 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
   const [direct, setDirect] = useState(false);
   const [reply, setReply] = useState();
   const gecko = control?.renderer === "gecko-v1";
-  const mine = control?.controller === "you" && control.canOperate && (device || control.interactive);
+  const held = control?.controller === "you" && control.canOperate && (device || control.interactive);
+  // Another window can share a page meant to be private. Nothing is typed here until the person takes it over.
+  const elsewhere = !!help && held && exposed(help, control);
+  const mine = held && !elsewhere;
   const locked = mine && control.private === true;
   const granted = device ? control?.canOperate : !control?.interactive || control.canOperate;
   const available = !!control && !error && !readOnly && granted && (control.remoteBrowser || control.controller !== "another-viewer");
-  const enabled = available && !pending;
+  // Until it is clear whether a hand-back happened, the person can neither type here nor hand it back again.
+  const unsettled = !!unsure && unsure.tabId === tab.tabId;
+  const enabled = available && !pending && !unsettled;
   const act = enabled && mine;
   const input = !gecko && act && painted && !confirm && !menu && !control.dialog;
   const shared = input && !device && control.private === false && Number.isSafeInteger(control.generation);
@@ -221,6 +256,11 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
     });
   }
   const canTake = enabled && !mine;
+  const wantsPrivate = !!help && privately(help);
+  const arrived = !!help && mine;
+  const privateAvailable = typeof control?.private === "boolean";
+  // The control period on screen when the person took the page or handed it back, and one that was over by then.
+  const since = useRef(), missed = useRef();
   function send(data) {
     if (shared && data.type === "key" && data.action === "down" && /^[cx]$/i.test(data.key) &&
         [2, 4].includes(data.modifiers & 7)) {
@@ -258,7 +298,7 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
           setKeyboard(false);
         }
         setPending(before => {
-          if (before === "release") return next.controller === "you" ? before : "";
+          if (before === "release") return next.controller === "you" && next.epoch === since.current ? before : "";
           // An unrelated update can arrive while the page still reopens.
           if (before === "stay" && next.epoch === staying.current && next.loginScope !== "shared") return before;
           if (next.controller === "another-viewer" || (device || next.interactive) && !next.canOperate) return "";
@@ -281,12 +321,13 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
   }, []);
 
   useEffect(() => {
-    if (!pending) return;
+    // Giving up on a hand-back that was already sent would not stop it. It always ends with an answer or with the connection.
+    if (!pending || pending === "release" && control?.remoteBrowser) return;
     const timer = setTimeout(() => {
       session.current.close();
       setPending("");
       setError(pending === "private" ? t("Private sign-in was not confirmed.", "Nie udało się potwierdzić prywatnego logowania.") :
-        t("Control change was not confirmed.", "Nie udało się potwierdzić zmiany sterowania."));
+        notConfirmed);
     }, 12000);
     return () => clearTimeout(timer);
   }, [pending]);
@@ -391,11 +432,85 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
     return () => { clearTimeout(timer); observer.disconnect(); };
   }, [act, device, gecko]);
 
-  function take(privateMode) {
-    setPending(privateMode ? "private" : "take");
+  // Only Browser's reply says whether the page changed hands. It belongs to the request on screen when the
+  // person asked, whatever they follow or close until then.
+  async function change(kind, next, { done, late }) {
+    const { epoch } = control;
+    since.current = epoch;
+    setPending(kind);
+    if (!next.take) withdraw(notSent, notBack, backUnknown);
+    // Nothing can be told apart here now. Reconnecting looks again.
+    function unclear() {
+      session.current.close();
+      setPending("");
+      setError(notConfirmed);
+    }
+    try {
+      const { changed, unsent, kept } = await session.current.change({ ...next, epoch });
+      if (changed) return done?.();
+      if (unsent) notice(notSent);
+      else if (kept) {
+        if (unsettled) return unclear();
+        if (next.take) flash(notConfirmed);
+        else notice(notBack);
+      } else {
+        // Somebody else changed who has the page first.
+        missed.current = epoch;
+        late?.();
+      }
+    } catch {
+      if (next.take && unsettled) return session.current.stopped || unclear();
+      if (next.take) flash(notConfirmed);
+      // Only the page itself can tell now. A view that is still open looks again.
+      else if (!setUnsure({ tabId: tab.tabId, epoch, done })) notice(backUnknown);
+      else if (!session.current.stopped) return retry();
+    }
+    if (next.take) return setPending(before => before === kind ? "" : before);
+    flushSync(() => setPending(before => before === kind ? "" : before));
+    // The page went inert for the hand-back and lost the focus, as did the button. Let the person go on typing, unless
+    // they are busy elsewhere by now.
+    const { current } = stage, at = document.activeElement;
+    if (at === document.body || current?.closest(".thread-media").contains(at)) current?.querySelector(".media-gecko")?.focus();
+  }
+  // The reply to a hand-back got lost with the connection. If the person still has the page, taking it again
+  // starts a new control period, so that the old hand-back can no longer happen after they were told. The page
+  // takes no input until then, because that hand-back would drop it.
+  const fenced = useRef();
+  useEffect(() => {
+    if (!unsettled || !control || pending || error || fenced.current === control.epoch) return;
+    if (control.controller === "you" && control.epoch === unsure.epoch) {
+      fenced.current = control.epoch;
+      return void change("take", { take: true, private: control.private }, { done() {
+        setUnsure(null);
+        notice(notBack);
+      } });
+    }
+    setUnsure(null);
+    if (control.controller === "agent") unsure.done();
+    else if (control.controller === "you" && control.epoch === unsure.epoch + 1) notice(notBack);
+  }, [unsure, control, pending, error]);
+  function take(privateMode, late) {
+    if (help) choose(help, privateMode);
+    const kind = privateMode ? "private" : "take";
+    if (control.remoteBrowser) return change(kind, { take: true, private: privateMode }, { late });
+    setPending(kind);
     send({ type: "takeControl", private: privateMode });
   }
+  useEffect(() => {
+    if (!help || !control || pending || error || readOnly || control.epoch !== undefined && control.epoch === missed.current) return;
+    if (!takesControl(help, control, enabled)) return;
+    // Following a request asked for the page, not for the moment that was on screen.
+    take(privately(help), () => rearm(help));
+  }, [help, control, pending, error, enabled]);
+  useEffect(() => setConfirm(""), [control?.epoch]);
+  function seek() {
+    session.current.viewer.reveal(help.page.field, found => {
+      once(help, "field");
+      setChanged(!found);
+    });
+  }
   function stay() {
+    if (help) repeat(help, "field");
     // Turning the shared session on is the one moment to say who can use it.
     setStayed(control.newTabScope === "shared" ? "again" : "first");
     staying.current = control.epoch;
@@ -404,38 +519,48 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
   }
   function release() {
     setConfirm("");
+    if (control.remoteBrowser) return change("release", { take: false }, { done: () => help && handedBack(help) });
+    // Another host has no such reply, and its questions name no page.
     setPending("release");
     send({ type: "releaseControl" });
+    if (help) handedBack(help);
   }
+  const arriving = !!help && !mine && (!control || pending === "take" || pending === "private");
   const sessionLabel = device ? t("End device session", "Zakończ sesję urządzenia") :
     t("Close browser tab", "Zamknij kartę przeglądarki");
   const releaseLabel = device ? t("Disable input", "Wyłącz sterowanie") :
-    locked ? t("Share again", "Udostępnij ponownie") : t("Hand back", "Oddaj sterowanie");
-  const action = mine ? releaseLabel : device ? t("Enable input", "Włącz sterowanie") : t("Take over", "Przejmij sterowanie");
-  const privateAvailable = typeof control?.private === "boolean";
+    locked || arriving && wantsPrivate ? t("Share again", "Udostępnij ponownie") : t("Hand back", "Oddaj stronę");
+  const action = mine || arriving ? releaseLabel : device ? t("Enable input", "Włącz sterowanie") : t("Take over", "Przejmij sterowanie");
   const screenLabel = device ? t("Device screen", "Ekran urządzenia") : t("Browser page", "Strona przeglądarki");
   const keyboardLabel = t("Text input", "Wprowadzanie tekstu");
-  const watching = ownerLabel(control, device);
+  const watching = elsewhere ? t("You have this page in another window", "Masz tę stronę w innym oknie") : ownerLabel(control, device);
   // The catalog intentionally freezes during private sign-in. Only the
   // origin attached to the displayed frame belongs in the privacy strip.
   const address = !painted || locked || pending === "private" ? undefined : origin === undefined ? tab.origin : origin;
   const page = address && navigation?.origin === address ? navigation : undefined;
-  const pendingLabel = pending === "release" ? t("Handing back…", "Oddawanie sterowania…") :
+  const pendingLabel = pending === "release" || unsettled ? t("Handing back…", "Oddawanie strony…") :
     pending === "take" ? t("Taking over…", "Przejmowanie sterowania…") :
     pending === "stay" ? t("Reopening the page…", "Otwieranie strony na nowo…") : connecting;
   const reconnect = error || delayed && !painted;
   const awaiting = tab.remoteBrowser && !control ? t("Connecting to Browser…", "Łączenie z usługą Browser…") :
     !device && canTake && (control.controller === "unclaimed" || delayed) ?
     t("If this tab is private, take control to see it.", "Jeśli karta jest prywatna, przejmij sterowanie, żeby ją zobaczyć.") :
-    control?.controller === "another-viewer" ? watching : t("Waiting for the screen…", "Czekam na obraz…");
+    elsewhere || control?.controller === "another-viewer" ? watching : t("Waiting for the screen…", "Czekam na obraz…");
   const place = separate ? t("Return to thread", "Przenieś do wątku") :
     t("Keep as separate tab", "Zachowaj jako osobną kartę");
+  // While the page goes back, its viewer stays to send what the person typed last.
+  const parting = pending === "release" && mine && !readOnly;
+  const framed = gecko && !error && (!pending && !unsettled || parting) && (!control.private || locked && !readOnly);
+  // One button gives the page back, or takes it over from somebody else in the mode asked for.
+  const actionButton = !readOnly && <button className={help ? "primary" : mine ? "secondary" : "accent"} disabled={!enabled}
+    onClick={() => !mine ? take(wantsPrivate) : device || control.private === false ? release() : setConfirm("release")}>{action}</button>;
   return <>
+    {help && <HelpBar help={help} site={gecko && !framed && (error || !pending)} changed={changed}>{!error && actionButton}</HelpBar>}
     {device ? <DeviceBar tab={tab} enabled={act} send={send} native={native} /> :
       !gecko && <BrowserBar key={String(locked)} url={page?.url ?? address} navigation={page} send={send} enabled={act} />}
     <div className="media-bar row wrap">
       <small className={"grow" + (locked ? " accent" : "")} role="status">
-        {!device && host && <bdi>{host}</bdi>}{!device && host && !error && " · "}{pending ? pendingLabel : !error && watching}
+        {!device && host && <bdi>{host}</bdi>}{!device && host && !error && " · "}{pending || unsettled && control && !error ? pendingLabel : !error && watching}
       </small>
       {control?.canStay && mine && !readOnly && !error && (control.loginScope === "shared" ?
         <button className="secondary" title={t("See kept sites and sign out", "Zobacz zapamiętane strony i wyloguj się")}
@@ -451,13 +576,12 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
         <KeyRound />{t("Sign in from this computer", "Zaloguj z tego komputera")}</button>}
       {native && locked && <button className="secondary" disabled={!act} onClick={event => run(event.currentTarget, () =>
         request("separateThreadTab", { id: session.current.id, separate: !separate }))}>{place}</button>}
-      {!device && !locked && !readOnly && <button className="secondary" disabled={!enabled || !privateAvailable}
+      {!device && !locked && !readOnly && (!help || help.passive || mine) && <button className="secondary" disabled={!enabled || !privateAvailable}
         title={privateAvailable ? t("Hide this tab from agents and other viewers", "Ukryj kartę przed agentami i innymi osobami") :
           t("Private sign-in requires an update on the computer", "Prywatne logowanie wymaga aktualizacji na komputerze")}
         onClick={() => take(true)}><LockKeyhole />{privateLogin}</button>}
       {device && control && !control.canOperate ? <button className="accent" onClick={retry}>{retryLabel}</button> :
-        !readOnly && <button className={mine ? "secondary" : "accent"} disabled={!enabled}
-        onClick={() => !mine ? take(false) : device || control.private === false ? release() : setConfirm("release")}>{action}</button>}
+        !help && actionButton}
     </div>
     {locked && !error && <small className="media-privacy"><LockKeyhole /><span>
       {!gecko && <strong><bdi>{origin || t("Page origin unavailable", "Adres strony niedostępny")}</bdi></strong>}
@@ -490,9 +614,11 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
           }} />
         <span ref={pointer} hidden className="media-pointer"><MousePointer2 /></span>
       </div>
-      {gecko && !error && !pending && (!control.private || locked && !readOnly) ?
-        <GeckoFrame key={`${control.epoch}:${!!act}`} session={session.current} epoch={control.epoch}
-          interactive={!!act} uploads={control.uploads} title={screenLabel} inert={!!confirm} /> :
+      {framed ?
+        <GeckoFrame key={`${control.epoch}:${!!act || parting}`} session={session.current} epoch={control.epoch}
+          interactive={!!act || parting} uploads={control.uploads} title={screenLabel} inert={!!confirm || parting}
+          fields={control.keptFields} seek={seek} retry={retry}
+          seeking={arrived && help.page.field && !did(help, "field") ? help.id : null} /> :
       (error || !painted) && <div className="preview-message" role="status">
         <p>{error || awaiting}</p>
         {reconnect && <button className="secondary" onClick={retry}>{retryLabel}</button>}
@@ -560,7 +686,7 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
 
 // The Browser keeps the address of a lost page. The page comes back as a new
 // tab in the same thread and storage.
-function Expired({ threadId, tab, openRow, close }) {
+function Expired({ threadId, tab, openRow, close, help }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   async function reopen() {
@@ -568,7 +694,7 @@ function Expired({ threadId, tab, openRow, close }) {
     setError("");
     try {
       const { tab: opened } = await request("threadSessionReopen", { threadId, tab });
-      if (opened) return await openRow(opened, true);
+      if (opened) return await openRow(opened, true, help && reopenedHelp(help, opened));
       // Only with a host that does not look for the new tab yet.
       flash(t("The page is open again. It will appear in the thread when the agent next uses the browser.",
         "Strona jest znów otwarta. Pojawi się w wątku, gdy agent następnym razem użyje przeglądarki."));
@@ -589,17 +715,22 @@ function Expired({ threadId, tab, openRow, close }) {
   </div>;
 }
 
-export function ThreadMedia({ tab, state, open, close, comment }) {
+// `help` is the request the person followed here, see page-request.js. `handedBack` gets it once
+// Browser has confirmed that the page is back with the agent.
+export function ThreadMedia({ tab, state, open, close, comment, help: followed, handedBack }) {
+  const help = followed?.page.tabId === tab.tabId ? followed : null;
+  // The last request whose field was missing.
+  const [changed, setChanged] = useState(null);
   const rows = useRef();
   rows.current = state.threadTabs;
   // Show another tab of the thread. A finished window gives the ID of the tab
   // that opened it and closes itself.
-  async function openRow(next, replace = typeof next === "string") {
+  async function openRow(next, replace = typeof next === "string", help) {
     const back = typeof next === "string";
     // The web shows its tabs in one panel, which switches as soon as the thread lists the tab.
-    if (state.platform === "web") return open({ ...tab, next: back ? next : next.tabId });
+    if (state.platform === "web") return open({ ...tab, next: back ? next : next.tabId }, { help });
     const row = back ? rows.current?.find(t => t.kind === "preview" && t.tabId === next) : next;
-    if (row) await request("openThreadTab", { tab: row });
+    if (row) await request("openThreadTab", { tab: row, help });
     if (replace) await close();
   }
   const container = useRef();
@@ -609,11 +740,35 @@ export function ThreadMedia({ tab, state, open, close, comment }) {
   // Another set of Browser routes is a reason to try again.
   const [refused, setRefused] = useState();
   const desktop = refused?.access === state.browserAccess && refused?.reason;
+  // A hand-back whose reply got lost. Its view is gone by then, and the next one finds out.
+  const [unsure, keepUnsure] = useState(null);
+  const mounted = useRef();
   useLayoutEffect(() => {
-    let onScreen = false;
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  function setUnsure(back) {
+    keepUnsure(back);
+    return mounted.current;
+  }
+  const followedNow = useRef({});
+  useLayoutEffect(() => {
+    followedNow.current = { help, since: Date.now() };
+    return () => { if (help) leave(help); };
+  }, [help]);
+  useLayoutEffect(() => {
+    let onScreen = false, left;
     const visibility = () => {
-      if (onScreen && !document.hidden) show(true);
-      else flushSync(() => show(false));
+      if (onScreen && !document.hidden) {
+        // The tab may have been in the background long before the person followed a request to it.
+        const { help, since } = followedNow.current;
+        if (left && help) comeBack(help, Date.now() - Math.max(left, since));
+        left = null;
+        show(true);
+      } else {
+        left ??= Date.now();
+        flushSync(() => show(false));
+      }
     };
     const observer = new IntersectionObserver(([entry]) => {
       onScreen = entry.isIntersecting && entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0;
@@ -630,10 +785,12 @@ export function ThreadMedia({ tab, state, open, close, comment }) {
     (tab.kind === "preview" ? row.tabId === tab.tabId : row.deviceId === tab.deviceId && row.hostId === tab.hostId));
   // The web learns this when it opens the tab, after it checked its access to Browser.
   const gone = expired || state.nativeTabs && current?.remoteBrowserState === "expired";
-  return <section ref={container} className="thread-media" aria-label={tab.title}>
+  const away = gone || desktop || !current || state.offline;
+  return <section ref={container} className="thread-media" aria-label={tab.title} tabIndex={-1}>
+    {visible && help && away && <HelpBar help={help} site />}
     {visible && (gone && current && !state.offline && !state.readOnly && !state.archived ?
-      <Expired threadId={state.threadId} tab={current} openRow={openRow} close={close} /> :
-      gone || desktop || !current || state.offline ? <div className="preview-message" role="status">
+      <Expired threadId={state.threadId} tab={current} openRow={openRow} close={close} help={help} /> :
+      away ? <div className="preview-message" role="status">
       <p>{state.offline ? "Offline" : gone ? t("This remote tab has expired.", "Ta zdalna karta wygasła.") :
         desktop === "access" ? noBrowserAccess :
         desktop ? t("This tab opens in Nostreka on a computer.", "Tę kartę otworzysz w Nostrece na komputerze.") :
@@ -643,6 +800,13 @@ export function ThreadMedia({ tab, state, open, close, comment }) {
       current.openedAt, current.sessionThreadId, attempt])}
       threadId={state.threadId} tab={current} host={state.host} readOnly={state.readOnly || state.archived} native={!!state.threadTab}
       expired={() => setExpired(true)} desktop={reason => setRefused({ reason, access: state.browserAccess })}
-      close={close} openRow={openRow} separate={state.separateThreadTab === true} comment={comment} retry={() => retry(value => value + 1)} />)}
+      close={close} openRow={openRow} separate={state.separateThreadTab === true} comment={comment} retry={() => retry(value => value + 1)}
+      unsure={unsure} setUnsure={setUnsure}
+      help={help} changed={!!help && changed === help.id} setChanged={missing => setChanged(missing ? help.id : null)}
+      handedBack={done => {
+        // The button that had the focus goes away with the request, unless the person has followed another one.
+        if (followedNow.current.help === done) container.current?.focus({ preventScroll: true });
+        handedBack?.(done);
+      }} />)}
   </section>;
 }

@@ -30,6 +30,22 @@
 .thread-media .media-bar input::placeholder { color: var(--ink); }
 .media-privacy { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--tint); color: var(--blue-ink); }
 .media-privacy strong { display: block; }
+.media-help {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--raised);
+}
+.media-help > div { flex: 1 1 180px; min-width: 0; max-height: 9em; overflow: auto; overflow-wrap: anywhere; }
+.media-help strong { display: block; }
+.media-help p { margin: 0; white-space: pre-line; }
+.media-help small { color: var(--muted); }
+.media-help > button { flex: none; min-height: 36px; }
+.media-help:focus-visible { outline-offset: -3px; }
 .media-stage {
   display: grid;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
@@ -73,9 +89,13 @@
 @container viewer (max-width: 400px) {
   .thread-media .media-bar.wrap small { flex-basis: 100%; }
   .thread-media .media-bar.wrap:not(:last-child) button:not(.tool) { flex: 1; }
+  /* The request already has the main button. Leave the height to the page. */
+  .thread-media .media-help ~ .media-bar.wrap:not(:has(button + button)) small { flex-basis: 78px; }
+  .thread-media .media-help ~ .media-bar.wrap:not(:last-child, :has(button + button)) button { flex: none; }
 }
 @media (pointer: coarse) {
   .thread-media .media-bar .tool { width: 38px; }
   .thread-media .media-bar button { min-height: 40px; }
+  .media-help > button { min-height: 44px; }
   .thread-media .media-bar input { font-size: 16px; }
 }

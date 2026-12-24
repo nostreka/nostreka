@@ -496,7 +496,7 @@ function PanelDivider() {
     }} />;
 }
 
-export function Panel({ state, active, tab, open, files = [], remove, pin, links, original, full, maximize, close, comment }) {
+export function Panel({ state, active, tab, open, files = [], remove, pin, links, original, full, maximize, close, comment, help, handedBack }) {
   const native = !!state.threadTab;
   const web = state.platform === "web" && !native;
   const list = !tab;
@@ -551,7 +551,7 @@ export function Panel({ state, active, tab, open, files = [], remove, pin, links
     </div>}
     {(tab?.kind === "preview" || tab?.kind === "device") && <div className="tab-content">
       <ThreadMedia key={JSON.stringify([tab.tabId, tab.hostId, tab.deviceId])} tab={tab} state={state} open={open} close={close}
-        comment={comment} />
+        comment={comment} help={help} handedBack={handedBack} />
     </div>}
   </aside>;
 }

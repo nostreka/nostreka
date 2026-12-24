@@ -463,6 +463,21 @@ test("an older viewer has settled a moment after its last input was accepted", {
   assert.equal(result, false);
   // The person was told and hands the page back again.
   assert.equal(await viewer.settled(), true);
+  // Pieces of a file pass beside the edits. One that arrives later does not make up for a refused edit, but another edit does.
+  for (const [first, second, ok] of [["upload", "insert", false], ["insert", "insert", true]]) {
+    port.postMessage({ id: 5, command: { op: first } });
+    port.postMessage({ id: 6, command: { op: second } });
+    await delay(20);
+    const [one, two] = sent.slice(-2), both = viewer.settled();
+    if (first === "upload") {
+      answer(two, { refused: "stale" });
+      answer(one);
+    } else {
+      answer(one, { refused: "stale" });
+      answer(two);
+    }
+    assert.equal(await both, ok);
+  }
   port.postMessage({ id: 4, command: { op: "dialog" } });
   await delay(20);
   const closed = viewer.settled();

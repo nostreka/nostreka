@@ -104,7 +104,7 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
   const mine = (row = record) => row.controller === "owner" && row.owner === route.device;
   const frames = [];
   let terminal, waiting, control, bytes = 0, refreshing = false, dirty = false;
-  let outstanding = 0, uploading = 0, room, shown, onScreen, repeat = false, delivered = false;
+  let outstanding = 0, uploading = 0, room, shown, repeat = false, delivered = false;
   function release() {
     room?.resolve();
     room = null;
@@ -206,7 +206,6 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
     if (control) {
       const value = control;
       control = null;
-      onScreen = value.epoch;
       return value;
     }
     if (!frames.length) return null;
@@ -225,11 +224,19 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
     if (data.type === "stay") {
       if (!mine() || !service.info.keptSignIns) fail(403, "Take control before keeping a sign-in.");
       const { meta } = await client.call({ ...target, op: "stay" });
-      return meta.record && !meta.refused ? apply(meta.record, meta.settings) : refresh();
+      if (!meta.record || meta.refused) return refresh();
+      if (hiddenHere === generation) hiddenHere = meta.record.generation;
+      return apply(meta.record, meta.settings);
     }
-    // A web page that was open during an update still speaks like this. It means the last thing it was told.
-    if (data.type === "takeControl" || data.type === "releaseControl")
-      return void await change({ take: data.type === "takeControl", private: data.private, epoch: onScreen });
+    // A web page that was open during an update still speaks like this. Its message can have waited, and does not say
+    // which control period it means. So it never ends a private one that this view did not start.
+    if (data.type === "takeControl" || data.type === "releaseControl") {
+      const take = data.type === "takeControl";
+      if (!take && record.private && hiddenHere !== generation) fail(409, "Reload the page to hand this tab back.");
+      const { changed } = await change({ take, private: data.private, epoch: generation });
+      if (take && changed && data.private === true) hiddenHere = generation + 1;
+      return;
+    }
     if (data.type !== "gecko") fail(400, "Invalid remote browser action.");
     const { command, id, epoch } = data;
     if (generation !== epoch || !Number.isSafeInteger(id) || id < 1 || typeof command?.op !== "string") return;
@@ -270,12 +277,21 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
   // The worker drops what still waits when the page changes hands. The viewer reports when its input has arrived,
   // and a sign-in from this computer that passes beside it is waited for here.
   const answers = new Set();
+  let refusedAt = 0, hiddenHere;
   function track(sent) {
-    const arrived = sent.then(({ meta }) => !meta.refused, () => false).finally(() => answers.delete(arrived));
-    answers.add(arrived);
+    const answer = sent.then(({ meta }) => !meta.refused, () => false).then(ok => {
+      answers.delete(answer);
+      if (!ok) refusedAt = Date.now();
+    });
+    answers.add(answer);
   }
-  async function change({ take, private: hidden, epoch }) {
-    const arrived = take || epoch !== record.generation || !(await Promise.all(answers)).includes(false);
+  // `waited` is how long ago the person handed the page back. A sign-in refused since then did not reach the page,
+  // and nobody could have read about one refused a second earlier.
+  async function change({ take, private: hidden, epoch, waited = 0 }) {
+    const began = Date.now() - waited - 1000;
+    if (!take && epoch === record.generation) await Promise.all(answers);
+    const arrived = take || refusedAt < began;
+    if (!take) refusedAt = 0;
     const { generation } = record;
     if (epoch !== generation) {
       publish();
@@ -286,7 +302,8 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
       controller: take ? "owner" : "executor", private: hidden === true });
     if (!meta.record || meta.refused) {
       void refresh();
-      return { changed: false };
+      // Anything else, such as an update, leaves the page where it was.
+      return { changed: false, ...(!["controller", "expired", "revoked"].includes(meta.refused) && { kept: true }) };
     }
     apply(meta.record);
     return { changed: true };

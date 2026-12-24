@@ -81,12 +81,13 @@ export function stream(threadId, tab, canvas, handlers) {
   // An agent that gets the page back must find in it what the person typed, or not get it. So a view that
   // closes before that keeps the page.
   function change(change) {
+    const began = Date.now();
     async function run() {
       const arrived = change.take || await viewer?.settled() !== false;
       await written;
       // The page can also have changed hands meanwhile, which takes its viewer away.
       if (stopped || !arrived) return { changed: false, ...(!change.take && (stopped || epoch === change.epoch) && { unsent: true }) };
-      return call("threadMediaControl", { id, change });
+      return call("threadMediaControl", { id, change: { ...change, ...(!change.take && { waited: Date.now() - began }) } });
     }
     const sent = run();
     changing = sent.catch(() => {});

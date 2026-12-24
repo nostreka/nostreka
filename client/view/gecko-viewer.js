@@ -25,22 +25,25 @@ export function geckoViewer(send, ready, signIn, menu) {
   }
   // An older viewer sends one action at a time and keeps the next ones, so it has nothing left only a moment
   // after the last one was answered.
-  const typing = new Set();
-  let last = 0, arrived = true;
+  // Pieces of a file pass beside the other input, so an answer to one says nothing about the other.
+  const typing = new Map(), refusals = new Map();
+  let last = 0;
   function rest() {
     if (!waiter || settles || typing.size) return;
     clearTimeout(timer);
     const left = last + quiet - Date.now();
     if (left > 0) return void (timer = setTimeout(rest, left));
-    const ok = arrived;
-    arrived = true;
+    const ok = !refusals.size;
+    refusals.clear();
     settle(ok);
   }
   function done(wire, ok) {
     pending.delete(wire);
+    const lane = typing.get(wire);
     if (typing.delete(wire)) {
       last = Date.now();
-      arrived = ok;
+      if (!ok) refusals.set(lane, Math.max(wire, refusals.get(lane) ?? 0));
+      else if (wire > refusals.get(lane)) refusals.delete(lane);
     }
     rest();
   }
@@ -50,8 +53,8 @@ export function geckoViewer(send, ready, signIn, menu) {
     reveals = settles = false;
     pending.clear();
     typing.clear();
+    refusals.clear();
     last = 0;
-    arrived = true;
     // What the viewer still held is gone with it.
     settle(false);
     signIn?.(null);
@@ -59,7 +62,7 @@ export function geckoViewer(send, ready, signIn, menu) {
   function request(epoch, command, id, bytes) {
     const wire = ++next;
     if (id !== undefined) pending.set(wire, id);
-    if (id !== undefined && inputs.includes(command.op)) typing.add(wire);
+    if (id !== undefined && inputs.includes(command.op)) typing.set(wire, command.op === "upload");
     send({ type: "gecko", epoch, id: wire, command, ...(bytes && { base64: new Uint8Array(bytes).toBase64() }) });
   }
   // The viewer repeats the number, so a late result never ends a newer search for the same field.

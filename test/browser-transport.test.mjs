@@ -549,24 +549,62 @@ test("taking and handing back act only on the control period on screen", { timeo
   assert.deepEqual(await viewer.change({ take: false, epoch: mine }), { changed: false });
 });
 
-// The web page loads this file only when it first shows a tab, so its view can come from before an update.
-test("a view from before an update takes and hands back only what it was shown", { timeout: 10000 }, async t => {
-  const { connect, tabs } = browser();
+// The web page loads this file only when it first shows a tab, so its view can come from before an update. Its message
+// can have waited behind others and does not say what the person had on screen.
+test("a view from before an update ends only a private period it started itself", { timeout: 10000 }, async t => {
+  const { connect, tabs } = browser({ keptSignIns: true });
   const service = await attach(t, connect);
-  const { viewer, epoch } = await watch(t, service, "one");
+  const { viewer } = await watch(t, service, "one");
+  const elsewhere = more => service.client.call({ op: "control", tab: "one", worker: "boot", generation: tabs[0].generation, controller: "owner", ...more });
+  const shown = async () => { for (;;) if ((await viewer.read())?.epoch === tabs[0].generation) return; };
+  const release = () => viewer.send({ type: "releaseControl" });
   await viewer.send({ type: "takeControl" });
-  assert.deepEqual([tabs[0].controller, tabs[0].private], ["owner", false]);
-  const shown = await viewer.read();
-  assert.equal(shown.epoch, epoch + 1);
-  // Another window of this device goes private, and this one has not heard of it yet.
-  await service.client.call({ op: "control", tab: "one", worker: "boot", generation: shown.epoch, controller: "owner", private: true });
-  const record = structuredClone(tabs[0]);
-  await viewer.send({ type: "releaseControl" });
-  assert.deepEqual(tabs[0], record);
-  let next;
-  do next = await viewer.read(); while (next?.epoch !== record.generation);
-  await viewer.send({ type: "releaseControl" });
+  await release();
   assert.equal(tabs[0].controller, "executor");
+  // Another window goes private. This view hears of it before its older release leaves.
+  await viewer.send({ type: "takeControl" });
+  await elsewhere({ private: true });
+  await shown();
+  const record = structuredClone(tabs[0]);
+  await assert.rejects(release(), { status: 409 });
+  assert.deepEqual(tabs[0], record);
+  await elsewhere({ controller: "executor" });
+  await shown();
+  // Its own one can also have moved on by staying signed in.
+  for (const stay of [false, true]) {
+    await viewer.send({ type: "takeControl", private: true });
+    if (stay) await viewer.send({ type: "stay" });
+    assert.equal(tabs[0].private, true);
+    await release();
+    assert.equal(tabs[0].controller, "executor");
+  }
+  await viewer.send({ type: "takeControl", private: true });
+  await elsewhere({ private: true });
+  await shown();
+  await assert.rejects(release(), { status: 409 });
+});
+
+// The viewer still settles while Browser refuses the sign-in, so its refusal comes before the hand-back.
+test("a sign-in refused while the page goes back keeps the page once", { timeout: 10000 }, async t => {
+  const { connect, jobs, tabs } = browser();
+  const { viewer, epoch } = await watch(t, await attach(t, connect), "one");
+  await viewer.change({ take: true, epoch });
+  const { generation } = tabs[0], at = Date.now();
+  const refuse = async () => {
+    const { length } = jobs, sent = viewer.signIn(generation, { op: "login", rev: 1, values: [], submit: true });
+    await until(() => jobs.length > length);
+    jobs.at(-1).resolve({ meta: { refused: "stale" }, bytes: Buffer.alloc(0) });
+    await sent;
+    await delay(1);
+  };
+  const back = waited => viewer.change({ take: false, epoch: generation, waited });
+  await refuse();
+  t.mock.method(Date, "now", () => at + 10_000);
+  assert.deepEqual(await back(11_000), { changed: false, unsent: true });
+  await refuse();
+  // By now the person has read about that one and signed in another way.
+  t.mock.method(Date, "now", () => at + 20_000);
+  assert.deepEqual(await back(500), { changed: true });
 });
 
 // The worker drops what still waits when the page changes hands. The viewer cannot know about a sign-in that passed beside it.

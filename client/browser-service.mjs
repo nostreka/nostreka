@@ -65,6 +65,30 @@ export async function browserRequest({ client, signal }, body) {
   return meta;
 }
 
+// The switcher needs the identity of a page, never its address, owner or control credentials.
+export async function remoteTabCatalog(service) {
+  if (service.info.scope !== "owner") fail(403, "Browser access unavailable.");
+  const { tabs } = await browserRequest(service, { op: "catalog" });
+  if (!Array.isArray(tabs)) fail(503, "Remote browser unavailable.");
+  const pages = [];
+  for (const row of tabs) {
+    const { browser, worker, peer, thread, tab, environment: environmentId } = row;
+    if (browser !== service.info.browser || worker !== service.info.worker ||
+        ![peer, thread, tab, environmentId].every(value => typeof value === "string" && value)) continue;
+    const hidden = !!row.private;
+    const title = !hidden && typeof row.title === "string" ? row.title.trim() : "";
+    let origin = "";
+    if (!hidden && /^https?:\/\//i.test(row.origin)) {
+      try { origin = new URL(row.origin).origin; } catch { /* No usable origin. */ }
+    }
+    pages.push({ remote: { browser, worker, peer, thread, tab }, environmentId,
+      title: /^\w[\w+.-]*:\/\//.test(title) ? "" : title, origin, private: hidden,
+      controller: pageHolder(service, row).controller,
+      edited: !hidden && !!row.edited, idle: row.idle ?? 0 });
+  }
+  return pages;
+}
+
 // The sites a Browser stays signed in to, for sign-ins.js. `keep` lets new tabs share them.
 export async function keptSignIns(service, action, { site, keep } = {}) {
   const request = body => browserRequest(service, body);

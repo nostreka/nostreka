@@ -23,6 +23,15 @@ function fixture(native = true) {
   return { app, calls, status, client };
 }
 
+test("the switcher discards a pending catalog when its grant disappears", async () => {
+  const { app, calls } = fixture();
+  const pending = app.browserAdmin("browserCatalog", route);
+  app.setBrowserHost(route.host, null, route.routeId, true);
+  await assert.rejects(pending, reason => reason === "revoked");
+  assert.deepEqual(calls, [{ op: "catalog" }]);
+  await assert.rejects(app.browserAdmin("browserCatalog", route), { status: 403 });
+});
+
 // An offline executor must not strand a tab or grant its owner controls to a web session.
 test("Fleet closes the displayed tab directly over the native owner channel", async () => {
   const { app, calls } = fixture();

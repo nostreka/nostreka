@@ -205,6 +205,7 @@ async function command(method, args, transfer) {
       return (args.browserId ? host?.tabs?.resume(args) : host?.resumeBrowserTabs?.(args)) ?? false;
     }
     case "closeDevServer": return closeDevServer(args.id);
+    case "browserCatalog":
     case "browserStatus":
     case "browserUpdate":
     case "browserRestart":

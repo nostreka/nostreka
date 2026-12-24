@@ -1115,6 +1115,7 @@ class SidebarSync {
     const args = { host, routeId: route.id };
     let result;
     switch (action) {
+      case "catalog": result = await broker("browserCatalog", args); break;
       case "status": result = await broker("browserStatus", args); break;
       case "update": result = await broker("browserUpdate", args); break;
       case "restart": result = await broker("browserRestart", { ...args, tabSet: target.tabSet, liveTabs: target.liveTabs }); break;

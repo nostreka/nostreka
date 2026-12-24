@@ -321,7 +321,7 @@ test("web list drags rows on portal through the home, refuses drops when Tet is 
       threads: "Threads", included: () => true, groupOpenThreads, lastTopSpaces: spaces,
       foldedSpaces: new Set(), listLimits: new Map(), groupVisibility: new Map(),
       shownGroupHeadIds: new Set(), currentTopSpaces: [], settledLabel: "Settled", archived: "Archived",
-      el: mkEl, chevronIcon: () => mkEl("svg"), icon: () => mkEl("svg"),
+      el: mkEl, field: () => mkEl("input"), drawing: () => mkEl("svg"), icon: () => mkEl("svg"),
       button: (label, fn, cls = "") => Object.assign(mkEl("button", cls, ...(label ? [label] : [])), { onclick: fn }),
       tool: (title, _ic, fn) => Object.assign(mkEl("button"), { title, onclick: fn }),
       t: en => en, spaceFoldSummary, open() {}, newConversation() {}, startRowDrag() {},

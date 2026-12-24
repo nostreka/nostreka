@@ -1116,6 +1116,9 @@ class SidebarSync {
     let result;
     switch (action) {
       case "catalog": result = await broker("browserCatalog", args); break;
+      case "address": result = await broker("browserAddress", { ...args, page: target.page }); break;
+      case "personal": result = await broker("browserPersonal", { ...args, url: target.url, ref: target.ref }); break;
+      case "invite": result = await broker("browserInvite", { ...args, page: target.page, target: target.target, ref: target.ref }); break;
       case "status": result = await broker("browserStatus", args); break;
       case "update": result = await broker("browserUpdate", args); break;
       case "restart": result = await broker("browserRestart", { ...args, tabSet: target.tabSet, liveTabs: target.liveTabs }); break;

@@ -5,7 +5,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import * as exchange from "../web/page/exchange.js";
 
-const { portalNavigation, remoteTabPlace } = exchange;
+const { portalNavigation, remoteAddress, remoteTabPlace, waitingTabs } = exchange;
 const space = (id, visibleToOthers = true) => ({ id, name: id, open: visibleToOthers, seesOthers: true, visibleToOthers });
 const tab = (thread, peer = "mac", environmentId = "env") =>
   ({ environmentId, remote: { browser: "browser", worker: "worker", peer, thread, tab: "tab-" + thread } });
@@ -44,25 +44,71 @@ test("a remote tab is named and opened only as its thread and Space allow", () =
   assert.deepEqual([away(tab("open")).reason, away(tab("open")).concealed], ["tet", true]);
   // A browser without Tet has no Spaces, and its list of threads shows their titles too.
   assert.deepEqual([away(tab("open"), []).reason, away(tab("open"), []).concealed], [null, false]);
+  // The person's own tab has no thread to hide or to wait for. With an agent invited it follows the thread's rules.
+  const own = { ...tab("page", "@personal", "personal"), personal: true };
+  assert.deepEqual([away(own).reason, away(own).concealed], [null, false]);
+  assert.equal(place({ ...tab("hidden"), personal: true }).concealed, true);
+});
+
+test("only the exact page an agent asks about waits, also in a hidden Space", () => {
+  const tag = JSON.stringify(["page", "env", "tab-hidden"]);
+  const waits = waitingTabs({ threads: [{ notices: [{ tag, requestId: "page:1" }, {}] }, {}] });
+  assert.deepEqual([tab("hidden"), tab("open"), tab("hidden", "mac", "far")].map(waits), ["page:1", undefined, undefined]);
+});
+
+test("a remote tab takes only web addresses that work over https and carry no sign-in", () => {
+  assert.equal(remoteAddress(" example.org/a?b=c#d "), "https://example.org/a?b=c#d");
+  for (const refused of ["http://example.org", "https://me:secret@example.org", "javascript:alert(1)", "file:///etc/passwd",
+    "localhost:5173", "https://intranet", "mailto:me@example.org", ""]) assert.equal(remoteAddress(refused), undefined, refused);
 });
 
 const source = readFileSync(new URL("../web/page/web.js", import.meta.url), "utf8");
-// Catches a stale row that opens its thread, or another tab in place of the one that is gone.
-test("a row opens its thread only while Browser still has that exact tab", async () => {
-  const listed = tab("open"), row = { environmentId: "env", threadId: "open", spaceId: "work" };
-  async function click(list, place = { row, reason: null }) {
-    const opened = [], said = [];
-    const run = runInNewContext("let tabChoice = 0, generation = 0;\n" + source.match(/^const remoteTabKey = [\s\S]*?;$/m)[0] +
-      ["openRemoteTab", "listTabs", "rowRoute"].map(name => source.match(new RegExp(`^(async )?function ${name}\\([\\s\\S]*?^}`, "m"))[0]).join("\n") +
-      "\nopenRemoteTab", { portal: { remoteTabs: () => ({ list, places: () => [place] }) }, tabsPage: { hidden: false }, tabLists: new Map(),
-      renderTabs() {}, t: text => text, noBrowserAccess: "No access", flash: text => said.push(text),
-      open: (route, options) => { opened.push([route.threadId, options.showTab.tab]); } });
+const part = name => source.match(new RegExp(`^(async )?function ${name}\\([\\s\\S]*?^}`, "m"))[0];
+const constant = name => source.match(new RegExp(`^const ${name} = [\\s\\S]*?;$`, "m"))[0];
+// Catches a stale row that shows another tab in place of the one that is gone, or one that needs its thread's computer.
+test("a row shows its page only while Browser still has that exact tab", async () => {
+  const listed = tab("open");
+  async function click(list, { asks, place = { row: { environmentId: "env", threadId: "open" }, reason: null } } = {}) {
+    const shown = [], said = [];
+    const run = runInNewContext("let tabChoice = 0, generation = 0;\n" + ["tabGone", "remoteTabKey", "liveTab"].map(constant).join("\n") +
+      ["openRemoteTab", "listTabs", "rowRoute"].map(part).join("\n") +
+      "\nopenRemoteTab", { portal: { navigation() {}, remoteTabs: () => ({ list, places: () => [place], capabilities: async () => ({ personalTabs: true }) }) },
+      waitingTabs: () => () => asks, open: ({ threadId, follow }) => { shown.push([threadId, follow]); }, tabsPage: { hidden: false },
+      tabLists: new Map(), renderTabs() {}, t: text => text, noBrowserAccess: "No access", flash: text => said.push(text),
+      showTab: (browser, { remote }) => { shown.push([browser, remote.thread, remote.tab]); } });
     await run("browser", listed);
-    return { opened, said: said.length };
+    return { shown, said: said.length };
   }
-  assert.deepEqual(await click(async () => [tab("other"), tab("open")]), { opened: [["open", "tab-open"]], said: 0 });
+  assert.deepEqual(await click(async () => [tab("other"), tab("open")]), { shown: [["browser", "open", "tab-open"]], said: 0 });
+  // Another device invited an agent meanwhile. It is still the same page.
+  const invited = { ...listed, remote: { ...listed.remote, thread: "chosen" } };
+  assert.deepEqual(await click(async () => [invited]), { shown: [["browser", "chosen", "tab-open"]], said: 0 });
   const restarted = { ...listed, remote: { ...listed.remote, worker: "next" } };
-  assert.deepEqual(await click(async () => [tab("other"), restarted]), { opened: [], said: 1 });
-  assert.deepEqual(await click(async () => { throw new Error("Offline"); }), { opened: [], said: 0 });
-  assert.deepEqual(await click(async () => [listed], { row, reason: "offline" }), { opened: [], said: 0 });
+  assert.deepEqual(await click(async () => [tab("other"), restarted]), { shown: [], said: 1 });
+  assert.deepEqual(await click(async () => { throw new Error("Offline"); }), { shown: [], said: 0 });
+  // A page an agent asks about opens with the request, which only a reachable thread can show.
+  assert.deepEqual(await click(async () => [listed], { asks: "page:1" }), { shown: [["open", "page:1"]], said: 0 });
+  assert.deepEqual(await click(async () => [listed], { asks: "page:1", place: { reason: "offline" } }),
+    { shown: [["browser", "open", "tab-open"]], said: 0 });
+});
+
+// Catches an invitation reported as failed although the agent already sees the page, and one that exposes a private sign-in.
+test("an invitation reads back who can see the page when its reply is lost", async () => {
+  const target = { peer: "mac", environment: "env", thread: "open" };
+  async function bind(page, apply) {
+    let live = page, sent = 0;
+    const source = { list: async () => [live], async invite(browser, tab, next) {
+      sent++;
+      if (apply) live = { ...tab, environmentId: next.environment, remote: { ...tab.remote, peer: next.peer, thread: next.thread } };
+      throw new Error("Browser request outcome unknown.");
+    } };
+    const run = runInNewContext(["tabGone", "remoteTabKey", "liveTab"].map(constant).join("\n") + part("bindTab") + "\nbindTab",
+      { portal: { remoteTabs: () => source }, t: text => text, crypto });
+    const bound = await run("browser", page, target).then(row => row.remote.thread, () => null);
+    return { bound, sent };
+  }
+  const own = { ...tab("page", "@personal", "personal"), personal: true };
+  assert.deepEqual(await bind(own, true), { bound: "open", sent: 1 });
+  assert.deepEqual(await bind(own, false), { bound: null, sent: 1 });
+  assert.deepEqual(await bind({ ...own, private: true }, true), { bound: null, sent: 0 });
 });

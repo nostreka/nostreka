@@ -36,9 +36,21 @@ function browser(features = {}, manage) {
   const connect = browserBroker({ id: "boot", hello: { settings, uploads: true, signIn: true, ...features }, async call(q) {
     if (q.op === "run") return { meta: { generation: 3 } };
     if (q.op === "disconnect") ended.push(q);
+    if (q.op === "personal") {
+      const tab = tabs.find(row => row.tab === q.ref) ?? { ...tabs[0], tab: q.ref, thread: "page",
+        environment: "personal", peer: "@personal", personal: true, controller: "owner", owner: q.as.peer };
+      if (!tabs.includes(tab)) tabs.push(tab);
+      return { meta: { record: { ...tab } } };
+    }
     if (q.op === "reopen") return { meta: saved.has(q.tab) ? { record: { ...tabs[0], tab: "again" } } : { refused: "expired" } };
     if (q.op === "catalog") return { meta: { catalog: { revision: 1, tabs: structuredClone(tabs), closed: structuredClone(closed) } } };
     const record = tabs.find(row => row.tab === q.tab);
+    if (q.op === "invite") {
+      if (q.generation !== record.generation) return { meta: { refused: "controller" } };
+      Object.assign(record, q.target ?? { peer: "@personal", thread: "page", environment: "personal" });
+      record.generation++;
+      return { meta: { record: { ...record } } };
+    }
     if (q.op === "control") {
       if (q.generation !== record.generation) return { meta: { refused: "controller" } };
       controls.push(q);
@@ -63,7 +75,7 @@ function browser(features = {}, manage) {
 // Real AES-GCM endpoints over in-memory links. Every connection is one device.
 async function attach(t, connect, device = random(), scope = "owner", session, dialed) {
   const grant = { id: random(), host: operator, device, service: "browser", secret: random(), mode: "control",
-    browser: { host: operator, device, scope, placement: "open", generation: 1,
+    browser: { host: operator, device, scope, placement: scope === "owner" ? "existing-only" : "open", generation: 1,
       ...(session && { session }) }, ...(session === "web" && { web: true }) };
   grant.browser.route = grant.id;
   const host = {}, viewer = {};
@@ -106,14 +118,43 @@ test("the owner lists pages across conversations without capturing or taking the
   const rows = await pages.catalog(route);
   assert.deepEqual(rows, [
     { remote: descriptor("one"), environmentId: "work", title: "", origin: "https://example.org",
-      controller: "agent", edited: true, private: false, idle: 0 },
+      controller: "agent", edited: true, private: false, idle: 0, personal: false, generation: 1 },
     { remote: { ...descriptor("two"), thread: "other" }, environmentId: "work", title: "", origin: "",
-      controller: "another-viewer", edited: false, private: true, idle: 0 },
+      controller: "another-viewer", edited: false, private: true, idle: 0, personal: false, generation: 1 },
   ]);
   tabs[0].thread = "moved";
   await assert.rejects(pages.open(route, rows[0].remote, rows[0]), { status: 410 });
   tabs.length = 0;
   assert.deepEqual(await pages.catalog(route), []);
+  assert.deepEqual([jobs, controls], [[], []]);
+});
+
+test("a personal tab belongs to no executor until invited, and leaves its catalog on detach", async t => {
+  const { connect, tabs, controls, jobs } = browser({ personalTabs: true });
+  const executor = await attach(t, connect, random(), "executor");
+  const target = { peer: executor.device, thread: "chosen", environment: "work" };
+  const visible = async () => (await executor.client.call({ op: "catalog", ...target })).meta.tabs;
+  const { route, channel } = await attach(t, connect, random(), "owner", "web", link => link);
+  const pages = browserTabs((_, handlers) => { queueMicrotask(() => handlers.onopen(channel)); return channel; });
+  t.after(() => pages.close());
+  assert.equal((await pages.capabilities(route)).personalTabs, true);
+  assert.equal(executor.info.personalTabs, undefined);
+  const ref = randomUUID();
+  const open = () => pages.personal(route, "https://example.org", ref);
+  const page = await open();
+  assert.deepEqual(await open(), page);
+  assert.equal(tabs.length, 3);
+  assert.equal(page.controller, "you");
+  assert.equal(page.remote.peer, "@personal");
+  assert.deepEqual(await visible(), []);
+  const shared = await pages.invite(route, page, target);
+  assert.equal((await visible())[0].tab, page.remote.tab);
+  assert.equal(shared.controller, "you");
+  await assert.rejects(pages.invite(route, page, null), { status: 409 });
+  await assert.rejects(pages.invite(route, shared, { ...target, peer: "@personal" }), { status: 409 });
+  const detached = await pages.invite(route, shared, null);
+  assert.deepEqual(detached.remote, page.remote);
+  assert.deepEqual(await visible(), []);
   assert.deepEqual([jobs, controls], [[], []]);
 });
 

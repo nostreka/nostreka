@@ -40,7 +40,7 @@ function sidebar(restored = new Promise(() => {})) {
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, forget, viewFor, mark, tabSpaceId, topLevelSpaces, moveTabToSpace, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
     " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, canStopOnSettle, canClearThread, clearThread, closeSettled, showWork, refreshWork, tetView, persist, sessions," +
     " handle, bound, page, release, threadTabDescriptor, decorateState, receive, openNotice, openWaitingThread, listen(next) { bridge = next; }," +
-    " sharedReference, sharedDestination, bindReference, canAutoOpenThread, remoteTabsFor })", context);
+    " sharedReference, sharedDestination, bindReference, canAutoOpenThread, remoteTabsFor, publicAddress, pickInvite, newRemoteTab })", context);
   const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
     callbacks: { ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
     loaded: true, usingConnect: false, verified: null, selectedHome: null, broker() {} };
@@ -95,7 +95,7 @@ function sidebar(restored = new Promise(() => {})) {
 }
 
 test("the sidebar opens just the named subagent page and rejects an old worker or missing route", async () => {
-  const { api, context, owner, parent, catalog } = sidebar();
+  const { api, context, owner, parent, catalog, add } = sidebar();
   const tabs = api.remoteTabsFor(parent.ownerDocument.defaultView);
   const remote = { browser: "firefox", worker: "boot", peer: "computer", thread: "child", tab: "page" };
   const page = { remote, environmentId: "host", title: "Timetable", controller: "agent" };
@@ -119,21 +119,200 @@ test("the sidebar opens just the named subagent page and rejects an old worker o
   catalog.spaces[0].visibleToOthers = true;
   assert.doesNotMatch(JSON.stringify(tabs.describe({ ...page, private: true })), /Timetable|Work/);
   const opened = [];
-  context.openThreadTab = (entry, { tab }) => opened.push([entry.tab, tab]);
+  const win = parent.ownerDocument.defaultView;
+  context.ensureClient = () => {};
+  win.gBrowser.addTrustedTab = () => {
+    const tab = add();
+    tab.linkedBrowser.focus = () => {};
+    opened.push(tab);
+    return tab;
+  };
   await tabs.open(page);
-  assert.equal(opened[0][0], parent);
-  assert.equal(opened[0][1], item);
+  const shown = api.viewFor(opened[0]);
+  assert.equal(shown.mode, "browser");
+  assert.equal(shown.routeId, route.id);
+  assert.equal(shown.threadTab.remoteBrowser, remote);
+  assert.doesNotMatch(opened[0].saved, /Timetable|Work/);
+  thread.notices = [{ tag: JSON.stringify(["page", "host", "page"]) }];
+  assert.equal(tabs.describe(page).waiting, true);
   live = { ...page, remote: { ...remote, worker: "replacement" } };
   await assert.rejects(tabs.open(page), /unavailable/);
   live = page;
   item.remoteBrowserState = "expired";
-  await assert.rejects(tabs.open(page), /unavailable/);
+  await tabs.open(page); // The Browser still has the page.
   owner.ready = false;
-  assert.equal(tabs.describe(page).disabled, true);
+  await tabs.open(page);
+  assert.equal(api.threadTabDescriptor(shown).remoteBrowser, remote);
+  assert.doesNotMatch(JSON.stringify(tabs.describe(page)), /Timetable|Work/);
   assert.match(tabs.describe(page).detail, /offline/);
   context.sync.services = [];
+  assert.equal(api.threadTabDescriptor(shown), undefined);
   await assert.rejects(tabs.open(page), /unavailable/);
   assert.equal(opened.length, 1);
+});
+
+test("new remote tabs use only the default Browser, retry once with the same ID and stay personal", async () => {
+  const { api, context, parent, add } = sidebar();
+  const win = parent.ownerDocument.defaultView;
+  context.URL = URL;
+  for (const address of ["https://localhost/", "https://127.1/", "https://10.1.1.1/", "https://[::1]/",
+    "https://site.test:8443/", "https://a@site.test", "file:///sample", "http://site.test", "javascript:void(0)"])
+    assert.equal(api.publicAddress(address), undefined);
+  const url = "https://site.test/path?example=yes";
+  const remote = { browser: "main", worker: "one", peer: "@personal", thread: "mine", tab: "p" };
+  const page = { remote, environmentId: "personal", title: "Timetable", personal: true, controller: "you", generation: 1 };
+  const routes = ["secondary", "main"].map(host => ({ id: host + "-owner", host, service: "browser", device: "me" }));
+  const refs = [];
+  Object.assign(context.sync, { services: routes, fleet: { recipient: "me", hosts: [
+    { id: "secondary", services: ["browser"], placement: "existing-only" },
+    { id: "main", services: ["browser"], placement: "open" },
+  ] }, async browserAdmin(fleet, id, action, params) {
+    assert.equal(id, "main");
+    assert.equal(action, "personal");
+    assert.equal(params.url, url);
+    refs.push(params.ref);
+    if (refs.length === 1) throw new Error("Lost reply");
+    return page;
+  } });
+  context.ensureClient = () => {};
+  context.Services.prompt = { confirm: () => refs.length === 1 };
+  win.crypto = crypto;
+  win.gBrowser.addTrustedTab = () => add();
+  await api.newRemoteTab(win, url);
+  assert.equal(refs.length, 2);
+  assert.equal(refs[0], refs[1]);
+  assert.equal(api.viewFor(win.gBrowser.selectedTab).threadTab.remoteBrowser, remote);
+  assert.doesNotMatch(win.gBrowser.selectedTab.saved, /site.test|example|Timetable/);
+  const tabs = api.remoteTabsFor(win);
+  assert.equal(tabs.describe(page).title, "Timetable");
+  const invited = { ...page, generation: 2, environmentId: "work", remote: { ...remote, peer: "agent", thread: "work" } };
+  tabs.reconcile([invited]);
+  tabs.reconcile([page]); // A catalog read begun before the invitation arrived later.
+  tabs.reconcile([{ ...page, generation: 3, remote: { ...remote, worker: "other" } }]);
+  assert.equal(api.viewFor(win.gBrowser.selectedTab).threadTab.remoteBrowser, invited.remote);
+  tabs.reconcile([{ ...page, generation: 3 }]);
+  assert.equal(api.viewFor(win.gBrowser.selectedTab).threadTab.remoteBrowser, remote);
+});
+
+test("the invite picker filters hidden threads and unauthorized peers and offers a personal tab first", () => {
+  const { api, context, parent, owner, ref, catalog } = sidebar();
+  const win = parent.ownerDocument.defaultView;
+  owner.threadMenu = { operate: true };
+  Object.assign(context.sync, { services: [{ id: "route", device: "me", host: "computer", service: "host" }],
+    fleet: { recipient: "me", devices: { computer: {} } } });
+  let choices, pick = 0;
+  context.Services.prompt = { select(win, title, help, labels, index) {
+    choices = Array.from(labels);
+    index.value = pick;
+    return true;
+  } };
+  assert.equal(api.pickInvite(win, ref), null);
+  assert.deepEqual(choices, ["Personal · Only you", "Work · Hephaistos", "New thread · Hephaistos"]);
+  pick = 1;
+  assert.deepEqual({ ...api.pickInvite(win, ref) }, { ...ref, routeId: "route", peer: "computer" });
+  pick = 0;
+  catalog.spaces[0].visibleToOthers = false;
+  assert.equal(api.pickInvite(win).create, true);
+  assert.deepEqual(choices, ["New thread · Hephaistos"]);
+  context.sync.fleet.devices.computer.household = true;
+  assert.equal(api.pickInvite(win, ref), null);
+  assert.equal(choices.length, 1);
+  context.sync.fleet.devices.computer.browserAccess = true;
+  assert.equal(api.pickInvite(win, ref), null);
+  assert.equal(choices.length, 2);
+  context.sync.services[0].pending = true;
+  assert.equal(api.pickInvite(win, ref), null);
+  assert.equal(choices.length, 1);
+});
+
+test("a standalone native view needs only the matching Browser grant and exact page, never a conversation", async t => {
+  const app = workspace({ hosts: new Map(), native: true, emit() {} });
+  t.after(() => app.dispose());
+  const remote = { browser: "browser", worker: "boot", peer: "peer", thread: "child", tab: "t" };
+  const spec = { mode: "browser", id: "view", page: { environmentId: "offline", remote }, routeId: "grant" };
+  const calls = [];
+  const record = { ...remote, environment: "offline", generation: 1, controller: "executor", private: false };
+  const service = { route: { id: "grant", device: "me", browser: {} }, channel: { path: "direct" },
+    info: { browser: "browser", worker: "boot", scope: "owner" }, client: { subscribe() { return () => {}; }, async call(body) {
+      calls.push(body);
+      if (body.op === "catalog") return { meta: { settings: {}, tabs: [record, { ...record, tab: "popup", opener: "t" }] } };
+      if (body.op === "reopen") return { meta: { record: { tab: "fresh" } } };
+      if (body.op === "close") return { meta: { closed: true } };
+      throw new Error(body.op);
+    } } };
+  app.setBrowserHost("browser", service);
+  const call = (method, params) => app.call(spec.id, method, params);
+  const state = await app.open(spec);
+  const media = { tab: state.threadTab, threadId: state.threadId };
+  assert.ok(state.inspectable && state.nativeTabs && state.directBrowser);
+  await assert.rejects(call("send", { text: "hello" }), { status: 403 });
+  await assert.rejects(call("threadMediaOpen", { ...media, tab: { ...state.threadTab, remoteBrowser: { ...remote, peer: "other" } } }), { status: 409 });
+  const session = await call("threadMediaOpen", media);
+  assert.equal((await call("threadMediaRead", session)).message.controller, "agent");
+  assert.equal((await call("threadTabOpened", { ...session, tabId: "popup" })).tab.tabId, "popup");
+  assert.deepEqual(await call("threadTabOpened", { ...session, tabId: "t" }), {});
+  app.close("view");
+  assert.ok(calls.every(call => call.op === "catalog"));
+  await app.open({ ...spec, routeId: "other" });
+  await assert.rejects(call("threadMediaOpen", media), { status: 403 });
+  await app.open(spec);
+  const live = await call("threadMediaOpen", media);
+  app.setBrowserHost("browser", null, "grant", true);
+  assert.equal((await call("threadMediaRead", live)).message.code, 4003);
+  service.info.worker = "restarted";
+  app.setBrowserHost("browser", service);
+  await assert.rejects(call("threadMediaOpen", media), { status: 410 });
+  assert.equal((await call("threadSessionReopen", media)).tab.tabId, "fresh");
+  service.info.worker = "boot";
+  await call("threadSessionClose", media);
+  assert.deepEqual(calls.at(-1), { op: "close", tab: "t", worker: "boot", generation: 1 });
+  await assert.rejects(workspace({ hosts: new Map() }).open(spec), { status: 403 });
+});
+
+test("an invite checks both routes, never starts a turn, and can be detached after the executor goes offline", async t => {
+  const created = [], changes = [];
+  const executor = { environmentId: "work", routeId: "host", ready: true, operate: true, browserOperator: "agent",
+    threads: new Map([["one", { id: "one" }], ["two", { id: "two", readOnly: true }]]),
+    client: { threads: { async create(body) { created.push(body); return body; } }, rpc() {} } };
+  const app = workspace({ hosts: new Map([["work", executor]]), native: true, emit() {} });
+  t.after(() => app.dispose());
+  const record = { browser: "browser", worker: "boot", peer: "@personal", thread: "own", tab: "page",
+    environment: "personal", generation: 1, controller: "owner", owner: "me", personal: true };
+  const info = { browser: "browser", worker: "boot", scope: "owner", personalTabs: true };
+  app.setBrowserHost("browser", { info, route: { id: "route", device: "me" }, client: { async call(body, ref) {
+    if (body.op === "catalog") return { meta: { tabs: [record] } };
+    if (body.op === "command") return { meta: { url: "https://example.test/draft" } };
+    if (body.op === "invite") {
+      changes.push({ ...body, ref });
+      Object.assign(record, body.target ?? { peer: "@personal", environment: "personal", thread: "own" });
+      record.generation++;
+    }
+    return { meta: { record } };
+  } } });
+  const route = { host: "browser", routeId: "route", ref: crypto.randomUUID() };
+  const page = await app.browserAdmin("browserPersonal", { ...route, url: "https://example.test/" });
+  assert.equal(await app.browserAdmin("browserAddress", { ...route, page }), "https://example.test/draft");
+  const target = { environmentId: "work", routeId: "host", peer: "agent", threadId: "one" };
+  const invite = (page, target) => app.browserAdmin("browserInvite", { ...route, page, target, ref: crypto.randomUUID() });
+  await assert.rejects(invite(page, { ...target, routeId: "other" }), { status: 403 });
+  await assert.rejects(invite(page, { ...target, peer: "other" }), { status: 403 });
+  await assert.rejects(invite(page, { ...target, threadId: "two" }), { status: 403 });
+  record.private = true;
+  await assert.rejects(invite(page, target), { status: 409 });
+  record.private = false;
+  const joined = await invite(page, target);
+  assert.deepEqual(changes[0].target, { peer: "agent", environment: "work", thread: "one" });
+  await assert.rejects(invite(page, null), { status: 409 });
+  executor.ready = false;
+  const detached = await invite(joined, null);
+  assert.equal(detached.remote.peer, "@personal");
+  executor.ready = true;
+  await invite(detached, { ...target, create: true, title: "New thread" });
+  assert.equal(created.length, 1);
+  assert.equal(created[0].initialMessage, undefined);
+  assert.equal(changes.at(-1).target.thread, created[0].threadId);
+  info.personalTabs = false;
+  await assert.rejects(app.browserAdmin("browserPersonal", { ...route, url: "https://example.test/" }), { status: 426 });
 });
 
 // A work-host reconnect must not cover an attached Browser page or grant its descriptor to a restored tab.

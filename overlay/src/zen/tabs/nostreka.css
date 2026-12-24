@@ -2,7 +2,7 @@
 
 /* Leave Zen in charge of each item's visibility on ordinary tabs. */
 #tabContextMenu[nostreka-thread] > :not(
-  .nostreka-thread-action, [id^="nostreka-"], #context_zenMoveToFolder,
+  .nostreka-thread-action, .nostreka-remote-action, [id^="nostreka-"], #context_zenMoveToFolder,
   #context_zenSplitTabs, #context_moveTabOptions, #context_closeTab,
   #context_closeTabOptions, #context_undoCloseTab
 ) {
@@ -1031,12 +1031,20 @@ nostreka-files {
     &[aria-expanded=true] svg:last-child { transform: rotate(90deg); }
   }
   & .remote-count { font: 600 12px NostrekaInter, system-ui; color: var(--dim); }
-  & .remote-reload { width: 32px; color: var(--dim); }
+  & .remote-reload, & .remote-new { flex: none; width: 28px; height: 30px; color: var(--dim); }
+  & .remote-panel input {
+    box-sizing: border-box; width: 100%; padding: 6px 8px; margin-block: 4px; background: color-mix(in srgb, currentColor 6%, transparent);
+    border-radius: 7px; cursor: text; user-select: text;
+    &:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+  }
+  & .remote-list { overflow-y: auto; max-height: 32vh; }
+  & .remote-action { padding: 7px 8px; font-weight: 600; }
   & .remote-page {
     display: flex; justify-content: start; width: 100%; padding-inline: 8px; height: 44px;
     &:disabled { color: var(--dim); cursor: default; }
     & svg { color: var(--dim); }
-    & span, & small { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    & span, & small { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    &[data-waiting] { font-weight: 650; }
     & small { font-size: 11.5px; line-height: 16px; color: var(--dim); }
   }
   & .remote-notice { padding: 6px 8px; color: var(--dim); font-size: 12px; }
@@ -1044,7 +1052,7 @@ nostreka-files {
 :root:not([zen-sidebar-expanded=true]) #nostreka-remote-tabs {
   padding-inline: 0;
   & button { justify-content: center; padding-inline: 0; }
-  & span, & .remote-page span, & .remote-toggle svg:last-child, & .remote-reload { display: none; }
+  & span, & .remote-page span, & .remote-toggle svg:last-child, & .remote-reload, & .remote-new, & input { display: none; }
   & .remote-notice { padding-inline: 0; overflow-wrap: anywhere; }
 }
 .nostreka-tabbar { display: none; }

@@ -22,7 +22,7 @@ import { follow } from "./thread.mjs";
 import { controlCommand } from "./background-commands.mjs";
 import { goalControls, threadCommands } from "./thread-status.mjs";
 import { matchMediaTab, openDevice } from "./thread-tabs.mjs";
-import { browserRequest, closeRemoteTab, keptSignIns, pageHolders, remoteTabCatalog, remoteViewer, reopenRemoteTab } from "./browser-service.mjs";
+import { browserRequest, closeRemoteTab, inviteTab, keptSignIns, pageHolders, personalTab, remoteTabCatalog, remoteViewer, reopenRemoteTab } from "./browser-service.mjs";
 import { mediaSession } from "./thread-media.mjs";
 import { excerpt, searchQuery, searchThreads, threadsFirst } from "./search.mjs";
 import { AUTO_TIERS, availableMode, draftPermissions, modeChoice, picker } from "./models.mjs";
@@ -78,6 +78,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   const warmed = new Map();
   const editors = new Map();
   const browserHosts = new Map();
+  // A standalone viewer has no conversation, draft or Tet subscription.
+  const browserViews = new Map();
   const redialing = new Map();
   const browserWaiters = new Set();
   function setBrowserHost(id, entry, routeId, revoked = false) {
@@ -89,7 +91,12 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (entry && native) {
       const stop = new AbortController();
       browserHosts.set(id, { ...entry, stop, signal: stop.signal });
-      const unwatch = entry.client?.subscribe?.(() => { if (recordsWanted) void readPageRecords(); });
+      let timer;
+      const unwatch = entry.client?.subscribe?.(() => {
+        if (recordsWanted) void readPageRecords();
+        timer ??= setTimeout(() => { timer = null; emit("browserChanged", {}); }, 500);
+      });
+      stop.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
       stop.signal.addEventListener("abort", () => unwatch?.(), { once: true });
       if (recordsWanted) void readPageRecords();
     }
@@ -97,6 +104,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       redialing.delete(id);
       for (const ready of browserWaiters) ready(id, revoked);
     } else if (previous) redialing.set(id, routeId);
+    if (native) emit("browserChanged", {});
   }
   // An unknown destination may have no grant. A previously active route,
   // however, redials until its next handshake or withdrawal. Keep just the
@@ -120,11 +128,54 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   }
   const signInActions = { browserSignIns: "signIns", browserSignOut: "signOut", browserSignOutAll: "signOutAll", browserKeepSignIns: "keepSignIns" };
   // Native owner controls only. This never goes through a conversation's call API.
-  async function browserAdmin(method, { host, routeId, tab, worker, generation, tabSet, liveTabs, site, keep }) {
+  async function browserAdmin(method, { host, routeId, tab, worker, generation, tabSet, liveTabs, site, keep, url, page, target, ref }) {
     const service = browserHosts.get(host);
     if (!service || service.route.id !== routeId || service.info.scope !== "owner")
       fail(403, "Browser access unavailable.");
     if (method === "browserCatalog") return remoteTabCatalog(service);
+    if (method === "browserPersonal") {
+      const address = URL.parse(url);
+      if (address?.protocol !== "https:" || address.username || address.password || address.port || !address.hostname.includes("."))
+        fail(400, "Use a public HTTPS address.");
+      return personalTab(service, address.href, ref);
+    }
+    if (method === "browserInvite" || method === "browserAddress") {
+      const current = (await remoteTabCatalog(service)).find(row => row.remote.tab === page.remote.tab);
+      if (!current || current.generation !== page.generation || current.environmentId !== page.environmentId ||
+          !["browser", "worker", "peer", "thread"].every(key => current.remote[key] === page.remote[key]))
+        fail(409, "Remote tab changed.");
+      if (method === "browserAddress") {
+        if (current.private) fail(403, "Private tab.");
+        const { worker, tab } = current.remote;
+        const { url } = await browserRequest(service, { op: "command", worker, tab, generation: current.generation,
+          command: { op: "inspect", metadataOnly: true } });
+        return url;
+      }
+      if (!current.personal) fail(403, "Only personal tabs can be shared.");
+      if (target === null) return inviteTab(service, current, null, ref);
+      if (current.private || current.controller !== "you" || current.remote.peer !== "@personal") fail(409, "Take control first.");
+      const { environmentId: environment, threadId, routeId: route, peer } = target;
+      const executor = online(hosts, environment);
+      // For the built-in host only chrome knows which Fleet peer owns its local Browser route.
+      const allowed = () => executor === hosts.get(environment) && executor.ready && granted(executor) &&
+        executor.operate && !viewer(executor) && peer && route && (executor.routeId
+          ? peer === executor.browserOperator && route === executor.routeId : route === executor.browserRouteId);
+      if (!allowed()) fail(403, "Thread unavailable.");
+      let thread = threadId;
+      if (target.create) {
+        // A conversation without an initial message never launches a turn.
+        ({ threadId: thread } = await executor.client.threads.create({ threadId: ref, commandId: ref, title: target.title }));
+        service.signal.throwIfAborted();
+        if (!allowed()) fail(403, "Thread access changed.");
+      } else {
+        const row = executor.threads.get(thread);
+        if (!row || row.archivedAt || row.settledAt || row.readOnly || row.recipient || row.fenced || row.nested)
+          fail(403, "Thread unavailable.");
+      }
+      const invited = await inviteTab(service, current, { peer, environment, thread }, ref);
+      if (allowed()) void Promise.try(() => executor.client.rpc(WS_METHODS.previewList, { threadId: thread })).catch(() => {});
+      return invited;
+    }
     const request = body => browserRequest(service, body);
     const action = signInActions[method];
     if (action) return keptSignIns(service, action, { site, keep });
@@ -922,8 +973,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   // An approval is drawn from the catalog, so its card has no message to ask the home for.
   const isCard = id => !!id?.startsWith("integration/");
   function close(id, clear = false) {
-    const v = views.get(id);
+    const v = views.get(id) ?? browserViews.get(id);
     if (!v) return;
+    browserViews.delete(id);
     views.delete(id);
     clearTimeout(v.workSync?.retry);
     stopViewer(v);
@@ -1507,6 +1559,15 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const previous = views.get(spec.id);
     close(spec.id);
     const { id, environmentId, threadId, parentThreadId, spaceId, projectId, originRef, focusId, pending } = spec;
+    if (spec.mode === "browser") {
+      // Only a conversation sets top-level environmentId. routes.mjs would wake a sleeping work host for it.
+      if (!native || !spec.routeId || !spec.page?.environmentId || !spec.page.remote?.tab) fail(403, "Browser unavailable.");
+      const { page: { remote, environmentId }, routeId } = spec;
+      const threadTab = { kind: "preview", tabId: remote.tab, remoteBrowser: remote };
+      browserViews.set(id, { id, environmentId, threadTab, routeId, cancel: new AbortController() });
+      return { ...empty(), mode: "thread", environmentId, threadId: remote.thread, inspectable: true,
+        nativeTabs: true, directBrowser: true, threadTab, threadTabs: [threadTab] };
+    }
     const host = hosts.get(environmentId);
     // A settings editor shares the revision and access checks, without opening a conversation stream.
     if (spec.mode === "guidance") {
@@ -2051,13 +2112,23 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   // live tab before sending input or returning pixels from an outstanding read.
   async function media(v, method, params, transfer) {
     const requestSignal = transfer?.signal;
+    const standalone = browserViews.get(v.id) === v;
     const viewer = v.viewer;
     const attached = viewer?.tab.remoteBrowser && viewer.id === params.id &&
       ["threadMediaRead", "threadMediaSend", "threadMediaControl", "threadMediaClose", "separateThreadTab", "remoteSignIn", "threadTabOpened"].includes(method);
-    const reopening = method === "threadMediaOpen" && heldBrowser(v, hosts.get(v.environmentId));
-    const host = attached || reopening ? hosts.get(v.environmentId) : online(hosts, v.environmentId);
-    const threadId = v.ref?.threadId;
+    const reopening = !standalone && method === "threadMediaOpen" && heldBrowser(v, hosts.get(v.environmentId));
+    const host = standalone ? null : attached || reopening ? hosts.get(v.environmentId) : online(hosts, v.environmentId);
+    const threadId = standalone ? v.threadTab.remoteBrowser.thread : v.ref?.threadId;
+    async function service(id, signal) {
+      const route = await browserHost(id, signal);
+      if (standalone && (route?.route.id !== v.routeId || route.info.scope !== "owner")) fail(403, "Browser access ended.");
+      return route;
+    }
     function current() {
+      if (standalone) {
+        v.cancel.signal.throwIfAborted();
+        return [v.threadTab];
+      }
       ensure(v);
       const live = hosts.get(v.environmentId);
       const held = (attached || reopening) && heldBrowser(v, live);
@@ -2099,6 +2170,14 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       const opener = params.tab ? matchMediaTab(tabs, params.tab) : viewer?.id === params.id && viewer.tab;
       if (!opener?.remoteBrowser || typeof params.tabId !== "string") fail(409, "Viewer unavailable.");
       const { signal } = v.cancel;
+      if (standalone) {
+        if (!viewer || viewer.id !== params.id) fail(409, "Viewer unavailable.");
+        const { browser, worker, tab } = opener.remoteBrowser;
+        const { tabs } = await browserRequest(await service(browser, signal), { op: "catalog" });
+        const child = tabs?.find(row => row.opener === tab && row.worker === worker && row.tab === params.tabId);
+        if (child) return { tab: { kind: "preview", tabId: child.tab } };
+        return {};
+      }
       await host.client.rpc(WS_METHODS.previewList, { threadId }, signal).catch(() => {});
       return arrival(params.tabId, signal);
     }
@@ -2111,7 +2190,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         const { change } = params, result = await viewer.session.change(change);
         // Seszat looks at Browser when somebody asks for the thread's tabs, so the agent goes on at once. Without this it
         // still finds out by itself.
-        if (result.changed && !change.take && change.request)
+        if (host && result.changed && !change.take && change.request)
           void Promise.try(() => host.client.rpc(WS_METHODS.previewList, { threadId })).catch(() => {});
         return result;
       }
@@ -2151,8 +2230,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       return;
     }
     if (!threadId || params.threadId !== threadId) fail(409, "Thread changed.");
-    const signals = reopening ? [v.cancel.signal] : [v.cancel.signal, host.controller.signal];
-    if (host.mediaAllowed && host.threadReadSignal) signals.push(host.threadReadSignal);
+    const signals = standalone || reopening ? [v.cancel.signal] : [v.cancel.signal, host.controller.signal];
+    if (host?.mediaAllowed && host.threadReadSignal) signals.push(host.threadReadSignal);
     if (method === "threadDeviceOpen") {
       if (requestSignal) signals.push(requestSignal);
       const result = await openDevice(host, threadId, params, AbortSignal.any(signals));
@@ -2162,7 +2241,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const tab = matchMediaTab(tabs, params.tab);
     if (!tab || (v.threadTab && !matchMediaTab([tab], v.threadTab))) fail(404, "Tab unavailable.");
     const remote = tab.remoteBrowser;
-    if (remote) {
+    if (standalone) {
+      if (!["browser", "worker", "peer", "thread", "tab"].every(key => params.tab.remoteBrowser?.[key] === remote[key]))
+        fail(409, "Remote tab changed.");
+    } else if (remote) {
       const foreign = remote.tab !== tab.tabId || native && remote.peer !== host.browserOperator ||
         (!reopening && remote.thread !== threadId && host.threads.get(remote.thread)?.parentId !== threadId);
       // This host has no Browser grant of the owner. A web page with one never asks here to show a tab.
@@ -2172,7 +2254,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     }
     if (method === "threadSessionReopen") {
       if (!remote) fail(400, "Invalid remote tab.");
-      const tabId = native ? await reopenRemoteTab(await browserHost(remote.browser, v.cancel.signal), remote) : params.reopened;
+      const tabId = native ? await reopenRemoteTab(await service(remote.browser, v.cancel.signal), remote) : params.reopened;
+      if (standalone) return { tab: { kind: "preview", tabId } };
       const signal = AbortSignal.any(signals);
       const close = () => host.client.rpc(WS_METHODS.previewClose,
         { threadId: tab.sessionThreadId ?? threadId, tabId: tab.tabId, source: "tab-button" }, signal).catch(() => {});
@@ -2194,7 +2277,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (remote && tab.remoteBrowserState === "expired") fail(410, "This remote tab has expired.");
     if (method === "threadSessionClose") {
       if (remote) {
-        await closeRemoteTab(browserHosts.get(remote.browser), remote, host.environmentId);
+        await closeRemoteTab(standalone ? await service(remote.browser, v.cancel.signal) : browserHosts.get(remote.browser), remote, v.environmentId);
         return;
       }
       if (tab.kind === "device" && (tab.openedAt !== params.tab.openedAt || tab.sessionThreadId !== params.tab.sessionThreadId))
@@ -2207,14 +2290,14 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     stopViewer(v);
     const stop = new AbortController();
     const signal = AbortSignal.any(remote ? [v.cancel.signal, stop.signal] : [...signals, stop.signal]);
-    const next = v.viewer = { id: randomUUID(), tab, threadId, environmentId: host.environmentId, signal, stop, reads: 0, sequence: 0, tail: Promise.resolve() };
+    const next = v.viewer = { id: randomUUID(), tab, threadId, environmentId: v.environmentId, signal, stop, reads: 0, sequence: 0, tail: Promise.resolve() };
     try {
       next.session = remote
-        ? await remoteViewer(await browserHost(remote.browser, signal), remote, host.environmentId, signal, params.languages)
+        ? await remoteViewer(await service(remote.browser, signal), remote, v.environmentId, signal, params.languages)
         : await mediaSession(host, threadId, tab, signal, params.size, params.render);
       signal.throwIfAborted();
       if (v.viewer !== next || !matchMediaTab(current(), tab)) fail(409, "Viewer changed.");
-      if (remote && v.threadTab) v.browserTab = { tab, threadId, environmentId: host.environmentId, routeId: host.routeId };
+      if (host && remote && v.threadTab) v.browserTab = { tab, threadId, environmentId: host.environmentId, routeId: host.routeId };
       if (tab.attention) host.threadTabs?.viewed(tab.tabId);
       // The portal and its work host can run different versions.
       return { id: next.id, pipelined: tab.kind === "preview" };
@@ -2242,6 +2325,13 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   }
 
   async function call(id, method, params = {}, transfer) {
+    const browser = browserViews.get(id);
+    if (browser) {
+      if (!["threadMediaOpen", "threadMediaRead", "threadMediaSend", "threadMediaControl", "threadMediaClose",
+        "threadSessionClose", "threadSessionReopen", "threadTabOpened", "remoteSignIn"].includes(method))
+        fail(403, "Unavailable in a standalone viewer.");
+      return media(browser, method, params, transfer);
+    }
     const v = views.get(id);
     if (!v) fail(409, "Reopen this view.");
     if (method === "addToChats" && v.mode === "spaces") {
@@ -3004,6 +3094,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     clearTimeout(metadataTimer);
     for (const key of [...warmed.keys()]) dropWarm(key);
     for (const id of views.keys()) close(id);
+    for (const id of browserViews.keys()) close(id);
     for (const id of editors.keys()) setGuidance(id, null);
     home?.close();
   }

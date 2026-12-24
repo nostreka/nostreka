@@ -344,7 +344,9 @@ export function portalNavigation(executors, homes, names) {
 
 // What this page may say about a remote tab, and the thread it opens in. Browser knows nothing about Spaces,
 // so a tab from a hidden Space, or from one that nobody can name now, is concealed.
-export function remoteTabPlace({ environmentId, remote: { peer, thread } }, executors, homes, nav) {
+export function remoteTabPlace({ environmentId, personal, remote: { peer, thread } }, executors, homes, nav) {
+  // The person's own tab, with no agent invited, belongs to no thread or Space.
+  if (personal && peer === "@personal") return { own: true, concealed: false, reason: null };
   const host = executors.find(h => h.route.host === peer);
   const environment = host?.nav?.environments.some(e => e.environmentId === environmentId) &&
     nav.environments.find(e => e.environmentId === environmentId);
@@ -357,6 +359,20 @@ export function remoteTabPlace({ environmentId, remote: { peer, thread } }, exec
   const reason = homes.length && !nav.home ? "tet" : !host ? "access" : !host.request ? "offline" : !host.nav ? "loading" :
     !row ? "thread" : !environment.ready ? "offline" : row.archived || row.settled || space?.archived ? "closed" : null;
   return { row, space, concealed, reason, agent: row?.agents?.find(agent => agent.threadId === thread) };
+}
+
+// The request with which an agent waits for the person on a remote tab. Its computer says so, not Browser.
+export function waitingTabs({ threads, notices }) {
+  const requests = new Map([...threads.flatMap(row => row.notices ?? []), ...notices ?? []]
+    .filter(notice => notice.tag).map(({ tag, requestId }) => [tag, requestId]));
+  return ({ environmentId, remote }) => requests.get(JSON.stringify(["page", environmentId, remote.tab]));
+}
+
+// What a person typed or a link says, as an address that a remote tab can open. Browser decides whether it is public.
+export function remoteAddress(text) {
+  const typed = text.trim();
+  const url = URL.parse(/^[a-z][a-z\d+.-]*:\/\//i.test(typed) ? typed : "https://" + typed);
+  if (url?.protocol === "https:" && !url.username && !url.password && /[^.]\.[^.]/.test(url.hostname)) return url.href;
 }
 
 export function waitingRows({ threads, decisions = [], contactWaiting, waitingJobs = [], integrationActions = [], integrationSignIns = [], contact }, selected = new Set()) {

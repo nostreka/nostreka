@@ -160,6 +160,8 @@ window.addEventListener("beforeunload", warnBeforeLeaving);
 window.addEventListener("focus", reconnect);
 document.addEventListener("visibilitychange", reconnect);
 
+export { remoteTab } from "./thread-media.jsx";
+
 subscribe(event => {
   if (event.type === "forgetFileDrafts") return forgetFileDrafts(event.grant);
   if (event.type === "clear" && !event.temporary) forgetFileDrafts();
@@ -185,7 +187,8 @@ subscribe(event => {
   } else if (event.type === "handoff") {
     if (!view || previous?.loading) pendingHandoff = true;
     else if (previous?.moveAction) openHandoff(previous);
-  } else if (!view) {
+  } else if (event.type === "keptSignIns") signInsDialog(event.signIns);
+  else if (!view) {
     // The first push can race ready(), which also supplies the persisted draft.
     if (event.type === "guidanceSettings") pendingSettings = true;
     if (event.type === "state") pendingState = event.state;
@@ -218,7 +221,6 @@ subscribe(event => {
   }
   else if (event.type === "tetMemory") showMemory();
   else if (event.type === "integrationSettings") integrationDialog(previous.spaces, event.id, event.signIns);
-  else if (event.type === "keptSignIns") signInsDialog(event.signIns);
   else if (event.type === "scheduledTasks") scheduledTasksDialog(event);
   else if (event.type === "guidanceSettings") {
     if (!guidance && previous?.loading) pendingSettings = true;

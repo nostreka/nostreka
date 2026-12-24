@@ -97,8 +97,31 @@ dialog a.devices { display:block; text-align:center; color:var(--ink); text-unde
 #remote-tabs h2 { font-size:14px; margin-bottom:4px }
 #remote-tabs li > button { width:100%; justify-content:start; text-align:start; padding:0; border-radius:0 }
 #remote-tabs li > button:hover:enabled { background:var(--glass) }
-#remote-tabs .remote-tab { display:grid; flex:1; padding:11px 8px }
-#remote-tabs .remote-tab strong { font-size:14px }
+#remote-tabs .remote-tab { padding:11px 8px }
+.remote-tab { display:grid; flex:1; min-width:0; text-align:start }
+.remote-tab strong { font-size:14px }
+#remote-tabs [hidden] { display:none }
+#remote-tabs h1 small { display:inline; font-size:14px; font-weight:500 }
+#remote-tabs .tab-name { min-width:0 }
+#remote-tabs .tab-name h1 { font-size:15px }
+#remote-tabs .tab-name small { display:block }
+#remote-tabs .remote-view { position:relative; flex:1; min-height:0 }
+.tabs-tools input { width:100% }
+.tabs-setup { display:grid; gap:10px; justify-items:start }
+.tabs-setup h2, #remote-tabs .tabs-setup h2 { font-size:20px }
+.tabs-setup h3 { font-size:14px; margin-top:12px }
+.tabs-setup a { color:var(--blue) }
+#desk.alone { grid-template-columns:minmax(0,1fr) }
+#desk.alone :is(#side, #outside) { display:none }
+:root:fullscreen #desk.remote-tabs { grid-template-columns:minmax(0,1fr) }
+:root:fullscreen #desk.remote-tabs #side { display:none }
+dialog.invite .choices { max-height:44dvh; overflow:auto }
+.link-menu { position:fixed; inset:auto; margin:0; padding:5px; border:1px solid var(--line); border-radius:12px; background:var(--raised); color:var(--ink); box-shadow:0 12px 30px -10px #0a1c4066 }
+.link-menu button { width:100%; justify-content:start; min-height:36px }
+@media (width < 670px) {
+  #remote-tabs header button.secondary span { display:none }
+  .link-menu button { min-height:44px }
+}
 #desk:has(.previewing) :is(#side, #outside) { display:none }
 #desk:has(.previewing) main { grid-column:1 / -1 }
 #side { position:relative; display:flex; flex-direction:column; padding:0 11px 12px; height:100dvh }

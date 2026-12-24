@@ -41,6 +41,7 @@ test("task links resolve and open the task in its Space on desktop and web", asy
   const { value: thread } = await portal.post("open", { mode: "thread", operator: "host", threadId: "thread" });
   const web = (post, id) => runInNewContext(source("web/page/web.js").match(/^bind\(async [\s\S]*?^}, sessionStorage\);/m)[0], {
     bind: callback => callback, sessionStorage: {}, view: { id, controller: {} }, post,
+    tabViewers: new Set(), tabThread: "remote-tab",
     open: ({ mode, spaceId, section }) => { assert.equal(mode, "space"); opened.push([spaceId, section.issue]); },
   });
   const local = web((_, data) => ({ value: resolve(data) }), "local");

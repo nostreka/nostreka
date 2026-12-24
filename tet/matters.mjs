@@ -4,6 +4,7 @@ import * as DateTime from "effect/DateTime";
 import { fail, granted } from "../shared/seszat.mjs";
 import { createEvents, requeued } from "./events.mjs";
 import { createIdeas } from "./ideas.mjs";
+import { pageSite } from "../client/view/integration.js";
 import { requestKey } from "./jobs.mjs";
 import { investigate, review } from "./observer.mjs";
 import { isQuietTime, sourceVersions } from "./watch-guidance.mjs";
@@ -184,7 +185,7 @@ function directInputs(data, result) {
   if (!result.inputs?.length) return [];
   const known = new Set([data.work.messageId]);
   for (const change of data.changes ?? []) if (!change.returned && !change.stop) known.add(change.messageId ?? change.commandId);
-  return result.inputs.filter(input => !known.has(input.id));
+  return result.inputs.filter(input => !input.handedBack && !known.has(input.id));
 }
 
 const hasDirectInput = (data, result) => directInputs(data, result).length > 0;
@@ -878,8 +879,10 @@ export function createMatters(db, {
 
   function pendingCard(id, data, result) {
     if (!result.request || stoppedRun(data, result.runId)) return null;
-    const key = requestKey(result);
-    return { key, card: { ...result.request, id: hash([id, key]), job: data.title } };
+    // A page opened again moves its question to another tab, and that is still the same card.
+    const { page, ...question } = result.request, key = requestKey(result);
+    return { key, card: { ...result.request, id: hash([id, page ? requestKey({ ...result, request: question }) : key]), job: data.title,
+      ...(page && { requestId: question.id }) } };
   }
 
   // The host can list a running thread before acknowledging the start. Hide it
@@ -1505,7 +1508,9 @@ export function createMatters(db, {
       // The current request is independent of previously delivered replies.
       const requestChanged = pending?.card.id !== previous?.card?.id;
       if (requestChanged && pending) data.cardAt = now();
-      if (updated || requestChanged || subject !== result) {
+      // A page opened again is the same question in another tab.
+      const moved = pending?.card.page?.tabId !== previous?.card?.page?.tabId;
+      if (updated || requestChanged || moved || subject !== result) {
         Object.assign(row, saveJob(row, data, openWrites(data) ? row.risk : null, pending));
         changed();
       }
@@ -1866,7 +1871,7 @@ export function createMatters(db, {
         if (state === "done" && run?.delivered && silent(data, run)) continue;
         const request = ["approval", "question", "takeover"].includes(state) && !stopping
           ? JSON.parse(row.checkpoint)?.card : undefined;
-        result.push({ id: row.id, spaceId: row.spaceId, title: data.title, state, stopping, cardAt: data.cardAt, request, run, agreed: data.agreed });
+        result.push({ id: row.id, spaceId: row.spaceId, thread: data.work.ref, title: data.title, state, stopping, cardAt: data.cardAt, request, run, agreed: data.agreed });
       }
       return result;
     },
@@ -1890,7 +1895,8 @@ export function createMatters(db, {
     waitingJobs: () => contactJobs().map(row => {
       const { work, title } = JSON.parse(row.data);
       const { environmentId, threadId } = work.ref;
-      return { environmentId, threadId, spaceId: row.spaceId, title };
+      const { page, id: requestId } = JSON.parse(row.checkpoint).card;
+      return { environmentId, threadId, spaceId: row.spaceId, title, ...(page && { page: { step: page.step, site: pageSite(page.origin) }, requestId }) };
     }),
     // Writes and answers move a matter's check up and re-arm this timer themselves.
     events, nextTimer: () => nextDue(true), nextDue: () => nextDue(false) };

@@ -11,7 +11,7 @@ export function pageTab(page, tabs) {
     identity.every(key => tab.remoteBrowser?.[key] === page.remoteBrowser?.[key]));
 }
 
-const helpFor = (page, instruction) => ({ id: crypto.randomUUID(), page, instruction });
+const helpFor = (page, instruction, request) => ({ id: crypto.randomUUID(), page, instruction, request });
 
 // An older host's question does not say which page it means, or whether a code or a password waits there.
 // The person sees the instruction above the page and decides whether and how to take control.
@@ -20,15 +20,16 @@ export const showPage = (tab, instruction, open) => open(tab, { beside: true,
 
 // `page` is what the question carries. `open` is the opener of the current
 // view, which knows the difference between the desktop and the web app.
-export function followPage(page, instruction, { tabs, open }) {
+// `request` is the ID of that question. Handing the page back answers it.
+export function followPage(page, instruction, { tabs, open, request }) {
   const tab = pageTab(page, tabs);
   if (!tab) throw new Error(t("This page is no longer available.", "Ta strona nie jest już dostępna."));
-  return open(tab, { beside: true, help: helpFor(page, instruction) });
+  return open(tab, { beside: true, help: helpFor(page, instruction, request) });
 }
 
 // The Browser gives the fields of an expired tab to the new one, under the same IDs.
-export const reopenedHelp = ({ page, instruction, passive }, { tabId, remoteBrowser }) =>
-  ({ ...helpFor({ ...page, tabId, remoteBrowser }, instruction), ...(passive && { passive }) });
+export const reopenedHelp = ({ page, instruction, passive, request }, { tabId, remoteBrowser }) =>
+  ({ ...helpFor({ ...page, tabId, remoteBrowser }, instruction, request), ...(passive && { passive }) });
 
 // A view unmounts whenever its tab is hidden. What a request did must outlive that,
 // or coming back would take control from an agent that has it again.

@@ -519,7 +519,13 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
   }
   function release() {
     setConfirm("");
-    if (control.remoteBrowser) return change("release", { take: false }, { done: () => help && handedBack(help) });
+    if (control.remoteBrowser) return change("release", { take: false, request: help?.request }, { done() {
+      if (!help) return;
+      handedBack(help);
+      if (help.passive) return;
+      if (help.request && control.returns) flash(t("The page is back and the agent goes on.", "Strona oddana. Agent pracuje dalej."));
+      else notice(t("The page is back. Now confirm it in the conversation.", "Strona oddana. Teraz potwierdź to w rozmowie."));
+    } });
     // Another host has no such reply, and its questions name no page.
     setPending("release");
     send({ type: "releaseControl" });

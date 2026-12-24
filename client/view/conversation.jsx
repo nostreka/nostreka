@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
-import { createRef, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { ArrowDown, ArrowLeft, ChevronDown, Ellipsis, Eye, Folder, Layers, MessageSquare, MessagesSquare, Minimize2, PanelRight, SquareArrowOutUpRight, Server, SquareTerminal, X } from "lucide-react";
 import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
 import { useTimelineFollow } from "../t3/useTimelineFollow";
-import { hostError, report, request, run, sendLater, t } from "./ui.js";
+import { flash, hostError, report, request, run, sendLater, t } from "./ui.js";
 import { chooseSpace, currentSpace, notifications, onlySpaces } from "./spaces.js";
 import { withGuidance } from "./guidance-data.js";
 import { BackgroundCommands } from "./background-commands.jsx";
 import { GuidanceRequests } from "./guidance-cards.jsx";
-import { BackgroundChecks, FollowUp, Helpers } from "./matters.jsx";
+import { BackgroundChecks, FollowUp, followMatter, Helpers } from "./matters.jsx";
 import { PullRequests } from "./pull-requests.jsx";
 import { HandoffNotice } from "./request-cards.jsx";
 import { Requests } from "./requests.jsx";
 import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
-import { firstFocus } from "./page-request.js";
-import { conversationContent, foldWork, followTab, helperAuthors, switchView, withWorkLog } from "./details.js";
+import { firstFocus, followPage, pageTab } from "./page-request.js";
+import { conversationContent, foldWork, followTab, helperAuthors, switchView, withHandBacks, withWorkLog } from "./details.js";
 import { linkedFile } from "./file-links.js";
 import { openReference, PartialJobs, Record, Tool, useGrace } from "./controls.jsx";
 import { MessagesTimeline, keyExtractor as rowKey } from "../t3/MessagesTimeline.jsx";
@@ -227,6 +227,7 @@ function tabLinks(state, open, current) {
       throw new Error(state.mode === "tet" ? t("Open this link from the conversation.", "Otwórz ten link z rozmowy.") :
         t("Open this link from the thread.", "Otwórz ten link z wątku."));
     },
+    followPage: item => followPage(item.page, item.questions[0].question, { tabs: current.current.threadTabs, open, request: item.id }),
     openPreview: state.threadTabs && (tabId => {
       const tab = current.current.threadTabs?.find(t => t.kind === "preview" && t.tabId === tabId);
       if (!tab) throw new Error(t("This preview is no longer available.", "Ten podgląd nie jest już dostępny."));
@@ -262,7 +263,7 @@ function Conversation({ ref, state }) {
   const container = useRef(null);
   const { requests, offline, readOnly, libraryAvailable, spaceId, feeds, recordKind } = state;
   const snapshot = useSyncExternalStore(state.guidance?.subscribe ?? noSubscription, state.guidance?.snapshot ?? emptyGuidance);
-  const messages = withGuidance(helperAuthors(state.messages, state), snapshot?.data?.writes);
+  const messages = withGuidance(withHandBacks(helperAuthors(state.messages, state), t), snapshot?.data?.writes);
   const scroll = useRef(null);
   const composer = useRef(null);
   const requestList = useRef(null);
@@ -601,7 +602,36 @@ function Conversation({ ref, state }) {
     flushDraft() { composer.current?.flushDraft(); },
     draftStatus() { return recipient ? null : composer.current?.draftStatus(); },
     currentDraft() { return composer.current?.currentDraft(); },
+    followRequest(id, show) { setWanted({ id, show, until: Date.now() + 8000 }); },
   }));
+  // The person came here from a notification or, with `show`, from a list, which leads only to the question. Only the current state says whether the request still waits and in
+  // which tab. That tab and a subagent's request can arrive a moment after the conversation.
+  const [wanted, setWanted] = useState(null);
+  useEffect(() => {
+    if (!wanted || offline || state.loading || state.quiet) return;
+    const item = requests.find(r => r.id === wanted.id), matter = state.matters?.find(m => m.request?.id === wanted.id);
+    const asked = (item ?? matter?.request)?.page;
+    if (wanted.show && (item || matter)) {
+      setWanted(null);
+      if (item) requestList.current?.show(item.id);
+      else setShowHelpers(matter.id);
+      return;
+    }
+    if (asked && pageTab(asked, state.threadTabs)) {
+      setWanted(null);
+      // Nobody waits for this promise, unlike after a click on the card.
+      Promise.try(() => item ? links.followPage(item) : followMatter(matter, state.threadTabs, openTab)).catch(report);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setWanted(null);
+      if (matter) setShowHelpers(matter.id);
+      flash(asked ? t("This page can’t be opened here. It may be closed, or this device has no access to the computer it runs on.",
+        "Nie można tu otworzyć tej strony. Mogła zostać zamknięta albo to urządzenie nie ma dostępu do komputera, na którym działa.") :
+        t("This request no longer waits for you.", "Ta prośba już na Ciebie nie czeka."));
+    }, Math.max(0, wanted.until - Date.now()));
+    return () => clearTimeout(timer);
+  }, [wanted, state]);
 
   const drop = makeWorkspaceFileDropHandlers({
     setDragActive: active => setDrag(active && !readOnly && !offline),
@@ -782,6 +812,7 @@ export function conversation(main) {
     draft(next) { flush(); flushSync(() => ref.current?.draft(next)); },
     comment({ path, line, pick }) { flush(); flushSync(() => ref.current?.comment?.(path, line, pick)); },
     follow(help) { flush(); flushSync(() => page.current?.follow(help)); },
+    followRequest(id, show) { flush(); flushSync(() => ref.current?.followRequest(id, show)); },
     flushDraft() { ref.current?.flushDraft(); },
     draftStatus() { flush(); return ref.current?.draftStatus(); },
     focus() { flush(); ref.current?.focus(); },

@@ -115,6 +115,7 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
       ...(service.info.describe && mine() && !record.private && { describe: true }),
       ...(service.info.signIn && { signIn: true }),
       ...(service.info.keptFields && mine() && { keptFields: true }),
+      ...(service.info.returns && { returns: true }),
       controller: mine() ? "you" : record.controller === "owner" ? "another-viewer" : "agent",
       interactive: mine(), canOperate: mine(), uploads: service.info.uploads === true, loginScope: record.partition === "shared" ? "shared" : "thread",
       newTabScope: settings.scope, canStay: service.info.keptSignIns === true, transport: service.channel.path };
@@ -285,9 +286,10 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
     });
     answers.add(answer);
   }
+  // `request` is what the person was asked on this page. With it the hand-back answers that question.
   // `waited` is how long ago the person handed the page back. A sign-in refused since then did not reach the page,
   // and nobody could have read about one refused a second earlier.
-  async function change({ take, private: hidden, epoch, waited = 0 }) {
+  async function change({ take, private: hidden, epoch, request, waited = 0 }) {
     const began = Date.now() - waited - 1000;
     if (!take && epoch === record.generation) await Promise.all(answers);
     const arrived = take || refusedAt < began;
@@ -299,7 +301,8 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
     }
     if (terminal || !arrived) return { changed: false, ...(!take && { unsent: true }) };
     const { meta } = await client.call({ tab, worker, generation, op: "control",
-      controller: take ? "owner" : "executor", private: hidden === true });
+      controller: take ? "owner" : "executor", private: hidden === true,
+      ...(!take && request && service.info.returns && { request }) });
     if (!meta.record || meta.refused) {
       void refresh();
       // Anything else, such as an update, leaves the page where it was.

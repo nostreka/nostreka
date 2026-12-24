@@ -4,6 +4,7 @@ import { AuthOrchestrationReadScope, isListedThreadLineage, ORCHESTRATION_V2_WS_
 import { DOMParser, onErrorStopParsing } from "@xmldom/xmldom";
 import * as Schema from "effect/Schema";
 import { belongsToThread, expandTranscript, pendingRequests, publishedFile, readAttachment, renderedPage } from "../client/transcript.mjs";
+import { pageBack, pageReply } from "../client/view/integration.js";
 import { ownsThread } from "./lineage.mjs";
 import { fail, granted, liveRef, send } from "../shared/seszat.mjs";
 
@@ -98,8 +99,9 @@ export function workBrief(text, messageId, files, consultation = false) {
     "Open every page, from the first one, in the shared browser: preview_open with open=true and no profileId on this work host. Keep the shared tab open. " +
     "The person's sign-ins are kept there, so this never counts as background browsing. Don't use agent-browser or another browser or profile, even to look first " +
     "and even if other rules or skills prefer one, unless the person asked for it. " +
-    "When a page needs the person, for example to sign in, enter a one-time code or pass a captcha, ask through a pending request whose question starts with the " +
-    "line Takeover, followed by what they should do there in plain words, such as signing in to the operator's site. " +
+    "When a page needs the person, for example to sign in, enter a one-time code or pass a captcha, use preview_request_takeover if you have it. " +
+    "Tell them there in plain words what to do, such as signing in to the operator's site, and end your turn. Only without that tool, " +
+    "ask through a pending request whose question starts with the line Takeover, followed by the same words. " +
     "When they want to stay signed in to a site, bring them to that page the same way: the choice is there. " +
     "Never ask for credentials. Pause until they hand the page back, then check preview_status and get a fresh snapshot. " +
     "Never press a button that pays, places a paid order, starts a paid subscription or begins a trial that later charges. " +
@@ -127,6 +129,9 @@ function opens(messageId, turn, runs) {
   const answer = messageId.startsWith("async-answer:") || !!(previous && runReport(runs, previous)?.question);
   return answer ? { answers: true } : { starts: turn.id };
 }
+
+// Handing a page back lets the work go on. The person asked for nothing new with it.
+const back = ({ text }) => pageReply(text) === pageBack && { handedBack: true };
 
 // Only the newest run asked for a report can owe it, and the report belongs to exactly one
 // run: the one executing when it was submitted, which is the asked run or a later turn
@@ -453,7 +458,7 @@ export async function workResult(host, target = {}, signal) {
         message.threadId === threadId && personMessage(message)), message => message.runId);
       for (const turn of runs) {
         for (const message of messages.get(turn.id) ?? []) {
-          inputs.push({ id: message.id, at: time(message.createdAt), ...opens(message.id, turn, runs) });
+          inputs.push({ id: message.id, at: time(message.createdAt), ...opens(message.id, turn, runs), ...back(message) });
         }
       }
       // A long turn can push the message that opened it out of the snapshot.

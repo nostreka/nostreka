@@ -18,6 +18,7 @@ import { chunkSize } from "./space-download.mjs";
 import { connectHome, followContact, spaceFileMethods, spaceFileReads, tetRequest } from "./home.mjs";
 import { allowedModes, inspect, modelLabel } from "./inspection.mjs";
 import { peekThread } from "./notices.mjs";
+import { pageLost } from "./view/integration.js";
 import { follow } from "./thread.mjs";
 import { controlCommand } from "./background-commands.mjs";
 import { goalControls, threadCommands } from "./thread-status.mjs";
@@ -1029,21 +1030,29 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     v.resume = undefined;
   }
 
-  // The person started the parent, not its subagents, so their approvals also wait in the parent.
-  async function readChildApprovals(v, host) {
+  // The person started the parent, not its subagents, so what only the person can answer also waits in the parent.
+  async function readChildApprovals(v, host, again = true) {
     if (!hasThread(v)) return;
     const children = host?.ready && granted(host) ? [...host.threads.values()].filter(row =>
-      row.parentId === v.ref.threadId && row.approval && !row.recipient) : [];
-    const key = children.map(row => row.approval).join("\n");
+      row.parentId === v.ref.threadId && (row.approval || row.asks) && !row.recipient) : [];
+    // A page opened again moves its question to the new tab without another change to the child.
+    const pages = children.some(row => row.asks) ? (host.threads.get(v.ref.threadId)?.tabs ?? []).flatMap(tab => tab.kind === "preview" ? tab.tabId : []) : [];
+    const key = [...children.map(row => row.approval ?? row.asks), ...pages].join("\n");
     if (key === (v.childApprovalKey ?? "")) return;
     v.childApprovalKey = key;
     try {
       const requests = await Promise.all(children.map(async ({ id, title }) => {
         const { projection } = await host.client.threads.getSnapshot(id, { bounded: true });
-        return pendingRequests(projection).filter(r => r.kind === "approval").map(r => ({ ...r, childId: id, job: title }));
+        return pendingRequests(projection).filter(r => r.kind === "approval" || r.page || pageLost(r)).map(r => ({ ...r, childId: id, job: title }));
       }));
       if (!active(v) || v.childApprovalKey !== key) return;
       v.childApprovals = requests.flat();
+      // The new tab can be listed a moment before Seszat moves the question there.
+      if (again && v.childApprovals.some(r => r.page && !pages.includes(r.page.tabId))) setTimeout(() => {
+        if (!active(v) || v.childApprovalKey !== key) return;
+        v.childApprovalKey = undefined;
+        void readChildApprovals(v, host, false);
+      }, 2000).unref();
       push(v);
     } catch {
       // The next change to a child reads them again.
@@ -1384,7 +1393,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
           void recoverSend(v);
         }
       }
-      if (!updates || !host.ready || removed.length || updates.some(row => row.parentId === v.ref?.threadId))
+      if (!updates || !host.ready || removed.length || updates.some(row => row.parentId === v.ref?.threadId || row.id === v.ref?.threadId))
         void readChildApprovals(v, host);
       if (!updates || !host.ready || removed.length || (v.mode !== "spaces" && !updates.length) ||
           updates.some(row => row.id === v.ref?.threadId && (row.tabs !== v.lastTabs || row.pullRequests !== v.lastPullRequests ||
@@ -1930,13 +1939,13 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         questionIds, files: uploads, dismiss }, signal);
     }
     if (dismiss) {
-      await host.client.threads.dismissUserInput(threadId, requestId);
+      await host.client.threads.dismissUserInput(row.childId ?? threadId, requestId);
       return;
     }
     const attachments = await outgoing(uploads, host, signal);
     const attachmentsByQuestionId = Object.groupBy(attachments, (_, i) => questionIds[i]);
     pending();
-    await host.client.threads.respondToRequest(threadId, { requestId, answers, feedback,
+    await host.client.threads.respondToRequest(row.childId ?? threadId, { requestId, answers, feedback,
       ...(attachments.length && { attachmentsByQuestionId }) });
   }
 

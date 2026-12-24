@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: MPL-2.0
+// An agent asks for a person on a page. Seszat answers once Browser has the page back, so the client only has to show
+// the question where the person is, in words that give nothing away.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { workspace } from "../build/seszat/client/workspace.mjs";
+import { pageLost, pageNeed, pageSite, pageStep } from "../client/view/integration.js";
+
+const environmentId = "host", tab = "page";
+const page = { tabId: tab, remoteBrowser: { browser: "browser", worker: "boot", peer: "work", thread: "thread", tab },
+  origin: "https://www.shop.example", step: "code", field: "kept", private: true };
+const answers = { takeover: "The page is yours again" };
+
+function seszat(threadId, asked = page, id = "takeover") {
+  const thread = { id: threadId, modelSelection: { model: "test", instanceId: "codex" } };
+  const request = { id: "request", status: "pending", kind: "user_input", userOnly: true, responseCapability: { type: "message" } };
+  const item = { type: "user_input_request", threadId, requestId: request.id, responseMode: "message", ...(asked && { page: asked }),
+    questions: [{ id, header: "Takeover", question: "Enter the code", options: [{ label: answers.takeover }] }] };
+  const projection = { thread, messages: [], runs: [], subagents: [], visibleTurnItems: [], turnItems: [item], runtimeRequests: [request] };
+  const heard = [];
+  return { projection, item, heard, threads: {
+    getSnapshot: async () => ({ projection: structuredClone(projection) }),
+    async respondToRequest(id, { requestId, answers }) {
+      assert.deepEqual([id, requestId], [threadId, request.id]);
+      heard.push(answers);
+    },
+  } };
+}
+
+async function open(t, engine, threadId) {
+  const providers = [{ instanceId: "codex", driver: "codex", enabled: true, installed: true, models: [] }];
+  const client = { threads: engine.threads, async *subscribe(method, input, { signal }) {
+    const thread = { id: threadId, modelSelection: { model: "test", instanceId: "codex" } };
+    yield { kind: "snapshot", snapshotSequence: 1, projection: threadId === engine.projection.thread.id ? engine.projection :
+      { ...engine.projection, thread, turnItems: [], runtimeRequests: [] } };
+    yield { kind: "synchronized" };
+    if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve));
+  } };
+  const threads = new Map([["thread", { id: "thread", tabs: [{ kind: "preview", tabId: tab, remoteBrowser: page.remoteBrowser }] }], ["child", { id: "child", title: "Buyer", parentId: "thread", nested: true, asks: "request:1" }],
+    ["stranger", { id: "stranger" }]]);
+  const host = { environmentId, client, ready: true, controller: new AbortController(), browserOperator: "work", projects: [], threads, config: { providers, settings: {}, environment: { capabilities: {} } } };
+  let state, wake = () => {};
+  const app = workspace({ hosts: new Map([[environmentId, host]]), emit(type, data) {
+    if (type === "view" && data.update.state) { ({ state } = data.update); wake(); }
+  } });
+  t.after(() => app.dispose());
+  await app.open({ id: "view", environmentId, threadId });
+  const until = async (check = state => !state.loading) => { while (!state || !check(state)) await new Promise(resolve => { wake = resolve; }); return state; };
+  await until();
+  return { app, until, threads, host };
+}
+
+// The parent's agent must not answer for the person, so the person has to see the question where they work.
+test("a subagent's page request waits in its parent and takes words in its own thread", { timeout: 5000 }, async t => {
+  const engine = seszat("child"), { app, until } = await open(t, engine, "thread");
+  const { requests: [request] } = await until(state => state.requests.length);
+  assert.deepEqual([request.childId, request.job, request.page], ["child", "Buyer", page]);
+  // For example why it cannot be done.
+  await app.call("view", "respond", { threadId: "thread", requestId: "request", answers: { takeover: "I have no phone here." } });
+  assert.deepEqual(engine.heard, [{ takeover: "I have no phone here." }]);
+  // Its parent answers any other question.
+  const quiet = await open(t, seszat("child", null, "secret"), "thread");
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal((await quiet.until(() => true)).requests.length, 0);
+});
+
+// Only the parent's tabs change when the person opens an expired page again.
+test("a subagent's page request follows its page to another tab", { timeout: 8000 }, async t => {
+  const engine = seszat("child"), { app, until, threads, host } = await open(t, engine, "thread");
+  await until(state => state.requests.length);
+  const list = tabId => { Object.assign(threads.get("thread"), { tabs: [{ kind: "preview", tabId, remoteBrowser: page.remoteBrowser }] });
+    app.changed(host, [threads.get("thread")]); };
+  const shows = tabId => until(state => state.requests[0]?.page.tabId === tabId);
+  engine.item.page = { ...page, tabId: "second" };
+  list("second");
+  await shows("second");
+  // The list can be a moment ahead of the question.
+  list("third");
+  await new Promise(resolve => setTimeout(resolve, 100));
+  engine.item.page = { ...page, tabId: "third" };
+  await shows("third");
+});
+
+// Seszat sends the agent English words of its own. The conversation must not show them as the person's.
+test("handing a page back reads in the person's language, and words of their own stay as written", async () => {
+  const { transcript } = await import("../build/seszat/client/transcript.mjs");
+  const { withHandBacks } = await import("../client/view/details.js");
+  const pl = (english, polish) => polish, wrapped = words => `Page request for tab ${tab}\n${words}\nTake a fresh preview_snapshot before continuing.`;
+  const shown = (words, { recorded = true, asked = page, id = asked ? "takeover" : "other" } = {}) => {
+    const thread = { id: "thread", modelSelection: { model: "test" } }, at = "2026-01-01T00:00:00Z";
+    const question = { type: "user_input_request", ...(asked && { page: asked }), questions: [{ id, question: "Wpisz kod", options: [{ label: answers.takeover }] }],
+      questionAnswer: { requestId: "request", answers: { [id]: words } } };
+    const message = { type: "user_message", messageId: "async-answer:request", text: asked ? wrapped(words) : words, attachments: [] };
+    const { messages } = transcript({ thread, runs: [], runtimeRequests: [], messages: [], turnItems: [],
+      visibleTurnItems: (recorded ? [question, message] : [message]).map(item => ({ sourceThreadId: thread.id, item: { ...item, updatedAt: at } })) }, "host");
+    const [{ text, answers: said }] = withHandBacks(messages, pl);
+    return [text, said?.[0].answer];
+  };
+  assert.deepEqual(shown(answers.takeover), ["Oddaję stronę.", "Oddaję stronę."]);
+  assert.deepEqual(shown(answers.takeover, { recorded: false }), ["Oddaję stronę.", undefined]);
+  assert.deepEqual(shown("Nie mam telefonu."), ["Nie mam telefonu.", "Nie mam telefonu."]);
+  assert.equal(shown(answers.takeover, { asked: null, id: "takeover" })[1], "Oddaję stronę.");
+  // The same words in answer to an ordinary question are the person's own.
+  assert.equal(shown(answers.takeover, { asked: null })[1], answers.takeover);
+
+  const plain = [{ id: "1", role: "user", text: answers.takeover }];
+  assert.equal(withHandBacks(plain, pl), plain);
+});
+
+// Seszat can be newer than this app, whose contracts then drop the page. The ready answer would tell the agent that a
+// page is back although nobody was there, and a notification would show the agent's own words.
+test("a question that lost its page offers no ready answer and stays generic", { timeout: 5000 }, async t => {
+  const Schema = await import("../build/seszat/node_modules/effect/dist/Schema.js");
+  const { OrchestrationV2TurnItem } = await import("../build/seszat/node_modules/@seszat/contracts/dist/index.js");
+  const { describeThread } = await import("../build/seszat/client/notices.mjs");
+  const { pendingRequests } = await import("../build/seszat/client/transcript.mjs");
+  const at = "2026-12-24T00:00:00.000Z", id = "page:1";
+  const sent = { id: "item", threadId: "thread", runId: "run", nodeId: "node", providerThreadId: null, providerTurnId: null, nativeItemRef: null,
+    parentItemId: null, ordinal: 1, status: "waiting", title: null, startedAt: at, completedAt: null, updatedAt: at, type: "user_input_request",
+    requestId: id, responseMode: "message", page, questions: [{ id: "takeover", header: "Takeover", question: "Pay at /checkout?token=1",
+      options: [{ label: answers.takeover, description: "Let the agent go on." }], allowCustomAnswer: true }] };
+  const decoded = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationV2TurnItem))(sent);
+  const describe = async item => {
+    const projection = { thread: { id: "thread" }, turnItems: [item], runtimeRequests: [{ id, kind: "user_input", status: "pending", responseCapability: { type: "message" } }] };
+    const said = await describeThread({ threads: { getSnapshot: async () => ({ projection }) } }, { id: "thread" }, { kind: "question", requestId: id });
+    return [pendingRequests(projection)[0], said];
+  };
+  const { page: _, ...without } = decoded;
+  const [lost, generic] = await describe(without);
+  assert.equal(pageLost(lost), true);
+  assert.deepEqual(generic, { text: "Waiting for your answer.", bare: true });
+  // Whichever contracts this app has, the question arrives whole or falls back.
+  const [asked, said] = await describe(decoded);
+  if (decoded.page) assert.deepEqual([pageLost(asked), said.page.tabId], [false, tab]);
+  else assert.deepEqual([pageLost(asked), said], [true, generic]);
+  // Tet gives a helper's question an ID of its own. A helper that writes its question itself keeps today's way.
+  assert.equal(pageLost({ ...lost, id: "hash" }), true);
+  assert.equal(pageLost({ id: "hash", questions: [{ id: "takeover", header: "Takeover", options: [{ label: "Done" }] }] }), false);
+  // It still reaches the person in the parent of a subagent.
+  const { until } = await open(t, seszat("child", null), "thread");
+  assert.equal((await until(state => state.requests.length)).requests[0].childId, "child");
+});
+
+test("a page request is described only by its step and site", () => {
+  const en = (english, polish) => english, pl = (english, polish) => polish;
+  assert.equal(pageSite("https://www.shop.example:8443"), "shop.example");
+  const long = pageSite("https://login." + "very-long-name.".repeat(5) + "example.org");
+  assert.equal(long.length, 40);
+  assert.ok(long.startsWith("…") && long.endsWith(".example.org"));
+  assert.equal(pageNeed({ step: "code", site: "shop.example" }, en), "Enter a code on shop.example");
+  assert.equal(pageNeed({ step: "page", site: "shop.example" }, pl), "Agent potrzebuje Cię na shop.example");
+  assert.equal(pageStep("unknown"), "An agent needs you on this page");
+});

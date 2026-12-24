@@ -24,6 +24,8 @@ export function browserBroker(worker, manage) {
     const keptSignIns = owner && worker.hello.keptSignIns === true;
     // Seszat asks without a field when this is refused.
     const keptFields = worker.hello.keptFields === true;
+    // A hand-back can name the request it answers. Seszat reads that from the tab and answers it.
+    const returns = owner && worker.hello.returns === true;
     const runs = new Map();
     const session = { channel, owner, ready: false };
     // Each tab of a web session has its own channel. Together they are one device.
@@ -67,7 +69,8 @@ export function browserBroker(worker, manage) {
           ...(owner && worker.hello.describe && { describe: true }),
           ...(owner && worker.hello.signIn && { signIn: true }),
           ...(keptSignIns && { keptSignIns }),
-          ...(keptFields && { keptFields }) } };
+          ...(keptFields && { keptFields }),
+          ...(returns && { returns }) } };
       }
       if (!session.ready) return refused("incompatible");
       if (!owner && (!name(environment) || !name(thread))) return refused("request");
@@ -131,7 +134,10 @@ export function browserBroker(worker, manage) {
         if (body.worker !== worker.id || !name(tab)) return refused("expired");
         if (!Number.isSafeInteger(generation)) return refused("controller");
         if (op === "control" && owner) {
-          request = { op, tab, as, generation, controller: body.controller, private: body.private === true, ref };
+          const named = body.request !== undefined;
+          if (named && (!returns || body.controller !== "executor" || !name(body.request) || body.request.length > 128)) return refused("request");
+          request = { op, tab, as, generation, controller: body.controller, private: body.private === true, ref,
+            ...(named && { request: body.request }) };
         } else if (op === "close" || op === "stay") {
           request = { op, tab, as, generation, ref };
         } else if (op === "command") {

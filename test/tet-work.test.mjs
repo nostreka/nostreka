@@ -825,7 +825,7 @@ test("a tools grant carries the brief, exact requests and finished files back to
     getState: async () => ({ phase: "connected", environmentId, generation: 1 }),
     getDescriptor: async () => ({ environmentId }),
     getSessionState: async () => ({ authenticated: true, scopes: ["orchestration:read"] }),
-    getConfig: async () => ({ environment: { capabilities: { threadModelRouting: true } } }),
+    getConfig: async () => ({ environment: { platform: { machine: "cloud" }, capabilities: { threadModelRouting: true } } }),
     rpc: async (_, { resource }) => resource ? { relativeUrl: "/api/assets/a.b/" + resource.attachmentId + ".bin" } :
       { attachmentId: "pending-" + crypto.randomUUID(), relativeUrl: "/api/attachments/upload/a.b" },
     threads: {
@@ -847,6 +847,7 @@ test("a tools grant carries the brief, exact requests and finished files back to
   const hello = await call("hello");
   assert.equal(hello.result, 3);
   assert.equal(hello.adopt, true);
+  assert.equal(hello.machine, "cloud");
   const { ref, messageId } = await call("prepare", { space, commandId });
   const { threadId } = ref;
   const target = { space, threadId, messageId };

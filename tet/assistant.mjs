@@ -767,13 +767,6 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     fail(503, "The original job has not been confirmed.");
   }
 
-  // A task runs on the work host it names, or on any that is ready.
-  function taskHost(environmentId) {
-    const host = work.list().find(row => row.ready && row.result !== false && (!environmentId || row.environmentId === environmentId));
-    if (!host) fail(503, "No work host is ready for this task.");
-    return host.environmentId;
-  }
-
   // A helper sees neither the conversation nor its own earlier runs, so each run gets what it needs from both.
   async function taskBrief(s, { brief, due, onlyNews, lookups = [] }, earlier, signal) {
     const found = new Map();
@@ -816,7 +809,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         ? answerWork(home, target, response, signal)
         : work.call(ref.environmentId, "answer", { ...target, space: s, response }, signal);
     },
-    recoverJob, taskHost, taskBrief, control,
+    recoverJob, taskHost: id => work.taskHost(id), taskBrief, control,
     startTask: (s, { environmentId, text, commandId }, signal, onReserved) =>
       call("startWork", s, { targetEnvironmentId: environmentId, text, files: [], commandId, requireResult: true, onReserved }, signal),
     // A work host known to predate matters cannot take a write. One not seen yet may still be current.

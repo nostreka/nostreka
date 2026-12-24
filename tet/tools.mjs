@@ -18,7 +18,7 @@ const reminder = z.strictObject({
   task: z.string().trim().min(1).max(8000).optional().describe("Set it when something must be checked, found or prepared each time. Full instructions for a helper who sees neither this conversation nor your notes: the goal, sources, limits, what the person told you that matters, what is worth telling and the form they like. Leave it out for a fixed message."),
   onlyNews: z.boolean().optional().describe("Tasks only. True when the person wants to hear about it only if there is something new or worth telling. Otherwise every run reports."),
   lookups: z.array(z.string().trim().min(2).max(200)).max(5).optional().describe("Tasks only. Short questions about what the person said or will say here. The home searches their history before each run and gives the helper what it finds."),
-  environmentId: key.optional().describe("Tasks only. The work host, when it matters which one."),
+  environmentId: key.optional().describe("Tasks only. The work host, when the person names one or only one has what the task needs. Otherwise leave it out: the home takes a computer that stays on."),
   repeat: z.strictObject({
     days: z.array(z.int().min(1).max(7)).min(1).max(7).describe("Weekdays, Monday 1 to Sunday 7."),
     time: key.describe("Local 24-hour HH:MM."), timeZone: key.describe("IANA time zone."),

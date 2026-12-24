@@ -466,6 +466,7 @@ function pairedWorkHost(t, readers, db, { sent = [], snapshots = [] } = {}) {
     item: { type: "user_message", messageId, runId: messageId, inputIntent: "turn_start", text, streaming: false } });
   const thread = id => threads.find(row => row.id === id);
   const client = {
+    getConfig: async () => ({ environment: {} }),
     getState: async () => ({ phase: "connected", environmentId: "work", generation: 1 }),
     getDescriptor: async () => ({ environmentId: "work" }),
     getSessionState: async () => ({ authenticated: true, scopes: ["orchestration:read"] }),
@@ -525,6 +526,29 @@ function pairedWorkHost(t, readers, db, { sent = [], snapshots = [] } = {}) {
     } }, () => true),
   };
 }
+
+// A daily task must not land on a computer that sleeps while one that stays on is ready, whatever order they connected in.
+// A host of an older version does not say what it is.
+test("a recurring task prefers a computer that stays on", async t => {
+  const connected = {}, home = { environmentId: "home", ready: true, tetOnly: true };
+  let disconnect;
+  const work = workHosts(null, home, () => {}, null, null, null, null, (open, down) => { connected.open = open; disconnect = down; }, {});
+  t.after(() => work.close());
+  const connect = (environmentId, machine) => connected.open({ id: environmentId, host: environmentId, side: "device", service: "tools" }, { close() {}, send({ id, action }) {
+    this.onmessage(action === "hello" ? { id, value: { environmentId, name: environmentId, result: 3, machine } } : { id, status: 400 });
+  } }, () => true);
+  assert.throws(() => work.taskHost(), { status: 503 });
+  const picked = [];
+  for (const [id, machine] of [["laptop", "laptop"], ["desk", "desktop"], ["old"], ["rack", "cloud"]]) {
+    await connect(id, machine);
+    picked.push(work.taskHost());
+  }
+  assert.deepEqual(picked, ["laptop", "desk", "old", "rack"]);
+  assert.equal(work.taskHost("desk"), "desk");
+  disconnect({ id: "rack", service: "tools" }, false);
+  assert.equal(work.taskHost(), "old");
+  assert.throws(() => work.taskHost("rack"), { status: 503 });
+});
 
 // A shared host must check ownership before issuing a job receipt, even for an ID supplied directly.
 test("agent history and adoption share ownership and Space limits", async t => {

@@ -355,13 +355,17 @@ export function createKata(tasks) {
       if (issue.status !== "open") fail(409, "The task is already closed.");
       const path = `/api/v1/projects/${project.id}/issues/${ref}`;
       const actor = "owner";
+      const state = taskState(issue);
       if (action === "accept") {
+        // Another device may have sent the result back while this one still offered to accept it.
+        if (state.stage !== "accept") fail(409, "The task has changed. Open it again.");
         if (issue.child_counts.open) fail(409, "The task has open subtasks.");
         // The ledger refuses a closing message under 40 characters, whatever the person or the agent wrote.
-        const message = "The person accepted the result in Nostreka. " + (said || taskState(issue).text || issue.title);
+        const message = "The person accepted the result in Nostreka. " + (said || state.text || issue.title);
         await tasks.request("POST", path + "/actions/close", { signal, body: { actor, reason: "done", message,
           evidence: [{ type: "external", account: message }] } });
-      } else {
+      // A repeat after a lost reply. The words are already on the task.
+      } else if (state.stage !== "answered" || state.text !== said.slice(0, 2000).trim()) {
         await tasks.request("POST", path + "/comments", { signal, body: { actor, body: said } });
         if (labelsOf(issue).includes("needs-decision")) await tasks.request("DELETE", `${path}/labels/needs-decision?actor=${actor}`, { signal });
         await tasks.request("POST", path + "/metadata", { signal, body: { actor,

@@ -84,7 +84,7 @@ test("settings change together, name what failed and can be taken back", { timeo
   await assert.rejects(ask("changeTasks", { changes: [{ project: id, ref: refs[0], set: { title: "Mine" } }] }), { status: 400 });
 });
 
-// Catches an agent closing what the person wanted to accept, and words of the person that no agent will find.
+// Catches an agent closing what the person wanted to accept, a stale screen accepting it, a repeat, and words of the person that no agent will find.
 test("a task to accept closes only with the person", { timeout: 30000 }, async t => {
   const { id, issues, refs, ledger, ask } = await openHome(t, ["Drag with the mouse"]);
   const [ref] = refs, path = `${issues}/${ref}`;
@@ -97,8 +97,11 @@ test("a task to accept closes only with the person", { timeout: 30000 }, async t
   assert.equal((await ask("taskBoard")).tasks[0].stage, "decide");
   const answered = await ask("answerTask", { project: id, ref, action: "answer", text: "The cursor still jumps." });
   assert.deepEqual([answered.stage, answered.text], ["answered", "The cursor still jumps."]);
+  await ask("answerTask", { project: id, ref, action: "answer", text: "The cursor still jumps." });
+  await assert.rejects(ask("answerTask", { project: id, ref, action: "accept" }), { status: 409 });
   const { comments } = await ask("projectTasks", { issue: ref }, id);
   assert.deepEqual(comments.map(({ author, body }) => [author, body]), [["owner", "The cursor still jumps."]]);
+  await ledger("POST", path + "/metadata", { patch: { "nostreka.now": { state: "accept", text: "Fixed." } } });
   assert.equal((await ask("answerTask", { project: id, ref, action: "accept", text: "ok" })).stage, "done");
   await assert.rejects(ask("answerTask", { project: id, ref, action: "accept" }), { status: 409 });
   // Without that wish an agent closes its own work as before.

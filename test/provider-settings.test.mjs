@@ -244,14 +244,15 @@ test("provider updates survive panel changes and only offer a retry after failur
   });
   assert.equal(ui.get("autoUpdateProviders").checked, true);
   assert.equal(ui.list.children[1].querySelectorAll("button, input").length, 0);
+  const status = text => ui.list.querySelectorAll("small").some(node => node.textContent === text);
   const pending = ui.button("Update 2").click();
   assert.ok(!ui.button("Update 2"));
+  assert.ok(status("Checking…") && !status("Updating…"));
   ui.get("panel-providers").hidden = true;
   ui.render();
   ui.get("panel-providers").hidden = false;
   ui.render();
   await setImmediate();
-  const status = text => ui.list.querySelectorAll("small").some(node => node.textContent === text);
   assert.ok(status("Queued"));
   row.updateState = { status: "running" };
   t.mock.timers.tick(2000);

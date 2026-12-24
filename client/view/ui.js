@@ -192,6 +192,7 @@ const hostErrors = {
   "Space unavailable.": "Ten Space jest niedostępny.",
   "Space not found.": "Nie znaleziono tego Space.",
   "The task has open subtasks.": "To zadanie ma otwarte podzadania. Najpierw zamknij je.",
+  "The task has changed. Open it again.": "Zadanie zmieniło się w międzyczasie. Otwórz je ponownie.",
   "The task is already closed.": "To zadanie jest już zamknięte.",
   "Task unavailable.": "To zadanie jest niedostępne.",
   "Tasks project unavailable.": "Projekt jest niedostępny.",

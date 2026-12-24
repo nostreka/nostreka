@@ -17,9 +17,17 @@ const entries = (object, map) => Object.fromEntries(Object.entries(object).map((
 const empty = Schema.Struct({});
 const dictationEngine = Schema.NullOr(Schema.Literals(["local", ...CloudSpeechProvider.literals]));
 const preference = { prefer: Schema.optionalKey(SpeechLanguage) };
-const cleanup = { storageCleanup: Schema.optionalKey(Schema.Struct(
-  pick(ServerSettingsPatch.fields.storageCleanup.schema.fields, retention))) };
+const storageFields = ServerSettingsPatch.fields.storageCleanup.schema.fields;
+const cleanup = { storageCleanup: Schema.optionalKey(Schema.Struct(pick(storageFields, retention))) };
+const managedDefaults = { childTempMinutes: 30, tempHours: 2, buildHours: 24, dependencyHours: 24,
+  finishedHours: 24, inactiveHours: 168 };
+const extended = storageFields.managedRetention && { storageCleanup: Schema.optionalKey(Schema.Struct({
+  ...pick(storageFields, [...retention, "managedBudgetGiB", "setupReserveGiB"]),
+  managedRetention: Schema.optionalKey(Schema.Struct(pick(storageFields.managedRetention.schema.fields, Object.keys(managedDefaults)))),
+})) };
 const settingsSchema = Schema.Struct({ ...pick(ServerSettingsPatch.fields, settingsKeys), ...cleanup });
+const managedSettings = extended && Schema.Struct({ ...pick(ServerSettingsPatch.fields, settingsKeys), ...extended });
+const managedPreview = extended && Schema.Struct({ ...extended, includeManagedStorage: Schema.optionalKey(Schema.Boolean) });
 const name = Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(128));
 const instance = ProviderSetupInput.fields;
 // McpStartupMessageInput in the engine's contracts, which a host pinned to an older engine doesn't have.
@@ -53,11 +61,17 @@ function worktreeRules({ storageCleanup, worktreeCleanup, projectSettingsOverrid
   };
 }
 
-function settingsView(settings) {
+function settingsView(settings, managed) {
   return {
     ...pick(settings, settingsKeys),
     idleCompaction: globalIdleCompaction(settings),
     storageCleanup: pick(settings.storageCleanup, retention),
+    ...(managed && { managedStorage: {
+      managedBudgetGiB: settings.storageCleanup.managedBudgetGiB ?? null,
+      setupReserveGiB: settings.storageCleanup.setupReserveGiB ?? 5,
+      managedRetention: Object.fromEntries(Object.entries(managedDefaults).map(([key, fallback]) =>
+        [key, settings.storageCleanup.managedRetention?.[key] ?? fallback])),
+    } }),
     worktreeRules: worktreeRules(settings),
     usageLimitSources: entries(settings.usageLimitSources, ({ kind, url, label, enabled, managementKey }) =>
       ({ kind, url, label, enabled, managementKeySet: !!managementKey })),
@@ -129,13 +143,15 @@ export function hostManagement(client, rpc, signal, providerRow, { voice, answer
     { usageLimitSources: true, omitKeybindings: true }, "usageLimitSourcesUpdated")).sources;
 
   // Offering a method only where the engine supports it lets a page say why it's missing.
+  let managed = false;
   const available = async () => {
     const { environment } = await config();
     const { storageCleanupPreview, dictationChoice } = environment?.capabilities ?? {};
+    managed = !!(extended && storageCleanupPreview && environment.capabilities.managedStorage);
     return Object.keys(methods).filter(m => m === "server.previewStorageCleanup" ? storageCleanupPreview :
       m.startsWith("dictation.") ? voice && dictationChoice : true);
   };
-  let preview;
+  const previews = {};
   async function runCleanup({ storageCleanup = {} }) {
     const { storageCleanup: saved } = await rpc("server.getSettings", {});
     if (Object.entries(storageCleanup).some(([key, days]) => days !== saved[key])) {
@@ -178,7 +194,7 @@ export function hostManagement(client, rpc, signal, providerRow, { voice, answer
       check(input.answer.type === "link");
       return answerLink(input, signal);
     }] }),
-    getHostSettings: [empty, async () => settingsView(await rpc("server.getSettings", {}))],
+    getHostSettings: [empty, async () => settingsView(await rpc("server.getSettings", {}), managed)],
     setHostSettings: [settingsSchema, async patch => {
       await rpc("server.updateSettings", { patch });
       return true;
@@ -235,10 +251,11 @@ export function hostManagement(client, rpc, signal, providerRow, { voice, answer
     "provider.mcpStartupMessage": [mcpFailure],
     "server.getStorageCleanupReport": [empty, () => snapshot(client, signal, "server.getStorageCleanupReport", {})],
     "server.getDatabaseStorage": [empty, () => snapshot(client, signal, "server.getDatabaseStorage", {})],
-    // Previews wait for each other on the engine, so a new one replaces the one nobody waits for.
+    // The automatic usage scan and the agent preview each have their own reader.
     "server.previewStorageCleanup": [Schema.Struct(cleanup), input => {
-      preview?.abort();
-      preview = new AbortController();
+      const kind = input.includeManagedStorage ? "managed" : "regular";
+      previews[kind]?.abort();
+      const preview = previews[kind] = new AbortController();
       return client.rpc("server.previewStorageCleanup", input, AbortSignal.any([signal, preview.signal]));
     }],
     "server.runStorageCleanup": [Schema.Struct(cleanup), runCleanup],
@@ -282,7 +299,9 @@ export function hostManagement(client, rpc, signal, providerRow, { voice, answer
     settingsKeys,
     async request(method, input) {
       check(typeof method === "string" && Object.hasOwn(methods, method));
-      const [schema, handle] = methods[method];
+      const [base, handle] = methods[method];
+      const schema = managed && method === "setHostSettings" ? managedSettings :
+        managed && method === "server.previewStorageCleanup" ? managedPreview : base;
       // Decode a copy before defaults are applied, so missing keys and explicit clears differ.
       if (method === "setHostSettings") input = await settingsPatch(structuredClone(input), rpc);
       signal.throwIfAborted();

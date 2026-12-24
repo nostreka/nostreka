@@ -2,3 +2,4 @@
 /host/target/
 /upstream/
 node_modules/
+__pycache__/

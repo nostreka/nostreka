@@ -13,19 +13,31 @@ To build this browser, check out `v0.1.0-alpha.41`. The [Nostreka AI release](ht
 
 On Linux, install Git, Bash and Docker. Allow at least 40 GiB of free space for the generated source tree, caches, toolchain and object files. Run `./build.sh`. On an Apple silicon Mac, follow [the Mac build instructions](BUILDING-macOS.md) and run `./build-macos.sh`. Each command prints the browser executable path. `./run.sh` starts this browser without agent support.
 
-`./build.sh --prepare` uses Bash and Git to prepare the [pinned Zen revision](zen.rev), apply the [patches](patches) and copy the [overlay](overlay). It downloads the pinned [Remote Tabs](https://github.com/nostreka/remote-tabs) sources once and adds their page script. It also takes Mozilla’s Polish texts from [firefox-l10n](https://github.com/mozilla-l10n/firefox-l10n) at the commit that Zen pins. Zen’s own Polish texts come from its tree, with our changes in the patches. Both platforms exclude Zen’s Nucleo and SF SVGs and use the overlay’s icon manifest. The full build uses Zen’s Surfer to obtain the Firefox release and import Zen’s changes. Mozilla’s tools compile and package the browser. After import, run `python3 -B test/browser-icons.py` to check that the manifest preserves every upstream icon URL on Linux and macOS.
+`./build.sh --prepare` uses Bash, Python 3.9+ and Git to prepare the [pinned Zen revision](zen.rev), apply the [patches](patches) and copy the [overlay](overlay). It downloads the pinned [Remote Tabs](https://github.com/nostreka/remote-tabs) sources once and adds their page script. It also takes Mozilla’s Polish texts from [firefox-l10n](https://github.com/mozilla-l10n/firefox-l10n) at the commit that Zen pins. Zen’s own Polish texts come from its tree, with our changes in the patches. Both platforms exclude Zen’s Nucleo and SF SVGs and use the overlay’s icon manifest. The full build uses Zen’s Surfer to obtain the Firefox release and import Zen’s changes. Mozilla’s tools compile and package the browser. After import, run `python3 -B test/browser-icons.py` to check that the manifest preserves every upstream icon URL on Linux and macOS.
 
 Edit the inputs in this repository. Generated sources and caches live under `build/`. Every run restores the generated sources first, then applies the current patches and overlay. If you edited a generated file, find it in Git under `refs/nostreka/previous` in the same checkout. ccache lets later builds reuse unchanged code.
 
 ## Seszat release inputs
 
-Use Bash and curl to download the pinned Seszat release, Nostreka Tasks and [Remote Tabs](https://github.com/nostreka/remote-tabs) for the browser client and the optional host.
+Use Bash, Python 3.9+ and curl to download the pinned Seszat release, Nostreka Tasks and [Remote Tabs](https://github.com/nostreka/remote-tabs) for the browser client and the optional host.
 
 ```sh
 ./build-seszat.sh --upstream
 ```
 
-The script checks the source archive and the contracts, SDK and server packages against [the pinned manifest](seszat/SHA256SUMS) before copying all four files and `SHA256SUMS` to `upstream/`. It also verifies the [Tasks release](tasks/SHA256SUMS) and the [Remote Tabs source archive](client/remote-tabs.sha256). Both the client and host bundle the viewer from this archive. Skip the download if these inputs are already present. Set `SESZAT_INPUTS` to use another directory throughout the build.
+The script checks the source archive and the contracts, SDK and server packages against [the pinned manifest](seszat/SHA256SUMS) before copying all four files and `SHA256SUMS` to `upstream/`. It also verifies the [Tasks release](tasks/SHA256SUMS) and the [Remote Tabs source archive](client/remote-tabs.sha256). Both the client and host bundle the viewer from this archive. Run `--upstream` again to repair a damaged download. Set `SESZAT_INPUTS` to use another directory throughout the build. When a different release already occupies that directory, the scripts keep the additional release under `by-manifest/` beside the original manifest.
+
+### Share inputs across local checkouts
+
+Use the same two absolute paths in each checkout. Choose directories on local storage writable only by trusted builders. The build runs code from the cache, and its checksums detect damage but cannot authenticate the writer.
+
+```sh
+export SESZAT_INPUTS="$HOME/.cache/nostreka/upstream"
+export NOSTREKA_BUILD_CACHE="$HOME/.cache/nostreka/build"
+./build-seszat.sh --upstream
+```
+
+`SESZAT_INPUTS` shares pinned downloads. `NOSTREKA_BUILD_CACHE` shares a shallow Git repository for each pinned Zen commit and the three standalone Seszat packages for each set of [engine inputs](seszat/inputs.sh), builder, target and Node.js, npm and pnpm versions. Without it, engine packages stay in `build/packlab/cache` and Zen fetches directly from upstream. Each checkout owns its writable sources, dependencies, runtime and browser outputs. A warm package build still stages a fresh runtime. Run `python3 -B test/build-cache.py` to check reuse and recovery with local fixtures.
 
 ## Nostreka AI service
 
@@ -36,7 +48,7 @@ Prepare the [Seszat release inputs](#seszat-release-inputs). Install tar, patch,
 ./run.sh --headless /path/to/project
 ```
 
-`--smoke` tests the original release packages separately. `--prepare` extracts the source, applies [the standalone provider changes](seszat/standalone.patch) and installs frozen dependencies under `build/packlab/<platform>/engine`. The default command also builds matching contracts, SDK and server packages and stages the native runtime in `build/seszat/`. It uses [locked runtime dependencies](seszat/tools/package-lock.json) and checks Node.js 26.14.0 against the official executable digest. The standalone host includes the Claude driver and usage reader. They register at startup when the host finds the [locally installed Claude Agent SDK](HOST.md#use-a-local-claude-code-installation). The host package excludes the Claude Code CLI, the Claude and Cursor SDKs and the Cursor driver.
+`--smoke` tests the original release packages separately. `--prepare` extracts the source, applies [the standalone provider changes](seszat/standalone.patch) and installs frozen dependencies under `build/packlab/engine`, even on a cache hit. The default command builds or reuses matching contracts, SDK and server packages and stages the native runtime in `build/seszat/`. It uses [locked runtime dependencies](seszat/tools/package-lock.json) and checks Node.js 26.14.0 against the official executable digest. The standalone host includes the Claude driver and usage reader. They register at startup when the host finds the [locally installed Claude Agent SDK](HOST.md#use-a-local-claude-code-installation). The host package excludes the Claude Code CLI, the Claude and Cursor SDKs and the Cursor driver.
 
 `--package` also writes `nostreka-ai-<platform>.tar.gz` (`linux-x64` or `darwin-arm64`) and a SHA-256 sidecar to `build/archives/`. This single archive holds Seszat, Tet, the web app, the Connect operator and Node. Extract it, enter `nostreka-ai/` and run `./nostreka-ai --help`. None of its commands needs a browser or system Node. See [running the service](HOST.md#run-the-service-without-the-browser).
 

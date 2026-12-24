@@ -2,7 +2,6 @@
 """Package a browser or Nostreka AI revision with its upstream sources."""
 
 import argparse
-import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -10,6 +9,8 @@ import subprocess
 import tarfile
 import tempfile
 from urllib.request import urlopen
+
+from seszat.cache import digest, release_dir
 
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
@@ -26,21 +27,14 @@ def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
 
 
-def digest(path, algorithm="sha256"):
-    value = hashlib.new(algorithm)
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            value.update(chunk)
-    return value.hexdigest()
-
-
 def build(ai):
     revision = git("rev-parse", "--verify", "HEAD")
     prefix = f"nostreka-ai-{revision}" if ai else f"nostreka-{revision}"
     timestamp = int(git("show", "-s", "--format=%ct", revision))
     inputs = Path(os.environ.get("SESZAT_INPUTS", ROOT / "upstream"))
-    sums = inputs / "SHA256SUMS"
     pinned = git("show", revision + ":seszat/SHA256SUMS")
+    seszat = release_dir(inputs, (pinned + "\n").encode())
+    sums = seszat / "SHA256SUMS"
     if not sums.is_file() or sums.read_bytes() != (pinned + "\n").encode():
         raise SystemExit("Unexpected Seszat release manifest")
     viewer_hash, viewer_name = git("show", revision + ":client/remote-tabs.sha256").split()
@@ -50,21 +44,22 @@ def build(ai):
     sources = [sums, viewer]
     for line in pinned.splitlines():
         checksum, filename = line.split()
-        archive = inputs / filename
+        archive = seszat / filename
         if not archive.is_file() or digest(archive) != checksum:
             raise SystemExit(f"Unexpected Seszat release archive {filename}")
         sources.append(archive)
 
     if ai:
-        tasks_sums = inputs / "tasks" / "SHA256SUMS"
         tasks_pinned = git("show", revision + ":tasks/SHA256SUMS")
+        tasks = release_dir(inputs / "tasks", (tasks_pinned + "\n").encode())
+        tasks_sums = tasks / "SHA256SUMS"
         if not tasks_sums.is_file() or tasks_sums.read_bytes() != (tasks_pinned + "\n").encode():
             raise SystemExit("Unexpected Tasks release manifest")
         tasks_source = None
         for line in tasks_pinned.splitlines():
             checksum, filename = line.split()
             if filename == "tasks-source.tar.gz":
-                archive = inputs / "tasks" / filename
+                archive = tasks / filename
                 if not archive.is_file() or digest(archive) != checksum:
                     raise SystemExit(f"Unexpected Tasks source archive {filename}")
                 tasks_source = archive

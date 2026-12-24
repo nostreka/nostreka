@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
+mod support;
+
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Command;
 
-use nostreka_host::{install, sys};
+use nostreka_host::install;
 use serde_json::{Value, json};
 
 /// Catches the general launcher, changed XDG defaults or inherited home sending
 /// Browser pairing and emergency operations to the co-installed AI service.
 #[test]
 fn isolated_browser_cli() {
-    let tmp = sys::create_temp_dir(&std::env::temp_dir(), "browser-cli-").unwrap();
+    let tmp = support::temp_dir("browser-cli-");
     let dir = tmp.path().canonicalize().unwrap();
     let other = dir.join("nostreka");
     let base = dir.join("nostreka-browser");
@@ -45,11 +47,10 @@ fn isolated_browser_cli() {
     )
     .unwrap();
     fs::write(source.join("inputs.sha256"), "app").unwrap();
-    fs::copy(
-        env!("CARGO_BIN_EXE_nostreka-ai"),
-        source.join("nostreka-ai"),
-    )
-    .unwrap();
+    support::copy_binary(
+        std::path::Path::new(env!("CARGO_BIN_EXE_nostreka-ai")),
+        &source.join("nostreka-ai"),
+    );
     fs::write(
         source.join("node"),
         "#!/bin/sh\nprintf '%s\\n' \"$NOSTREKA_HOME\" \"$2\" \"$3\"\n",

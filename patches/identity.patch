@@ -145,7 +145,7 @@ index 62d8923..b467bde 100644
 +      "brandShortName": "Nostreka",
 +      "brandFullName": "Nostreka",
 +      "release": {
-+        "displayVersion": "0.1a39",
++        "displayVersion": "0.1a40",
 +        "github": {
 +          "repo": "nostreka/nostreka"
 +        }

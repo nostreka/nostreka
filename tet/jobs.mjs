@@ -448,9 +448,10 @@ export async function workResult(host, target = {}, signal) {
     const report = runReport(runs, run);
     // The home learns every run after the last one it knows, so none is skipped between checks.
     const known = runs.findIndex(candidate => candidate.id === target.after);
-    // A run Seszat resumes after a restart, or one that answers the previous run's question, continues that run.
+    // A run Seszat resumes after a restart, or one that answers a question, continues the run before it. An answer about
+    // a page names the run that asked, because others can have come in between. An older Seszat doesn't.
     const previous = runs[runs.indexOf(run) - 1];
-    const continues = run.restartContinuationOfRunId ?? (run.userMessageId?.startsWith("async-answer:") ? previous?.id : undefined);
+    const continues = run.pageContinuationOfRunId ?? run.restartContinuationOfRunId ?? (run.userMessageId?.startsWith("async-answer:") ? previous?.id : undefined);
     // Include direct steers and live answers, which do not start a run. A restart is a system notice.
     const inputs = [];
     if (!target.runId && !target.statusOnly) {

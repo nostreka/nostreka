@@ -792,11 +792,12 @@ export function createMatters(db, {
       const continues = item.continues ?? (change?.answer || directAnswer ? prior?.runId : undefined);
       const previous = continues && runs.find(r => r.runId === continues);
       const brief = item.userMessageId === data.work.messageId && !!item.userMessageId;
-      const outside = !data.adopted && !!item.asked && !brief && !change && !continues;
+      // What goes on from another agent's request stays that agent's.
+      const outside = !data.adopted && !!item.asked && !brief && !change && (!continues || !!previous?.outside);
       // Once a continuation inherited the destination, settling its parent cannot undo that.
       const reportRequired = delegated(data) && !outside && (brief || !!change || run.reportRequired === true ||
-        // Seszat passes on the report that the turn asking for the page still owes, whatever came in between.
-        (!!item.asked && pageAnswer(item.userMessageId)) ||
+        // Seszat asks a turn that goes on for the report that is still owed, whatever came in between.
+        (!!item.asked && !!continues) ||
         (!!previous?.reportRequired && !previous.outside && (!previous.delivered || !!previous.report?.question)));
       const next = { ...run, status: item.status, reportRequired,
         ...(item.answer && !item.report && { answer: reportRequired ? item.answer : item.answer.slice(0, 4000) }),
@@ -1528,6 +1529,12 @@ export function createMatters(db, {
         // Settled and delivered: rest until the person or Tet writes again, asked about daily while it keeps files.
         if (subject.status === "cancelled" && data.changes?.some(stopFor)) {
           return advance(row, added(data) ? "delivered" : "cancelled", day, null);
+        }
+        // Nobody reports that a page came back, and the card must not ask for it while the helper is already working.
+        // Polling must not invalidate an in-flight answer.
+        if (pending?.card.page && row.status === "active" && !(row.risk && !openWrites(data))) {
+          sql.run`UPDATE tet_matters SET nextCheck=${now() + jobInterval} WHERE id=${row.id} AND revision=${row.revision}`;
+          return;
         }
         // The work host reports a turn that answers the open question, so checking less often is enough.
         const delay = idle(data) ?? (pending ? 60 * minute : null);

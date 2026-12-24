@@ -703,6 +703,17 @@ test("a work host tells a returned page from an answer in words", async () => {
   assert.deepEqual(await marks("async-answer:page:1", wrap("The page is yours again")), [undefined, true]);
   assert.deepEqual(await marks("async-answer:page:1", wrap("I have no phone here.")), [undefined, false]);
   assert.deepEqual(await marks("async-answer:tone", "The page is yours again"), [undefined, undefined]);
+  // Another turn can come between the question and its answer. Seszat links even an answer in words to the turn that asked.
+  const continued = async linked => {
+    const run = (id, ordinal, status, userMessageId, more) => ({ id, threadId, ordinal, status, userMessageId, ...more });
+    const projection = { thread: { id: threadId }, turnItems: [], visibleTurnItems: [], runtimeRequests: [], messages: [],
+      runs: [run("one", 1, "completed", "brief"), run("between", 2, "completed", "more"),
+        run("two", 3, "running", "async-answer:page:1", linked && { pageContinuationOfRunId: "one" })] };
+    const client = { threads: { getSnapshot: async () => ({ projection }), readMessageContext: async () => null }, getState: async () => ({ phase: "connected", environmentId, generation: 1 }),
+      getDescriptor: async () => ({ environmentId }), getSessionState: async () => ({ authenticated: true, scopes: ["orchestration:read"] }) };
+    return (await workResult({ ready: true, environmentId, client }, { threadId, messageId: "brief", inputsOnly: true })).continues;
+  };
+  assert.deepEqual([await continued(true), await continued(false)], ["one", "between"]);
 });
 
 // The hand-back opens a turn in the helper's thread without Tet. It must neither look like the person taking the work
@@ -712,7 +723,7 @@ test("a turn after a hand-back is judged like the one that asked for the page", 
   const report = { summary: "Two new messages.", verified: [], notVerified: [], files: [], revision: 1 };
   const request = { id: "page:1", kind: "question", dismissible: true, page: { tabId: "t", remoteBrowser: { tab: "t" }, origin: "https://shop.example", step: "password", private: true },
     questions: [{ id: "takeover", header: "Takeover", question: "Sign in", options: [{ label: "The page is yours again" }] }] };
-  async function after(last, { between, handedBack } = {}) {
+  async function after(last, { between, handedBack, linked, foreign } = {}) {
     using db = new DatabaseSync(":memory:");
     const wakes = [], runs = {};
     let now = 0, result = { runId: "one", userMessageId: "brief", asked: true, status: "waiting", request, runs: ["one"] };
@@ -738,12 +749,36 @@ test("a turn after a hand-back is judged like the one that asked for the page", 
       await check();
       wakes.length = 0;
     }
-    runs.two = { runId: "two", userMessageId: reply, asked: true, continues: between ? "between" : "one", ...last };
+    if (between) {
+      // The page can wait for a day. The card still changes as soon as the helper has it back, and an answer can go out meanwhile.
+      const read = () => db.prepare("SELECT revision, nextCheck FROM tet_matters WHERE id=?").get(id);
+      now += 24 * 60 * 60_000;
+      await matters.check(signal, true);
+      const { revision, nextCheck } = read();
+      assert.equal(nextCheck - now, 3000);
+      now += 3000;
+      await matters.check(signal, true);
+      assert.equal(read().revision, revision);
+      const waiting = result;
+      result = { runId: "two", userMessageId: reply, asked: last.asked ?? true, status: "working", continues: "one", runs: ["one", "between", "two"], inputs: [] };
+      now += 3000;
+      await matters.check(signal, true);
+      const [card] = matters.contactWork(() => true).matters;
+      assert.deepEqual([waiting.request.id, card.state, card.request], ["page:1", "working", undefined]);
+    }
+    if (foreign) {
+      runs.between = { runId: "between", userMessageId: "theirs", asked: true, status: "completed" };
+      result = { ...runs.between, status: "waiting", request, runs: ["one", "between"] };
+      await check();
+    }
+    // An older Seszat names no run, so the home takes the one before.
+    runs.two = { runId: "two", userMessageId: reply, asked: true, continues: foreign || between && !linked ? "between" : "one", ...last };
     result = { ...runs.two, inputs: [{ id: reply, at: now, answers: true, ...(handedBack !== undefined && { handedBack }) }],
-      runs: between ? ["one", "between", "two"] : ["one", "two"] };
+      runs: between || foreign ? ["one", "between", "two"] : ["one", "two"] };
     for (let i = 0; i < 4; i++) await check();
     const { intervened, runs: ledger } = JSON.parse(db.prepare("SELECT data FROM tet_matters WHERE id=?").get(id).data);
     const run = ledger.find(run => run.runId === "two");
+    if (between) assert.equal(ledger.find(run => run.runId === "between").publishedAt != null, true);
     return { wakes, intervened: !!intervened, published: run.publishedAt != null, required: run.reportRequired,
       missing: !!matters.contactWork(() => true).matters[0].missingReport };
   }
@@ -753,9 +788,15 @@ test("a turn after a hand-back is judged like the one that asked for the page", 
     assert.deepEqual([failed.intervened, failed.wakes.length], [false, 1]);
     assert.match(failed.wakes[0].text, /turn failed/);
     assert.equal((await after({ status: "completed" }, { handedBack })).missing, true);
-    const late = await after({ status: "completed", report: { ...report, revision: 2 } }, { between: true, handedBack });
-    assert.deepEqual([late.intervened, late.required, late.published], [false, true, true]);
+    for (const linked of [true, false]) {
+      const late = await after({ status: "completed", report: { ...report, revision: 2 } }, { between: true, handedBack, linked });
+      assert.deepEqual([late.intervened, late.required, late.published], [false, true, true]);
+    }
   }
+  // Another agent asked for this report in the thread, and its page came back. It is news to Tet, not an answer to the person.
+  const theirs = await after({ status: "completed", report }, { foreign: true, handedBack: true });
+  assert.deepEqual([theirs.required, theirs.published, theirs.wakes.length], [false, false, 1]);
+  assert.match(theirs.wakes[0].text, /Another agent asked/);
   // Seszat no longer asks for a report that was delivered meanwhile.
   assert.equal((await after({ status: "completed", asked: false }, { between: true, handedBack: true })).required, false);
   // Words typed in the helper's thread are the person's own.

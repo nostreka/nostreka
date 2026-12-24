@@ -46,6 +46,10 @@ function browser(features = {}, manage) {
         generation: record.generation + 1, version: record.version + 1 });
       return { meta: { record: { ...record } } };
     }
+    if (q.op === "stay") {
+      Object.assign(record, { partition: "shared", generation: record.generation + 1, version: record.version + 1 });
+      return { meta: { record: { ...record }, settings: { scope: "shared", revision: 1 } } };
+    }
     if (q.op !== "command") return { meta: {} };
     const job = { q, ...Promise.withResolvers() };
     job.finish = (bytes = image) => job.resolve({ meta: { n: q.command.n, record: { ...record } }, bytes });
@@ -573,8 +577,9 @@ test("a view from before an update ends only a private period it started itself"
   // Its own one can also have moved on by staying signed in.
   for (const stay of [false, true]) {
     await viewer.send({ type: "takeControl", private: true });
+    const { generation } = tabs[0];
     if (stay) await viewer.send({ type: "stay" });
-    assert.equal(tabs[0].private, true);
+    assert.deepEqual([tabs[0].private, tabs[0].generation], [true, generation + (stay ? 1 : 0)]);
     await release();
     assert.equal(tabs[0].controller, "executor");
   }

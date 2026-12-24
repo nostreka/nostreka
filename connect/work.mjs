@@ -269,7 +269,9 @@ export function serveWork(channel, path, grant, host) {
     // Result 3 stays compatible with homes that predate thread adoption.
     // History 1: the read-only history actions below for Tet's memory.
     if (action === "hello") return { name, environmentId, result: 3, adopt: true, prepare: true, guidanceSync: true,
-      modelRouting: routing, gitSources: typeof host.gitSources === "function", history: 1 };
+      modelRouting: routing, gitSources: typeof host.gitSources === "function", history: 1,
+      // What kind of computer this is, so the home can prefer one that stays on.
+      machine: (await client.getConfig().catch(() => null))?.environment.platform?.machine };
     if (action === "routingCatalog" && routing) {
       const config = await client.getConfig();
       if (!config.environment.capabilities.threadModelRouting) fail(426, "Model routing unavailable.");
@@ -284,6 +286,7 @@ export function serveWork(channel, path, grant, host) {
         models: routingCatalog(config),
         revision: current?.revision ?? null,
         override,
+        ...(override ? { policy: current.policy } : {}),
         ...(includeRuntime ? {
           routingSource: !current ? "default" : override ? "local" : "fleet",
           ...(current?.policy ? { policy: current.policy } : {}),

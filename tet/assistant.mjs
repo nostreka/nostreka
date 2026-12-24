@@ -767,13 +767,6 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     fail(503, "The original job has not been confirmed.");
   }
 
-  // A task runs on the work host it names, or on any that is ready.
-  function taskHost(environmentId) {
-    const host = work.list().find(row => row.ready && row.result !== false && (!environmentId || row.environmentId === environmentId));
-    if (!host) fail(503, "No work host is ready for this task.");
-    return host.environmentId;
-  }
-
   // A helper sees neither the conversation nor its own earlier runs, so each run gets what it needs from both.
   async function taskBrief(s, { brief, due, onlyNews, lookups = [] }, earlier, signal) {
     const found = new Map();
@@ -816,7 +809,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         ? answerWork(home, target, response, signal)
         : work.call(ref.environmentId, "answer", { ...target, space: s, response }, signal);
     },
-    recoverJob, taskHost, taskBrief, control,
+    recoverJob, taskHost: id => work.taskHost(id), taskBrief, control,
     startTask: (s, { environmentId, text, commandId }, signal, onReserved) =>
       call("startWork", s, { targetEnvironmentId: environmentId, text, files: [], commandId, requireResult: true, onReserved }, signal),
     // A work host known to predate matters cannot take a write. One not seen yet may still be current.
@@ -1094,6 +1087,32 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       environmentId: home.environmentId, host: home.name, currentPolicy: document?.policy ?? null,
       revision: document?.revision ?? null, hosts: catalog, pools,
       newModels,
+    };
+  }
+
+  // What an agent needs to change the policy: the document, which computers follow it and what it may contain.
+  async function modelPolicy(signal) {
+    const { document, hosts: catalog } = await fleetCatalog(signal, { includeRuntime: true });
+    const models = new Map();
+    for (const host of catalog) {
+      for (const { harness, slug, modelFamily, controls } of host.models ?? []) {
+        const id = harness + "/" + slug;
+        if (!models.has(id)) models.set(id, { harness, model: slug, family: modelFamily, hosts: [], options: {} });
+        const entry = models.get(id);
+        entry.hosts.push(host.name);
+        for (const control of controls) {
+          const values = control.type === "boolean" ? [true, false] : control.options.map(o => o.id);
+          entry.options[control.id] = [...new Set([...entry.options[control.id] ?? [], ...values])];
+        }
+      }
+    }
+    return {
+      revision: document?.revision ?? null, policy: document?.policy ?? null,
+      hosts: catalog.filter(h => h.environmentId !== home.environmentId).map(h => ({
+        name: h.name, online: h.ready, ...(h.ready && { followsPolicy: h.routingSource === "fleet" }),
+        ...(h.override && h.policy && { ownPolicy: h.policy }),
+      })),
+      models: [...models.values()],
     };
   }
 
@@ -1604,7 +1623,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     }
   }
   return {
-    kata, taskReviews, inspectModelRouting, updateModelRouting, integrations,
+    kata, taskReviews, inspectModelRouting, modelPolicy, updateModelRouting, integrations,
     memoryRevision: skills.revision,
     // Pending integration actions and recent receipts for clients. One from a Space not visible here shows only
     // that something waits.

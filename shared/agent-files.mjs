@@ -124,6 +124,8 @@ const HOME_ROUTES = new Map([
   ["/integrations/transfer", ["integrationsTransfer", ["integration", "tool", "args"]]],
   ["/spaces/list", ["agentListSpaces", ["includeArchived"]]],
   ["/spaces/edit", ["agentEditSpace", ["space", "name", "description", "archived", "moveTo"]]],
+  ["/models/read", ["agentReadModelPolicy", []]],
+  ["/models/edit", ["agentEditModelPolicy", ["expectedRevision", "policy"]]],
 ]);
 
 export function createAgentFilesBackend({

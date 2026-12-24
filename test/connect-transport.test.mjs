@@ -476,8 +476,11 @@ test("encrypted tools sync follows Tet revisions until a work host overrides the
   assert.deepEqual(local.policy.boostedFamilies, []);
   local = { ...local, revision: "manual" };
   assert.equal((await sync("google")).override, true);
-  assert.equal((await call("routingCatalog")).revision, "manual");
+  const own = await call("routingCatalog");
+  assert.equal(own.revision, "manual");
+  assert.deepEqual(own.policy, local.policy);
   await assert.rejects(sync("google", "old"), { status: 409 });
   assert.equal(local.revision, "manual");
   assert.deepEqual(await sync("google", "manual"), { revision: "google", override: false });
+  assert.equal("policy" in await call("routingCatalog"), false);
 });

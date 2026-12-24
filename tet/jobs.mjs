@@ -102,7 +102,8 @@ export function workBrief(text, messageId, files, consultation = false) {
     "When a page needs the person, for example to sign in, enter a one-time code or pass a captcha, use preview_request_takeover if you have it. " +
     "Tell them there in plain words what to do, such as signing in to the operator's site, and end your turn. Only without that tool, " +
     "ask through a pending request whose question starts with the line Takeover, followed by the same words. " +
-    "When they want to stay signed in to a site, bring them to that page the same way: the choice is there. " +
+    "When they want to stay signed in to a site, bring them to that page the same way. Only then name a control: they first choose " +
+    "“Stay signed in here” (“Zostań tu zalogowany”) above the page and sign in once it has opened again. " +
     "Never ask for credentials. Pause until they hand the page back, then check preview_status and get a fresh snapshot. " +
     "Never press a button that pays, places a paid order, starts a paid subscription or begins a trial that later charges. " +
     "This holds even with a budget, “decide for me”, a previous payment or consent given earlier or in chat. " +

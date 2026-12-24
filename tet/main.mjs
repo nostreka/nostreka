@@ -75,7 +75,7 @@ async function main(path) {
   async function call(method, spaceId, params, signal, ownerRequest = false) {
     if ([
       "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp",
-      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentListSpaces", "agentEditSpace", "placeThread", "undoGuidance", "resolveGuidanceProposal",
+      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentListSpaces", "agentEditSpace", "agentReadModelPolicy", "agentEditModelPolicy", "placeThread", "undoGuidance", "resolveGuidanceProposal",
       "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
     ].includes(method) && !ownerRequest) {
       fail(403, "Manage guidance on the local home.");
@@ -335,7 +335,7 @@ async function main(path) {
         (req, res) => {
           const rawUrl = req.url ?? "";
           if (rawUrl.startsWith("/files/") || rawUrl.startsWith("/integrations/") ||
-              rawUrl.startsWith("/spaces/") || rawUrl === "/mcp" ||
+              rawUrl.startsWith("/spaces/") || rawUrl.startsWith("/models/") || rawUrl === "/mcp" ||
               rawUrl.startsWith("/mcp?")) {
             const controller = new AbortController();
             res.on("close", () => controller.abort());

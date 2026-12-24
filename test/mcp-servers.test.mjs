@@ -33,13 +33,18 @@ test("a secret in an argument or address is noticed", () => {
   assert.ok(!exposesSecret({ type: "http", url: "https://example.org/mcp?team=x" }));
 });
 
-// An older host sends no reason and no expiry. Reading that as "no reason given" or "never signed in" would be a claim nobody made.
+// Each text is a claim. An older host, an unknown code and a hidden message must not read as "no reason given".
 test("a failed server says what the agent reported and nothing more", () => {
   const failed = { provider: "Codex", definedBy: "agent" };
-  assert.match(problemText({ ...failed, reason: "HTTP 500" }), /Reason: HTTP 500\. Check/);
-  assert.match(problemText({ ...failed, reason: "It is not shown." }), /not shown\. Check/);
-  assert.match(problemText({ ...failed, reason: null }), /Codex couldn’t start it\. It didn’t say why\./);
-  assert.doesNotMatch(problemText(failed), /[Rr]eason|say why/);
+  const hint = "Check its configuration on the selected computer.";
+  assert.equal(problemText({ ...failed, reason: { code: "http-status", value: "500" }, hasMessage: true }),
+    "Codex couldn’t start it. The server answered with HTTP 500. " + hint);
+  assert.equal(problemText({ ...failed, reason: null }), "Codex couldn’t start it. It didn’t say why. " + hint);
+  assert.equal(problemText(failed), "Codex couldn’t start it. " + hint);
+  for (const reason of [undefined, { code: "from-a-newer-engine" }, { code: "constructor" }]) {
+    assert.match(problemText({ ...failed, reason, hasMessage: true }), /Its message is hidden/);
+  }
+  assert.doesNotMatch(problemText({ ...failed, hasMessage: true }, true), /hidden/);
   const signIn = { ...failed, signIn: { threadId: "t", providerThreadId: "p" } };
   assert.match(problemText({ ...signIn, signInExpired: true }), /^The sign-in expired/);
   assert.match(problemText({ ...signIn, signInExpired: false }), /Nobody has signed in yet/);

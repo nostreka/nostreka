@@ -122,8 +122,23 @@ const userError = text => Object.assign(new Error(text), { userSafe: true });
 const failed = () => t("Couldn’t save. Check the connection and try again.",
   "Nie udało się zapisać. Sprawdź połączenie i spróbuj ponownie.");
 
-/** What a person reads about a server an agent couldn’t use. Older hosts send neither a reason nor `signInExpired`. */
-export function problemText({ provider, signIn, signInExpired, definedBy, reason }) {
+// The causes the engine recognizes, `McpStartupReasonCode` in its contracts. It sends nothing the server wrote.
+const causes = {
+  "not-found": () => t("The command or a file it needs wasn’t found.", "Nie znaleziono polecenia albo potrzebnego mu pliku."),
+  "permission-denied": () => t("Access was denied.", "Odmówiono dostępu."),
+  "not-executable": () => t("The file can’t run on this computer.", "Tego pliku nie da się uruchomić na tym komputerze."),
+  "variable-not-set": name => t(`The environment variable ${name} isn’t set.`, `Zmienna środowiskowa ${name} nie jest ustawiona.`),
+  timeout: seconds => t(`The server didn’t answer within ${seconds} s.`, `Serwer nie odpowiedział w ciągu ${seconds} s.`),
+  "connection-refused": () => t("The server refused the connection.", "Serwer odrzucił połączenie."),
+  "address-not-found": () => t("The server’s address wasn’t found.", "Nie znaleziono adresu serwera."),
+  unreachable: () => t("The server couldn’t be reached.", "Nie udało się połączyć z serwerem."),
+  "connection-closed": () => t("The server closed the connection.", "Serwer zamknął połączenie."),
+  "http-status": status => t(`The server answered with HTTP ${status}.`, `Serwer odpowiedział kodem HTTP ${status}.`),
+  "server-error": code => t(`The server answered with error ${code}.`, `Serwer odpowiedział błędem ${code}.`),
+};
+
+/** What a person reads about a server an agent couldn’t use. An older host sends no reason, `hasMessage` or `signInExpired`. */
+export function problemText({ provider, signIn, signInExpired, definedBy, reason, hasMessage }, shown = false) {
   if (signIn) {
     if (signInExpired === undefined) return t(provider + " needs a sign-in. There isn’t one yet, or it expired.",
       provider + " wymaga logowania. Jeszcze go nie było albo wygasło.");
@@ -131,18 +146,20 @@ export function problemText({ provider, signIn, signInExpired, definedBy, reason
       "Logowanie wygasło. Zaloguj się ponownie, żeby " + provider + " mógł z niego korzystać.") :
       t(provider + " needs a sign-in. Nobody has signed in yet.", provider + " wymaga logowania. Nikt się jeszcze nie zalogował.");
   }
-  const cause = reason ? t(" Reason: ", " Powód: ") + reason.replace(/\.$/, "") + "." :
-    reason === null ? t(" It didn’t say why.", " Nie podał powodu.") : "";
-  return t(provider + " couldn’t start it.", provider + " nie może go uruchomić.") + cause + " " + (definedBy === "settings" ?
+  const cause = own(causes, reason?.code)?.(reason.value) ?? (reason === null ? t("It didn’t say why.", "Nie podał powodu.") :
+    hasMessage && !shown && t("Its message is hidden, because it may contain private data.",
+      "Jego komunikat jest ukryty, bo może zawierać prywatne dane."));
+  return [t(provider + " couldn’t start it.", provider + " nie może go uruchomić."), cause, definedBy === "settings" ?
     t("Check the fields under Edit, then start a new thread.", "Sprawdź pola w edycji, a potem zacznij nowy wątek.") :
-    t("Check its configuration on the selected computer.", "Sprawdź jego konfigurację na wybranym komputerze."));
+    t("Check its configuration on the selected computer.", "Sprawdź jego konfigurację na wybranym komputerze.")].filter(Boolean).join(" ");
 }
 
 /**
  * The MCP servers one computer gives its coding agents. `call` reaches that computer's management
- * methods. `authorize(url, signal)` opens a sign-in page and resolves with the address it returns to.
+ * methods, and `methods` lists them. `authorize(url, signal)` opens a sign-in page and resolves with the address
+ * it returns to.
  */
-export function mcpServers(root, { call, authorize, openIntegrations, signal }) {
+export function mcpServers(root, { call, methods, authorize, openIntegrations, signal }) {
   const status = el("p");
   status.setAttribute("role", "status");
   const editor = el("div"), list = el("ul"), empty = el("p"), found = el("ul"), foundStatus = el("p"), others = el("ul");
@@ -159,6 +176,8 @@ export function mcpServers(root, { call, authorize, openIntegrations, signal }) 
         "Korzysta z nich tylko dany agent. Skopiuj serwer, żeby dostali go wszyscy. Nostreka nigdy nie zmienia tych plików.")),
       foundStatus, found));
   let servers = {}, providers = [], discovered = null, signingIn, latest = 0;
+  // Whole messages the person asked for, until the list is read again.
+  const messages = new Map();
 
   function say(text, error = false) {
     status.className = error ? "error" : "";
@@ -171,6 +190,7 @@ export function mcpServers(root, { call, authorize, openIntegrations, signal }) 
     if (signal.aborted || read !== latest) return;
     servers = settings.mcpServers;
     providers = rows;
+    messages.clear();
     render();
     // Reading the agents' files can wait on slow servers for their icons, so it never holds up the list.
     if (!discovered) foundStatus.textContent = t("Checking…", "Sprawdzam…");
@@ -206,10 +226,32 @@ export function mcpServers(root, { call, authorize, openIntegrations, signal }) 
   function problem(failure) {
     const { name, instanceId, signIn, definedBy } = failure;
     const key = JSON.stringify([instanceId, name, definedBy, failure.projectId]);
-    const row = el("div", "mcp-problem", el("p", "warning", problemText(failure)));
+    const row = el("div", "mcp-problem", el("p", "warning", problemText(failure, messages.has(key))));
+    if (failure.hasMessage && methods.includes("provider.mcpStartupMessage")) row.append(...wholeMessage(key, failure));
     if (signingIn?.key === key) row.append(signingIn.box);
     else if (signIn) row.append(button(t("Sign in", "Zaloguj"), () => startSignIn(key, name, signIn)));
     return row;
+  }
+
+  function wholeMessage(key, { instanceId, name, definedBy, projectId }) {
+    if (!messages.has(key)) return [button(t("Show full message", "Pokaż cały komunikat"), async () => {
+      let text;
+      try {
+        ({ message: text } = await call("provider.mcpStartupMessage", { instanceId, name, definedBy, projectId }));
+      } catch {
+        if (!signal.aborted) say(t("Couldn’t read the message. Check the connection and try again.",
+          "Nie udało się odczytać komunikatu. Sprawdź połączenie i spróbuj ponownie."), true);
+        return;
+      }
+      if (signal.aborted) return;
+      say("");
+      messages.set(key, text);
+      render();
+    }, "mcp-link")];
+    const text = messages.get(key);
+    return [button(t("Hide message", "Ukryj komunikat"), () => { messages.delete(key); render(); }, "mcp-link"),
+      el("div", "mcp-message", ...(text === null ? [t("This message is gone. Refresh the list.", "Tego komunikatu już nie ma. Odśwież listę.")] :
+        [el("small", "", t("It may contain private data.", "Może zawierać prywatne dane.")), el("pre", "", text)]))];
   }
 
   async function startSignIn(key, server, target) {

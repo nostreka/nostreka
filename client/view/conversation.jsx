@@ -59,7 +59,8 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
   const name = tet ? "Tet" : !state.threadId && !recordKind ? t("New thread", "Nowy wątek") :
     title || t("Untitled", "Bez tytułu");
   const source = { "group-chat": "ChatGPT group chat", page: "ChatGPT page", library: "ChatGPT library" }[recordKind];
-  const folder = state.projectId ? state.project : t("No folder", "Bez folderu");
+  // A computer names a folder it no longer has in English.
+  const folder = state.projectId && state.project !== "No folder" ? state.project : t("No folder", "Bez folderu");
   const subtitle = lost ? connectionText(state) : tet ? state.loading && !state.quiet ? t("Connecting…", "Łączenie…") :
     state.requests.length ? t("Waiting for you", "Czeka na Ciebie") :
     state.running ? t("Working…", "Pracuję…") : t("Available", "Dostępny") : [source || host,

@@ -1059,8 +1059,9 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   assert.deepEqual(stops, ["date", asked.id]);
 });
 
-// An ended question must start a reported write, and a missing acknowledgement must never replay it or grant approval.
-test("a card returns a lost reply once and keeps approvals separate from text", async () => {
+// An ended question must start a reported write. The home keeps no files, so a lost reply with files must come back to the
+// person once, and a missing acknowledgement must never grant approval.
+test("a card returns a lost reply with files once and keeps approvals separate from text", async () => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000);
   const spaceId = "personal", runId = "first", calls = [], responses = [], wakes = [];
@@ -1135,6 +1136,84 @@ test("a card returns a lost reply once and keeps approvals separate from text", 
   assert.equal(responses.length, 1);
   await matters.onCard({ ...approval, decision: "accept", commandId: crypto.randomUUID() }, visible, signal);
   assert.equal(responses[1].decision, "accept");
+});
+
+// Closing the question and sending the answer are two calls. Whichever acknowledgement is lost, the helper must get the
+// answer exactly once, and never after somebody went on in the thread, the person answered again or stopped the work.
+test("an answer on a card reaches the helper once when the connection drops", async () => {
+  const signal = AbortSignal.timeout(5000), spaceId = "personal", visible = () => true;
+  async function lose(at, meanwhile) {
+    using db = new DatabaseSync(":memory:");
+    const request = { id: "ask", kind: "question", dismissible: true, questions: [{ id: "address", question: "Adres" }] };
+    const brief = { id: "brief", at: 1 }, sent = [], wakes = [];
+    let now = 0, offline = false, open = true, arriving = at.startsWith("sending slowly"), result = { runId: "one", status: "waiting", userMessageId: "brief", inputs: [brief], request };
+    const drop = () => { offline = true; throw Object.assign(new Error("Connection lost."), { status: 503 }); };
+    const online = () => { if (offline) throw Object.assign(new Error("Offline."), { status: 503 }); };
+    const matters = createMatters(db, {
+      home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+      allowed: () => true, jobInSpace: () => true, recent: () => ({}), storeFiles() {},
+      startEvent: (s, event, signal, claim) => captureWake(matters, wakes, event, claim),
+      jobResult: () => { online(); return result; },
+      respondJob(_, __, { dismiss }) {
+        online();
+        assert.equal(dismiss, true);
+        if (at === "before closing" && !offline && open) { at = null; drop(); }
+        if (!open) throw Object.assign(new Error("This job request changed."), { status: 409 });
+        open = false;
+        result = { ...result, status: "completed", request: undefined };
+        if (at === "closing") { at = null; drop(); }
+      },
+      control(_, action, { text, commandId, lookup }) {
+        online();
+        // The turn that asked has ended, so there is only its question to close.
+        if (action === "stop") throw Object.assign(new Error("This job is no longer running."), { status: 409 });
+        const found = sent.find(row => row.commandId === commandId);
+        if (lookup && found && arriving) { arriving = false; return { pending: true }; }
+        if (lookup || found) return found ? { runId: "two" } : null;
+        if (at === "before sending") { at = null; drop(); }
+        sent.push({ commandId, text });
+        result = { runId: "two", status: "working", userMessageId: commandId,
+          inputs: at === "sending slowly, cut off" ? [brief] : [brief, { id: commandId, at: 2, answers: true }] };
+        if (at?.startsWith("sending")) { at = null; drop(); }
+        return { runId: "two" };
+      },
+    });
+    const card = () => matters.contactWork(visible).matters[0];
+    const check = async () => { now += 60_000; await matters.check(signal, true); };
+    const { id } = await matters.launch(spaceId, {}, { commandId: crypto.randomUUID(), title: "Pismo" }, signal,
+      () => ({ ref: { source: "seszat", threadId: "work", environmentId: "worker" }, messageId: "brief" }));
+    await check();
+    const reply = { id, spaceId, runId: "one", commandId: crypto.randomUUID(), requestId: card().request.id,
+      text: "Lipowa 8", answers: { address: "Lipowa 8" }, files: [] };
+    assert.equal((await matters.onCard(reply, visible, signal)).pending, true);
+    await check();
+    assert.equal(card().log[0].status, "unconfirmed");
+    offline = false;
+    await meanwhile?.({ matters, card, id, db, turn: next => { result = { ...result, ...next }; } });
+    await check();
+    await check();
+    assert.deepEqual(wakes, []);
+    return { sent: sent.map(row => row.text), status: card().log[0].status, receipt: await matters.onCard(reply, visible, signal),
+      stored: db.prepare("SELECT data FROM tet_matters").get().data.includes("Adres") };
+  }
+  for (const at of ["before closing", "closing", "before sending", "sending", "sending slowly", "sending slowly, cut off"]) {
+    const { sent, status, receipt, stored } = await lose(at);
+    assert.deepEqual([at, sent, status, receipt.accepted, stored], [at, ["Revision 2.\nAdres: Lipowa 8"], "delivered", true, false]);
+  }
+  // The person writes to the turn that asked, or another agent starts a new one. Its message is no input of the person.
+  for (const next of [{ inputs: [{ id: "brief", at: 1 }, { id: "async-answer:ask", at: 2, answers: true }] }, { runId: "agent", status: "working" }]) {
+    const { sent, status } = await lose("closing", ({ turn }) => turn(next));
+    assert.deepEqual([sent, status], [[], "returned"]);
+  }
+  // The version before gives the answer up but leaves its message behind.
+  const downgraded = await lose("closing", ({ db }) => db.exec("UPDATE tet_matters SET data=json_set(data,'$.changes[0].returned',json('true'))"));
+  assert.deepEqual([downgraded.sent, downgraded.status], [[], "returned"]);
+  const again = await lose("before closing", ({ matters, card, id }) => matters.onCard({ id, spaceId, runId: "one", commandId: crypto.randomUUID(),
+    requestId: card().request.id, text: "Lipowa 9", answers: { address: "Lipowa 9" }, files: [] }, visible, signal));
+  assert.deepEqual([again.sent, again.status], [["Revision 3.\nAdres: Lipowa 9"], "returned"]);
+  const stopped = await lose("before closing", ({ matters, id }) =>
+    matters.onCard({ id, spaceId, stop: true, commandId: crypto.randomUUID() }, visible, signal));
+  assert.deepEqual([stopped.sent, stopped.status], [[], "returned"]);
 });
 
 // A shorter history on an upgraded home must not invalidate a reply or publish the same answer twice.

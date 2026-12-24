@@ -123,8 +123,8 @@ function browser(vault, steps = {}) {
     const own = scope === "owner" ? {} : { environment: "work", thread: "thread", run: "active" };
     const execution = scope === "owner" ? undefined : (await call({ op: "run", ...own })).generation;
     return { call, info, close,
-      command: (op, tab = "one", generation = tabs.get(tab).generation) =>
-        call({ op: "command", ...own, execution, worker: "boot", tab, generation, command: { op } }),
+      command: (op, tab = "one", generation = tabs.get(tab).generation, more = {}) =>
+        call({ op: "command", ...own, execution, worker: "boot", tab, generation, command: { op, ...more } }),
       vault: (action, key) => call({ op: "onepassword", action, key }) };
   }
   return { attach, calls, tabs, replies, fills: () => calls.filter(q => q.op === "fill") };
@@ -378,6 +378,31 @@ test("a site gets one attempt: across tabs, restarts and a refusal", async t => 
   assert.equal(await attempt(), "earlier");
   t.mock.timers.setTime(Date.now() + 1);
   assert.equal(await attempt(), "unsure");
+});
+
+// Seszat sends `inspect` for these as well, but the agent sees `errors` only in a snapshot.
+test("a status, scroll or wait can start the one attempt, and the next snapshot says how it ended", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const world = await account(t), vault = world.open(), page = form("https://shop.example");
+  await vault.manage({ action: "connect", key: world.key });
+  world.seen.length = 0;
+  const { attach, tabs, fills } = browser(vault, { fill: () => ({ refused: "disabled" }) });
+  const agent = await attach(t, "executor");
+  for (const tab of tabs.values()) tab.form = page;
+  const reads = [{ includeDownloads: true }, {}, { wanted: "Welcome" }];
+  const poll = async tab => { for (const more of reads) assert.equal((await agent.command("inspect", tab, 1, more)).signIn, undefined); };
+  await poll("one");
+  assert.match(said(await agent.command("snapshot")).join(), /^The browser couldn't finish signing in to shop\.example.* Ask the owner to take over/);
+  for (const passed of [0, minute, 28 * minute]) {
+    t.mock.timers.setTime(Date.now() + passed);
+    await poll("one");
+    await poll("two");
+  }
+  assert.match(said(await agent.command("snapshot")).join(), /a moment ago\. Reload the page/);
+  assert.deepEqual([fills().length, world.seen.length], [1, 2]);
+  t.mock.timers.setTime(Date.now() + minute);
+  await poll("two");
+  assert.deepEqual([fills().length, world.seen.length], [2, 4]);
 });
 
 test("the list is read again for a missing site at most once an hour", async t => {

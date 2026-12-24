@@ -110,3 +110,27 @@ diff --git a/src/zen/tests/split_view/browser.toml b/src/zen/tests/split_view/br
  
  ["browser_split_browser_duplication.js"]
  
+diff --git a/src/zen/tests/tabs/browser_scroll_to_selected_tab.js b/src/zen/tests/tabs/browser_scroll_to_selected_tab.js
+--- a/src/zen/tests/tabs/browser_scroll_to_selected_tab.js
++++ b/src/zen/tests/tabs/browser_scroll_to_selected_tab.js
+@@ -133,6 +133,10 @@ add_task(async function test_never_offered_for_an_essential() {
+     () => selectedIsVisible(),
+     "The selected tab settles into view"
+   );
++  // The pill is only offered for a tab its observer has seen in view.
++  await new Promise(resolve =>
++    requestAnimationFrame(() => requestAnimationFrame(resolve))
++  );
+ 
+   scrollbox.scrollbox.scrollTop = scrollbox.scrollbox.scrollTopMax;
+   await TestUtils.waitForCondition(() => !pill.hidden, "The pill is showing");
+@@ -302,7 +306,8 @@ add_task(async function test_no_blink_when_revealing_a_tab_from_a_folder() {
+   }
+ 
+   // The pill still works for this tab once it has been in view.
+-  scrollbox.ensureElementIsVisible(gBrowser.visibleTabs.at(-1), true);
++  // Nostreka's rows below the tabs leave part of it in view at the last tab.
++  scrollbox.scrollbox.scrollTop = scrollbox.scrollbox.scrollTopMax;
+   await TestUtils.waitForCondition(
+     () => !pill.hidden,
+     "Scrolling away from it afterwards still offers the pill"

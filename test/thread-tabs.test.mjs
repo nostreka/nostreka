@@ -1478,6 +1478,24 @@ test("closeThreadTab removes only the local child", async () => {
   assert.equal(removed.length, 0);
 });
 
+// A page in its own tab has a list of allowed actions. A button missing there fails on the desktop only, as Kept sign-ins did.
+test("every button of a page works in its own tab", async () => {
+  const read = path => readFileSync(new URL("../" + path, import.meta.url), "utf8");
+  const opened = [], win = {}, view = { threadTab: { kind: "preview" } };
+  const handle = runInNewContext("(" + read("overlay/src/zen/urlbar/Nostreka.sys.mjs").match(/^async function handle\([\s\S]*?^}/m)[0] + ")", {
+    ownerOf: () => ({}), panels: new WeakMap(), threadTabDescriptor: view => view.threadTab, broker: async () => {},
+    openSettings: (_, section) => opened.push(section),
+  });
+  const methods = new Set(Array.from(read("client/view/thread-media.jsx").matchAll(/\brequest\("(\w+)"/g), match => match[1]));
+  assert.ok(methods.has("openIntegrationSettings"));
+  for (const method of methods) {
+    // Most of them need the browser. Only a refusal by the list counts here.
+    const error = await handle({ win, view }, method, {}, () => true).then(() => null, error => error);
+    assert.notEqual(error?.message, "Read-only thread tab", method);
+  }
+  assert.deepEqual(opened, ["integrations-signins"]);
+});
+
 // A link to a child message must retain its target after the parent settles and has no visible tabs.
 test("child links resolve through the host's parent even without a tab list", async t => {
   const parent = { id: "parent", settledAt: "2026-01-01T00:00:00Z" };

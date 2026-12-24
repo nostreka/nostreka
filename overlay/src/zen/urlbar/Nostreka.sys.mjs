@@ -1471,7 +1471,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
         break;
       case "threadMediaOpen": case "threadMediaSend": case "threadMediaRead":
       case "threadMediaControl": case "threadMediaClose": case "threadSessionClose": case "threadSessionReopen": case "remoteSignIn":
-      case "threadTabOpened":
+      case "threadTabOpened": case "openIntegrationSettings":
         if (!["preview", "device"].includes(view.threadTab.kind)) throw new Error("Inactive media");
         break;
       default: throw new Error("Read-only thread tab");

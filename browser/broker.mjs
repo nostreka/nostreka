@@ -7,6 +7,8 @@ const refused = reason => ({ meta: { refused: reason } });
 const name = value => typeof value === "string" && value.length > 0 && value.length <= 512;
 // Seszat gives up on a read after 15 seconds.
 const patience = 12000;
+// What a click or another action needs by itself. It is never sent if its answer would come too late.
+const answerTime = 3000;
 
 // Resolves to undefined if the promise takes longer than until `end`.
 async function within(promise, end) {
@@ -26,7 +28,7 @@ export function browserBroker(worker, manage, onePassword) {
   function changed() {
     for (const sessions of peers.values()) for (const session of sessions) if (session.owner && session.ready) session.notify();
   }
-  // A takeover, another run or a lost connection ends a sign-in at once.
+  // A takeover, another run or a lost connection ends a sign-in at once, and so does closing the tab.
   function endSignIns() {
     for (const attempt of signIns.values()) if (!attempt.current()) attempt.stop.abort();
   }
@@ -52,9 +54,9 @@ export function browserBroker(worker, manage, onePassword) {
       stop.abort();
       const last = notes.get(tab);
       // The reason of the last attempt says more than that there was one.
-      if (kind === "earlier" && last?.host === host) kind = undefined;
+      if (kind === "earlier" && last?.host === host && last.kind !== "done") kind = undefined;
       if (kind) attempt.entry = note(kind, host);
-      if (kind && attempt.host) notes.set(tab, { host, entry: attempt.entry, until: Date.now() + 60000 });
+      if (kind && attempt.host) notes.set(tab, { host, kind, entry: attempt.entry, until: Date.now() + 60000 });
       if (attempt.typed) changed();
       return true;
     });
@@ -71,17 +73,19 @@ export function browserBroker(worker, manage, onePassword) {
         bytes: command.op === "snapshot" ? bytes : undefined };
     }
     let attempt = signIns.get(tab);
-    if (attempt && !await within(attempt.done, end)) return unfinished(attempt);
+    if (attempt && !await within(attempt.done, read ? end : end - answerTime)) return unfinished(attempt);
     if (attempt && !current()) return refused("revoked");
-    let reply = await worker.call(request);
+    let reply = await (attempt && read ? within(worker.call(request), end) : worker.call(request));
+    if (!reply) return unfinished(attempt);
     const { signIn: form } = reply.meta;
     delete reply.meta.signIn;
     if (!read || !onePassword || reply.meta.refused) return reply;
-    if (Date.now() >= notes.get(tab)?.until) notes.delete(tab);
-    attempt = signIns.get(tab) ?? (URL.canParse(form?.origin) && current() ? startSignIn(request, form, reply, current) : null);
+    for (const [old, { until }] of notes) if (Date.now() >= until) notes.delete(old);
+    attempt = signIns.get(tab) ?? (URL.canParse(form?.origin) && current() ? startSignIn(request, form, { ...reply, meta: { ...reply.meta } }, current) : null);
     if (attempt) {
       const again = await within(attempt.done, end) &&
-        (attempt.typed ? await within(worker.call({ ...request, ref: undefined }), end) : reply);
+        (attempt.typed || attempt.stop.signal.reason === "closed" ?
+          await within(worker.call({ ...request, ref: undefined }), end) : reply);
       if (!again) return unfinished(attempt);
       reply = again;
       delete reply.meta.signIn;
@@ -273,6 +277,7 @@ export function browserBroker(worker, manage, onePassword) {
       }
       if (meta.closed) {
         generations.delete(tab);
+        signIns.get(tab)?.stop.abort("closed");
         notes.delete(tab);
       }
       // The page opened a tab. Every device of the owner looks for it now.

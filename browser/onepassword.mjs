@@ -44,21 +44,26 @@ function requestLog(file) {
     const until = Math.max(pausedUntil, times.length < limit ? 0 : times.at(-limit) + day);
     return { used: times.length, until: until > Date.now() ? until : 0 };
   }
+  function add() {
+    const { times, pausedUntil } = read();
+    try { write(file, { times: [...times, Date.now()], pausedUntil }); } catch { return false; }
+    return true;
+  }
   return {
     state,
+    add,
     // Returns true once the request is on disk. A failed write refuses it.
-    take() {
-      if (state().until) return false;
-      const { times, pausedUntil } = read();
-      try { write(file, { times: [...times, Date.now()], pausedUntil }); } catch { return false; }
-      return true;
-    },
+    take: () => !state().until && add(),
     // `headers` are Retry-After and RateLimit-Reset: seconds, a Unix time or a date.
+    // A server that wants more than a day says so again after one request.
     pause(headers) {
       const now = Date.now();
-      const times = headers.map(value => /^\d+$/.test(value) ? (value > 1e9 ? 0 : now) + value * 1000 : Date.parse(value));
+      const times = headers.map(value => {
+        const number = value?.trim() ? Number(value) : NaN;
+        return Number.isNaN(number) ? Date.parse(value) : (number > 1e9 ? 0 : now) + number * 1000;
+      });
       const named = Math.max(...times.filter(time => time > now));
-      const until = Number.isFinite(named) ? Math.min(named, now + 31 * day) : now + day;
+      const until = Number.isFinite(named) ? Math.min(named, now + day) : now + day;
       const { times: sent, pausedUntil } = read();
       // On a full disk take() refuses as well.
       try { write(file, { times: sent, pausedUntil: Math.max(pausedUntil, until) }); } catch {}
@@ -82,7 +87,7 @@ const fits = (login, form) => fit(login, form.target, form.targetSite) && fit(lo
 const takeOver = "Ask the owner to take over this tab and sign in.";
 const sentences = {
   done: host => `Signed in to ${host} with the login from 1Password.`,
-  refused: host => `${host} refused the login from 1Password. ${takeOver} The login in 1Password may need an update.`,
+  refused: host => `The login from 1Password for ${host} was refused. ${takeOver} The login in 1Password may need an update.`,
   check: host => `${host} wants a code or a check that the login from 1Password can't answer. ${takeOver}`,
   several: host => `Several logins in 1Password fit ${host}, so none was used. ${takeOver}`,
   limit: host => `The browser reached its request limit for 1Password and can't sign in to ${host}. ${takeOver}`,
@@ -126,6 +131,7 @@ export function onePassword(home, sdk = "@1password/sdk") {
       signal?.addEventListener("abort", cancel, { once: true });
       thread.on("message", message => {
         if (message.paused) log.pause(message.paused);
+        else if (message.repeated) log.add();
         else if (message.request) { if (!ended) thread.postMessage(log.take()); }
         else finish(message);
       });
@@ -165,14 +171,14 @@ export function onePassword(home, sdk = "@1password/sdk") {
     if (change !== changes) return status();
     if (problem) return { ...status(), problem };
     const now = Date.now();
-    const next = { key, vaults, logins, readAt: now, triedAt: now, problem: null, marks: {} };
+    const next = { key, vaults, logins, readAt: now, triedAt: now, problem: null, marks: {}, refused: {} };
     write(file, next);
     saved = next;
     return status();
   }
   async function refresh() {
     if (saved && await readList()) {
-      saved.marks = {};
+      Object.assign(saved, { marks: {}, refused: {} });
       write(file, saved);
     }
     return status();
@@ -186,15 +192,12 @@ export function onePassword(home, sdk = "@1password/sdk") {
     return status();
   }
 
-  // One attempt per origin. The mark is on disk before anything else happens.
-  function claim(origin, claimed) {
-    const mark = saved.marks[origin];
-    if (busy.has(origin) || mark && Date.now() - mark.at < (mark.refused ? day : 30 * minute)) return false;
-    for (const [old, { at }] of Object.entries(saved.marks)) if (Date.now() - at >= day) delete saved.marks[old];
-    saved.marks[origin] = { at: Date.now() };
+  // One attempt per origin in half an hour. The mark is on disk before anything else happens.
+  function claim(origin) {
+    for (const [old, at] of Object.entries(saved.marks)) if (Date.now() - at >= 30 * minute) delete saved.marks[old];
+    if (saved.marks[origin]) return false;
+    saved.marks[origin] = Date.now();
     write(file, saved);
-    busy.add(origin);
-    claimed.add(origin);
     return true;
   }
 
@@ -215,8 +218,12 @@ export function onePassword(home, sdk = "@1password/sdk") {
     if (!login) return;
     if (other) return "several";
     if (log.state().until) return "limit";
-    const claimed = new Set();
-    if (!claim(form.origin, claimed)) return "earlier";
+    // A login has one password for all its sites. Once refused, it rests everywhere.
+    const id = `${login.vault}/${login.id}`;
+    if (Date.now() - state.refused[id] < day) return "refused";
+    if (busy.has(id) || !claim(form.origin)) return "earlier";
+    const claimed = new Set([form.origin]);
+    busy.add(id);
     try {
       started();
       const { problem, values } = await ask(state.key, login, signal);
@@ -229,14 +236,15 @@ export function onePassword(home, sdk = "@1password/sdk") {
       const sent = new Set();
       for (let round = 0; ; round++) {
         if (sent.has("password") && form.fields.includes("password")) {
-          for (const origin of claimed) state.marks[origin] = { at: Date.now(), refused: true };
+          state.refused[id] = Date.now();
           write(file, state);
           return "refused";
         }
         const { fields, origin, target } = form;
         if (round === 3 || !fields.length || !fits(login, form) ||
             !fields.every(field => values[field] && (field === "username" || !sent.has(field)))) return "check";
-        if (!claimed.has(origin) && !claim(origin, claimed)) return "earlier";
+        if (!claimed.has(origin) && !claim(origin)) return "earlier";
+        claimed.add(origin);
         if (left() < fillTime) return "unsure";
         for (const field of fields) sent.add(field);
         const { filled, signIn } = await fill({ origin, target,
@@ -246,7 +254,7 @@ export function onePassword(home, sdk = "@1password/sdk") {
         if (!signIn) return sent.has("password") ? "done" : "check";
         form = signIn;
       }
-    } finally { for (const origin of claimed) busy.delete(origin); }
+    } finally { busy.delete(id); }
   }
 
   return {

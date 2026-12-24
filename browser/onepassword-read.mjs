@@ -6,29 +6,39 @@ import { parentPort, workerData } from "node:worker_threads";
 
 const { key, login, sdk } = workerData;
 const send = globalThis.fetch, asking = [];
-let limited = false, offline = false, denied = false;
+// Nothing leaves this thread any more once `ended` is set.
+let ended = false, limited = false, offline = false, denied = false;
 parentPort.on("message", allowed => asking.shift()(allowed));
 
+// After a 421 Node's fetch has already sent the request again by itself.
+function repeated() {
+  ended = offline = true;
+  parentPort.postMessage({ repeated: true });
+}
+
 globalThis.fetch = async (input, init) => {
-  // The library may retry after a 429. Nothing leaves this thread any more.
-  if (!limited) {
+  // The library may retry after a 429 or a 421.
+  if (!ended) {
     const allowed = await new Promise(resolve => {
       asking.push(resolve);
       parentPort.postMessage({ request: true });
     });
-    if (!allowed) limited = true;
+    if (!allowed) ended = limited = true;
   }
-  if (limited) throw new TypeError("Request limit reached.");
+  if (ended) throw new TypeError("No more requests.");
   let response;
   try {
     // A followed redirect would be a request that nobody counted.
     response = await send(input, { ...init, redirect: "error" });
   } catch (error) {
     offline = true;
+    // The repeated request has no body left to send, so fetch fails instead of returning the 421.
+    if (error.cause?.code === "UND_ERR_REQ_CONTENT_LENGTH_MISMATCH") repeated();
     throw error;
   }
+  if (response.status === 421) repeated();
   if (response.status === 429) {
-    limited = true;
+    ended = limited = true;
     parentPort.postMessage({ paused: ["retry-after", "ratelimit-reset"].map(name => response.headers.get(name)) });
   }
   denied ||= [401, 403].includes(response.status);

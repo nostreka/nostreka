@@ -25,7 +25,7 @@ const library = `export async function createClient({ auth }) {
     let error;
     for (let tries = 0; tries < 5; tries++) {
       try {
-        const response = await fetch(new Request(auth + path, { method: "POST", body: "{}" }));
+        const response = await fetch(new Request(auth + path, path === "/start" ? { method: "POST", body: "{}" } : {}));
         if (response.ok) return await response.json();
         error = new Error("${secret} " + response.status);
         if (response.status === 401) break;
@@ -83,7 +83,7 @@ const form = (origin, fields = ["username", "password"], target = origin) => {
 
 // The real broker with a page that answers `fill` from a script: the next form, null for none, or a refusal.
 function browser(vault, steps = {}) {
-  const tabs = new Map(["one", "two"].map(tab => [tab, { tab, environment: "work", thread: "thread", peer: "agent", version: 1,
+  const tabs = new Map(["one", "two", "three"].map(tab => [tab, { tab, environment: "work", thread: "thread", peer: "agent", version: 1,
     generation: 1, partition: "shared", controller: "executor", owner: null, private: false, form: null }]));
   const calls = [], worker = { id: "boot", hello: { settings: { scope: "shared", revision: 0 }, fill: true }, close() {}, async call(q) {
     calls.push(q);
@@ -93,7 +93,9 @@ function browser(vault, steps = {}) {
       Object.assign(page, { controller: q.controller, owner: q.as.peer, generation: page.generation + 1 });
       return { meta: { record: record() } };
     }
+    if (q.op === "close") return { meta: { closed: tabs.delete(q.tab), tab: q.tab } };
     if (q.op !== "fill" && q.op !== "command") return { meta: {} };
+    if (!page) return { meta: { refused: "expired" } };
     if (q.generation !== page.generation) return { meta: { refused: "controller" } };
     if (q.op === "fill") {
       const next = await steps.fill?.(q, page) ?? null;
@@ -101,6 +103,7 @@ function browser(vault, steps = {}) {
       page.form = next;
       return { meta: { filled: true, ...(next && { signIn: next }) } };
     }
+    await steps.command?.(q);
     const read = ["inspect", "snapshot"].includes(q.command.op);
     return { meta: { record: record(), url: page.url, ...(read && q.as.role === "executor" && page.form && { signIn: page.form }) },
       bytes: q.command.op === "snapshot" ? Buffer.from("png") : undefined };
@@ -227,7 +230,8 @@ test("nothing gets past 500 requests in 24 hours: not a loop, a restart, several
 test("a 429 stops the library's own retries and every later request until the named time", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Math.floor(Date.now() / 1000) * 1000 });
   for (const [headers, wait] of [[{ "Retry-After": "7200" }, 2 * hour], [{ "RateLimit-Reset": "90" }, 90_000], [{}, day],
-    [{ "Retry-After": new Date(Date.now() + 3 * hour).toUTCString() }, 3 * hour], [{ "Retry-After": "0" }, day]]) {
+    [{ "Retry-After": new Date(Date.now() + 3 * hour).toUTCString() }, 3 * hour], [{ "Retry-After": "0" }, day],
+    [{ "Retry-After": "7200.5" }, 7_200_500], [{ "Retry-After": "+7200" }, 2 * hour], [{ "Retry-After": "9999999" }, day]]) {
     const world = await account(t);
     await world.open().manage({ action: "connect", key: world.key });
     world.answer = path => path === "/vaults" ? [429, headers] : [200, {}];
@@ -237,6 +241,16 @@ test("a 429 stops the library's own retries and every later request until the na
     }
     assert.equal(world.seen.length, 5);
     assert.equal(world.recorded(), 5);
+  }
+});
+
+test("a request that fetch repeats by itself after a 421 counts twice and ends the read", async t => {
+  // The first request has a body and the second one doesn't. fetch reports them differently.
+  for (const [path, sent] of [["/start", 2], ["/vaults", 3]]) {
+    const world = await account(t);
+    world.answer = asked => [asked === path ? 421 : 200, {}];
+    assert.equal((await world.open().manage({ action: "connect", key: world.key })).problem, "offline");
+    assert.deepEqual([world.seen.length, world.recorded()], [sent, sent]);
   }
 });
 
@@ -299,12 +313,12 @@ test("only the one login whose addresses fit both the page and the form's target
     login("exact2", website("https://two.example")), login("domain", website("https://my.two.example")), login("http", website("http://plain.example"))];
   const world = await account(t, items), vault = world.open();
   await vault.manage({ action: "connect", key: world.key });
-  await Promise.all(cases.map(async ([page, id, kind]) => {
+  for (const [page, id, kind] of cases) {
     const from = world.seen.length;
     const result = await vault.signIn(page, { signal: new AbortController().signal, started() {}, fill: async () => ({ filled: true }) });
     assert.equal(result, kind, page.origin);
     if (id) assert.ok(world.seen.slice(from).some(({ path }) => path === `/vaults/v/${id}`), page.origin);
-  }));
+  }
   assert.equal(world.seen.filter(({ path }) => path.split("/").length === 4).length, 4);
 });
 
@@ -333,6 +347,10 @@ test("an agent's read signs the page in over several steps and never shows how",
   assert.doesNotMatch(readFileSync(world.file, "utf8"), new RegExp([secret, user, code].join("|")));
   // Seszat shows the entry only in some reads, so all of them carry it for a minute.
   assert.deepEqual(said(await agent.command("inspect")), said(meta));
+  // But never beside a form that is back.
+  page.form = form("https://www.shop.example", ["username"]);
+  assert.match(said(await agent.command("inspect")).join(), /a moment ago\. Reload the page/);
+  page.form = null;
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() + minute });
   assert.deepEqual(said(await agent.command("inspect")), []);
 });
@@ -351,7 +369,7 @@ test("a site gets one attempt: across tabs, restarts and a refusal", async t => 
   };
   let { agent, fills, vault } = await start();
   const both = await Promise.all([agent.command("snapshot", "one"), agent.command("inspect", "two")]);
-  assert.match(said(both[0]).join(), /^shop\.example refused the login from 1Password\. Ask the owner/);
+  assert.match(said(both[0]).join(), /^The login from 1Password for shop\.example was refused\. Ask the owner/);
   assert.match(said(both[1]).join(), /a moment ago\. Reload the page/);
   assert.equal(fills().length, 1);
   assert.equal(world.seen.length, 2);
@@ -360,7 +378,7 @@ test("a site gets one attempt: across tabs, restarts and a refusal", async t => 
 
   ({ agent, fills, vault } = await start());
   t.mock.timers.setTime(Date.now() + 23 * hour);
-  assert.match(said(await agent.command("snapshot")).join(), /a moment ago/);
+  assert.match(said(await agent.command("snapshot")).join(), /was refused/);
   assert.equal(fills().length, 0);
   await vault.manage({ action: "refresh" });
   world.answer = null;
@@ -378,6 +396,27 @@ test("a site gets one attempt: across tabs, restarts and a refusal", async t => 
   assert.equal(await attempt(), "earlier");
   t.mock.timers.setTime(Date.now() + 1);
   assert.equal(await attempt(), "unsure");
+});
+
+test("a refused password goes out once, not once per subdomain", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const world = await account(t);
+  await world.open().manage({ action: "connect", key: world.key });
+  const vault = world.open(), { attach, tabs, fills } = browser(vault, { fill: (q, page) => page.form });
+  const agent = await attach(t, "executor");
+  const visit = (host, tab = "one") => { tabs.get(tab).form = form(`https://${host}.example`); return agent.command("inspect", tab); };
+  const both = await Promise.all([visit("shop"), visit("www.shop", "two")]);
+  assert.match(said(both[1]).join(), /a moment ago/);
+  assert.match(said(await visit("login.shop")).join(), /^The login from 1Password for login\.shop\.example was refused\./);
+  t.mock.timers.setTime(Date.now() + day - 1);
+  await visit("m.shop");
+  assert.equal(fills().length, 1);
+  t.mock.timers.setTime(Date.now() + 1);
+  await visit("m.shop");
+  assert.equal(fills().length, 2);
+  await vault.manage({ action: "refresh" });
+  await visit("m.shop");
+  assert.equal(fills().length, 3);
 });
 
 // Seszat sends `inspect` for these as well, but the agent sees `errors` only in a snapshot.
@@ -498,7 +537,34 @@ test("no command of an agent waits longer than 12 seconds, and the owner never w
   assert.match(said(await agent.command("inspect", "two")).join(), /^The browser couldn't finish signing in to shop\.example/);
 });
 
-test("a takeover, another run and a lost connection end the attempt", async t => {
+test("a command that waited still answers in time or is never sent", async t => {
+  const gate = Promise.withResolvers(), vault = slow();
+  let held = false;
+  const { attach, tabs, calls } = browser(vault, { command: () => held && gate.promise });
+  const agent = await attach(t, "executor");
+  tabs.get("one").form = form("https://shop.example");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const first = agent.command("inspect");
+  await until(() => vault.attempts.length);
+  const second = agent.command("inspect");
+  const point = agent.command("point");
+  await settle();
+  // Seszat would have given up before a click this late came back.
+  t.mock.timers.tick(9000);
+  await settle();
+  held = true;
+  vault.attempts[0].resolve("silent");
+  await settle();
+  assert.equal(calls.some(q => q.command?.op === "point"), false);
+  assert.equal((await point).refused, "busy");
+  t.mock.timers.tick(12000);
+  await settle();
+  assert.match(said(await first).join(), /^The browser couldn't get the login/);
+  assert.deepEqual(said(await second),
+    ["The browser is signing in to shop.example with the login from 1Password. Read the page again in a moment."]);
+});
+
+test("a takeover, a closed tab, another run and a lost connection end the attempt", async t => {
   const vault = slow(), { attach, tabs } = browser(vault);
   const owner = await attach(t, "owner");
   for (const page of tabs.values()) page.form = form("https://shop.example");
@@ -510,16 +576,21 @@ test("a takeover, another run and a lost connection end the attempt", async t =>
   // Without a sign-in the worker itself answers a stale command, as before.
   assert.deepEqual(await agent.command("point", "one", 1), { refused: "controller" });
   assert.equal(vault.attempts[0].signal.aborted, true);
-  const replaced = agent.command("inspect", "two");
+  const closed = agent.command("inspect", "three");
   await until(() => vault.attempts.length === 2);
-  await agent.call({ op: "run", environment: "work", thread: "thread", run: "next" });
+  await owner.call({ op: "close", worker: "boot", tab: "three", generation: 1 });
   assert.equal(vault.attempts[1].signal.aborted, true);
+  assert.deepEqual(await closed, { refused: "expired" });
+  const replaced = agent.command("inspect", "two");
+  await until(() => vault.attempts.length === 3);
+  await agent.call({ op: "run", environment: "work", thread: "thread", run: "next" });
+  assert.equal(vault.attempts[2].signal.aborted, true);
   assert.deepEqual(await replaced, { refused: "revoked" });
   agent = await attach(t, "executor");
   const lost = assert.rejects(agent.command("inspect", "two"));
-  await until(() => vault.attempts.length === 3);
+  await until(() => vault.attempts.length === 4);
   agent.close();
-  assert.equal(vault.attempts[2].signal.aborted, true);
+  assert.equal(vault.attempts[3].signal.aborted, true);
   await lost;
 });
 

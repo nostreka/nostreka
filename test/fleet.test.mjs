@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
 
@@ -71,6 +74,84 @@ test("web keeps the remembered session until its own Connect instance confirms r
   deny(401, "test");
   await assert.rejects(resume(), { code: "revoked" });
   assert.equal(saved, null);
+});
+
+// CONNECT_SRC=/path/to/connect node --test --test-name-pattern="terminal-created" test/fleet.test.mjs
+test("a terminal-created Fleet keeps its owner and host when the terminal is offline", {
+  skip: !process.env.CONNECT_SRC || process.platform !== "linux",
+}, async t => {
+  const { start } = await import(pathToFileURL(join(process.env.CONNECT_SRC, "test/server.mjs")));
+  const srv = await start(t);
+  const identify = async id => {
+    const response = await fetch(srv.origin + "/v1/identify", { method: "POST", body: JSON.stringify({ id }),
+      headers: { Origin: srv.origin, Authorization: "Bearer " + srv.token(), "Content-Type": "application/json" } });
+    assert.ok(response.ok, "identify " + response.status);
+  };
+  const home = mkdtempSync(join(tmpdir(), "fleet-terminal-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  // The manager needs a private TTY. Never include its transcript in failure output.
+  const terminal = spawn("script", ["-qec", '"$NODE" "$MANAGE" --origin "$ORIGIN"', "/dev/null"], {
+    cwd: home, signal: AbortSignal.timeout(30_000),
+    env: { HOME: home, NOSTREKA_HOME: join(home, "host"), PATH: process.env.PATH, NODE: process.execPath,
+      MANAGE: fileURLToPath(new URL("../connect/manage.mjs", import.meta.url)), ORIGIN: srv.origin },
+  });
+  const done = once(terminal, "exit").then(([code]) => code, () => null);
+  t.after(async () => {
+    if (terminal.exitCode === null && terminal.signalCode === null) terminal.kill();
+    await done;
+  });
+  const output = terminal.stdout.setEncoding("utf8")[Symbol.asyncIterator]();
+  let buffer = "";
+  async function expect(pattern, answer) {
+    while (!pattern.test(buffer)) {
+      const chunk = await output.next();
+      assert.ok(!chunk.done, "Terminal exited before " + pattern);
+      buffer += chunk.value;
+    }
+    const match = buffer.match(pattern);
+    buffer = buffer.slice(match.index + match[0].length);
+    if (answer !== undefined) terminal.stdin.write(answer + "\n");
+    return match[1];
+  }
+  const owner = await expect(/sign-in\?manage#([\w-]{43})/);
+  await identify(owner);
+  await expect(/first manager without sync.*yes\/no/, "yes");
+  const managerPassword = randomBytes(32).toString("base64url");
+  await expect(/New manager passphrase.*: /, managerPassword);
+  await expect(/Repeat passphrase: /, managerPassword);
+  const host = await Connect.begin(srv.origin, "Host", undefined, { operator: true, services: ["host", "tools"] });
+  await identify(host.id);
+  await expect(/Host ID: /, host.id);
+  await expect(/Private host name: /, "Studio");
+  await expect(/Trust this host.*yes\/no/, "yes");
+  await expect(/Host ID: /, "");
+  await expect(/Seal this list.*yes\/no/, "yes");
+  const phrase = randomBytes(32).toString("base64url");
+  await expect(/Fleet passphrase.*: /, phrase);
+  await expect(/Repeat passphrase: /, phrase);
+  assert.equal(await done, 0);
+
+  const desktop = await Connect.begin(srv.origin, "Laptop");
+  await identify(desktop.id);
+  const fleet = await desktop.unlockFleet(phrase, undefined, { installed: true });
+  assert.equal(fleet.owner, owner);
+  assert.deepEqual(fleet.hosts.map(h => [h.id, h.name]), [[host.id, "Studio"]]);
+  const routes = await desktop.routes(await desktop.allowFleet({ recipient: desktop.id }));
+  const manage = routes.find(r => r.service === "manage");
+  assert.ok(manage && manage.host === host.id && manage.device === desktop.id);
+  desktop.lock();
+
+  const web = await Connect.begin(srv.origin, "Web");
+  await identify(web.id);
+  await web.unlockFleet(phrase);
+  const session = await web.approvedWebRoutes(await web.allowFleet({ recipient: web.id, web: true }));
+  const admin = session.find(r => r.service === "manage");
+  assert.ok(admin?.sessionManage === 1 && admin.device === web.id && admin.id !== manage.id);
+  const accepted = await host.routes(await host.status(undefined, { sessionManage: 1 }), owner);
+  for (const grant of [manage, admin]) {
+    assert.ok(accepted.some(r => r.id === grant.id && r.device === grant.device && r.secret === grant.secret));
+  }
+  web.lock();
 });
 
 async function fleet(t, services = ["host"], peers = []) {

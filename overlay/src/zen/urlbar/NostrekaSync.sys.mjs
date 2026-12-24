@@ -1128,6 +1128,7 @@ class SidebarSync {
       case "signOut": result = await broker("browserSignOut", { ...args, site: target.site }); break;
       case "signOutAll": result = await broker("browserSignOutAll", args); break;
       case "keepSignIns": result = await broker("browserKeepSignIns", { ...args, keep: target.keep }); break;
+      case "onePassword": result = await broker("browserOnePassword", { ...args, target }); break;
       default: throw new Error("Invalid Browser action.");
     }
     if (!valid()) throw new Error("Browser access changed.");

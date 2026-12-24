@@ -2,7 +2,7 @@
 // Browser tabs in the web page. The page talks to Browser over its own Connect
 // channel, like to a computer or storage. The work host only names the tab.
 import { browserClient } from "../shared/browser-protocol.mjs";
-import { closeRemoteTab, inviteTab, keptSignIns, personalTab, remoteTabCatalog, remoteViewer, reopenRemoteTab } from "./browser-service.mjs";
+import { closeRemoteTab, inviteTab, keptSignIns, onePassword, personalTab, remoteTabCatalog, remoteViewer, reopenRemoteTab } from "./browser-service.mjs";
 
 const failure = (status, message) => Object.assign(new Error(message), { status });
 const idleMs = 10_000;
@@ -96,7 +96,8 @@ export function browserTabs(dial) {
     capabilities: route => use(route, ({ info }) => ({ personalTabs: info.personalTabs === true })),
     personal: (route, url, ref) => use(route, service => personalTab(service, url, ref)),
     invite: (route, page, target, ref) => use(route, service => inviteTab(service, page, target, ref)),
-    signIns: (route, action, target) => use(route, service => keptSignIns(service, action, target)),
+    signIns: (route, action, target) => use(route, service =>
+      action === "onePassword" ? onePassword(service, target) : keptSignIns(service, action, target)),
     async call(method, { id, data, change }, signal) {
       const viewer = viewers.get(id);
       if (method === "threadMediaClose") return stop(id);

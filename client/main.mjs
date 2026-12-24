@@ -217,6 +217,7 @@ async function command(method, args, transfer) {
     case "browserSignOut":
     case "browserSignOutAll":
     case "browserKeepSignIns":
+    case "browserOnePassword":
       if (managed) fail(403, "Fleet unavailable.");
       return app.browserAdmin(method, args);
     case "hostLoad": return updateRoutes.hostLoad(args.routeId);

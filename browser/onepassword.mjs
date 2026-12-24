@@ -171,14 +171,14 @@ export function onePassword(home, sdk = "@1password/sdk") {
     if (change !== changes) return status();
     if (problem) return { ...status(), problem };
     const now = Date.now();
-    const next = { key, vaults, logins, readAt: now, triedAt: now, problem: null, marks: {}, refused: {} };
+    const next = { key, vaults, logins, readAt: now, triedAt: now, problem: null, marks: {}, tries: {} };
     write(file, next);
     saved = next;
     return status();
   }
   async function refresh() {
     if (saved && await readList()) {
-      Object.assign(saved, { marks: {}, refused: {} });
+      Object.assign(saved, { marks: {}, tries: {} });
       write(file, saved);
     }
     return status();
@@ -201,6 +201,15 @@ export function onePassword(home, sdk = "@1password/sdk") {
     return true;
   }
 
+  // A login has one password for all its sites, so it rests on all of them. `times` says when the
+  // password went out without a success. Not every site shows clearly that it refused one.
+  function resting(id) {
+    const { times = [], refused } = saved.tries[id] ?? {}, now = Date.now();
+    if (now - refused < day) return "refused";
+    const recent = times.filter(time => now - time < day);
+    if (recent.length >= 3 || now - recent.at(-1) < 30 * minute) return "earlier";
+  }
+
   // Returns the kind of sentence for the agent, or nothing if 1Password has no login for this page.
   // `started` hears that a login fits. `fill` types into the page. The caller ends it after attemptTime.
   async function signIn(form, { signal, started, fill }) {
@@ -218,9 +227,8 @@ export function onePassword(home, sdk = "@1password/sdk") {
     if (!login) return;
     if (other) return "several";
     if (log.state().until) return "limit";
-    // A login has one password for all its sites. Once refused, it rests everywhere.
-    const id = `${login.vault}/${login.id}`;
-    if (Date.now() - state.refused[id] < day) return "refused";
+    const id = `${login.vault}/${login.id}`, rest = resting(id);
+    if (rest) return rest;
     if (busy.has(id) || !claim(form.origin)) return "earlier";
     const claimed = new Set([form.origin]);
     busy.add(id);
@@ -235,11 +243,12 @@ export function onePassword(home, sdk = "@1password/sdk") {
       // The password and the code go out once each. A second page can ask for the user name again, and
       // a code field that appears beside the password needs the password with it.
       const sent = new Set();
+      let tried;
       for (let round = 0; ; round++) {
         const { fields, origin, target } = form;
         const newCode = fields.includes("otp") && !sent.has("otp");
         if (sent.has("password") && fields.includes("password") && !newCode) {
-          state.refused[id] = Date.now();
+          state.tries[id] = { ...state.tries[id], refused: Date.now() };
           write(file, state);
           return "refused";
         }
@@ -248,12 +257,26 @@ export function onePassword(home, sdk = "@1password/sdk") {
         if (!claimed.has(origin) && !claim(origin)) return "earlier";
         claimed.add(origin);
         if (left() < fillTime) return "unsure";
+        if (fields.includes("password") && !tried) {
+          // On disk before the password leaves, so that every ending but a success counts, even a crash.
+          tried = Date.now();
+          const times = state.tries[id]?.times?.filter(time => tried - time < day) ?? [];
+          state.tries[id] = { times: [...times, tried] };
+          write(file, state);
+        }
         for (const field of fields) sent.add(field);
         const { filled, signIn } = await fill({ origin, target,
           values: Object.fromEntries(fields.map(field => [field, values[field]])) });
         if (!current()) return;
         if (!filled) return "unsure";
-        if (!signIn) return sent.has("password") ? "done" : "check";
+        if (!signIn && !tried) return "check";
+        if (!signIn) {
+          // Read again may have cleared it meanwhile.
+          const times = state.tries[id]?.times?.filter(time => time !== tried) ?? [];
+          state.tries[id] = { times };
+          write(file, state);
+          return "done";
+        }
         form = signIn;
       }
     } finally { busy.delete(id); }

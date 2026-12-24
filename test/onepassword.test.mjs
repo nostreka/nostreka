@@ -467,6 +467,43 @@ test("the list is read again for a missing site at most once an hour", async t =
   assert.equal(world.seen.length, 10);
 });
 
+test("a password that didn't get in rests on every site of its login, however the attempt ended", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const world = await account(t), hosts = ["shop", "www.shop", "login.shop", "m.shop"];
+  let vault = world.open(), sent = 0, stop;
+  const go = (host, end) => {
+    stop = new AbortController();
+    return vault.signIn(form(`https://${host}.example`), { signal: stop.signal, started() {}, fill: async () => { sent++; return end(); } });
+  };
+  const wrong = () => ({ refused: "dialog" });
+  world.otp = null;
+  // A dialog, a code that the login doesn't have, an error, a takeover, and a process that dies meanwhile.
+  for (const end of [wrong, () => ({ filled: true, signIn: form("https://shop.example", ["otp"]) }), () => { throw new Error("gone"); },
+    () => { stop.abort(); return {}; }, () => new Promise(() => {})]) {
+    await vault.manage({ action: "connect", key: world.key });
+    const before = sent, first = go("shop", end).catch(() => {});
+    await until(() => sent > before);
+    if (end.toString().includes("Promise")) vault = world.open();
+    else await first;
+    for (const host of hosts) assert.equal(await go(host, wrong), "earlier");
+    assert.equal(sent, before + 1);
+  }
+  // Three such endings in 24 hours, and the next one when the first of them is a day old.
+  await vault.manage({ action: "refresh" });
+  const start = Date.now(), before = sent;
+  for (let i = 0; i < 48; i++) {
+    t.mock.timers.setTime(start + i * 30 * minute);
+    for (const host of hosts) await go(host, wrong);
+  }
+  assert.equal(sent, before + 3);
+  t.mock.timers.setTime(start + day);
+  assert.equal(await go("shop", wrong), "unsure");
+  assert.equal(await go("m.shop", wrong), "earlier");
+  // Read again lifts it, and a success leaves nothing behind.
+  await vault.manage({ action: "refresh" });
+  for (const host of hosts) assert.equal(await go(host, () => ({ filled: true })), "done");
+});
+
 test("a code field beside the password is no refusal, and neither is a fill that the worker refused", async t => {
   const world = await account(t), vault = world.open(), origin = "https://shop.example";
   const both = ["username", "password"], all = [...both, "otp"];
@@ -475,7 +512,7 @@ test("a code field beside the password is no refusal, and neither is a fill that
     const values = [];
     const kind = await vault.signIn(form(origin), { signal: new AbortController().signal, started() {},
       fill: async q => { values.push(Object.keys(q.values)); return replies.shift(); } });
-    return [kind, values, Object.keys(JSON.parse(readFileSync(world.file, "utf8")).refused).length];
+    return [kind, values, Object.values(JSON.parse(readFileSync(world.file, "utf8")).tries ?? {}).filter(({ refused }) => refused).length];
   };
   const shows = fields => ({ filled: true, signIn: form(origin, fields) });
   assert.deepEqual(await run(shows(all), { filled: true }), ["done", [both, all], 0]);

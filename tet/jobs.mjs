@@ -130,8 +130,8 @@ function opens(messageId, turn, runs) {
   return answer ? { answers: true } : { starts: turn.id };
 }
 
-// Handing a page back lets the work go on. The person asked for nothing new with it.
-const back = ({ text }) => pageReply(text) === pageBack && { handedBack: true };
+// Handing a page back is the step the helper asked for. An answer in words can be anything, so it counts as the person's own.
+const back = ({ id, text }) => id.startsWith("async-answer:page:") && { handedBack: pageReply(text) === pageBack };
 
 // Only the newest run asked for a report can owe it, and the report belongs to exactly one
 // run: the one executing when it was submitted, which is the asked run or a later turn

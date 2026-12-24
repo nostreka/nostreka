@@ -180,12 +180,15 @@ function added(data) {
   return !!data.addCommandId || !delegated(data);
 }
 
-// What the person wrote in the thread itself, without Tet or the card.
+const pageAnswer = id => !!id?.startsWith("async-answer:page:");
+
+// What the person wrote in the thread itself, without Tet or the card. Handing a page back is the step the helper
+// asked for, not the person taking its work over. An older work host does not tell it from an answer in words.
 function directInputs(data, result) {
   if (!result.inputs?.length) return [];
   const known = new Set([data.work.messageId]);
   for (const change of data.changes ?? []) if (!change.returned && !change.stop) known.add(change.messageId ?? change.commandId);
-  return result.inputs.filter(input => !input.handedBack && !known.has(input.id));
+  return result.inputs.filter(input => !known.has(input.id) && !(input.handedBack ?? pageAnswer(input.id)));
 }
 
 const hasDirectInput = (data, result) => directInputs(data, result).length > 0;
@@ -792,6 +795,8 @@ export function createMatters(db, {
       const outside = !data.adopted && !!item.asked && !brief && !change && !continues;
       // Once a continuation inherited the destination, settling its parent cannot undo that.
       const reportRequired = delegated(data) && !outside && (brief || !!change || run.reportRequired === true ||
+        // Seszat passes on the report that the turn asking for the page still owes, whatever came in between.
+        (!!item.asked && pageAnswer(item.userMessageId)) ||
         (!!previous?.reportRequired && !previous.outside && (!previous.delivered || !!previous.report?.question)));
       const next = { ...run, status: item.status, reportRequired,
         ...(item.answer && !item.report && { answer: reportRequired ? item.answer : item.answer.slice(0, 4000) }),

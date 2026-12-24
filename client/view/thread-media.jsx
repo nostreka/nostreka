@@ -465,7 +465,12 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
       else if (!setUnsure({ tabId: tab.tabId, epoch, done })) notice(backUnknown);
       else if (!session.current.stopped) return retry();
     }
-    setPending(before => before === kind ? "" : before);
+    if (next.take) return setPending(before => before === kind ? "" : before);
+    flushSync(() => setPending(before => before === kind ? "" : before));
+    // The page went inert for the hand-back and lost the focus, as did the button. Let the person go on typing, unless
+    // they are busy elsewhere by now.
+    const { current } = stage, at = document.activeElement;
+    if (at === document.body || current?.closest(".thread-media").contains(at)) current?.querySelector(".media-gecko")?.focus();
   }
   // The reply to a hand-back got lost with the connection. If the person still has the page, taking it again
   // starts a new control period, so that the old hand-back can no longer happen after they were told. The page

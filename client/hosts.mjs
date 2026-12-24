@@ -262,8 +262,9 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
         if (!manual && link.state === "merged") return;
         const { host, repository, number } = link;
         try {
+          // Without allowStale: false the engine repeats the last answer it holds, however old.
           const value = await client.rpc(WS_METHODS.pullRequestsSummary, {
-            projectId: row.projectId ?? "seszat:host-pull-requests", host, repository, number,
+            projectId: row.projectId ?? "seszat:host-pull-requests", host, repository, number, allowStale: false,
           }, cancel);
           return pullRequest(link, { ...value, observedAt: value.observedAt ?? Date.now() });
         } catch { failed = true; }

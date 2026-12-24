@@ -140,7 +140,10 @@ export function taskWork(task, { changed, start, close }) {
   }
   function asks() {
     if (task.stage === "decide") return reply(t("Save decision", "Zapisz decyzję"), t("What do you decide?", "Jak ma być?"),
-      t("Agents find it on the task.", "Agenci znajdą ją przy zadaniu."));
+      t("It stays on the task for agents.", "Zostanie przy zadaniu dla agentów."));
+    // Nothing wakes the agent that worked on this, so the next step is right here.
+    if (task.stage === "answered" && start) return el("div", "row end", el("small", "grow", t("An agent takes this up when you hand it over.", "Agent zajmie się tym, gdy mu to przekażesz.")),
+      button(t("Hand to an agent", "Przekaż agentowi"), () => start(task), "primary", "threads"));
     if (task.stage !== "accept") return;
     const place = el("div", "row end");
     place.append(button(t("Not yet", "Jeszcze nie"), () => {
@@ -148,10 +151,13 @@ export function taskWork(task, { changed, start, close }) {
       place.replaceWith(form);
       form.querySelector("textarea").focus();
     }), button(t("Accept", "Akceptuję"), () => answer("accept"), "primary"));
-    return place;
+    return el("div", "", place);
   }
+  // What the person types here stays through every other change, until the task itself moves on.
+  let asked, askedAt;
   function draw() {
     const open = task.stage !== "done";
+    if (askedAt !== task.stage) [asked, askedAt] = [asks(), task.stage];
     const watch = button(task.watch ? t("Watching", "Obserwuję") : t("Watch", "Obserwuj"), () => change({ watch: !task.watch }), "secondary", "bookmark");
     watch.ariaPressed = String(!!task.watch);
     const next = task.next && el("div", "task-next", el("h3", "", task.stage === "decide" ? t("Your decision", "Twoja decyzja") :
@@ -163,11 +169,11 @@ export function taskWork(task, { changed, start, close }) {
     const kept = document.activeElement?.closest?.(".task-work") === node && [...node.querySelectorAll("input,select,button")].indexOf(document.activeElement);
     node.replaceChildren(...[
       el("div", "row wrap", stageMark(task), task.at && time(task.at, "muted"), el("span", "grow"), watch,
-        open && start && button(t("Hand to an agent", "Przekaż agentowi"), () => start(task), "secondary", "threads")),
+        open && task.stage !== "answered" && start && button(t("Hand to an agent", "Przekaż agentowi"), () => start(task), "secondary", "threads")),
       task.text && el("p", "passage", task.text),
       !task.text && open && el("p", "muted", task.stage === "ready" ? t("Nobody has taken this on yet.", "Nikt jeszcze tego nie podjął.") :
         t("Nobody has written down how it stands.", "Nikt jeszcze nie zapisał, jak to stoi.")),
-      next, asks(), open && form].filter(Boolean));
+      next, asked, open && form].filter(Boolean));
     if (kept >= 0) node.querySelectorAll("input,select,button")[kept]?.focus({ preventScroll: true });
   }
   draw();
@@ -179,6 +185,8 @@ export function taskBoard({ keyed, openTask, place }) {
   const fresh = () => ({ tab: "open", query: "", project: "", stage: "", priority: "", involve: "", sort: "recent" });
   let { tasks, projects = [], partial = false, view = fresh() } = place ?? {}, failure, shown = [], last;
   const selected = new Set();
+  // Counts changes and reads, so a slow answer never replaces a newer one.
+  let version = 0;
   const nameOf = id => projects.find(project => project.id === id)?.name;
 
   const search = Object.assign(el("input"), { type: "search", autocomplete: "off", value: view.query });
@@ -263,6 +271,7 @@ export function taskBoard({ keyed, openTask, place }) {
   }
 
   function adopt(changedTasks) {
+    version++;
     const next = new Map(changedTasks.map(task => [taskKey(task), task]));
     tasks = tasks.map(task => next.get(taskKey(task)) ?? task);
     draw();
@@ -328,12 +337,14 @@ export function taskBoard({ keyed, openTask, place }) {
       const found = spots();
       focus.replaceChildren(...found);
       focus.hidden = !found.length;
+      const held = [...tabBar.children].indexOf(document.activeElement);
       tabBar.replaceChildren(...[...(view.query ? [["all", t("All", "Wszystkie")]] : []), ...tabs].map(([key, label]) => {
         const choice = button(label, () => { view.tab = key; if (key !== "open") view.stage = ""; draw(); tabBar.querySelector("[aria-pressed=true]")?.focus(); });
         choice.append(el("small", "", countTab(tasks, key)));
         choice.ariaPressed = String(view.tab === key);
         return choice;
       }));
+      if (held >= 0) tabBar.children[held]?.focus({ preventScroll: true });
       const n = selected.size;
       all.checked = !!n && n === shown.length;
       all.indeterminate = !!n && n < shown.length;
@@ -345,21 +356,24 @@ export function taskBoard({ keyed, openTask, place }) {
       bar.hidden = !shown.length;
       rows.sync(shown.map(task => ({ key: taskKey(task), task, name: projects.length > 1 ? nameOf(task.project) : undefined, picked: selected.has(taskKey(task)), say: view.stage })));
     }
-    note.textContent = failure ? t("Couldn’t load the tasks.", "Nie udało się wczytać zadań.") : !loaded ? t("Loading tasks…", "Wczytuję zadania…") :
+    note.textContent = failure?.status === 403 ? t("Update Nostreka AI on the computer with Tet to see all tasks here.",
+      "Zaktualizuj Nostreka AI na komputerze z Tetem, żeby zobaczyć tu wszystkie zadania.") : failure ? t("Couldn’t load the tasks.", "Nie udało się wczytać zadań.") : !loaded ? t("Loading tasks…", "Wczytuję zadania…") :
       [!shown.length && (view.tab === "watch" && !view.query ? t("Use the bookmark on a task to keep an eye on it here.", "Zaznacz zakładkę przy zadaniu, żeby mieć je tu na oku.") : t("No matching tasks.", "Brak pasujących zadań.")),
         view.tab === "done" && t("Closed in the last 7 days.", "Zamknięte w ostatnich 7 dniach."),
         partial && t("Some projects couldn’t be loaded.", "Nie udało się wczytać części projektów.")].filter(Boolean).join(" ");
     note.hidden = !note.textContent;
-    retry.hidden = !failure;
+    retry.hidden = !failure || failure.status === 403;
   }
 
   async function load() {
+    const mine = ++version;
     try {
       const answer = await request("taskBoard");
+      if (mine !== version) return;
       ({ tasks, projects, partial } = answer);
       failure = undefined;
     } catch (error) {
-      if (error.name === "AbortError") return;
+      if (error.name === "AbortError" || mine !== version) return;
       failure = error;
     }
     draw();

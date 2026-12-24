@@ -98,7 +98,7 @@ test("a task to accept closes only with the person", { timeout: 30000 }, async t
   assert.deepEqual([answered.stage, answered.text], ["answered", "The cursor still jumps."]);
   const { comments } = await ask("projectTasks", { issue: ref }, id);
   assert.deepEqual(comments.map(({ author, body }) => [author, body]), [["owner", "The cursor still jumps."]]);
-  assert.equal((await ask("answerTask", { project: id, ref, action: "accept" })).stage, "done");
+  assert.equal((await ask("answerTask", { project: id, ref, action: "accept", text: "ok" })).stage, "done");
   await assert.rejects(ask("answerTask", { project: id, ref, action: "accept" }), { status: 409 });
   // Without that wish an agent closes its own work as before.
   await ledger("POST", path + "/actions/reopen", {});

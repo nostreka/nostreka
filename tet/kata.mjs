@@ -320,14 +320,17 @@ export function createKata(tasks) {
         return { space, ref, ...taskChange(set) };
       });
       const touched = [...new Set(planned.map(row => row.space))];
-      const projects = new Map(await Promise.all(touched.map(async space => [space.id, await resolveProject(space, signal)])));
-      const failed = [];
+      const projects = new Map(), failed = [];
+      await Promise.all(touched.map(async space => {
+        try { projects.set(space.id, await resolveProject(space, signal)); } catch { signal.throwIfAborted(); }
+      }));
       await parallel(planned, 8, async ({ space, ref, patch, priority }) => {
-        const path = `/api/v1/projects/${projects.get(space.id).id}/issues/${ref}`;
+        const path = `/api/v1/projects/${projects.get(space.id)?.id}/issues/${ref}`;
         const post = async (action, body) => {
           if (!(await tasks.request("POST", path + action, { signal, body: { actor: "owner", ...body } })).data?.issue) fail(404, "Task unavailable.");
         };
         try {
+          if (!projects.has(space.id)) fail(404, "Tasks project unavailable.");
           if (Object.keys(patch).length) await post("/metadata", { patch });
           if (priority !== undefined) await post("/actions/priority", { priority });
         } catch {
@@ -336,7 +339,7 @@ export function createKata(tasks) {
         }
       });
       const wanted = new Set(planned.map(({ space, ref }) => space.id + "#" + ref));
-      const rows = await Promise.all(touched.map(space => board(space, projects.get(space.id), signal)));
+      const rows = await Promise.all(touched.filter(space => projects.has(space.id)).map(space => board(space, projects.get(space.id), signal)));
       return { tasks: rows.flat().filter(row => wanted.has(row.project + "#" + row.ref)), failed };
     },
 
@@ -354,7 +357,8 @@ export function createKata(tasks) {
       const actor = "owner";
       if (action === "accept") {
         if (issue.child_counts.open) fail(409, "The task has open subtasks.");
-        const message = "Accepted by the person in Nostreka. " + (said || taskState(issue).text || issue.title);
+        // The ledger refuses a closing message under 40 characters, whatever the person or the agent wrote.
+        const message = "The person accepted the result in Nostreka. " + (said || taskState(issue).text || issue.title);
         await tasks.request("POST", path + "/actions/close", { signal, body: { actor, reason: "done", message,
           evidence: [{ type: "external", account: message }] } });
       } else {

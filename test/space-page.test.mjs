@@ -125,14 +125,14 @@ test("the page of a Space lists its threads by whose turn it is", () => {
     row("settled", { settled: true, unread: true }), row("settled failure", { settled: true, outcome: "failed" }),
     row("settled limit", { settled: true, outcome: "limit" }), row("unplaced", { unplaced: true, waiting: true }), row("old", { archived: true }), row("helper", { hiddenHelper: true }),
     row("elsewhere", { spaceId: "case" }),
-  ], { decisions: [{ spaceId: "p", issue: "ab", title: "Choose" }, { spaceId: "case", issue: "cd" }],
+  ], { decisions: [{ spaceId: "p", issue: "ab", title: "Choose", accept: true }, { spaceId: "case", issue: "cd" }],
     waiting: [{ spaceId: "home", key: "action/1", title: "Mail" }, { spaceId: "case", key: "action/2" }] });
   assert.deepEqual(threads.slice(0, 4).map(t => t.threadId), ["asks", "broken", "limit", "new"]);
   assert.deepEqual(threads.slice(4).map(t => t.threadId).sort(), ["command", "later", "read", "works"]);
   assert.deepEqual(threads.filter(t => t.closable).map(t => t.threadId), ["limit", "new", "read"]);
   assert.equal(threads[0].ask, "asks:question:2");
   assert.equal(threads.find(t => t.threadId === "later").line, "CI");
-  assert.deepEqual(decisions, [{ project: "p", issue: "ab", title: "Choose", name: "plan" }]);
+  assert.deepEqual(decisions, [{ project: "p", issue: "ab", title: "Choose", name: "plan", accept: true }]);
   assert.deepEqual(waiting, [{ key: "action/1", title: "Mail" }]);
   // Settled or not, a thread that still does something or asks is on the page.
   assert.deepEqual(spaceActivity("home", spaces, [row("a", { settled: true, background: true, outcome: "failed", stoppable: true }),

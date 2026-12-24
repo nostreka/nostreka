@@ -41,7 +41,8 @@ function keyed(build) {
   return { list, sync(items) {
     const active = document.activeElement;
     const place = list.contains(active) && active.closest("[data-key]");
-    const part = place && buttonsOf(place).indexOf(active);
+    const controls = row => [...buttonsOf(row), ...row.querySelectorAll("input")];
+    const part = place && controls(place).indexOf(active);
     const next = new Map();
     for (const item of items) {
       const signature = JSON.stringify(item);
@@ -59,7 +60,7 @@ function keyed(build) {
     rows = next;
     if (!place || document.activeElement === active) return;
     const node = next.get(place.dataset.key)?.node;
-    if (node) (buttonsOf(node)[part] ?? buttonsOf(node)[0])?.focus({ preventScroll: true });
+    if (node) (controls(node)[part] ?? buttonsOf(node)[0])?.focus({ preventScroll: true });
   } };
 }
 

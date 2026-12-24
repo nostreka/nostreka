@@ -38,7 +38,8 @@ tickets, follow `implementing` on handing over owner-only checks.
 When your change touches an area, look through its open tickets before you
 finish. You can tell now which ones the change settled, and nobody will be
 able to check that as cheaply later. Close those with evidence and correct
-the ones whose facts changed.
+the ones whose facts changed. Leave out tickets that are paused. On one that
+somebody else has claimed, leave a comment instead.
 
 ## Show how the work stands
 
@@ -61,6 +62,8 @@ ntsk --project <project> meta set <ref> nostreka.now --json-value \
   is an arrangement. Question it when the ticket is first in line.
 - `answered` means the person has decided. Their words are in `text` and in
   the last comment. Follow them and set `working` when you take it up.
+- The label `needs-decision` shows the ticket as waiting for the person
+  whatever `nostreka.now` says. Remove it once they have decided.
 
 Record a merge, a release or a finding on the ticket it concerns. Message
 another thread only when it has a step to take, never just to inform it.

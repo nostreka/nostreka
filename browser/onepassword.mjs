@@ -8,8 +8,8 @@ import { Worker } from "node:worker_threads";
 
 const minute = 60_000, hour = 60 * minute, day = 24 * hour;
 const limit = 500;
-const readTime = 10_000, fillTime = 8000;
-export const attemptTime = 25_000;
+const readTime = 10_000, fillTime = 15_000;
+export const attemptTime = 40_000;
 const iso = time => time ? new Date(time).toISOString() : null;
 
 function write(file, value) {

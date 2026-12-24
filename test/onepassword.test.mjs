@@ -486,12 +486,12 @@ test("no command of an agent waits longer than 12 seconds, and the owner never w
   await vault.attempts[0].fill({ origin: "https://shop.example", target: "https://shop.example", values: { password: secret } });
   vault.attempts[0].resolve("done");
   assert.deepEqual(said(await next), ["Signed in to shop.example with the login from 1Password."]);
-  // One that never ends stops after 25 seconds.
+  // One that never ends stops after 40 seconds.
   tabs.get("two").form = form("https://shop.example");
   const stuck = agent.command("inspect", "two");
   await until(() => vault.attempts.length === 2);
   await settle();
-  t.mock.timers.tick(25000);
+  t.mock.timers.tick(40000);
   await stuck;
   assert.equal(vault.attempts[1].signal.aborted, true);
   tabs.get("two").form = null;

@@ -1,37 +1,59 @@
 // SPDX-License-Identifier: MPL-2.0
-// What the person does in a page. Reading and scrolling can end at any time.
-const inputs = ["edit", "insert", "paste", "key", "select", "point"];
-const quiet = 120;
+// What a viewer from before `settle` must have finished: everything the person does in a page.
+const inputs = ["edit", "insert", "paste", "key", "select", "point", "dialog", "upload"];
+const quiet = 500;
+// The viewer answers within 20 seconds.
+const settleMs = 25_000;
+
+// A reply begins with the length of its description.
+function refused(raw) {
+  const size = raw.byteLength < 4 ? 0 : new DataView(raw).getUint32(0);
+  return !!size && !!JSON.parse(new TextDecoder().decode(new Uint8Array(raw, 4, size))).refused;
+}
 
 // A new document can start numbering requests at 1 again. Keep wire IDs
 // unique for the entire media session so late patches never cross grants.
 export function geckoViewer(send, ready, signIn, menu) {
   let next = 0, port, packet, pick, token = 0, reveals = false, sought, attempt = 0;
   const pending = new Map();
-  // The viewer sends one action at a time and keeps the next ones, so it has nothing left only a moment after
-  // the last one was answered.
-  const typing = new Set();
-  let last = 0, timer, waiter;
-  function rest() {
+  // Before the page goes back, the viewer sends what it still holds and says whether all of it arrived.
+  let settles = false, asked = 0, waiter, timer;
+  function settle(ok) {
     clearTimeout(timer);
-    if (!waiter || port && typing.size) return;
-    const left = port ? last + quiet - Date.now() : 0;
-    if (left > 0) return void (timer = setTimeout(rest, left));
-    waiter.resolve();
+    waiter?.resolve(ok);
     waiter = null;
   }
-  function done(wire) {
+  // An older viewer sends one action at a time and keeps the next ones, so it has nothing left only a moment
+  // after the last one was answered.
+  const typing = new Set();
+  let last = 0, arrived = true;
+  function rest() {
+    if (!waiter || settles || typing.size) return;
+    clearTimeout(timer);
+    const left = last + quiet - Date.now();
+    if (left > 0) return void (timer = setTimeout(rest, left));
+    const ok = arrived;
+    arrived = true;
+    settle(ok);
+  }
+  function done(wire, ok) {
     pending.delete(wire);
-    if (typing.delete(wire)) last = Date.now();
+    if (typing.delete(wire)) {
+      last = Date.now();
+      arrived = ok;
+    }
     rest();
   }
   function detach() {
     port?.close();
     port = packet = pick = sought = null;
-    reveals = false;
+    reveals = settles = false;
     pending.clear();
     typing.clear();
-    rest();
+    last = 0;
+    arrived = true;
+    // What the viewer still held is gone with it.
+    settle(false);
     signIn?.(null);
   }
   function request(epoch, command, id, bytes) {
@@ -60,6 +82,11 @@ export function geckoViewer(send, ready, signIn, menu) {
         reveals = true;
         return seek();
       }
+      if (data?.type === "settleReady" && interactive) return void (settles = true);
+      if (data?.type === "settled") {
+        if (settles && data.attempt === asked) settle(data.ok === true);
+        return;
+      }
       if (data?.type === "revealed") {
         if (sought?.attempt && data.attempt === sought.attempt && data.kept === sought.kept) {
           const { finish } = sought;
@@ -86,13 +113,14 @@ export function geckoViewer(send, ready, signIn, menu) {
     };
     target.postMessage({ type: "remote-tabs", interactive, ...(uploads && { uploads }),
       ...(interactive && ready && { describe: true }), ...(signIn && { signIn: true }),
-      ...(interactive && menu && { menu: true }), ...(interactive && fields && { reveal: true }) }, "*", [port2]);
+      ...(interactive && menu && { menu: true }), ...(interactive && fields && { reveal: true }),
+      ...(interactive && { settle: true }) }, "*", [port2]);
   }
   function expire(wire) {
     if (packet?.wire === wire) packet = null;
     if (!pending.has(wire)) return;
     port.postMessage({ id: pending.get(wire), error: "expired" });
-    done(wire);
+    done(wire, false);
   }
   function receive({ gecko, total, start, more }, bytes) {
     if (!pending.has(gecko)) return;
@@ -108,8 +136,9 @@ export function geckoViewer(send, ready, signIn, menu) {
     if (more) return;
     if (packet.offset !== total) throw new Error("Incomplete viewer reply.");
     const raw = packet.raw.buffer;
+    const ok = settles || !typing.has(gecko) || !refused(raw);
     port.postMessage({ id: pending.get(gecko), raw }, [raw]);
-    done(gecko);
+    done(gecko, ok);
     packet = null;
   }
   return {
@@ -119,11 +148,16 @@ export function geckoViewer(send, ready, signIn, menu) {
       pick = finish;
       port?.postMessage({ type: "pick", token: finish ? ++token : null });
     },
-    // Resolves once everything the person typed or clicked has been answered, or the page is gone.
+    // Tells whether everything the person did in the page has arrived. False also when the viewer goes away first.
     settled() {
-      waiter ??= Promise.withResolvers();
+      if (!port) return Promise.resolve(true);
+      if (waiter) return waiter.promise;
+      waiter = Promise.withResolvers();
       const { promise } = waiter;
-      rest();
+      if (settles) {
+        timer = setTimeout(settle, settleMs, false);
+        port.postMessage({ type: "settle", attempt: ++asked });
+      } else rest();
       return promise;
     },
     // Outline a kept field once the viewer can. An older one never answers.

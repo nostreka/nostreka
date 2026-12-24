@@ -90,8 +90,6 @@ export async function keptSignIns(service, action, { site, keep } = {}) {
 // person drags something in the page. The moves of the drag take four more.
 const maxOutstanding = 10;
 const maxUploads = 8;
-// What the person does in a page, unlike looking at it.
-const inputs = ["edit", "insert", "paste", "key", "select", "point"];
 const backlog = 8 * 1024 * 1024;
 
 // Adapt the direct Browser channel to the existing sandboxed Gecko viewer.
@@ -106,7 +104,7 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
   const mine = (row = record) => row.controller === "owner" && row.owner === route.device;
   const frames = [];
   let terminal, waiting, control, bytes = 0, refreshing = false, dirty = false;
-  let outstanding = 0, uploading = 0, room, shown, repeat = false, delivered = false;
+  let outstanding = 0, uploading = 0, room, shown, onScreen, repeat = false, delivered = false;
   function release() {
     room?.resolve();
     room = null;
@@ -208,6 +206,7 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
     if (control) {
       const value = control;
       control = null;
+      onScreen = value.epoch;
       return value;
     }
     if (!frames.length) return null;
@@ -228,9 +227,9 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
       const { meta } = await client.call({ ...target, op: "stay" });
       return meta.record && !meta.refused ? apply(meta.record, meta.settings) : refresh();
     }
-    // A web page that was open during an update still speaks like this. It does not say what it had on screen.
+    // A web page that was open during an update still speaks like this. It means the last thing it was told.
     if (data.type === "takeControl" || data.type === "releaseControl")
-      return void await change({ take: data.type === "takeControl", private: data.private, epoch: generation });
+      return void await change({ take: data.type === "takeControl", private: data.private, epoch: onScreen });
     if (data.type !== "gecko") fail(400, "Invalid remote browser action.");
     const { command, id, epoch } = data;
     if (generation !== epoch || !Number.isSafeInteger(id) || id < 1 || typeof command?.op !== "string") return;
@@ -258,10 +257,8 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
     }
     outstanding++;
     const sent = client.call({ ...target, op: "command", command });
-    if (inputs.includes(command.op)) {
-      const arrived = sent.then(({ meta }) => !meta.refused, () => false).finally(() => typing.delete(arrived));
-      typing.add(arrived);
-    }
+    // The view answers this one for the person, so the viewer knows nothing about it.
+    if (command.op === "passkey") track(sent);
     void sent
       .then(result => receive(result, id, generation))
       .catch(drop)
@@ -270,16 +267,21 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
   // Take the page or hand it back, and tell whether Browser did that. The person decided about the page as it was
   // on screen in `epoch`. Another window can have taken it or made it private since, and handing that back would
   // show it to the agent unasked. The view can be gone before the reply, which still belongs to this one call.
-  // The worker drops what still waits when the page changes hands, so a hand-back goes after the last input.
-  const typing = new Set();
+  // The worker drops what still waits when the page changes hands. The viewer reports when its input has arrived,
+  // and a sign-in from this computer that passes beside it is waited for here.
+  const answers = new Set();
+  function track(sent) {
+    const arrived = sent.then(({ meta }) => !meta.refused, () => false).finally(() => answers.delete(arrived));
+    answers.add(arrived);
+  }
   async function change({ take, private: hidden, epoch }) {
-    if (!take && epoch === record.generation && (await Promise.all(typing)).includes(false))
-      return { changed: false, unsent: true };
+    const arrived = take || epoch !== record.generation || !(await Promise.all(answers)).includes(false);
     const { generation } = record;
-    if (epoch !== generation || take && terminal) {
+    if (epoch !== generation) {
       publish();
       return { changed: false };
     }
+    if (terminal || !arrived) return { changed: false, ...(!take && { unsent: true }) };
     const { meta } = await client.call({ tab, worker, generation, op: "control",
       controller: take ? "owner" : "executor", private: hidden === true });
     if (!meta.record || meta.refused) {
@@ -294,9 +296,10 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
   async function signIn(epoch, command) {
     if (terminal) fail(403, "Browser access ended.");
     if (!service.info.signIn || !mine() || record.generation !== epoch) fail(409, "The remote tab changed.");
-    const { meta } = await client.call({ tab, worker, generation: record.generation, op: "command",
+    const sent = client.call({ tab, worker, generation: record.generation, op: "command",
       command: { ...command, loginEditor: "codepoints" } });
-    return { refused: meta.refused };
+    track(sent);
+    return { refused: (await sent).meta.refused };
   }
   function receive(result, id, generation) {
     if (terminal || generation !== record.generation) return;

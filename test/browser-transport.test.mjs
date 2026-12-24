@@ -550,36 +550,58 @@ test("taking and handing back act only on the control period on screen", { timeo
 });
 
 // The web page loads this file only when it first shows a tab, so its view can come from before an update.
-test("a view from before an update can still take and hand back a page", { timeout: 10000 }, async t => {
+test("a view from before an update takes and hands back only what it was shown", { timeout: 10000 }, async t => {
   const { connect, tabs } = browser();
-  const { viewer } = await watch(t, await attach(t, connect), "one");
-  await viewer.send({ type: "takeControl", private: true });
-  assert.deepEqual([tabs[0].controller, tabs[0].private], ["owner", true]);
+  const service = await attach(t, connect);
+  const { viewer, epoch } = await watch(t, service, "one");
+  await viewer.send({ type: "takeControl" });
+  assert.deepEqual([tabs[0].controller, tabs[0].private], ["owner", false]);
+  const shown = await viewer.read();
+  assert.equal(shown.epoch, epoch + 1);
+  // Another window of this device goes private, and this one has not heard of it yet.
+  await service.client.call({ op: "control", tab: "one", worker: "boot", generation: shown.epoch, controller: "owner", private: true });
+  const record = structuredClone(tabs[0]);
+  await viewer.send({ type: "releaseControl" });
+  assert.deepEqual(tabs[0], record);
+  let next;
+  do next = await viewer.read(); while (next?.epoch !== record.generation);
   await viewer.send({ type: "releaseControl" });
   assert.equal(tabs[0].controller, "executor");
 });
 
-// The worker drops input that still waits when the page changes hands. The agent would then go on with an empty field.
-test("a page goes back only after what the person typed has arrived", { timeout: 10000 }, async t => {
-  for (const refused of [undefined, "stale"]) {
+// The worker drops what still waits when the page changes hands. The viewer cannot know about a sign-in that passed beside it.
+test("a page goes back only after a sign-in from this computer was answered", { timeout: 10000 }, async t => {
+  const login = (viewer, epoch) => viewer.signIn(epoch, { op: "login", rev: 1, values: [], submit: true });
+  const cancel = (viewer, epoch) => viewer.send({ type: "gecko", epoch, id: 1, command: { op: "passkey", id: 1, error: "NotAllowedError" } });
+  for (const answer of [login, cancel]) for (const refused of [undefined, "stale"]) {
     const { connect, jobs, tabs } = browser();
     const { viewer, epoch } = await watch(t, await attach(t, connect), "one");
     await viewer.change({ take: true, epoch });
     const { generation } = tabs[0];
-    const input = (id, op) => viewer.send({ type: "gecko", epoch: generation, id, command: { op, n: id } });
-    await input(1, "insert");
-    // Waiting for the page to change is no input. It can last for seconds.
-    await input(2, "sync");
+    const sent = answer(viewer, generation);
+    await until(() => jobs.length === 1);
     const back = viewer.change({ take: false, epoch: generation });
-    await until(() => jobs.length === 2);
     await delay(20);
     assert.equal(tabs[0].controller, "owner");
-    jobs[0].resolve({ meta: { ...(refused ? { refused } : { record: { ...tabs[0] } }) }, bytes: Buffer.alloc(0) });
+    jobs[0].resolve({ meta: refused ? { refused } : { record: { ...tabs[0] } }, bytes: Buffer.alloc(0) });
+    await sent;
     assert.deepEqual(await back, refused ? { changed: false, unsent: true } : { changed: true });
     assert.equal(tabs[0].controller, refused ? "owner" : "executor");
     // The person looks at it and hands it back again.
     if (refused) assert.deepEqual(await viewer.change({ take: false, epoch: generation }), { changed: true });
   }
+  // A view that closes while it waits keeps the page.
+  const { connect, jobs, tabs } = browser();
+  const { viewer, epoch } = await watch(t, await attach(t, connect), "one");
+  await viewer.change({ take: true, epoch });
+  const { generation } = tabs[0];
+  void login(viewer, generation);
+  await until(() => jobs.length === 1);
+  const back = viewer.change({ take: false, epoch: generation });
+  viewer.close();
+  jobs[0].finish();
+  assert.deepEqual(await back, { changed: false, unsent: true });
+  assert.equal(tabs[0].generation, generation);
 });
 
 // The person often puts the phone away or closes the tab right after Hand back.

@@ -1296,39 +1296,41 @@ test("a hand-back follows the last input and outlives its view", async () => {
 });
 
 // An agent that gets a half-filled page back goes on as if the person had filled it in.
-test("closing right after a hand-back sends the last input first, and a lost one keeps the page", async () => {
-  for (const arrives of [true, false]) {
-    const calls = [], replies = [];
-    const stream = mediaStream({ request: () => new Promise(() => {}), call(method, { data, change }) {
-      if (method === "threadMediaOpen") return Promise.resolve({ id: "viewer" });
-      calls.push(data?.command.op ?? (change ? change.take ? "take" : "back" : "close"));
-      const reply = Promise.withResolvers();
-      replies.push(reply);
-      return reply.promise;
+test("a page goes back only when its viewer says that everything arrived", async () => {
+  function open() {
+    const calls = [], settled = [];
+    const stream = mediaStream({ request: () => new Promise(() => {}), async call(method) {
+      calls.push(method);
+      return method === "threadMediaOpen" ? { id: "viewer" } : { changed: true };
     } });
-    const typed = Promise.withResolvers();
-    const view = stream("thread", { kind: "preview", remoteBrowser: {} }, {}, { stage: {}, error() {},
-      viewer: () => ({ settled: () => typed.promise, detach: typed.resolve }) });
-    await setImmediate();
-    const input = op => view.send({ type: "gecko", command: { op } });
-    input("key");
-    input("insert");
-    const back = view.change({ take: false, epoch: 2 });
-    view.close();
-    await setImmediate();
-    assert.deepEqual(calls, ["key"]);
-    if (arrives) replies[0].resolve(); else replies[0].reject(new Error("Offline"));
-    await setImmediate();
-    replies[1]?.resolve();
-    await setImmediate();
-    if (arrives) {
-      assert.deepEqual(calls, ["key", "insert", "back"]);
-      replies[2].resolve({ changed: true });
-    }
-    assert.deepEqual({ ...await back }, arrives ? { changed: true } : { changed: false, unsent: true });
-    await setImmediate();
-    assert.deepEqual(calls, arrives ? ["key", "insert", "back", "close"] : ["key", "close"]);
+    const view = stream("thread", { kind: "preview", remoteBrowser: {} }, {}, { stage: {}, viewer: () => ({
+      settled() { settled.push(Promise.withResolvers()); return settled.at(-1).promise; },
+      detach() { settled.at(-1)?.resolve(false); },
+    }) });
+    return { calls, settled, view };
   }
+  const plain = value => JSON.parse(JSON.stringify(value));
+  // Closing or reloading the view takes away what it still held.
+  const closed = open();
+  await setImmediate();
+  const lost = closed.view.change({ take: false });
+  closed.view.close();
+  assert.deepEqual(plain(await lost), { changed: false, unsent: true });
+  await setImmediate();
+  assert.deepEqual(closed.calls, ["threadMediaOpen", "threadMediaClose"]);
+
+  const { calls, settled, view } = open();
+  await setImmediate();
+  const refused = view.change({ take: false });
+  settled[0].resolve(false);
+  assert.deepEqual(plain(await refused), { changed: false, unsent: true });
+  // The person was told and tries again.
+  const back = view.change({ take: false });
+  await setImmediate();
+  assert.deepEqual(calls, ["threadMediaOpen"]);
+  settled[1].resolve(true);
+  assert.deepEqual(plain(await back), { changed: true });
+  assert.deepEqual(calls, ["threadMediaOpen", "threadMediaControl"]);
 });
 
 test("closing a view cancels a takeover that was not sent yet", async () => {

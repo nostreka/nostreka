@@ -9,7 +9,7 @@ const denied = t("You don’t have access to this view.", "Nie masz dostępu do 
 // after navigation has to yield its ID for cleanup, so use the bridge directly.
 export function stream(threadId, tab, canvas, handlers) {
   let id, pipelined, stopped = false, writing = false, parts = [], painted = false;
-  let origin, interactive = false, written = Promise.resolve(), changing, returning = false, lost = false;
+  let origin, interactive = false, written = Promise.resolve(), changing, epoch;
   const { stage } = handlers;
   const size = () => {
     const scale = Math.min(window.devicePixelRatio, 2);
@@ -25,11 +25,10 @@ export function stream(threadId, tab, canvas, handlers) {
     stopWatchingSize?.();
     viewer?.detach();
     replies.clear();
-    // The last input still goes ahead of the page that goes back.
-    if (!returning) queue.length = 0;
+    queue.length = 0;
     parts = [];
     canvas.width = 0;
-    // A page handed back in this moment goes back first.
+    // A hand-back that Browser has already been asked for is answered first.
     if (id) changing ? void changing.then(drop) : void drop();
   }
 
@@ -47,13 +46,12 @@ export function stream(threadId, tab, canvas, handlers) {
   async function write() {
     writing = true;
     try {
-      while ((!stopped || returning) && queue.length) {
+      while (!stopped && queue.length) {
         // Flush the events accumulated during one round trip in a single request.
         const data = pipelined && queue.length > 1 ? queue.splice(0) : queue.shift();
         await call("threadMediaSend", { id, data });
       }
     } catch (error) {
-      lost = true;
       queue.length = 0;
       fail(error);
     }
@@ -80,17 +78,17 @@ export function stream(threadId, tab, canvas, handlers) {
     if (!writing) written = write();
   }
   // Take a Browser tab or hand it back, after whatever the person did in it. The answer is Browser's own.
-  // An agent that gets the page back must find in it what the person typed, or not get it.
+  // An agent that gets the page back must find in it what the person typed, or not get it. So a view that
+  // closes before that keeps the page.
   function change(change) {
     async function run() {
-      if (!change.take) await viewer?.settled();
+      const arrived = change.take || await viewer?.settled() !== false;
       await written;
-      if (change.take && stopped) return { changed: false };
-      if (!change.take && lost) return { changed: false, unsent: true };
+      // The page can also have changed hands meanwhile, which takes its viewer away.
+      if (stopped || !arrived) return { changed: false, ...(!change.take && (stopped || epoch === change.epoch) && { unsent: true }) };
       return call("threadMediaControl", { id, change });
     }
-    returning ||= !change.take;
-    const sent = run().finally(() => { returning = false; });
+    const sent = run();
     changing = sent.catch(() => {});
     return sent;
   }
@@ -193,7 +191,7 @@ export function stream(threadId, tab, canvas, handlers) {
     if (incoming?.type === "gecko" && incoming.error === "expired") viewer.expire(incoming.id);
     if (incoming?.type === "control" && incoming.renderer === "gecko-v1" && sequence > lastControl) {
       lastControl = sequence;
-      interactive = incoming.interactive;
+      ({ interactive, epoch } = incoming);
       watchSize(false);
       handlers.control(incoming);
     }
@@ -242,5 +240,5 @@ export function stream(threadId, tab, canvas, handlers) {
     draining = false;
   }
   void open().catch(fail);
-  return { send, change, close, viewer, get id() { return id; } };
+  return { send, change, close, viewer, get id() { return id; }, get stopped() { return stopped; } };
 }

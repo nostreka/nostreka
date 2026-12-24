@@ -62,6 +62,7 @@ test("the board has every open task and what its agent says", { timeout: 30000 }
   assert.deepEqual([row(refs[2]).stage, row(refs[2]).text], ["ready", "Only words"]);
   assert.equal(row(refs[3]).stage, "assigned");
   assert.equal((await ask("taskBoard", {}, id)).tasks.length, 104);
+  assert.equal((await ask("catalog")).taskBoard, true);
 });
 
 // Catches a setting that wipes another one or the agent's words, and an undo that leaves traces.

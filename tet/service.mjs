@@ -1128,6 +1128,8 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
             ? { ...work.syncOptions(), synced: assistant.hostSyncs() } : undefined,
           routingHostVersion: ownerRequest ? work.routingHostVersion : undefined,
           waitingJobs, taskLinks: links?.flatMap(projectTask), decisions: waiting.flatMap(projectTask),
+          // Tells a client that taskBoard, changeTasks and answerTask are here, without reading a whole board to find out.
+          taskBoard: !!assistant.kata,
           decisionsPartial: decisions?.partial, integrationActions: assistant.integrationActions(visibleMatter),
           integrationSignIns: ownerRequest ? assistant.integrationSignIns(visibleMatter) : undefined,
           contact, contactLastMessageAt, contactWaiting,

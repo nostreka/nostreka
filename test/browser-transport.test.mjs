@@ -44,7 +44,7 @@ function browser(features = {}, manage) {
       controls.push(q);
       const owner = q.controller === "owner";
       Object.assign(record, { controller: q.controller, owner: owner ? q.as.peer : null, private: q.private,
-        generation: record.generation + 1, version: record.version + 1 });
+        generation: record.generation + 1, version: record.version + 1, ...(q.request && { returned: q.request }) });
       return { meta: { record: { ...record } } };
     }
     if (q.op === "stay") {
@@ -572,6 +572,12 @@ test("a hand-back names the request it answers, and only where Browser can keep 
     // An older Browser gets the page back without it, and the person confirms in the conversation.
     assert.deepEqual(await viewer.change({ take: false, epoch: control.epoch, request: "page:1" }), { changed: true });
     assert.deepEqual(controls.map(q => [q.controller, q.request]), [["owner", undefined], ["executor", returns === true ? "page:1" : undefined]]);
+    // Every window hears which request that was, also after somebody takes the page again.
+    const { viewer: later } = await watch(t, await attach(t, connect), "one");
+    assert.deepEqual(await later.change({ take: true, epoch: tabs[0].generation }), { changed: true });
+    let next;
+    do next = await later.read(); while (next?.controller !== "you");
+    assert.equal(next.returned, returns === true ? "page:1" : undefined);
   }
 });
 

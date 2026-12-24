@@ -115,7 +115,8 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
       ...(service.info.describe && mine() && !record.private && { describe: true }),
       ...(service.info.signIn && { signIn: true }),
       ...(service.info.keptFields && mine() && { keptFields: true }),
-      ...(service.info.returns && { returns: true }),
+      // The last request answered by a hand-back of this tab, from whichever window.
+      ...(service.info.returns && { returns: true, returned: record.returned }),
       controller: mine() ? "you" : record.controller === "owner" ? "another-viewer" : "agent",
       interactive: mine(), canOperate: mine(), uploads: service.info.uploads === true, loginScope: record.partition === "shared" ? "shared" : "thread",
       newTabScope: settings.scope, canStay: service.info.keptSignIns === true, transport: service.channel.path };

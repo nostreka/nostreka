@@ -2,7 +2,7 @@
 // What a viewer from before `settle` must have finished: everything the person does in a page.
 const inputs = ["edit", "insert", "paste", "key", "select", "point", "grab", "dialog", "upload"];
 const quiet = 500;
-// The viewer answers within 20 seconds.
+// The viewer answers within 20 seconds. A timer stands still while a computer sleeps, so the clock decides.
 const settleMs = 25_000;
 
 // A reply begins with the length of its description.
@@ -17,10 +17,10 @@ export function geckoViewer(send, ready, signIn, menu) {
   let next = 0, port, packet, pick, token = 0, reveals = false, sought, attempt = 0;
   const pending = new Map();
   // Before the page goes back, the viewer sends what it still holds and says whether all of it arrived.
-  let settles = false, asked = 0, waiter, timer;
+  let settles = false, asked = 0, waiter, timer, deadline;
   function settle(ok) {
     clearTimeout(timer);
-    waiter?.resolve(ok);
+    waiter?.resolve(ok && Date.now() <= deadline);
     waiter = null;
   }
   // An older viewer sends one action at a time and keeps the next ones, so it has nothing left only a moment
@@ -156,6 +156,7 @@ export function geckoViewer(send, ready, signIn, menu) {
       if (!port) return Promise.resolve(true);
       if (waiter) return waiter.promise;
       waiter = Promise.withResolvers();
+      deadline = Date.now() + settleMs;
       const { promise } = waiter;
       if (settles) {
         timer = setTimeout(settle, settleMs, false);

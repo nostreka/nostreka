@@ -11,12 +11,22 @@ export function pageTab(page, tabs) {
     identity.every(key => tab.remoteBrowser?.[key] === page.remoteBrowser?.[key]));
 }
 
-// The request that waits on this tab. Handing the page back answers it, however the person came here.
-export function waitingRequest(tab, { requests = [], matters = [] }) {
-  const on = card => card?.page && pageTab(card.page, [tab]);
+// The requests that wait on this tab, the newest last. One that was answered by a hand-back can still be listed.
+export function waitingRequests(tab, { requests = [], matters = [] }) {
   // Tet's card has an ID of its own. Browser and the helper's Seszat know the question by theirs.
-  return requests.find(on)?.id ?? matters.find(matter => on(matter.request))?.request.requestId;
+  return [...requests.map(card => [card, card.id]), ...matters.map(({ request }) => [request, request?.requestId])]
+    .filter(([card, id]) => card?.page && pageTab(card.page, [tab]) && !returned.has(id))
+    .map(([{ page, questions }, request]) => ({ request, page,
+      instruction: (questions.find(q => q.header === "Takeover") ?? questions[0]).question }));
 }
+
+// A request ends when its page goes back, and nothing follows it again. Browser says so for every window.
+const returned = new Set();
+export function markReturned(id) {
+  if (!id || returned.has(id)) return false;
+  return !!returned.add(id);
+}
+export const isOver = help => did(help, "over") || returned.has(help.request);
 
 const helpFor = (page, instruction, request) => ({ id: crypto.randomUUID(), page, instruction, request });
 
@@ -32,6 +42,15 @@ export function followPage(page, instruction, { tabs, open, request }) {
   const tab = pageTab(page, tabs);
   if (!tab) throw new Error(t("This page is no longer available.", "Ta strona nie jest już dostępna."));
   return open(tab, { beside: true, help: helpFor(page, instruction, request) });
+}
+
+// The person came another way, took the page over and so follows its request. Or it took the place of another one, and
+// then nothing happens to the page by itself (`quiet`).
+export function helpHere({ page, instruction, request }, quiet) {
+  const help = helpFor(page, instruction, request);
+  once(help, "control");
+  if (quiet) once(help, "focus");
+  return help;
 }
 
 // The Browser gives the fields of an expired tab to the new one, under the same IDs.
@@ -53,7 +72,7 @@ export function once(help, step) {
   return true;
 }
 // The request takes the first focus on its page. After that a panel opened again treats it like any other tab.
-export const firstFocus = (help, tab) => !!help && help.page.tabId === tab?.tabId && !did(help, "focus");
+export const firstFocus = (help, tab) => !!help && !isOver(help) && help.page.tabId === tab?.tabId && !did(help, "focus");
 
 // Whether the person works on the page in private. The request says so until they choose otherwise here.
 // Another window of the same device can share it meanwhile, and that is no choice made here.
@@ -78,5 +97,11 @@ export function leave(help) {
   return once(help, "control");
 }
 // The page changed hands before the request could take it. That is a reason to ask again only while it is followed.
-export const rearm = help => !stateOf(help).left && repeat(help, "control");
+// It never tries again in the same control period, also not in a view that opened since.
+export function rearm(help, epoch) {
+  if (stateOf(help).left) return false;
+  stateOf(help).missed = epoch;
+  return repeat(help, "control");
+}
+export const missed = help => stateOf(help).missed;
 export const comeBack = (help, away) => away > absence && leave(help);

@@ -81,6 +81,36 @@ test("a subagent's page request follows its page to another tab", { timeout: 800
   await shows("third");
 });
 
+// The card can still list a request that was just answered. Nothing may lead the person into it, or answer it, again.
+test("a request ends with its hand-back, and an attempt that came too late outlives the view", async t => {
+  Object.assign(globalThis, { document: { documentElement: { dataset: {} } }, window: new EventTarget() });
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.window;
+  });
+  const { firstFocus, helpHere, isOver, leave, markReturned, missed, rearm, reopenedHelp, takesControl, waitingRequests } = await import("../client/view/page-request.js");
+  const tab = { kind: "preview", tabId: "page", remoteBrowser: page.remoteBrowser };
+  const card = (id, more) => ({ id, page: { ...page, ...more }, questions: [{ id: "takeover", header: "Takeover", question: "Enter " + id }] });
+  const state = { requests: [card("page:1"), card("page:2", { tabId: "other" }), { id: "plain", questions: [] }],
+    matters: [{}, { request: { ...card("hash"), requestId: "page:3" } }] };
+  const waits = () => waitingRequests(tab, state).map(row => [row.request, row.instruction]);
+  assert.deepEqual(waits(), [["page:1", "Enter page:1"], ["page:3", "Enter hash"]]);
+  assert.deepEqual(waitingRequests({ kind: "device", deviceId: "pixel" }, state), []);
+  const help = helpHere(waitingRequests(tab, state)[0]), again = reopenedHelp(help, { tabId: "new" });
+  assert.equal(firstFocus(help, tab), true);
+  // Coming to a page this way takes nothing by itself.
+  const agent = { controller: "agent", private: false };
+  assert.equal(takesControl(help, agent, true), false);
+  assert.equal(rearm(help, 4), true);
+  assert.equal(missed(help), 4);
+  assert.equal(takesControl(help, agent, true), true);
+  leave(help);
+  assert.equal(rearm(help, 5), false);
+  assert.deepEqual([markReturned("page:1"), markReturned("page:1"), markReturned(undefined)], [true, false, false]);
+  assert.deepEqual([isOver(help), isOver(again), firstFocus(help, tab)], [true, true, false]);
+  assert.deepEqual(waits(), [["page:3", "Enter hash"]]);
+});
+
 // Seszat sends the agent English words of its own. The conversation must not show them as the person's.
 test("handing a page back reads in the person's language, and words of their own stay as written", async () => {
   const { transcript } = await import("../build/seszat/client/transcript.mjs");

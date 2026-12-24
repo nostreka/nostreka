@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // An agent needs a person on a page. The view that shows the tab takes control
 // once, in the mode asked for, finds the field and hands the page back.
+import { handBacks } from "./integration.js";
 import { t } from "./ui.js";
 
 const identity = ["browser", "worker", "peer", "thread", "tab"];
@@ -23,6 +24,8 @@ export function waitingRequests(tab, { requests = [], matters = [] }) {
 
 // A request ends when its page goes back, and nothing follows it again. Browser says so for every window.
 const returned = new Set();
+// What Browser confirmed to this document. On desktop the question is in another one, and the window's process knows.
+export const confirmed = handBacks();
 export function markReturned(id) {
   if (!id || returned.has(id)) return false;
   return !!returned.add(id);

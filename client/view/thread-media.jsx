@@ -7,7 +7,7 @@ import { flash, noBrowserAccess, notice, report, request, run, t, withdraw } fro
 import { bindInput, screenPoint } from "./thread-media-input.js";
 import { geckoViewer } from "./gecko-viewer.js";
 import {
-  choose, comeBack, did, exposed, helpHere, isOver, leave, markReturned, missed, once, privately, rearm, reopenedHelp, repeat, takesControl, waitingRequests,
+  choose, comeBack, confirmed, did, exposed, helpHere, isOver, leave, markReturned, missed, once, privately, rearm, reopenedHelp, repeat, takesControl, waitingRequests,
 } from "./page-request.js";
 import { stream } from "./thread-media-stream.js";
 
@@ -456,7 +456,10 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
     }
     try {
       const { changed, unsent, kept } = await session.current.change({ ...next, epoch });
-      if (changed) return done?.();
+      if (changed) {
+        if (next.take) confirmed.changed(tab.tabId, next);
+        return done?.();
+      }
       if (unsent) notice(notSent);
       else if (kept) {
         if (unsettled) return unclear();
@@ -535,6 +538,7 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
     setConfirm("");
     // The request whose instruction is on screen.
     if (control.remoteBrowser) return change("release", { take: false, request: help?.request }, { done() {
+      confirmed.changed(tab.tabId, { request: help?.request });
       if (!help) return;
       handedBack(help);
       if (help.passive) return;

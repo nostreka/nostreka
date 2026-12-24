@@ -12,8 +12,8 @@ import { needsReply } from "./details.js";
 import { CopyText, PartialJobs, Record, Tool } from "./controls.jsx";
 import { addToChatsLabel, work } from "./actions.js";
 import { followPage, pageTab, showPage } from "./page-request.js";
-import { pageLost } from "./integration.js";
-import { pageLostText, Pending } from "./requests.jsx";
+import { pageBackText, pageLost } from "./integration.js";
+import { pageLostText, Pending, stillWaits, usePageBack } from "./requests.jsx";
 import { flash, report as showError, request, run, t } from "./ui.js";
 
 const changed = "Sprawa się zmieniła. Spróbuj jeszcze raz.";
@@ -317,6 +317,7 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
   const status = matter.state;
   const [drafts] = useState(() => new Map());
   const [sending, setSending] = useState(false);
+  const back = usePageBack(pending, pending?.requestId);
   const disabled = sending || state.offline || state.readOnly || state.loading;
   const label = progress(matter);
   const finished = ["done", "cancelled", "failed"].includes(status);
@@ -375,7 +376,11 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
       {status === "takeover" && pending && <>
         <p dir="auto">{takeover}</p>
         {pending.page && <small><bdi>{pending.page.origin}</bdi></small>}
-        {lost ? <small>{pageLostText}</small> : <div className="row wrap">
+        {back && <small role="status">{stillWaits}</small>}
+        {lost ? <small>{pageLostText}</small> : back ? <div className="row wrap">
+          <button className="primary" disabled={disabled}
+            onClick={e => run(e.currentTarget, () => send({ text: pageBackText(t) }))}>{pageBackText(t)}</button>
+        </div> : <div className="row wrap">
           <button className="primary" disabled={!tab || disabled}
             onClick={e => run(e.currentTarget, () => followMatter(matter, state.threadTabs, openTab))}>
             <Globe />{t("Take over page", "Przejmij stronę")}</button>

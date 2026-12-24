@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { workspace } from "../build/seszat/client/workspace.mjs";
-import { jobKey, jobRequest, pageLost, pageNeed, pageSite, pageStep } from "../client/view/integration.js";
+import { handBacks, jobKey, jobRequest, pageLost, pageNeed, pageSite, pageStep } from "../client/view/integration.js";
 
 const environmentId = "host", tab = "page";
 const page = { tabId: tab, remoteBrowser: { browser: "browser", worker: "boot", peer: "work", thread: "thread", tab },
@@ -175,6 +175,24 @@ test("a question that lost its page offers no ready answer and stays generic", {
   // It still reaches the person in the parent of a subagent.
   const { until } = await open(t, seszat("child", null), "thread");
   assert.equal((await until(state => state.requests.length)).requests[0].childId, "child");
+});
+
+// The ready answer may appear only where it is true: this client handed the page back and nobody here took it again.
+test("only a confirmed hand-back of a request counts, and only while the page stays back", () => {
+  let now = 0, heard = 0;
+  const log = handBacks(() => now), stop = log.subscribe(() => heard++);
+  assert.equal(log.changed("page", { take: true }), false);
+  assert.equal(log.changed("page", { take: false }), false);
+  assert.equal(log.changed("page", { take: false, request: "one" }), true);
+  assert.deepEqual([log.at("one"), log.at("other")], [0, undefined]);
+  now = 10;
+  assert.equal(log.changed("other", { take: true }), false);
+  assert.equal(log.changed("page", { take: true }), true);
+  assert.equal(log.at("one"), undefined);
+  now = 20;
+  assert.equal(log.changed("page", { take: false }), true);
+  assert.deepEqual([log.at("one"), heard], [20, 3]);
+  stop();
 });
 
 // Two helpers can wait with the same title, and the list can change between the drawing and the click.

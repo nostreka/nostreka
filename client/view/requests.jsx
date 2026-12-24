@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowUp, ChevronDown, ChevronLeft, FileText, Globe, Plus, Shield, X } from "lucide-react";
 import { ComposerPendingApprovalActions } from "../t3/ComposerPendingApprovalActions.jsx";
 import { ComposerPendingUserInputPanel } from "../t3/ComposerPendingUserInputPanel.jsx";
@@ -10,7 +10,8 @@ import { splitTransferredFiles } from "../t3/workspaceFileDrop";
 import { fileError, submitOnEnter } from "./composer.jsx";
 import { cardError, cards } from "./request-cards.jsx";
 import { Tool } from "./controls.jsx";
-import { pageLost, pageNeed, pageSite } from "./integration.js";
+import { answerAfter, pageBack, pageBackText, pageLost, pageNeed, pageSite } from "./integration.js";
+import { confirmed } from "./page-request.js";
 import { hostError, report, request, run, t } from "./ui.js";
 
 // A web tab can switch conversations without unloading. Keep File objects in that
@@ -24,13 +25,32 @@ function start(item) {
   }])) };
 }
 
+// Whether this client handed the page back a minute ago and its question still waits. Nothing else can know that the
+// answer would be true.
+export function usePageBack(card, id = card?.id) {
+  const here = useSyncExternalStore(confirmed.subscribe, () => confirmed.at(id));
+  const at = card?.page ? here ?? card.returnedAt : undefined;
+  const [, look] = useState(0);
+  useEffect(() => {
+    const left = at + answerAfter - Date.now();
+    if (!(left > 0)) return;
+    const timer = setTimeout(() => look(value => value + 1), left + 50);
+    return () => clearTimeout(timer);
+  }, [at]);
+  return at !== undefined && Date.now() >= at + answerAfter;
+}
+export const stillWaits = t("The page is back, but the agent hasn’t gone on yet.", "Strona jest oddana, ale agent jeszcze nie ruszył dalej.");
+
 // Handing the page back there answers this question. Words are for everything else.
-function PageCard({ page, instruction, disabled, follow }) {
+function PageCard({ page, instruction, disabled, follow, back, answer }) {
   return <div className="approval-body page-request">
     <p dir="auto">{instruction}</p>
     <small><bdi>{page.origin}</bdi></small>
-    <button type="button" className="primary" disabled={disabled} onClick={e => run(e.currentTarget, follow)}>
-      <Globe aria-hidden />{t("Take over page", "Przejmij stronę")}</button>
+    {back ? <>
+      <small role="status">{stillWaits}</small>
+      <button type="button" className="primary" disabled={disabled} onClick={answer}>{pageBackText(t)}</button>
+    </> : <button type="button" className="primary" disabled={disabled} onClick={e => run(e.currentTarget, follow)}>
+      <Globe aria-hidden />{t("Take over page", "Przejmij stronę")}</button>}
   </div>;
 }
 
@@ -39,6 +59,7 @@ export const pageLostText = t("Update Nostreka to open this page from here. You 
 
 export function Pending({ item, state, answers, expanded, show, hide, answered, links, visible, onReply, textOnly, sendLabel }) {
   const { questions = [] } = item;
+  const back = usePageBack(item);
   const card = cards[item.kind];
   const approval = item.kind === "approval";
   const Icon = card?.icon ?? (approval && Shield);
@@ -194,7 +215,8 @@ export function Pending({ item, state, answers, expanded, show, hide, answered, 
         </div> : card ? <card.Body item={item} host={state.host} disabled={blocked} send={send} links={links} /> :
           approval ? <ComposerPendingApprovalActions approval={item} disabled={blocked}
           feedback={draft.feedback} onFeedback={feedback => change({ ...draft, feedback })} onRespondToApproval={send} t={t} /> :
-          item.page ? <PageCard page={item.page} instruction={q.question} disabled={blocked} follow={() => links.followPage(item)} /> :
+          item.page ? <PageCard page={item.page} instruction={q.question} disabled={blocked} follow={() => links.followPage(item)}
+            back={back} answer={() => send({ answers: { [q.id]: pageBack }, files: [], questionIds: [] })} /> :
           lost ? <div className="approval-body page-request"><p dir="auto">{q.question}</p><small>{pageLostText}</small></div> :
           q && <ComposerPendingUserInputPanel key={q.id} activeQuestion={q} field={field} disabled={blocked}
             panel={panel} links={links} answerBoxFocused={answerBoxFocused} inline={!!onReply}

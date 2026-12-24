@@ -678,6 +678,7 @@ test("a page goes back only after a sign-in from this computer was answered", { 
 // The person often puts the phone away or closes the tab right after Hand back.
 test("a hand-back is answered after its viewer has closed", { timeout: 10000 }, async t => {
   const tab = { kind: "preview", tabId: "one", remoteBrowser: descriptor("one") }, asked = [];
+  let handler, latest, seen;
   async function desktop(connect, gate) {
     const service = await attach(t, connect), { client } = service;
     service.client = { ...client, async call(body, ...rest) {
@@ -692,10 +693,12 @@ test("a hand-back is answered after its viewer has closed", { timeout: 10000 }, 
     const work = { async rpc(method, params) { asked.push([method, params]); throw new Error("Offline"); } };
     const host = { environmentId: "work", client: work, ready: true, controller: new AbortController(), projects: [], browserOperator: "agent",
       config: { environment: { capabilities: {} }, providers: [], settings: {} }, threads: new Map([["thread", { id: "thread", tabs: [tab] }]]) };
-    const app = workspace({ hosts: new Map([["work", host]]), native: async () => {}, emit() {},
-      followThread: (_, threadId) => ({ threadId, stop() {}, projection: () => projection }) });
+    const app = workspace({ hosts: new Map([["work", host]]), native: async () => {}, emit(type, { update }) { if (type === "view" && update.state) latest = update.state; },
+      followThread: (_, threadId, focus, handle) => (handler = { handle }) && ({ threadId, stop() {}, projection: () => projection }) });
     t.after(() => app.dispose());
     await app.open({ id: "view", environmentId: "work", threadId: "thread", threadTab: tab });
+    handler.handle({ requests: ["page:1", "page:2"].map(id => ({ id, page: { tabId: "one" } })), messages: [], modelSelection: {} });
+    seen = () => latest.requests.map(row => row.returnedAt);
     app.setBrowserHost(operator, service);
     const { id } = await app.call("view", "threadMediaOpen", { threadId: "thread", tab });
     return (method, change) => app.call("view", method, { id, change });
@@ -717,6 +720,8 @@ test("a hand-back is answered after its viewer has closed", { timeout: 10000 }, 
     await call("threadMediaClose");
     gate.resolve();
     assert.deepEqual(await back, { changed: true });
+    // The desktop's question can be in another view than its page. It learns when this request's page went back.
+    if (open === desktop) assert.deepEqual(seen().map(at => typeof at), ["number", "undefined"]);
     // The desktop asks the work host for the tabs once, so that Seszat looks at Browser now. The answer does not matter.
     await delay(5);
     assert.deepEqual(asked.splice(0), open === desktop ? [["preview.list", { threadId: "thread" }]] : []);

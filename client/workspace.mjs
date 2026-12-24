@@ -18,7 +18,7 @@ import { chunkSize } from "./space-download.mjs";
 import { connectHome, followContact, spaceFileMethods, spaceFileReads, tetRequest } from "./home.mjs";
 import { allowedModes, inspect, modelLabel } from "./inspection.mjs";
 import { peekThread } from "./notices.mjs";
-import { pageLost } from "./view/integration.js";
+import { handBacks, pageLost } from "./view/integration.js";
 import { follow } from "./thread.mjs";
 import { controlCommand } from "./background-commands.mjs";
 import { goalControls, threadCommands } from "./thread-status.mjs";
@@ -742,6 +742,12 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     return action;
   }
 
+  const returned = handBacks();
+  function withReturn(card, id = card?.id) {
+    const returnedAt = card?.page && returned.at(id);
+    return returnedAt ? { ...card, returnedAt } : card;
+  }
+
   function state(v) {
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
@@ -769,6 +775,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const withFiles = item => item.result ? { ...item, files: matterFiles(v, item) } : item;
     const matters = contactWork(v)?.matters?.map(matter => ({
       ...withFiles(matter), replies: matter.replies?.map(withFiles),
+      ...(matter.request && { request: withReturn(matter.request, matter.request.requestId) }),
       ...(matter.adopted && { adopted: { ...matter.adopted, host: hosts.get(matter.thread?.environmentId)?.name ?? matter.adopted.host } }),
     }));
     const jobThreads = !homeOffline && !v.contactOffline && !readOnly(v) && contactWork(v)?.jobThreads;
@@ -812,7 +819,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       pageRevision: v.mode === "tet" ? catalog?.pageRevision : undefined,
       memoryRevision: memoryRevision(v), guidanceHome: guidanceHome(v),
       requests: v.contactOnly && !catalog?.tetQuestions ? [] :
-        [...live.requests.map(card => withChoices(v, host, card)), ...v.childApprovals ?? []],
+        [...live.requests.map(card => withChoices(v, host, card)), ...v.childApprovals ?? []].map(card => withReturn(card)),
       mode: v.mode, section: v.section, query: v.query, accessRevision,
       watches: v.panel.watches?.filter(visible),
       jobs: v.panel.jobs?.filter(job => visible(job) && !matters?.some(m => same(m.thread, job.ref))),
@@ -2021,6 +2028,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         // still finds out by itself.
         if (result.changed && !change.take && change.request)
           void Promise.try(() => host.client.rpc(WS_METHODS.previewList, { threadId })).catch(() => {});
+        // The question can be in another view than its page.
+        if (result.changed && returned.changed(viewer.tab.tabId, change)) for (const view of views.values()) push(view);
         return result;
       }
       function checkViewer() {

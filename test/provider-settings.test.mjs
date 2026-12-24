@@ -27,7 +27,7 @@ function element(tag, textContent) {
   };
 }
 
-async function providers(legacy = false, request, authorize) {
+async function providers(legacy = false, request, authorize, criticalUntil) {
   const elements = {};
   const get = id => elements[id] ??= element(id);
   get("panel-usage").hidden = true;
@@ -39,7 +39,7 @@ async function providers(legacy = false, request, authorize) {
   const refresh = Promise.withResolvers(), keys = [];
   let notify, closes = 0;
   const panel = {
-    authorize,
+    authorize, criticalUntil,
     close() { closes++; },
     async request(method, input) {
       if (method === "capabilities") {
@@ -61,9 +61,10 @@ async function providers(legacy = false, request, authorize) {
   } };
   const { renderManagement: render, managedPages: pages } = runInNewContext(desktop + source.replace("export ", "") + `
     selectedComputer = "a";
-    computerSettings({ get, element, message, button, selection, t,
+    computerSettings({ get, element, message, button, selection, t, openSignIn,
       select(id) { selectedComputer = id; }, openPanel: (...args) => Hosts.providerPanel(...args) })`, {
-    get, element, pairFleet, sync, Hosts, URL, setTimeout, clearTimeout, signedIn: () => true, offline: () => false, t: en => en,
+    get, element, pairFleet, sync, Hosts, URL, Date, setTimeout, clearTimeout,
+    window: { confirm: () => true }, openSignIn: () => {}, signedIn: () => true, offline: () => false, t: en => en,
     thisComputer: "This computer",
     message: (id, value) => { get(id).textContent = value; },
     button: (label, click) => Object.assign(element("button", label), { click }),
@@ -120,6 +121,59 @@ test("registry sign-in waits for a direct click after web authorization", async 
   assert.deepEqual(accepted, []);
   link.click();
   assert.deepEqual(accepted, ["prompt"]);
+});
+
+// A browser can close before the agent responds. Only the computer knows when the account can sign in again.
+test("registry sign-in follows the accepted prompt until a retry, sign-out or leaving Providers", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  for (const end of ["retry", "finished", "leave", "window", "limit"]) {
+    const action = { url: "https://example.org/sign-in", elicitationId: "first" };
+    const row = { enabled: true, instanceId: "test", displayName: "Agent", installed: true, driver: "acpRegistry",
+      auth: { status: "unknown", action } };
+    let reads = 0, probes = 0;
+    const web = end === "retry" || end === "leave" || end === "window";
+    const ui = await providers(false, async (method, input) => {
+      if (method === "getHostSettings") return {};
+      if (method === "server.acceptAcpRegistryUrlAuth") {
+        delete row.auth.action;
+        return { accepted: true };
+      }
+      assert.equal(method, "listProviders");
+      reads++;
+      if (input.refresh) {
+        probes++;
+        if (end === "retry") row.auth.action = { ...action, elicitationId: "next" };
+      }
+      return [structuredClone(row)];
+    }, web ? async () => true : undefined, end === "window" ? Date.now() + 3000 : undefined);
+    await ui.button("Sign in").click();
+    if (web) ui.list.querySelectorAll("a")[0].click();
+    await setImmediate();
+    assert.equal(ui.button("Sign in"), undefined);
+    if (end === "finished") row.auth.canLogout = true;
+    if (end === "leave") {
+      ui.get("panel-providers").hidden = true;
+      ui.get("panel-storage").hidden = true;
+      ui.get("panel-dictation").hidden = true;
+      ui.render();
+    }
+    const initial = reads;
+    for (let i = 0; i < 25; i++) {
+      t.mock.timers.tick(4000);
+      await setImmediate();
+    }
+    if (end === "retry") assert.ok(ui.button("Sign in"));
+    if (end === "finished") {
+      assert.ok(ui.button("Sign out"));
+      assert.equal(reads, initial + 1);
+    }
+    if (end === "leave" || end === "window") assert.equal(reads, initial);
+    assert.equal(probes, end === "retry" || end === "limit" ? 1 : 0);
+    const stopped = reads;
+    t.mock.timers.tick(30_000);
+    await setImmediate();
+    assert.equal(reads, stopped);
+  }
 });
 
 // A slow refresh must disable sign-in and cannot detach a form opened by an already queued click.

@@ -198,6 +198,16 @@ export function computerSettings({
     if (panel === current && !saved) autoUpdate.checked = !checked;
   });
 
+  function waitingForSignIn(rows) {
+    const signIn = setup.signIn;
+    if (!signIn || Date.now() >= signIn.until) return false;
+    const row = rows.find(row => row.instanceId === signIn.instanceId);
+    if (!row?.enabled || row.applicationOnly || row.driver !== "acpRegistry") return false;
+    const { action, status, canAuthenticate, canLogout } = row.auth;
+    if (status === "authenticated" || canLogout) return false;
+    return action ? action.elicitationId === signIn.elicitationId : !canAuthenticate;
+  }
+
   async function readProviders(refresh, current = panel, capabilities, background = false) {
     if (capabilities?.methods.includes("createProviderInstance")) {
       setup = { pending: new Map(), errors: new Map(), items: new Map() };
@@ -241,8 +251,18 @@ export function computerSettings({
       }
       if (setup) {
         setup.rows = rows;
-        if (rows.some(row => updating(row) || installing(row.install))) {
-          progressTimer = setTimeout(() => readProviders(false, current, null, true), 2000);
+        if (!waitingForSignIn(rows)) setup.signIn = null;
+        const maintaining = rows.some(row => updating(row) || installing(row.install));
+        if (maintaining || setup.signIn) {
+          progressTimer = setTimeout(() => {
+            if (panel !== current || !setup) return;
+            const waiting = setup.signIn && Date.now() < setup.signIn.until;
+            if (!maintaining && !waiting) return;
+            // After a timed-out probe, cached snapshots alone may never offer another link.
+            const probe = !!waiting && Date.now() >= setup.signIn.refreshAt;
+            if (probe) setup.signIn.refreshAt = Infinity;
+            readProviders(probe, current, null, true);
+          }, maintaining ? 2000 : 4000);
         }
       }
       if (auth) {
@@ -283,7 +303,8 @@ export function computerSettings({
   }
 
   function maintenanceState(row) {
-    return JSON.stringify([row.updateState, row.install, row.installed, row.version, row.versionAdvisory,
+    return JSON.stringify([row.status, row.auth.status, row.auth.canAuthenticate, row.auth.canLogout,
+      row.auth.action?.elicitationId, row.updateState, row.install, row.installed, row.version, row.versionAdvisory,
       setup.pending.get(row.driver), setup.errors.get(row.instanceId)]);
   }
 
@@ -752,9 +773,13 @@ export function computerSettings({
     configureActions(true);
     message("managementStatus", "");
     try {
-      await current.request(method, input);
+      const result = await current.request(method, input);
       if (current !== panel) return false;
-      if (refresh) await readProviders(true);
+      if (method === "server.acceptAcpRegistryUrlAuth" && result?.accepted && setup) {
+        const now = Date.now();
+        setup.signIn = { ...input, refreshAt: now + 60_000, until: Math.min(now + 90_000, current.criticalUntil ?? Infinity) };
+        await readProviders(false);
+      } else if (refresh) await readProviders(true);
       return true;
     } catch (error) {
       if (current === panel) {

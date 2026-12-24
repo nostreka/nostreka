@@ -2016,7 +2016,12 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       viewer.signal.throwIfAborted();
       if (method === "threadMediaControl") {
         if (!viewer.session?.change) fail(400, "Unavailable for this tab.");
-        return viewer.session.change(params.change);
+        const { change } = params, result = await viewer.session.change(change);
+        // Seszat looks at Browser when somebody asks for the thread's tabs, so the agent goes on at once. Without this it
+        // still finds out by itself.
+        if (result.changed && !change.take && change.request)
+          void Promise.try(() => host.client.rpc(WS_METHODS.previewList, { threadId })).catch(() => {});
+        return result;
       }
       function checkViewer() {
         viewer.signal.throwIfAborted();

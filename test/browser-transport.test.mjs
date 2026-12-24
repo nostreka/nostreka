@@ -671,7 +671,7 @@ test("a page goes back only after a sign-in from this computer was answered", { 
 
 // The person often puts the phone away or closes the tab right after Hand back.
 test("a hand-back is answered after its viewer has closed", { timeout: 10000 }, async t => {
-  const tab = { kind: "preview", tabId: "one", remoteBrowser: descriptor("one") };
+  const tab = { kind: "preview", tabId: "one", remoteBrowser: descriptor("one") }, asked = [];
   async function desktop(connect, gate) {
     const service = await attach(t, connect), { client } = service;
     service.client = { ...client, async call(body, ...rest) {
@@ -683,7 +683,8 @@ test("a hand-back is answered after its viewer has closed", { timeout: 10000 }, 
       return result;
     } };
     const projection = { thread: { id: "thread" }, messages: [], runs: [], subagents: [], visibleTurnItems: [], turnItems: [], runtimeRequests: [] };
-    const host = { environmentId: "work", client: {}, ready: true, controller: new AbortController(), projects: [], browserOperator: "agent",
+    const work = { async rpc(method, params) { asked.push([method, params]); throw new Error("Offline"); } };
+    const host = { environmentId: "work", client: work, ready: true, controller: new AbortController(), projects: [], browserOperator: "agent",
       config: { environment: { capabilities: {} }, providers: [], settings: {} }, threads: new Map([["thread", { id: "thread", tabs: [tab] }]]) };
     const app = workspace({ hosts: new Map([["work", host]]), native: async () => {}, emit() {},
       followThread: (_, threadId) => ({ threadId, stop() {}, projection: () => projection }) });
@@ -705,11 +706,14 @@ test("a hand-back is answered after its viewer has closed", { timeout: 10000 }, 
     const { connect, tabs } = browser(), gate = Promise.withResolvers();
     const call = await open(connect, gate.promise);
     assert.deepEqual(await call("threadMediaControl", { take: true, epoch: 1 }), { changed: true });
-    const epoch = tabs[0].generation, back = call("threadMediaControl", { take: false, epoch });
+    const epoch = tabs[0].generation, back = call("threadMediaControl", { take: false, epoch, request: "page:1" });
     await until(() => tabs[0].generation > epoch);
     await call("threadMediaClose");
     gate.resolve();
     assert.deepEqual(await back, { changed: true });
+    // The desktop asks the work host for the tabs once, so that Seszat looks at Browser now. The answer does not matter.
+    await delay(5);
+    assert.deepEqual(asked.splice(0), open === desktop ? [["preview.list", { threadId: "thread" }]] : []);
   }
 });
 

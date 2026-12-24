@@ -8,7 +8,7 @@ import * as exchanges from "../build/seszat/web/page/exchange.js";
 import { readHosts } from "../build/seszat/shared/transport.mjs";
 
 // A portal page over fake channels. `reply(host, action, data)` is what each computer answers.
-function portalPage(t, { routes, names = new Map(), status = {}, reply }) {
+function portalPage(t, { routes, names = new Map(), status = {}, reply, browserTabs }) {
   const window = new EventTarget();
   t.after(() => window.dispatchEvent(new Event("pagehide")));
   const document = Object.assign(new EventTarget(), { hidden: false });
@@ -46,8 +46,8 @@ function portalPage(t, { routes, names = new Map(), status = {}, reply }) {
     return control;
   }
   const source = readFileSync(new URL("../build/seszat/web/page/portal.js", import.meta.url), "utf8");
-  const connectPortal = runInNewContext(source.replace(/^import .*$/gm, "").replace("export function", "function") +
-    "\nconnectPortal", { ...exchanges, connectRoute, readHosts, attachControl, document, window, crypto, AbortController, AbortSignal,
+  const connectPortal = runInNewContext(source.replace(/^import .*$/gm, "").replace("export function", "function")
+    .replace('import("./browser.js")', "Promise.resolve({ browserTabs })") + "\nconnectPortal", { ...exchanges, browserTabs, connectRoute, readHosts, attachControl, document, window, crypto, AbortController, AbortSignal,
     BroadcastChannel: class { close() {} }, isSecureContext: true, location: {}, setTimeout, clearTimeout, setInterval, clearInterval,
     localStorage: { getItem() {} }, forgetDevice() {}, t: en => en, button() {},
     device: async () => ({ client, names }) });
@@ -122,6 +122,36 @@ test("only a session with Browser access can use kept sign-ins", { timeout: 10_0
   const { browsers, call } = await offered([browser], { browserSessions: 1 });
   assert.deepEqual(Array.from(browsers, row => row.id), ["browser"]);
   await assert.rejects(call("browser", "signIns"), { status: 503 });
+});
+
+// Seszat looks at Browser when it is asked for the thread's tabs. Otherwise the agent waits up to 15 seconds for its page.
+test("a hand-back that answers a request lets the work host look at once", { timeout: 10_000 }, async t => {
+  const asked = [], tab = { kind: "preview", tabId: "page", remoteBrowser: { browser: "browser", tab: "page", peer: "mac" } };
+  let changed = true;
+  const page = portalPage(t, { status: { browserSessions: 1 },
+    routes: [hostRoute("mac"), { id: "grant-browser", host: "browser", service: "browser", web: true, mode: "control" }],
+    browserTabs: () => ({ shows: id => id === "viewer" ? "page" : undefined, open: async () => ({ id: "viewer" }), call: async () => ({ changed }), leave() {}, close() {} }),
+    reply(_, action, data) {
+      if (action === "navigation") return { environments: [{ environmentId: "env", ready: true }], threads: [] };
+      if (action !== "call") return { id: "host-view", version: 1, state: { environmentId: "env", threadId: "thread", threadTabs: [tab] } };
+      asked.push([data.method, JSON.parse(JSON.stringify(data.params))]);
+      throw new Error("Offline");
+    } });
+  await page.start();
+  const call = (method, params) => page.portal.post("call", { id: page.view.id, method, params });
+  const { value: { id } } = await call("threadMediaOpen", { threadId: "thread", tab });
+  const change = async (change, moved = true) => {
+    changed = moved;
+    assert.deepEqual((await call("threadMediaControl", { id, change })).value, { changed: moved });
+    await delay(20);
+    return asked.splice(0);
+  };
+  const named = { kind: "preview", tabId: "page" };
+  // The answer does not matter, and here it is an error.
+  assert.deepEqual(await change({ take: false, request: "page:1" }), [["threadTabOpened", { tab: named, tabId: "page" }]]);
+  assert.deepEqual(await change({ take: false, request: "page:1" }, false), []);
+  assert.deepEqual(await change({ take: false }), []);
+  assert.deepEqual(await change({ take: true }), []);
 });
 
 // Catches a computer that the portal calls by the name from its pairing instead of the one in Fleet.

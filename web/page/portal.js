@@ -775,7 +775,16 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     // The page in the tab opened another one. The host lists it for this conversation.
     if (shown && method === "threadTabOpened") return { value: await view.host.request("call", { id: view.id, method,
       params: { tab: { kind: "preview", tabId: shown }, tabId: params.tabId } }, signal) };
-    if (shown) return { value: await browser.call(method, params, signal) };
+    if (shown) {
+      const value = await browser.call(method, params, signal);
+      const { change } = params;
+      // The host asks for its thread's tabs for this, and then Seszat looks at Browser at once and lets the agent go on.
+      if (method === "threadMediaControl" && value.changed && !change.take && change.request && view) {
+        void view.host.request("call", { id: view.id, method: "threadTabOpened",
+          params: { tab: { kind: "preview", tabId: shown }, tabId: shown } }).catch(() => {});
+      }
+      return { value };
+    }
     const tab = view?.threadTabs?.find(t => t.kind === "preview" && t.tabId === params.tab?.tabId);
     const remote = tab?.remoteBrowser;
     if (!remote) return;

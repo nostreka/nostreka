@@ -10,7 +10,7 @@ import { splitTransferredFiles } from "../t3/workspaceFileDrop";
 import { fileError, submitOnEnter } from "./composer.jsx";
 import { cardError, cards } from "./request-cards.jsx";
 import { Tool } from "./controls.jsx";
-import { pageBack, pageLost, pageNeed, pageSite } from "./integration.js";
+import { pageLost, pageNeed, pageSite } from "./integration.js";
 import { hostError, report, request, run, t } from "./ui.js";
 
 // A web tab can switch conversations without unloading. Keep File objects in that
@@ -24,18 +24,13 @@ function start(item) {
   }])) };
 }
 
-// Handing the page back there answers this question. The second button is for a page that went back any other way, for
-// example through an older Browser, which does not tell the agent. Words are for everything else.
-export const handedBackLabel = t("I’ve handed it back", "Już oddana");
-function PageCard({ page, instruction, disabled, follow, confirm }) {
+// Handing the page back there answers this question. Words are for everything else.
+function PageCard({ page, instruction, disabled, follow }) {
   return <div className="approval-body page-request">
     <p dir="auto">{instruction}</p>
     <small><bdi>{page.origin}</bdi></small>
-    <div className="row wrap">
-      <button type="button" className="primary" disabled={disabled} onClick={e => run(e.currentTarget, follow)}>
-        <Globe aria-hidden />{t("Take over page", "Przejmij stronę")}</button>
-      <button type="button" className="secondary" disabled={disabled} onClick={confirm}>{handedBackLabel}</button>
-    </div>
+    <button type="button" className="primary" disabled={disabled} onClick={e => run(e.currentTarget, follow)}>
+      <Globe aria-hidden />{t("Take over page", "Przejmij stronę")}</button>
   </div>;
 }
 
@@ -199,8 +194,7 @@ export function Pending({ item, state, answers, expanded, show, hide, answered, 
         </div> : card ? <card.Body item={item} host={state.host} disabled={blocked} send={send} links={links} /> :
           approval ? <ComposerPendingApprovalActions approval={item} disabled={blocked}
           feedback={draft.feedback} onFeedback={feedback => change({ ...draft, feedback })} onRespondToApproval={send} t={t} /> :
-          item.page ? <PageCard page={item.page} instruction={q.question} disabled={blocked} follow={() => links.followPage(item)}
-            confirm={() => send({ answers: { [q.id]: q.options?.[0]?.label ?? pageBack } })} /> :
+          item.page ? <PageCard page={item.page} instruction={q.question} disabled={blocked} follow={() => links.followPage(item)} /> :
           lost ? <div className="approval-body page-request"><p dir="auto">{q.question}</p><small>{pageLostText}</small></div> :
           q && <ComposerPendingUserInputPanel key={q.id} activeQuestion={q} field={field} disabled={blocked}
             panel={panel} links={links} answerBoxFocused={answerBoxFocused} inline={!!onReply}

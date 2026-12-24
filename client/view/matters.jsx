@@ -13,7 +13,7 @@ import { CopyText, PartialJobs, Record, Tool } from "./controls.jsx";
 import { addToChatsLabel, work } from "./actions.js";
 import { followPage, pageTab, showPage } from "./page-request.js";
 import { pageLost } from "./integration.js";
-import { handedBackLabel, pageLostText, Pending } from "./requests.jsx";
+import { pageLostText, Pending } from "./requests.jsx";
 import { flash, report as showError, request, run, t } from "./ui.js";
 
 const changed = "Sprawa się zmieniła. Spróbuj jeszcze raz.";
@@ -378,9 +378,9 @@ function MatterCard({ matter, state, links, openTab, hidden, expanded, toggle })
             onClick={e => run(e.currentTarget, () => followMatter(matter, state.threadTabs, openTab))}>
             <Globe />{t("Take over page", "Przejmij stronę")}</button>
           {!tab && <small>{t("Page unavailable", "Strona niedostępna")}</small>}
-          {(tab || pending.page) && <button className="secondary" disabled={disabled}
+          {tab && !pending.page && <button className="secondary" disabled={disabled}
             onClick={e => run(e.currentTarget, () => send({ text: t("The page is yours again.", "Oddaję stronę.") }))}>
-            {pending.page ? handedBackLabel : adopted ? t("Hand back to agent", "Oddaj agentowi") : t("Hand back to helper", "Oddaj pomocnikowi")}</button>}
+            {adopted ? t("Hand back to agent", "Oddaj agentowi") : t("Hand back to helper", "Oddaj pomocnikowi")}</button>}
         </div>}
         {tab && !pending.page && <small>{t("When you’re done, choose Hand back on the page, then confirm it here.",
           "Gdy skończysz, wybierz na stronie „Oddaj stronę”, a potem potwierdź to tutaj.")}</small>}

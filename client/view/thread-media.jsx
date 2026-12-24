@@ -6,7 +6,7 @@ import { Tool } from "./controls.jsx";
 import { flash, noBrowserAccess, notice, report, request, run, t, withdraw } from "./ui.js";
 import { bindInput, screenPoint } from "./thread-media-input.js";
 import { geckoViewer } from "./gecko-viewer.js";
-import { choose, comeBack, did, exposed, leave, once, privately, rearm, reopenedHelp, repeat, takesControl } from "./page-request.js";
+import { choose, comeBack, did, exposed, leave, once, privately, rearm, reopenedHelp, repeat, takesControl, waitingRequest } from "./page-request.js";
 import { stream } from "./thread-media-stream.js";
 
 const privateLogin = t("Private sign-in", "Prywatne logowanie");
@@ -194,7 +194,7 @@ function GeckoFrame({ session, epoch, interactive, uploads, title, inert, fields
 }
 
 function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop, readOnly, native, separate, comment,
-  help, changed, setChanged, handedBack, unsure, setUnsure }) {
+  help, request: waiting, changed, setChanged, handedBack, unsure, setUnsure }) {
   const device = tab.kind === "device" && tab.platform;
   const canvas = useRef(), stage = useRef(), viewport = useRef(), session = useRef(), pointer = useRef();
   const [control, setControl] = useState();
@@ -519,12 +519,12 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
   }
   function release() {
     setConfirm("");
-    if (control.remoteBrowser) return change("release", { take: false, request: help?.request }, { done() {
-      if (!help) return;
-      handedBack(help);
-      if (help.passive) return;
-      if (help.request && control.returns) flash(t("The page is back and the agent goes on.", "Strona oddana. Agent pracuje dalej."));
-      else notice(t("The page is back. Now confirm it in the conversation.", "Strona oddana. Teraz potwierdź to w rozmowie."));
+    const named = waiting ?? help?.request;
+    if (control.remoteBrowser) return change("release", { take: false, request: named }, { done() {
+      if (help) handedBack(help);
+      if (!named) return;
+      if (control.returns) flash(t("The page is back and the agent goes on.", "Strona oddana. Agent pracuje dalej."));
+      else notice(t("The page is back. Now tell the agent in the conversation.", "Strona oddana. Teraz napisz o tym agentowi w rozmowie."));
     } });
     // Another host has no such reply, and its questions name no page.
     setPending("release");
@@ -808,7 +808,7 @@ export function ThreadMedia({ tab, state, open, close, comment, help: followed, 
       expired={() => setExpired(true)} desktop={reason => setRefused({ reason, access: state.browserAccess })}
       close={close} openRow={openRow} separate={state.separateThreadTab === true} comment={comment} retry={() => retry(value => value + 1)}
       unsure={unsure} setUnsure={setUnsure}
-      help={help} changed={!!help && changed === help.id} setChanged={missing => setChanged(missing ? help.id : null)}
+      help={help} request={waitingRequest(tab, state)} changed={!!help && changed === help.id} setChanged={missing => setChanged(missing ? help.id : null)}
       handedBack={done => {
         // The button that had the focus goes away with the request, unless the person has followed another one.
         if (followedNow.current.help === done) container.current?.focus({ preventScroll: true });

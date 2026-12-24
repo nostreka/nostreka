@@ -11,6 +11,13 @@ export function pageTab(page, tabs) {
     identity.every(key => tab.remoteBrowser?.[key] === page.remoteBrowser?.[key]));
 }
 
+// The request that waits on this tab. Handing the page back answers it, however the person came here.
+export function waitingRequest(tab, { requests = [], matters = [] }) {
+  const on = card => card?.page && pageTab(card.page, [tab]);
+  // Tet's card has an ID of its own. Browser and the helper's Seszat know the question by theirs.
+  return requests.find(on)?.id ?? matters.find(matter => on(matter.request))?.request.requestId;
+}
+
 const helpFor = (page, instruction, request) => ({ id: crypto.randomUUID(), page, instruction, request });
 
 // An older host's question does not say which page it means, or whether a code or a password waits there.

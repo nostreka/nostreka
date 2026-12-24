@@ -237,7 +237,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       const target = targets.get(route.id);
       if (current() && target?.request === request) jobSettled?.(space, liveRef(target.environmentId, threadId));
     });
-    const { environmentId, name, result, adopt, prepare, guidanceSync, gitSources, modelRouting, history } = await request("hello");
+    const { environmentId, name, result, adopt, prepare, guidanceSync, gitSources, modelRouting, history, machine } = await request("hello");
     if (!current()) return;
     if (!environmentId || environmentId === home.environmentId ||
         [...targets].some(([id, t]) => id !== route.id && t.environmentId === environmentId)) return channel.close();
@@ -248,8 +248,8 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     const reconnect = !target.ready;
     const refresh = reconnect || target.name !== name || target.result !== (result >= 3) || target.adopt !== (adopt === true) ||
       target.guidanceSync !== (guidanceSync === true) || target.gitSources !== (gitSources === true) ||
-      target.modelRouting !== (modelRouting === true) || target.history !== (history === 1);
-    Object.assign(target, { name, request, ready: true, lazy: route.mode === "control", result: result >= 3, adopt: adopt === true, prepare,
+      target.modelRouting !== (modelRouting === true) || target.history !== (history === 1) || target.machine !== machine;
+    Object.assign(target, { name, machine, request, ready: true, lazy: route.mode === "control", result: result >= 3, adopt: adopt === true, prepare,
       modelRouting: modelRouting === true, guidanceSync: guidanceSync === true, gitSources: gitSources === true,
       history: history === 1 });
     connectReader(target, route.id);
@@ -451,10 +451,20 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       return { ...scope, recipients, syncHosts: syncHosts() };
     },
     list() {
-      const hosts = Array.from(targets.values(), ({ environmentId, name, ready, result, adopt }) =>
-        ({ environmentId, name, ready, result, adopt }));
-      if (!home.tetOnly) hosts.unshift({ environmentId: home.environmentId, name: home.name, ready: home.ready, result: true, adopt: true });
+      const hosts = Array.from(targets.values(), ({ environmentId, name, ready, result, adopt, machine }) =>
+        ({ environmentId, name, ready, result, adopt, machine }));
+      if (!home.tetOnly) hosts.unshift({ environmentId: home.environmentId, name: home.name, ready: home.ready, result: true, adopt: true,
+        machine: home.config?.environment.platform?.machine });
       return hosts;
+    },
+    // A recurring task runs on the work host it names. Otherwise it takes a ready one that stays on, because a computer
+    // that sleeps leaves a helper that waits for the person, and every later run, hanging.
+    taskHost(environmentId) {
+      const rest = { server: 0, cloud: 0, desktop: 2, laptop: 3 };
+      const [host] = this.list().filter(row => row.ready && row.result !== false && (!environmentId || row.environmentId === environmentId))
+        .sort((a, b) => (rest[a.machine] ?? 1) - (rest[b.machine] ?? 1));
+      if (!host) fail(503, "No work host is ready for this task.");
+      return host.environmentId;
     },
     hostName(deviceId, routes) {
       if (!deviceId) return null;

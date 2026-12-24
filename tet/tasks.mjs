@@ -7,6 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { fail } from "../shared/seszat.mjs";
+import { awaitsAcceptance } from "./task-board.mjs";
 
 const DEFAULT_BINARY = resolve(dirname(fileURLToPath(import.meta.url)), "..", "ntsk");
 const STARTUP_TIMEOUT_MS = 15_000;
@@ -224,6 +225,13 @@ export async function proxyTasksRequest(request, response, tasks, {
     body = await readBoundedBody(request, MAX_REQUEST_BYTES, signal, 413, "Tasks request is too large.");
   }
 
+  const refused = await awaitsAcceptance(createTasksClient(tasks.endpoint), method, parsed.pathname, signal);
+  if (refused) {
+    response.writeHead(refused.status, { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+    response.end(JSON.stringify(refused));
+    return;
+  }
+
   const { baseUrl, token } = await tasks.endpoint(signal);
   const sse = method === "GET" && parsed.pathname === "/api/v1/events/stream";
   const connectTimeout = new AbortController();
@@ -368,6 +376,9 @@ export async function proxyTasksRpc(params, tasks, { signal, onProjectMutation }
     body = Buffer.from(bodyBase64, "base64");
     if (body.length > MAX_REQUEST_BYTES) fail(413, "Tasks request is too large.");
   }
+  const refused = await awaitsAcceptance(createTasksClient(tasks.endpoint), method, pathname, signal);
+  if (refused) return { status: refused.status, headers: { "content-type": "application/json" },
+    bodyBase64: Buffer.from(JSON.stringify(refused)).toString("base64") };
   const { baseUrl, token } = await tasks.endpoint(signal);
   const headers = new Headers({ "accept-encoding": "identity" });
   if (token) headers.set("authorization", `Bearer ${token}`);

@@ -996,6 +996,25 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         return method === "spaceDocuments" ? { ...result, documents: result.documents.filter(row => current.has(row.spaceId)) } :
           { ...result, projects: result.projects.filter(row => current.has(row.id)) };
       }
+      // The board of a Space or of one project. The person's changes and answers go to the ledger as theirs.
+      case "taskBoard": case "changeTasks": case "answerTask": {
+        const kata = available(assistant.kata);
+        const reach = () => space.kataProject ? lib.spaces().filter(row => row.id === s && row.kataProject && !row.archived) : projectsIn(s);
+        const inside = reach();
+        let result;
+        if (method === "taskBoard") result = inside.length ? await kata.board(inside, signal) : { projects: [], tasks: [], partial: false };
+        else if (method === "changeTasks") result = await kata.change(inside, p.changes, signal);
+        else result = await kata.answer(available(inside.find(row => row.id === p.project)), p, signal);
+        signal.throwIfAborted();
+        available(granted(home) && lib.spaces().some(row => row.id === s));
+        // Your turn shows what waits, so an answer has to leave it at once.
+        if (method !== "taskBoard") void discoverProjects();
+        if (method === "answerTask") return result;
+        // A project may have moved to another Space meanwhile.
+        const current = new Set(reach().map(row => row.id));
+        return { ...result, ...(result.projects && { projects: result.projects.filter(row => current.has(row.id)) }),
+          tasks: result.tasks.filter(row => current.has(row.project)) };
+      }
       case "projectTasks":
       case "resolveTaskProposal": {
         available(assistant.taskReviews && space.kataProject && !space.archived);
@@ -1097,11 +1116,11 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         for (const task of assistant.taskReviews?.waiting() ?? []) {
           if (!waiting.some(row => row.spaceId === task.spaceId && row.ref === task.ref)) waiting.push(task);
         }
-        const projectTask = ({ spaceId, title, ref, threadIds, closed }) => {
+        const projectTask = ({ spaceId, title, ref, threadIds, closed, accept }) => {
           const project = spaces.find(row => row.id === spaceId && row.kataProject && !row.archived);
           if (!project) return [];
           return [{ spaceId, issue: ref, title: project.visibleToOthers ? title : undefined, ...(threadIds && { threadIds }),
-            ...(closed && { closed }) }];
+            ...(closed && { closed }), ...(accept && { accept }) }];
         };
         return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, spaces, handoffs, assignments, history, files,
           defaultStorageHostId: lib.spaceFiles?.getDefaultBinding().storageHostId,

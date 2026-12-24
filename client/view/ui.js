@@ -33,6 +33,7 @@ const paths = {
   down: "M12 5v14m-6-6 6 6 6-6",
   refresh: "M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 15 3M4 13a8 8 0 0 0 15 3",
   stop: "M6 6h12v12H6z",
+  pause: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M10 9v6m4-6v6",
   panel: "M3 4h18v16H3zM14 4v16",
   split: "M3 4h18v16H3zM12 4v16",
   preview: "M2 12q5-7 10-7t10 7q-5 7-10 7T2 12M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",

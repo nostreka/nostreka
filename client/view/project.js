@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-import { button, dialog, el, icon, request, reset, t } from "./ui.js";
+import { button, date, dialog, el, icon, request, reset, t } from "./ui.js";
 import { currentSpace } from "./spaces.js";
+import { taskWork } from "./task-board.js";
 
 async function threadLinks(tasks) {
   const ids = [...new Set(tasks.flatMap(task => task.threadIds ?? []))];
@@ -37,8 +38,8 @@ function proposal({ id, reason, evidence, duplicate }, project, reload) {
     el("div", "row end", keep, close));
 }
 
-// `project` names the project when the page belongs to the Space that holds it.
-export async function details({ ref, message, project }, current, reload) {
+// `project` names the project when the page belongs to the Space that holds it. `start` hands the task to a new thread.
+export async function details({ ref, message, project }, current, reload, start) {
   const task = await request("projectTasks", { issue: ref, project }).catch(error => {
     if (error.name === "AbortError") throw error;
     throw new Error(t("Couldn’t open this task.", "Nie udało się otworzyć zadania."));
@@ -46,10 +47,14 @@ export async function details({ ref, message, project }, current, reload) {
   if (!current()) return;
   await threadLinks([task]);
   if (!current()) return;
-  const box = dialog(task.title, el("small", "", "Kata · #" + ref, task.owner && " · " + task.owner),
-    task.proposal && proposal(task.proposal, project, reload),
-    ...(task.links ?? []), el("p", "passage", task.body), message && el("section", "stack",
-      el("h3", "", t("Closing message", "Potwierdzenie zamknięcia")), el("p", "passage", message)));
+  const { owner, comments = [], body, stage } = task;
+  // An older home sends only the task itself.
+  const work = stage && taskWork(task, { changed: () => void reload(), start, close: () => box.close() });
+  const box = dialog(task.title, el("small", "", "#" + ref, owner && " · " + owner), task.proposal && proposal(task.proposal, project, reload), work,
+    ...(task.links ?? []), body && el("p", "passage", body), message && el("section", "stack",
+      el("h3", "", t("Closing message", "Potwierdzenie zamknięcia")), el("p", "passage", message)),
+    comments.length > 0 && el("details", "task-history", el("summary", "", t("Latest comments", "Ostatnie komentarze"), el("small", "", String(comments.length))),
+      ...comments.toReversed().map(({ author, body, createdAt }) => el("section", "", el("small", "", [author, date(createdAt)].filter(Boolean).join(" · ")), el("p", "passage", body)))));
   box.classList.add("task-details");
   return box;
 }

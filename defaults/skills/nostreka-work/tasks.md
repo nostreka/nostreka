@@ -94,7 +94,10 @@ or task lists for it. Look closer only at what they ask about next.
 - Start with one sentence: whether anything needs them or has got stuck. Then
   name what waits for them, what stands still and what goes on by itself.
   Leave out the rest and offer no list of everything.
-- Say what a task is about and link its title with the `link` you got.
+- Keep it to what fits on a phone screen, one line for a task. Give a number
+  for tasks that only wait to be checked or released.
+- Say what a task is about and link its title with the `link` you got. The
+  link shows its state, so leave out its reference and stage.
 - Name a wait that no longer has a reason, such as one for a release that is
   out. Correct the task's `nostreka.now` to `check`, so that the caretaker
   takes it up.

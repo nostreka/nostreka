@@ -794,13 +794,16 @@ export class Connect {
   async refreshFleet(signal) {
     const fleet = this.#fleet, vault = this.#vault;
     requireValid(this.canManageFleet, 403);
+    const before = vault.previous;
     const authority = this.authorized && this.#authority;
     const keys = authority ? [vault.key, authority.manager.#ownerKey] : [vault.key];
     const { manager, status, hosts, devices, previous } = await this.#openVault(undefined, signal, { keys });
     requireValid(fleet === this.#fleet, 403);
-    // The next write must number itself after the version just read.
-    if (authority) this.#authorize({ manager, until: authority.until });
-    Object.assign(vault, { hosts, devices, previous });
+    // Avoid overwriting a newer vault write that finished while this refresh was in flight.
+    if (vault.previous === before) {
+      if (authority) this.#authorize({ manager, until: authority.until });
+      Object.assign(vault, { hosts, devices, previous });
+    }
     return this.#fleetView(status);
   }
 
@@ -1292,7 +1295,7 @@ export class Connect {
     const web = kind === "web";
     hosts = structuredClone(hosts);
     requireValid(mobile === (kind === "mobile") && sealed && !syncOwner && instance && validId(owner) && owner !== this.id &&
-      Array.isArray(hosts) && hosts.length && hosts.every(h => validId(h?.id) && Array.isArray(h.services) &&
+      Array.isArray(hosts) && (!web || hosts.length) && hosts.every(h => validId(h?.id) && Array.isArray(h.services) &&
         (h.manage === undefined || web && validId(h.manage)) && (h.services.length || h.manage) &&
         h.services.every(s => ["host", "tet", "storage"].includes(s))), 403);
     const status = await this.status(signal, web ? { sessionManage: 1 } : {});

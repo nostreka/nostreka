@@ -71,7 +71,6 @@ async function contacts(t) {
           return { answer: "local context", citations: ["secret citation"] };
         } },
         conversation: { contact: () => ({ threadId: "original" }) }, guidance: () => [], localTime: new Intl.DateTimeFormat(),
-        mixedHistory: () => ({}),
       });
       person.sync(permissions, client, () => true);
     }, async send(args, space = "personal") {
@@ -169,7 +168,7 @@ test("a contact is answered only from what Personal can see", { timeout: 10_000 
     signed("one", "Secret deposit before the move is 902", hidden), signed("two", "Garage deposit is 400", "personal")] });
   const receiver = await pair.receiver(async list => {
     events = list;
-    const agent = createAssistant(db, { home, hosts, lib, memory: createMemory({ lib, hosts, home }), config: {}, changed() {},
+    const agent = createAssistant(db, { home, hosts, lib, memory: createMemory({ db, contact: () => contact, lib, hosts, home }), config: {}, changed() {},
       work: { list: () => [] }, conversation: { contact: () => contact, deliver: (s, id, signal, run) => run(contact) } });
     agent.attach({ feeds: [], list: async () => [], updateWake: async () => createdAt });
     t.after(async () => { await agent.close(); db.close(); });

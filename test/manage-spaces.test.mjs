@@ -13,7 +13,7 @@ registerHooks({ resolve(name, context, next) {
 const bridges = {};
 async function renderSpaces(t, language = "", spaces = [{ id: "personal", name: "Personal" }]) {
   function node(tag) {
-    return { tag, children: [], dataset: {}, isConnected: true, setAttribute() {}, addEventListener(type, fn) { this["on" + type] = fn; },
+    return { tag, children: [], dataset: {}, isConnected: true, setAttribute(name, value) { this[name] = value; }, addEventListener(type, fn) { this["on" + type] = fn; },
       get firstElementChild() { return this.children[0]; },
       focus() { document.activeElement = this; },
       append(...items) {
@@ -115,9 +115,9 @@ test("restoring a project closes its form", async t => {
 // that lists the saved access instead of the chosen one.
 for (const [language, words] of Object.entries({
   "": { edit: "Edit", create: "Create a Space", save: "Create", all: "Sees all other Spaces", mixed: "Sees 2 Spaces · Visible to 2", none: "Sees only itself · Hidden",
-    explains: [/search/i, /context/, /change (their|its) files/, /Spaces you add later/], off: /even after you add others/ },
+    explains: [/search/i, /context/, /change (their|its) files/, /Spaces you add later/], keeps: /use only this Space, even after you add others/, closed: /can’t search.*\. This includes Spaces you add later/ },
   pl: { edit: "Edytuj", create: "Utwórz Space", save: "Utwórz", all: "Widzi wszystkie inne Spaces", mixed: "Widzi 2 Spaces · Widoczny dla 2", none: "Widzi tylko siebie · Niewidoczny",
-    explains: [/przeszukiwać/, /kontekst/, /zmieniać w (nich|nim) pliki/, /Spaces dodanych później/], off: /także gdy dodasz nowe/ },
+    explains: [/przeszukiwać/, /kontekst/, /zmieniać w (nich|nim) pliki/, /Spaces dodanych później/], keeps: /tylko z tego Space, także gdy dodasz nowe/, closed: /nie mogą przeszukiwać.*\. Dotyczy to też Spaces dodanych później/ },
 })) test(`the switches of a Space say and list what agents can reach${language && ", in Polish"}`, async t => {
   const text = node => typeof node === "string" ? node : node.children.map(text).join("");
   const space = (name, seesOthers, visibleToOthers) => ({ id: name.toLowerCase(), name, seesOthers, visibleToOthers });
@@ -133,12 +133,17 @@ for (const [language, words] of Object.entries({
   const personal = access(rows[0]);
   assert.deepEqual([personal.summary, personal.sources, personal.readers], [words.mixed, ["Work", "Apart"], ["Work", "Hidden"]]);
   assert.deepEqual([access(rows[2]).readers, access(rows[3]).sources], [[], []]);
-  assert.match(access(rows[2]).to, words.off);
-  assert.match(access(rows[3]).from, words.off);
+  assert.match(access(rows[2]).to, words.closed);
+  assert.match(access(rows[3]).from, words.keeps);
 
   await press(rows[0], words.edit);
   const [sees, visible] = boxes.at(-1).querySelectorAll("input").filter(input => input.type === "checkbox");
-  for (const { parentElement: label } of [sees, visible]) for (const part of words.explains) assert.match(text(label), part);
+  for (const input of [sees, visible]) {
+    // A screen reader reads the explanation along with the name of the switch.
+    const [hint] = input.parentElement.querySelectorAll("small");
+    assert.equal(input["aria-describedby"], hint.id);
+    for (const part of words.explains) assert.match(text(hint), part);
+  }
   assert.equal(boxes.at(-1).querySelector("details").open, undefined);
   assert.deepEqual(access(boxes.at(-1)), personal);
   sees.checked = false;
@@ -157,4 +162,28 @@ for (const [language, words] of Object.entries({
   created.querySelector("input").value = "Next";
   await press(created, words.save);
   assert.deepEqual(sent.at(-1), ["createSpace", { name: "Next", description: "", seesOthers: true, visibleToOthers: true }]);
+});
+
+// Catches switches that contradict the Space a project is about to join, or a choice lost when it stays on its own.
+test("a project shows the switches of the Space it moves into and keeps its own choice", async t => {
+  const space = (id, seesOthers, visibleToOthers, more) => ({ id, name: id, seesOthers, visibleToOthers, ...more });
+  const { main } = await renderSpaces(t, "", [space("personal", true, true), space("closed", false, false), space("app", true, true, { kataProject: "app" })]);
+  const { boxes, sent, press } = dialogs(t);
+  await press(main.querySelectorAll("h3").at(-1).parentElement.parentElement.parentElement, "Edit");
+  const box = boxes.at(-1), holder = box.querySelector("select");
+  const switches = box.querySelectorAll("input").filter(input => input.type === "checkbox");
+  const shown = () => [...switches.map(input => input.checked), switches.every(input => input.disabled), box.querySelector("summary").children[0]];
+  switches[1].checked = false;
+  switches[1].onchange();
+  const own = [true, false, false, "Sees 1 Space · Hidden"];
+  assert.deepEqual(shown(), own);
+  for (const [value, expected] of [["closed", [false, false, true, "Sees 1 Space · Visible to 1"]], ["personal", [true, true, true, "Sees 1 Space · Visible to 1"]], ["", own]]) {
+    holder.value = value;
+    holder.onchange();
+    assert.deepEqual(shown(), expected);
+  }
+  holder.value = "closed";
+  holder.onchange();
+  await press(box, "Save changes");
+  assert.deepEqual(sent.at(-1), ["editSpace", { id: "app", description: "", parentId: "closed" }]);
 });

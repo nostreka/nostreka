@@ -37,8 +37,8 @@ function accessDetails(state, space) {
         t("Agents here can’t use any other Space yet.", "Agenci stąd nie mogą jeszcze korzystać z innych Spaces.")) +
       (space.seesOthers ? t(" This includes visible Spaces you add later.", " Dotyczy to też widocznych Spaces dodanych później.") : ""));
     to.replaceChildren(!space.visibleToOthers && !users.length ?
-      t("Agents in other Spaces can’t search this one, read its context or change its files, even after you add others.",
-        "Agenci z innych Spaces nie mogą przeszukiwać tego Space, czytać jego kontekstu ani zmieniać w nim plików, także gdy dodasz nowe.") :
+      t("Agents in other Spaces can’t search this one, read its context or change its files. This includes Spaces you add later.",
+        "Agenci z innych Spaces nie mogą przeszukiwać tego Space, czytać jego kontekstu ani zmieniać w nim plików. Dotyczy to też Spaces dodanych później.") :
       (users.length ? t("Agents from these Spaces can search this one, read its context and change its files: ", "Agenci z tych Spaces mogą przeszukiwać ten Space, czytać jego kontekst i zmieniać w nim pliki: ") + names(users) + "." :
         t("No other Space uses this one yet.", "Żaden inny Space jeszcze z niego nie korzysta.")) +
       (space.visibleToOthers ? t(" This includes Spaces you add later.", " Dotyczy to też Spaces dodanych później.") : ""));
@@ -116,35 +116,38 @@ function edit(state, space, afterCreate) {
   const fields = [name, description];
   const holder = space?.kataProject && holderChoice(state, space);
   if (holder) fields.push(el("label", "stack", "Space", holder));
-  function toggle(label, detail, checked) {
+  function toggle(id, label, detail, checked) {
     const input = Object.assign(el("input"), { type: "checkbox", role: "switch", checked, ariaLabel: label });
-    fields.push(el("label", "row", el("span", "grow", label, el("small", "", detail)), input));
+    const hint = Object.assign(el("small", "", detail), { id });
+    input.setAttribute("aria-describedby", id);
+    fields.push(el("label", "row", el("span", "grow", label, hint), input));
     return input;
   }
-  const seesOthers = toggle(t("Sees other Spaces", "Widzi inne Spaces"),
+  const seesOthers = toggle("sees-others-hint", t("Sees other Spaces", "Widzi inne Spaces"),
     t("Agents here can search other visible Spaces, read their context and change their files. This includes Spaces you add later.",
       "Agenci stąd mogą przeszukiwać inne widoczne Spaces, czytać ich kontekst i zmieniać w nich pliki. Dotyczy to też Spaces dodanych później."),
     space?.seesOthers ?? true);
-  const visibleToOthers = toggle(t("Visible to other Spaces", "Widoczny dla innych Spaces"),
+  const visibleToOthers = toggle("visible-to-others-hint", t("Visible to other Spaces", "Widoczny dla innych Spaces"),
     t("Agents in other Spaces can search this one, read its context and change its files. This includes Spaces you add later.",
       "Agenci z innych Spaces mogą przeszukiwać ten Space, czytać jego kontekst i zmieniać w nim pliki. Dotyczy to też Spaces dodanych później."),
     space?.visibleToOthers ?? true);
-  // A project moved into a Space follows its switches.
-  const chosen = () => {
-    const into = holder?.value && state.spaces.find(s => s.id === holder.value);
-    const { seesOthers: reads, visibleToOthers: shows } = into || { seesOthers: seesOthers.checked, visibleToOthers: visibleToOthers.checked };
-    return { ...space, seesOthers: reads, visibleToOthers: shows, ...(into && { parentId: into.id }) };
-  };
+  const switches = () => ({ seesOthers: seesOthers.checked, visibleToOthers: visibleToOthers.checked });
+  const chosen = () => ({ ...space, ...switches(), ...(holder?.value && { parentId: holder.value }) });
   const access = accessDetails(state, chosen());
   fields.push(access);
   seesOthers.onchange = visibleToOthers.onchange = () => access.show(chosen());
+  // A project moved into a Space follows its switches. Its own choice comes back when it stays a Space of its own.
+  let own;
   if (holder) holder.onchange = () => {
+    if (!seesOthers.disabled) own = switches();
+    const shown = state.spaces.find(s => s.id === holder.value) ?? own;
+    seesOthers.checked = shown.seesOthers;
+    visibleToOthers.checked = shown.visibleToOthers;
     seesOthers.disabled = visibleToOthers.disabled = !!holder.value;
     access.show(chosen());
   };
   confirm(space ? t("Edit Space", "Edytuj Space") : t("Create a Space", "Utwórz Space"), fields, space ? t("Save changes", "Zapisz zmiany") : t("Create", "Utwórz"), async () => {
-    const params = { name: name.value.trim(), description: description.value.trim(),
-      seesOthers: seesOthers.checked, visibleToOthers: visibleToOthers.checked };
+    const params = { name: name.value.trim(), description: description.value.trim(), ...switches() };
     if (!params.name) throw new Error(t("Enter a Space name.", "Podaj nazwę Space."));
     // A project in a Space follows its switches and refuses its own.
     if (holder?.value) await request("editSpace", { id: space.id, description: params.description, parentId: holder.value });

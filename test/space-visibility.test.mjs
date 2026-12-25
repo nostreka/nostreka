@@ -177,7 +177,8 @@ test("agents use files across Spaces only while both switches allow it", { timeo
   }
 });
 
-// Catches an upload that began while the Space was visible and appears there after the person hid it.
+// Catches an upload that began while the Space was visible and appears there after the person hid it, also when another
+// Space has taken its name since.
 test("a Space hidden during an upload does not get the file", { timeout: 30_000 }, async t => {
   const { call, dir, threads, list, hosts } = await startHome(t);
   const hidden = await call("createSpace", { name: "Alpha" });
@@ -186,12 +187,13 @@ test("a Space hidden during an upload does not get the file", { timeout: 30_000 
   list();
   const { url, token } = JSON.parse(readFileSync(join(dir, "tasks-local.json"), "utf8"));
   const response = Promise.withResolvers();
-  const req = httpRequest(url.replace("/tasks", "/files/content") + "?" + new URLSearchParams({ space: hidden.id, path: "late.md" }),
+  const req = httpRequest(url.replace("/tasks", "/files/content") + "?" + new URLSearchParams({ space: "Alpha", path: "late.md" }),
     { method: "PUT", headers: { authorization: "Bearer " + token, "x-seszat-thread-id": threadId } }, response.resolve);
   req.on("error", response.reject);
   req.write("First half");
   await delay(200);
-  await call("editSpace", { id: hidden.id, visibleToOthers: false });
+  await call("editSpace", { id: hidden.id, name: "Old", visibleToOthers: false });
+  await call("createSpace", { name: "Alpha" });
   req.end(", second half");
   assert.equal((await response.promise).statusCode, 403);
   assert.ok(!existsSync(join(dir, "spaces", "Alpha", "late.md")));

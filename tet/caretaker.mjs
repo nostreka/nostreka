@@ -241,8 +241,8 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
     // A turn fails mostly because the models are at their limits, so each next try waits longer.
     const failures = job.failures ?? 0;
     const silence = { completed: open.length ? 30 * minute : 0, failed: 30 * minute * 2 ** failures, cancelled: 5 * minute, away: day }[status] ?? hour;
-    // A computer that is away does not keep the others from working.
-    if (now() - job.quiet.at < silence) return status !== "away";
+    // Threads go on after a restart, so for a while they keep their places. A computer away for longer does not hold up the others.
+    if (now() - job.quiet.at < silence) return status !== "away" || now() - job.quiet.at < hour;
     // The person wrote there and leads the work now.
     const theirs = found.inputs?.some(input => !job.sent.includes(input.id));
     if (status === "completed" && !open.length && !theirs) save(Object.assign(job, { settled: true }));

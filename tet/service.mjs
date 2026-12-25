@@ -6,6 +6,7 @@ import { connectHost, fail, granted, liveRef, online } from "../shared/seszat.mj
 import { reconcileHandoffs, storageRoute } from "../shared/transport.mjs";
 import { chunkSize } from "../client/space-download.mjs";
 import { available, createCatalog } from "./catalog.mjs";
+import { awaitsPerson } from "./task-board.mjs";
 import { createCaretaker } from "./caretaker.mjs";
 import { createBackup } from "./backup.mjs";
 import { createAssistant } from "./assistant.mjs";
@@ -309,7 +310,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     ...(config.now && { now: config.now }),
   });
   backup = config.backup && createBackup(dirname(path), config.backup, { hosts, work, lib, conversation, changed });
-  let projectTimer, projectDiscovery, projectRefreshQueued = false, projectRenames = 0, decisions, links;
+  let projectTimer, projectDiscovery, projectRefreshQueued = false, projectEdits = 0, decisions, links;
   const projectSync = new AbortController();
   // A new project joins the Space of its neighbours: the projects with repositories from the same owner.
   async function withNeighbours(rows, signal) {
@@ -333,12 +334,12 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     projectTimer = null;
     projectDiscovery = (async () => {
       const { signal } = projectSync;
-      const renames = projectRenames;
+      const edits = projectEdits;
       const result = await assistant.kata.projects(signal).catch(() => ({ rows: [], decisions: { tasks: [], partial: true } }));
       const rows = await withNeighbours(result.rows, signal);
       if (signal.aborted) return;
-      // These rows may predate a rename that finished meanwhile. Read them again.
-      if (renames !== projectRenames) {
+      // These rows may predate a rename or an answer that finished meanwhile. Read them again.
+      if (edits !== projectEdits) {
         projectRefreshQueued = true;
         return;
       }
@@ -594,7 +595,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     if (renamed && row.kataProject) {
       await assistant.kata.rename(row, name, signal);
       lib.renameProject(row.id, name);
-      projectRenames++;
+      projectEdits++;
       void discoverProjects();
     }
     return describeSpace(lib.updateSpace(row.id, { description, archived, parentId, ...(renamed && { name }) }));
@@ -1024,8 +1025,13 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         else result = await kata.answer(available(inside.find(row => row.id === p.project)), p, signal);
         signal.throwIfAborted();
         available(granted(home) && lib.spaces().some(row => row.id === s));
-        // Your turn shows what waits, so an answer has to leave it at once.
+        // Your turn shows what waits, so an answer has to leave it at once. Reading every project again takes a while.
         if (method !== "taskBoard") {
+          const settled = [result.tasks ?? result].flat().filter(row => !awaitsPerson(row.stage));
+          if (decisions) decisions = { ...decisions,
+            tasks: decisions.tasks.filter(task => !settled.some(row => row.project === task.spaceId && row.ref === task.ref)) };
+          projectEdits++;
+          changed();
           void discoverProjects();
           void caretaker.check();
         }

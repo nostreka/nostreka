@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { button, confirm, date, dialog, el, field, icon, locale, openSpaceButton, report, request, reset, t, tool } from "./ui.js";
+import { button, confirm, date, dialog, el, field, icon, locale, notice, openSpaceButton, report, request, reset, t, tool } from "./ui.js";
 import { place } from "./bridge.js";
 import { storageTitle, storageView } from "./storage.js";
 import { note, result } from "./content.js";
@@ -108,6 +108,71 @@ export function projectList(state, space, manage, disclosures) {
   return projects.length > 0 && el("div", "space-projects", ...shown.map(line), fold);
 }
 
+function deleteSpaceFlow(space) {
+  function blockerSummary(blockers) {
+    const parts = [];
+    if (blockers.projects) parts.push(t("Projects: ", "Projekty: ") + blockers.projects);
+    if (blockers.threads) parts.push(t("Threads: ", "Wątki: ") + blockers.threads);
+    if (blockers.files) parts.push(t("Files: ", "Pliki: ") + blockers.files);
+    if (blockers.saved) parts.push(t("Saved: ", "Zapisane: ") + blockers.saved);
+    return parts.join(" · ");
+  }
+  function deletedNotice(result) {
+    const host = result?.computer?.name;
+    const folder = result?.folder;
+    const place = host && folder ? `${host} · ${folder}` : (folder || host || "");
+    notice(place
+      ? t(`Deleted the Space “${space.name}”. Its folder is still on disk: ${place}`,
+          `Usunięto Space „${space.name}”. Folder na dysku został: ${place}`)
+      : t(`Deleted the Space “${space.name}”. Its folder is still on disk.`,
+          `Usunięto Space „${space.name}”. Folder na dysku został.`));
+  }
+  async function handlePreview(preview) {
+    if (!preview.available) {
+      const host = preview.computer?.name || t("The storage computer", "Komputer z plikami");
+      dialog(t(`Delete the Space “${space.name}”?`, `Usunąć Space „${space.name}”?`),
+        el("p", "warning", t(`${host} is offline, so we can’t check whether the Space is empty.`,
+          `${host} jest offline. Nie można sprawdzić, czy Space jest pusty.`)));
+      return;
+    }
+    const total = preview.blockers.projects + preview.blockers.threads + preview.blockers.files + preview.blockers.saved;
+    if (preview.personal || preview.isProject || total > 0) {
+      const box = dialog(t(`Delete the Space “${space.name}”?`, `Usunąć Space „${space.name}”?`),
+        el("p", "", t("This Space can’t be deleted because it isn’t empty.",
+          "Tego Space nie można usunąć, bo nie jest pusty.")),
+        total > 0 && el("p", "muted", blockerSummary(preview.blockers)),
+        !space.archived && !preview.personal && button(t("Archive", "Archiwizuj"), () => {
+          box.close();
+          archive(space);
+        }));
+      return;
+    }
+    if (!preview.versions) {
+      const result = await request("deleteSpace", { id: space.id, versions: 0 });
+      if (result?.outcome === "changed" && result.preview) return handlePreview(result.preview);
+      deletedNotice(result);
+      return;
+    }
+    confirm(t(`Delete the Space “${space.name}”?`, `Usunąć Space „${space.name}”?`), [
+      el("p", "", t(`Saved file versions that will be lost: ${preview.versions}. The folder on disk stays.`,
+        `Przepadną zachowane wersje plików: ${preview.versions}. Folder na dysku zostanie.`)),
+    ], t("Delete Space", "Usuń Space"), async () => {
+      const result = await request("deleteSpace", { id: space.id, versions: preview.versions });
+      if (result?.outcome === "changed" && result.preview) {
+        queueMicrotask(() => void handlePreview(result.preview));
+        return;
+      }
+      deletedNotice(result);
+    }, true);
+  }
+  void request("spaceDeletePreview", { id: space.id }).then(handlePreview, error => {
+    if (error?.status === 400 || error?.status === 404) {
+      notice(t("Update Nostreka on your home computer to delete Spaces safely.",
+        "Zaktualizuj Nostrekę na komputerze domowym, żeby bezpiecznie usuwać Spaces."));
+    } else report(error);
+  });
+}
+
 function edit(state, space, afterCreate) {
   const name = field(t("Space name", "Nazwa Space"), false, space?.name);
   name.readOnly = !!space?.kataProject;
@@ -146,7 +211,7 @@ function edit(state, space, afterCreate) {
     seesOthers.disabled = visibleToOthers.disabled = !!holder.value;
     access.show(chosen());
   };
-  confirm(space ? t("Edit Space", "Edytuj Space") : t("Create a Space", "Utwórz Space"), fields, space ? t("Save changes", "Zapisz zmiany") : t("Create", "Utwórz"), async () => {
+  const box = confirm(space ? t("Edit Space", "Edytuj Space") : t("Create a Space", "Utwórz Space"), fields, space ? t("Save changes", "Zapisz zmiany") : t("Create", "Utwórz"), async () => {
     const params = { name: name.value.trim(), description: description.value.trim(), ...switches() };
     if (!params.name) throw new Error(t("Enter a Space name.", "Podaj nazwę Space."));
     // A project in a Space follows its switches and refuses its own.
@@ -157,6 +222,12 @@ function edit(state, space, afterCreate) {
       if (afterCreate) await afterCreate(created);
     }
   });
+  if (space && space.id !== "personal" && !space.kataProject) {
+    box.querySelector(".row.end")?.prepend(button(t("Delete Space", "Usuń Space"), () => {
+      box.close();
+      deleteSpaceFlow(space);
+    }, "danger"));
+  }
 }
 
 export function currentSpace(state) {
@@ -217,8 +288,7 @@ function settings(state, disclosures) {
       const id = space.id;
       if (space.archived) {
         actions.append(restore(space));
-        if (!space.kataProject) actions.append(button(t("Delete", "Usuń"), () => confirm(t("Delete ", "Usunąć ") + space.name + "?",
-            [el("p", "", t("Only empty Spaces can be deleted.", "Można usunąć tylko pusty Space."))], t("Delete", "Usuń"), () => request("deleteSpace", { id }), true), "danger"));
+        if (!space.kataProject) actions.append(button(t("Delete", "Usuń"), () => deleteSpaceFlow(space), "danger"));
       } else {
         actions.append(button(t("Archive", "Archiwizuj"), () => archive(space)));
       }

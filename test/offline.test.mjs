@@ -45,7 +45,7 @@ function computer() {
           remote.inputs.push(input);
           if (tag === contracts.ORCHESTRATION_V2_WS_METHODS.subscribeShell) {
             if (!input.afterSequence || remote.rows !== shell) yield { kind: "snapshot", snapshot: remote.rows };
-          } else if (!input.afterSequence) yield { kind: "snapshot", snapshotSequence: 7, projection: remote.projection };
+          } else if (!input.afterSequence || remote.projection !== projection) yield { kind: "snapshot", snapshotSequence: 7, projection: remote.projection };
           yield { kind: "synchronized" };
           await forever(signal);
         },
@@ -340,7 +340,10 @@ test("a refused message and a rewound conversation hand the message back with it
     assert.equal(remote.accepted.size, 0);
     const back = await first.app.call("view", "takeWaiting", { id: stopped.id });
     assert.deepEqual([back.text, back.quote, back.files], ["First", "Lisbon", files]);
-    Object.assign(remote, { refuse: undefined, projection });
+    Object.assign(remote, { refuse: undefined, projection: { ...projection } });
+    first.disconnect();
+    first.connect();
+    await until(() => first.views.get("view").latestRun?.id === "run" && !first.views.get("view").reconnecting);
     await first.app.call("view", "dropWaiting", { id: stopped.id });
     await until(() => !first.views.get("view").waiting);
     assert.deepEqual([...remote.accepted.values()].map(row => row.text), ["Second"]);

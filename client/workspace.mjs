@@ -225,7 +225,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   let libraryRevision = 0;
   let personalFiles;
   let access = new AbortController();
-  let metadataTimer, refreshDelay = 4000;
+  let metadataTimer, refreshDelay = 4000, refreshing = false, changedMeanwhile = false;
 
   function active(v) {
     return views.get(v.id) === v;
@@ -1352,12 +1352,19 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (!home || metadataTimer) return;
     metadataTimer = setTimeout(() => {
       metadataTimer = null;
+      // Overlapping reads would only hold each other up on a slow connection.
+      if (refreshing) { changedMeanwhile = true; return; }
+      refreshing = true;
       const source = home;
       // The next change may be far off, so a failed read is tried again.
       refresh().then(() => { refreshDelay = 4000; }, () => {
         if (home !== source) return;
         scheduleRefresh(refreshDelay);
         refreshDelay = Math.min(30_000, refreshDelay * 2);
+      }).finally(() => {
+        refreshing = false;
+        if (changedMeanwhile) scheduleRefresh();
+        changedMeanwhile = false;
       });
     }, wait);
   }
@@ -2071,7 +2078,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         check();
         try {
           await answer(send(host, ref, body, { ...pending, title: v.prefix?.title, projectId: v.projectId ?? null, modelSelection, routedComplexity, runtimeMode, freshContext,
-            delivery: steering ? "steer" : queue ? "queue" : "auto", targetRunId, signal,
+            delivery: steering ? "steer" : queue ? "queue" : "auto", targetRunId, signal, projection: pending.create ? undefined : liveThread(ref),
             posting() { signal.throwIfAborted(); posted = true; } }));
         } catch (error) {
           if (error?.threadIdTaken) fail(409, "This conversation already continues in another window.");
@@ -2257,6 +2264,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     posting();
     await library("sendTet", spaceId, { text, quote, reply, source, preview, files, commandId: id }, signal);
   }
+  // An open conversation follows its thread, so it needs no other look before a message leaves.
+  function liveThread(ref) {
+    const v = [...views.values()].find(v => hasThread(v) && same(v.ref, ref) && v.stream && !v.live.reconnecting && !paused(v));
+    return v?.stream.projection?.();
+  }
   async function sendToThread(entry, posting, signal) {
     const { environmentId, threadId, spaceId, choice } = entry;
     const host = online(hosts, environmentId);
@@ -2264,7 +2276,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const row = host.threads.get(threadId);
     if (!row) return;
     if (row.readOnly) fail(409, "This thread is read-only.");
-    const { projection } = await host.client.threads.getSnapshot(threadId, { bounded: true });
+    const projection = liveThread(entry) ?? (await host.client.threads.getSnapshot(threadId, { bounded: true })).projection;
     signal.throwIfAborted();
     const { thread, runs, messages } = projection;
     if (messages.some(message => message.id === entry.messageId)) return;
@@ -2276,7 +2288,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const body = compose(entry.text, selections(entry), spaceId, entry.excludePersonalGuidance);
     body.attachments = await outgoing(await waitingUploads(entry), host, signal);
     await send(host, liveRef(environmentId, threadId), body, { commandId: entry.id, messageId: entry.messageId,
-      modelSelection: chosen?.selection, freshContext: entry.freshContext, signal, posting });
+      modelSelection: chosen?.selection, freshContext: entry.freshContext, signal, posting, projection });
   }
   // The browser puts the message back into the draft, and only then is it dropped here.
   async function takeWaiting(v, id) {

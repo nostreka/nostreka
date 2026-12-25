@@ -69,8 +69,9 @@ const purposes = {
     "and remove the `state` from `nostreka.now`, with `text` saying what is left. If the wait is still justified, renew `nostreka.now` with the present state.",
   review: "Nobody works on these. Only find out whether each one still makes sense, and leave the list easier to read. Build nothing and claim " +
     "nothing. Look at the current code, the released product and newer tasks. Age alone proves nothing. Close one that is done, a duplicate or " +
-    "outdated, with evidence. When you are not sure, leave it open. Rewrite a title that would not tell the person what it is about three months " +
-    "later, and correct a description that is no longer true, keeping the person's own words. Link tasks that belong together.",
+    "outdated, with evidence. When you are not sure, leave it open. Rewrite only a title that would not tell the person what it is about three " +
+    "months later. A title says what changes for people, without names from the code. Those belong in the description. " +
+    "Correct a description that is no longer true, keeping the person's own words. Link tasks that belong together.",
   release: "These changes are merged and wait for a release. Release them together the way the project describes, once, then check each task in " +
     "what you released. Look first whether a release already contains them or is under way. If a machine or an account you need is unavailable, " +
     "say so with `waiting`.",

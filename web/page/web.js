@@ -1828,7 +1828,7 @@ function renderNav(data) {
 
 function connectionStatus() {
   const unavailable = nav.environments.filter(host => !host.ready).map(host => host.name);
-  get("account").querySelector("small").textContent = view.disconnected || view.reopening ? t("Reconnecting…", "Ponowne łączenie…") :
+  get("account").querySelector("small").textContent = view.disconnected || view.reopening || portal?.interrupted() ? t("Reconnecting…", "Ponowne łączenie…") :
     unavailable.length ? unavailable.join(", ") + " offline" : "";
 }
 

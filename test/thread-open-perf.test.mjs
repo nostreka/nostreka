@@ -68,8 +68,12 @@ test("remote.mjs gzips large orchestration payloads when negotiated and keeps au
   assert.ok(shellWire && shellWire.body === undefined);
   assert.ok(shellWire.bodyGzip.length < largePayload.length / 4);
 
-  const authRes = await peer.host.fetch("https://remote.invalid/api/auth/session");
-  assert.equal(await authRes.text(), authPayload);
+  // The hello already carries the first answer. A later request asks the host again.
+  assert.ok(sent[0].first.every(answer => answer.bodyGzip === undefined) && sent[0].first.some(answer => answer.body === authPayload));
+  for (let i = 0; i < 2; i++) {
+    const authRes = await peer.host.fetch("https://remote.invalid/api/auth/session");
+    assert.equal(await authRes.text(), authPayload);
+  }
   assert.ok(sent.some(m => m.body === authPayload && m.bodyGzip === undefined));
 
   // A peer that sends { hello: true } without gzip must still receive uncompressed body.

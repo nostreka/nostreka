@@ -1129,7 +1129,7 @@ test("a missing lookup masks briefly without invalidating the last verified offl
 test("Connect retries transient attachment failures without discarding the approved routes", async () => {
   const method = chrome("Sync").match(/^  async #endpoint\([\s\S]*?^  }/m)[0];
   const client = { id: "device", origin: "https://example.com", attach: async () => ({ instance: "test" }) };
-  const sync = runInNewContext("new class { #client = client; #lostAt; fleet = true; " + method.replace("#endpoint", "endpoint") + " }", { client });
+  const sync = runInNewContext("new class { #client = client; #ticket; fleet = true; " + method.replace("#endpoint", "endpoint") + " }", { client });
   let lost;
   const changes = [];
   const connect = runInNewContext("(" + connectedServices + ")", {

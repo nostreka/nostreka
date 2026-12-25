@@ -77,10 +77,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   function awake() {
     const slept = Date.now() - tick > 90_000;
     tick = Date.now();
-    if (!slept || !control) return;
-    const previous = control;
-    detached();
-    previous.close();
+    if (slept) control?.probe(3000);
   }
   // A proxy reload or a short network gap drops the control socket for a moment.
   // Requests wait for the next one instead of failing.
@@ -1489,6 +1486,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
             if (document.hidden && !notifying()) host.stale = true;
             else readNavigation(host);
           },
+          onwaiting() { refresh(); },
           onlost(code, source) {
             if (source !== control || signal.aborted) return;
             if (code === 4003) return end();
@@ -1499,7 +1497,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         control = endpoint;
         attached.resolve();
       }
-      if (control && control.version !== status.version) dirty = true;
+      if (control && !control.waiting && control.version !== status.version) dirty = true;
       ({ sessionManage, browserSessions } = status);
       sync(routes, initial);
       delay = Math.min(20_000, ...routes.filter(r => r.expires).map(r => r.expires - Date.now()));
@@ -1572,6 +1570,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         awake();
         verify();
       }, { signal });
+      window.addEventListener("online", () => control?.probe(3000), { signal });
       const clock = setInterval(awake, 15_000);
       signal.addEventListener("abort", () => clearInterval(clock), { once: true });
       if (document.hidden) return;
@@ -1872,6 +1871,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     saveThreadView: (...choice) => saveThreadView(client.id, trusted, ...choice),
     // Until its first reply, a granted computer can still turn out to be the chosen one.
     connecting: () => grants("host").some(host => host.request && !host.nav),
+    interrupted: () => !!control?.waiting,
     threadSources() {
       const all = [...grants("tet"), ...grants("host")];
       return { loading: all.some(host => host.request && !host.nav),

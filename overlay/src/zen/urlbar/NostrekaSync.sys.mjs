@@ -42,7 +42,8 @@ class SidebarSync {
   #queued = 0;
   #dirty = false;
   #attached = false;
-  #lostAt;
+  #ticket;
+  #watchingLink = false;
   #instance;
   #changesPending = false;
   #collecting = false;
@@ -217,6 +218,15 @@ class SidebarSync {
     this.#schedule(0);
   };
 
+  // Moving between networks or waking up can leave a connection that never answers again.
+  #linkChanged = {
+    observe: (_subject, _topic, data) => {
+      if (data === "down" || data === "unknown") return;
+      if (!managed) broker("networkChanged").catch(() => {});
+      if (!this.#attached) this.#networkChanged();
+    },
+  };
+
   #observe() {
     const active = this.connected && !this.#stopping && this.status !== "denied";
     // Pausing the sidebar leaves device grants active. While offline the
@@ -226,6 +236,13 @@ class SidebarSync {
       this.#watchingNetwork = network;
       if (network) Services.obs.addObserver(this.#networkChanged, "network:offline-status-changed");
       else Services.obs.removeObserver(this.#networkChanged, "network:offline-status-changed");
+    }
+    if (active !== this.#watchingLink) {
+      this.#watchingLink = active;
+      for (const topic of ["network:link-status-changed", "wake_notification"]) {
+        if (active) Services.obs.addObserver(this.#linkChanged, topic);
+        else Services.obs.removeObserver(this.#linkChanged, topic);
+      }
     }
     if (active && this.sharing) {
       if (this.#stopPlaces) return;
@@ -545,13 +562,11 @@ class SidebarSync {
           r.guidance?.access === "edit" && r.fleetUnlocked && r.expires === undefined)
           .map(({ host, id, guidance }) => ({ host, id, guidance }));
         this.#attached = await connectRoutes(snapshot) === true;
-        if (this.#attached) this.#lostAt = undefined;
-        else if (directory) this.#schedule(3000);
+        if (!this.#attached && directory) this.#schedule(3000);
         this.routeError = !!directory && !this.#attached;
       } catch (error) {
         this.#attached = false;
         this.routeError = true;
-        this.#lostAt = undefined;
         if (error.code !== "unauthorized" && [401, 403].includes(error.status)) {
           this.#localGrant = null;
           delete local.localGrant;
@@ -572,8 +587,9 @@ class SidebarSync {
     // The local broker never receives the enrollment or sync credential.
     // A ticket outage leaves the authenticated directory valid. Still send
     // its grant changes to the broker while we wait for a new control socket.
-    const info = attached ? undefined : await client.attach().catch(error => {
-      if (error.status === 429) this.#lostAt = undefined;
+    const early = this.#ticket;
+    this.#ticket = null;
+    const info = attached ? undefined : await (early ?? client.attach()).catch(error => {
       if (error.name === "AbortError" || error instanceof TypeError || error.status >= 500 ||
           error.status === 408 || error.status === 429) return;
       throw error;
@@ -583,10 +599,7 @@ class SidebarSync {
   }
 
   directoryChanged(lost) {
-    if (lost) {
-      if (this.#attached) this.#lostAt = Date.now();
-      this.#attached = false;
-    }
+    if (lost) this.#attached = false;
     if (!this.connected || this.#stopping || this.status === "denied") return;
     this.#changesPending = true;
     this.#watch?.abort();
@@ -1444,12 +1457,18 @@ class SidebarSync {
     }
   }
 
-  // A replacement process may need a few seconds to start accepting connections.
-  #retryAttachment() {
-    if (this.#lostAt === undefined) return;
-    const elapsed = Date.now() - this.#lostAt;
-    if (elapsed < 0 || elapsed >= 20_000) return;
-    return Math.min(2000, 250 + elapsed) * (0.8 + Math.random() * 0.4);
+  // Every attempt that falls into a moment of signal counts, so unreachable never means a long wait.
+  get #soon() {
+    return Math.min(5000, 250 * 2 ** Math.min(this.#failures, 5)) * (0.8 + Math.random() * 0.4);
+  }
+
+  // A request can wait on a connection that died silently. Give up sooner than a
+  // slow network needs, then allow more with each attempt.
+  #attempt() {
+    // AbortSignal.timeout needs a window, which a system module doesn't have.
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), Math.min(30_000, 8000 * 1.5 ** this.#failures));
+    return controller.signal;
   }
 
   async #sync() {
@@ -1469,7 +1488,11 @@ class SidebarSync {
         await this.#finishHandOver(this.fleet).catch(error => { console.error(error); });
       }
       const moving = this.#local.handingOver && this.#client.authorized;
-      const status = await this.#client.status();
+      if (!managed && !this.#attached && this.fleet) {
+        this.#ticket = this.#client.attach(this.#attempt());
+        this.#ticket.catch(() => {});
+      }
+      const status = await this.#client.status(this.#attempt());
       await this.#members(status);
       if (this.#stopping) return;
       if (this.sharing) await this.#exchange();
@@ -1482,7 +1505,7 @@ class SidebarSync {
       if (this.#attached && !this.#dirty && !this.#changesPending && !this.pendingRevocations && !moving) return;
       if (this.#changesPending) delay = 60;
       else if (this.pendingRevocations || moving) delay = 5000;
-      else if (this.routeError) delay = this.#retryAttachment() ?? 5000;
+      else if (this.routeError) delay = 3000;
     } catch (error) {
       if (!this.#watch?.signal.aborted) this.#working = false;
       if (!this.#watch) for (const name of collections) this.#changes.add(name);
@@ -1506,16 +1529,20 @@ class SidebarSync {
         }
         this.#dirty = true;
         if (error.name === "AbortError" || error instanceof TypeError || error.status >= 500 || error.status === 408) {
-          delay = this.#retryAttachment();
-        }
-        if (!delay) {
-          this.#lostAt = undefined;
+          delay = this.#soon;
+          // The next attempt must not reuse a connection that died silently. This also
+          // makes other sites reconnect, so do it once per outage.
+          if (!this.#failures++ && error.name === "AbortError") {
+            Services.obs.notifyObservers(null, "net:prune-all-connections");
+          }
+        } else {
           const backoff = Math.min(300000, 5000 * 2 ** this.#failures++);
           delay = backoff * (0.8 + Math.random() * 0.4);
         }
       }
     } finally {
       this.#watch = null;
+      this.#ticket = null;
     }
     this.#schedule(delay || (this.#dirty ? 350 : 0));
   }

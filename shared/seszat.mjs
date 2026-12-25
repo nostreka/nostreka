@@ -28,11 +28,11 @@ export function endpoint(value, local = false) {
 }
 
 export async function requirePersonal(client) {
-  const { people, environmentOwnerSubject, selfSubject } = await client.rpc("people.get", {});
-  // A formerly shared home can still contain another person’s archived threads.
-  if (environmentOwnerSubject !== null || selfSubject != null || people.length !== 0 || (await client.threads.list({
-    includeArchived: true, includeOlderSettled: true, includeSubagents: true,
-  })).some(thread => thread.ownerSubject != null)) {
+  const [{ people, environmentOwnerSubject, selfSubject }, threads] = await Promise.all([client.rpc("people.get", {}),
+    // A formerly shared home can still contain another person’s archived threads.
+    client.threads.list({ includeArchived: true, includeOlderSettled: true, includeSubagents: true })]);
+  if (environmentOwnerSubject !== null || selfSubject != null || people.length !== 0 ||
+      threads.some(thread => thread.ownerSubject != null)) {
     fail(403, "A shared host requires a grant for this person.");
   }
 }

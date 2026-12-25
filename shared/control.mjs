@@ -11,18 +11,21 @@ const fresh = stamp => {
 const id = value => Number.isInteger(value) && value > 0 && value <= 0xffffffff;
 const capacity = 1024 * 1024;
 const useInterval = 60 * 60 * 1000;
+// How long silence may last before asking whether the connection is alive.
+const quietMs = 10000, busyMs = 3000;
 
-// One generation per authenticated endpoint. Only single-use tickets cross
-// this boundary. Reconnection gets a fresh grant snapshot and fresh keys.
+// One generation per authenticated endpoint. A recipient that loses its socket
+// takes the same channels back on a new one while Connect still holds them.
+// Otherwise reconnection gets a fresh grant snapshot and fresh keys.
 export async function attachControl(origin, info, {
-  services = [], web = false, sessionManage, peer, signal, onchange, onoffer, onlost, onhint, onwatch, canOpen,
+  services = [], web = false, sessionManage, peer, signal, onchange, onoffer, onlost, onhint, onwatch, onwaiting, canOpen,
 } = {}) {
   signal?.throwIfAborted();
   const base = origin.replace(/^http/, "ws");
   if (info.wire !== 2 || !/^[\w-]{43}$/.test(info.ticket) || info.relay !== base + "/v2/relay") {
     throw new Error("Unsupported Connect endpoint.");
   }
-  const socket = new WebSocket(base + "/v2/control");
+  let socket;
   const ready = Promise.withResolvers();
   const channels = new Map(), pending = new Map(), offers = new Set();
   const challenges = new Map();
@@ -30,12 +33,15 @@ export async function attachControl(origin, info, {
   let closed = false, started = false, sequence = 0, version;
   let data, bound = false, requesting = false, ticketTimeout, retry, idle, drain;
   let leaseTimer, previous = 0, queued = 0, quick = 0, failures = 0;
-  const auth = setTimeout(() => close(4008), 10000);
+  let resume, resumeMs, waiting, again, ticket, subscribed, spare;
+  const attempts = [];
+  let heard = 0, heardAt = 0, asked = 0, probing, probeEnd, rtt = 750;
+  const auth = setTimeout(() => close(4008), 20000);
 
   function send(message) {
-    if (closed) return;
-    if (socket.readyState !== 1 || socket.bufferedAmount > 128 * 1024) return close(4008);
-    try { socket.send(JSON.stringify(message)); } catch { close(4000); }
+    if (closed || waiting && socket.readyState !== 1) return;
+    if (socket.readyState !== 1 || socket.bufferedAmount > 128 * 1024) return lose(4008);
+    try { socket.send(JSON.stringify(message)); } catch { lose(4000); }
   }
   function stop(link, code = 4000, reason, retryAt, notify = true) {
     if (link.closed) return;
@@ -56,10 +62,15 @@ export async function attachControl(origin, info, {
     clearTimeout(idle);
     clearTimeout(retry);
     clearTimeout(drain);
+    clearTimeout(again);
+    clearTimeout(probing);
     clearInterval(leaseTimer);
+    clearInterval(pulse);
     signal?.removeEventListener("abort", cancel);
     socket.close();
     data?.close();
+    leave(spare);
+    for (const attempt of attempts.splice(0)) drop(attempt);
     // A control socket can expire independently of every underlying grant.
     // Only a scoped revocation or the next authenticated directory may remove it.
     for (const link of [...channels.values(), ...pending.values()]) stop(link, 4000, "offline");
@@ -71,6 +82,148 @@ export async function attachControl(origin, info, {
   }
   const cancel = () => close(4000, true);
   signal?.addEventListener("abort", cancel, { once: true });
+
+  // The channels stay as they are and hold what they could not deliver.
+  function lose(code) {
+    if (closed) return;
+    if (!resume || code === 4003) return close(code);
+    leave(socket);
+    leave(data);
+    leave(spare);
+    lostRelay();
+    doubt();
+  }
+  // Silence can end by itself, but TCP may take as long again to notice. Keep the
+  // old connection and race new ones against it. Whichever answers is used.
+  function doubt() {
+    if (closed || waiting) return;
+    // After a long sleep Connect has given the channels up. Asking for them only costs time.
+    if (!resume || Date.now() - heardAt > resumeMs) return close(4008);
+    clearTimeout(probing);
+    probing = null;
+    clearTimeout(retry);
+    retry = null;
+    waiting = Date.now();
+    onwaiting?.(true, control);
+    // Connect may have closed this connection because a later attempt reached it. Give that one time to answer.
+    if (attempts.length) again = setTimeout(reattach, 3000);
+    else reattach();
+  }
+  function reattach() {
+    clearTimeout(again);
+    if (closed || !waiting) return;
+    if (Date.now() - waiting > resumeMs) return close(4008);
+    // An attempt made without a signal repeats itself ever more slowly, so start
+    // fresh ones, but leave each enough time for a handshake with seconds of delay.
+    again = setTimeout(reattach, Math.min(3000, 1000 + (Date.now() - waiting) / 10));
+    const attempt = { control: new WebSocket(base + "/v2/control"), relay: wantsRelay() ? new WebSocket(info.relay) : null };
+    if (attempts.push(attempt) > 8) drop(attempts.shift());
+    const { control: ws, relay } = attempt, early = [];
+    ws.onopen = () => ws.send(JSON.stringify({ wire: 2, resume, relay: 1 }));
+    // The relay needs no ticket either, and must not wait for the control socket.
+    if (relay) {
+      relay.binaryType = "arraybuffer";
+      relay.onopen = () => relay.send(JSON.stringify({ wire: 2, resume }));
+      relay.onmessage = event => { early.push(event); };
+    }
+    ws.onclose = event => {
+      attempts.splice(0, attempts.length, ...attempts.filter(other => other !== attempt));
+      // Connect no longer holds these channels. That says nothing about the grants.
+      if (event.code === 4003 && waiting) close(4000);
+    };
+    ws.onmessage = event => {
+      let v;
+      try { v = JSON.parse(event.data); } catch { return close(4000); }
+      attempts.splice(0, attempts.length, ...attempts.filter(other => other !== attempt));
+      waiting ??= Date.now();
+      leave(socket);
+      leave(data);
+      lostRelay();
+      bind(ws);
+      if (relay?.readyState < 2) follow(relay);
+      hear();
+      resumed(v);
+      if (relay && data === relay) for (const event of early.splice(0)) relay.onmessage(event);
+    };
+  }
+  // A goodbye would give up the channels if it still arrived.
+  function leave(ws) {
+    if (!ws) return;
+    ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+    try { ws.close(4001); } catch { /* It is gone either way. */ }
+  }
+  function drop(attempt) {
+    leave(attempt.control);
+    leave(attempt.relay);
+  }
+  function settle() {
+    waiting = null;
+    clearTimeout(again);
+    // Connect follows the last hello it receives, so an attempt that already sent one still takes over.
+    for (const attempt of attempts.splice(0)) {
+      if (attempt.control.readyState === 1) attempts.push(attempt);
+      else drop(attempt);
+    }
+    onwaiting?.(false, control);
+  }
+  function resumed(v) {
+    if (v.type !== "ready" || v.wire !== 2) return close(4000);
+    settle();
+    sequence = failures = 0;
+    const kept = new Set(v.channels);
+    for (const link of [...channels.values()]) {
+      const known = kept.delete(link.id);
+      // The peers' greetings can be lost with the old socket, and nobody repeats them.
+      if (!known || !link.opened()) stop(link, 4000, "offline", undefined, known);
+    }
+    for (const key of kept) send({ type: "close", channel: key });
+    for (const link of pending.values()) send(link.hello);
+    if (subscribed) send(subscribed);
+    for (const link of channels.values()) if (link.wants) send({ type: "relay", channel: link.id });
+    if (v.relayTicket) ticket = { value: v.relayTicket, until: performance.now() + 25000 };
+    requestRelay();
+    if (v.version !== version) {
+      version = v.version;
+      onchange?.(control);
+    }
+    // Hints sent meanwhile are gone. Ask every service that could have sent one.
+    for (const id of subscribed?.ids ?? []) onhint?.(id, control);
+  }
+
+  // Connect echoes an empty lease. Traffic on either socket also proves the path is alive.
+  // Without a resume a wrong guess ends the channels, and an upload can fill a slow link for a while.
+  function probe(ms = resume ? Math.min(10000, Math.max(3000, 4 * rtt)) : 10000) {
+    if (!started || closed) return;
+    if (waiting) return reattach();
+    const end = performance.now() + ms;
+    if (probing && end >= probeEnd) return;
+    clearTimeout(probing);
+    probing = setTimeout(doubt, ms);
+    probeEnd = end;
+    asked = performance.now();
+    send({ type: "lease", channels: [], challenge: nonce() });
+  }
+  function hear() {
+    heard = performance.now();
+    heardAt = Date.now();
+  }
+  function answered() {
+    hear();
+    if (waiting) {
+      settle();
+      requestRelay();
+    }
+    if (!probing) return;
+    clearTimeout(probing);
+    probing = null;
+    rtt = rtt * 0.75 + (heard - asked) * 0.25;
+  }
+  // Nothing reports a connection that died silently. An operator renews leases instead.
+  const pulse = setInterval(() => {
+    if (!started || waiting || probing || leaseTimer || !(channels.size || pending.size)) return;
+    const busy = pending.size || [...channels.values()].some(link => link.unanswered?.());
+    if (performance.now() - heard >= (busy ? busyMs : quietMs)) probe();
+  }, 1000);
 
   // Leases start when the operator *sends* a challenge. Neither a delayed
   // answer nor a sleeping event loop can grant another 15 seconds on wake.
@@ -98,6 +251,7 @@ export async function attachControl(origin, info, {
 
   function wantsRelay() {
     for (const link of channels.values()) if (link.wants) return true;
+    for (const link of pending.values()) if (link.wants) return true;
     return false;
   }
   function checkIdle() {
@@ -110,13 +264,16 @@ export async function attachControl(origin, info, {
   function requestRelay() {
     clearTimeout(idle);
     idle = null;
-    if (closed || data || requesting || retry || !wantsRelay()) return;
+    if (closed || waiting || data || requesting || retry || !wantsRelay()) return;
     requesting = true;
+    const early = ticket?.until > performance.now() && ticket.value;
+    ticket = null;
+    if (early) return openRelay(early);
     send({ type: "ticket" });
     ticketTimeout = setTimeout(() => {
       if (data) data.close();
       else if (requesting) lostRelay();
-    }, 10000);
+    }, 20000);
   }
   function lostRelay() {
     clearTimeout(ticketTimeout);
@@ -129,7 +286,7 @@ export async function attachControl(origin, info, {
       link.bound = false;
       link.relayed(false);
     }
-    if (!closed && wantsRelay() && !retry) {
+    if (!closed && !waiting && wantsRelay() && !retry) {
       const ms = Math.min(8000, 250 * 2 ** Math.min(failures++, 5));
       retry = setTimeout(() => { retry = null; requestRelay(); }, ms + Math.random() * ms / 2);
     }
@@ -138,15 +295,25 @@ export async function attachControl(origin, info, {
     if (!requesting || data || closed) return;
     requesting = false;
     if (!wantsRelay()) { clearTimeout(ticketTimeout); return; }
-    const relay = data = new WebSocket(info.relay);
+    const relay = spare?.readyState < 2 ? spare : new WebSocket(info.relay);
+    spare = null;
+    follow(relay);
+    const present = () => relay.send(JSON.stringify({ wire: 2, ticket }));
+    if (relay.readyState) present();
+    else relay.onopen = present;
+  }
+  function follow(relay) {
+    data = relay;
+    clearTimeout(ticketTimeout);
+    ticketTimeout = setTimeout(() => relay.close(), 20000);
     relay.binaryType = "arraybuffer";
-    relay.onopen = () => relay.send(JSON.stringify({ wire: 2, ticket }));
     relay.onclose = () => { if (data === relay) lostRelay(); };
     relay.onerror = () => relay.close();
     relay.onmessage = event => {
       if (data !== relay || closed) return;
+      answered();
       if (!bound) {
-        if (typeof event.data !== "string" || event.data !== '{"type":"ready"}') return relay.close();
+        if (event.data !== '{"type":"ready"}') return relay.close();
         bound = true;
         failures = 0;
         clearTimeout(ticketTimeout);
@@ -189,7 +356,7 @@ export async function attachControl(origin, info, {
     }
     const link = {
       id: offer, nonce: nonce(), route: route.id, operator: !!offer, lease: clock(),
-      alive: () => !closed && !link.closed && socket.readyState === 1 && (!link.operator || fresh(link.lease)),
+      alive: () => !closed && !link.closed && (!link.operator || socket.readyState === 1 && fresh(link.lease)),
       stop: (...args) => stop(link, ...args),
       signal: data => send({ type: "signal", channel: link.id, data }),
       forward: packet => forward(link, packet),
@@ -212,6 +379,7 @@ export async function attachControl(origin, info, {
       }
     } else {
       pending.set(link.nonce, link);
+      link.wants = true;
       if (route.session) {
         // A foreground open already counts. Background channels start counting
         // with their first content request, including over a direct connection.
@@ -224,17 +392,22 @@ export async function attachControl(origin, info, {
         };
       }
     }
-    send({ type: offer ? "accept" : "open", wire: 2, required: ["binary"], id: route.id, token: route.token,
-      nonce: link.nonce, channel: offer, ...(!offer && options.background && { background: true }) });
+    link.hello = { type: offer ? "accept" : "open", wire: 2, required: ["binary"], id: route.id, token: route.token,
+      nonce: link.nonce, channel: offer, ...(!offer && options.background && { background: true }) };
+    send(link.hello);
+    // Every channel starts on the relay, so connect it while the peers agree on their keys.
+    if (!offer) requestRelay();
     return channel;
   }
 
   const control = {
-    open, close: cancel,
+    open, probe, close: cancel,
     get active() { return started && !closed; },
+    // When the connection was lost, while its channels wait for the next one.
+    get waiting() { return waiting; },
     get version() { return version; },
     hint: service => send({ type: "hint", service }),
-    subscribe: ids => send({ type: "subscribe", ids }),
+    subscribe: ids => send(subscribed = { type: "subscribe", ids }),
     notify(event) {
       if (!control.active) return false;
       const { eventId, kind, conversation, recipients } = event ?? {};
@@ -247,9 +420,12 @@ export async function attachControl(origin, info, {
   function message(v) {
     if (!started) {
       if (v.type !== "ready" || v.wire !== 2 || v.leaseMs !== 15000 || v.maxFrame < 16384) return close(4000);
-      started = true;
       clearTimeout(auth);
+      started = true;
       version = v.version;
+      resume = v.resume;
+      resumeMs = v.resumeMs;
+      ticket = v.relayTicket && { value: v.relayTicket, until: performance.now() + 25000 };
       ready.resolve(control);
       return;
     }
@@ -306,6 +482,7 @@ export async function attachControl(origin, info, {
       case "connected":
         if (link.accepted || link.route !== v.id) return stop(link);
         link.accepted = true;
+        link.resumes = v.resumes === true;
         link.connected(v.nonce);
         break;
       case "signal": link.signaled(v.data); break;
@@ -325,12 +502,20 @@ export async function attachControl(origin, info, {
       default: stop(link);
     }
   }
-  socket.onmessage = event => {
-    if (closed) return;
-    try { message(JSON.parse(event.data)); } catch { close(4000); }
-  };
-  socket.onopen = () => send({ ticket: info.ticket, wire: 2, services, sessionManage, browserSessions: 1, peer, ...(web === true && { web: true }) });
-  socket.onclose = event => close(event.code);
-  socket.onerror = () => close(4000);
+  function bind(ws) {
+    socket = ws;
+    ws.onmessage = event => {
+      if (closed) return;
+      answered();
+      try { message(JSON.parse(event.data)); } catch { close(4000); }
+    };
+    ws.onclose = event => lose(event.code);
+    ws.onerror = () => lose(4000);
+  }
+  bind(new WebSocket(base + "/v2/control"));
+  // A recipient will want the relay as soon as it opens a channel. Connect it meanwhile.
+  if (!services.length) spare = new WebSocket(info.relay);
+  socket.onopen = () => send({ ticket: info.ticket, wire: 2, services, sessionManage, browserSessions: 1, peer, resumes: 1,
+    ...(!services.length && { relay: 1 }), ...(web === true && { web: true }) });
   return ready.promise;
 }

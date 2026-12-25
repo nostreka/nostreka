@@ -349,6 +349,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       pool.register({ ...host, browserOperator: route.host, name: pin?.name ?? host.name, routeId: route.id, draftAccount: pin?.account,
         readAllowed: () => current() && control?.active && fleet.has(route.id),
         browserAllowed: () => current() && control?.active && route.expires === undefined && fleet.has(route.id),
+        interrupted: () => !!control?.waiting,
         onReady: ready.resolve,
         onSnapshot: () => synced.resolve(true) });
       if (entry.lazy) {
@@ -573,6 +574,11 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
           update.pause();
           notify(true);
         },
+        // The channels wait for the connection. Views only say so.
+        onwaiting(_waiting, source) {
+          if (control !== source) return;
+          for (const id of owners.values()) if (pool.hosts.has(id)) app.changed(pool.hosts.get(id), []);
+        },
         onhint(id, source) {
           if (control !== source) return;
           const service = services.get(id);
@@ -585,9 +591,12 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       control = endpoint ?? null;
     }
     updateNetwork();
-    if (control && directory.version !== control.version) notify(false);
+    if (control && !control.waiting && directory.version !== control.version) notify(false);
     return !!control?.active;
   }
+
+  // The computer woke up or its network changed. Nothing else reports a connection that died meanwhile.
+  apply.networkChanged = () => control?.probe(3000);
 
   // A parked work host misses preview events while a Tet view is open. Each view holds its own subscription.
   apply.watchJobs = (id, threads, signal) => {

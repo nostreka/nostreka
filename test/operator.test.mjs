@@ -29,7 +29,8 @@ function setup(t) {
     readyState = 1;
     sent = [];
     send(data) { this.sent.push(JSON.parse(data)); }
-    constructor() {
+    constructor(url) {
+      if (!url.endsWith("/v2/control")) return;
       socket = this;
       const ready = { type: "ready", wire: 2, version: 1, leaseMs: 15000, maxFrame: 65536 };
       queueMicrotask(() => {
@@ -141,7 +142,7 @@ test("a session reports foreground use once per hour on each live channel", asyn
   function open(channel, background) {
     const route = { ...a, id: id(), side: "device", origin: client.origin, secret: id(), session: true };
     const result = control.open(route, { Peer: null, background });
-    const request = socket().sent.at(-1);
+    const request = socket().sent.findLast(m => m.type === "open");
     assert.equal(request.background, background || undefined);
     result.recordUse();
     receive({ type: "pending", request: request.nonce, id: route.id, channel });

@@ -923,6 +923,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       offline: (v.contactOnly ? !catalog?.available || v.contactOffline :
         !connectedTab && !(homeConfig?.remote && (v.mode === "spaces" || archive)) && !host?.ready) ||
         !!(needsHome(v) && (!catalog || homeOffline)), readOnly: readOnly(v), continuable: continuable(v) || undefined,
+      ...(host?.interrupted?.() && { reconnecting: true }),
       // Only another computer can be asleep. This one is restarting its host.
       remoteHost: !!(v.contactOnly || (homeOffline && needsHome(v)) ? homeConfig?.remote : host?.routeId && !host.loopback),
       unconfirmed: v.outbox.pending?.unconfirmed,

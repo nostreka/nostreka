@@ -309,7 +309,7 @@ impl Control {
         tokio::spawn(async move { timers.timers().await });
         tokio::spawn(control.clone().relay_writer());
 
-        let mut hello = json!({ "ticket": ticket, "wire": 2, "services": services, "sessionManage": 1 });
+        let mut hello = json!({ "ticket": ticket, "wire": 2, "services": services, "sessionManage": 1, "resumes": 1 });
         if peer {
             hello["peer"] = json!(1);
         }
@@ -1003,7 +1003,7 @@ impl Control {
                     return self.stop_link(&link, 4000, None, None, true);
                 }
                 let peer = v.get("nonce").and_then(Value::as_str).unwrap_or("").to_owned();
-                link.channel().connected(channel, peer);
+                link.channel().connected(channel, peer, v.get("resumes") == Some(&json!(true)));
             }
             "signal" => link.channel().signaled(v.get("data").and_then(Value::as_str).unwrap_or("").to_owned()),
             "relay" => {

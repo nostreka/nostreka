@@ -5,9 +5,9 @@
 // signed asset and upload URLs, the RPC socket and Tet's /call are relayed.
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
-import { constants, gunzipSync, gzipSync } from "node:zlib";
+import { deflateRawSync, gunzipSync, gzipSync, inflateRawSync } from "node:zlib";
 import {
-  ORCHESTRATION_PROTOCOL_HEADER, PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile, SOURCE_CONTROL_MEDIA_ASSET,
+  ORCHESTRATION_PROTOCOL_HEADER, ORCHESTRATION_PROTOCOL_VERSION, PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile, SOURCE_CONTROL_MEDIA_ASSET,
 } from "@seszat/contracts";
 import { spaceFileMethods, tetRequest } from "../client/home.mjs";
 import { loadSample, readHostLoad } from "../client/inspection.mjs";
@@ -37,6 +37,35 @@ const maxJson = 2 * 1024 * 1024;
 function decompressText(encoded) {
   return gunzipSync(Buffer.from(encoded, "base64"), { maxOutputLength: maxFile }).toString("utf8");
 }
+// Consecutive RPC frames repeat most of their text. Each one is compressed
+// against the last 32 KB before it, which both ends of the ordered lane know.
+const history = 32 * 1024;
+function streamCodec() {
+  let dictionary = Buffer.alloc(0);
+  function remember(bytes) {
+    dictionary = bytes.length >= history ? bytes.subarray(-history) : Buffer.concat([dictionary.subarray(-(history - bytes.length)), bytes]);
+  }
+  return {
+    pack(text) {
+      const bytes = Buffer.from(text);
+      const packed = deflateRawSync(bytes, dictionary.length ? { dictionary } : undefined).toString("base64");
+      remember(bytes);
+      return packed;
+    },
+    unpack(packed) {
+      const bytes = inflateRawSync(Buffer.from(packed, "base64"),
+        { maxOutputLength: maxFile, ...(dictionary.length && { dictionary }) });
+      remember(bytes);
+      return bytes.toString("utf8");
+    },
+  };
+}
+// The engine sends the next part of a stream only after the last one was
+// acknowledged. Over a long link that is one part per round trip, so the host
+// acknowledges as soon as the channel's window has taken it.
+const streamPart = /^\u001e?\{"_tag":"Chunk","requestId":(\d{1,16}|"[^"]{1,64}")/;
+const streamAck = /^\{"_tag":"Ack","requestId":(\d{1,16}|"[^"]{1,64}")/;
+const socketPing = '{"_tag":"Ping"}', socketPong = '{"_tag":"Pong"}';
 const ticketPath = /^\/api\/auth\/websocket-ticket(\/rpc)?$/;
 const jsonPath = /^\/api\/(projects\/mutate|pull-requests\/diff)$/;
 const assetPath = /^\/api\/assets\/([\w-]+)\.[\w-]+\/([^/]+)$/;
@@ -255,10 +284,10 @@ export function serveRemote(channel, { host, tet, client, current, notifications
   }
 
   const binary = channel.binary === true;
-  let gzip = false;
+  let gzip = false, paced = false;
   function compressText(text) {
     if (!gzip || text.length < gzipThreshold) return null;
-    const packed = gzipSync(text, { level: constants.Z_BEST_SPEED }).toString("base64");
+    const packed = gzipSync(text).toString("base64");
     return packed.length < text.length ? packed : null;
   }
   function receive(id, files, signal) {
@@ -358,15 +387,31 @@ export function serveRemote(channel, { host, tet, client, current, notifications
       ws = browser === undefined ? new WebSocket(address) : channel.browser?.open(address, ticket, browser);
     } catch { /* Do not expose local paths or ticket details. */ }
     if (!ws) return reply({ close: { code: 1008, reason: "" } });
+    const early = [];
     active.set(id, message => {
+      if (typeof message.send === "string" && paced && ws.readyState === WebSocket.CONNECTING && early.length < 64) {
+        early.push(message.send);
+        return;
+      }
       if (typeof message.send === "string" && ws.readyState === WebSocket.OPEN) {
         try { ws.send(message.send); return; } catch { reply({ close: { code: 1006, reason: "" } }); }
       }
       ws.close();
     });
-    ws.onopen = () => reply({ open: true, browserOpening: channel.browser?.id });
+    ws.onopen = () => {
+      reply({ open: true, browserOpening: channel.browser?.id });
+      for (const text of early.splice(0)) ws.send(text);
+    };
+    const codec = paced && streamCodec();
     ws.onmessage = ({ data }) => {
       if (typeof data !== "string") return ws.close();
+      if (codec) {
+        const request = streamPart.exec(data)?.[1];
+        void channel.send({ id, messageDeflate: codec.pack(data) }).then(() => {
+          if (request && ws.readyState === WebSocket.OPEN) ws.send(`{"_tag":"Ack","requestId":${request}}`);
+        }, () => ws.close());
+        return;
+      }
       const packed = compressText(data);
       reply(packed ? { messageGzip: packed } : { message: data });
     };
@@ -504,7 +549,13 @@ export function serveRemote(channel, { host, tet, client, current, notifications
       });
     } else if (message.hello) {
       if (message.gzip === true) gzip = true;
-      reply(hello);
+      if (message.streams !== 1 || !host) return reply(hello);
+      paced = true;
+      // The peer names the requests every connection starts with, so their answers cost no round trips.
+      const first = Array.isArray(message.first) ? message.first.slice(0, 3) : [];
+      void Promise.all(first.map(call => new Promise(resolve => {
+        relay(undefined, resolve, call, AbortSignal.timeout(5000)).catch(() => resolve(null));
+      }))).then(first => reply({ ...hello, streams: 1, first }));
     }
     else if (host && message.fetch) void request(id, reply, signal => relay(id, reply, message.fetch, signal));
     else if (host && message.media !== undefined) media(id, reply, message.media);
@@ -650,7 +701,12 @@ export async function remote(channel) {
     return channel.active && !signal.aborted ? loadSample(sample) : null;
   }
 
-  const { host, tet } = await exchange({ hello: true, gzip: true });
+  const first = [["GET", "/.well-known/seszat/environment"], ["POST", "/api/auth/websocket-ticket/rpc"], ["GET", "/api/auth/session"]]
+    .map(([method, path]) => ({ method, path,
+      headers: { accept: "application/json", [ORCHESTRATION_PROTOCOL_HEADER]: String(ORCHESTRATION_PROTOCOL_VERSION) } }));
+  const { host, tet, streams, first: answers } = await exchange({ hello: true, gzip: true, streams: 1, first });
+  const known = new Map(first.map(({ method, path }, i) => [method + path, answers?.[i]]).filter(([, answer]) => answer));
+  const knownUntil = performance.now() + 20_000;
   if (tet) {
     const { owner, homeEnvironmentId } = tet;
     function request(call, signal) {
@@ -682,7 +738,10 @@ export async function remote(channel) {
       message.body = utf8.decode(await readBody(body, maxJson));
       body = null;
     } else if (!binary && body) body = await readBody(body, maxFile);
-    const reply = await exchange({ fetch: message }, request.signal, body);
+    // One use each: a later request asks the host again.
+    const key = message.method + message.path, answer = performance.now() < knownUntil && known.get(key);
+    known.delete(key);
+    const reply = answer || await exchange({ fetch: message }, request.signal, body);
     const bodyless = request.method === "HEAD" || [101, 204, 205, 304].includes(reply.status);
     let content = bodyless ? null : reply.body;
     if (!bodyless && typeof reply.bodyGzip === "string") {
@@ -700,6 +759,15 @@ export async function remote(channel) {
       send(data) {
         if (socket.readyState !== 1) throw new DOMException("The socket is not open.", "InvalidStateError");
         if (typeof data !== "string") throw new TypeError("Only text frames are relayed.");
+        if (streams === 1) {
+          if (paced.has(streamAck.exec(data)?.[1])) return;
+          // The channel itself finds out when its peer is gone. A pause must not end the socket.
+          if (data === socketPing) {
+            return void queueMicrotask(() => {
+              if (socket.readyState === 1) socket.dispatchEvent(new MessageEvent("message", { data: socketPong }));
+            });
+          }
+        }
         void send({ id, send: data }).catch(() => {
           if (socket.readyState !== 1) return;
           end(1006, "");
@@ -723,12 +791,25 @@ export async function remote(channel) {
       queueMicrotask(() => end(1006, ""));
       return socket;
     }
+    const codec = streams === 1 && streamCodec();
+    // Requests whose parts the host acknowledges itself.
+    const paced = new Set();
+    function opened() {
+      if (socket.readyState !== 0) return;
+      socket.readyState = 1;
+      socket.dispatchEvent(new Event("open"));
+    }
     handlers.set(id, message => {
       if (!message || message.error) end(1006, "");
-      else if (message.open && socket.readyState === 0) {
+      else if (message.open) {
         opening = message.browserOpening;
-        socket.readyState = 1;
-        socket.dispatchEvent(new Event("open"));
+        opened();
+      } else if (codec && typeof message.messageDeflate === "string" && socket.readyState === 1) {
+        let data;
+        try { data = codec.unpack(message.messageDeflate); } catch { return end(1006, ""); }
+        const request = streamPart.exec(data)?.[1];
+        if (request) paced.add(request);
+        socket.dispatchEvent(new MessageEvent("message", { data }));
       } else if ((typeof message.message === "string" || typeof message.messageGzip === "string") && socket.readyState === 1) {
         let data;
         try {
@@ -740,6 +821,8 @@ export async function remote(channel) {
       } else if (message.close) end(message.close.code, message.close.reason);
     });
     send({ id, open: url.search, browser }).catch(() => handlers.get(id)?.(null));
+    // The host keeps what arrives before its own socket opens.
+    if (streams === 1 && browser === undefined) queueMicrotask(opened);
     return socket;
   }
 

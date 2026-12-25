@@ -94,7 +94,7 @@ export async function attachControl(origin, info, {
     doubt();
   }
   // Silence can end by itself, but TCP may take as long again to notice. Keep the
-  // old connection and race new ones against it. The first to answer wins.
+  // old connection and race new ones against it. Whichever answers is used.
   function doubt() {
     if (closed || waiting) return;
     if (!resume) return close(4008);
@@ -104,7 +104,9 @@ export async function attachControl(origin, info, {
     retry = null;
     waiting = Date.now();
     onwaiting?.(true, control);
-    reattach();
+    // Connect may have closed this connection because a later attempt reached it. Give that one time to answer.
+    if (attempts.length) again = setTimeout(reattach, 3000);
+    else reattach();
   }
   function reattach() {
     clearTimeout(again);
@@ -124,13 +126,15 @@ export async function attachControl(origin, info, {
       relay.onmessage = event => { early.push(event); };
     }
     ws.onclose = event => {
+      attempts.splice(0, attempts.length, ...attempts.filter(other => other !== attempt));
       // Connect no longer holds these channels. That says nothing about the grants.
-      if (event.code === 4003) close(4000);
+      if (event.code === 4003 && waiting) close(4000);
     };
     ws.onmessage = event => {
       let v;
       try { v = JSON.parse(event.data); } catch { return close(4000); }
-      attempts.splice(attempts.indexOf(attempt), 1);
+      attempts.splice(0, attempts.length, ...attempts.filter(other => other !== attempt));
+      waiting ??= Date.now();
       leave(socket);
       leave(data);
       lostRelay();
@@ -138,7 +142,7 @@ export async function attachControl(origin, info, {
       if (relay?.readyState < 2) follow(relay);
       heard = performance.now();
       resumed(v);
-      for (const event of early) relay.onmessage?.(event);
+      if (relay && data === relay) for (const event of early.splice(0)) relay.onmessage(event);
     };
   }
   // A goodbye would give up the channels if it still arrived.
@@ -154,7 +158,11 @@ export async function attachControl(origin, info, {
   function settle() {
     waiting = null;
     clearTimeout(again);
-    for (const attempt of attempts.splice(0)) drop(attempt);
+    // Connect follows the last hello it receives, so an attempt that already sent one still takes over.
+    for (const attempt of attempts.splice(0)) {
+      if (attempt.control.readyState === 1) attempts.push(attempt);
+      else drop(attempt);
+    }
     onwaiting?.(false, control);
   }
   function resumed(v) {
@@ -254,8 +262,8 @@ export async function attachControl(origin, info, {
     requesting = true;
     const early = ticket?.until > performance.now() && ticket.value;
     ticket = null;
-    if (early) openRelay(early);
-    else send({ type: "ticket" });
+    if (early) return openRelay(early);
+    send({ type: "ticket" });
     ticketTimeout = setTimeout(() => {
       if (data) data.close();
       else if (requesting) lostRelay();

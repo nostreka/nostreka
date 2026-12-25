@@ -36,4 +36,33 @@ Under `build/archives/`, each `updates/browser/<target>/nostreka/` directory hol
 
 The feed is the `browser-updates` branch of `nostreka/nostreka`. GitHub caches it for up to five minutes. Browsers check it every hour and when someone opens **About Nostreka**. Keep previous assets available while clients may still see the previous manifests.
 
+## Custom and fast update channels
+
+To run a second update channel (for example `dev` or `nightly`) without a full public release, set `NOSTREKA_UPDATE_CHANNEL` alongside a dedicated HTTPS base URL and RSA-4096 MAR certificate:
+
+```bash
+export NOSTREKA_UPDATE_CHANNEL=dev
+export NOSTREKA_UPDATE_BASE_URL=https://updates.example.com
+export NOSTREKA_UPDATE_CERT=/path/to/dev-update.der
+export NOSTREKA_DISABLE_LTO=1
+```
+
+A custom channel uses its own `MOZ_UPDATE_CHANNEL` and `ACCEPTED_MAR_CHANNEL_IDS` while keeping `MOZ_APP_REMOTINGNAME` (`nostreka-nostreka`) and the macOS bundle identifier unchanged, so replacing an existing installation at the same path reuses the browser profile. Gecko updates purely on a newer `MOZ_BUILD_DATE` (`YYYYMMDDhhmmss`) without bumping `displayVersion`.
+
+On macOS, MAR updates applied in place do not set `com.apple.quarantine`, so Apple notarization is not required for channel updates. Set `NOSTREKA_MAC_IDENTITY` (or `NOSTREKA_MAC_CERTIFICATE` with `python3 updates/sign-release.py --channel`) to sign with either a `Developer ID Application` certificate or a locally trusted Code Signing certificate — this keeps Hardened Runtime, Firefox entitlements, and a stable Designated Requirement (preserving TCC and Keychain permissions across updates) while skipping `notarytool` and `stapler`. Leave `NOSTREKA_MAC_IDENTITY` unset to fall back to ad-hoc signing.
+
+`./updates/publish-channel.sh` builds selected platforms (`--platform darwin-arm64|linux-x64|all`), reuses a fresh `nostreka-client` archive when client inputs have not changed, signs the MAR without notarization, and atomically publishes `update.xml` and the `.mar` into `NOSTREKA_PUBLISH_DIR` (pruning older MARs beyond `NOSTREKA_KEEP_MARS`, default `3`) or hands the staged directory to `NOSTREKA_PUBLISH_COMMAND`. Pass `--installer` to also produce a bootstrap `.dmg` or `.tar.gz`.
+
+Configure `~/.config/nostreka/browser-channel.env` (or `--config <file>`):
+
+```bash
+NOSTREKA_UPDATE_CHANNEL=dev
+NOSTREKA_UPDATE_BASE_URL=https://updates.example.com
+NOSTREKA_PUBLISH_DIR=/srv/nostreka-browser-updates
+NOSTREKA_MAC_HOST=mac-builder      # or local; omit to skip macOS
+NOSTREKA_LINUX_HOST=linux-builder  # or local; omit to skip Linux
+```
+
+Each remote build host uses its own per-channel cache directory (`NOSTREKA_CHANNEL_CACHE`, default `.cache/nostreka-<channel>-release`, kept separate from `.cache/nostreka-release` so channel builds and full releases never contend on the same tree) and loads `env` (if present) followed by `channel-<name>.env` for channel-specific `NOSTREKA_UPDATE_CERT`, `NOSTREKA_MAR_KEY`, and macOS signing variables.
+
 Gecko 162 [overrides the response MIME type](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_162_0_RELEASE/toolkit/mozapps/update/UpdateService.sys.mjs#L5646-L5657) to parse XML even when GitHub Raw serves plain text. Its [incremental downloader](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_162_0_RELEASE/netwerk/base/nsIncrementalDownload.cpp#L836-L900) follows redirects and forwards byte ranges. CI should check the SHA-512 digest independently. Gecko’s [download check](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_162_0_RELEASE/toolkit/mozapps/update/UpdateService.sys.mjs#L6089-L6114) compares file sizes and the native updater authenticates the signed MAR.

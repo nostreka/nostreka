@@ -1,10 +1,35 @@
 // SPDX-License-Identifier: MPL-2.0
 import { X509Certificate } from "node:crypto";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, readFile, rm, writeFile } from "node:fs/promises";
 
 const base = process.env.NOSTREKA_UPDATE_BASE_URL;
 const file = process.env.NOSTREKA_UPDATE_CERT;
+const channel = process.env.NOSTREKA_UPDATE_CHANNEL || "nostreka";
 const target = "engine/toolkit/mozapps/update/updater/nostreka.der";
+const mozconfig = "engine/mozconfig";
+
+function validateChannel(value) {
+  if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(value) || value === "default") {
+    throw new Error("NOSTREKA_UPDATE_CHANNEL must match [a-z0-9][a-z0-9._-]{0,63} and must not be 'default'.");
+  }
+}
+
+validateChannel(channel);
+
+if (process.argv.includes("--mozconfig")) {
+  if (channel !== "nostreka") {
+    if (!base || !file) {
+      throw new Error("Set NOSTREKA_UPDATE_BASE_URL and NOSTREKA_UPDATE_CERT when using a custom NOSTREKA_UPDATE_CHANNEL.");
+    }
+    await appendFile(mozconfig, `\n# Nostreka update channel override\n` +
+      `ac_add_options --enable-update-channel=${channel}\n` +
+      `export ACCEPTED_MAR_CHANNEL_IDS=${channel}\n` +
+      `export MAR_CHANNEL_ID=${channel}\n` +
+      `mk_add_options ACCEPTED_MAR_CHANNEL_IDS=${channel}\n` +
+      `export MOZ_APP_REMOTINGNAME=nostreka-nostreka\n`);
+  }
+  process.exit(0);
+}
 
 if (base || file) {
   const url = URL.canParse(base) && new URL(base);
@@ -22,5 +47,8 @@ if (base || file) {
   }
   await writeFile(target, cert.raw);
 } else {
+  if (channel !== "nostreka") {
+    throw new Error("Set NOSTREKA_UPDATE_BASE_URL and NOSTREKA_UPDATE_CERT when using a custom NOSTREKA_UPDATE_CHANNEL.");
+  }
   await rm(target, { force: true });
 }

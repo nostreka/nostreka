@@ -41,7 +41,14 @@ else
   (cd .surfer/engine && shasum -a 512 -c ../../nostreka/firefox.sha512)
 fi
 npm run import
-npm run build -- --jobs "$NOSTREKA_JOBS"
+update_channel=${NOSTREKA_UPDATE_CHANNEL:-nostreka}
+if [[ $update_channel == nostreka ]]; then
+  npm run build -- --jobs "$NOSTREKA_JOBS"
+else
+  SURFER_MOZCONFIG_ONLY=1 npm run build
+  node nostreka/updates.mjs --mozconfig
+  (cd engine && ACCEPTED_MAR_CHANNEL_IDS="$update_channel" MAR_CHANNEL_ID="$update_channel" ./mach build -j "$NOSTREKA_JOBS")
+fi
 cd engine
 ./mach package-multi-locale --locales en-US pl
 

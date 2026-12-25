@@ -394,12 +394,16 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
     }).catch(() => null);
     if (!selectedId || selectedId === currentHomeId) return;
     const nextName = tetHosts.find(h => h.id === selectedId)?.name ?? selectedId;
-    const oldName = tetHosts.find(h => h.id === currentHomeId)?.name ?? currentHomeId;
-    const ok = await confirmModal(box, signal, {
+    const oldName = currentHomeId && (tetHosts.find(h => h.id === currentHomeId)?.name ?? currentHomeId);
+    const ok = await confirmModal(box, signal, oldName ? {
       title: t(`Move Tet home to ${nextName}?`, `Przenieść dom Teta na ${nextName}?`),
       body: t(`New conversations with Tet will use ${nextName}. Conversations, memory and reminders on ${oldName} stay there and aren’t copied.`,
         `Nowe rozmowy z Tetem będą działać na ${nextName}. Rozmowy, pamięć i przypomnienia na ${oldName} tam zostaną i nie są kopiowane.`),
       confirmLabel: t("Change Tet home", "Zmień dom Teta"),
+    } : {
+      title: t(`Use ${nextName} as Tet home?`, `Użyć ${nextName} jako domu Teta?`),
+      body: t(`New conversations with Tet will use ${nextName}.`, `Nowe rozmowy z Tetem będą działać na ${nextName}.`),
+      confirmLabel: t("Use as Tet home", "Użyj jako domu Teta"),
     });
     if (!ok) return;
     await runAuthorized(`${nextName} · ${t("Tet home", "Dom Teta")}`, () => fleet.saveRoles({ home: selectedId }, signal));
@@ -739,14 +743,6 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
               sw.onchange = async () => {
                 const next = sw.checked;
                 sw.checked = !next;
-                if (!next) {
-                  const ok = await confirmModal(box, signal, {
-                    title: t(`Stop Tet from running agents on ${c.name}?`, `Wyłączyć uruchamianie agentów przez Teta na ${c.name}?`),
-                    body: t("You can still start agents yourself.", "Nadal możesz uruchamiać agentów samodzielnie."),
-                    confirmLabel: t("Turn off", "Wyłącz"),
-                  });
-                  if (!ok) return;
-                }
                 sw.disabled = true;
                 await runAuthorized(`${c.name} · ${t("Tet may run agents here", "Tet może uruchamiać tu agentów")} → ${next ? t("On", "Wł.") : t("Off", "Wył.")}`,
                   () => fleet.saveRoles({ host: pin.id, enabled: next }, signal));
@@ -797,12 +793,16 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
             }
 
             if (pin.services.includes("tet")) {
-              if (tetHosts.length <= 1) {
+              if (tetHosts.length <= 1 && currentHome) {
                 body.append(el("p", "muted", t("Tet home", "Dom Teta")));
+              } else if (tetHosts.length <= 1) {
+                body.append(el("div", "row",
+                  el("span", "grow", t("Tet home: none selected", "Dom Teta: nie wybrano")),
+                  button(t("Use as Tet home", "Użyj jako domu Teta"), () => openTetHomeDialog(null, tetHosts), "secondary")));
               } else {
                 body.append(el("div", "row",
-                  el("span", "grow", t("Tet home: ", "Dom Teta: ") + (currentHome?.name ?? "—")),
-                  button(t("Change…", "Zmień…"), () => openTetHomeDialog(currentHome?.id, tetHosts), "secondary")));
+                  el("span", "grow", t("Tet home: ", "Dom Teta: ") + (currentHome?.name ?? t("None", "Brak"))),
+                  button(currentHome ? t("Change…", "Zmień…") : t("Choose…", "Wybierz…"), () => openTetHomeDialog(currentHome?.id ?? null, tetHosts), "secondary")));
               }
             }
           }

@@ -129,7 +129,7 @@ Run `plutil -lint ~/Library/LaunchAgents/org.nostreka.connect.plist`. Log out an
 
 ### Disconnect a paired service
 
-Revoke the intended grant in **Devices**. Keep the operator and host online until cleanup finishes. To unlink a whole operator, use `./nostreka-ai connect unpair` for a local host, `./nostreka-ai connect unpair --seszat` for a separate installation or `./nostreka-ai connect unpair --tet /srv/home/config.json` for a standalone Tet home. Independent pairings and assigned sessions remain in place.
+Remove the computer or device in **Fleet** (or turn off its role switch). Keep the operator and host online until cleanup finishes. To unlink a whole operator, use `./nostreka-ai connect unpair` for a local host, `./nostreka-ai connect unpair --seszat` for a separate installation or `./nostreka-ai connect unpair --tet /srv/home/config.json` for a standalone Tet home. Independent pairings and assigned sessions remain in place.
 
 ## Upgrade from 0.1a5
 

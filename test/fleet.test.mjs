@@ -1577,3 +1577,94 @@ test("web and mobile sessions manage Fleet, switch Tet home, and never remove sy
   const st = await resumed.status();
   assert.equal(st.devices.find(d => d.id === second.id).name, "Demeter Mobile");
 });
+
+test("setup with confirmed roles, deferred Tet home, removal, sleeping home and in-place remember key", async t => {
+  const { owner, host, phrase, origin, routes, devices, info } = await fleet(t, ["host", "tet", "tools", "storage"]);
+  await owner.unlockFleet(phrase, undefined, { installed: true });
+  await owner.allowFleet({ recipient: owner.id });
+
+  // Add a second Tet candidate before role review.
+  const second = await Connect.begin(origin, "Athena", undefined, { operator: true, services: ["host", "tet", "tools"] });
+  await owner.addFleetHost({ id: second.id, services: ["host", "tet", "tools"], name: "Athena", agents: true });
+
+  // Owner can defer choosing Tet home during role review; only Home-dependent routes wait.
+  await owner.saveFleetRoles({ home: null, agents: [host.id, second.id], reviewed: [host.id, second.id] });
+  const deferred = await owner.reconcileFleetRoles();
+  assert.equal(deferred.proposal, undefined);
+  assert.equal(routes.filter(r => !r.pending && r.service === "tools").length, 0);
+
+  // Choosing a Tet home later applies immediately without lock/unlock and grants the current desktop.
+  await owner.saveFleetRoles({ home: host.id });
+  await owner.reconcileFleetRoles();
+  await owner.grantComputers(host.id);
+  const firstTet = routes.find(r => !r.pending && r.service === "tet" && r.host === host.id && r.device === owner.id);
+  assert.ok(firstTet);
+  assert.ok(routes.some(r => !r.pending && r.service === "tools" && r.host === second.id && r.device === host.id));
+
+  // Existing route IDs are preserved when granting a newly added computer.
+  const third = await Connect.begin(origin, "Hephaistos", undefined, { operator: true, services: ["host", "tools"] });
+  await owner.addFleetHost({ id: third.id, services: ["host", "tools"], name: "Hephaistos", agents: true });
+  await owner.grantComputers(third.id);
+  assert.equal(routes.find(r => !r.pending && r.service === "tet" && r.host === host.id && r.device === owner.id)?.id, firstTet.id);
+  assert.ok(routes.some(r => !r.pending && r.service === "host" && r.host === third.id && r.device === owner.id));
+
+  // A sleeping Tet home keeps its saved role during reconciliation.
+  devices.find(d => d.id === host.id).online = false;
+  await owner.reconcileFleetRoles();
+  assert.equal((await owner.refreshFleet()).hosts.find(h => h.roles?.home)?.id, host.id);
+  devices.find(d => d.id === host.id).online = true;
+
+  // Contacts on the old home block moving Tet home until withdrawn.
+  const peerHome = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  info.people = [{ id: "ccccccccccccccccccccccccccccccccccccccccccc", home: host.id, peer: peerHome, issuer: owner.id }];
+  await assert.rejects(owner.saveFleetRoles({ home: second.id }), { status: 409, code: "tet-contacts" });
+  delete info.people;
+
+  // Manual removal of the active Tet home leaves the remaining eligible candidate selectable.
+  await owner.removeComputer(host.id);
+  await owner.removeFleetDevice(host.id);
+  const afterRemove = await owner.refreshFleet();
+  assert.equal(afterRemove.hosts.find(h => h.roles?.home), undefined);
+  await owner.saveFleetRoles({ home: second.id });
+  await owner.reconcileFleetRoles();
+  await owner.grantComputers(second.id);
+  assert.ok(routes.some(r => !r.pending && r.service === "tet" && r.host === second.id && r.device === owner.id));
+
+  // confirmFleet can export a remember key later without locking or unpairing.
+  let remembered;
+  await owner.confirmFleet(phrase, undefined, { remember: key => { remembered = key; } });
+  assert.ok(remembered && remembered.owner === owner.id && remembered.recipient === owner.id);
+  const reopened = await Connect.restore(owner.credentials());
+  const auto = await reopened.unlockFleet(undefined, undefined, { remembered, installed: true });
+  assert.equal(auto.hosts.find(h => h.roles?.home)?.id, second.id);
+});
+
+test("createFleetVault accepts confirmed roles, rejects two Tet homes, and settings.js removes legacy grant/revoke UI", async t => {
+  const { owner, host, phrase, origin, setBox } = await fleet(t, ["host", "tet", "tools"]);
+  setBox(null);
+  const second = await Connect.begin(origin, "Athena", undefined, { operator: true, services: ["host", "tet", "tools"] });
+  const unsealed = await Connect.restore({ ...owner.credentials(), sealed: false }, { originalOwner: true });
+  await unsealed.trustOperator(second.id);
+  await assert.rejects(unsealed.createFleetVault(phrase, [
+    { id: host.id, name: "One", services: ["host", "tet", "tools"], roles: { home: true, agents: true } },
+    { id: second.id, name: "Two", services: ["host", "tet", "tools"], roles: { home: true, agents: true } },
+  ]), { status: 409 });
+  await unsealed.createFleetVault(phrase, [
+    { id: host.id, name: "One", services: ["host", "tet", "tools"], roles: { home: true, agents: false } },
+    { id: second.id, name: "Two", services: ["host", "tet", "tools"], roles: { home: false, agents: true } },
+  ]);
+  const opened = await unsealed.unlockFleet(phrase, undefined, { installed: true });
+  assert.deepEqual(opened.hosts.find(h => h.id === host.id).roles, { home: true, agents: false });
+  assert.deepEqual(opened.hosts.find(h => h.id === second.id).roles, { home: false, agents: true });
+
+  const settings = readFileSync(new URL("../overlay/src/zen/migration/settings.js", import.meta.url), "utf8");
+  const xhtml = readFileSync(new URL("../overlay/src/zen/migration/settings.inc.xhtml", import.meta.url), "utf8");
+  assert.ok(!settings.includes("function revokeButton("));
+  assert.ok(!settings.includes("Allow management"));
+  assert.ok(!settings.includes("Revoke management access"));
+  assert.ok(!settings.includes("managementRevocationHint"));
+  assert.ok(!xhtml.includes('id="managementRevoke"'));
+  assert.ok(xhtml.includes('id="autoUnlock"'));
+  assert.ok(xhtml.includes('id="homeReview"'));
+  assert.ok(xhtml.includes('id="manualVerify"'));
+});

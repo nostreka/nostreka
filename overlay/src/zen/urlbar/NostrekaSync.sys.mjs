@@ -415,6 +415,11 @@ class SidebarSync {
   // Turning something off is a local choice, and so is turning it back on.
   // Both work while sync is paused, Fleet is locked or Connect is out of reach.
   choose(name, enabled) {
+    // An exchange that hangs on a dead connection must not send this when it recovers.
+    if (!enabled && this.connected) {
+      if (name === "tabs") this.#local.joinPending = true;
+      else if (this.#local.places?.[name]) this.#local.places[name].paused = true;
+    }
     return this.#change(async () => {
       if (!this.connected || !["tabs", ...collections].includes(name)) throw new Error("Choose what to sync.");
       if (enabled) await this.#join();

@@ -862,17 +862,20 @@ test("a mobile recipient retains all native content services, while web rejects 
   const profile = phone.mobileProfile();
   assert.deepEqual(profile.credentials, { ...own, owner: owner.id, sealed: true, mobile: true, vaultRevision: 2 });
   assert.deepEqual(profile.hosts, [{ id: host.id, name: "One", services: ["host", "tet"] }]);
-  await assert.rejects(phone.inspectFleetHost(host.id), denied);
+  assert.equal(phone.canManageFleet, true);
+  assert.deepEqual(await phone.inspectFleetHost(host.id), { id: host.id, services: ["host", "tet"], pending: false });
   assert.throws(() => phone.webProfile(), denied);
   phone.lock();
   const reopened = await Connect.restore(profile.credentials);
   await assert.rejects(reopened.resumeWeb(profile.hosts), denied);
-  await assert.rejects(reopened.unlockFleet(phrase), denied);
+  await assert.rejects(reopened.unlockFleet(phrase, undefined, { installed: true }), denied);
+  await assert.rejects(reopened.unlockFleet(phrase, undefined, { remember() {} }), denied);
   const deny = instance => fetch.mock.mockImplementationOnce(async () =>
     Response.json({ code: "revoked", instance }, { status: 401 }));
   deny("other");
   await assert.rejects(reopened.resumeMobile(profile.hosts), { status: 401, code: "unauthorized" });
   const state = await reopened.resumeMobile(profile.hosts);
+  await assert.rejects(reopened.inspectFleetHost(host.id), denied);
   await assert.rejects(reopened.allowFleet({ recipient: phone.id, sidebar: true }), denied);
   const [received] = await reopened.routes({ ...state, routes: [grant("device")] });
   const served = async () => (await host.routes({ ...await host.status(), routes: [grant("host")] }, owner.id))[0];
@@ -1078,7 +1081,15 @@ test("web and phone sessions get their own sealed Browser route and one switch e
   assert.deepEqual([owner.fleetDevices[web.id].kind, owner.fleetDevices[web.id].browserAccess], ["browser", false]);
   await owner.saveBrowserAccess({ peer: web.id, enabled: true });
   assert.notEqual((await tabs(web))[0].id, tab.id);
-  await assert.rejects(web.saveBrowserAccess({ peer: web.id, enabled: true }), { status: 403 });
+  // A stale web session rejects with 409; a resumed (locked) web session rejects with 403.
+  await assert.rejects(web.saveBrowserAccess({ peer: web.id, enabled: true }), { status: 409 });
+  const lockedWeb = await Connect.restore(web.webProfile().credentials);
+  await lockedWeb.resumeWeb(web.webProfile().hosts);
+  await assert.rejects(lockedWeb.saveBrowserAccess({ peer: web.id, enabled: true }), { status: 403 });
+  // After confirming with the passphrase, the web session can toggle Browser access itself.
+  await lockedWeb.confirmWeb(phrase, new AbortController().signal);
+  await lockedWeb.saveBrowserAccess({ peer: web.id, enabled: false });
+  assert.deepEqual(await tabs(lockedWeb), []);
 });
 
 // Connect says which device is a session. Only the passphrase entered in one, or the owner's switch, may give it Browser.
@@ -1499,4 +1510,70 @@ test("Fleet vault encrypts device names and kinds, decodes legacy blobs without 
   assert.equal(legacyStatus.devices.find(d => d.id === storageHost.id).kind, "storage");
   assert.equal(legacyStatus.devices.find(d => d.id === browser.id).name, browser.id.slice(0, 12));
   assert.equal(legacyStatus.devices.find(d => d.id === browser.id).kind, undefined);
+});
+
+test("web and mobile sessions manage Fleet, switch Tet home, and never remove synced browsers", async t => {
+  const { owner, host, phrase, origin, routes, devices, info } = await fleet(t, ["host", "tet", "tools"]);
+  info.sessionManage = 1;
+  info.peer = 1;
+  await owner.unlockFleet(phrase, undefined, { installed: true });
+  await owner.allowFleet({ recipient: owner.id });
+  await owner.saveFleetRoles({ home: host.id, agents: [host.id] });
+
+  // Add a second Tet-capable host with both switches off and verify they are honored.
+  const second = await Connect.begin(origin, "Demeter", undefined, { operator: true, services: ["host", "tet", "tools"] });
+  const addedHosts = await owner.addFleetHost({ id: second.id, services: ["host", "tet", "tools"], name: "Demeter", agents: false, peer: false });
+  const addedSecond = addedHosts.find(h => h.id === second.id);
+  assert.equal(addedSecond.roles.agents, false);
+  assert.equal(addedSecond.roles.peer, false);
+
+  // Pair a web session and a mobile session before switching Tet home.
+  const web = await Connect.begin(origin, "Web");
+  await web.unlockFleet(phrase);
+  await web.allowFleet({ recipient: web.id, web: true });
+  assert.ok(web.canManageFleet && web.authorized);
+
+  const mobile = await Connect.begin(origin, "Phone");
+  await mobile.unlockFleet(phrase);
+  await mobile.allowFleet({ recipient: mobile.id, mobile: true });
+  const resumed = await Connect.restore(mobile.mobileProfile().credentials);
+  await resumed.resumeMobile(mobile.mobileProfile().hosts);
+
+  // Web can rename a device and switch Tet home to the online second host.
+  await web.refreshFleet();
+  await web.setFleetDevice(second.id, { name: "Demeter Prime", kind: "host" });
+  await web.saveFleetRoles({ home: second.id });
+  const switched = await web.reconcileFleetRoles();
+  assert.equal(switched.error, undefined);
+  const afterSwitch = await web.refreshFleet();
+  assert.equal(afterSwitch.hosts.find(h => h.roles?.home)?.id, second.id);
+  const liveTet = routes.filter(r => !r.pending && r.service === "tet");
+  assert.ok(liveTet.some(r => r.host === second.id && r.device === web.id));
+  assert.ok(!liveTet.some(r => r.host === host.id && r.device === web.id));
+
+  // Paired phone is NOT broken by the Tet home switch: routes() still succeeds without 403.
+  const phoneRoutesBeforeUnlock = await resumed.routes(await resumed.status());
+  assert.ok(phoneRoutesBeforeUnlock.some(r => r.host === host.id && r.service === "host"));
+  assert.ok(!phoneRoutesBeforeUnlock.some(r => r.host === second.id && r.service === "tet"));
+
+  // Web cannot remove a synced browser (sidebar: true), but can remove a non-sidebar device.
+  const desktop = await Connect.begin(origin, "Desktop");
+  await desktop.unlockFleet(phrase, undefined, { installed: true });
+  await desktop.allowFleet({ recipient: desktop.id });
+  devices.find(d => d.id === desktop.id).sidebar = true;
+  await assert.rejects(web.removeComputer(desktop.id), { status: 403 });
+
+  // Switching Tet home to an offline host is rejected.
+  devices.find(d => d.id === host.id).online = false;
+  await assert.rejects(web.saveFleetRoles({ home: host.id }), { status: 409 });
+
+  // Mobile session picks up the new Tet home and retains Fleet vault after confirmMobile.
+  assert.equal(resumed.canManageFleet, false);
+  await assert.rejects(resumed.setFleetDevice(second.id, { name: "Nope", kind: "host" }), { status: 403 });
+  const phoneRoutesAfterUnlock = await resumed.confirmMobile(phrase, new AbortController().signal);
+  assert.ok(phoneRoutesAfterUnlock.some(r => r.host === second.id && r.service === "tet"));
+  assert.ok(resumed.canManageFleet && resumed.authorized);
+  await resumed.setFleetDevice(second.id, { name: "Demeter Mobile", kind: "host" });
+  const st = await resumed.status();
+  assert.equal(st.devices.find(d => d.id === second.id).name, "Demeter Mobile");
 });

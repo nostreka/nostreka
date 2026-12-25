@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { Connect } from "./connect.mjs";
 import { button, el, t } from "./ui.js";
-import { browserSlot, forgetDevice, loadDevice, saveDevice, signInSlot } from "./profile.js";
+import { browserSlot, claimTemporaryTab, clearTemporaryTab, forgetDevice, loadDevice, saveDevice, signInSlot } from "./profile.js";
 
 const service = document.querySelector('meta[name="public-service"]')?.content;
 
@@ -50,13 +50,13 @@ function chooseAccess(gate, client, signal) {
     location.replace("/app/");
   });
   const input = el("input");
-  const label = t("Fleet passphrase", "Hasło Fleet");
+  const label = t("Fleet passphrase", "Fraza Floty");
   Object.assign(input, { type: "password", autocomplete: "off", placeholder: label, ariaLabel: label });
   const error = el("p", "warning");
   error.role = "alert";
   const ready = Promise.withResolvers();
   signal.addEventListener("abort", () => { input.value = ""; ready.reject(signal.reason); }, { once: true });
-  const unlock = button(t("Unlock Fleet", "Odblokuj Fleet"), async () => {
+  const unlock = button(t("Unlock Fleet", "Odblokuj Flotę"), async () => {
     error.textContent = "";
     const pending = client.unlockFleet(input.value, signal);
     input.value = "";
@@ -67,25 +67,49 @@ function chooseAccess(gate, client, signal) {
         gate(t("Connecting…", "Łączenie…"), "");
         ready.resolve({ recipient, trusted });
       }
-      const remember = button(t("Remember this browser", "Zapamiętaj tę przeglądarkę"), () => allow(true), "primary");
-      gate(t("Remember access?", "Zapamiętać dostęp?"),
-        t("Anyone using this profile can open Tet and threads, edit Space files, edit your Rules & Skills (which can affect future agent actions), change computer settings, install providers and run MCP servers. On a shared computer, choose Don’t remember and close the tab when done.",
-          "Każdy, kto używa tego profilu, może otwierać Teta i wątki, edytować pliki Spaces, edytować Twoje Zasady i umiejętności (które mogą wpływać na przyszłe działania agentów), zmieniać ustawienia komputerów, instalować dostawców i uruchamiać serwery MCP. Na wspólnym komputerze wybierz „Nie zapamiętuj” i zamknij kartę po pracy."),
-        remember, button(t("Don’t remember", "Nie zapamiętuj"), () => allow(false), "secondary"), cancel);
-      remember.focus();
+      const scope = el("ul", "scope-list",
+        el("li", "", t("open Tet and your threads, start agents and edit Space files",
+          "otwierać Teta i wątki, uruchamiać agentów i edytować pliki Spaces")),
+        el("li", "", t("change computer settings, install providers and run MCP servers",
+          "zmieniać ustawienia komputerów, instalować dostawców i uruchamiać serwery MCP")),
+        el("li", "", t("edit your Rules & Skills. Those edits keep guiding agents after you lock this browser.",
+          "edytować Twoje Zasady i umiejętności. Te zmiany nadal kierują agentami po zablokowaniu przeglądarki.")));
+      const notes = el("p", "muted",
+        t("Changing who has access asks for your passphrase again after 30 minutes. To end access, use Account → Lock. From another device, use Fleet → Sessions → Log out.",
+          "Zmiana uprawnień wymaga ponownego wpisania frazy po 30 minutach. Żeby zakończyć dostęp, użyj Konto → Zablokuj. Z innego urządzenia użyj Flota → Sesje → Wyloguj."));
+      const remember = button(t("Remember this browser", "Zapamiętaj tę przeglądarkę"), () => allow(true), "secondary");
+      const temp = button(t("Don’t remember", "Nie zapamiętuj"), () => allow(false), "secondary");
+      gate(t("Remember this browser?", "Zapamiętać tę przeglądarkę?"),
+        t("With access, anyone using this browser can:", "Z dostępem każdy użytkownik tej przeglądarki może:"),
+        scope, notes,
+        remember, el("small", "muted", t("Works across tabs and restarts. Ends after 30 days without use.",
+          "Działa między kartami i restartami. Wygasa po 30 dniach bezczynności.")),
+        temp, el("small", "muted", t("Same access, only in this tab. On a shared computer, choose this and close the tab when done.",
+          "Ten sam dostęp, tylko w tej karcie. Na wspólnym komputerze wybierz to i zamknij kartę po pracy.")),
+        cancel);
+      const heading = document.getElementById("heading");
+      if (heading) {
+        heading.tabIndex = -1;
+        heading.focus();
+      }
     } catch (e) {
       if (e.status !== 403 || e.code === "unauthorized") return ready.reject(e);
-      error.textContent = t("Passphrase doesn’t match. Try again.", "Hasło nie pasuje. Spróbuj ponownie.");
+      error.textContent = t("Passphrase doesn’t match. Try again.", "Fraza nie pasuje. Spróbuj ponownie.");
       input.focus();
     }
   }, "primary");
-  input.addEventListener("keydown", event => { if (!event.isComposing && event.key === "Enter") unlock.click(); });
-  gate(t("Unlock Fleet", "Odblokuj Fleet"),
+  input.addEventListener("keydown", event => {
+    if (!event.isComposing && !event.repeat && event.key === "Enter") {
+      event.preventDefault();
+      unlock.click();
+    }
+  });
+  gate(t("Unlock Fleet", "Odblokuj Flotę"),
     t("Your passphrase stays here. You can remember access on this browser in the next step.",
-      "Hasło zostaje w tej karcie. Za chwilę możesz zapamiętać dostęp w tej przeglądarce."), input, error, unlock,
-    button(t("I forgot my passphrase", "Nie pamiętam hasła"), () => {
+      "Fraza zostaje w tej karcie. W następnym kroku możesz zapamiętać dostęp w tej przeglądarce."), input, error, unlock,
+    button(t("I forgot my passphrase", "Nie pamiętam frazy"), () => {
       error.textContent = t("We cannot retrieve or reset your passphrase or recover your encrypted data.",
-        "Nie możemy przypomnieć ani zresetować hasła. Bez niego nie odzyskamy dla Ciebie zaszyfrowanych danych.");
+        "Nie możemy przypomnieć ani zresetować frazy. Bez niej nie odzyskamy zaszyfrowanych danych.");
     }), cancel);
   input.focus();
   return ready.promise;
@@ -113,7 +137,7 @@ async function finishSignOut() {
 
 export async function device(gate, signal) {
   const documents = document.getElementById("documents");
-  documents.append(Object.assign(el("a", "", t("Devices", "Urządzenia")), { href: "/login" }));
+  documents.append(Object.assign(el("a", "", t("Account and lost devices", "Konto i zgubione urządzenia")), { href: "/login" }));
   if (service) {
     const lang = t("en", "pl");
     for (const [label, href] of [
@@ -145,6 +169,16 @@ export async function device(gate, signal) {
   try {
     let hosts = profile.hosts;
     if (hosts) {
+      if (!trusted) {
+        const claim = await claimTemporaryTab(id, signal);
+        signal.throwIfAborted();
+        if (!claim.ok) {
+          client.lock();
+          if (claim.reason === "duplicate") clearTemporaryTab(id);
+          else await leaveDevice(id, false, client);
+          return signIn(gate, signal);
+        }
+      }
       await client.resumeWeb(hosts, signal);
     } else {
       const { status } = await client.status(signal);
@@ -182,6 +216,7 @@ export async function device(gate, signal) {
       trusted = choice.trusted;
       approved = false;
       if (trusted) await forgetDevice(id, false);
+      else await claimTemporaryTab(id, signal, { fresh: true });
     }
     signal.throwIfAborted();
     if (trusted && localStorage.getItem(browserSlot) !== id) throw Object.assign(new Error(), { status: 401 });

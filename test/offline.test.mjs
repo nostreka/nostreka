@@ -272,7 +272,15 @@ test("a refused message and a rewound conversation hand the message back with it
     assert.deepEqual([stopped.error, held.text, held.stopped], [reason, "Second", undefined]);
     assert.equal(remote.accepted.size, 0);
 
-    assert.equal(first.events.filter(e => e.type === "unsent" && e.threadId === threadId).length, 1);
+    const unsent = run => run.events.filter(e => e.type === "unsent" && e.threadId === threadId).length;
+    first.disconnect();
+    first.connect();
+    await until(() => first.views.get("view").offline === false);
+    assert.equal(unsent(first), 1);
+    const restarted = await browser(t, new Map(disk), remote);
+    restarted.connect();
+    await until(() => unsent(restarted) === 1);
+    assert.equal(remote.accepted.size, 0);
     const back = await first.app.call("view", "takeWaiting", { id: stopped.id });
     assert.deepEqual([back.text, back.quote, back.files], ["First", "Lisbon", files]);
     Object.assign(remote, { refuse: undefined, projection });

@@ -2114,7 +2114,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   // Messages to an existing conversation that its computer has not confirmed yet, oldest first. They need no open view.
   // Each one keeps its command ID, which the engine and Tet accept once.
   const waiting = new Map();
-  const leaving = new Map();
+  const leaving = new Map(), announced = new Set();
   const conversation = ({ mode, environmentId, threadId }) => JSON.stringify([mode, environmentId, mode === "tet" ? null : threadId]);
   const shownConversation = v => conversation({ mode: v.mode, environmentId: v.environmentId, threadId: v.ref?.threadId });
   // Whose conversation it was. Another person's grant for the same computer never sees or sends the message.
@@ -2201,11 +2201,16 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
           Object.assign(entry, { stopped: true, error: error.status && !error._tag ? error.message : "The message wasn’t sent. Send it again." });
           void saved.saveMessage(entry).catch(() => {});
           showWaiting(entry);
-          emit("unsent", { mode: entry.mode, environmentId: entry.environmentId, threadId: entry.threadId });
         } else lost = !going.again;
       }
     }
     going.entry = undefined;
+    // Its tab may be closed, also since before a restart. Once in each run is enough.
+    const [first] = waitingIn(key);
+    if (first?.error && !announced.has(first.id)) {
+      announced.add(first.id);
+      emit("unsent", { mode: first.mode, environmentId: first.environmentId, threadId: first.threadId });
+    }
     if (!lost) return leaving.delete(key);
     // Reconnecting starts the next attempt at once. This one is for a connection that stays up and still fails.
     going.timer = setTimeout(() => void leave(key), 1000 * 2 ** going.failures).unref();

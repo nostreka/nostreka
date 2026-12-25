@@ -15,6 +15,7 @@ const { sync, statusTopic, guidanceRevokedTopic } = ChromeUtils.importESModule("
 const get = id => document.getElementById(id);
 const { locale, t } = ChromeUtils.importESModule("resource:///modules/NostrekaLanguage.sys.mjs");
 const collections = { bookmarks: t("Bookmarks", "Zakładki"), history: t("Browsing history", "Historia przeglądania") };
+const syncChoices = { tabs: t("Tabs", "Karty"), ...collections };
 const serviceNames = {
   host: t("Threads and agents", "Wątki i agenci"), tet: "Tet",
   tools: t("Tools for Tet", "Narzędzia dla Teta"),
@@ -308,7 +309,7 @@ export function start(mark) {
     run(() => sync.cancel());
   });
   get("start").addEventListener("click", () => run(() => {
-    if (step === "first" && sync.signIn && !pollError) return sync.start(false);
+    if (step === "first" && sync.signIn && !pollError) return sync.start();
   }));
 
   function renderEnrollment() {
@@ -328,8 +329,6 @@ export function start(mark) {
     message("address", server);
     message("blockAccount", server);
     get("manageDevices").hidden = !sync.connected;
-    message("sidebarHint", sync.fleet && sync.pendingSidebar && !sync.protectedSidebar
-      ? t("Access granted. Open Sync to merge tabs.", "Masz dostęp. Karty scalisz w sekcji Ten komputer i Sync.") : "");
     const owner = sync.fleet?.owner || (sync.canSetupFleet && sync.identity.id);
     get("identity").hidden = !owner;
     message("ownPhrase", owner ? phrase(owner) : "");
@@ -1059,7 +1058,7 @@ export function start(mark) {
   }
 
   function browserSync(device, body) {
-    if (!sync.canApprove || !device.sidebar || device.here || device.operator || device.blocked || sync.protectedSidebar) return;
+    if (!sync.canApprove || !device.sidebar || device.here || device.operator || device.blocked) return;
     const target = privateName(device) || browserLabel;
     const panel = disclosure("sync-" + device.id, t("Browser sync", "Synchronizacja przeglądarki"));
     for (const [name, title] of Object.entries(collections)) {
@@ -2144,37 +2143,31 @@ export function start(mark) {
       return Hosts.canSwitch && Hosts.managed ? "unlock" : "unavailable";
     }
     if (sync.sharing) return "pause";
-    if (sync.sidebar && !sync.pendingSidebar) return "resume";
+    if (sync.sidebar && sync.paused) return "resume";
     if (!sync.fleet || sync.fleet.recipient !== sync.identity.id) return "unlock";
-    if (sync.pendingSidebar) return "merge";
-    return sync.canJoinSidebar ? "allow" : "start";
+    return "choose";
   }
 
-  const sharedTabs = t(
-    "Sync includes tabs with full URLs, Essentials, folders and Split View layouts. Closing a tab or deleting a folder affects all synced computers.",
-    "Synchronizacja obejmie karty z pełnymi adresami, niezbędne karty, foldery i układy Split View. Zamknięcie karty lub usunięcie folderu zadziała na wszystkich synchronizowanych komputerach.");
   const hints = {
-    protected: t("This profile contains a protected space. Sync can’t transfer its lock. Bookmarks and history are paused too. Earlier copies may still be accessible.",
-      "Ten profil zawiera chronioną przestrzeń. Synchronizacja nie przenosi jej blokady. Zakładki i historia też są wstrzymane. Wcześniejsze kopie mogą nadal być dostępne."),
+    protected: t("This profile contains a protected tab set. Sync can’t transfer its lock, so tabs, bookmarks and history are all paused. Earlier copies may still be accessible on other computers.",
+      "Ten profil zawiera chroniony zestaw kart. Synchronizacja nie przenosi jego blokady, dlatego karty, zakładki i historia są wstrzymane. Wcześniejsze kopie mogą być nadal dostępne na innych komputerach."),
     devices: t("Connect this computer in Fleet.", "Połącz ten komputer we Flocie."),
     assignments: t("Check your computer assignments in Fleet before syncing.", "Przed synchronizacją sprawdź przypisania komputerów we Flocie."),
     unavailable: t("Sync is unavailable with the current configuration of computers.", "Obecna konfiguracja komputerów nie pozwala na synchronizację."),
     unlock: t("Unlock Fleet to choose what to sync.", "Odblokuj Flotę, żeby wybrać dane do synchronizacji."),
-    allow: t("This browser will get access to shared tabs. You can merge them later.",
-      "Ta przeglądarka uzyska dostęp do wspólnych kart. Możesz je scalić później."),
-    start: sharedTabs, merge: sharedTabs,
-    pause: t("Pausing also stops bookmark and history sync on this computer.",
-      "Wstrzymanie synchronizacji obejmie też zakładki i historię na tym komputerze."),
-    resume: t("Your settings are saved. Changes made while paused will sync when you resume.",
-      "Ustawienia zostały zachowane. Po wznowieniu zsynchronizujemy zmiany z czasu przerwy."),
+    choose: t("Choose what this computer shares with your other computers. Private windows, unsent drafts and saved sign-ins always stay here.",
+      "Wybierz, co ten komputer ma współdzielić z pozostałymi. Prywatne okna, niewysłane szkice i zapisane logowania zawsze zostają tutaj."),
+    pause: t("Pausing stops everything below on this computer.", "Wstrzymanie zatrzyma na tym komputerze wszystko poniżej."),
+    resume: t("Your choices are saved. When you resume, changes made while paused will sync for everything turned on below. Turn off what you don’t want to send.",
+      "Wybór jest zapisany. Po wznowieniu zsynchronizujemy zmiany z czasu przerwy dla wszystkiego, co jest poniżej włączone. Wyłącz to, czego nie chcesz wysyłać."),
+    nothing: t("Choose what to sync, then resume.", "Wybierz, co synchronizować, a potem wznów."),
+    waiting: t("Can’t reach Connect. Changes on this computer will wait and sync when the connection returns.",
+      "Brak połączenia z Connect. Zmiany z tego komputera poczekają i zsynchronizują się, gdy połączenie wróci."),
   };
   const labels = {
     devices: t("Open Fleet", "Otwórz Flotę"),
     assignments: t("Show assignments", "Pokaż przypisania"),
     unlock: t("Unlock Fleet", "Odblokuj Flotę"),
-    allow: t("Allow sync on this browser", "Zezwól tej przeglądarce na synchronizację"),
-    start: t("Start syncing tabs", "Włącz synchronizację kart"),
-    merge: t("Merge tabs", "Scal karty"),
     pause: t("Pause sync", "Wstrzymaj synchronizację"),
     resume: t("Resume sync", "Wznów synchronizację"),
   };
@@ -2192,39 +2185,42 @@ export function start(mark) {
     const failing = locked || (current === "pause" && (offline() || !["off", "ready", "connecting"].includes(sync.status)));
     message("syncTitle", paused ? t("Sync paused", "Synchronizacja wstrzymana")
       : failing ? t("Sync isn’t working", "Synchronizacja nie działa")
-      : current === "pause" && !sync.working ? t("Checking sync…", "Sprawdzam synchronizację…")
-      : current === "merge" ? t("Access granted", "Masz dostęp do wspólnych kart")
-      : current === "pause" ? t("Tab sync is on", "Synchronizacja kart włączona")
+      : current === "pause" ? sync.working ? t("Sync is on", "Synchronizacja włączona") : t("Checking sync…", "Sprawdzam synchronizację…")
       : t("Sync on this computer", "Synchronizacja na tym komputerze"));
     const setup = current === "unlock" && sync.needsFleetSetup;
-    message("syncHint", setup ? t("Set up Fleet before syncing tabs.", "Przed synchronizacją kart skonfiguruj Flotę.")
-      : failing ? messages[sync.status] ?? messages.offline : hints[current]);
-    get("tabsSynced").hidden = !paused && !locked && current !== "pause";
-    message("tabsSynced", t("Tabs", "Karty") + " · " + lastSync("tabs"));
+    message("syncHint", setup ? t("Set up Fleet before syncing.", "Przed synchronizacją skonfiguruj Flotę.")
+      : failing ? offline() ? hints.waiting : messages[sync.status] ?? hints.waiting
+      : hints[current === "resume" && !sync.chosen ? "nothing" : current]);
     const control = get("sidebar");
     control.dataset.step = current;
-    control.hidden = !labels[current];
-    control.disabled = !["devices", "unlock", "assignments", "pause"].includes(current) && offline();
+    control.hidden = !labels[current] || (current === "resume" && !sync.chosen);
+    control.disabled = current === "resume" && offline();
     control.classList.toggle("primary", current !== "pause");
     message("sidebar", setup ? t("Set up Fleet", "Skonfiguruj Flotę") : labels[current] || "");
-    get("syncSettings").hidden = current !== "pause" && current !== "resume";
+    get("syncSettings").hidden = !sync.sidebar && current !== "choose";
+    // Only adding something new needs Connect and an unlocked Fleet.
+    const ready = ["choose", "pause", "resume"].includes(current) && !!sync.fleet && !offline();
     const unavailable = [];
-    for (const [name, label] of Object.entries(collections)) {
-      const { enabled, granted, canGrant } = sync.access(name);
-      get(name).checked = enabled;
+    for (const [name, label] of Object.entries(syncChoices)) {
+      const { enabled, saved } = sync.choice(name);
+      const { granted, canGrant } = sync.access(name);
+      const refused = name !== "tabs" && !enabled && !saved && sync.working && !granted && !canGrant;
+      get(name + "Switch").checked = enabled;
+      get(name + "Switch").disabled = !enabled && !saved && (!ready || refused);
       message(name + "Synced", enabled ? lastSync(name) : "");
-      get(name).disabled = current !== "pause" || offline() || !sync.fleet || !(granted || canGrant);
-      if (sync.working && !granted && !canGrant) unavailable.push(label);
+      if (refused && ready) unavailable.push(label);
     }
-    message("grantHint", current !== "pause" ? "" : !sync.fleet
-      ? t("Unlock Fleet to manage access.", "Odblokuj Flotę, żeby zarządzać dostępem.")
-      : unavailable.length ? unavailable.join(" · ") + " — " + t(
-        "Grant access in Fleet on a computer that already syncs this data.",
-        "Nadaj dostęp we Flocie na komputerze, który już synchronizuje te dane.") : "");
+    get("tabsMerge").hidden = sync.choice("tabs").enabled || sync.choice("tabs").saved;
+    const waiting = !ready && Object.keys(syncChoices).some(name => get(name + "Switch").disabled);
+    message("grantHint", unavailable.length ? unavailable.join(" · ") + " — " + t(
+      "Grant access in Fleet on a computer that already syncs this data.",
+      "Nadaj dostęp we Flocie na komputerze, który już synchronizuje te dane.")
+      : !waiting || ["protected", "assignments", "unavailable"].includes(current) ? ""
+      : !sync.fleet ? t("Unlock Fleet to turn on more.", "Odblokuj Flotę, żeby włączyć więcej.")
+      : offline() ? t("You can turn on more when Connect is reachable.", "Więcej włączysz, gdy wróci połączenie z Connect.") : "");
   }
 
   get("sidebar").addEventListener("click", event => {
-    // A second click on Allow must never count as a decision to merge.
     const current = event.currentTarget.dataset.step;
     if (event.detail > 1 || current !== syncStep()) return;
     if (["devices", "unlock", "assignments"].includes(current)) {
@@ -2237,23 +2233,22 @@ export function start(mark) {
     run(() => {
       if (!recipient || sync.identity?.id !== recipient || current !== syncStep()) return;
       if (current === "pause") return sync.pause();
-      if (offline()) return;
-      if (current === "allow") return sync.allowFleet({ recipient, sidebar: true });
-      if (["start", "merge", "resume"].includes(current)) return sync.start(true);
+      if (current === "resume" && !offline()) return sync.resume();
     }, t("Saving…", "Zapisuję…"));
   });
 
-  for (const [name, title] of Object.entries(collections)) {
+  for (const [name, title] of Object.entries(syncChoices)) {
     message(name + "Title", title);
-    get(name).addEventListener("change", () => {
-      const enabled = get(name).checked;
+    // A double click counts as one choice.
+    get(name + "Switch").addEventListener("click", event => {
+      if (event.detail > 1) event.preventDefault();
+    });
+    get(name + "Switch").addEventListener("change", () => {
+      const enabled = get(name + "Switch").checked;
       const recipient = sync.identity?.id;
       run(() => {
-        if (!recipient || sync.identity?.id !== recipient || !signedIn() || !sync.sharing || !sync.fleet || offline()) return;
-        const access = sync.access(name);
-        if (access.enabled !== enabled && (access.granted || access.canGrant)) {
-          return sync.enableCollection(name, enabled);
-        }
+        if (!recipient || sync.identity?.id !== recipient || !signedIn() || sync.choice(name).enabled === enabled) return;
+        return sync.choose(name, enabled);
       }, t("Saving…", "Zapisuję…"));
     });
   }

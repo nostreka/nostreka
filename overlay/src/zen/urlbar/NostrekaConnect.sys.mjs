@@ -291,6 +291,7 @@ export const fleetWarning = "Use a long, unique passphrase. We cannot retrieve o
 export class Connect {
   #credentials;
   #checkSidebar;
+  #changingAccess = false;
   #privateKey;
   #secret;
   #key;
@@ -353,7 +354,7 @@ export class Connect {
     // data transfer, including approvals made with the unlocked manager key.
     if (action.startsWith("/v2/sync/") || action === "read" || action === "write" ||
         ((action === "start" || action === "approve") && body.key) || (action === "remove" && body.keys)) {
-      this.#checkSidebar?.();
+      if (!this.#changingAccess) this.#checkSidebar?.();
     }
     const controller = new AbortController();
     const cancel = () => controller.abort();
@@ -1226,12 +1227,25 @@ export class Connect {
 
   async editSidebar(action) {
     const manager = this.#sidebarManager();
-    const { devices } = await manager.status();
-    const update = await manager.read(0);
-    requireValid(update.revision >= (this.#credentials.revision ?? 0), 409);
-    await action(manager, update, devices);
-    await manager.write(update.revision, update.state);
-    return { state: update.state, revision: update.revision + 1 };
+    return manager.#changeAccess(async () => {
+      const { devices } = await manager.status();
+      const update = await manager.read(0);
+      requireValid(update.revision >= (this.#credentials.revision ?? 0), 409);
+      await action(manager, update, devices);
+      await manager.write(update.revision, update.state);
+      return { state: update.state, revision: update.revision + 1 };
+    });
+  }
+
+  // Changing who can read re-encrypts what is already shared and adds nothing from
+  // this profile, so a protected tab set here must not stop a withdrawal.
+  async #changeAccess(action) {
+    this.#changingAccess = true;
+    try {
+      return await action();
+    } finally {
+      this.#changingAccess = false;
+    }
   }
 
   webProfile() {
@@ -2199,7 +2213,11 @@ export class Connect {
     return this.#save("write", { revision, epoch: this.#epoch }, state);
   }
 
-  async remove(id, transform) {
+  remove(id, transform) {
+    return this.#changeAccess(() => this.#remove(id, transform));
+  }
+
+  async #remove(id, transform) {
     const { devices } = await this.status();
     const victim = devices.find(d => d.id === id);
     requireValid(victim, 404);

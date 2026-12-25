@@ -17,7 +17,7 @@ A [private terminal](OWNER.md#start-without-the-desktop-app) can initialize serv
 
 ## Change who has access
 
-Every computer with an unlocked Fleet can manage it. Pairing a host, changing roles and granting or removing access ask for the Fleet passphrase if you last typed it on this computer more than 30 minutes ago. Unlocking with the passphrase starts the same 30 minutes. Using Fleet does not extend them, and automatic unlock does not start them. After you type it, the browser finishes the change you chose. Turning on tab, bookmark or history sync on a computer for the first time counts as granting access. Pausing and resuming it does not.
+Every computer with an unlocked Fleet can manage it. Pairing a host, changing roles and granting or removing access ask for the Fleet passphrase if you last typed it on this computer more than 30 minutes ago. Unlocking with the passphrase starts the same 30 minutes. Using Fleet does not extend them, and automatic unlock does not start them. After you type it, the browser finishes the change you chose. Turning on tab, bookmark or history sync on a computer for the first time counts as granting access. Pausing, resuming and turning off any of them does not.
 
 The passphrase opens the vault with two keys. The first opens the names and the list of hosts, and automatic unlock may save it. The second opens the owner's credentials. No computer saves it, so a lost computer with automatic unlock cannot act as the owner. [Block it](#remove-access) to end its access. A computer taken within 30 minutes of typing the passphrase, or one with a program recording the keyboard, can still expose the owner.
 
@@ -27,17 +27,19 @@ The passphrase opens the vault with two keys. The first opens the names and the 
 
 Start sign-in on the new computer. Return to that profile and unlock with your encryption passphrase. The profile enrolls its own key and gets all available content. Unlocking with the passphrase adds any missing routes. Existing routes keep their IDs.
 
-- **Allow sync on this browser** grants access to the shared sidebar. Choose **Merge tabs** in **Sync** to combine Essentials, folders, pinned and ordinary tabs, and Split View. Existing workspace IDs and tab assignments stay intact.
-- **Bookmarks** and **Browsing history** each require a separate grant and a local choice under **Sync**. Web tabs cannot receive sync keys.
+Browser data stays on this computer until you turn it on under **This computer & Sync → Browser Sync**. Web tabs cannot receive sync keys.
 
-## Sync two paired browsers
+## Choose what a browser syncs
 
-1. Open **Fleet** at the bottom of the sidebar and unlock it. On the computer whose tabs you want to share, choose **Sync → Start syncing tabs**. If the browser uses assigned hosts, [verify the assignments](#switch-an-assigned-profile) and restart first.
-2. On the other computer, unlock Fleet and choose **Sync → Allow sync on this browser**. Existing pairings, host access and Tet grants stay intact.
-3. Choose **Merge tabs** when ready. Until then, local tabs stay separate. Closing a shared tab or deleting a shared folder affects both computers.
-4. Choose bookmarks and browsing history separately. Enable each collection on the first computer, then choose the other browser under **Devices → Manage access** and select **Allow** for that collection. Enable it under **Sync** on the other browser. Deleting a shared bookmark or clearing shared history also affects the other computer.
+Unlock Fleet, open **This computer & Sync → Browser Sync** and turn on **Tabs**, **Bookmarks** or **Browsing history**. Each is a separate choice for this computer, and no other computer has to approve it. The first computer creates the shared data. If the browser uses assigned hosts, [verify the assignments](#switch-an-assigned-profile) and restart first.
 
-If this profile contains a space protected by the operating system, Sync pauses in both directions for the entire sidebar, including bookmarks and history. Viewing the space after authenticating does not lift that protection. Local data and sharing settings stay intact. Host and Tet access continue. The lock applies only on this computer. Earlier copies on other devices may still be accessible.
+- **Tabs** shares full URLs, Essentials, folders, pinned and ordinary tabs, and Split View. The first time, this computer's tabs join the shared ones. Existing workspace IDs and tab assignments stay intact. Turning tabs off later does not separate them. Closing a shared tab or deleting a shared folder affects every computer that syncs tabs.
+- **Bookmarks** and **Browsing history** work without tabs. Deleting a shared bookmark or clearing shared history also affects the other computers.
+- Private windows, unsent drafts, saved sign-ins, pairings and access to hosts are not part of sync.
+
+**Pause sync** stops all of it on this computer. You can turn off any of the three while sync is paused, Fleet is locked or the computer is offline, and turn it back on, without the passphrase. After you resume, changes made during the pause sync for everything still turned on. To keep the history from that time on this computer, turn off **Browsing history** before you resume. Turning it on again later also shares visits from the time it was off.
+
+If this profile contains a tab set protected by the operating system, sync pauses in both directions for tabs, bookmarks and history. Viewing the set after authenticating does not lift that protection. Local data and your choices stay intact. Host and Tet access continue, and you can still block or remove another computer. The lock applies only on this computer. Earlier copies on other devices may still be accessible.
 
 ## Add a computer to an existing Fleet
 

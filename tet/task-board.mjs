@@ -9,6 +9,9 @@ const involvements = ["accept", "decide"];
 const reported = new Set(["working", "review", "waiting", "check", "live", "release", "decide", "accept", "answered"]);
 const LONGEST = 2000;
 
+// The stages that Your turn shows.
+export const awaitsPerson = stage => involvements.includes(stage);
+
 const line = value => typeof value === "string" && value.trim() ? value.trim().slice(0, LONGEST) : undefined;
 
 function now(value) {

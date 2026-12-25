@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { parallel } from "../shared/parallel.mjs";
 import { fail } from "../shared/seszat.mjs";
-import { labelsOf, taskChange, taskState } from "./task-board.mjs";
+import { awaitsPerson, labelsOf, taskChange, taskState } from "./task-board.mjs";
 
 const validRef = ref => typeof ref === "string" && /^[a-z0-9]+$/i.test(ref);
 const spaceId = uid => "kata-" + uid.toLowerCase();
@@ -158,7 +158,7 @@ export function createKata(tasks) {
         const { stage } = taskState(issue);
         const { ref, title } = task(issue);
         const sid = byId.get(issue.project_id) ?? byName.get(issue.project_name);
-        return sid && ["decide", "accept"].includes(stage) ? { spaceId: sid, ref, title, ...(stage === "accept" && { accept: true }) } : null;
+        return sid && awaitsPerson(stage) ? { spaceId: sid, ref, title, ...(stage === "accept" && { accept: true }) } : null;
       }).filter(Boolean),
     };
   }

@@ -41,7 +41,7 @@ async function openHome(t, titles) {
     return { status: 200, data: { value: await home.call(method, spaceId, params, signal) } };
   } });
   const ask = async (method, params, spaceId = "personal") => (await grant.request({ method, spaceId, params }, t.signal)).data.value;
-  return { id, issues, refs, ledger, ask };
+  return { id, issues, refs, ledger, ask, home, tasks };
 }
 
 // Catches tasks past the hundredth missing from the board, an agent's word about the work getting lost, and a
@@ -108,6 +108,36 @@ test("a task to accept closes only with the person", { timeout: 30000 }, async t
   await ledger("POST", path + "/actions/reopen", {});
   await ask("changeTasks", { changes: [{ project: id, ref, set: { involve: "report" } }] });
   assert.equal((await close()).status, 200);
+});
+
+// Catches a decided task that stays in Your turn until every project was read again, and a slow read that brings it back.
+test("a decided task leaves Your turn at once", { timeout: 30000 }, async t => {
+  const { id, issues, refs, ledger, ask, home, tasks } = await openHome(t, ["Drag with the mouse", "Pick a color"]);
+  const say = (ref, state) => ledger("POST", `${issues}/${ref}/metadata`, { patch: { "nostreka.now": { state, text: "Ready." } } });
+  await say(refs[0], "accept");
+  await say(refs[1], "decide");
+  const turn = async () => (await ask("catalog")).decisions.map(row => row.issue).sort();
+  home.refreshProjects();
+  while ((await turn()).length < 2) await new Promise(resolve => setTimeout(resolve, 20));
+  // From here on every round reads what waits and then takes long over the threads of the tasks.
+  const { request } = tasks, rounds = [Promise.withResolvers(), Promise.withResolvers()], open = Promise.withResolvers();
+  let round = 0;
+  tasks.request = async (method, path, options) => {
+    if (path.includes("meta=seszat.threads")) {
+      rounds[round++]?.resolve();
+      await open.promise;
+    }
+    return request(method, path, options);
+  };
+  home.refreshProjects();
+  await rounds[0].promise;
+  await ask("answerTask", { project: id, ref: refs[0], action: "accept" });
+  assert.deepEqual(await turn(), [refs[1]]);
+  await ask("answerTask", { project: id, ref: refs[1], action: "answer", text: "Blue." });
+  assert.deepEqual(await turn(), []);
+  open.resolve();
+  await rounds[1].promise;
+  assert.deepEqual(await turn(), []);
 });
 
 // Catches search that misses Polish letters or closed work, and a mixed setting shown as one value.

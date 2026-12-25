@@ -6,8 +6,9 @@ import { busy, fail } from "../shared/seszat.mjs";
 import { listThreads } from "./lineage.mjs";
 
 const minute = 60_000, hour = 60 * minute, day = 24 * hour;
-// Threads at work in one Space. One of them at most goes through finished work.
+// Threads at work in one Space, unless the person chose another number. One of them at most goes through finished work.
 const SLOTS = 3;
+const MOST = 10;
 const BATCH = 5;
 // A task the caretaker keeps starting without an end goes to the person.
 const STARTS = 5;
@@ -119,9 +120,11 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
       PRIMARY KEY (environmentId,threadId));
     CREATE TABLE IF NOT EXISTS tet_care_work (id TEXT PRIMARY KEY, spaceId TEXT NOT NULL, ended INTEGER, data TEXT NOT NULL)`);
   const sql = db.createTagStore();
+  if (!sql.get`SELECT 1 FROM pragma_table_info('tet_care') WHERE name='threads'`) db.exec("ALTER TABLE tet_care ADD COLUMN threads INTEGER");
   const controller = new AbortController();
   const { signal } = controller;
   const settings = id => sql.get`SELECT * FROM tet_care WHERE spaceId=${id}` ?? { mode: "off", rest: 0 };
+  const slots = setting => setting.threads ?? SLOTS;
   const atWork = id => sql.all`SELECT id,data FROM tet_care_work WHERE spaceId=${id} AND ended IS NULL ORDER BY rowid`
     .map(row => ({ id: row.id, spaceId: id, ...JSON.parse(row.data) }));
   function save({ id, spaceId, ...data }) {
@@ -309,7 +312,8 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
     const reviewed = task => !!sql.get`SELECT 1 FROM tet_care_reviews WHERE uid=${task.uid} AND at>${now() - REVIEW}`;
     const plan = planWork(board.tasks, { mode: setting.mode, now: now(), taken, left, reviewed, active: task => of(task).some(state => state.active) });
     for (const { reason, project, tasks } of plan) {
-      if (used >= SLOTS || signal.aborted || settings(space.id).mode === "off") break;
+      const current = settings(space.id);
+      if (signal.aborted || current.mode === "off") break;
       const visit = visits.includes(reason);
       if (visit && running.some(job => job.reason === reason && (reason !== "release" || job.tasks[0].project === project))) continue;
       const owner = projects.find(row => row.id === project), [first] = tasks;
@@ -322,6 +326,8 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
         if (told.delivered && !left(first, 6 * hour)) continue;
         lead = undefined;
       }
+      // An answer to the person's own thread takes up no place.
+      if (!lead && used >= slots(current)) continue;
       const counted = !visit;
       // A new answer from the person is a new beginning.
       if (reason === "answered") sql.run`DELETE FROM tet_care_starts WHERE uid=${first.uid} AND answer IS NOT ${first.at ?? null}`;
@@ -347,7 +353,7 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
       if (counted) sql.run`INSERT INTO tet_care_starts VALUES (${first.uid},1,${reason === "answered" ? first.at ?? null : null})
         ON CONFLICT(uid) DO UPDATE SET starts=starts+1,answer=COALESCE(excluded.answer,answer)`;
       running.push(job);
-      used++;
+      if (!lead) used++;
       const sent = await dispatch(job);
       changed();
       // What stopped this one stops the next one too.
@@ -395,17 +401,19 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
   return {
     check, hide,
     read(space) {
-      const { mode, rest: until } = settings(space.id);
+      const setting = settings(space.id), { mode, rest: until } = setting;
       const jobs = atWork(space.id);
       let host = !jobs.some(job => job.refused);
       try { taskHost(); } catch { host = false; }
-      return { mode, ...(mode !== "off" && until > now() && { rest: new Date(until).toISOString() }), ...(!host && { host }),
+      return { mode, threads: slots(setting), ...(mode !== "off" && until > now() && { rest: new Date(until).toISOString() }), ...(!host && { host }),
         work: jobs.filter(job => job.ref).map(({ reason, ref, startedAt, tasks }) => ({ reason, startedAt: new Date(startedAt).toISOString(),
           environmentId: ref.environmentId, threadId: ref.threadId, tasks: tasks.map(({ project, ref, title }) => ({ project, ref, title })) })) };
     },
-    set(space, { mode }) {
-      if (!modes.includes(mode)) fail(400, "Invalid caretaker setting.");
-      sql.run`INSERT INTO tet_care (spaceId,mode) VALUES (${space.id},${mode}) ON CONFLICT(spaceId) DO UPDATE SET mode=excluded.mode,rest=0`;
+    set(space, { mode, threads }) {
+      if ((mode !== undefined && !modes.includes(mode)) || (threads !== undefined && !(Number.isInteger(threads) && threads >= 1 && threads <= MOST)))
+        fail(400, "Invalid caretaker setting.");
+      sql.run`INSERT INTO tet_care (spaceId,mode,threads) VALUES (${space.id},${mode ?? "off"},${threads ?? null}) ON CONFLICT(spaceId) DO UPDATE SET
+        mode=COALESCE(${mode ?? null},mode),threads=COALESCE(excluded.threads,threads),rest=IIF(${mode ?? null} IS NULL,rest,0)`;
       changed();
       void check();
     },

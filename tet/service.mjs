@@ -559,7 +559,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
   // A project names the Space that holds it.
   const describeSpace = ({ id, name, description, kataProject, archived, parentId }) =>
     ({ id, name, description, archived, ...(kataProject && { project: kataProject }), ...(parentId && { space: lib.space(parentId).name }),
-      ...(caretaker && !kataProject && !parentId && !archived && { caretaker: caretaker.read({ id }).mode }) });
+      ...(caretaker && !kataProject && !parentId && !archived && (({ mode, threads }) => ({ caretaker: mode, caretakerThreads: threads }))(caretaker.read({ id }))) });
 
   async function listAgentSpaces(caller, { includeArchived = false }, signal) {
     const rows = lib.spaces().filter(row => (includeArchived || !row.archived || row.id === caller.id) && agentSees(caller)(row));
@@ -570,7 +570,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       spaces: rows.map(row => ({ ...describeSpace(row), ...overview?.get(row.id) })) };
   }
 
-  async function editAgentSpace(caller, { space: query, name, description, archived, moveTo, caretaker: mode }, signal) {
+  async function editAgentSpace(caller, { space: query, name, description, archived, moveTo, caretaker: mode, caretakerThreads: threads }, signal) {
     if (name !== undefined && (typeof name !== "string" || !name.trim())) fail(400, "Enter a Space name.");
     if (description !== undefined && (typeof description !== "string" || description.trim().length > MAX_DESCRIPTION)) {
       fail(400, `Keep the description under ${MAX_DESCRIPTION} characters.`);
@@ -587,13 +587,13 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       fail(409, "A Space with this name already exists. It may be archived.");
     }
     if (!row) {
-      if (!name || archived || mode) fail(400, "A new Space needs a name and starts active, without a caretaker.");
+      if (!name || archived || mode || threads) fail(400, "A new Space needs a name and starts active, without a caretaker.");
       return describeSpace(await createSpace({ name, description }));
     }
-    if ([name, description, archived, moveTo, mode].every(value => value === undefined)) fail(400, "Nothing to change.");
-    if (mode !== undefined) {
+    if ([name, description, archived, moveTo, mode, threads].every(value => value === undefined)) fail(400, "Nothing to change.");
+    if (mode !== undefined || threads !== undefined) {
       if (!caretaker || isProject || archived || (row.archived && archived !== false)) fail(400, "Only an active Space with projects has a caretaker.");
-      caretaker.set(row, { mode });
+      caretaker.set(row, { mode, threads });
     }
     if (row.id === "personal" && archived) fail(400, "Personal always stays available.");
     const renamed = name !== undefined && name !== row.name;
@@ -1049,7 +1049,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       // Who sees to the tasks of a Space when nobody asks: nobody, or the caretaker, which can also choose what comes next.
       case "caretaker": {
         available(caretaker && !space.kataProject && !space.archived);
-        if (p.mode !== undefined) caretaker.set(space, p);
+        if (p.mode !== undefined || p.threads !== undefined) caretaker.set(space, p);
         return caretaker.read(space);
       }
       case "projectTasks":

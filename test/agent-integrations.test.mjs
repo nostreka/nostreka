@@ -241,6 +241,7 @@ test("an owner turn describes, renames and archives Spaces and still reads the a
   assert.equal((await edit({ space: "personal", caretaker: "act" })).caretaker, "act");
   assert.equal((await list()).find(row => row.id === "personal").caretaker, "act");
   assert.equal((await edit({ space: "personal", caretaker: "off" })).caretaker, "off");
+  assert.deepEqual((({ caretaker, caretakerThreads }) => [caretaker, caretakerThreads])(await edit({ space: "personal", caretakerThreads: 6 })), ["off", 6]);
   await refused({ space: "old-studio", caretaker: "act" }, /active Space/);
 
   const created = await edit({ space: null, name: "Renovation" });

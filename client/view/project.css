@@ -62,6 +62,8 @@
 .space-page details > summary { padding: 9px 0; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; cursor: pointer; }
 .space-caretaker > .space-pick { margin: 0; }
 .space-caretaker h2 { margin: 0; }
+.space-most { display: flex; align-items: center; gap: 8px; width: fit-content; margin-top: 4px; color: var(--muted); font-size: 14px; }
+.space-most select { width: auto; padding: 5px 8px; font-size: 14px; color: var(--ink); }
 .space-pair { display: grid; column-gap: 34px; align-items: start; }
 .space-pair > div > section[hidden] + .space-more { margin-top: 28px; }
 @container (min-width: 560px) {
@@ -69,6 +71,7 @@
 }
 @media (pointer: coarse) {
   .space-answers button, .space-tabs button, .space-row, .space-more, .space-item > .tool { min-height: 44px; }
+  .space-most select { min-height: 44px; }
   .space-item > .tool { width: 44px; margin: -11px -10px 0 0; }
 }
 

@@ -3,6 +3,7 @@ import { createContext, memo, useContext, useEffect, useMemo, useRef, useState }
 import { ArrowUpRight, FileText, Globe, X } from "lucide-react";
 import { splitFilePathPosition } from "../t3/fileLinks";
 import { ChatMarkdown, CHAT_MARKDOWN_COMPONENTS } from "../t3/ChatMarkdown.jsx";
+import { stageMark } from "./task-board.js";
 import { request, run, t } from "./ui.js";
 import { CopyText, openReference, Tool } from "./controls.jsx";
 import { documentLink, documentImage } from "./space-path.js";
@@ -45,14 +46,19 @@ export async function imageSource(position) {
   return "data:" + mime + ";base64," + base64;
 }
 
-export function taskLink(href) {
+function taskUid(href) {
   let uid = /^nostreka:\/\/task\/([a-z0-9]{26})$/i.exec(href)?.[1];
   if (!uid && /^https:\/\//i.test(href) && URL.canParse(href)) {
     const url = new URL(href);
     if (url.host !== "work.nostreka.dev" || url.pathname !== "/kata" || url.username || url.password) return;
     uid = url.searchParams.get("issue");
   }
-  if (!uid || !/^[a-z0-9]{26}$/i.test(uid)) return;
+  if (uid && /^[a-z0-9]{26}$/i.test(uid)) return uid;
+}
+
+export function taskLink(href) {
+  const uid = taskUid(href);
+  if (!uid) return;
   return async () => {
     try {
       await request("openTask", { uid });
@@ -137,14 +143,68 @@ export function attachmentPosition(button, file, links) {
   if (paths.size === 1) return { path: [...paths][0] };
 }
 
+// How the linked tasks stand now, whatever the message said when it was written. Only links on the screen are read.
+const tasks = new Map(), taskReaders = new Set();
+const FRESH = 30_000;
+async function readTask(uid, change) {
+  const known = tasks.get(uid);
+  if (!change && known && Date.now() - known.at < FRESH) return;
+  const at = Date.now();
+  tasks.set(uid, { ...known, at });
+  try {
+    const task = await request("resolveTask", { uid, ...change });
+    // An answer from before a later change says less than what is shown.
+    if (tasks.get(uid)?.at === at) tasks.set(uid, { at, task });
+  } catch (error) {
+    if (change) {
+      // Show how it really stands.
+      tasks.delete(uid);
+      void readTask(uid);
+      throw error;
+    }
+  } finally { for (const read of taskReaders) read(); }
+}
+
+function TaskState({ uid }) {
+  const node = useRef(null);
+  const [task, show] = useState(tasks.get(uid)?.task);
+  useEffect(() => {
+    let seen = false;
+    const read = () => { if (seen && !document.hidden) void readTask(uid); };
+    const update = () => show(tasks.get(uid)?.task);
+    const observer = new IntersectionObserver(([entry]) => { seen = entry.isIntersecting; read(); });
+    observer.observe(node.current);
+    taskReaders.add(update);
+    document.addEventListener("visibilitychange", read);
+    const timer = setInterval(read, 60_000);
+    return () => {
+      observer.disconnect();
+      taskReaders.delete(update);
+      document.removeEventListener("visibilitychange", read);
+      clearInterval(timer);
+    };
+  }, [uid]);
+  // A home from before this tells no stage. The link works as it did.
+  const shown = task?.stage;
+  return <span ref={node} className="md-task">
+    {shown && <span ref={mark => mark?.replaceChildren(stageMark(task))} />}
+    {shown && shown !== "done" && (task.go || task.paused) && <button type="button" className="md-link" onClick={event =>
+      run(event.currentTarget, () => readTask(uid, { paused: !task.paused }))}>
+      {task.paused ? t("Resume", "Wznów") : t("Pause", "Wstrzymaj")}</button>}
+  </span>;
+}
+
 function Link({ children, href }) {
-  const link = target(href, useContext(Links));
+  const links = useContext(Links);
+  const link = target(href, links);
   if (!link) return children;
+  const uid = links && taskUid(href);
   const Icon = link.icon || (link.position ? FileText : ArrowUpRight);
-  return <button type="button" className="md-link" title={href} data-file-path={link.position?.path} onClick={event => {
+  const button = <button type="button" className="md-link" title={uid ? undefined : href} data-file-path={link.position?.path} onClick={event => {
     const element = event.currentTarget;
     run(element, () => link.action(event));
   }}><Links.Provider value={null}>{children}</Links.Provider><Icon aria-hidden="true" /></button>;
+  return uid ? <>{button}<TaskState key={uid} uid={uid} /></> : button;
 }
 
 function InlineImage({ links, position, alt, fallback }) {

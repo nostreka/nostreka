@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { aborted } from "node:util";
 import { open as openFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { managedCapabilityDenial, PROVIDER_SEND_TURN_MAX_FILE_BYTES, RuntimeMode, WS_METHODS } from "@seszat/contracts";
+import { AuthFilesystemWriteScope, managedCapabilityDenial, PROVIDER_SEND_TURN_MAX_FILE_BYTES, RuntimeMode, sessionGrantsScope, WS_METHODS } from "@seszat/contracts";
 import { isEnvironmentAuthorizationError, isRpcClientError, isSeszatConnectionError, isSeszatHttpError } from "@seszat/sdk";
 import { readHosts, storageRoute, reconcileHandoffs } from "../shared/transport.mjs";
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, refreshModelRoutingPreview, routingPreviewKey, send } from "../shared/seszat.mjs";
@@ -2795,7 +2795,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         if (threadRead(v) !== read) fail(403, "File access changed.");
         return value;
       }
-      case "inspectThread": case "changePermissions": {
+      case "inspectThread": case "changePermissions": case "prepareLocation": case "retryLocation": {
         const { threadId, mode } = params;
         const host = online(hosts, v.environmentId);
         const { generation } = host;
@@ -2816,6 +2816,23 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
           const panel = await inspect(host, projection, writable(), accessSignal);
           current();
           return panel;
+        }
+        if (method === "prepareLocation" || method === "retryLocation") {
+          if (!writable() || !sessionGrantsScope(await host.client.getSessionState(), AuthFilesystemWriteScope))
+            fail(403, "Workspace preparation unavailable.");
+          current();
+          if (method === "prepareLocation") {
+            const sourceLocationId = typeof params.sourceLocationId === "string" ? params.sourceLocationId.trim() : "";
+            if (!sourceLocationId) fail(400, "Select a location to prepare.");
+            return host.client.locations.change({
+              commandId: `location:prepare:${randomUUID()}`,
+              threadId,
+              change: { type: "prepare", sourceLocationId },
+            });
+          }
+          const commandId = typeof params.commandId === "string" ? params.commandId.trim() : "";
+          if (!commandId) fail(400, "Select a location operation to retry.");
+          return host.client.locations.retry(threadId, commandId);
         }
         if (!writable() || !(await allowedModes(host, projection.thread, accessSignal)).includes(mode) ||
             current().thread.runtimeMode !== params.previous || !writable() ||

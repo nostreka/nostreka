@@ -134,7 +134,7 @@ test("a clear request sends the saved draft once and leaves a receipt instead of
   const h = conversation(t), id = h.mail.draft();
   h.judge = () => ({ send: false, recipients: [] });
   assert.equal((await h.send(await h.say("Pokaż szkic"), id)).status, "pending");
-  assert.deepEqual(h.checks[0], { message: "Pokaż szkic", draft: { recipients: [ANIA], subject: "Obiad" }, shown: false });
+  assert.deepEqual(h.checks[0], { message: "Pokaż szkic", draft: { recipients: [ANIA], subject: "Obiad" }, shown: false, written: false });
 
   h.judge = () => ({ send: true, recipients: [{ address: ANIA, words: "Ani" }] });
   const use = await h.say("Wyślij ten szkic do Ani");
@@ -163,11 +163,12 @@ test("only the owner's own words about an unchanged draft replace the card", asy
   await waits("saved after the message", await h.say(words), h.mail.draft({ at: h.clock.at + 1 }));
   assert.equal(h.checks.length, 0);
 
+  const existing = h.mail.draft();
   const use = await h.say(words);
-  h.clock.at -= 10_000; // The mail server's clock runs behind, so the time alone would not give a swapped draft away.
-  const swapped = await h.write(use, { body: "Inna treść" });
+  h.clock.at -= 10_000; // The mail server's clock runs behind, so the time alone would not give a replaced draft away.
+  const swapped = await h.write(use, { id: existing, body: "Inna treść" });
   h.clock.at += 10_000;
-  await waits("swapped during the turn", use, swapped);
+  await waits("replaced during the turn", use, swapped);
   assert.equal(h.checks.length, 0);
 
   h.judge = () => ({ send: true, recipients: [{ address: ANIA, words: "Ani" }, { address: BARTEK, words: "Bartka" }] });
@@ -189,6 +190,110 @@ test("only the owner's own words about an unchanged draft replace the card", asy
   h.judge = async () => { await h.say("Nie, jednak nie wysyłaj"); return { send: true, recipients: [{ address: ANIA, words: "Ani" }] }; };
   await assert.rejects(h.send(late, h.mail.draft()), /newer message/);
   assert.deepEqual(h.mail.sent, []);
+});
+
+// Catches a same-turn write-and-send request getting an unnecessary card, or sending when a recipient is unnamed,
+// the person asked to see it first, or the turn is a background event or a guest.
+test("a write-and-send request sends a same-turn draft once and still cards every unsafe case", async t => {
+  const h = conversation(t, managed(), managed({ id: "druga", name: "Druga" }));
+  const writeAndSend = "Napisz do Ani, że będę o 17, i wyślij";
+  h.judge = ({ message, draft, written }) => ({
+    send: written && message.includes("wyślij") && !message.includes("pokaż"),
+    recipients: draft.recipients.map(address => ({ address, words: address === ANIA ? "Ani" : "" })),
+  });
+
+  const use = await h.say(writeAndSend);
+  h.clock.at += 1000; // Draft is saved after the message, as in a real turn.
+  const drafted = await h.write(use);
+  // Editing a draft created in the same turn stays same-turn written; sending still goes out once.
+  const revised = await h.write(use, { id: drafted, body: "Będę o 17:00." });
+  const sent = await h.send(use, revised);
+  assert.equal(sent.status, "done");
+  assert.deepEqual(h.mail.sent, [revised]);
+  assert.deepEqual(h.checks.at(-1), { message: writeAndSend, draft: { recipients: [ANIA], subject: "Obiad" }, shown: false, written: true });
+  await assert.rejects(h.send(use, revised));
+
+  // A second newly written draft to the same recipient in the same message gets a card, even with a different body,
+  // via another integration, or after first putting it on a card without send: true.
+  const secondToAnia = await h.write(use, { body: "Jeszcze jedno." });
+  const checksBeforeRepeat = h.checks.length;
+  assert.equal((await h.send(use, secondToAnia)).status, "pending", "second draft to same recipient in one turn");
+  assert.equal(h.checks.length, checksBeforeRepeat, "repeat same-turn recipient skips model check");
+  const cardedRepeat = await h.write(use, { body: "Jeszcze jedno na karcie." });
+  assert.equal((await h.send(use, cardedRepeat, false)).status, "pending");
+  assert.equal((await h.send(use, cardedRepeat, true)).status, "pending", "card-then-send bypass after done");
+  const onSecondAccount = (await use("act_integration", { integration: "druga", tool: "draft_mail",
+    args: { to: [ANIA], subject: "Obiad", body: "Z drugiego konta." } })).structuredContent.id;
+  assert.equal((await h.send(use, onSecondAccount, true, "druga")).status, "pending", "second integration in one turn");
+
+  // One message asking for two different recipients can send one newly written mail to each.
+  h.judge = ({ draft, written }) => ({
+    send: written,
+    recipients: draft.recipients.map(address => ({ address, words: address === ANIA ? "Ani" : "Bartka" })),
+  });
+  const both = await h.say("Napisz do Ani i do Bartka osobne maile i wyślij");
+  h.clock.at += 1000;
+  const toAnia = await h.write(both, { to: [ANIA], body: "Dla Ani" });
+  const toBartek = await h.write(both, { to: [BARTEK], body: "Dla Bartka" });
+  assert.equal((await h.send(both, toAnia)).status, "done");
+  assert.equal((await h.send(both, toBartek)).status, "done");
+
+  // After an unknown outcome or a declined card in the same message, a reworded draft to the same recipient waits on a card,
+  // including when first staged without send: true and then retried with send: true.
+  const lostTurn = await h.say(writeAndSend);
+  h.clock.at += 1000;
+  h.mail.lose = true;
+  const lostDraft = await h.write(lostTurn, { body: "Pierwsza próba" });
+  assert.equal((await h.send(lostTurn, lostDraft)).status, "unknown");
+  h.mail.lose = false;
+  const retryDraft = await h.write(lostTurn, { body: "Druga próba" });
+  assert.equal((await h.send(lostTurn, retryDraft)).status, "pending", "redraft after unknown outcome");
+  const retryCarded = await h.write(lostTurn, { body: "Trzecia próba" });
+  assert.equal((await h.send(lostTurn, retryCarded, false)).status, "pending");
+  assert.equal((await h.send(lostTurn, retryCarded, true)).status, "pending", "card-then-send bypass after unknown");
+
+  const declinedTurn = await h.say(writeAndSend);
+  h.clock.at += 1000;
+  const shownCard = await h.send(declinedTurn, await h.write(declinedTurn, { body: "Wersja 1" }), false);
+  await h.agent.resolveIntegrationAction("personal", shownCard.actionId, false, h.signal);
+  const afterDecline = await h.write(declinedTurn, { body: "Wersja 2" });
+  assert.equal((await h.send(declinedTurn, afterDecline)).status, "pending", "redraft after declined card");
+  const afterDeclineCarded = await h.write(declinedTurn, { body: "Wersja 3" });
+  assert.equal((await h.send(declinedTurn, afterDeclineCarded, false)).status, "pending");
+  assert.equal((await h.send(declinedTurn, afterDeclineCarded, true)).status, "pending", "card-then-send bypass after decline");
+
+  h.judge = ({ message, draft, written }) => ({
+    send: written && message.includes("wyślij") && !message.includes("pokaż"),
+    recipients: draft.recipients.map(address => ({ address, words: address === ANIA ? "Ani" : "" })),
+  });
+
+  // Unnamed recipient, ask-to-show, omitted send flag, event turn, guest and another integration's newer draft all wait.
+  const withOther = await h.say(writeAndSend);
+  h.clock.at += 1000;
+  const hidden = await h.write(withOther, { to: [ANIA, BARTEK] });
+  assert.equal((await h.send(withOther, hidden)).status, "pending", "unnamed recipient");
+
+  const showFirst = await h.say("Napisz do Ani, że będę o 17, i pokaż przed wysłaniem");
+  h.clock.at += 1000;
+  const shownDraft = await h.write(showFirst);
+  assert.equal((await h.send(showFirst, shownDraft)).status, "pending", "asked to see it first");
+  assert.equal((await h.send(showFirst, shownDraft, false)).status, "pending", "send flag omitted");
+
+  const woken = await h.wake("matter/same-turn");
+  assert.equal((await h.send(woken, await h.write(woken))).status, "pending", "event turn");
+
+  const guest = await h.say(writeAndSend, { owner: false });
+  assert.equal((await h.send(guest, await h.write(guest))).status, "pending", "guest");
+
+  // A draft saved on poczta in this turn must not mark a same-ID draft saved after the message on druga as written.
+  const cross = await h.say(writeAndSend);
+  h.clock.at += 1000;
+  const onPoczta = await h.write(cross);
+  const checksBefore = h.checks.length;
+  assert.equal((await h.send(cross, onPoczta, true, "druga")).status, "pending", "different integration");
+  assert.equal(h.checks.length, checksBefore, "different integration should fail before model check");
+
+  assert.deepEqual(h.mail.sent, [revised, toAnia, toBartek, lostDraft]);
 });
 
 // Catches a bare "yes" sending a draft that was not the one card in front of the person when they wrote, an old version

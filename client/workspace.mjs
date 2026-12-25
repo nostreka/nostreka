@@ -42,7 +42,7 @@ const same = (left, right) => left?.threadId === right?.threadId && left?.enviro
 // The connection failed, not the message.
 const lostConnection = error => isRpcClientError(error) || isSeszatConnectionError(error) || error.message === "fetch failed" ||
   [408, 429, 502, 503, 504].includes(error.status);
-const contactKept = 50, waitingFiles = 40 * 1024 * 1024;
+const contactKept = 50, patience = 5000, waitingFiles = 40 * 1024 * 1024;
 const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 async function picked({ path, name, mime, size, modified, base64 }, stream) {
@@ -1959,9 +1959,19 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       }
     };
     let posted = false, checkpointed = false;
+    // A dead connection can look alive for a while. After this long the message goes on by itself, under the same IDs.
+    // Files keep their upload.
+    const { promise: stalled, reject } = Promise.withResolvers();
+    stalled.catch(() => {});
+    const timer = message && !files.length ? setTimeout(() => reject(Object.assign(new Error("No answer yet."), { status: 504 })), patience) : undefined;
+    const answer = request => Promise.race([request, stalled]);
     // Once the message left, an error alone does not say whether it arrived. Only a refusal does, or the host.
     async function settle(error) {
       if (!posted || !native || retry || error.name === "AbortError") throw error;
+      if (message && lostConnection(error)) {
+        pending.unconfirmed = true;
+        throw error;
+      }
       if (error.status >= 400 && error.status < 500 && error.status !== 410) {
         posted = false;
         throw error;
@@ -1984,7 +1994,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     }
     try {
       if (native && !pending.ref && (direct(v) || catalog?.postCheckpoints)) {
-        Object.assign(pending, await reserveSend(v, asking ? "askMemory" : "send", undefined, { commandId: pending.commandId }));
+        Object.assign(pending, await answer(reserveSend(v, asking ? "askMemory" : "send", undefined, { commandId: pending.commandId })));
       } else if (!contact && !archive && !pending.ref) {
         Object.assign(pending, await reserveThread(v, spaceId, signal));
       }
@@ -2006,10 +2016,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       let ref;
       if (contact || archive) {
         posted = true;
-        const result = await library(contact ? "sendTet" : "continueArchive", spaceId, {
+        const result = await answer(library(contact ? "sendTet" : "continueArchive", spaceId, {
           text, quote, reply, source, preview, modelSelection, targetRunId, queue, files: attachments, origin: v.originRef,
           commandId: pending.commandId, askMemory: asking,
-        }, signal).catch(async error => ({ ref: await settle(error) }));
+        }, signal)).catch(async error => ({ ref: await settle(error) }));
         ref = result.ref;
       } else {
         ref = pending.ref;
@@ -2030,9 +2040,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         body.attachments = await outgoing(attachments, host, signal);
         check();
         try {
-          await send(host, ref, body, { ...pending, title: v.prefix?.title, projectId: v.projectId ?? null, modelSelection, routedComplexity, runtimeMode, freshContext,
+          await answer(send(host, ref, body, { ...pending, title: v.prefix?.title, projectId: v.projectId ?? null, modelSelection, routedComplexity, runtimeMode, freshContext,
             delivery: steering ? "steer" : queue ? "queue" : "auto", targetRunId, signal,
-            posting: () => { posted = true; } });
+            posting() { signal.throwIfAborted(); posted = true; } }));
         } catch (error) {
           if (error?.threadIdTaken) fail(409, "This conversation already continues in another window.");
           if (routedComplexity) loadRoutingPreview(v, host, true);
@@ -2053,8 +2063,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       scheduleRefresh();
     } catch (error) {
       // The message is written, so a lost connection only delays it. Under its own IDs it can't arrive twice.
-      if (message && active(v) && error.name !== "AbortError" && (posted ? pending.unconfirmed : lostConnection(error)))
+      if (message && active(v) && error.name !== "AbortError" && (posted ? pending.unconfirmed : lostConnection(error))) {
+        // An attempt that has not left yet must not leave beside the waiting one.
+        if (!posted) controller.abort();
         return await keepWaiting(v, message, { id: pending.commandId, messageId: pending.messageId, tried: posted });
+      }
       if (posted || retry || error.name === "AbortError") throw error;
       // This message never left, but the one before it may still arrive.
       if (previous?.unconfirmed && previous !== pending) {
@@ -2065,6 +2078,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       if (error.status && (native || error.status < 500)) throw error;
       fail(409, error.status ? error.message : "The message wasn’t sent. Send it again.");
     } finally {
+      clearTimeout(timer);
       v.outbox.sending = false;
       v.pendingRun = null;
       if (active(v)) {

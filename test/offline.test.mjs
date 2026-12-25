@@ -211,6 +211,27 @@ test("a connection lost while sending keeps the message instead of an error", { 
   assert.deepEqual([...remote.accepted.values()].map(row => row.text), ["Boarding now"]);
 });
 
+test("a connection that stops answering frees the message box, and the late first attempt adds nothing", { timeout: 8000 }, async t => {
+  const remote = computer(), run = await browser(t, new Map(), remote);
+  run.connect();
+  await until(() => run.events.some(e => e.type === "snapshot"));
+  await run.app.open({ id: "view", ...open });
+  await until(() => run.views.get("view")?.messages.length === 2);
+  const { threads } = run.pool.hosts.get("laptop").client, { get } = threads, hang = Promise.withResolvers();
+  threads.get = () => hang.promise;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sent = run.app.call("view", "send", { text: "Still there?" });
+  await new Promise(setImmediate);
+  threads.get = get;
+  t.mock.timers.tick(5000);
+  t.mock.timers.reset();
+  await sent;
+  hang.resolve(projection);
+  await until(() => !run.views.get("view").waiting);
+  await delay(20);
+  assert.deepEqual([...remote.accepted.values()].map(row => row.text), ["Still there?"]);
+});
+
 test("a refused message and a rewound conversation hand the message back with its reason", { timeout: 8000 }, async t => {
   for (const [change, reason] of [
     [remote => { remote.refuse = "This model has reached its limit."; }, "This model has reached its limit."],

@@ -205,7 +205,7 @@ export function showUndo(win, undo) {
 }
 
 
-export function installConversations(win, { locale, remoteTabs, parentOf, expand, canClearThread, clearThread, hasHome, openSpaces, openSpace, space, shortcutSpace, spaces, groupSpaces, spaceOfTab, moveTabToSpace, selectedSpaceMode, syncTooltip, entries, sources, selected: selectedView, waitingRows, decide, wake, search, similar, create, onError }) {
+export function installConversations(win, { locale, remoteTabs, parentOf, expand, canClearThread, clearThread, hasHome, openSpaces, openSpace, space, shortcutSpace, spaces, groupSpaces, spaceOfTab, previewTabMove, moveTabToSpace, selectedSpaceMode, syncTooltip, entries, sources, selected: selectedView, waitingRows, decide, wake, search, similar, create, onError }) {
   const doc = win.document;
   const workspaces = win.gZenWorkspaces;
   const area = doc.getElementById("zen-tabbox-wrapper");
@@ -506,10 +506,19 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
   const gapNode = element("div", "nostreka-space-gap");
   gapNode.setAttribute("role", "separator");
 
-  function notify(text, anchor = toggle, duration = 5000) {
+  function notify(text, anchor = toggle, duration = 5000, undo) {
     const top = anchor?.isConnected ? anchor.getBoundingClientRect().top : toggle.getBoundingClientRect().top;
     jumpNote.style.top = Math.max(8, top - area.getBoundingClientRect().top) + "px";
     jumpNote.textContent = text;
+    if (undo) {
+      const button = element("button", "", pl ? "Cofnij" : "Undo");
+      button.type = "button";
+      button.addEventListener("click", () => {
+        jumpNote.textContent = "";
+        undo();
+      });
+      jumpNote.append(button);
+    }
     win.clearTimeout(noteTimer);
     noteTimer = win.setTimeout(() => { jumpNote.textContent = ""; }, duration);
   }
@@ -701,6 +710,8 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
 
   // Dragging a thread onto a Space heading or onto a target chip in the drag tray moves it.
   let draggedTab = null;
+  // What the dragged thread's move to each Space it passed over changes, and which of it the person has seen.
+  let looks = new Map();
   let tray = null;
   let dropTarget = null;
   let trayTimer = null;
@@ -715,6 +726,39 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
     tray?.remove();
     tray = null;
     draggedTab = null;
+    looks = new Map();
+  }
+  const dropHint = pl ? "Upuść na Space" : "Drop on a Space";
+  function openTray(...chips) {
+    const hostBox = doc.getElementById("TabsToolbar") || doc.getElementById("navigator-toolbox");
+    if (!hostBox) return;
+    tray?.remove();
+    tray = element("div", "nostreka-space-tray", element("small", "", dropHint), element("div", "", ...chips));
+    hostBox.append(tray);
+  }
+  async function showReach(tab, target) {
+    const spaceId = target.dataset.spaceDrop, seen = looks;
+    if (tray) tray.firstElementChild.textContent = dropHint;
+    if (!seen.has(spaceId)) seen.set(spaceId, Promise.resolve(previewTabMove?.(tab, spaceId)).catch(() => {}));
+    const look = await seen.get(spaceId);
+    if (!look || seen !== looks || dropTarget !== target) return;
+    if (look.lines.length) {
+      if (!tray) openTray();
+      if (tray) tray.firstElementChild.textContent = look.lines.join(" · ");
+    }
+    look.shown = !look.lines.length || !!tray;
+  }
+  async function dropTab(tab, spaceId, anchor, looked) {
+    const say = text => notify(text, anchor);
+    const look = await looked;
+    const show = moved => {
+      if (!moved) return;
+      foldedSpaces.delete(spaceId);
+      layout();
+      if (moved.note) notify(moved.note, anchor, moved.undo ? 10_000 : undefined,
+        moved.undo && (() => moved.undo(say).then(show).catch(() => onError())));
+    };
+    show(await moveTabToSpace?.(tab, spaceId, say, look?.shown ? look.plan : undefined));
   }
   function showTray(tab) {
     if (draggedTab !== tab || doc.documentElement.getAttribute("zen-sidebar-expanded") !== "true") return;
@@ -722,18 +766,12 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
     const currentSpace = spaceOfTab?.(tab);
     const rest = availableSpaces.filter(s => !headNodes.has(s.id) && s.id !== currentSpace);
     if (!rest.length) return;
-    const hostBox = doc.getElementById("TabsToolbar") || doc.getElementById("navigator-toolbox");
-    if (!hostBox) return;
-    tray?.remove();
     const chips = rest.map(s => {
       const chip = element("span", "", s.name);
       chip.dataset.spaceDrop = s.id;
       return chip;
     });
-    tray = element("div", "nostreka-space-tray",
-      element("small", "", pl ? "Upuść na Space" : "Drop on a Space"),
-      element("div", "", ...chips));
-    hostBox.append(tray);
+    openTray(...chips);
   }
   function onDragStart(event) {
     const tab = event.target?.closest?.(".tabbrowser-tab[nostreka-thread]");
@@ -769,18 +807,14 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
         clearDrop();
         dropTarget = target;
         target.classList.add("drop");
+        void showReach(draggedTab, target);
       }
       return;
     }
-    const tab = draggedTab;
+    const tab = draggedTab, looked = looks.get(targetId);
     const anchor = target.isConnected && !tray?.contains(target) ? target : toggle;
     endDrag();
-    Promise.resolve(moveTabToSpace?.(tab, targetId, msg => notify(msg, anchor))).then(moved => {
-      if (moved) {
-        foldedSpaces.delete(targetId);
-        layout();
-      }
-    }, () => onError());
+    dropTab(tab, targetId, anchor, looked).catch(() => onError());
   }
   win.gBrowser.tabContainer.addEventListener("dragstart", onDragStart, true);
   win.addEventListener("dragover", onSpaceDrag, true);

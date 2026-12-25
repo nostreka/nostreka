@@ -858,6 +858,11 @@ nostreka-files {
     padding: 7px 12px; border-radius: 10px; background: light-dark(white, #33415f);
     box-shadow: 0 0 0 1px light-dark(#8ea5d42e, #a9c4ff24), 0 3px 10px -3px #0a1c4040;
   }
+  &:has(button) { max-width: 320px; pointer-events: auto; -moz-window-dragging: no-drag; }
+  & button {
+    margin-inline-start: 8px; padding: 0; border: 0; background: none;
+    color: light-dark(#245aea, #90b3ff); font: inherit; font-weight: 600; cursor: pointer;
+  }
 }
 :is(#nostreka-conversations, .nostreka-tabbar, #nostreka-remote-tabs) {
   font: 400 13.5px/18px NostrekaInter, system-ui;

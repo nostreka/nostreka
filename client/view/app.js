@@ -47,13 +47,13 @@ function openGuidance(settings = true, intent) {
   else report(new Error(t("Connect to access Rules & Skills.", "Połącz się, żeby otworzyć Zasady i umiejętności.")));
 }
 
-function replace() {
+function replace(sameThread = false) {
   clearTimeout(gap?.timer);
   gap = null;
   guidance?.close();
   guidance = resumeGuidance = null;
   view?.dispose?.();
-  reset();
+  reset(sameThread);
   const next = el("main");
   main.replaceWith(next);
   main = next;
@@ -94,16 +94,18 @@ function render(state) {
     (previous.issue !== state.issue || JSON.stringify(previous.document) !== JSON.stringify(state.document))) ||
     previous.environmentId !== state.environmentId || previous.spaceId !== state.spaceId ||
     (previous.threadId && previous.threadId !== state.threadId);
+  const sameThread = previous?.mode === "thread" && state.mode === "thread" &&
+    previous.environmentId === state.environmentId && previous.threadId === state.threadId;
+  // A move goes on through the redraw it causes, but never past the access it began with.
+  const canMove = sameThread && !!state.threadId && previous.accessRevision === state.accessRevision && !state.offline && !state.readOnly;
   if (changed) {
-    const sameThread = previous?.mode === "thread" && state.mode === "thread" &&
-      previous.environmentId === state.environmentId && previous.threadId === state.threadId;
     const draft = sameThread ? view.currentDraft() : null;
-    replace();
+    replace(canMove);
     main.className = state.tetPopover ? "tet popover" : state.mode;
     view = state.mode === "space" ? (state.document ? documentView(main) : state.threadTasks ? projectView(main) : spacePage(main)) :
       state.mode === "spaces" ? spacesView(main, state) : conversation(main);
     if (draft && !state.draft && !state.readOnly) state = { ...state, draft };
-  }
+  } else if (state.mode === "thread" && !canMove && document.querySelector("dialog.move[open]")) reset();
   document.title = state.mode === "space" ? state.document?.name || state.spaces.find(s => s.id === state.spaceId)?.name || "Space" :
     state.threadTab ? tabTitle(state.threadTab) : state.mode === "tet" ? "Tet" :
     state.mode === "spaces" ? "Spaces" : !state.threadId && !state.recordKind ?

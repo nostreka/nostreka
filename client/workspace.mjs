@@ -3429,17 +3429,21 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         const saved = method === "moveSaved" || (method === "previewMove" && params.id !== undefined);
         const ref = v.originRef ?? v.ref;
         if (!saved && (!ref || v.parentThreadId || v.outbox.sending)) fail(409, "This thread is not ready to move.");
-        const to = params.spaceId;
-        const target = saved ? { id: params.id } : { ref };
-        result = await action(method, { ...target, to, preview: v.movePreview });
-        if (method === "previewMove") { v.movePreview = result.preview; return result; }
+        const { spaceId: to, preview } = params;
+        // Files also lists items of other Spaces. Each one moves, and takes back its save, in the Space that holds it.
+        result = saved ? await library(method, params.from ?? space, { id: params.id, to, preview }, signal) :
+          await action(method, { ref, to, preview });
+        if (method === "previewMove") return result;
         if (saved) break;
         v.spaceId = to;
         if (v.ref) placement.set(threadKey(v.ref), to);
         await native?.("placement", { id: v.id, spaceId: to });
         break;
       }
-      case "saveFile": case "saveNote": case "undoSave":
+      case "undoSave":
+        result = await library(method, params.from ?? space, { id: params.id, revisionId: params.revisionId }, signal);
+        break;
+      case "saveFile": case "saveNote":
         result = await action(method, params);
         break;
       default: fail(400, "Unknown view request.");

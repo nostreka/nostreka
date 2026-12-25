@@ -32,7 +32,7 @@ import {
 
 import { createTetBrowser, installTet } from "./NostrekaTet.sys.mjs";
 import { installConversations, keepSectionOrder, showUndo } from "./NostrekaConversations.sys.mjs";
-import { isWorkingMoveError, moveReviewLines, tetOfflineMoveNote, workingMoveNote } from "./NostrekaIntegration.sys.mjs";
+import { isWorkingMoveError, moveByPlan, moveChangesAccess, movedNote, moveReviewLines, tetOfflineMoveNote, workingMoveNote } from "./NostrekaIntegration.sys.mjs";
 export { sortSidebarRows, sidebarInsertionPoint } from "./NostrekaConversations.sys.mjs";
 import { remoteSignIn } from "./NostrekaRemoteSignIn.sys.mjs";
 import { hideScreen, installScreens, isScreen, isSettings, settingsURL, wantsTab } from "./NostrekaScreens.sys.mjs";
@@ -2628,7 +2628,38 @@ const listedSpace = id => catalog?.spaces.find(s => s.id === id);
 // Threads belong to Spaces, so one started from a project goes to the Space that holds it.
 const holder = id => listedSpace(id)?.parentId ?? id;
 
-async function moveTabToSpace(win, tab, targetSpaceId, notify) {
+// Runs `action` with a view of this tab's thread, opening one for a tab that has not loaded yet.
+async function withThreadView(tab, view, owner, spaceId, action) {
+  if (sessions.has(view.id)) return action(view.id);
+  const id = uuid();
+  tempMoveViews.set(id, tab);
+  try {
+    await broker("open", { id, environmentId: owner.environmentId, threadId: view.threadId, spaceId, originRef: view.originRef });
+    return await action(id);
+  } finally {
+    tempMoveViews.delete(id);
+    broker("close", { id }).catch(() => {});
+  }
+}
+
+const threadWorks = view => {
+  const thread = threadFor(view);
+  return view.sending || (thread && (busy(thread) || thread.runningSubagentCount));
+};
+
+// What dropping this tab's thread on a Space changes, for the drag to show.
+async function previewTabMove(tab, targetSpaceId) {
+  const view = viewFor(tab), owner = view && ownerOf(view);
+  const target = catalog?.spaces.find(s => s.id === targetSpaceId && !s.parentId && !s.archived);
+  if (!target || !owner?.ready || homeOffline || view.mode || view.attachmentId || view.threadTab ||
+      !(view.threadId || view.originRef) || isContactThread(owner, view.threadId) || threadWorks(view)) return;
+  const plan = await withThreadView(tab, view, owner, tabSpaceId(tab) || spaceOf(view), id =>
+    broker("call", { id, method: "previewMove", params: { spaceId: targetSpaceId } }));
+  return { plan, lines: moveReviewLines(plan, target.name, t) };
+}
+
+// `seen` is the plan whose consequences the drag has shown. `undo` marks the way back, and the plan that restores what was.
+async function moveTabToSpace(win, tab, targetSpaceId, notify, seen, undo) {
   const view = viewFor(tab);
   if (!view || view.mode || view.attachmentId || view.threadTab) return false;
   if (!catalog || catalogPending || homeOffline || catalog.available === false) {
@@ -2650,47 +2681,40 @@ async function moveTabToSpace(win, tab, targetSpaceId, notify) {
   }
   const owner = ownerOf(view);
   if (!owner || isContactThread(owner, view.threadId)) return false;
-  const thread = threadFor(view);
-  if (view.sending || (thread && (busy(thread) || thread.runningSubagentCount))) {
+  if (threadWorks(view)) {
     notify?.(workingNote);
     return false;
   }
-  let sessionId = sessions.has(view.id) ? view.id : null;
-  let tempId = null;
+  if (!sessions.has(view.id) && !owner.ready) { unavailable(); return false; }
+  const gone = () => win.closed || !tab.isConnected || tab.closing || viewFor(tab) !== view;
+  const agreed = plan => {
+    const flags = Services.prompt.BUTTON_POS_0 * Services.prompt.BUTTON_TITLE_IS_STRING +
+      Services.prompt.BUTTON_POS_1 * Services.prompt.BUTTON_TITLE_IS_STRING + Services.prompt.BUTTON_POS_1_DEFAULT;
+    return Services.prompt.confirmEx(win, t("Move to ", "Przenieść do ") + target.name + "?",
+      moveReviewLines(plan, target.name, t).join("\n\n"), flags, t("Move", "Przenieś"), t("Cancel", "Anuluj"), null, null, {}) === 0;
+  };
   try {
-    if (!sessionId) {
-      if (!owner.ready) { unavailable(); return false; }
-      tempId = uuid();
-      tempMoveViews.set(tempId, tab);
-      await broker("open", { id: tempId, environmentId: owner.environmentId, threadId: view.threadId,
-        spaceId: currentSpaceId, originRef: view.originRef });
-      sessionId = tempId;
-    }
-    const preview = await broker("call", { id: sessionId, method: "previewMove", params: { spaceId: targetSpaceId } });
-    if (win.closed || !tab.isConnected || tab.closing || viewFor(tab) !== view) return false;
-    const changes = moveReviewLines(preview, t);
-    if (changes.length) {
-      const flags = Services.prompt.BUTTON_POS_0 * Services.prompt.BUTTON_TITLE_IS_STRING +
-        Services.prompt.BUTTON_POS_1 * Services.prompt.BUTTON_TITLE_IS_STRING + Services.prompt.BUTTON_POS_1_DEFAULT;
-      const choice = Services.prompt.confirmEx(win, t("Move to ", "Przenieść do ") + target.name + "?",
-        changes.join("\n\n"), flags, t("Move", "Przenieś"), t("Cancel", "Anuluj"), null, null, {});
-      if (choice !== 0 || win.closed || !tab.isConnected || tab.closing || viewFor(tab) !== view) return false;
-    }
-    await broker("call", { id: sessionId, method: "move", params: { spaceId: targetSpaceId } });
-    if (catalog && !catalogPending) lastTabSpace.set(tab, { account: catalog.account, spaceId: targetSpaceId });
-    mark(tab);
-    return true;
+    return await withThreadView(tab, view, owner, currentSpaceId, async id => {
+      const call = (method, preview) => broker("call", { id, method, params: { spaceId: targetSpaceId, preview } });
+      let plan = seen ?? await call("previewMove"), moved;
+      if (gone() || (!seen && plan.preview !== undo && moveChangesAccess(plan, target.name) && !agreed(plan))) return false;
+      while (!moved) {
+        const result = await moveByPlan(plan, () => call("previewMove"), preview => call("move", preview));
+        if (result.changed && (gone() || !agreed(result.changed))) return false;
+        ({ moved, changed: plan = plan } = result);
+      }
+      if (catalog && !catalogPending) lastTabSpace.set(tab, { account: catalog.account, spaceId: targetSpaceId });
+      mark(tab);
+      if (undo !== undefined) return { note: t("Move undone", "Cofnięto przeniesienie") };
+      return { note: movedNote(target.name, plan, t),
+        undo: notify => moveTabToSpace(win, tab, currentSpaceId, notify, undefined, moved.undo ?? null) };
+    });
   } catch (error) {
     if (isWorkingMoveError(error)) notify?.(workingNote);
     else if (error?.status === 503 && /tet/i.test(error.message || "")) notify?.(tetOfflineMoveNote(t));
     else if (error?.userSafe && error.message) notify?.(error.message);
     else unavailable();
     return false;
-  } finally {
-    if (tempId) {
-      tempMoveViews.delete(tempId);
-      broker("close", { id: tempId }).catch(() => {});
-    }
   }
 }
 
@@ -5204,7 +5228,8 @@ export function initWindow(win) {
       spaces: () => catalog?.spaces ?? [],
       groupSpaces: () => topLevelSpaces(),
       spaceOfTab: tab => tabSpaceId(tab),
-      moveTabToSpace: (tab, spaceId, notify) => moveTabToSpace(win, tab, spaceId, notify),
+      previewTabMove,
+      moveTabToSpace: (tab, spaceId, notify, seen) => moveTabToSpace(win, tab, spaceId, notify, seen),
       selectedSpaceMode: () => {
         const view = viewFor(win.gBrowser.selectedTab);
         // An empty name is the list of all Spaces.

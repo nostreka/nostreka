@@ -1,16 +1,44 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { createAssistant } from "../build/seszat/tet/assistant.mjs";
 import { createCatalog } from "../build/seszat/tet/catalog.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
-import { listThreads, sourceThread } from "../build/seszat/tet/lineage.mjs";
+import { listThreads, loadThreads, sourceThread } from "../build/seszat/tet/lineage.mjs";
+import { liveRef } from "../build/seszat/shared/seszat.mjs";
 import { createMemory } from "../build/seszat/tet/memory.mjs";
 import { createEmbeddings } from "../build/seszat/tet/embeddings.mjs";
 import { serveWork } from "../build/seszat/connect/work.mjs";
 import { agentThreads } from "../build/seszat/tet/threads.mjs";
 import { workHosts } from "../build/seszat/tet/work-hosts.mjs";
+
+// Catches a subagent that asks right after its start and gets Personal instead of the Space of its parent.
+test("a new subagent belongs to its parent's Space from its first question", async () => {
+  using db = new DatabaseSync(":memory:");
+  const rows = [{ id: "talk" }];
+  let lists = 0;
+  const readers = new Map([["pc", { environmentId: "pc", ready: true, config: {}, client: { threads: { async list() { lists++; return [...rows]; } } } }]]);
+  const lib = createLibrary(db, sourceThread.bind(null, readers));
+  const work = lib.createSpace({ name: "Work" });
+  await listThreads(readers.get("pc"));
+  lib.assign(liveRef("pc", "talk"), work.id);
+  const source = readFileSync(new URL("../tet/service.mjs", import.meta.url), "utf8");
+  const take = name => source.match(new RegExp(`^  (?:async )?function ${name}\\([\\s\\S]*?^  }`, "m"))[0];
+  const { agentSpace, meetThread } = runInNewContext(take("agentSpace") + take("meetThread") + "\n({ agentSpace, meetThread })", { lib, liveRef, loadThreads, readers });
+  const ask = async threadId => {
+    await meetThread({ environmentId: "pc", threadId });
+    return agentSpace("pc", threadId).id;
+  };
+  rows.push({ id: "helper", lineage: { relationshipToParent: "subagent", parentThreadId: "talk" } }, { id: "other" });
+  assert.equal(agentSpace("pc", "helper").id, "personal");
+  assert.equal(await ask("helper"), work.id);
+  assert.equal(await ask("other"), "personal");
+  assert.equal(await ask("talk"), work.id);
+  assert.equal(lists, 2);
+});
 
 // Operator visibility, explicit sharing and a stale Personal binding must not put another person's job into a prompt.
 test("Tet lists, quotes and searches only the current person's threads", async () => {

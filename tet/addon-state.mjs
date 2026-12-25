@@ -3,6 +3,7 @@
 // The home follows the computers only while an add-on asks, and once for all of them.
 import { setTimeout as delay } from "node:timers/promises";
 import { followed } from "../shared/followed.mjs";
+import { notificationWindow } from "../shared/notify.mjs";
 import { granted, liveRef } from "../shared/seszat.mjs";
 import { loadThreads } from "./lineage.mjs";
 import { followThreads } from "./thread-states.mjs";
@@ -42,14 +43,15 @@ export function addonState({ home, readers, lib, label, tet, quiet, settle = 250
     const computers = () => [...readers.values()].filter(host => !host.denied && !(host === home && home.tetOnly));
     function sync() {
       const live = new Set(computers().filter(host => host.ready));
-      for (const [host, { config, controller }] of followers) {
-        if (live.has(host) && host.config === config) continue;
+      for (const [host, { config, reports, controller }] of followers) {
+        // A computer can be updated while its channel rests, which keeps its config.
+        if (live.has(host) && host.config === config && !!host.threadStates === reports) continue;
         controller.abort();
         followers.delete(host);
       }
       for (const host of live) {
         if (followers.has(host)) continue;
-        const follower = { config: host.config, controller: new AbortController(), threads: undefined };
+        const follower = { config: host.config, reports: !!host.threadStates, controller: new AbortController(), threads: undefined };
         const update = threads => { follower.threads = threads; wake(); };
         followers.set(host, follower);
         if (!host.connect) followThreads(host, follower.controller.signal, update);
@@ -64,7 +66,11 @@ export function addonState({ home, readers, lib, label, tet, quiet, settle = 250
       for (const host of computers()) {
         const threads = followers.get(host)?.threads;
         if (!threads) away.push(host.name);
-        for (const thread of threads ?? []) rows.push({ ref: liveRef(host.environmentId, thread.id), thread, computer: host.name });
+        for (const thread of threads ?? []) {
+          // A result ends with its notification, also on a computer where nothing else changes.
+          if (["failed", "finished"].includes(thread.status) && Date.parse(thread.since) < Date.now() - notificationWindow) continue;
+          rows.push({ ref: liveRef(host.environmentId, thread.id), thread, computer: host.name });
+        }
       }
       // A subagent never gets here, but only a listed thread has a Space.
       await loadThreads(readers, rows.map(row => row.ref)).catch(() => {});

@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
+import { connect as openSocket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -13,6 +14,7 @@ import { serveWork } from "../build/seszat/connect/work.mjs";
 import { addonRoutes } from "../build/seszat/shared/addons.mjs";
 import { followed } from "../build/seszat/shared/followed.mjs";
 import { guidanceGrant } from "../build/seszat/shared/guidance.mjs";
+import { notificationWindow } from "../build/seszat/shared/notify.mjs";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
 import { addonState, tetFace } from "../build/seszat/tet/addon-state.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
@@ -295,16 +297,73 @@ test("an older or absent home is a plain 503, and several add-ons are one reques
   assert.equal((await get(origin(), "/addon/state", token)).status, 200);
 });
 
+const empty = { version: 1, threads: [], quiet: false, away: [] };
+async function serveRoutes(t, options) {
+  const file = join(folder(t), "addons.json"), token = supervisor(file).run("screen", ["threads:read"]), responses = [];
+  const handle = addonRoutes({ file, ...options });
+  const server = createServer((request, response) => { responses.push(response); void handle(request, response); }).listen(0, "127.0.0.1");
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  await until(() => server.listening);
+  return { origin: `http://127.0.0.1:${server.address().port}`, port: server.address().port, token, responses };
+}
+
 // An add-on drops a connection that says nothing for a minute, so a quiet stream must not look like a dead one.
 test("a quiet stream keeps saying that it is alive", { timeout: 10_000 }, async t => {
-  const file = join(folder(t), "addons.json"), token = supervisor(file).run("screen", ["threads:read"]);
-  const source = followed((signal, publish) => publish({ version: 1, threads: [], quiet: false, away: [] }));
-  const server = createServer(addonRoutes({ file, read: source.read, beat: 20 })).listen(0, "127.0.0.1");
-  t.after(() => { source.stop(); server.close(); server.closeAllConnections(); });
-  await until(() => server.listening);
-  const quiet = await stream(`http://127.0.0.1:${server.address().port}`, token);
+  const source = followed((signal, publish) => publish(empty));
+  t.after(source.stop);
+  const { origin, token } = await serveRoutes(t, { read: source.read, beat: 20 });
+  const quiet = await stream(origin, token);
   await until(() => quiet.comments > 2);
   assert.deepEqual([quiet.states.length, quiet.closed], [1, false]);
+});
+
+// A write after the end is an unhandled error, which took the whole bridge down with everybody's Tasks and files.
+test("a slow reader does not take the bridge down when the home drops", { timeout: 10_000 }, async t => {
+  let lose, value = { ...empty, away: ["x".repeat(16 * 1024 * 1024)] };
+  const read = async after => after ? new Promise((_, reject) => { lose = reject; }) : { version: "1", value };
+  const { origin, port, token, responses } = await serveRoutes(t, { read, beat: 10 });
+  const slow = openSocket(port, "127.0.0.1").pause();
+  t.after(() => slow.destroy());
+  slow.write(`GET /addon/events HTTP/1.1\r\nHost: bridge\r\nAuthorization: Bearer ${token}\r\n\r\n`);
+  await until(() => lose && responses[0].writableNeedDrain);
+  lose(new Error("Tet home is offline."));
+  await until(() => responses[0].writableEnded);
+  await delay(50);
+  // Another add-on is back before the slow one has read what was left for it.
+  value = empty;
+  const back = await stream(origin, token);
+  await until(() => back.last && back.comments > 2);
+  let ending = "";
+  slow.on("data", chunk => { ending = (ending + chunk).slice(-20); }).resume();
+  await until(() => responses[0].closed && ending.endsWith("0\r\n\r\n"));
+  const { comments } = back;
+  await until(() => back.comments > comments + 2);
+  assert.deepEqual([back.states.length, back.closed], [1, false]);
+});
+
+// Tasks and files share the channel to the home. While they fill it, the screen must not say that the home is offline.
+test("a busy channel is asked again, but not forever", { timeout: 10_000 }, async t => {
+  let busy = 2, calls = 0, change;
+  const source = followed((signal, publish) => { change = publish; publish(empty); });
+  t.after(source.stop);
+  const { origin, token } = await serveRoutes(t, { pause: 5, async read(after, signal) {
+    calls++;
+    if (busy-- > 0) throw Object.assign(new Error("Too many concurrent requests."), { status: 429 });
+    return source.read(after, signal);
+  } });
+  assert.equal((await get(origin, "/addon/state", token)).status, 200);
+  assert.equal(calls, 3);
+  const open = await stream(origin, token);
+  await until(() => open.last);
+  busy = 2;
+  change({ ...empty, quiet: true });
+  await until(() => open.last.quiet);
+  await until(() => busy < 0);
+  assert.equal(open.closed, false);
+  busy = Infinity;
+  change(empty);
+  await until(() => open.closed);
+  assert.equal((await get(origin, "/addon/state", token)).status, 503);
 });
 
 // Only the sync grant of the owner's own computer asks for the state. A phone, a web session, an editor or a shared entry does not.
@@ -382,6 +441,38 @@ test("a paired computer reports its changes, and one that cannot is away", { tim
   assert.equal(wakes, before + 1);
   down(route, false);
   await next(({ away, threads }) => away.join() === "Draugr,Hephaistos" && !threads.length);
+});
+
+// A work host installs its update while its channel rests, so the home never sees it go away.
+test("a computer updated while its channel rests leaves away, and its old results end by themselves", { timeout: 10_000 }, async t => {
+  const readers = new Map(), home = { environmentId: "home", ready: true, tetOnly: true, name: "Home" };
+  let open;
+  const work = workHosts(null, home, () => state.wake(), null, null, null, null, up => { open = up; }, { readers });
+  const state = addonState({ home, readers, settle: 10, quiet: () => false, tet: () => ({}), label() {},
+    lib: { spaces: () => [{ id: "personal", name: "Personal", visibleToOthers: true }], spaceOf: () => "personal" } });
+  t.after(() => { state.stop(); work.close(); });
+  const connect = (hello, threads) => open({ id: "draugr", host: "draugr", side: "device", service: "tools" }, { close() {},
+    send({ id, action, after }) {
+      if (action === "hello") this.onmessage({ id, value: { environmentId: "draugr", name: "Draugr", result: 3, history: 1, ...hello } });
+      else if (action === "historyThreads") this.onmessage({ id, value: [] });
+      else if (action === "threadStates" && !after) this.onmessage({ id, value: { version: "1", value: threads } });
+    } }, () => true);
+  await connect();
+  const { config } = readers.get("draugr");
+  let { version, value } = await state.read(undefined, t.signal);
+  assert.deepEqual(value.away, ["Draugr"]);
+
+  const since = new Date(Date.now() - notificationWindow + 1000).toISOString();
+  await connect({ threadStates: true }, ["waiting", "failed", "finished"].map(status => ({ id: status, title: status, status, since })));
+  assert.equal(readers.get("draugr").config, config, "the reader looks unchanged");
+  const listed = () => value.threads.map(row => row.id).join();
+  ({ version, value } = await state.read(version, t.signal));
+  assert.deepEqual([value.away, listed()], [[], "failed,finished,waiting"]);
+  // A week has passed. The computer itself has nothing new to say.
+  await delay(1100);
+  state.wake();
+  ({ version, value } = await state.read(version, t.signal));
+  assert.equal(listed(), "waiting");
 });
 
 test("Tet's face follows the order of its avatar", () => {

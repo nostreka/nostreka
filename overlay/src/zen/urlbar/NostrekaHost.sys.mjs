@@ -171,6 +171,35 @@ export function readLocal(ciphertext) {
   return JSON.parse(vault().decryptString(ciphertext));
 }
 
+// Copies for reading without a connection and messages that wait for one. The client decides what to keep and names it,
+// but only this process can open it. They are large, so unlike a draft they are sealed off the main thread.
+const copies = PathUtils.join(PathUtils.profileDir, "nostreka-saved");
+async function savedCopy({ folder, name, value }) {
+  if ([folder, name].some(part => part !== undefined && !/^[\w-]{1,64}$/.test(part))) throw new Error("Invalid copy");
+  if (!folder) return Promise.all((await IOUtils.getChildren(copies, { ignoreAbsent: true })).map(async path => {
+    const files = await Promise.all((await IOUtils.getChildren(path)).filter(file => !file.endsWith(".tmp")).map(async file =>
+      ({ name: PathUtils.filename(file), at: (await IOUtils.stat(file)).lastModified })));
+    return { folder: PathUtils.filename(path), names: files.sort((a, b) => a.at - b.at).map(file => file.name) };
+  }));
+  const parent = PathUtils.join(copies, folder);
+  if (value === null) return IOUtils.remove(name ? PathUtils.join(parent, name) : parent, { recursive: true, ignoreAbsent: true });
+  const path = PathUtils.join(parent, name);
+  if (value === undefined) {
+    if (!(await IOUtils.exists(path))) return null;
+    return (await vault().asyncDecryptStrings([await IOUtils.readUTF8(path)]))[0] || null;
+  }
+  for (const directory of [copies, parent]) await IOUtils.makeDirectory(directory, { permissions: 0o700 });
+  const [sealed] = await vault().asyncEncryptStrings([value]);
+  await IOUtils.writeUTF8(path, sealed, { tmpPath: path + ".tmp" });
+  await IOUtils.setPermissions(path, 0o600);
+}
+
+// Locking Fleet or losing access removes this file. Without it a restarted browser has no right to the other computers.
+const fleetUnlock = PathUtils.join(PathUtils.profileDir, "nostreka-fleet-unlock.json");
+async function restoreSaved() {
+  await broker("restoreSaved", { connect: await IOUtils.exists(fleetUnlock), signedOut: callbacks.signedOut() }).catch(() => {});
+}
+
 async function saveRemotes(list) {
   if (managed) throw new Error();
   const rows = list.filter(owner => !owner.routeId).map((owner) => ({
@@ -333,7 +362,7 @@ async function forget(owner) {
   disconnected(owner, true);
   remotes.delete(owner.environmentId);
   credentials.delete(owner);
-  if (processHandle) await broker("detach", { environmentId: owner.environmentId }).catch(() => {});
+  if (processHandle) await broker("detach", { environmentId: owner.environmentId, forget: true }).catch(() => {});
 }
 
 export async function removeHost(owner) {
@@ -352,6 +381,7 @@ async function loadRemotes() {
   // even when the directory is offline on this first start.
   if (usingConnect && !verified) throw new Error("Missing verified host assignments.");
   if (verified || selectedHome) await broker("routes", { ...initial, local: undefined });
+  await restoreSaved();
   if (initial.local) void connectRoutes(initial).catch(() => {});
   if (!(await IOUtils.exists(registry))) return;
   const saved = await IOUtils.readJSON(registry);
@@ -437,11 +467,13 @@ export async function connectRoutes(args) {
     }
   }
   const languages = Services.locale.acceptLanguages.split(",").map(s => s.trim()).filter(Boolean);
-  const payload = { ...args, languages };
+  // Locking Fleet empties the list too. Only a directory or a sign-out says that access is gone.
+  const payload = { ...args, languages, signedOut: callbacks.signedOut() };
   return broker("routes", args.local && localAvailable ? { ...payload, root, personalHome: host.enabled ? home : undefined } : payload);
 }
 
 async function native(frame) {
+  if (frame.action === "saved") return savedCopy(frame);
   if (frame.action === "browserStarted") return callbacks.browserStarted(frame);
   if (frame.action === "browserRequest") {
     try {
@@ -609,6 +641,16 @@ function receive(frame) {
       break;
     case "providerSignIn":
       if (owner) owner.signIn = frame.providers;
+      break;
+    // The last known list, before its computer answers. It stays as quiet as after a brief drop.
+    case "saved":
+      if (!owner || owner.ready) return;
+      owner.projects = new Map(frame.projects.map(row => [row.id, row]));
+      owner.threads = new Map(frame.threads.map(row => [row.id, row]));
+      cancelOffline(owner);
+      deferOffline(owner);
+      callbacks.refreshAvailability();
+      notify();
       break;
     case "snapshot":
       if (!owner) return;
@@ -877,7 +919,7 @@ async function start(ready) {
       throw new Error("Unexpected conversation client");
     }
     viewOrigin = hello.origin;
-    loaded = managed ? broker("configure", { path: config }) : loadRemotes();
+    loaded = managed ? restoreSaved().then(() => broker("configure", { path: config })) : loadRemotes();
     loaded.then(() => {
       if (client !== processHandle) return;
       // Bind saved drafts to the encrypted registry even when the SDK is offline.

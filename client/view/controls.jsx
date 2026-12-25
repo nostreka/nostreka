@@ -3,9 +3,9 @@ import { memo, useLayoutEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { request, run, t } from "./ui.js";
 
-// Only defer the notice after a live connection. A restarting host needs up to 45 seconds.
-export function useGrace(disconnected, ms = 45_000) {
-  const [expired, setExpired] = useState(disconnected);
+// Only defer the notice after a live connection, or in a view that opens from a saved copy. A restarting host needs up to 45 seconds.
+export function useGrace(disconnected, ms = 45_000, opening = false) {
+  const [expired, setExpired] = useState(disconnected && !opening);
   useLayoutEffect(() => {
     if (!disconnected) {
       setExpired(false);

@@ -16,7 +16,7 @@ import { pageBack, pageReply } from "./view/integration.js";
 import { bindThreadReads, readResource } from "./thread-read.mjs";
 import { backgroundCommands } from "./background-commands.mjs";
 import { answerText } from "./transcript.mjs";
-import { connectHost, fail, online } from "../shared/seszat.mjs";
+import { connectHost, fail, granted, online } from "../shared/seszat.mjs";
 
 const time = value => Date.parse(value?.toJSON?.() ?? value) || 0;
 // Whether this computer transcribes for this person now: it is theirs, and they chose what it uses.
@@ -193,8 +193,53 @@ export function draftAccount({ environmentId, url, person }) {
   return person && createHash("sha256").update(JSON.stringify([environmentId, url, person.subject])).digest("base64url");
 }
 
-export function connections({ emit, native, changed, openHost = connectHost }) {
+export function connections({ emit, native, changed, saved, openHost = connectHost }) {
   const hosts = new Map();
+  // Copies from before the last restart, until their computer answers.
+  const restored = new Map();
+
+  function forget(environmentId) {
+    dropShellCache(environmentId);
+    restored.delete(environmentId);
+    saved?.forget(environmentId);
+  }
+  function keep(host, state, archived) {
+    if (saved?.keeps(host)) saved.saveThreads(host, state, archived);
+  }
+  // Even an unchanged list was confirmed until now.
+  function keepLast(host, current) {
+    const copy = current && saved && shellCache.get(shellCacheKey(host));
+    if (copy) keep(host, copy.state, copy.archived);
+    saved?.flush(host.environmentId);
+  }
+  // The computer confirms or replaces these rows when it connects.
+  function showRestored(host) {
+    const copy = restored.get(host.environmentId);
+    if (!copy || host.threads.size || copy.key !== shellCacheKey({ ...host, environmentOwnerSubject: copy.host.environmentOwnerSubject })) return;
+    host.environmentOwnerSubject ??= copy.host.environmentOwnerSubject;
+    const { threads, projects: folders } = copy.state.snapshot;
+    const states = threadStates(threads);
+    for (const row of [...copy.archived, ...threads]) host.threads.set(row.id, summary(row, host, states.get(row.id)));
+    host.projects = projects(folders);
+    emit("saved", { environmentId: host.environmentId, routeId: host.routeId, threads: [...host.threads.values()], projects: host.projects });
+  }
+  function restore({ host: spec, state, archived }) {
+    const { environmentId, routeId, name, ownName, url, account } = spec;
+    if (!granted(spec)) return forget(environmentId);
+    const key = shellCacheKey(spec);
+    writeShellCache(key, environmentId, state, archived, true);
+    restored.set(environmentId, { host: spec, key, state, archived });
+    // Any other computer registers by itself from the browser's own list.
+    if (!routeId || hosts.has(environmentId)) return;
+    const host = { ...spec, auth: {}, ready: false, denied: false, generation: null, restored: true, suspended: true,
+      threads: new Map(), projects: [], close() {} };
+    hosts.set(environmentId, host);
+    emit("registered", { environmentId, url, name, ownName, account, routeId });
+    showRestored(host);
+  }
+  function forgetRestored(routes) {
+    for (const host of hosts.values()) if (host.restored && !routes.has(host.routeId)) detach(host.environmentId);
+  }
 
   // What Fleet calls the computers, by route. Empty while Fleet is locked. Every other computer has its own name.
   let names = new Map();
@@ -327,7 +372,10 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
         // Never publish cached rows or replay deltas before the server confirms the stream.
         if (!confirmed || !current) continue;
         if (previous && previous.threads === current.threads && previous.projects === current.projects) {
-          if (state !== prevState) writeShellCache(key, environmentId, state, archived, authoritative);
+          if (state !== prevState) {
+            writeShellCache(key, environmentId, state, archived, authoritative);
+            keep(host, state, archived);
+          }
           continue;
         }
         // A child can change its parent's indicator without changing the parent shell.
@@ -367,6 +415,8 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
             added.push(entry);
           }
           writeShellCache(key, environmentId, state, archived, authoritative);
+          restored.delete(environmentId);
+          keep(host, state, archived);
           host.threads = merged;
           host.threadTabs.refresh(added);
           host.notices.refresh(current.threads, added);
@@ -423,6 +473,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
           }
           archiveNeeded = false;
           writeShellCache(key, environmentId, state, archived, authoritative);
+          keep(host, state, archived);
           if (previous.projects !== current.projects) host.projects = projects(current.projects);
           if (updates.length || removed.length || previous.projects !== current.projects) {
             host.threadTabs.refresh(updates);
@@ -441,15 +492,17 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
   function register(spec) {
     const { environmentId, url, auth, name, browserProof, routeId } = spec;
     const existing = hosts.get(environmentId);
-    if (existing && existing.person?.subject !== spec.person?.subject) detach(environmentId);
+    if (existing && (existing.person?.subject !== spec.person?.subject || (existing.restored && existing.routeId !== routeId))) detach(environmentId);
     else if (existing) {
       if (!existing.suspended && !existing.parked && existing.url === url && existing.auth.token === auth.token) return;
       if (!existing.parked) suspend(environmentId);
     }
-    const resuming = !!(existing?.parked && existing.person?.subject === spec.person?.subject && existing.routeId === routeId);
+    // With copies on disk the last known rows stay through any reconnection, so nothing disappears meanwhile.
+    const resuming = !!((existing?.parked || saved) && existing && hosts.has(environmentId) && existing.routeId === routeId);
     const connection = spec.threadReadSocket ? { ...spec, webSocketConstructor: spec.threadReadSocket } : spec;
     const host = openHost(connection, current => {
       if (hosts.get(environmentId) !== current || current.parked) return;
+      const { shellCurrent } = host;
       host.controller?.abort();
       host.limitRequest = null;
       host.pools = undefined;
@@ -457,12 +510,13 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
         host.projectModels = null;
         host.dictates = false;
         if (current.denied) {
-          dropShellCache(environmentId);
+          forget(environmentId);
           current.threads.clear();
           current.projects = [];
           host.onReady?.(false);
           host.onReady = null;
         }
+        else keepLast(host, shellCurrent);
         emit("disconnected", { environmentId, denied: current.denied, routeId });
         changed(host);
         return;
@@ -531,7 +585,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
           try { await observe(host, AbortSignal.any([signal, attempt.signal]), firstSnapshot, synced); } catch (error) {
             if (signal.aborted) return;
             if (isEnvironmentAuthorizationError(error) || [401, 403].includes(error?.status)) {
-              dropShellCache(environmentId);
+              forget(environmentId);
               host.denied = true;
               host.threads.clear();
               host.projects = [];
@@ -571,8 +625,9 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
     hosts.set(environmentId, host);
     // Managed profiles have no local grant record. Keep their saved drafts
     // separate across people, even when they use the same host and thread.
-    const account = spec.draftAccount ?? draftAccount(host);
+    const account = host.account = spec.draftAccount ?? draftAccount(host);
     emit("registered", { environmentId, url, name: host.name, ownName: name, account, routeId, loopback: spec.loopback });
+    if (saved) showRestored(host);
   }
 
   // Keep the summary and draft namespace while the remote SDK is idle.
@@ -589,15 +644,17 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
     const host = hosts.get(environmentId);
     if (!host || host.suspended) return;
     host.suspended = true;
+    const { shellCurrent } = host;
     host.controller?.abort();
     void host.close();
+    keepLast(host, shellCurrent);
     emit("disconnected", { environmentId, denied: false, routeId: host.routeId });
     changed(host);
   }
 
   function detach(environmentId, { keepCache = false } = {}) {
     const host = hosts.get(environmentId);
-    if (!keepCache || host?.denied) dropShellCache(environmentId);
+    if (!keepCache || host?.denied) forget(environmentId);
     if (!host) return;
     hosts.delete(environmentId);
     if (!host.suspended) {
@@ -636,5 +693,5 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
     }
     return result;
   }
-  return { hosts, computerName, setNames, register, park, suspend, detach, dispatch, setLocalBrowser };
+  return { hosts, computerName, setNames, restore, forgetRestored, register, park, suspend, detach, dispatch, setLocalBrowser };
 }

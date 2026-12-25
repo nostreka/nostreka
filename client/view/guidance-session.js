@@ -9,6 +9,7 @@ export const changedLabel = t("Entries changed. Review the current version.", "W
 
 export const cachedLabel = at => t("Using cached copy from ", "Korzystasz z wersji z ") + date(at);
 const disconnected = state => state.offline || state.homeOffline || state.guidanceOffline;
+const answers = state => state.messages.filter(row => row.role !== "user").length;
 const unavailable = error => error.status === 503 || error.name === "TypeError" && !navigator.onLine;
 
 export function createGuidance(state, target) {
@@ -25,7 +26,7 @@ export function createGuidance(state, target) {
   const queue = draftQueue(guidanceDrafts, key);
   const subscribers = new Set();
   let current = { offline: !!disconnected(state), drafts: queue.read() };
-  let closed = false, loading, syncing, retry, offline = !!disconnected(state);
+  let closed = false, loading, syncing, retry, soon, offline = !!disconnected(state);
   function retryLater() {
     clearTimeout(retry);
     if (!closed && queue.read().length)
@@ -67,6 +68,11 @@ export function createGuidance(state, target) {
   function refresh() {
     return loading ??= load().finally(() => { loading = null; });
   }
+  // The answer is large, and on a slow connection it would hold up the message or reply that caused it.
+  function refreshSoon() {
+    clearTimeout(soon);
+    soon = setTimeout(() => refresh().catch(() => {}), 2000);
+  }
   async function send(edit) {
     if (closed || limited) throw new DOMException("Access ended", "AbortError");
     try {
@@ -100,6 +106,7 @@ export function createGuidance(state, target) {
     close() {
       closed = true;
       clearTimeout(retry);
+      clearTimeout(soon);
       subscribers.clear();
     },
     refresh, reconcile,
@@ -164,10 +171,10 @@ export function createGuidance(state, target) {
       const changed = !previous || previous.loading !== next.loading || next.memoryRevision !== previous.memoryRevision ||
         previous.threadId !== next.threadId || previous.currentModel?.driver !== next.currentModel?.driver ||
         previous.running && !next.running ||
-        next.messages.length !== previous.messages.length;
+        answers(next) !== answers(previous);
       if (reconnect && !limited && queue.read().length) reconcile().catch(report);
       else if ((reconnect && current.data) || changed && (next.threadId || current.data) && !next.loading)
-        refresh().catch(() => {});
+        refreshSoon();
     },
   };
 }

@@ -71,7 +71,7 @@ const identities = new WeakMap();
 const closing = new WeakMap();
 const allowClose = new WeakSet();
 const reopening = new WeakSet();
-let bridge;
+let bridge, bridgeOrigin;
 const sessions = new Map();
 const panels = new WeakMap();
 const panelViews = new WeakMap();
@@ -1224,6 +1224,13 @@ function event(frame) {
     for (const win of windows) win.dispatchEvent(new win.CustomEvent("NostrekaBrowserChanged"));
     return;
   }
+  if (frame.event === "unsent") {
+    // The message comes back to the message box of its thread, so the thread needs a tab. Tet always has a place of its own.
+    const owner = frame.mode === "thread" && hostFor(frame.environmentId), thread = owner?.threads.get(frame.threadId);
+    const win = [...windows].find(w => !w.closed);
+    if (win && thread && ![...windows].some(w => openTabFor(w, owner, thread.id))) openView(win, threadView(owner, thread), true);
+    return;
+  }
   if (frame.event === "view" && frame.update.state && !frame.update.state.loading) offScreenViews.get(frame.id)?.loaded();
   const entry = sessions.get(frame.id);
   if (!entry) return;
@@ -1238,7 +1245,8 @@ function event(frame) {
 }
 
 function load(browser, view) {
-  if (!viewOrigin || !browser?.isConnected) return;
+  // Saved threads arrive before the bridge listens. Loading then would lose the page's first request.
+  if (!viewOrigin || bridgeOrigin !== viewOrigin || !browser?.isConnected) return;
   if (view.helperBrowser) load(view.helperBrowser, panelViews.get(view.helperBrowser));
   const url = page(view);
   if (browser.currentURI?.specIgnoringRef === url) return setBrowserSurface(browser, view);
@@ -1357,23 +1365,46 @@ async function attach(entry) {
   saveDraft(entry, next, true);
 }
 
+const occupied = next => next.text || next.files?.length || next.quote || next.reply || next.source || next.point;
+
+async function storeFile({ name, mime, base64 }, id = uuid()) {
+  await IOUtils.makeDirectory(storage, { permissions: 0o700 });
+  await IOUtils.writeUTF8(storedPath(id), protectLocal(base64), { mode: "create" });
+  const size = base64.length * 3 / 4 - (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0);
+  return { id, name, mime, size, stored: true };
+}
+
+// A message that waits for a connection, or came back, returns to the empty draft. The client drops it only then.
+async function takeWaiting(entry, id) {
+  const { view } = entry;
+  const call = method => broker("call", { id: view.id, method, params: { id } });
+  if (view.sending || occupied(draft(view))) return false;
+  const { files, tried, ...message } = await call("takeWaiting");
+  const added = [];
+  for (const file of files) added.push(file.base64 === undefined ? { id: uuid(), ...file } : await storeFile(file));
+  const { choice, runtimeMode, ...next } = draft(view);
+  if (!valid(entry) || view.sending || occupied(next)) {
+    discardFiles(added);
+    return false;
+  }
+  saveDraft(entry, { ...message, text: String(message.text ?? ""), files: added, choice, runtimeMode }, true);
+  await call("dropWaiting");
+  return true;
+}
+
 async function attachFiles(entry, files, restore, current = () => valid(entry)) {
   const added = [];
   try {
     if (entry.view.sending || files.length > 100) throw new Error();
-    if (files.length) await IOUtils.makeDirectory(storage, { permissions: 0o700 });
     for (const { name, mime, base64 } of files) {
       if (typeof name !== "string" || !name || /[\\/\p{Cc}]/u.test(name) || typeof mime !== "string" ||
           typeof base64 !== "string" || base64.length > 69905068 || !current()) throw new Error();
-      const size = base64.length * 3 / 4 - (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0);
-      const id = uuid();
-      added.push({ id, name, mime, size, stored: true });
-      await IOUtils.writeUTF8(storedPath(id), protectLocal(base64), { mode: "create" });
+      added.push(await storeFile({ name, mime, base64 }));
     }
     if (!current() || entry.view.sending) throw new Error();
     const next = draft(entry.view);
     if (restore) {
-      if (next.text || next.files?.length || next.quote || next.reply || next.source || next.point) {
+      if (occupied(next)) {
         discardFiles(added);
         return false;
       }
@@ -1706,6 +1737,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       const files = params.files?.map(({ name, mime, base64 }) => ({ name, mime, base64 }));
       return call(method, { ...params, files });
     }
+    case "takeWaiting": return takeWaiting(entry, params.id);
     case "attach": return attach(entry);
     case "attachFiles": return attachFiles(entry, params.files, params.restore);
     case "previewDraft": {
@@ -1941,6 +1973,7 @@ function listening() {
   bridge?.stopListening();
   bridge = new WebChannel("nostreka", Services.io.newURI(viewOrigin));
   bridge.listen(receive);
+  bridgeOrigin = viewOrigin;
   for (const win of windows) {
     for (const tab of tabs(win)) if (viewFor(tab)) restore(tab);
     const browser = panels.get(win)?.browser;
@@ -5050,6 +5083,7 @@ export function initWindow(win) {
     windows.add(win);
     startHost({
       initialRoutes: () => sync.initialRoutes(),
+      signedOut: () => ["off", "denied"].includes(sync.status),
       directory: lost => sync.directoryChanged(lost),
       connected,
       disconnected,

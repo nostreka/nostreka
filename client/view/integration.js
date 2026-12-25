@@ -279,15 +279,61 @@ export function spaceFoldSummary(rows, waitingOf, t) {
 
 export const workingMoveNote = t => t("Wait for the thread to finish before moving it.", "Poczekaj, aż wątek skończy pracę, zanim go przeniesiesz.");
 export const tetOfflineMoveNote = t => t("Tet must be online to move a thread.", "Tet musi być online, żeby przenieść wątek.");
-export const isWorkingMoveError = error => error?.status === 409 && /finish before moving|not ready to move/i.test(error.message || "");
+export const isWorkingMoveError = error => error?.status === 409 && /finish before moving|not ready to move|aż wątek skończy pracę/i.test(error.message || "");
 
-// What a move changes about access. Dropping a thread on a Space is the choice, so without changes there is nothing to ask.
-export function moveReviewLines({ readers = [], unavailable = [] } = {}, t) {
+// Who else gains access when something moves to the Space with this name. Its own agents are what the person chose.
+export const moveReaders = ({ readers = [] }, name) => readers.filter(reader => reader !== name);
+
+// Tet's matter in a moved thread stays in the Space where the person agreed on it.
+export const moveMatter = ({ matter }, t) => matter && t("Tet’s matter stays in ", "Sprawa Teta zostaje w ") + matter.space + "." +
+  (matter.continues ? "" : t(" Tet won’t be able to continue it.", " Tet nie będzie mógł jej dalej prowadzić."));
+
+// What a dragged thread's move to a Space changes, as sentences.
+export function moveReviewLines(plan, name, t) {
+  const readers = moveReaders(plan, name), { unavailable = [] } = plan;
   return [
-    readers.length && readers.join(", ") + t(" will be able to find the full history, including quotes.", " — dostęp do pełnej historii wraz z cytatami."),
-    unavailable.length && t("No longer available here: ", "Tu nie będą już dostępne: ") + unavailable.join(", "),
+    readers.length && t("New access to the full history, including quotes: ", "Nowy dostęp do pełnej historii wraz z cytatami: ") + readers.join(", "),
+    unavailable.length && t("The thread loses access to: ", "Wątek straci dostęp do: ") + unavailable.join(", "),
+    moveMatter(plan, t),
   ].filter(Boolean);
 }
+
+// Dropping a thread on a Space is the choice. The person has to see only what changes access or ends Tet's work.
+export const moveChangesAccess = (plan, name) =>
+  !!(moveReaders(plan, name).length || plan.unavailable?.length || (plan.matter && !plan.matter.continues));
+
+// Two Spaces or items can share a name, so each name counts as often as it occurs.
+function hasMore(next = [], seen = []) {
+  const left = [...seen];
+  return next.some(name => {
+    const at = left.indexOf(name);
+    if (at >= 0) left.splice(at, 1);
+    return at < 0;
+  });
+}
+const moveGoesFurther = (next, seen) => hasMore(next.readers, seen.readers) || hasMore(next.unavailable, seen.unavailable) ||
+  !!next.matter && (next.matter.space !== seen.matter?.space || (seen.matter.continues && !next.matter.continues));
+
+// Carries out a plan the person has seen. A stale one is read again: when it does no more than they agreed to, it goes
+// through, and otherwise it comes back as `changed` for them to decide.
+export async function moveByPlan(plan, preview, move) {
+  for (let again = false; ; again = true) {
+    try { return { moved: await move(plan.preview) ?? {} }; }
+    catch (error) {
+      if (error?.status !== 409 || isWorkingMoveError(error)) throw error;
+      const next = await preview();
+      // Nothing about access changed, so something else refused it, such as a file with the same name.
+      if (next.preview === plan.preview) throw error;
+      if (again || moveGoesFurther(next, plan)) return { changed: next };
+      plan = next;
+    }
+  }
+}
+
+export const movedNote = (name, { readers = [] }, t) => t("Moved to “", "Przeniesiono do „") + name + t("”.", "”.") + (readers.length ?
+  t(" Undo changes who can see it from now on, but not what has already been read.",
+    " Cofnięcie zmieni przyszłą widoczność, ale nie cofnie danych już przeczytanych.") : "");
+export const moveChangedNote = t => t("Access has changed. Check it and choose again.", "Dostęp się zmienił. Sprawdź i wybierz ponownie.");
 
 // The page request a listed thread waits with. The row can be older than the answer, so whoever opens it asks again.
 export const pageRequestOf = row => row.notices?.find(notice => notice.tag)?.requestId;

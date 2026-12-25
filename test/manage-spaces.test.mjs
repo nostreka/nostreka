@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 
 // The page reads its language once, when it loads. A second copy of it loads for Polish.
 registerHooks({ resolve(name, context, next) {
@@ -230,4 +232,218 @@ test("an empty non-archived Space can be deleted from Edit, confirming retained 
   assert.match(text, /Saved file versions that will be lost: 3/);
   await press(confirmBox, "Delete Space");
   assert.deepEqual(sent.at(-1), ["deleteSpace", { id: "empty", versions: 3 }]);
+});
+
+// The chooser of a move over the fake page. `answer(method, params)` stands in for the home.
+async function moving(t, answer, state = {}, language = "") {
+  const spaces = [{ id: "personal", name: "Personal" }, { id: "work", name: "Work" }, { id: "app", name: "app", parentId: "work", kataProject: "app" }, { id: "home", name: "Home" }];
+  const page = await renderSpaces(t, language, spaces);
+  const { chooseSpace } = await import("../client/view/spaces.js" + (language && "?" + language));
+  const boxes = [], sent = [], notes = [];
+  const bar = Object.assign(document.createElement("aside"), { replaceChildren() { this.children = []; }, append(...items) { this.children = items; notes.push(items); } });
+  const text = node => typeof node === "string" ? node : (node.textContent ?? "") + (node.children ?? []).map(text).join("");
+  const buttons = node => node.querySelectorAll("button");
+  document.querySelector = selector => selector === "#notice" ? bar : selector.startsWith("dialog[open] [role=alert]") ?
+    boxes.at(-1)?.open ? boxes.at(-1).children.at(-1) : null : boxes.at(-1)?.open ? boxes.at(-1) : null;
+  document.body = { append(box) {
+    const alert = box.querySelector;
+    Object.assign(box, { classList: { add() {} }, remove() {}, showModal() { box.open = true; }, close() { if (box.open) { box.open = false; box.onclose(); } },
+      querySelector(selector) { return selector === "[role=alert]" ? box.children.at(-1) : alert.call(box, selector); } });
+    boxes.push(box);
+  } };
+  const onMessage = async ({ detail }) => {
+    const { requestId, method, params } = JSON.parse(detail).message;
+    if (method === "place") return;
+    sent.push([method, params]);
+    let message;
+    try { message = { requestId, value: await answer(method, params) }; } catch (error) { message = { requestId, error: error.message, status: error.status }; }
+    bridges[language].dispatchEvent(new CustomEvent("WebChannelMessageToContent", { detail: { id: "nostreka", message } }));
+  };
+  window.addEventListener("WebChannelMessageToChrome", onMessage);
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
+  const rows = () => new Map(buttons(boxes.at(-1).children[2]).filter(b => b.children[1]?.className === "grow")
+    .map(b => [b.children[1].children[0], { button: b, reach: b.children[1].children[1].children.map(text), more: text(b.parentElement.children[1]) }]));
+  return { ...page, boxes, sent, notes, text, settle, rows, note: () => text(notes.at(-1)[0]), alert: () => boxes.at(-1).children.at(-1).textContent,
+    press: (node, label) => buttons(node).find(b => b.children.includes(label)).onclick(), undo: () => notes.at(-1)[1].onclick(),
+    choose: (item, moved) => chooseSpace({ mode: "thread", threadId: "t", spaceId: "personal", spaces, libraryAvailable: true, ...state }, item, moved) };
+}
+const refuse = (message, status = 409) => { throw Object.assign(new Error(message), { status }); };
+
+// Catches a second question after the person picked a Space, a row that hides who gains access, or an undo that ignores a change.
+test("picking a Space moves the thread at once and can be taken back", async t => {
+  const readers = { work: ["Work"], home: ["Home", "Work", "Garden", "Shop"] };
+  let changed = false;
+  const { reset } = await import("../client/view/ui.js");
+  const { boxes, sent, settle, rows, note, undo, choose, press } = await moving(t, (method, { spaceId, preview }) => {
+    if (method === "previewMove") return { readers: readers[spaceId] ?? [], unavailable: spaceId === "work" ? ["Lease"] : [], preview: "p-" + spaceId,
+      ...(spaceId === "home" && { matter: { space: "Personal", continues: false } }) };
+    if (changed) refuse("Access changed. Review the move again.");
+    // The thread shows up in its new Space, and the view is drawn again, before the answer comes.
+    reset(true);
+    return { undo: "back" };
+  });
+  choose();
+  assert.equal(rows().get("Work").button.disabled, true);
+  await settle();
+  assert.deepEqual([...rows()].map(([name, row]) => [name, row.reach]), [["Personal", ["Already here"]],
+    ["Work", ["No other Space gains access", "The thread loses access to: Lease"]],
+    ["Home", ["Other Spaces with new access: 3", "Tet’s matter stays in Personal. Tet won’t be able to continue it."]]]);
+  assert.equal(rows().get("Home").more, "Show namesNew access: Work, Garden, Shop");
+  sent.length = 0;
+  await rows().get("Home").button.onclick();
+  assert.deepEqual(sent.splice(0), [["move", { spaceId: "home", preview: "p-home" }]]);
+  assert.deepEqual([boxes.length, boxes[0].open], [1, false]);
+  assert.match(note(), /^Moved to “Home”\. Undo changes .* not what has already been read\.$/);
+  await undo();
+  assert.deepEqual(sent.splice(0), [["move", { spaceId: "personal", preview: "back" }]]);
+  assert.equal(note(), "Move undone");
+
+  // Access changed after the move. The way back shows what it means now.
+  choose();
+  await settle();
+  await rows().get("Work").button.onclick();
+  changed = true;
+  await undo();
+  await settle();
+  assert.deepEqual([boxes.length, boxes.at(-1).open], [3, true]);
+  assert.equal(rows().get("Work").button.disabled, true);
+  assert.equal(rows().get("Personal").button.disabled, false);
+  press(boxes.at(-1), "Create a Space");
+  assert.equal(boxes.length, 4);
+});
+
+// Catches a move with consequences the person did not see, or a refusal that looks like changed access.
+test("a move whose consequences changed waits for a new pick", async t => {
+  let late = false, taken = false;
+  const { boxes, sent, settle, rows, alert, choose } = await moving(t, (method, { preview }) => {
+    if (method === "previewMove") return late ? { readers: ["Work", "Late"], unavailable: [], preview: "new" } : { readers: ["Work"], unavailable: [], preview: "old" };
+    if (taken) refuse("This Space already has a file with this name. Rename one of them and try again.");
+    if (late && preview === "old") refuse("Access changed. Review the move again.");
+  });
+  const item = { id: "plan", title: "Plan", spaceId: "app" };
+  choose(item, () => {});
+  await settle();
+  // The opened Space comes first, and the item's own project is where it is now.
+  assert.deepEqual([...rows()].map(([name, { button }]) => [name, button.disabled]), [["Personal", false], ["Work", false], ["Home", false]]);
+  late = true;
+  await rows().get("Work").button.onclick();
+  assert.deepEqual([rows().get("Work").reach, alert()], [["New access: Late"], "Access has changed. Check it and choose again."]);
+  assert.equal(document.activeElement, rows().get("Work").button);
+  taken = true;
+  await rows().get("Work").button.onclick();
+  assert.match(alert(), /already has a file with this name/);
+  taken = false;
+  sent.length = 0;
+  await rows().get("Work").button.onclick();
+  assert.deepEqual(sent, [["moveSaved", { id: "plan", from: "app", spaceId: "work", preview: "new" }]]);
+  assert.equal(boxes.at(-1).open, false);
+});
+
+// Catches a working thread that moves mid-turn, a wait that goes on after the window closed, or one the person cannot end.
+test("a pick waits for a working thread and can stop it", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let working = true;
+  const { boxes, sent, settle, rows, note, choose, press } = await moving(t, method => {
+    if (method === "stop") { working = false; return; }
+    if (method === "previewMove") return { readers: [], unavailable: [], preview: "p", busy: working };
+    if (working) refuse("Wait for the conversation to finish before moving it.");
+  }, { steerRunId: "run" });
+  const wait = () => boxes.at(-1).children[3];
+  choose();
+  await settle();
+  const cancelled = rows().get("Work").button.onclick();
+  await settle();
+  assert.equal(wait().hidden, false);
+  await press(boxes.at(-1), "Cancel");
+  await cancelled;
+  t.mock.timers.tick(10_000);
+  await settle();
+  assert.equal(sent.filter(([method]) => method === "move").length, 1);
+
+  choose();
+  await settle();
+  const moved = rows().get("Work").button.onclick();
+  await settle();
+  await press(boxes.at(-1), "Stop it now");
+  t.mock.timers.tick(3000);
+  await moved;
+  assert.deepEqual(sent.slice(-2), [["stop", { targetRunId: "run" }], ["move", { spaceId: "work", preview: "p" }]]);
+  assert.equal(note(), "Moved to “Work”.");
+});
+
+// Catches two saves with one name that look the same in Files, or an undo sent to the opened Space.
+test("Files names the Space of each item and undoes the one the person chose", async t => {
+  const version = [{ id: "v", name: "Plan.md", createdAt: "2026-12-25T10:00:00Z" }];
+  const item = (id, spaceId) => ({ id, spaceId, revisionId: id + "-1", title: "Plan.md", kind: "note", versions: version, createdAt: "2026-12-25T10:00:00Z" });
+  let stale = false;
+  const { main, state, view, boxes, sent, text, note, settle, press } = await moving(t, method => {
+    if (method === "library") return [item("a", "personal"), item("b", "app")];
+    if (stale) refuse("Revision changed. Compare or save a separate copy.");
+  });
+  view.update({ ...state, section: "files" });
+  await settle();
+  const places = () => main.querySelectorAll("small").map(text).filter(line => line.includes(" · "));
+  assert.deepEqual(places().map(line => line.split(" · ")[0]), ["Personal", "Work › app"]);
+  const filter = main.querySelector("input");
+  filter.value = "work ›";
+  filter.oninput();
+  assert.equal(places().length, 1);
+  await main.querySelectorAll("button").find(b => b.children.includes("Details")).onclick();
+  for (const expected of [["undoSave", { id: "b", revisionId: "b-1", from: "app" }]]) {
+    press(boxes.at(-1), "Undo save");
+    stale = true;
+    await press(boxes.at(-1), "Undo save");
+    assert.deepEqual(sent.findLast(([method]) => method === "undoSave"), expected);
+  }
+  assert.match(note(), /newer version, so nothing was undone/);
+});
+
+// Catches a Space created for a move that is checked twice at once, moves past consequences or hides why it was refused.
+test("a Space created in the chooser takes the thread once", async t => {
+  let answer = () => ({ readers: ["Garage"], unavailable: [], preview: "p" });
+  const { boxes, sent, settle, rows, note, choose, press } = await moving(t, (method, { spaceId, name }) => {
+    if (method === "createSpace") return { id: "garage", name };
+    if (method === "previewMove") return spaceId === "garage" ? answer() : { readers: [], unavailable: [], preview: "other" };
+  });
+  const create = async () => {
+    choose();
+    await settle();
+    press(boxes.at(-1), "Create a Space");
+    boxes.at(-1).querySelector("input").value = "Garage";
+    sent.length = 0;
+    await press(boxes.at(-1), "Create");
+    await settle();
+    return sent.filter(([, params]) => params.spaceId === "garage").map(([method]) => method);
+  };
+  assert.deepEqual(await create(), ["previewMove", "move"]);
+  assert.deepEqual([note(), boxes.at(-1).open], ["Moved to “Garage”. Undo changes who can see it from now on, but not what has already been read.", false]);
+
+  answer = () => ({ readers: ["Garage", "Work"], unavailable: [], preview: "p" });
+  assert.deepEqual(await create(), ["previewMove"]);
+  assert.deepEqual([rows().get("Garage").reach, boxes.at(-1).open], [["New access: Work"], true]);
+  assert.equal(document.activeElement, rows().get("Garage").button);
+
+  answer = () => refuse("Tet is offline.", 503);
+  assert.deepEqual(await create(), ["previewMove"]);
+  assert.deepEqual([rows().get("Garage").reach, rows().get("Garage").button.disabled, rows().get("Garage").more], [["Tet is offline."], true, "Try again"]);
+});
+
+// Catches a chooser or a move that outlives the access it began with, and one that its own redraw interrupts.
+test("the view keeps a move only while the thread and its access stay the same", () => {
+  const source = readFileSync(new URL("../client/view/app.js", import.meta.url), "utf8");
+  const slice = source.slice(source.indexOf("function render(state) {"), source.indexOf("  document.title = "));
+  const before = { mode: "thread", environmentId: "mac", threadId: "t", spaceId: "personal", accessRevision: 1, offline: false, readOnly: false };
+  const kept = change => {
+    const calls = [];
+    runInNewContext(slice + "}\nrender(state);", { previous: before, state: { ...before, ...change }, main: {}, view: { currentDraft() {} }, clearAnswers() {}, clearFileTabs() {},
+      conversation: () => ({}), replace: keep => calls.push(["replace", keep]), reset: () => calls.push(["reset"]), document: { querySelector: () => ({}) } });
+    return calls;
+  };
+  assert.deepEqual(kept({ spaceId: "work" }), [["replace", true]]);
+  assert.deepEqual(kept({}), []);
+  for (const lost of [{ accessRevision: 2 }, { offline: true }, { readOnly: true }]) {
+    assert.deepEqual(kept({ spaceId: "work", ...lost }), [["replace", false]]);
+    assert.deepEqual(kept(lost), [["reset"]]);
+  }
+  assert.deepEqual(kept({ threadId: "other" }), [["replace", false]]);
 });

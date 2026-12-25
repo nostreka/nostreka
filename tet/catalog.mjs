@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { busy, fail, online } from "../shared/seszat.mjs";
 import { readAttachment } from "../client/transcript.mjs";
+import { sees } from "../shared/spaces.mjs";
 import { listed, listThreads, loadThreads, ownsThread } from "./lineage.mjs";
 
 export function available(value) {
@@ -33,8 +34,8 @@ function saved(row) {
     kind: kind === "note" ? "note" : "file" };
 }
 
-// `readers` also has the person's computers reached through Connect.
-export function createCatalog(lib, hosts, readers = hosts) {
+// `readers` also has the person's computers reached through Connect. `matterSpace` names the Space of Tet's matter in a thread.
+export function createCatalog(lib, hosts, readers = hosts, matterSpace = () => null) {
   function requireAccess(spaceId, ref) {
     available(lib.canRead(spaceId, ref));
     return ref.source === "seszat" ? online(hosts, ref.environmentId) : null;
@@ -101,16 +102,24 @@ export function createCatalog(lib, hosts, readers = hosts) {
       refs: ref ? [ref] : [], id, baseRevisionId }));
   }
 
-  async function move(spaceId, { ref, to, preview }, commit) {
+  // Work in progress holds back the move itself, never the preview. `own` marks a move that a turn of this very thread asks
+  // for, which that turn cannot outlast. `visible` tells by ID which Spaces the answer may name.
+  async function move(spaceId, { ref, to, preview }, commit, { own = false, visible } = {}) {
     const live = ref.source === "seszat" ? ref : lib.continuation(ref);
+    const matter = matterSpace(live ?? ref);
+    let working = false;
+    const review = () => {
+      if (commit && working && !own) fail(409, "Wait for the conversation to finish before moving it.");
+      return { ...reviewMove(spaceId, ref, to, preview, commit, matter, visible), ...(!commit && { busy: working && !own }) };
+    };
     if (live && !hosts.has(live.environmentId)) {
       // Only the home knows a thread's Space, so it moves one even while that computer is away.
       const host = readers.get(live.environmentId);
       if (host?.ready) {
         const thread = available((await listThreads(host)).find(row => row.id === live.threadId));
-        if (thread.busy ?? busy(thread)) fail(409, "Wait for the conversation to finish before moving it.");
+        working = thread.busy ?? busy(thread);
       }
-      return reviewMove(spaceId, ref, to, preview, commit);
+      return review();
     }
     await checkSource(spaceId, ref);
     available(lib.spaceOf(ref) === spaceId);
@@ -118,28 +127,38 @@ export function createCatalog(lib, hosts, readers = hosts) {
       const host = requireAccess(spaceId, live);
       const { projection } = await host.client.threads.getSnapshot(live.threadId, { bounded: true });
       requireAccess(spaceId, live);
-      if (busy(projection.thread) || projection.runs.some(run =>
-        ["running", "queued", "starting", "waiting"].includes(run.status))) {
-        fail(409, "Wait for the conversation to finish before moving it.");
-      }
+      working = busy(projection.thread) || projection.runs.some(run =>
+        ["running", "queued", "starting", "waiting"].includes(run.status));
     }
-    return reviewMove(spaceId, ref, to, preview, commit);
+    return review();
   }
 
-  function reviewMove(spaceId, target, to, preview, commit) {
+  // Tet's matter stays where it was agreed, and goes on only while that Space can see the thread.
+  function planMove(target, to, matter) {
     const plan = lib.move(target, to);
+    const agreed = matter !== plan.to && lib.spaces().find(row => row.id === matter);
+    const stays = agreed ? { space: agreed.name, continues: sees(agreed, lib.space(plan.to)) } : undefined;
+    return { plan, agreed, matter: stays, digest: createHash("sha256").update(JSON.stringify([target, plan, stays])).digest("hex") };
+  }
+
+  function reviewMove(spaceId, target, to, preview, commit, agreedIn, visible = () => true) {
+    const { plan, agreed, matter, digest } = planMove(target, to, agreedIn);
+    // A hidden Space can share its name with a visible one, so only its ID tells them apart.
+    const named = plan.gained.filter(({ id }) => visible(id)), hiddenReaders = plan.gained.length - named.length;
     available(plan.from === spaceId);
-    const digest = createHash("sha256").update(JSON.stringify([target, plan])).digest("hex");
     if (commit) {
       if (digest !== preview) fail(409, "Access changed. Review the move again.");
       lib.move(target, to, { commit: true });
     }
-    return { readers: plan.gained.map(x => x.name), unavailable: plan.unavailable.map(x => x.name), preview: digest };
+    // `undo` is the preview of the way back as things stand now, so an undo is refused once access has changed.
+    return { readers: named.map(x => x.name), ...(hiddenReaders && { hiddenReaders }), unavailable: plan.unavailable.map(x => x.name),
+      matter: matter && !visible(agreed.id) ? { continues: matter.continues } : matter, preview: digest,
+      ...(commit && { undo: planMove(target, plan.from, agreedIn).digest }) };
   }
 
-  function moveSaved(spaceId, { id, to, preview }, commit) {
+  function moveSaved(spaceId, { id, to, preview }, commit, { visible } = {}) {
     available(lib.versions(spaceId, id)[0]?.spaceId === spaceId);
-    return reviewMove(spaceId, id, to, preview, commit);
+    return { ...reviewMove(spaceId, id, to, preview, commit, null, visible), ...(!commit && { busy: false }) };
   }
 
   return { checkSource, requireAccess, message, file, document, library, saveFile, saveNote, move, moveSaved };

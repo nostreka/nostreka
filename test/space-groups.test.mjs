@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { groupOpenThreads, isWorkingMoveError, moveReviewLines, pageRequestOf, spaceChoices, spaceFoldSummary, tetOfflineMoveNote, waitingCount, workingMoveNote } from "../client/view/integration.js";
+import { groupOpenThreads, isWorkingMoveError, moveByPlan, moveChangesAccess, movedNote, moveReviewLines, pageRequestOf, spaceChoices, spaceFoldSummary, tetOfflineMoveNote, waitingCount, workingMoveNote } from "../client/view/integration.js";
 import { threadNavigation } from "../build/seszat/web/host.mjs";
 
 // Catches wrong heading thresholds, project rows shown as Spaces, lost catalog order, unlabelled hidden Spaces, or broken pinned/waiting/unknown placement.
@@ -274,11 +274,42 @@ test("dissolving a folded split clears hidden pages and TabSelect skips unnecess
   assert.ok(invalidated >= 1, "TabSelect on folded tab invalidates visible tabs");
 });
 
+// Catches a sidebar drop that moves before the person sees who gains access without saying so, or one without a way back.
+test("a thread dragged in the sidebar shows what its move changes and can be taken back", async () => {
+  const src = readFileSync(new URL("../overlay/src/zen/urlbar/NostrekaConversations.sys.mjs", import.meta.url), "utf8");
+  const slice = src.slice(src.indexOf("  // Dragging a thread onto a Space heading"), src.indexOf("  function showTray(tab) {"));
+  const node = (tag, name, ...children) => ({ tag, children, dataset: {}, textContent: children.filter(c => typeof c === "string").join(""),
+    get firstElementChild() { return this.children[0]; }, classList: { add() {}, remove() {} }, append(...items) { this.children.push(...items); }, remove() {} });
+  const calls = [], notes = [], box = node("box");
+  const { promise, resolve } = Promise.withResolvers();
+  const looks = { work: { plan: { preview: "p" }, lines: ["New access: Case"] }, slow: promise };
+  const ctx = { pl: false, element: node, doc: { getElementById: () => box }, win: { clearTimeout() {} }, foldedSpaces: new Set(["work"]), layout() {}, onError: assert.fail,
+    notify: (text, _anchor, _duration, undo) => notes.push({ text, undo }),
+    previewTabMove: async (_, spaceId) => looks[spaceId],
+    moveTabToSpace: async (_tab, spaceId, _say, seen) => { calls.push([spaceId, seen?.preview]); return { note: "Moved", undo: async () => ({ note: "Undone" }) }; } };
+  const drag = runInNewContext(`(() => { ${slice}
+    return { over(target) { dropTarget = target; return showReach({}, target); }, drop(id) { const looked = looks.get(id); endDrag(); return dropTab({}, id, null, looked); }, tray: () => tray }; })()`, ctx);
+  await drag.over({ dataset: { spaceDrop: "work" }, classList: { remove() {} } });
+  assert.equal(drag.tray().firstElementChild.textContent, "New access: Case");
+  await drag.drop("work");
+  assert.deepEqual(calls.splice(0), [["work", "p"]]);
+  assert.equal(notes[0].text, "Moved");
+  await notes[0].undo();
+  assert.equal(notes[1].text, "Undone");
+  // Dropped before the consequences showed, so the move itself has to ask.
+  void drag.over({ dataset: { spaceDrop: "slow" }, classList: { remove() {} } });
+  const dropped = drag.drop("slow");
+  resolve({ ...looks.work, shown: undefined });
+  await dropped;
+  assert.deepEqual(calls, [["slow", undefined]]);
+});
+
 // Catches portal rows not being draggable, dropping while Tet is offline or working missing its notice,
 // folding one Space group resetting "Show more" paging in another group, and a row of a hidden Space without its title or Space.
 test("web list drags rows on portal through the home, refuses drops when Tet is offline, and preserves Show more across folds", async () => {
   const src = readFileSync(new URL("../web/page/web.js", import.meta.url), "utf8");
-  const slice = src.slice(src.indexOf("async function moveRowToSpace("), src.indexOf("\nlet release;"));
+  const slice = src.slice(src.indexOf("async function showDropReach("), src.indexOf("\nfunction showSpaceTray(")) +
+    src.slice(src.indexOf("function rowMover("), src.indexOf("\nlet release;"));
   assert.ok(slice.includes("function recent(") && slice.includes("function appendThreads("));
 
   function makeHarness(isPortal, previewReply = { readers: [], unavailable: [], preview: "tok" }) {
@@ -311,7 +342,8 @@ test("web list drags rows on portal through the home, refuses drops when Tet is 
     }
     const h2 = mkEl("h2"), desk = mkEl("div"), recentEl = mkEl("div"), filterEl = Object.assign(mkEl("input"), { value: "" });
     const head = mkEl("div", "", h2), spaceFilter = mkEl("button"), waitingFilter = mkEl("button");
-    const reported = [], posted = [], homeCalls = [], confirms = [], opened = [];
+    const reported = [], posted = [], homeCalls = [], confirms = [], opened = [], notices = [];
+    const replies = { preview: previewReply, moved: { undo: "back" } };
     const spaces = [{ id: "nostreka", name: "Nostreka" }, { id: "personal", name: "Personal" }];
     const rows = [
       ...Array.from({ length: 45 }, (_, i) => ({ environmentId: "h1", threadId: "n" + i, spaceId: "nostreka", space: spaces[0], title: "N" + i })),
@@ -322,8 +354,12 @@ test("web list drags rows on portal through the home, refuses drops when Tet is 
       isPortal, portal: isPortal ? {
         threadSources: () => ({ loading: false, offline: [] }),
         target() {},
-        async previewMove(row, to) { homeCalls.push(["previewMove", row.threadId, to]); return previewReply; },
-        async move(row, to, preview) { homeCalls.push(["move", row.threadId, to, preview]); },
+        async previewMove(row, to) { homeCalls.push(["previewMove", row.threadId, to]); return replies.preview; },
+        async move(row, to, preview) {
+          homeCalls.push(["move", row.threadId, to, preview]);
+          if (replies.refuse?.(preview)) throw Object.assign(new Error("Access changed. Review the move again."), { status: 409 });
+          return replies.moved;
+        },
       } : null,
       get: id => ({ desk, recent: recentEl, filter: filterEl, "thread-head": head }[id]),
       narrow: { matches: false }, listSignature: undefined, spaceFilter, waitingFilter,
@@ -341,11 +377,13 @@ test("web list drags rows on portal through the home, refuses drops when Tet is 
       post: async (...args) => { posted.push(args); return { value: {} }; },
       report: err => reported.push(err.message),
       confirm(title, body, label, fn) { confirms.push({ title, body: body.map(n => n.textContent), label, fn }); return { addEventListener() {} }; },
-      tetOfflineMoveNote, workingMoveNote, isWorkingMoveError, moveReviewLines,
+      tetOfflineMoveNote, workingMoveNote, isWorkingMoveError, moveReviewLines, moveByPlan, moveChangesAccess, movedNote,
+      notice: (text, ...actions) => notices.push({ text, actions }), flash: text => notices.push({ text }),
+      dropHint: "Drop on a Space", rowDrag: null, spaceDropTarget: null, spaceTray: null,
       CSS: { escape: s => s },
     };
-    const api = runInNewContext(slice + "\n({ moveRowToSpace, recent })", ctx);
-    return { ctx, api, recentEl, reported, posted, homeCalls, confirms, opened, rows };
+    const api = runInNewContext(slice + "\n({ moveRowToSpace, recent, rowMover, showDropReach })", ctx);
+    return { ctx, api, recentEl, reported, posted, homeCalls, confirms, opened, rows, notices, replies };
   }
 
   // Portal: rows are draggable; no-change move commits through the home without confirmation or opening a work view.
@@ -358,15 +396,50 @@ test("web list drags rows on portal through the home, refuses drops when Tet is 
   await p.api.moveRowToSpace(p.rows[0], "personal");
   assert.equal(p.posted.length, 0, "portal live move must not open a work-host view");
   assert.equal(p.confirms.length, 0, "no confirmation when nothing changes");
-  assert.deepEqual(p.homeCalls, [["previewMove", "n0", "personal"], ["move", "n0", "personal", "tok"]]);
+  assert.deepEqual(p.homeCalls.splice(0), [["previewMove", "n0", "personal"], ["move", "n0", "personal", "tok"]]);
+  // The way back needs no question while access stays as it was.
+  assert.equal(p.notices[0].text, "Moved to “Personal”.");
+  await p.notices.pop().actions[0].onclick();
+  assert.deepEqual(p.homeCalls.splice(0), [["move", "n0", "nostreka", "back"]]);
+  assert.equal(p.notices.pop().text, "Move undone");
 
-  // Portal: when access changes, confirm with moveReviewLines; working rows and offline home are refused.
+  // A drag that showed who gains access is the whole decision. Undo says what it cannot take back.
+  const seen = makeHarness(true, { readers: ["Personal", "Work"], unavailable: ["Lease"], preview: "tok3" });
+  seen.api.recent();
+  const drag = seen.ctx.rowDrag = { mover: seen.api.rowMover(seen.rows[0]), looks: new Map() };
+  const hint = { textContent: "" };
+  seen.ctx.spaceTray = { querySelector: () => hint };
+  seen.ctx.spaceDropTarget = { dataset: { spaceDrop: "personal" } };
+  await seen.api.showDropReach(seen.rows[0], "personal", "Personal");
+  assert.equal(hint.textContent, "New access to the full history, including quotes: Work · The thread loses access to: Lease");
+  await seen.api.moveRowToSpace(seen.rows[0], "personal", drag);
+  assert.deepEqual([seen.confirms.length, seen.reported], [0, []]);
+  assert.deepEqual(seen.homeCalls.splice(0), [["previewMove", "n0", "personal"], ["move", "n0", "personal", "tok3"]]);
+  assert.match(seen.notices[0].text, /not what has already been read/);
+  // Access changed since the move, so the way back is a new decision.
+  seen.replies.refuse = preview => preview === "back";
+  seen.replies.preview = { readers: ["Late"], unavailable: [], preview: "tok4" };
+  await seen.notices[0].actions[0].onclick();
+  assert.deepEqual([seen.confirms.length, seen.confirms[0].title], [1, "Move to Nostreka?"]);
+  assert.deepEqual(seen.homeCalls.splice(0), [["move", "n0", "nostreka", "back"], ["previewMove", "n0", "nostreka"]]);
+
+  // The plan the drag showed no longer holds, and now someone else gains access.
+  const stale = makeHarness(true, { readers: ["Late"], unavailable: [], preview: "fresh" });
+  stale.api.recent();
+  stale.replies.refuse = preview => preview !== "fresh";
+  const plan = { readers: ["Work"], unavailable: [], preview: "old" };
+  await stale.api.moveRowToSpace(stale.rows[0], "personal", { mover: stale.api.rowMover(stale.rows[0]), looks: new Map([["personal", { plan, shown: true }]]) });
+  assert.deepEqual(stale.confirms.map(box => box.body), [["New access to the full history, including quotes: Late"]]);
+  await stale.confirms[0].fn();
+  assert.deepEqual(stale.homeCalls.at(-1), ["move", "n0", "personal", "fresh"]);
+
+  // Portal: a drop before the consequences show asks about them; working rows and offline home are refused.
   const pConfirm = makeHarness(true, { readers: ["Work"], unavailable: [], preview: "tok2" });
   pConfirm.api.recent();
   await pConfirm.api.moveRowToSpace(pConfirm.rows[0], "personal");
   assert.equal(pConfirm.confirms.length, 1);
   assert.equal(pConfirm.confirms[0].title, "Move to Personal?");
-  assert.deepEqual(pConfirm.confirms[0].body, ["Work will be able to find the full history, including quotes."]);
+  assert.deepEqual(pConfirm.confirms[0].body, ["New access to the full history, including quotes: Work"]);
   assert.deepEqual(pConfirm.homeCalls, [["previewMove", "n0", "personal"]]);
   await pConfirm.confirms[0].fn();
   assert.deepEqual(pConfirm.homeCalls, [["previewMove", "n0", "personal"], ["move", "n0", "personal", "tok2"]]);

@@ -307,7 +307,7 @@ async function runStdioMcp(env = process.env) {
       }),
       annotations: { readOnlyHint: false },
     },
-    args => callMcpTool("write_document", args),
+    args => callMcpTool("write_document", args.baseRevisionId === "null" ? { ...args, baseRevisionId: null } : args),
   );
   server.registerTool(
     "find_integration_tools",

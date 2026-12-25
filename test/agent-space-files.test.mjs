@@ -281,6 +281,15 @@ test("paired-host files CLI and widened MCP stream >50 MiB 1-hop to remote stora
     space: "Media", name: "docs/readme.md",
   }, "thread-personal");
   assert.equal(JSON.parse(readRemote.content[0].text).text, "Hello Demeter");
+  const createdStringNull = await callMcp(origin, desc.token, "write_document", {
+    space: "Media", name: "docs/created-via-string-null.md", text: "Created", baseRevisionId: "null",
+  }, "thread-personal");
+  assert.equal(createdStringNull.isError, undefined);
+  const duplicateStringNull = await callMcp(origin, desc.token, "write_document", {
+    space: "Media", name: "docs/created-via-string-null.md", text: "Again", baseRevisionId: "null",
+  }, "thread-personal");
+  assert.equal(duplicateStringNull.isError, true);
+  assert.match(duplicateStringNull.content[0].text, /already exists/i);
   const conflictRemote = await callMcp(origin, desc.token, "write_document", {
     space: "Media", name: "docs/readme.md", text: "Stale", baseRevisionId: "old-rev",
   }, "thread-personal");

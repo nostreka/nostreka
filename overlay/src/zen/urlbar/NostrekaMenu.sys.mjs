@@ -82,6 +82,10 @@ export function installMenu(win, setup) {
     find("appMenu-history-button").before(...commands.map(([, label, image, run]) => button(label, image, run)), separator());
   }
 
+  // These lead to Firefox's own support, feedback and tab overview. The Help panel copies its items from this menu.
+  for (const id of ["menu_openHelp", "feedbackPage", "helpSwitchDevice", "menu_openFirefoxView"])
+    doc.getElementById(id)?.setAttribute("hidden", "true");
+
   // Keep the shortcuts and enabled state of the native commands.
   const print = find("appMenu-print-button2");
   const zoom = find("appMenu-zoom-controls");

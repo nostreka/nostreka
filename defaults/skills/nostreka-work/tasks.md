@@ -57,9 +57,12 @@ ntsk --project <project> meta set <ref> nostreka.now --json-value \
   release is missing), `live`, `decide` (the person has to choose) or
   `accept` (ready for the person to try).
 - `text` says in one to three sentences what works, what does not and since
-  when. `next` says what comes next. For `decide` write one question with your
-  recommendation. For `accept` list every step only the person can do and what
-  should happen. Accepting closes the ticket, so a step missing here is lost.
+  when. `next` says what comes next.
+- For `decide` write one question with your recommendation. If the wish is old,
+  first remind the person when and what they asked for. Before you call it
+  outdated, check what does that job now.
+- For `accept` list every step only the person can do and what should happen.
+  Accepting closes the ticket, so a step missing here is lost.
 - The person reads this without opening anything else. Say what a finding or
   another ticket is about instead of giving only its reference.
 - A result from CI or an app store is a fact to wait for. A planned release

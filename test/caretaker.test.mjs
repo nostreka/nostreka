@@ -30,11 +30,11 @@ async function openSpace(t, titles) {
     kata, spaces: () => [space], projectsIn: () => [studio], changed() {}, now: () => clock.now, every: 1e9,
     readers: new Map([["host", { ready: true, environmentId: "host", client: { threads: { list: async () => [...threads.values()].map(row => ({ ...row.shell })) } } }]]),
     taskHost: () => { if (world.away) throw Object.assign(new Error("Away"), { status: 503 }); return "host"; },
-    async start(s, { text, commandId }) {
+    async start(s, { title, text, commandId }) {
       const id = "thread-" + commandId;
       if (!threads.has(id)) {
         threads.set(id, { shell: { id, updatedAt: new Date(clock.now).toISOString(), activeRunId: "run" }, result: { status: "working", runId: "run" } });
-        sent.push({ id, text });
+        sent.push({ id, title, text });
       }
       if (world.lose) throw Object.assign(new Error("Lost"), { status: 503 });
       return { ref: { source: "seszat", environmentId: "host", threadId: id }, messageId: "first" };
@@ -84,6 +84,7 @@ test("a watching caretaker starts only what the person put first", { timeout: 30
   assert.equal(sent.length, 0);
   await mode("care");
   assert.deepEqual(work(), [[refs[1]]]);
+  assert.equal(sent[0].title, "First");
   assert.match(sent[0].text, new RegExp(`studio#${refs[1]}: First`));
   await mode("act");
   assert.deepEqual(work().flat().sort(), [refs[0], refs[1]].sort());

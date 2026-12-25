@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import * as contracts from "../build/seszat/node_modules/@seszat/contracts/dist/index.js";
+import { SeszatHttpError } from "../build/seszat/node_modules/@seszat/sdk/dist/index.js";
 import { Schema } from "../build/seszat/node_modules/effect/dist/index.js";
 import { connections } from "../build/seszat/client/hosts.mjs";
 import { savedCopies } from "../build/seszat/client/saved.mjs";
@@ -34,7 +35,7 @@ const projection = Schema.decodeUnknownSync(contracts.OrchestrationV2ThreadProje
 
 // The remote computer. Like the engine, it accepts a command ID once and answers a repeat the same way.
 function computer() {
-  return { accepted: new Map(), inputs: [], lost: 0, refuse: undefined, rows: shell, projection,
+  return { accepted: new Map(), inputs: [], lost: 0, unread: 0, refuse: undefined, rows: shell, projection,
     client() {
       const forever = signal => new Promise(resolve => signal.aborted ? resolve() : signal.addEventListener("abort", resolve));
       const remote = this;
@@ -50,12 +51,15 @@ function computer() {
         },
         threads: {
           listArchived: async () => ({ threads: [] }),
-          getSnapshot: async () => ({ projection: remote.projection }),
+          async getSnapshot() {
+            if (remote.unread-- > 0) throw new SeszatHttpError({ requestUrl: "https://laptop.invalid", reason: "fetch", detail: "Failed" });
+            return { projection: remote.projection };
+          },
           get: async () => remote.projection,
           async send(_, sent) {
             if (remote.refuse) throw Object.assign(new Error(remote.refuse), { status: 409 });
             if (!remote.accepted.has(sent.commandId)) remote.accepted.set(sent.commandId, sent);
-            if (remote.lost-- > 0) throw Object.assign(new Error("Socket closed"), { status: 503 });
+            if (remote.lost-- > 0) throw new Error("All fibers interrupted without error");
           },
         },
       };
@@ -179,12 +183,16 @@ test("a message written offline leaves once, without its tab, across a restart a
   assert.deepEqual(first.views.get("view").waiting.map(row => row.text), ["Pack a coat"]);
   assert.equal(remote.accepted.size, 0);
 
-  // The first reply is lost with the connection.
-  remote.lost = 1;
+  // First the thread can't be read, then the reply is lost with the connection.
+  Object.assign(remote, { unread: 1, lost: 1 });
   const second = await browser(t, disk, remote);
+  second.connect();
+  await until(() => remote.unread === 0);
+  second.disconnect();
   second.connect();
   await until(() => remote.accepted.size === 1);
   second.disconnect();
+  assert.ok(!second.events.some(e => e.type === "view"));
   const [sent] = remote.accepted.values();
   assert.equal(sent.text, "Pack a coat");
   await until(() => JSON.parse([...disk].find(([key]) => key.startsWith("outbox/"))[1]).tried);

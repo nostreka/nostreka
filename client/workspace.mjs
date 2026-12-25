@@ -4,7 +4,7 @@ import { aborted } from "node:util";
 import { open as openFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { managedCapabilityDenial, PROVIDER_SEND_TURN_MAX_FILE_BYTES, RuntimeMode, WS_METHODS } from "@seszat/contracts";
-import { isEnvironmentAuthorizationError, isRpcClientError, isSeszatConnectionError } from "@seszat/sdk";
+import { isEnvironmentAuthorizationError, isRpcClientError, isSeszatConnectionError, isSeszatHttpError } from "@seszat/sdk";
 import { readHosts, storageRoute, reconcileHandoffs } from "../shared/transport.mjs";
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, refreshModelRoutingPreview, routingPreviewKey, send } from "../shared/seszat.mjs";
 import { findFile, forkableRuns, rewindTargets, readAsset, readAttachment, outgoing, pendingRequests, replySelection, validPoint } from "./transcript.mjs";
@@ -39,9 +39,9 @@ const isDocument = page => page?.recordKind === "page" || page?.recordKind === "
 const threadKey = ({ environmentId, threadId }) => JSON.stringify([environmentId, threadId]);
 const reactions = new Set(["👍", "👎", "❤️", "👀", "🤔", "😂"]);
 const same = (left, right) => left?.threadId === right?.threadId && left?.environmentId === right?.environmentId;
-// The connection failed, not the message.
-const lostConnection = error => isRpcClientError(error) || isSeszatConnectionError(error) || error.message === "fetch failed" ||
-  [408, 429, 502, 503, 504].includes(error.status);
+// Only an answer refuses a message. A broken connection reports itself in many ways, so every other failure counts as one.
+const refuses = error => error.status ? error.status >= 400 && error.status < 500 && ![408, 410, 429].includes(error.status) :
+  !!error._tag && ![isRpcClientError, isSeszatConnectionError, isSeszatHttpError].some(check => check(error));
 const contactKept = 50, patience = 5000, waitingFiles = 40 * 1024 * 1024;
 const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -1968,7 +1968,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     // Once the message left, an error alone does not say whether it arrived. Only a refusal does, or the host.
     async function settle(error) {
       if (!posted || !native || retry || error.name === "AbortError") throw error;
-      if (message && lostConnection(error)) {
+      if (message && !refuses(error)) {
         pending.unconfirmed = true;
         throw error;
       }
@@ -2063,7 +2063,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       scheduleRefresh();
     } catch (error) {
       // The message is written, so a lost connection only delays it. Under its own IDs it can't arrive twice.
-      if (message && active(v) && error.name !== "AbortError" && (posted ? pending.unconfirmed : lostConnection(error))) {
+      if (message && active(v) && error.name !== "AbortError" && (posted ? pending.unconfirmed : !refuses(error))) {
         // An attempt that has not left yet must not leave beside the waiting one.
         if (!posted) controller.abort();
         return await keepWaiting(v, message, { id: pending.commandId, messageId: pending.messageId, tried: posted });
@@ -2164,8 +2164,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   }
   async function leave(key) {
     const previous = leaving.get(key);
-    if (previous?.entry) { previous.again = true; return; }
-    const going = { delay: previous?.delay ?? 2000 };
+    if (previous?.entry) return void Object.assign(previous, { again: true, failures: 0 });
+    const going = { failures: previous?.failures ?? 0 };
     leaving.set(key, going);
     let lost = false;
     for (let entry; !lost && (entry = waitingIn(key)[0]) && !entry.stopped;) {
@@ -2187,10 +2187,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         if (tet) scheduleRefresh();
       } catch (error) {
         if (!waiting.has(entry.id) || entry.stopped) continue;
-        const refused = error.status ? error.status < 500 && !lostConnection(error) : !lostConnection(error) && !signal.aborted &&
-          (tet || hosts.get(entry.environmentId)?.ready);
-        if (refused) {
-          Object.assign(entry, { stopped: true, error: error.status ? error.message : "The message wasn’t sent. Send it again." });
+        // A reconnection starts counting anew, so this many failures say that the connection isn't the reason.
+        if (refuses(error) || ++going.failures > 5) {
+          Object.assign(entry, { stopped: true, error: error.status && !error._tag ? error.message : "The message wasn’t sent. Send it again." });
           void saved.saveMessage(entry).catch(() => {});
           showWaiting(entry);
         } else lost = !going.again;
@@ -2199,17 +2198,17 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     going.entry = undefined;
     if (!lost) return leaving.delete(key);
     // Reconnecting starts the next attempt at once. This one is for a connection that stays up and still fails.
-    going.timer = setTimeout(() => void leave(key), going.delay).unref();
-    going.delay = Math.min(30_000, going.delay * 2);
+    going.timer = setTimeout(() => void leave(key), 1000 * 2 ** going.failures).unref();
   }
-  async function waitingUploads({ files, spaceId }, stream) {
+  async function waitingUploads({ files, spaceId }) {
     const uploads = [];
-    for (const entry of files) uploads.push(entry.ref ? await file({ ref: entry.ref, spaceId }) : await pickedFile(entry, stream));
+    for (const entry of files) uploads.push(entry.ref ? await file({ ref: entry.ref, spaceId }) :
+      await pickedFile(entry).catch(error => fail(error.status ?? 409, error.status ? error.message : "This attachment is unavailable.")));
     return uploads;
   }
   async function sendToTet(entry, posting, signal) {
     const { id, spaceId, text, quote, reply, source, preview } = entry;
-    const files = await waitingUploads(entry, false);
+    const files = await waitingUploads(entry);
     posting();
     await library("sendTet", spaceId, { text, quote, reply, source, preview, files, commandId: id }, signal);
   }
@@ -2230,7 +2229,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       workspace: { runtimeMode: thread.runtimeMode } } }, false, choice);
     if (chosen && !chosen.view.currentModel?.available) fail(409, "Choose an available model before sending.");
     const body = compose(entry.text, selections(entry), spaceId, entry.excludePersonalGuidance);
-    body.attachments = await outgoing(await waitingUploads(entry, true), host, signal);
+    body.attachments = await outgoing(await waitingUploads(entry), host, signal);
     await send(host, liveRef(environmentId, threadId), body, { commandId: entry.id, messageId: entry.messageId,
       modelSelection: chosen?.selection, freshContext: entry.freshContext, signal, posting });
   }

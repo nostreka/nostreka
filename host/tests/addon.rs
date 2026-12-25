@@ -1042,7 +1042,7 @@ fn streaming_log_pump_bounds_disk_usage_while_running() {
     write_executable(
         &addon_dir.join("run.sh"),
         format!(
-            "#!/bin/sh\ni=0\nwhile [ $i -lt 80 ]; do\n  echo '0123456789abcdef0123456789abcdef0123456789abcdef'\n  i=$((i+1))\ndone\ntouch {:?}\nexec sleep 60\n",
+            "#!/bin/sh\ni=0\nwhile [ $i -lt 80 ]; do\n  echo '0123456789abcdef0123456789abcdef0123456789abcdef'\n  i=$((i+1))\ndone\necho 'END_OF_SPAM'\ntouch {:?}\nexec sleep 60\n",
             done.to_string_lossy()
         ),
     );
@@ -1064,12 +1064,19 @@ fn streaming_log_pump_bounds_disk_usage_while_running() {
     sup.tick();
     assert!(wait_for(Duration::from_secs(5), || done.exists()));
 
-    // The pump runs on its own thread, which a busy machine may start late.
+    // Wait until the pump thread drains the final marker so it is no longer
+    // rotating spammer.log while we inspect its metadata.
     let log = home.join("addons/logs/spammer.log");
     let rotated = home.join("addons/logs/spammer.log.1");
-    assert!(wait_for(Duration::from_secs(5), || log.is_file()
-        && rotated.is_file()));
-    thread::sleep(Duration::from_millis(150));
+    assert!(wait_for(Duration::from_secs(5), || {
+        let Ok(prev) = fs::read_to_string(&rotated) else {
+            return false;
+        };
+        let Ok(curr) = fs::read_to_string(&log) else {
+            return false;
+        };
+        format!("{prev}{curr}").contains("END_OF_SPAM\n")
+    }));
     assert!(fs::metadata(&log).unwrap().len() <= limit);
     assert!(fs::metadata(&rotated).unwrap().len() <= limit);
 

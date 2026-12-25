@@ -87,17 +87,17 @@ class SidebarSync {
     return new Set([...active, ...choices].map(homeOperator).filter(Boolean)).size <= 1;
   }
   get tetRouteId() { return this.#local?.tetRouteId; }
-  get pendingSidebar() { return !!this.#local?.joinPending && this.sidebar; }
+  // Reading the shared data and merging tabs into it are separate choices.
+  get tabs() { return this.sidebar && !this.#local.joinPending; }
+  get paused() { return !!this.#local?.paused; }
   get protectedSidebar() { return hasProtectedSidebar(); }
-  get canJoinSidebar() {
-    return this.connected && this.canShare && !this.sidebar && !!this.fleet?.syncAvailable;
-  }
   get canShare() {
     if (this.protectedSidebar) return false;
     if (usingConnect) return !!this.#local?.verified;
-    return !managed || (this.sidebar && !this.pendingSidebar);
+    return !managed || (this.sidebar && this.revision > 0);
   }
-  get sharing() { return this.sidebar && this.canShare && !this.pendingSidebar && !this.#local.paused; }
+  get chosen() { return this.tabs || collections.some(name => this.choice(name).enabled); }
+  get sharing() { return this.sidebar && this.canShare && !this.paused && this.chosen; }
   get hasHomePin() { return usingConnect && !!this.#local?.verified?.tet; }
   get fleet() { return this.#client?.unlocked ? this.#fleet : null; }
   tetEditor(homeEnvironmentId, spaceId) {
@@ -132,15 +132,18 @@ class SidebarSync {
 
   access(name, id = this.#client?.id) {
     const field = this.#latest?.state[name];
-    const grant = field?.keys?.[id]?.grant;
-    const local = this.#local?.places?.[name];
     return {
-      granted: !!grant,
-      // Before the first read the saved choice stands.
-      enabled: !!local && !local.paused && id === this.#client?.id && (!this.#latest || grant === local.grant),
-      canGrant: this.sharing && !!this.#latest && this.canApprove &&
+      granted: !!field?.keys?.[id]?.grant,
+      canGrant: this.sidebar && !!this.#latest && this.canApprove &&
         (!field ? id === this.#client.id : !!field.keys?.[this.#client.credentials().owner]),
     };
+  }
+
+  // What this computer syncs. `saved` choices can be turned back on without Connect or the passphrase.
+  choice(name) {
+    if (name === "tabs") return { enabled: this.tabs, saved: this.sidebar && Object.keys(this.#local.items).length > 0 };
+    const local = this.sidebar && this.#local.places?.[name];
+    return { enabled: !!local && !local.paused, saved: !!local };
   }
 
   get connected() { return !!this.#local?.active; }
@@ -165,7 +168,7 @@ class SidebarSync {
     // The owner's key in the vault is not a computer.
     const { owner } = this.#client?.credentials() ?? {};
     const active = this.#roster.filter(d => !d.pending && !(d.vaulted && d.id === owner && d.id !== this.#client.id));
-    const canRotate = !this.protectedSidebar && this.#roster.filter(d => !d.pending && d.sidebar).length > 1;
+    const canRotate = this.#roster.filter(d => !d.pending && d.sidebar).length > 1;
     return active.map(({ id, name, kind, sidebar, manager, operator, blocked, services, approvedBy, online, session, lastUsed }) => ({
       id,
       name: unlocked ? name : id.slice(0, 12),
@@ -209,7 +212,7 @@ class SidebarSync {
       this.#status(this.status);
       return;
     }
-    if (this.sharing) this.changed();
+    if (this.sharing && this.tabs) this.changed();
   };
 
   #networkChanged = () => {
@@ -247,7 +250,7 @@ class SidebarSync {
     if (active && this.sharing) {
       if (this.#stopPlaces) return;
       this.#stopPlaces = observePlaces(name => {
-        if (this.#applyingPlaces === name || !this.access(name).enabled) return;
+        if (this.#applyingPlaces === name || !this.choice(name).enabled) return;
         this.#changes.add(name);
         this.#dirty = true;
         this.changed();
@@ -391,28 +394,55 @@ class SidebarSync {
     });
   }
 
-  start(sidebar) {
+  start() {
     return this.#run(async () => {
-      if (sidebar && !this.canShare) throw new Error("Verify the account before sharing.");
-      if (sidebar && this.sidebar) {
+      if (this.connected) throw new Error("Already connected");
+      await this.#activate(await this.#client.start());
+    });
+  }
+
+  // Opens the shared data on this computer, or creates it empty for the first one.
+  // Nothing from this computer is added here.
+  async #join() {
+    if (this.sidebar) return;
+    if (!this.canShare || !this.fleet) throw new Error("Check host assignments and Fleet first.");
+    checkSidebar();
+    this.#local.joinPending = true;
+    await this.#activate(await (this.fleet.syncAvailable
+      ? this.#client.allowFleet({ recipient: this.fleet.recipient, sidebar: true }) : this.#client.startSidebar({})));
+  }
+
+  // Turning something off is a local choice, and so is turning it back on.
+  // Both work while sync is paused, Fleet is locked or Connect is out of reach.
+  choose(name, enabled) {
+    return this.#change(async () => {
+      if (!this.connected || !["tabs", ...collections].includes(name)) throw new Error("Choose what to sync.");
+      if (enabled) await this.#join();
+      const place = this.#local.places?.[name];
+      if (name === "tabs") {
+        this.#local.joinPending = !enabled;
+        this.#deferredThreads = [];
+      } else if (place) place.paused = !enabled;
+      else if (enabled) await this.#openPlaces(name);
+      if (enabled) {
         this.#working = false;
-        this.#local.joinPending = false;
-        this.#local.paused = false;
-        this.#observe();
-        this.#changes = new Set(collections);
-        await this.#save();
-        this.changed();
-        return;
+        this.#changes.add(name);
       }
-      if (this.connected && (!sidebar || !this.canApprove || this.sidebar)) throw new Error("Already connected");
-      const items = sidebar ? await collect() : null;
-      const result = await (items ? this.#client.startSidebar(items) : this.#client.start());
-      if (items) {
-        this.#local.items = items;
-        this.#local.joinPending = false;
-        this.#local.sidebar = true;
-      }
-      await this.#activate(result);
+      await this.#save();
+      this.#status(this.status);
+      this.changed();
+    });
+  }
+
+  resume() {
+    return this.#run(async () => {
+      if (!this.sidebar || !this.canShare) throw new Error("Verify the account before sharing.");
+      this.#working = false;
+      this.#local.paused = false;
+      this.#observe();
+      this.#changes = new Set(collections);
+      await this.#save();
+      this.changed();
     });
   }
 
@@ -793,7 +823,7 @@ class SidebarSync {
   }
 
   async #editCollection(name, id, enabled) {
-    if (!this.sharing || !this.canApprove || !collections.includes(name)) throw new Error("Cannot change sharing.");
+    if (!this.sidebar || !this.canApprove || !collections.includes(name)) throw new Error("Cannot change sharing.");
     const device = this.#reader(id);
     // A manager is trusted to issue new collection keys. Revoke that trust
     // together with its sidebar key, never by dropping just one envelope.
@@ -817,29 +847,20 @@ class SidebarSync {
     });
   }
 
-  enableCollection(name, enabled) {
-    return this.#run(async () => {
-      if (!this.sharing || !collections.includes(name)) throw new Error("Share the sidebar first.");
-      const places = this.#local.places ??= {};
-      if (!enabled) {
-        if (places[name]) places[name].paused = true;
-      } else {
-        const access = this.access(name);
-        if (!access.granted) {
-          if (!access.canGrant) throw new Error("Ask for access.");
-          await this.#editCollection(name, this.#client.id, true);
-        }
-        const field = this.#latest.state[name];
-        const grant = field.keys[this.#client.id].grant;
-        const { binding, epoch } = await this.#open(name, field);
-        const base = places[name]?.grant === grant ? places[name].base : {};
-        places[name] = { grant, base, binding, epoch, generation: field.generation, iv: field.iv,
-          sender: field.keys[this.#client.id].sender, readers: Object.keys(field.keys).sort() };
-        this.#changes.add(name);
-      }
-      await this.#save();
-      this.changed();
-    });
+  async #openPlaces(name) {
+    // Another computer may have given access since the last read.
+    const update = await this.#client.read(this.#latest?.revision ?? 0);
+    if (update) this.#latest = this.#checkUpdate(update);
+    const access = this.access(name);
+    if (!access.granted) {
+      if (!access.canGrant) throw new Error("Ask for access.");
+      await this.#editCollection(name, this.#client.id, true);
+    }
+    const field = this.#latest.state[name];
+    const { grant, sender } = field.keys[this.#client.id];
+    const { binding, epoch } = await this.#open(name, field);
+    this.#local.places = { ...this.#local.places, [name]: { grant, base: {}, binding, epoch,
+      generation: field.generation, iv: field.iv, sender, readers: Object.keys(field.keys).sort() } };
   }
 
   async #setupClient() {
@@ -1111,10 +1132,6 @@ class SidebarSync {
     return this.#run(async () => {
       if (selection.manage && !this.#client.canManageProviders) {
         throw new Error("Unlock Fleet to manage providers.");
-      }
-      if (selection.sidebar) checkSidebar();
-      if (this.connected && selection.sidebar && !this.canJoinSidebar) {
-        throw new Error("Check host assignments and sidebar access first.");
       }
       const result = await this.#client.allowFleet(selection);
       await this.#activate(result);
@@ -1553,8 +1570,8 @@ class SidebarSync {
     }
     const { state } = update;
     if (state.version !== undefined && state.version !== 1) throw Object.assign(new Error("Update Nostreka to sync."), { status: 426 });
-    // Operators may create an empty encrypted group before its first browser joins.
-    if (Object.keys(state.items).length || this.#local.revision) state.items = checkedItems(state.items);
+    // The shared data has no tabs until the first computer adds its own.
+    if (Object.keys(state.items).length || Object.keys(this.#local.items).length) state.items = checkedItems(state.items);
     return update;
   }
 
@@ -1616,16 +1633,19 @@ class SidebarSync {
     if (this.#stopping || !this.sharing || (wait && !update)) return;
     if (update) this.#latest = this.#checkUpdate(update);
     const { state, revision } = this.#latest;
-    this.#collecting = true;
-    let current;
-    try {
-      current = await collect();
-    } finally {
-      this.#collecting = false;
+    const { tabs } = this;
+    let current, fresh, items = state.items;
+    if (tabs) {
+      this.#collecting = true;
+      try {
+        current = await collect();
+      } finally {
+        this.#collecting = false;
+      }
+      // Only a computer that joins has no base.
+      fresh = !Object.keys(this.#local.items).length && !!state.items.layout && isEmpty(current);
+      items = merge(this.#local.items, fresh ? {} : current, state.items);
     }
-    // Only a computer that joins has no base. The one that starts sharing already has its own items here.
-    const fresh = this.#local.revision === 0 && !Object.keys(this.#local.items).length && !!state.items.layout && isEmpty(current);
-    const items = merge(this.#local.items, fresh ? {} : current, state.items);
     const next = { ...state, version: 1, items };
     const places = { ...this.#local.places };
     const changes = await this.#mergePlaces(state, next, places);
@@ -1636,19 +1656,23 @@ class SidebarSync {
     if (this.#stopping) return;
     this.#collecting = true;
     try {
-      const live = await collect();
-      if (!same(live, current)) {
-        this.#local.items = current;
-        this.#dirty = true;
-        for (const name of collections) this.#changes.add(name);
-        return;
+      let baseline = this.#local.items;
+      if (tabs) {
+        const live = await collect();
+        if (!same(live, current)) {
+          this.#local.items = current;
+          this.#dirty = true;
+          for (const name of collections) this.#changes.add(name);
+          return;
+        }
+        this.#deferredThreads = [];
+        baseline = await apply(items, current, fresh, this.#deferredThreads);
       }
-      this.#deferredThreads = [];
-      const baseline = await apply(items, current, fresh, this.#deferredThreads);
       for (const change of changes) await change();
-      const synced = { ...this.#local.synced, tabs: Date.now() };
+      const now = Date.now();
+      const synced = { ...this.#local.synced, ...(tabs && { tabs: now }) };
       for (const name of collections) {
-        if (places[name] && !places[name].paused && !this.#changes.has(name) && !this.#local.handingOver) synced[name] = synced.tabs;
+        if (places[name] && !places[name].paused && !this.#changes.has(name) && !this.#local.handingOver) synced[name] = now;
       }
       const local = { ...this.#local, items: baseline, revision: this.#latest.revision, places, synced };
       if (local.revision !== this.#local.revision || !same(baseline, this.#local.items) ||

@@ -206,7 +206,7 @@ export function hasProtectedSidebar() {
 }
 
 export function checkSidebar() {
-  if (hasProtectedSidebar()) throw Object.assign(new Error("Sync paused for a protected space."), { status: 423 });
+  if (hasProtectedSidebar()) throw Object.assign(new Error("Sync paused for a protected tab set."), { status: 423 });
 }
 
 export async function collect() {

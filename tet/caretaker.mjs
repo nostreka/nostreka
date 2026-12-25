@@ -85,6 +85,8 @@ Before you end your turn, every task here is closed, paused at the person's word
 Write everything on the tasks in the language the person talks to their agents in, in plain words. Their rules and earlier threads show it. Older tasks may be in another one. If the person writes in this thread, follow them.`;
 }
 
+// The person finds the thread in their list by the name of the task.
+const threadTitle = ([task, ...more]) => task.title.slice(0, 100) + (more.length ? ` +${more.length}` : "");
 const again = (tasks, failed) => (failed ? "Your last turn failed" : "You ended your turn") + " and this is not settled yet: " +
   tasks.map(task => `${task.name}#${task.ref}`).join(", ") + ". Continue from where you stopped until each task is closed or its `nostreka.now` says " +
   "`decide`, `accept`, `release` or `waiting`. If you cannot go on, ask the person with `decide`.";
@@ -125,7 +127,7 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
         job.sent.push(job.message.id);
         job.message = undefined;
       } else {
-        const { ref, messageId } = await start(job.spaceId, { environmentId: job.environmentId, text: job.text, commandId: job.id }, signal);
+        const { ref, messageId } = await start(job.spaceId, { environmentId: job.environmentId, title: threadTitle(job.tasks), text: job.text, commandId: job.id }, signal);
         Object.assign(job, { ref, messageId, sent: [messageId], text: undefined });
       }
       job.refused = undefined;

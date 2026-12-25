@@ -489,8 +489,8 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
   caretaker = assistant.kata && createCaretaker(db, {
     kata: assistant.kata, readers, projectsIn, changed, result: (s, job, signal) => assistant.jobResult(s, job, signal, { inputsOnly: true }), taskHost: () => work.taskHost(), now: config.now,
     spaces: () => granted(home) ? lib.spaces().filter(row => !row.archived && !row.kataProject) : [],
-    start: (s, { environmentId, text, commandId }, signal) =>
-      call("startWork", s, { targetEnvironmentId: environmentId, text, files: [], commandId }, signal),
+    start: (s, { environmentId, title, text, commandId }, signal) =>
+      call("startWork", s, { targetEnvironmentId: environmentId, title, text, files: [], commandId }, signal),
     write: (s, p, signal) => control(s, "write", p, signal),
   });
 
@@ -1365,7 +1365,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         p.onReserved?.(reserved.ref);
         const result = await work.call(p.targetEnvironmentId, "start", {
           space: s, text: p.text, files: p.files, commandId: p.commandId, requireResult: p.requireResult === true,
-          ...(p.consultation && { consultation: true }),
+          ...(p.consultation && { consultation: true }), ...(p.title && { title: p.title }),
         });
         if (result.ref.threadId !== reserved.ref.threadId || result.messageId !== reserved.messageId) fail(409, "Work changed.");
         return modified(result);

@@ -501,14 +501,15 @@ test("channels wait out a silent connection and move to the first one that answe
   const say = (socket, message) => socket.onmessage({ data: JSON.stringify(message) });
   const of = path => sockets.filter(s => s.url.endsWith(path));
   const ready = { type: "ready", wire: 2, leaseMs: 15000, maxFrame: 65536, resumeMs: 180_000 };
-  const states = [], lost = [];
+  const states = [], lost = [], hints = [];
   const attaching = attachControl("https://example.org", { wire: 2, ticket: random(), relay: "wss://example.org/v2/relay" },
-    { onwaiting: value => states.push(value), onlost: code => lost.push(code) });
+    { onwaiting: value => states.push(value), onlost: code => lost.push(code), onhint: id => hints.push(id) });
   await settle();
   say(sockets[0], { ...ready, resume: "secret", relayTicket: "early" });
   const control = await attaching;
   t.after(() => control.close());
   const grant = { id: random(), host: random(), device: random(), service: "host", secret: random() };
+  control.subscribe([grant.id]);
   let opened;
   const channel = control.open({ ...grant, side: "device", origin: "https://example.org", token: random() },
     { Peer: null, onopen: () => { opened = true; } });
@@ -554,6 +555,8 @@ test("channels wait out a silent connection and move to the first one that answe
   relay.onmessage({ data: '{"type":"ready"}' });
   say(two, { ...ready, channels: [1] });
   assert.deepEqual([sockets[0].closed, one.closed, states.at(-1)], [4001, 4001, false]);
+  // A hint sent during the gap is lost, so the subscriber looks for itself.
+  assert.deepEqual(hints, [grant.id]);
   say(two, { type: "relayed", channel: 1 });
   host.relayed(true);
   for (const frame of [...first.sent, ...relay.sent]) if (frame instanceof Uint8Array) host.receive(new Uint8Array(frame));

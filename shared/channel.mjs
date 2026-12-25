@@ -330,6 +330,7 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
   }
 
   link.live = live;
+  link.opened = () => ready;
   link.unanswered = () => lanes.some(lane => lane.window.size);
   link.receive = receive;
   link.connected = nonce => {

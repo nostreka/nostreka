@@ -64,7 +64,7 @@ function streamCodec() {
 // acknowledged. Over a long link that is one part per round trip, so the host
 // acknowledges as soon as the channel's window has taken it.
 const streamPart = /^\u001e?\{"_tag":"Chunk","requestId":("[^"]{1,64}")/;
-const streamAck = /^\{"_tag":"Ack",/;
+const streamAck = /^\{"_tag":"Ack","requestId":("[^"]{1,64}")/;
 const socketPing = '{"_tag":"Ping"}', socketPong = '{"_tag":"Pong"}';
 const ticketPath = /^\/api\/auth\/websocket-ticket(\/rpc)?$/;
 const jsonPath = /^\/api\/(projects\/mutate|pull-requests\/diff)$/;
@@ -760,7 +760,7 @@ export async function remote(channel) {
         if (socket.readyState !== 1) throw new DOMException("The socket is not open.", "InvalidStateError");
         if (typeof data !== "string") throw new TypeError("Only text frames are relayed.");
         if (streams === 1) {
-          if (streamAck.test(data)) return;
+          if (paced.has(streamAck.exec(data)?.[1])) return;
           // The channel itself finds out when its peer is gone. A pause must not end the socket.
           if (data === socketPing) {
             return void queueMicrotask(() => {
@@ -792,6 +792,8 @@ export async function remote(channel) {
       return socket;
     }
     const codec = streams === 1 && streamCodec();
+    // Requests whose parts the host acknowledges itself.
+    const paced = new Set();
     function opened() {
       if (socket.readyState !== 0) return;
       socket.readyState = 1;
@@ -805,6 +807,8 @@ export async function remote(channel) {
       } else if (codec && typeof message.messageDeflate === "string" && socket.readyState === 1) {
         let data;
         try { data = codec.unpack(message.messageDeflate); } catch { return end(1006, ""); }
+        const request = streamPart.exec(data)?.[1];
+        if (request) paced.add(request);
         socket.dispatchEvent(new MessageEvent("message", { data }));
       } else if ((typeof message.message === "string" || typeof message.messageGzip === "string") && socket.readyState === 1) {
         let data;

@@ -162,7 +162,11 @@ export async function attachControl(origin, info, {
     settle();
     sequence = failures = 0;
     const kept = new Set(v.channels);
-    for (const link of [...channels.values()]) if (!kept.delete(link.id)) stop(link, 4000, "offline", undefined, false);
+    for (const link of [...channels.values()]) {
+      const known = kept.delete(link.id);
+      // The peers' greetings can be lost with the old socket, and nobody repeats them.
+      if (!known || !link.opened()) stop(link, 4000, "offline", undefined, known);
+    }
     for (const key of kept) send({ type: "close", channel: key });
     for (const link of pending.values()) send(link.hello);
     if (subscribed) send(subscribed);
@@ -173,6 +177,8 @@ export async function attachControl(origin, info, {
       version = v.version;
       onchange?.(control);
     }
+    // Hints sent meanwhile are gone. Ask every service that could have sent one.
+    for (const id of subscribed?.ids ?? []) onhint?.(id, control);
   }
 
   // Connect echoes an empty lease. Traffic on either socket also proves the path is alive.

@@ -216,9 +216,7 @@ class SidebarSync {
     observe: (_subject, _topic, data) => {
       if (data === "down" || data === "unknown") return;
       if (!managed) broker("networkChanged").catch(() => {});
-      if (this.#attached) return;
-      Services.obs.notifyObservers(null, "net:prune-all-connections");
-      this.#networkChanged();
+      if (!this.#attached) this.#networkChanged();
     },
   };
 
@@ -1461,9 +1459,11 @@ class SidebarSync {
         this.#dirty = true;
         if (error.name === "AbortError" || error instanceof TypeError || error.status >= 500 || error.status === 408) {
           delay = this.#soon;
-          this.#failures++;
-          // A new attempt must not reuse the connection this one waited on.
-          Services.obs.notifyObservers(null, "net:prune-all-connections");
+          // The next attempt must not reuse a connection that died silently. This also
+          // makes other sites reconnect, so do it once per outage.
+          if (!this.#failures++ && error.name === "AbortError") {
+            Services.obs.notifyObservers(null, "net:prune-all-connections");
+          }
         } else {
           const backoff = Math.min(300000, 5000 * 2 ** this.#failures++);
           delay = backoff * (0.8 + Math.random() * 0.4);
@@ -1471,6 +1471,7 @@ class SidebarSync {
       }
     } finally {
       this.#watch = null;
+      this.#ticket = null;
     }
     this.#schedule(delay || (this.#dirty ? 350 : 0));
   }

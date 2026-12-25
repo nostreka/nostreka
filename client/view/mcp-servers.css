@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 .mcp-servers { margin-top: 12px; }
 .mcp-servers > .row { margin-top: 20px; }
+.mcp-servers > .role-switch { margin: 12px 0 4px; }
+.mcp-servers .mcp-problem small { flex: 1 1 260px; margin: 0; font-size: 13px; color: var(--sub); }
 .mcp-servers form { margin: 14px 0; }
 .mcp-servers form > .row, .mcp-servers form > .actions { margin-top: 16px; }
 .mcp-servers form h3 { font-size: 14px; }

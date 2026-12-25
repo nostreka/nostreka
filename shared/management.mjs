@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import * as Schema from "effect/Schema";
 import {
   AcpRegistryAcceptUrlAuthInput, AcpRegistryPrepareInput, AcpRegistrySearchInput,
+  McpGatewayServerInput, McpGatewaySignInCompleteInput,
   ProviderConsumeResetCreditInput, ProviderInstallCancelInput, ProviderMcpSignInCompleteInput,
   ProviderMcpSignInStartInput, ProviderSetupInput, ProviderUsageAccess, ServerProviderUpdateInput,
   CloudSpeechApiKey, CloudSpeechProvider, PeerLinkRequestAnswerInput, ServerSettingsPatch, SpeechLanguage, UsageSummaryInput, globalIdleCompaction,
@@ -10,7 +11,8 @@ import {
 import { localModel } from "./dictation.mjs";
 
 const settingsKeys = ["defaultRuntimeMode", "autoResumeLimitedThreads", "idleCompaction",
-  "promptSuggestionsEnabled", "storageCleanup", "autoUpdateProviders", "usageLimitSources", "mcpServers"];
+  "promptSuggestionsEnabled", "storageCleanup", "autoUpdateProviders", "usageLimitSources", "mcpServers",
+  "mcpGatewayEnabled"];
 const retention = ["worktreeAfterDays", "browserArtifactsAfterDays", "logsAfterDays"];
 const pick = (object, keys) => Object.fromEntries(keys.map(key => [key, object[key]]));
 const entries = (object, map) => Object.fromEntries(Object.entries(object).map(([id, value]) => [id, map(value)]));
@@ -33,6 +35,11 @@ const instance = ProviderSetupInput.fields;
 // McpStartupMessageInput in the engine's contracts, which a host pinned to an older engine doesn't have.
 const mcpFailure = Schema.Struct({ ...instance, name: Schema.String.check(Schema.isMaxLength(1024)),
   definedBy: Schema.Literals(["agent", "settings", "project"]), projectId: Schema.NullOr(name) });
+const gatewayServer = Schema.Struct({ server: McpGatewayServerInput.fields.server });
+const gatewayComplete = Schema.Struct({
+  server: McpGatewaySignInCompleteInput.fields.server,
+  callbackUrl: McpGatewaySignInCompleteInput.fields.callbackUrl,
+});
 
 // The engine already redacts secrets. Project again here so inline values, secret
 // references and later additions to the settings schema cannot reach the device.
@@ -196,6 +203,17 @@ export function hostManagement(client, rpc, signal, providerRow, { voice, answer
     }] }),
     getHostSettings: [empty, async () => settingsView(await rpc("server.getSettings", {}), managed)],
     setHostSettings: [settingsSchema, async patch => {
+      // Removing a server or changing its address via settings leaves its gateway token behind;
+      // sign out first while the saved config still names the old address, keeping project-shared grants.
+      if (patch.mcpServers && Object.keys(patch.mcpServers).length) {
+        const { mcpServers = {} } = await rpc("server.getSettings", {});
+        for (const [id, next] of Object.entries(patch.mcpServers)) {
+          const prev = Object.hasOwn(mcpServers, id) ? mcpServers[id]?.transport : undefined;
+          if (prev?.type === "http" && (next === null || next.transport?.type !== "http" || next.transport.url !== prev.url)) {
+            await rpc("mcpGateway.signOut", { server: id, removingFrom: null });
+          }
+        }
+      }
       await rpc("server.updateSettings", { patch });
       return true;
     }],
@@ -249,6 +267,10 @@ export function hostManagement(client, rpc, signal, providerRow, { voice, answer
     "provider.mcpSignIn.complete": [ProviderMcpSignInCompleteInput],
     // The agent's own words, which can hold a secret. The engine gives them to the owner alone.
     "provider.mcpStartupMessage": [mcpFailure],
+    "mcpGateway.servers": [empty],
+    "mcpGateway.signIn.start": [gatewayServer],
+    "mcpGateway.signIn.complete": [gatewayComplete],
+    "mcpGateway.signOut": [gatewayServer],
     "server.getStorageCleanupReport": [empty, () => snapshot(client, signal, "server.getStorageCleanupReport", {})],
     "server.getDatabaseStorage": [empty, () => snapshot(client, signal, "server.getDatabaseStorage", {})],
     // The automatic usage scan and the agent preview each have their own reader.

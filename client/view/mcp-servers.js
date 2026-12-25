@@ -154,28 +154,115 @@ export function problemText({ provider, signIn, signInExpired, definedBy, reason
     t("Check its configuration on the selected computer.", "Sprawdź jego konfigurację na wybranym komputerze.")].filter(Boolean).join(" ");
 }
 
+const GATEWAY_METHODS = ["mcpGateway.servers", "mcpGateway.signIn.start", "mcpGateway.signIn.complete", "mcpGateway.signOut"];
+
+const gatewayCopy = {
+  signedIn: () => t("Signed in for every agent.", "Zalogowano dla wszystkich agentów."),
+  serverOff: () => t("Signed in, but this server is off.", "Zalogowano, ale ten serwer jest wyłączony."),
+  sharingOff: () => t("Signed in, but shared sign-in is off.", "Zalogowano, ale wspólne logowanie jest wyłączone."),
+  signedOut: () => t("No shared sign-in yet.", "Brak wspólnego logowania."),
+  turnOn: () => t("Turn this server on to sign in.", "Włącz ten serwer, żeby się zalogować."),
+  runsLocally: () => t("This server starts with a command, so it can’t use shared sign-in.",
+    "Ten serwer uruchamia polecenie, więc nie może korzystać ze wspólnego logowania."),
+  insecureAddress: () => t("Shared sign-in needs an https:// address.", "Wspólne logowanie wymaga adresu https://."),
+  noSignIn: () => t("This server doesn’t offer a shared sign-in.", "Ten serwer nie obsługuje wspólnego logowania."),
+  unreachable: () => t("The server didn’t answer, so its sign-in couldn’t be checked.",
+    "Serwer nie odpowiedział, więc nie udało się sprawdzić logowania."),
+  turnOnSharing: () => t("Turn on shared sign-in above to sign in without a thread.",
+    "Włącz wspólne logowanie powyżej, żeby zalogować się bez wątku."),
+  sessionOnly: () => t("Signing in here works only while the agent’s session is active.",
+    "Logowanie tutaj działa tylko, dopóki trwa sesja agenta."),
+  projectServer: () => t("This server belongs to a project, so its sign-in isn’t managed here.",
+    "Ten serwer należy do projektu, więc jego logowaniem nie zarządza się tutaj."),
+};
+
+function canShareAddress(url) {
+  const parsed = URL.parse(url);
+  if (!parsed) return false;
+  if (parsed.protocol === "https:") return true;
+  return parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]", "::1"].includes(parsed.hostname);
+}
+
+/** What a managed server row shows for shared sign-in. Uses live settings toggles, not stale gateway flags. */
+export function gatewayServerState({ server, entry, gatewayEnabled, reported, hasNonSignInFailure = false }) {
+  const { signIn, unavailable } = server;
+  const withSession = text => `${text} ${gatewayCopy.sessionOnly()}`;
+  if (signIn === "signed-in") {
+    if (!entry.enabled) return { text: gatewayCopy.serverOff(), warning: false, sharedAction: null, signOut: true, threadSignIn: false, threadNote: "" };
+    if (!gatewayEnabled) return { text: gatewayCopy.sharingOff(), warning: false, sharedAction: null, signOut: true, threadSignIn: reported, threadNote: "" };
+    return reported
+      ? { text: "", warning: false, sharedAction: "sign-in-again", signOut: true, threadSignIn: false, threadNote: "" }
+      : { text: gatewayCopy.signedIn(), warning: false, sharedAction: null, signOut: true, threadSignIn: false, threadNote: "" };
+  }
+  if (!entry.enabled) {
+    return reported ? { text: gatewayCopy.turnOn(), warning: true, sharedAction: null, signOut: false, threadSignIn: false, threadNote: "" } : null;
+  }
+  if (unavailable === "runs-locally" || entry.transport.type !== "http") {
+    return reported ? { text: "", warning: false, sharedAction: null, signOut: false, threadSignIn: true, threadNote: withSession(gatewayCopy.runsLocally()) } : null;
+  }
+  if (unavailable === "insecure-address") {
+    return reported ? { text: "", warning: false, sharedAction: null, signOut: false, threadSignIn: true, threadNote: withSession(gatewayCopy.insecureAddress()) } : null;
+  }
+  if (signIn === "no-sign-in") {
+    return reported ? { text: "", warning: false, sharedAction: null, signOut: false, threadSignIn: true, threadNote: withSession(gatewayCopy.noSignIn()) } : null;
+  }
+  if (signIn === "unreachable") {
+    if (reported) return { text: "", warning: false, sharedAction: null, signOut: false, threadSignIn: true, threadNote: withSession(gatewayCopy.unreachable()) };
+    return gatewayEnabled && !hasNonSignInFailure
+      ? { text: gatewayCopy.unreachable(), warning: false, sharedAction: null, signOut: false, threadSignIn: false, threadNote: "" } : null;
+  }
+  if (!gatewayEnabled) {
+    return reported ? { text: "", warning: false, sharedAction: null, signOut: false, threadSignIn: true, threadNote: withSession(gatewayCopy.turnOnSharing()) } : null;
+  }
+  return reported
+    ? { text: "", warning: false, sharedAction: "sign-in", signOut: false, threadSignIn: false, threadNote: "" }
+    : { text: gatewayCopy.signedOut(), warning: false, sharedAction: "sign-in", signOut: false, threadSignIn: false, threadNote: "" };
+}
+
+/** Explanation appended to a sign-in failure on an agent-configured server when shared sign-in is available. */
+export function agentSignInNote({ agent, transport, copied }) {
+  if (!transport) return `${t("Uses SSE, which can’t be copied.", "Używa SSE, więc nie można go skopiować.")} ${gatewayCopy.sessionOnly()}`;
+  if (transport.type !== "http") return `${gatewayCopy.runsLocally()} ${gatewayCopy.sessionOnly()}`;
+  if (!canShareAddress(transport.url)) return `${gatewayCopy.insecureAddress()} ${gatewayCopy.sessionOnly()}`;
+  if (copied) return t(`This is ${agent}’s own entry. The copy above has a separate sign-in.`,
+    `To osobny wpis: ${agent}. Kopia powyżej ma oddzielne logowanie.`);
+  return t(`This sign-in belongs to ${agent}. To sign in without a thread, copy the server and use shared sign-in.`,
+    `To logowanie należy do: ${agent}. Żeby zalogować się bez wątku, skopiuj serwer i użyj wspólnego logowania.`);
+}
+
 /**
  * The MCP servers one computer gives its coding agents. `call` reaches that computer's management
  * methods, and `methods` lists them. `authorize(url, signal)` opens a sign-in page and resolves with the address
  * it returns to.
  */
 export function mcpServers(root, { call, methods, authorize, openIntegrations, signal }) {
+  const hasGateway = GATEWAY_METHODS.every(method => methods.includes(method));
   const status = el("p");
   status.setAttribute("role", "status");
+  const gatewayStatus = el("p");
+  gatewayStatus.setAttribute("role", "status");
   const editor = el("div"), list = el("ul"), empty = el("p"), found = el("ul"), foundStatus = el("p"), others = el("ul");
   const othersSection = el("section", "", el("h2", "", t("Problems with other servers", "Problemy z innymi serwerami")), others);
   const add = button(t("Add server", "Dodaj serwer"), () => openEditor({}), "primary");
+  const shareToggle = input("", "checkbox");
+  shareToggle.setAttribute("role", "switch");
+  const shareRow = el("label", "choice role-switch", el("span", "",
+    t("Shared sign-in", "Wspólne logowanie"),
+    el("small", "", t("Sign in to a server here once, and every agent on the selected computer can use it. That computer keeps the sign-in and passes the agents’ requests to the server. Works for the servers below that have an https:// address.",
+      "Zaloguj się tu do serwera raz, a skorzysta z tego każdy agent na wybranym komputerze. Ten komputer przechowuje logowanie i przekazuje zapytania agentów do serwera. Działa z serwerami poniżej, które mają adres https://."))),
+    shareToggle);
   root.classList.add("mcp-servers");
   root.replaceChildren(
     ...(openIntegrations ? [el("p", "", t("These servers are for coding agents. Tet has its own in ", "Z tych serwerów korzystają agenci programujący. Tet ma własne w sekcji "),
       button(t("Integrations", "Integracje"), openIntegrations, "mcp-link"), ".")] : []),
     el("div", "row", el("h2", "", t("Servers for every agent", "Serwery dla wszystkich agentów")), add),
+    ...(hasGateway ? [shareRow, gatewayStatus] : []),
     status, editor, empty, list, othersSection,
     el("section", "", el("h2", "", t("From the agents’ own configuration", "Z konfiguracji samych agentów")),
       el("p", "", t("Only that agent uses them. Copy one to give it to every agent. Nostreka never changes these files.",
         "Korzysta z nich tylko dany agent. Skopiuj serwer, żeby dostali go wszyscy. Nostreka nigdy nie zmienia tych plików.")),
       foundStatus, found));
-  let servers = {}, providers = [], discovered = null, signingIn, latest = 0;
+  let servers = {}, providers = [], discovered = null, gateway = null, gatewayEnabled = false, signingIn, latest = 0;
   // Whole messages the person asked for, until the list is read again.
   const messages = new Map();
 
@@ -184,25 +271,71 @@ export function mcpServers(root, { call, methods, authorize, openIntegrations, s
     status.textContent = text;
   }
 
-  async function load() {
+  function sayGateway(text, error = false) {
+    gatewayStatus.className = error ? "error" : "";
+    gatewayStatus.textContent = text;
+  }
+
+  shareToggle.addEventListener("change", async () => {
+    const enabled = shareToggle.checked;
+    shareToggle.disabled = true;
+    say("");
+    try {
+      await call("setHostSettings", { mcpGatewayEnabled: enabled });
+      if (signal.aborted) return;
+      gatewayEnabled = enabled;
+      say(enabled
+        ? t("Shared sign-in is on.", "Wspólne logowanie jest włączone.")
+        : t("Shared sign-in is off. Saved sign-ins stay on the computer until you sign out.",
+          "Wspólne logowanie jest wyłączone. Zapisane logowania zostają na komputerze, dopóki się nie wylogujesz."));
+      render();
+      void loadGateway(latest);
+    } catch {
+      if (signal.aborted) return;
+      shareToggle.checked = !enabled;
+      say(failed(), true);
+    } finally {
+      if (!signal.aborted) shareToggle.disabled = false;
+    }
+  });
+
+  function loadGateway(read) {
+    if (!hasGateway) return;
+    if (!gateway) sayGateway(t("Checking sign-ins…", "Sprawdzam logowania…"));
+    void call("mcpGateway.servers", {}).then(result => {
+      if (signal.aborted || read !== latest) return;
+      gateway = new Map(result.servers.map(server => [server.name, server]));
+      sayGateway("");
+      if (!signingIn) render();
+    }, () => {
+      if (signal.aborted || read !== latest) return;
+      sayGateway(t("Couldn’t check shared sign-ins. Refresh to try again.",
+        "Nie udało się sprawdzić wspólnych logowań. Odśwież, aby spróbować ponownie."), true);
+    });
+  }
+
+  async function load({ force = false } = {}) {
     const read = ++latest;
     const [settings, rows] = await Promise.all([call("getHostSettings", {}), call("listProviders", {})]);
     if (signal.aborted || read !== latest) return;
     servers = settings.mcpServers;
+    gatewayEnabled = !!settings.mcpGatewayEnabled;
+    shareToggle.checked = gatewayEnabled;
     providers = rows;
     messages.clear();
-    render();
+    if (force || !signingIn) render();
+    loadGateway(read);
     // Reading the agents' files can wait on slow servers for their icons, so it never holds up the list.
     if (!discovered) foundStatus.textContent = t("Checking…", "Sprawdzam…");
     void call("tools.agentMcpServers", {}).then(result => {
       if (signal.aborted || read !== latest) return;
       discovered = result.servers;
       foundStatus.textContent = discovered.length ? "" : t("No servers found.", "Nie znaleziono serwerów.");
-      render();
+      if (!signingIn) render();
     }, () => {
       if (signal.aborted || read !== latest) return;
       discovered ??= [];
-      render();
+      if (!signingIn) render();
       foundStatus.textContent = t("Couldn’t read the agents’ configuration.",
         "Nie udało się odczytać konfiguracji agentów.");
     });
@@ -215,7 +348,7 @@ export function mcpServers(root, { call, methods, authorize, openIntegrations, s
     signal.throwIfAborted();
     await call("setHostSettings", { mcpServers: { [name]: next } });
     // The change is saved even if reading it back fails.
-    await load().catch(() => {});
+    await load({ force: true }).catch(() => {});
   }
 
   function failures(match) {
@@ -223,13 +356,18 @@ export function mcpServers(root, { call, methods, authorize, openIntegrations, s
       .map(failure => ({ ...failure, instanceId, driver, provider: displayName })).filter(match));
   }
 
-  function problem(failure) {
+  function problem(failure, { showSignIn = true, note = "" } = {}) {
     const { name, instanceId, signIn, definedBy } = failure;
     const key = JSON.stringify([instanceId, name, definedBy, failure.projectId]);
-    const row = el("div", "mcp-problem", el("p", "warning", problemText(failure, messages.has(key))));
+    const text = [problemText(failure, messages.has(key)), note].filter(Boolean).join(" ");
+    const row = el("div", "mcp-problem", el("p", "warning", text));
     if (failure.hasMessage && methods.includes("provider.mcpStartupMessage")) row.append(...wholeMessage(key, failure));
-    if (signingIn?.key === key) row.append(signingIn.box);
-    else if (signIn) row.append(button(t("Sign in", "Zaloguj"), () => startSignIn(key, name, signIn)));
+    if (showSignIn && signingIn?.key === key) row.append(signingIn.box);
+    else if (showSignIn && signIn) {
+      const signInButton = button(t("Sign in", "Zaloguj"), () => startSignIn(key, name, signIn));
+      signInButton.ariaLabel = t("Sign in to ", "Zaloguj do ") + name;
+      row.append(signInButton);
+    }
     return row;
   }
 
@@ -254,6 +392,35 @@ export function mcpServers(root, { call, methods, authorize, openIntegrations, s
         [el("small", "", t("It may contain private data.", "Może zawierać prywatne dane.")), el("pre", "", text)]))];
   }
 
+  async function completeBrowserSignIn(box, active, close, authorizationUrl) {
+    const returned = Promise.withResolvers();
+    const address = input();
+    address.maxLength = 16384;
+    const form = el("form", "", el("p", "", t("Approve access in the tab that opened. If it ends on a page that doesn’t load, copy that page’s address and paste it here.",
+      "Zatwierdź dostęp w otwartej karcie. Jeśli skończy się na stronie, która się nie wczytuje, skopiuj jej adres i wklej tutaj.")),
+      el("label", "", t("Address of that page", "Adres tej strony"), address));
+    const finish = el("button", "", t("Finish sign-in", "Dokończ logowanie"));
+    form.append(el("div", "actions", finish, button(cancelLabel, close)));
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      if (address.value.trim()) returned.resolve(address.value.trim());
+    });
+    box.replaceChildren(form);
+    active.addEventListener("abort", () => returned.reject(active.reason), { once: true });
+    // Closing the tab leaves the field, so the sign-in can still finish from another browser.
+    if (authorize) authorize(authorizationUrl, active).then(returned.resolve, () => {});
+    else {
+      const url = URL.parse(authorizationUrl);
+      if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password) throw new Error();
+      form.prepend(Object.assign(el("a", "", t("Open sign-in page", "Otwórz stronę logowania")),
+        { href: url.href, target: "_blank", rel: "noopener noreferrer" }));
+    }
+    const callbackUrl = await returned.promise;
+    address.value = "";
+    box.replaceChildren(el("p", "", t("Finishing the sign-in…", "Kończę logowanie…")));
+    return callbackUrl;
+  }
+
   async function startSignIn(key, server, target) {
     signingIn?.stop.abort();
     const stop = new AbortController();
@@ -272,31 +439,7 @@ export function mcpServers(root, { call, methods, authorize, openIntegrations, s
       const { authorizationUrl } = await call("provider.mcpSignIn.start", attempt);
       active.throwIfAborted();
       if (authorizationUrl) {
-        const returned = Promise.withResolvers();
-        const address = input();
-        address.maxLength = 16384;
-        const form = el("form", "", el("p", "", t("Approve access in the tab that opened. If it ends on a page that doesn’t load, copy that page’s address and paste it here.",
-          "Zatwierdź dostęp w otwartej karcie. Jeśli skończy się na stronie, która się nie wczytuje, skopiuj jej adres i wklej tutaj.")),
-          el("label", "", t("Address of that page", "Adres tej strony"), address));
-        const finish = el("button", "", t("Finish sign-in", "Dokończ logowanie"));
-        form.append(el("div", "actions", finish, button(cancelLabel, close)));
-        form.addEventListener("submit", event => {
-          event.preventDefault();
-          if (address.value.trim()) returned.resolve(address.value.trim());
-        });
-        box.replaceChildren(form);
-        active.addEventListener("abort", () => returned.reject(active.reason), { once: true });
-        // Closing the tab leaves the field, so the sign-in can still finish from another browser.
-        if (authorize) authorize(authorizationUrl, active).then(returned.resolve, () => {});
-        else {
-          const url = URL.parse(authorizationUrl);
-          if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password) throw new Error();
-          form.prepend(Object.assign(el("a", "", t("Open sign-in page", "Otwórz stronę logowania")),
-            { href: url.href, target: "_blank", rel: "noopener noreferrer" }));
-        }
-        const callbackUrl = await returned.promise;
-        address.value = "";
-        box.replaceChildren(el("p", "", t("Finishing the sign-in…", "Kończę logowanie…")));
+        const callbackUrl = await completeBrowserSignIn(box, active, close, authorizationUrl);
         await call("provider.mcpSignIn.complete", { ...attempt, callbackUrl });
       }
       active.throwIfAborted();
@@ -308,6 +451,88 @@ export function mcpServers(root, { call, methods, authorize, openIntegrations, s
       close();
       say(t("Couldn’t sign in. The thread that reported this may have ended. Send a message in a thread with that agent, check again and sign in.",
         "Nie udało się zalogować. Wątek, który to zgłosił, mógł się zakończyć. Napisz w wątku z tym agentem, sprawdź ponownie i zaloguj się."), true);
+    }
+  }
+
+  async function startGatewaySignIn(server, fallbackTarget) {
+    signingIn?.stop.abort();
+    const stop = new AbortController();
+    const active = AbortSignal.any([signal, stop.signal]);
+    const box = el("div", "mcp-sign-in", el("p", "", t("Opening the sign-in page…", "Otwieram stronę logowania…")));
+    const current = signingIn = { key: "gateway:" + server, box, stop };
+    const close = () => {
+      stop.abort();
+      if (signingIn === current) signingIn = null;
+      if (!signal.aborted) render();
+    };
+    say("");
+    render();
+    let mode = "gateway", authorizationUrl, attempt;
+    try {
+      ({ authorizationUrl } = await call("mcpGateway.signIn.start", { server }));
+    } catch {
+      if (active.aborted) return;
+      if (!fallbackTarget) {
+        close();
+        say(t("Couldn’t start the sign-in. The server may be unavailable or accept only apps registered with it.",
+          "Nie udało się rozpocząć logowania. Serwer może być niedostępny albo przyjmować tylko zarejestrowane w nim aplikacje."), true);
+        return;
+      }
+      mode = "thread";
+      attempt = { ...fallbackTarget, server };
+      try {
+        ({ authorizationUrl } = await call("provider.mcpSignIn.start", attempt));
+      } catch {
+        if (active.aborted) return;
+        close();
+        say(t("Couldn’t start the sign-in. The server may be unavailable or accept only apps registered with it.",
+          "Nie udało się rozpocząć logowania. Serwer może być niedostępny albo przyjmować tylko zarejestrowane w nim aplikacje."), true);
+        return;
+      }
+    }
+    try {
+      active.throwIfAborted();
+      if (authorizationUrl) {
+        const callbackUrl = await completeBrowserSignIn(box, active, close, authorizationUrl);
+        if (mode === "gateway") await call("mcpGateway.signIn.complete", { server, callbackUrl });
+        else await call("provider.mcpSignIn.complete", { ...attempt, callbackUrl });
+      }
+      active.throwIfAborted();
+      if (mode === "gateway") {
+        // Update locally right away so a slow status refresh never leaves the old state visible.
+        const existing = gateway?.get(server);
+        if (existing) gateway.set(server, { ...existing, signIn: "signed-in" });
+        providers = providers.map(p => ({ ...p,
+          mcpStartupFailures: (p.mcpStartupFailures ?? []).filter(f => !(f.definedBy === "settings" && f.name === server && f.signIn)) }));
+      }
+      close();
+      say(mode === "gateway"
+        ? t(`Signed in to ${server} for every agent.`, `Zalogowano do ${server} dla wszystkich agentów.`)
+        : t("Signed in to ", "Zalogowano do ") + server + ".");
+      await load().catch(() => {});
+    } catch {
+      if (active.aborted) return;
+      close();
+      say(t("Couldn’t finish the sign-in. Start again and paste the whole address within 10 minutes.",
+        "Nie udało się dokończyć logowania. Zacznij od nowa i wklej cały adres w ciągu 10 minut."), true);
+    }
+  }
+
+  async function signOutGateway(server, trigger) {
+    trigger.disabled = true;
+    say("");
+    try {
+      await call("mcpGateway.signOut", { server });
+      if (signal.aborted) return;
+      const existing = gateway?.get(server);
+      if (existing) gateway.set(server, { ...existing, signIn: "signed-out" });
+      say(t(`Signed out of ${server}.`, `Wylogowano z ${server}.`));
+      render();
+      void load().catch(() => {});
+    } catch {
+      if (signal.aborted) return;
+      trigger.disabled = false;
+      say(t(`Couldn’t sign out of ${server}. Try again.`, `Nie udało się wylogować z ${server}. Spróbuj ponownie.`), true);
     }
   }
 
@@ -335,8 +560,42 @@ export function mcpServers(root, { call, methods, authorize, openIntegrations, s
     const edit = button(t("Edit", "Edytuj"), () => openEditor({ name, entry }));
     edit.ariaLabel = t("Edit ", "Edytuj ") + name;
     const problems = failures(f => f.definedBy === "settings" && f.name === name);
+    const gw = hasGateway && gateway?.get(name);
+    if (!gw) {
+      return el("li", "", el("div", "mcp-name", el("strong", "", name), el("code", "", summary(entry.transport))),
+        edit, toggle, ...problems.map(f => problem(f)));
+    }
+    const reported = problems.filter(f => f.signIn);
+    const nonSignIn = problems.filter(f => !f.signIn);
+    const state = gatewayServerState({ server: gw, entry, gatewayEnabled, reported: reported.length > 0,
+      hasNonSignInFailure: nonSignIn.length > 0 });
+    const rows = [
+      ...nonSignIn.map(f => problem(f)),
+      ...reported.map(f => problem(f, { showSignIn: !!state?.threadSignIn, note: state?.threadNote ?? "" })),
+    ];
+    const gatewayKey = "gateway:" + name;
+    if (signingIn?.key === gatewayKey) {
+      rows.push(el("div", "mcp-problem", signingIn.box));
+    } else if (state && (state.text || state.sharedAction || state.signOut)) {
+      const line = el("div", "mcp-problem");
+      if (state.text) line.append(state.warning ? el("p", "warning", state.text) : el("small", "", state.text));
+      if (state.sharedAction) {
+        const label = state.sharedAction === "sign-in-again" ? t("Sign in again", "Zaloguj ponownie") : t("Sign in", "Zaloguj");
+        const act = button(label, () => startGatewaySignIn(name, reported[0]?.signIn));
+        act.ariaLabel = state.sharedAction === "sign-in-again"
+          ? t("Sign in again to ", "Zaloguj ponownie do ") + name
+          : t("Sign in to ", "Zaloguj do ") + name;
+        line.append(act);
+      }
+      if (state.signOut) {
+        const out = button(t("Sign out", "Wyloguj"), event => signOutGateway(name, event.currentTarget));
+        out.ariaLabel = t("Sign out of ", "Wyloguj z ") + name;
+        line.append(out);
+      }
+      rows.push(line);
+    }
     return el("li", "", el("div", "mcp-name", el("strong", "", name), el("code", "", summary(entry.transport))),
-      edit, toggle, ...problems.map(problem));
+      edit, toggle, ...rows);
   }
 
   function foundItem(server) {
@@ -353,11 +612,17 @@ export function mcpServers(root, { call, methods, authorize, openIntegrations, s
       copy.ariaLabel = t("Copy ", "Kopiuj ") + name;
       item.append(copy);
     }
-    item.append(...problems.map(problem));
+    item.append(...problems.map(f => problem(f, {
+      note: hasGateway && f.signIn ? agentSignInNote({ agent: f.provider, transport, copied }) : "",
+    })));
     return item;
   }
 
   function render() {
+    const doc = root.ownerDocument;
+    const active = signingIn?.box.contains(doc?.activeElement) ? doc.activeElement : null;
+    const selection = active && "selectionStart" in active && active.selectionStart !== null
+      ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
     const entries = Object.entries(servers).sort(([a], [b]) => a.localeCompare(b));
     list.replaceChildren(...entries.map(serverItem));
     empty.textContent = entries.length ? t("A problem shows up here after an agent has tried to start the server.",
@@ -367,8 +632,14 @@ export function mcpServers(root, { call, methods, authorize, openIntegrations, s
     // A project's or a person's own server, or one an agent gets from somewhere else, has no row above.
     const rest = failures(f => f.definedBy === "settings" ? !own(servers, f.name) : f.definedBy === "project" ||
       !!discovered && !discovered.some(s => s.name === f.name && s.sources.some(source => source.driver === f.driver)));
-    others.replaceChildren(...rest.map(f => el("li", "", el("strong", "mcp-name", f.name), problem(f))));
+    others.replaceChildren(...rest.map(f => el("li", "", el("strong", "mcp-name", f.name), problem(f, {
+      note: hasGateway && f.definedBy === "project" && f.signIn ? gatewayCopy.projectServer() : "",
+    }))));
     othersSection.hidden = !rest.length;
+    if (active?.isConnected) {
+      active.focus({ preventScroll: true });
+      if (selection) active.setSelectionRange(...selection);
+    }
   }
 
   function openEditor({ name = "", entry, copy }) {
@@ -473,15 +744,24 @@ export function mcpServers(root, { call, methods, authorize, openIntegrations, s
     }
 
     // An OAuth client belongs to its server. Its secret must not follow the entry to a new address.
-    const keepsClient = () => !!saved?.oauth && type === "http" && url.value.trim() === saved.url;
+    const isSignedIn = !!entry && hasGateway && gateway?.get(name)?.signIn === "signed-in";
+    const sameUrl = () => type === "http" && url.value.trim() === saved?.url;
+    const keepsClient = () => !!saved?.oauth && sameUrl();
     function checkExposed() {
       if (!type) return;
       exposed.textContent = exposesSecret({ type, args: args.value.split("\n"), url: url.value }) ?
         t("This looks like a secret. Commands and addresses are saved as plain text. If the server can read it from a variable or a header, put it below.",
           "To wygląda na sekret. Polecenia i adresy zapisujemy zwykłym tekstem. Jeśli serwer może go odczytać ze zmiennej lub nagłówka, wpisz go niżej.") : "";
-      client.textContent = !saved?.oauth ? "" : keepsClient() ?
-        t("Signs in with your OAuth client ", "Loguje się Twoim klientem OAuth ") + saved.oauth.clientId + "." :
-        t("A new address removes the saved OAuth client.", "Nowy adres usuwa zapisanego klienta OAuth.");
+      const notes = [];
+      if (saved?.oauth) {
+        notes.push(keepsClient()
+          ? t("Signs in with your OAuth client ", "Loguje się Twoim klientem OAuth ") + saved.oauth.clientId + "."
+          : t("A new address removes the saved OAuth client.", "Nowy adres usuwa zapisanego klienta OAuth."));
+      }
+      if (isSignedIn && !sameUrl()) {
+        notes.push(t("A new address requires signing in again.", "Nowy adres wymaga ponownego logowania."));
+      }
+      client.textContent = notes.join(" ");
     }
     args.addEventListener("input", checkExposed);
     url.addEventListener("input", checkExposed);

@@ -1127,6 +1127,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     v.stream?.stop();
     const id = v.ref.threadId;
     const focus = v.originRef?.messageId ? undefined : v.focusId;
+    const keep = ({ messages, reconnecting, running }) => {
+      const checkpoint = messages && !reconnecting && saved?.keeps(host) && v.stream.checkpoint();
+      if (checkpoint) saved.saveThread(host, id, checkpoint, !running);
+    };
     const handle = data => {
       if (!active(v) || v.ref?.threadId !== id) return;
       if (data.removed) {
@@ -1134,7 +1138,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         return close(v.id, true);
       }
       const { files, ...rest } = data;
-      if (rest.messages && !rest.reconnecting && saved?.keeps(host)) saved.saveThread(host, id, v.stream.checkpoint(), !rest.running);
+      keep(rest);
       if (files && (files.length || v.documents)) {
         const refs = rest.messages.flatMap(message => message.files).filter(file => file.version).map(file => file.ref);
         const documents = { environmentId: v.environmentId, threadId: id, files, refs };
@@ -1163,6 +1167,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         emit("documents", documents);
       }
       Object.assign(v.live, pre.live);
+      keep(pre.live);
       if (ownsConversation(v, host)) host.threadTabs?.edited(id, pre.live.workLog);
       if (focus && !v.live.messages.some(message => message.id === focus)) v.stream.focus(focus);
       return;

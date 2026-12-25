@@ -20,7 +20,7 @@ const fresh = copy => copy && Date.now() - copy.at < day && copy.at <= Date.now(
 // Copies for reading without a connection and messages that wait for one. The browser seals them with the key of its
 // profile, like drafts. Each computer has its own folder, so losing access to it removes everything at once.
 export function savedCopies(native) {
-  const later = new Map(), threads = new Map();
+  const later = new Map(), threads = new Map(), written = new Set();
   // In order, so that an older write can't bring back what was removed.
   let tail = Promise.resolve();
   function store(params) {
@@ -39,6 +39,7 @@ export function savedCopies(native) {
   }
   function forget(folder, name) {
     cancel(folder, name);
+    for (const key of written) if (key === folder + "/" + name || (!name && key.startsWith(folder + "/"))) written.delete(key);
     if (name) threads.set(folder, threads.get(folder)?.filter(other => other !== name) ?? []);
     else threads.delete(folder);
     return store({ folder, name, value: null }).catch(() => {});
@@ -48,17 +49,19 @@ export function savedCopies(native) {
     let text;
     try { text = JSON.stringify({ at: Date.now(), ...make() }); } catch { return; }
     if (text.length > sizeLimit) return forget(folder, name);
+    written.add(folder + "/" + name);
     void store({ folder, name, value: text }).catch(() => {});
     if (!name.startsWith("thread-")) return;
     const names = (threads.get(folder) ?? []).filter(other => other !== name).concat(name);
     threads.set(folder, names);
     for (const old of names.slice(0, -threadsKept)) void forget(folder, old);
   }
-  // A running reply changes a thread many times a second, and a long thread takes a while to write. A lost connection writes at once.
+  // A running reply changes a thread many times a second, and a long thread takes a while to write. The first copy is
+  // written soon, and a lost connection writes at once.
   function save(folder, name, make, settled = false) {
     const key = folder + "/" + name;
     let { timer, due = Infinity } = later.get(key) ?? {};
-    const next = Date.now() + (settled ? 2000 : 60_000);
+    const next = Date.now() + (settled || !written.has(key) ? 2000 : 60_000);
     if (next < due) {
       clearTimeout(timer);
       due = next;

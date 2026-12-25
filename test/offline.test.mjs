@@ -130,7 +130,11 @@ async function used(t, remote = computer()) {
   const disk = new Map(), first = await browser(t, disk, remote);
   first.connect();
   await until(() => first.events.some(e => e.type === "snapshot"));
+  // The browser warms a thread up before its page loads.
+  first.app.warm(open);
+  await delay(50);
   await first.app.open({ id: "view", ...open });
+  first.app.update({ id: "view" });
   await until(() => first.views.get("view")?.messages.length === 2);
   first.disconnect();
   await until(() => disk.size === 2);

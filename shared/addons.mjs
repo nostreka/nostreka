@@ -10,9 +10,10 @@ const headers = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosnif
 
 // `file` is the supervisor's list of running add-ons: { name: { digest, access } }. `read(after, signal)` asks the home
 // for { version, value }, without the value while the version is still `after`. One request serves every open stream.
-export function addonRoutes({ file, read, recheck = 500 }) {
+// A comment every `beat` tells a quiet stream from a dead connection. Add-ons count on one at least every 30 seconds.
+export function addonRoutes({ file, read, recheck = 500, beat = 25_000 }) {
   const streams = new Set();
-  let feed, timer;
+  let feed, timer, pulse;
 
   function entries() {
     try { return Object.entries(JSON.parse(readFileSync(file, "utf8"))); } catch { return []; }
@@ -52,6 +53,9 @@ export function addonRoutes({ file, read, recheck = 500 }) {
     const current = new Set(entries().map(entry => JSON.stringify(entry)));
     for (const { key, response } of streams) if (!current.has(key)) response.destroy();
   }
+  function keepAlive() {
+    for (const { response } of streams) if (response.headersSent && !response.writableNeedDrain) response.write(": quiet\n\n");
+  }
   async function follow(current) {
     const { signal } = current.controller;
     try {
@@ -77,12 +81,14 @@ export function addonRoutes({ file, read, recheck = 500 }) {
     const stream = { response, access, key };
     streams.add(stream);
     timer ??= setInterval(check, recheck);
+    pulse ??= setInterval(keepAlive, beat);
     response.on("drain", () => { if (feed?.value) send(stream); });
     response.on("close", () => {
       streams.delete(stream);
       if (streams.size) return;
       clearInterval(timer);
-      timer = undefined;
+      clearInterval(pulse);
+      timer = pulse = undefined;
       feed?.controller.abort();
       feed = undefined;
     });

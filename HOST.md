@@ -828,6 +828,7 @@ An add-on is a program on a work host that shows Nostreka's state somewhere else
 - `face` is `offline`, `asking`, `working`, `thinking`, `trouble`, `message` or `idle`.
 - A thread in a Space hidden from the others has no `title` or `question`.
 - `away` names the computers that do not answer or run a version from before add-ons.
+- A quiet stream sends a comment line at least every 30 seconds, so an add-on can tell it from a dead connection.
 - When the home cannot be reached, or is too old, the address answers `503` and an open stream closes. A stream also closes when the add-on is switched off or its access changes.
 
 ## Back up and restore a Tet home

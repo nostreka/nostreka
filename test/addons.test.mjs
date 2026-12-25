@@ -3,13 +3,14 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { request as httpRequest } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { createTasksBridge } from "../build/seszat/connect/tasks-bridge.mjs";
 import { serveWork } from "../build/seszat/connect/work.mjs";
+import { addonRoutes } from "../build/seszat/shared/addons.mjs";
 import { followed } from "../build/seszat/shared/followed.mjs";
 import { guidanceGrant } from "../build/seszat/shared/guidance.mjs";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
@@ -87,14 +88,14 @@ async function stream(origin, token) {
   const response = await get(origin, "/addon/events", token);
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("content-type"), "text/event-stream");
-  const seen = { states: [], closed: false, get last() { return this.states.at(-1); } };
+  const seen = { states: [], comments: 0, closed: false, get last() { return this.states.at(-1); } };
   void (async () => {
     let text = "";
     try {
       for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
         const parts = (text += chunk).split("\n\n");
         text = parts.pop();
-        for (const part of parts) seen.states.push(JSON.parse(part.replace(/^data: /, "")));
+        for (const part of parts) part.startsWith(":") ? seen.comments++ : seen.states.push(JSON.parse(part.replace(/^data: /, "")));
       }
     } catch { /* The bridge dropped it. */ }
     seen.closed = true;
@@ -292,6 +293,18 @@ test("an older or absent home is a plain 503, and several add-ons are one reques
   assert.equal((await get(origin(), "/addon/state", token)).status, 503);
   await connect();
   assert.equal((await get(origin(), "/addon/state", token)).status, 200);
+});
+
+// An add-on drops a connection that says nothing for a minute, so a quiet stream must not look like a dead one.
+test("a quiet stream keeps saying that it is alive", { timeout: 10_000 }, async t => {
+  const file = join(folder(t), "addons.json"), token = supervisor(file).run("screen", ["threads:read"]);
+  const source = followed((signal, publish) => publish({ version: 1, threads: [], quiet: false, away: [] }));
+  const server = createServer(addonRoutes({ file, read: source.read, beat: 20 })).listen(0, "127.0.0.1");
+  t.after(() => { source.stop(); server.close(); server.closeAllConnections(); });
+  await until(() => server.listening);
+  const quiet = await stream(`http://127.0.0.1:${server.address().port}`, token);
+  await until(() => quiet.comments > 2);
+  assert.deepEqual([quiet.states.length, quiet.closed], [1, false]);
 });
 
 // Only the sync grant of the owner's own computer asks for the state. A phone, a web session, an editor or a shared entry does not.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -158,6 +158,10 @@ test("publish-feed.py publishes atomically, rejects regressions, and prunes old 
   const m1 = publishOne("20261225100000", 1700000001);
   const m2 = publishOne("20261225100500", 1700000002);
   const m3 = publishOne("20261225101000", 1700000003);
+
+  // Published directory and files are world-readable for static web servers even under a 077 umask.
+  assert.equal(statSync(dest).mode & 0o777, 0o755);
+  assert.equal(statSync(join(dest, "update.xml")).mode & 0o777, 0o644);
 
   // Oldest MAR and its checksum are pruned; latest two stay.
   assert.throws(() => readFileSync(join(dest, m1)));

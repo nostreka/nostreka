@@ -26,8 +26,21 @@ def parse_manifest(path):
     return build_id, mar_name
 
 
+def ensure_public_dir(path, stop_at=None):
+    missing = []
+    cur = path
+    while not cur.exists():
+        missing.append(cur)
+        if cur == stop_at or cur.parent == cur:
+            break
+        cur = cur.parent
+    path.mkdir(parents=True, exist_ok=True)
+    for created in missing:
+        os.chmod(created, 0o755)
+
+
 def atomic_copy(src, dest):
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    ensure_public_dir(dest.parent)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", dir=dest.parent)
     tmp = Path(tmp_name)
     try:
@@ -51,7 +64,7 @@ def publish(source_dir, dest_dir, keep=3):
     if not src_mar.is_file():
         raise SystemExit(f"Missing MAR archive referenced by manifest: {src_mar}")
 
-    dest_dir.mkdir(parents=True, exist_ok=True)
+    ensure_public_dir(dest_dir)
     existing_xml = dest_dir / "update.xml"
     if existing_xml.is_file():
         prev_build, _ = parse_manifest(existing_xml)

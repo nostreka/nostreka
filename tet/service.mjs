@@ -493,6 +493,11 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     start: (s, { environmentId, title, text, commandId, onReserved }, signal) =>
       call("startWork", s, { targetEnvironmentId: environmentId, title, text, files: [], commandId, onReserved }, signal),
     write: (s, p, signal) => control(s, "write", p, signal),
+    async adopt(s, { ref, commandId }, signal) {
+      if (lib.spaceOf(ref) !== s) fail(403, "Work unavailable in this Space.");
+      await (ref.environmentId === homeEnvironmentId ? conversation.adopt(s, ref, commandId, signal) :
+        work.call(ref.environmentId, "adopt", { space: s, threadId: ref.threadId, commandId }, signal));
+    },
   });
 
   // The Space of the calling conversation, or of its parent for a subagent. Archiving it changes nothing here.

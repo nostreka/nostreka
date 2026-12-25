@@ -100,7 +100,7 @@ fn wait_exit(child: &mut Child, limit: Duration) -> std::process::ExitStatus {
     panic!("child did not exit within {limit:?}");
 }
 
-fn wait_for<F: Fn() -> bool>(limit: Duration, cond: F) -> bool {
+fn wait_for<F: FnMut() -> bool>(limit: Duration, mut cond: F) -> bool {
     let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
         if cond() {
@@ -362,7 +362,7 @@ setInterval(() => {{}}, 10000);
 
     // Add-on starts promptly.
     assert!(
-        wait_for(Duration::from_secs(5), || dump_file.exists()),
+        wait_for(Duration::from_secs(8), || dump_file.exists()),
         "add-on did not start after bridge appeared; svc={:?}, log={:?}, secrets={:?}",
         svc.try_wait(),
         fs::read_to_string(home.join("addons/logs/sample.log")),
@@ -415,7 +415,7 @@ setInterval(() => {{}}, 10000);
     )
     .unwrap();
     assert!(
-        wait_for(Duration::from_secs(5), || dump_file.exists()),
+        wait_for(Duration::from_secs(8), || dump_file.exists()),
         "add-on did not restart after bridge port changed"
     );
     let dump2: Value = serde_json::from_str(&fs::read_to_string(&dump_file).unwrap()).unwrap();
@@ -649,4 +649,370 @@ fn supervisor_rotates_large_addon_logs() {
     let rotated = home.join("addons/logs/noisy.log.1");
     assert!(log.is_file(), "expected noisy.log");
     assert!(rotated.is_file(), "expected noisy.log.1 after rotation");
+    assert!(fs::metadata(&log).unwrap().len() <= 64);
+    assert!(fs::metadata(&rotated).unwrap().len() <= 64);
+}
+
+fn setup_local_supervisor_home(tmp: &Path) -> (PathBuf, PathBuf) {
+    let home = tmp.join("host");
+    let secrets = home.join("userdata/secrets");
+    fs::create_dir_all(&secrets).unwrap();
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&secrets, fs::Permissions::from_mode(0o700)).unwrap();
+    let bridge_path = secrets.join("tasks-bridge.json");
+    sys::write_state_atomic(
+        &bridge_path,
+        &json!({
+            "url": "http://127.0.0.1:44555/tasks",
+            "token": "bridge-master-token-0123456789abcdef0123456789abcdef",
+            "pid": std::process::id(),
+        }),
+    )
+    .unwrap();
+    (home, bridge_path)
+}
+
+fn run_addon_cli(home: &Path, args: &[&str]) {
+    let out = Command::new(bin_nostreka_ai())
+        .arg("addon")
+        .args(args)
+        .env("NOSTREKA_HOME", home)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "addon {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn wrapper_crash_and_sigterm_ignoring_child_groups_are_killed() {
+    let tmp = support::temp_dir("nostreka-addon-pgrp-");
+    let (home, bridge_path) = setup_local_supervisor_home(tmp.path());
+
+    // Part A: wrapper spawns a child and immediately exits with code 1.
+    let crash_dir = tmp.path().join("wrapper-crash");
+    fs::create_dir_all(&crash_dir).unwrap();
+    let crash_child_pid_file = crash_dir.join("child.pid");
+    write_executable(
+        &crash_dir.join("run.sh"),
+        format!(
+            "#!/bin/sh\nsleep 60 </dev/null >/dev/null 2>&1 &\necho $! > {:?}\nexit 1\n",
+            crash_child_pid_file.to_string_lossy()
+        ),
+    );
+    fs::write(
+        crash_dir.join("addon.json"),
+        json!({
+            "name": "wrapper-crash",
+            "run": [crash_dir.join("run.sh").to_string_lossy()],
+            "access": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+    run_addon_cli(&home, &["add", crash_dir.to_str().unwrap()]);
+
+    let mut sup = AddonSupervisor::with_config(
+        home.clone(),
+        bridge_path.clone(),
+        BackoffConfig {
+            initial: Duration::from_secs(30),
+            max: Duration::from_secs(60),
+            reset_after: Duration::from_secs(60),
+        },
+        4096,
+    )
+    .with_stop_grace(Duration::from_millis(300));
+
+    sup.tick();
+    assert!(wait_for(Duration::from_secs(3), || {
+        crash_child_pid_file.exists()
+    }));
+    let orphan_pid: i32 = fs::read_to_string(&crash_child_pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // Tick until wrapper exit is reaped and the surviving child is SIGKILLed.
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            sup.tick();
+            !sys::kill_exists(orphan_pid)
+        }),
+        "child {orphan_pid} survived wrapper crash"
+    );
+    run_addon_cli(&home, &["remove", "wrapper-crash"]);
+    sup.tick();
+
+    // Part B: wrapper exits on SIGTERM while its child ignores SIGTERM (tested on disable and shutdown).
+    let stubborn_dir = tmp.path().join("stubborn");
+    fs::create_dir_all(&stubborn_dir).unwrap();
+    let stubborn_pid_file = stubborn_dir.join("child.pid");
+    write_executable(
+        &stubborn_dir.join("run.sh"),
+        format!(
+            "#!/bin/sh\ntrap 'exit 0' TERM\nsh -c 'trap \"\" TERM; sleep 60' </dev/null >/dev/null 2>&1 &\necho $! > {:?}\nwhile :; do sleep 1; done\n",
+            stubborn_pid_file.to_string_lossy()
+        ),
+    );
+    fs::write(
+        stubborn_dir.join("addon.json"),
+        json!({
+            "name": "stubborn",
+            "run": [stubborn_dir.join("run.sh").to_string_lossy()],
+            "access": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+    run_addon_cli(&home, &["add", stubborn_dir.to_str().unwrap()]);
+    sup.tick();
+    assert!(wait_for(Duration::from_secs(3), || {
+        stubborn_pid_file.exists()
+    }));
+    let child_pid1: i32 = fs::read_to_string(&stubborn_pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(sys::kill_exists(child_pid1));
+
+    // Disable: wrapper exits on SIGTERM, child ignores SIGTERM -> supervisor SIGKILLs group at deadline.
+    run_addon_cli(&home, &["disable", "stubborn"]);
+    assert!(
+        wait_for(Duration::from_secs(4), || {
+            sup.tick();
+            !sys::kill_exists(child_pid1)
+        }),
+        "SIGTERM-ignoring child {child_pid1} survived disable"
+    );
+
+    // Re-enable, then test host shutdown kills a SIGTERM-ignoring child too.
+    fs::remove_file(&stubborn_pid_file).unwrap();
+    run_addon_cli(&home, &["enable", "stubborn"]);
+    assert!(wait_for(Duration::from_secs(3), || {
+        sup.tick();
+        stubborn_pid_file.exists()
+    }));
+    let child_pid2: i32 = fs::read_to_string(&stubborn_pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(sys::kill_exists(child_pid2));
+    let started = sup.begin_shutdown();
+    sup.finish_shutdown(started);
+    assert!(
+        wait_for(Duration::from_secs(2), || !sys::kill_exists(child_pid2)),
+        "SIGTERM-ignoring child {child_pid2} survived shutdown"
+    );
+}
+
+#[test]
+fn dropped_supervisor_orphans_are_killed_on_next_startup() {
+    let tmp = support::temp_dir("nostreka-addon-orphan-");
+    let (home, bridge_path) = setup_local_supervisor_home(tmp.path());
+
+    let addon_dir = tmp.path().join("sleeper");
+    fs::create_dir_all(&addon_dir).unwrap();
+    let pid_file = addon_dir.join("self.pid");
+    write_executable(
+        &addon_dir.join("run.sh"),
+        format!(
+            "#!/bin/sh\necho $$ > {:?}\nexec sleep 60\n",
+            pid_file.to_string_lossy()
+        ),
+    );
+    fs::write(
+        addon_dir.join("addon.json"),
+        json!({
+            "name": "sleeper",
+            "run": [addon_dir.join("run.sh").to_string_lossy()],
+            "access": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+    run_addon_cli(&home, &["add", addon_dir.to_str().unwrap()]);
+
+    let mut sup1 = AddonSupervisor::new(home.clone(), bridge_path.clone());
+    sup1.prepare_startup();
+    sup1.tick();
+    assert!(wait_for(Duration::from_secs(3), || pid_file.exists()));
+    let pid1: i32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(sys::kill_exists(pid1));
+
+    // Drop sup1 without shutdown (simulates SIGKILLed supervisor).
+    drop(sup1);
+    assert!(
+        sys::kill_exists(pid1),
+        "add-on should still be alive when supervisor is dropped without shutdown"
+    );
+
+    // Next supervisor cleans up the orphaned group at startup before starting a new copy.
+    // Because pid1 is a direct child of this test process, reap the zombie after prepare_startup kills it.
+    let mut sup2 = AddonSupervisor::new(home.clone(), bridge_path);
+    sup2.prepare_startup();
+    let mut status: libc::c_int = 0;
+    let reaped = unsafe { libc::waitpid(pid1, &mut status, libc::WNOHANG) };
+    assert_eq!(
+        reaped, pid1,
+        "orphaned add-on {pid1} was not killed on next supervisor startup"
+    );
+    assert!(!sys::kill_exists(pid1));
+    let started = sup2.begin_shutdown();
+    sup2.finish_shutdown(started);
+}
+
+#[test]
+fn remove_followed_by_add_replaces_running_addon() {
+    let tmp = support::temp_dir("nostreka-addon-swap-");
+    let (home, bridge_path) = setup_local_supervisor_home(tmp.path());
+
+    let marker = tmp.path().join("version.txt");
+    let make_dir = |label: &str| {
+        let dir = tmp.path().join(label);
+        fs::create_dir_all(&dir).unwrap();
+        write_executable(
+            &dir.join("run.sh"),
+            format!(
+                "#!/bin/sh\necho {label} > {:?}\nexec sleep 60\n",
+                marker.to_string_lossy()
+            ),
+        );
+        fs::write(
+            dir.join("addon.json"),
+            json!({
+                "name": "swapper",
+                "run": [dir.join("run.sh").to_string_lossy()],
+                "access": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        dir
+    };
+    let dir_v1 = make_dir("v1");
+    let dir_v2 = make_dir("v2");
+
+    run_addon_cli(&home, &["add", dir_v1.to_str().unwrap()]);
+    let mut sup = AddonSupervisor::new(home.clone(), bridge_path);
+    sup.tick();
+    assert!(wait_for(Duration::from_secs(3), || {
+        fs::read_to_string(&marker).unwrap_or_default().trim() == "v1"
+    }));
+
+    // Remove and immediately re-add with the same name before the supervisor ticks.
+    run_addon_cli(&home, &["remove", "swapper"]);
+    run_addon_cli(&home, &["add", dir_v2.to_str().unwrap()]);
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            sup.tick();
+            fs::read_to_string(&marker).unwrap_or_default().trim() == "v2"
+        }),
+        "supervisor kept v1 running after remove + add"
+    );
+
+    let started = sup.begin_shutdown();
+    sup.finish_shutdown(started);
+}
+
+#[test]
+fn streaming_log_pump_bounds_disk_usage_while_running() {
+    let tmp = support::temp_dir("nostreka-addon-streamlog-");
+    let (home, bridge_path) = setup_local_supervisor_home(tmp.path());
+
+    let addon_dir = tmp.path().join("spammer");
+    fs::create_dir_all(&addon_dir).unwrap();
+    let done = addon_dir.join("done");
+    write_executable(
+        &addon_dir.join("run.sh"),
+        format!(
+            "#!/bin/sh\ni=0\nwhile [ $i -lt 80 ]; do\n  echo '0123456789abcdef0123456789abcdef0123456789abcdef'\n  i=$((i+1))\ndone\ntouch {:?}\nexec sleep 60\n",
+            done.to_string_lossy()
+        ),
+    );
+    fs::write(
+        addon_dir.join("addon.json"),
+        json!({
+            "name": "spammer",
+            "run": [addon_dir.join("run.sh").to_string_lossy()],
+            "access": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+    run_addon_cli(&home, &["add", addon_dir.to_str().unwrap()]);
+
+    let limit = 256u64;
+    let mut sup =
+        AddonSupervisor::with_config(home.clone(), bridge_path, BackoffConfig::default(), limit);
+    sup.tick();
+    assert!(wait_for(Duration::from_secs(5), || done.exists()));
+    // Let the log pump drain the pipe.
+    thread::sleep(Duration::from_millis(150));
+
+    let log = home.join("addons/logs/spammer.log");
+    let rotated = home.join("addons/logs/spammer.log.1");
+    assert!(log.is_file());
+    assert!(rotated.is_file());
+    assert!(fs::metadata(&log).unwrap().len() <= limit);
+    assert!(fs::metadata(&rotated).unwrap().len() <= limit);
+
+    let logs_out = Command::new(bin_nostreka_ai())
+        .args(["addon", "logs", "spammer"])
+        .env("NOSTREKA_HOME", &home)
+        .output()
+        .unwrap();
+    assert!(logs_out.status.success());
+    assert!(logs_out.stdout.len() as u64 <= limit * 2);
+
+    let started = sup.begin_shutdown();
+    sup.finish_shutdown(started);
+}
+
+#[test]
+fn failed_addons_json_write_retries_until_writable() {
+    let tmp = support::temp_dir("nostreka-addon-retry-");
+    let (home, bridge_path) = setup_local_supervisor_home(tmp.path());
+
+    let addon_dir = tmp.path().join("tokened");
+    fs::create_dir_all(&addon_dir).unwrap();
+    fs::write(
+        addon_dir.join("addon.json"),
+        r#"{"name":"tokened","run":["sleep","60"],"access":["threads:read"]}"#,
+    )
+    .unwrap();
+    run_addon_cli(&home, &["add", addon_dir.to_str().unwrap()]);
+
+    let mut sup = AddonSupervisor::new(home.clone(), bridge_path);
+    sup.tick();
+    let secrets_dir = home.join("userdata/secrets");
+    let secrets_file = secrets_dir.join("addons.json");
+    let before: Value = serde_json::from_str(&fs::read_to_string(&secrets_file).unwrap()).unwrap();
+    assert!(before.get("tokened").is_some());
+
+    // Make userdata/secrets read-only so atomic write fails during disable.
+    fs::set_permissions(&secrets_dir, fs::Permissions::from_mode(0o500)).unwrap();
+    run_addon_cli(&home, &["disable", "tokened"]);
+    sup.tick();
+
+    // Restore permissions; next tick must retry and clear the disabled token.
+    fs::set_permissions(&secrets_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    sup.tick();
+    let after: Value = serde_json::from_str(&fs::read_to_string(&secrets_file).unwrap()).unwrap();
+    assert!(
+        after.get("tokened").is_none(),
+        "disabled token should be cleared once secrets dir is writable again"
+    );
+
+    let started = sup.begin_shutdown();
+    sup.finish_shutdown(started);
 }

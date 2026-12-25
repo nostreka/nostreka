@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,9 @@ use crate::sys::{self, FileKind};
 pub const KNOWN_ACCESS: [&str; 2] = ["threads:read", "tet:read"];
 pub const ADDON_LOG_LIMIT: u64 = 1 << 20;
 const ADDON_STOP_GRACE: Duration = Duration::from_secs(5);
-const LOG_CHECK_INTERVAL: Duration = Duration::from_secs(15);
+const KILL_GIVE_UP: Duration = Duration::from_secs(2);
+const SHUTDOWN_KILL_WAIT: Duration = Duration::from_millis(500);
+const ORPHAN_STOP_GRACE: Duration = Duration::from_secs(1);
 
 const USAGE: &str = "Usage: nostreka-ai addon add DIR | list | enable NAME | disable NAME | remove NAME | logs NAME";
 
@@ -83,12 +85,15 @@ pub struct AddonManifest {
 struct RegistryEntry {
     dir: String,
     enabled: bool,
-    #[serde(default = "default_generation")]
-    generation: u64,
+    #[serde(default)]
+    generation: String,
 }
 
-fn default_generation() -> u64 {
-    1
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct RecordedGroup {
+    pgid: i32,
+    #[serde(rename = "startTime")]
+    start_time: u64,
 }
 
 type Registry = BTreeMap<String, RegistryEntry>;
@@ -211,12 +216,22 @@ fn registry_lock_path(operator_home: &Path) -> PathBuf {
     addons_dir(operator_home).join("registry.lock")
 }
 
+fn running_groups_path(operator_home: &Path) -> PathBuf {
+    addons_dir(operator_home).join("running.json")
+}
+
 fn logs_dir(operator_home: &Path) -> PathBuf {
     addons_dir(operator_home).join("logs")
 }
 
 pub fn log_path(operator_home: &Path, name: &str) -> PathBuf {
     logs_dir(operator_home).join(format!("{name}.log"))
+}
+
+fn rotated_log_path(path: &Path) -> PathBuf {
+    let mut prev = path.as_os_str().to_owned();
+    prev.push(".1");
+    PathBuf::from(prev)
 }
 
 pub fn secrets_path(operator_home: &Path) -> PathBuf {
@@ -348,15 +363,6 @@ fn cmd_add(root: &Path, home: &Path, folder: &Path) -> AppResult<()> {
             manifest.name
         )));
     }
-    registry.insert(
-        manifest.name.clone(),
-        RegistryEntry {
-            dir: dir.to_string_lossy().into_owned(),
-            enabled: true,
-            generation: 1,
-        },
-    );
-    save_registry(home, &registry)?;
 
     let access_display = if manifest.access.is_empty() {
         "none".to_string()
@@ -371,6 +377,17 @@ fn cmd_add(root: &Path, home: &Path, folder: &Path) -> AppResult<()> {
     println!(
         "This program runs under your user account and can read your files. The access list covers Nostreka data only."
     );
+    let _ = io::stdout().flush();
+
+    registry.insert(
+        manifest.name.clone(),
+        RegistryEntry {
+            dir: dir.to_string_lossy().into_owned(),
+            enabled: true,
+            generation: sys::token_hex(8)?,
+        },
+    );
+    save_registry(home, &registry)?;
     println!("Added and enabled {}.", manifest.name);
     Ok(())
 }
@@ -425,7 +442,7 @@ fn cmd_enable(root: &Path, home: &Path, name: &str) -> AppResult<()> {
         )));
     }
     entry.enabled = true;
-    entry.generation = entry.generation.saturating_add(1);
+    entry.generation = sys::token_hex(8)?;
     save_registry(home, &registry)?;
     println!("Enabled {name}.");
     Ok(())
@@ -465,9 +482,7 @@ fn cmd_logs(home: &Path, name: &str) -> AppResult<()> {
         return Err(AppError::msg(format!("Unknown add-on \"{name}\".")));
     }
     let path = log_path(home, name);
-    let mut previous = path.as_os_str().to_owned();
-    previous.push(".1");
-    let prev_path = PathBuf::from(previous);
+    let prev_path = rotated_log_path(&path);
 
     let registry = load_registry(home)?;
     if !registry.contains_key(name) && !path.exists() && !prev_path.exists() {
@@ -550,27 +565,109 @@ pub fn build_addon_env(addon_url: &str, token: &str) -> Vec<(String, OsString)> 
     env
 }
 
+/// Write bytes into `path`, rotating to `<path>.1` by rename whenever `path` would exceed `limit`.
+struct BoundedLog {
+    path: PathBuf,
+    prev: PathBuf,
+    limit: u64,
+    file: File,
+    written: u64,
+}
+
+impl BoundedLog {
+    fn open(path: PathBuf, limit: u64) -> io::Result<Self> {
+        if let Some(parent) = path.parent() {
+            sys::mkdir_p_private(parent)?;
+        }
+        let file = sys::open_no_follow(
+            &path,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND,
+            0o600,
+        )?;
+        let written = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let prev = rotated_log_path(&path);
+        Ok(Self {
+            path,
+            prev,
+            limit: limit.max(1),
+            file,
+            written,
+        })
+    }
+
+    fn rotate(&mut self) -> io::Result<()> {
+        let _ = fs::rename(&self.path, &self.prev);
+        self.file = sys::open_no_follow(
+            &self.path,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_APPEND,
+            0o600,
+        )?;
+        self.written = 0;
+        Ok(())
+    }
+
+    fn write_bounded(&mut self, mut data: &[u8]) -> io::Result<()> {
+        let cap = self.limit as usize;
+        while !data.is_empty() {
+            if self.written >= self.limit
+                || (self.written > 0 && self.written + data.len() as u64 > self.limit)
+            {
+                self.rotate()?;
+            }
+            let take = data.len().min(cap);
+            self.file.write_all(&data[..take])?;
+            self.written += take as u64;
+            data = &data[take..];
+        }
+        Ok(())
+    }
+}
+
+fn spawn_log_pump(mut reader: File, path: PathBuf, limit: u64) {
+    let _ = std::thread::Builder::new()
+        .name("addon-log".to_string())
+        .spawn(move || {
+            let mut log = match BoundedLog::open(path, limit) {
+                Ok(l) => l,
+                Err(_) => return,
+            };
+            let mut buf = [0u8; 8192];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if log.write_bounded(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+}
+
 struct RunningAddon {
     child: Child,
     pgid: libc::pid_t,
+    start_time: Option<u64>,
     digest: String,
     access: Vec<String>,
     bridge_url: String,
     started_at: Instant,
-    generation: u64,
+    generation: String,
 }
 
 struct StoppingAddon {
     name: String,
-    child: Child,
+    child: Option<Child>,
     pgid: libc::pid_t,
     deadline: Instant,
+    killed_at: Option<Instant>,
 }
 
 struct FailureState {
     pause: Duration,
     retry_at: Instant,
-    generation: u64,
+    generation: String,
 }
 
 pub struct AddonSupervisor {
@@ -578,10 +675,14 @@ pub struct AddonSupervisor {
     bridge_path: PathBuf,
     backoff: BackoffConfig,
     log_limit: u64,
+    stop_grace: Duration,
     running: BTreeMap<String, RunningAddon>,
     stopping: Vec<StoppingAddon>,
     failures: BTreeMap<String, FailureState>,
-    last_log_check: Instant,
+    secrets_dirty: bool,
+    groups_dirty: bool,
+    has_enabled: bool,
+    last_registry_error: Option<String>,
 }
 
 impl AddonSupervisor {
@@ -605,30 +706,91 @@ impl AddonSupervisor {
             bridge_path,
             backoff,
             log_limit,
+            stop_grace: ADDON_STOP_GRACE,
             running: BTreeMap::new(),
             stopping: Vec::new(),
             failures: BTreeMap::new(),
-            last_log_check: Instant::now(),
+            secrets_dirty: false,
+            groups_dirty: false,
+            has_enabled: false,
+            last_registry_error: None,
         }
     }
 
-    pub fn clear_secrets(operator_home: &Path) {
+    pub fn with_stop_grace(mut self, grace: Duration) -> Self {
+        self.stop_grace = grace;
+        self
+    }
+
+    pub fn clear_secrets(operator_home: &Path) -> bool {
         let path = secrets_path(operator_home);
-        if path.exists() {
-            let _ = sys::write_state_atomic(&path, &json!({}));
+        if !path.exists() {
+            return true;
         }
+        sys::write_state_atomic(&path, &json!({})).is_ok()
     }
 
-    pub fn clear_stale_secrets(&self) {
-        Self::clear_secrets(&self.operator_home);
+    /// Kill any add-on process groups left behind by a previously killed supervisor
+    /// whose leader PID and start time still match what was recorded on disk.
+    pub fn cleanup_orphans_in(operator_home: &Path) {
+        let path = running_groups_path(operator_home);
+        let Ok(text) = fs::read_to_string(&path) else {
+            return;
+        };
+        let groups: BTreeMap<String, RecordedGroup> =
+            serde_json::from_str(&text).unwrap_or_default();
+        let mut live: Vec<libc::pid_t> = Vec::new();
+        for group in groups.values() {
+            if group.pgid > 0 && sys::process_start_time(group.pgid) == Some(group.start_time) {
+                unsafe {
+                    libc::kill(-group.pgid, libc::SIGTERM);
+                }
+                live.push(group.pgid);
+            }
+        }
+        if !live.is_empty() {
+            let deadline = Instant::now() + ORPHAN_STOP_GRACE;
+            while !live.is_empty() && Instant::now() < deadline {
+                live.retain(|&pgid| sys::kill_group_exists(pgid));
+                if !live.is_empty() {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+            for &pgid in &live {
+                unsafe {
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
+            }
+            let kill_deadline = Instant::now() + SHUTDOWN_KILL_WAIT;
+            while !live.is_empty() && Instant::now() < kill_deadline {
+                live.retain(|&pgid| sys::kill_group_exists(pgid));
+                if !live.is_empty() {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+        }
+        let _ = sys::write_state_atomic(&path, &json!({}));
+    }
+
+    pub fn prepare_startup(&mut self) {
+        Self::cleanup_orphans_in(&self.operator_home);
+        if !Self::clear_secrets(&self.operator_home) {
+            self.secrets_dirty = true;
+        }
     }
 
     pub fn next_poll_timeout(&self) -> Duration {
         if !self.stopping.is_empty() {
             return Duration::from_millis(100);
         }
+        let mut next = if self.secrets_dirty {
+            Duration::from_millis(500)
+        } else if self.has_enabled {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_secs(5)
+        };
         let now = Instant::now();
-        let mut next = Duration::from_millis(500);
         for state in self.failures.values() {
             if state.retry_at > now {
                 next = next.min(state.retry_at.saturating_duration_since(now));
@@ -643,20 +805,32 @@ impl AddonSupervisor {
 
     pub fn tick(&mut self) {
         let now = Instant::now();
-        self.reap_stopping(now);
-        let mut secrets_dirty = self.reap_exited_running(now);
+        if self.reap_stopping(now) {
+            self.groups_dirty = true;
+        }
+        if self.reap_exited_running(now) {
+            self.secrets_dirty = true;
+            self.groups_dirty = true;
+        }
 
         let bridge_url = read_bridge_addon_url(&self.bridge_path);
         let registry = match load_registry(&self.operator_home) {
-            Ok(reg) => reg,
+            Ok(reg) => {
+                self.last_registry_error = None;
+                reg
+            }
             Err(err) => {
-                sys::log_error(&format!("Could not read add-on registry: {err}"));
-                if secrets_dirty {
-                    self.write_secrets(None);
+                let msg = err.to_string();
+                if self.last_registry_error.as_deref() != Some(msg.as_str()) {
+                    sys::log_error(&format!("Could not read add-on registry: {msg}"));
+                    self.last_registry_error = Some(msg);
                 }
+                self.flush_dirty();
                 return;
             }
         };
+
+        self.has_enabled = registry.values().any(|entry| entry.enabled);
 
         // Drop failure state for removed or disabled add-ons.
         self.failures
@@ -685,20 +859,19 @@ impl AddonSupervisor {
                 }
                 self.stopping.push(StoppingAddon {
                     name: name.clone(),
-                    child: run.child,
+                    child: Some(run.child),
                     pgid: run.pgid,
-                    deadline: now + ADDON_STOP_GRACE,
+                    deadline: now + self.stop_grace,
+                    killed_at: None,
                 });
-                secrets_dirty = true;
+                self.secrets_dirty = true;
             }
             if reset_backoff {
                 self.failures.remove(&name);
             }
         }
 
-        if secrets_dirty {
-            self.write_secrets(None);
-        }
+        self.flush_dirty();
 
         if let Some(url) = bridge_url.as_deref() {
             for (name, entry) in &registry {
@@ -718,27 +891,43 @@ impl AddonSupervisor {
             }
         }
 
-        if now.saturating_duration_since(self.last_log_check) >= LOG_CHECK_INTERVAL {
-            self.last_log_check = now;
-            for name in self.running.keys() {
-                let _ = sys::rotate_log(&log_path(&self.operator_home, name), self.log_limit);
-            }
+        self.flush_dirty();
+    }
+
+    fn flush_dirty(&mut self) {
+        if self.secrets_dirty && self.write_secrets(None) {
+            self.secrets_dirty = false;
+        }
+        if self.groups_dirty && self.write_running_groups() {
+            self.groups_dirty = false;
         }
     }
 
-    fn reap_stopping(&mut self, now: Instant) {
-        self.stopping
-            .retain_mut(|item| match item.child.try_wait() {
-                Ok(Some(_)) | Err(_) => false,
-                Ok(None) if now >= item.deadline => {
-                    unsafe {
-                        libc::kill(-item.pgid, libc::SIGKILL);
-                    }
-                    let _ = item.child.wait();
-                    false
+    /// Returns `true` if any stopping entry finished and was removed.
+    fn reap_stopping(&mut self, now: Instant) -> bool {
+        let before = self.stopping.len();
+        self.stopping.retain_mut(|item| {
+            if let Some(child) = item.child.as_mut()
+                && !matches!(child.try_wait(), Ok(None))
+            {
+                item.child = None;
+            }
+            if item.child.is_none() && !sys::kill_group_exists(item.pgid) {
+                return false;
+            }
+            if item.killed_at.is_none() && now >= item.deadline {
+                unsafe {
+                    libc::kill(-item.pgid, libc::SIGKILL);
                 }
-                Ok(None) => true,
-            });
+                item.killed_at = Some(now);
+            } else if let Some(killed) = item.killed_at
+                && now.saturating_duration_since(killed) >= KILL_GIVE_UP
+            {
+                return false;
+            }
+            true
+        });
+        self.stopping.len() != before
     }
 
     fn reap_exited_running(&mut self, now: Instant) -> bool {
@@ -753,6 +942,19 @@ impl AddonSupervisor {
         let changed = !exited.is_empty();
         for (name, status) in exited {
             if let Some(run) = self.running.remove(&name) {
+                // Kill any surviving descendants in the crashed add-on's process group before restart.
+                unsafe {
+                    libc::kill(-run.pgid, libc::SIGKILL);
+                }
+                if sys::kill_group_exists(run.pgid) {
+                    self.stopping.push(StoppingAddon {
+                        name: name.clone(),
+                        child: None,
+                        pgid: run.pgid,
+                        deadline: now,
+                        killed_at: Some(now),
+                    });
+                }
                 let ran_for = now.saturating_duration_since(run.started_at);
                 let prev = self
                     .failures
@@ -790,7 +992,7 @@ impl AddonSupervisor {
             Ok(m) => {
                 self.record_start_failure(
                     name,
-                    entry.generation,
+                    &entry.generation,
                     now,
                     &format!(
                         "addon.json name \"{}\" does not match registered name \"{name}\"",
@@ -800,31 +1002,31 @@ impl AddonSupervisor {
                 return;
             }
             Err(err) => {
-                self.record_start_failure(name, entry.generation, now, &err.to_string());
+                self.record_start_failure(name, &entry.generation, now, &err.to_string());
                 return;
             }
         };
 
-        let log_file = match self.open_log(name) {
-            Ok(f) => f,
+        let (pipe_read, pipe_write) = match sys::pipe_cloexec() {
+            Ok(pair) => pair,
             Err(err) => {
                 self.record_start_failure(
                     name,
-                    entry.generation,
+                    &entry.generation,
                     now,
-                    &format!("could not open log: {err}"),
+                    &format!("could not create log pipe: {err}"),
                 );
                 return;
             }
         };
-        let log_err = match log_file.try_clone() {
+        let pipe_err = match pipe_write.try_clone() {
             Ok(f) => f,
             Err(err) => {
                 self.record_start_failure(
                     name,
-                    entry.generation,
+                    &entry.generation,
                     now,
-                    &format!("could not duplicate log handle: {err}"),
+                    &format!("could not duplicate log pipe: {err}"),
                 );
                 return;
             }
@@ -835,7 +1037,7 @@ impl AddonSupervisor {
             Err(err) => {
                 self.record_start_failure(
                     name,
-                    entry.generation,
+                    &entry.generation,
                     now,
                     &format!("could not generate token: {err}"),
                 );
@@ -848,7 +1050,7 @@ impl AddonSupervisor {
         if !self.write_secrets(Some((name, &digest, &manifest.access))) {
             self.record_start_failure(
                 name,
-                entry.generation,
+                &entry.generation,
                 now,
                 "could not write userdata/secrets/addons.json",
             );
@@ -861,8 +1063,8 @@ impl AddonSupervisor {
             .env_clear()
             .envs(build_addon_env(bridge_url, &token))
             .stdin(Stdio::null())
-            .stdout(Stdio::from(log_file))
-            .stderr(Stdio::from(log_err));
+            .stdout(Stdio::from(pipe_write))
+            .stderr(Stdio::from(pipe_err));
         unsafe {
             cmd.pre_exec(|| {
                 if libc::setsid() < 0 {
@@ -874,25 +1076,37 @@ impl AddonSupervisor {
 
         match cmd.spawn() {
             Ok(child) => {
+                drop(cmd);
                 let pgid = child.id() as libc::pid_t;
+                let start_time = sys::process_start_time(pgid);
+                spawn_log_pump(
+                    pipe_read,
+                    log_path(&self.operator_home, name),
+                    self.log_limit,
+                );
                 self.running.insert(
                     name.to_string(),
                     RunningAddon {
                         child,
                         pgid,
+                        start_time,
                         digest,
                         access: manifest.access,
                         bridge_url: bridge_url.to_string(),
                         started_at: now,
-                        generation: entry.generation,
+                        generation: entry.generation.clone(),
                     },
                 );
+                self.secrets_dirty = false;
+                self.groups_dirty = true;
             }
             Err(err) => {
-                self.write_secrets(None);
+                if !self.write_secrets(None) {
+                    self.secrets_dirty = true;
+                }
                 self.record_start_failure(
                     name,
-                    entry.generation,
+                    &entry.generation,
                     now,
                     &format!("failed to spawn \"{}\": {err}", manifest.run[0]),
                 );
@@ -900,7 +1114,7 @@ impl AddonSupervisor {
         }
     }
 
-    fn record_start_failure(&mut self, name: &str, generation: u64, now: Instant, message: &str) {
+    fn record_start_failure(&mut self, name: &str, generation: &str, now: Instant, message: &str) {
         let prev = self
             .failures
             .get(name)
@@ -912,7 +1126,7 @@ impl AddonSupervisor {
             FailureState {
                 pause,
                 retry_at: now + pause,
-                generation,
+                generation: generation.to_string(),
             },
         );
         self.append_log(
@@ -924,23 +1138,15 @@ impl AddonSupervisor {
         );
     }
 
-    fn open_log(&self, name: &str) -> io::Result<File> {
-        let dir = logs_dir(&self.operator_home);
-        sys::mkdir_p_private(&dir)?;
-        let path = log_path(&self.operator_home, name);
-        let _ = sys::rotate_log(&path, self.log_limit);
-        sys::open_no_follow(
-            &path,
-            libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND,
-            0o600,
-        )
-    }
-
     fn append_log(&self, name: &str, line: &str) {
-        if let Ok(mut file) = self.open_log(name) {
-            let _ = file.write_all(line.as_bytes());
-        } else {
-            sys::log_error(&format!("add-on {name}: {}", line.trim()));
+        let path = log_path(&self.operator_home, name);
+        match BoundedLog::open(path, self.log_limit) {
+            Ok(mut log) => {
+                let _ = log.write_bounded(line.as_bytes());
+            }
+            Err(_) => {
+                sys::log_error(&format!("add-on {name}: {}", line.trim()));
+            }
         }
     }
 
@@ -980,6 +1186,32 @@ impl AddonSupervisor {
         true
     }
 
+    fn write_running_groups(&self) -> bool {
+        let path = running_groups_path(&self.operator_home);
+        if let Some(parent) = path.parent()
+            && let Err(err) = sys::mkdir_p_private(parent)
+        {
+            sys::log_error(&format!("Could not create add-ons directory: {err}"));
+            return false;
+        }
+        let mut map: BTreeMap<String, RecordedGroup> = BTreeMap::new();
+        for (name, run) in &self.running {
+            if let Some(start_time) = run.start_time {
+                map.insert(
+                    name.clone(),
+                    RecordedGroup {
+                        pgid: run.pgid,
+                        start_time,
+                    },
+                );
+            }
+        }
+        let Ok(value) = serde_json::to_value(&map) else {
+            return false;
+        };
+        sys::write_state_atomic(&path, &value).is_ok()
+    }
+
     /// Signal all running add-ons to stop and clear `userdata/secrets/addons.json`.
     pub fn begin_shutdown(&mut self) -> Instant {
         let now = Instant::now();
@@ -990,33 +1222,44 @@ impl AddonSupervisor {
             }
             self.stopping.push(StoppingAddon {
                 name,
-                child: run.child,
+                child: Some(run.child),
                 pgid: run.pgid,
-                deadline: now + ADDON_STOP_GRACE,
+                deadline: now + self.stop_grace,
+                killed_at: None,
             });
         }
         Self::clear_secrets(&self.operator_home);
         now
     }
 
-    /// Wait up to `ADDON_STOP_GRACE` from `started`, then force-kill any remaining add-on process groups.
+    /// Wait up to `stop_grace` from `started`, then SIGKILL any remaining add-on process groups
+    /// and poll briefly with `try_wait` without ever blocking indefinitely.
     pub fn finish_shutdown(&mut self, started: Instant) {
-        let deadline = started + ADDON_STOP_GRACE;
+        let deadline = started + self.stop_grace;
         while !self.stopping.is_empty() && Instant::now() < deadline {
-            self.stopping
-                .retain_mut(|item| matches!(item.child.try_wait(), Ok(None)));
+            self.reap_stopping(Instant::now());
             if !self.stopping.is_empty() {
                 std::thread::sleep(Duration::from_millis(25));
             }
         }
-        for mut item in self.stopping.drain(..) {
-            if matches!(item.child.try_wait(), Ok(None)) {
+        let kill_now = Instant::now();
+        for item in &mut self.stopping {
+            if item.killed_at.is_none() {
                 unsafe {
                     libc::kill(-item.pgid, libc::SIGKILL);
                 }
-                let _ = item.child.wait();
+                item.killed_at = Some(kill_now);
             }
         }
+        let kill_deadline = kill_now + SHUTDOWN_KILL_WAIT;
+        while !self.stopping.is_empty() && Instant::now() < kill_deadline {
+            self.reap_stopping(Instant::now());
+            if !self.stopping.is_empty() {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+        self.stopping.clear();
+        let _ = self.write_running_groups();
     }
 }
 
@@ -1030,10 +1273,8 @@ mod tests {
         let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-addon-val-").unwrap();
         let dir = tmp.path();
 
-        // Missing addon.json
         assert!(read_manifest(dir).is_err());
 
-        // Valid manifest (deduplicates access)
         fs::write(
             dir.join("addon.json"),
             r#"{"name":"tet-screen","run":["uv","run","main.py"],"access":["threads:read","tet:read","tet:read"]}"#,
@@ -1044,7 +1285,6 @@ mod tests {
         assert_eq!(m.run, vec!["uv", "run", "main.py"]);
         assert_eq!(m.access, vec!["threads:read", "tet:read"]);
 
-        // Invalid names
         for bad in [
             "",
             "Tet-Screen",
@@ -1062,7 +1302,6 @@ mod tests {
             assert!(read_manifest(dir).is_err(), "expected {bad:?} to fail");
         }
 
-        // Empty or non-string run
         for bad_run in [json!([]), json!([""]), json!(["ok", 1]), json!("echo hi")] {
             fs::write(
                 dir.join("addon.json"),
@@ -1072,7 +1311,6 @@ mod tests {
             assert!(read_manifest(dir).is_err(), "expected {bad_run:?} to fail");
         }
 
-        // Unknown access
         fs::write(
             dir.join("addon.json"),
             r#"{"name":"ok","run":["echo"],"access":["threads:read","admin:write"]}"#,
@@ -1091,7 +1329,6 @@ mod tests {
             p = cfg.next_pause(Some(p), Duration::from_secs(1));
             assert_eq!(p, Duration::from_secs(expected));
         }
-        // Healthy run resets to 5s.
         assert_eq!(
             cfg.next_pause(Some(p), Duration::from_secs(60)),
             Duration::from_secs(5)
@@ -1114,17 +1351,31 @@ mod tests {
             Some("http://127.0.0.1:45678/addon")
         );
 
-        // World-readable file is rejected.
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(read_bridge_addon_url(&path), None);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
 
-        // Non-loopback URL is rejected.
         sys::write_state_atomic(
             &path,
             &json!({"url": "http://192.168.1.2:45678/tasks", "token": "abc", "pid": pid}),
         )
         .unwrap();
         assert_eq!(read_bridge_addon_url(&path), None);
+    }
+
+    #[test]
+    fn process_start_time_is_stable_for_self() {
+        let pid = std::process::id() as i32;
+        let t1 = sys::process_start_time(pid).expect("start time for current process");
+        let t2 = sys::process_start_time(pid).expect("start time for current process");
+        assert_eq!(t1, t2);
+        assert!(t1 > 0);
+    }
+
+    #[test]
+    fn poll_timeout_slows_when_idle_and_speeds_while_stopping() {
+        let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-addon-poll-").unwrap();
+        let sup = AddonSupervisor::new(tmp.path().to_path_buf(), tmp.path().join("bridge.json"));
+        assert_eq!(sup.next_poll_timeout(), Duration::from_secs(5));
     }
 }

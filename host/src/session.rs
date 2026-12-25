@@ -1426,6 +1426,7 @@ fn serve_headless(
             .map(|cfg| PathBuf::from(&cfg.operator))
             .unwrap_or_else(|| service.home.clone());
         if service.tet_only {
+            AddonSupervisor::cleanup_orphans_in(&operator_home);
             AddonSupervisor::clear_secrets(&operator_home);
             if addon::has_enabled_addons(&operator_home) {
                 sys::log_error("Add-ons cannot run on a dedicated Tet home (--tet-only).");
@@ -1436,8 +1437,8 @@ fn serve_headless(
             } else {
                 host_tasks_bridge(&service.home, service.managed.as_ref())
             };
-            let sup = AddonSupervisor::new(operator_home, bridge_path);
-            sup.clear_stale_secrets();
+            let mut sup = AddonSupervisor::new(operator_home, bridge_path);
+            sup.prepare_startup();
             addons = Some(sup);
         }
 

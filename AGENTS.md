@@ -18,6 +18,6 @@ People use Nostreka in the desktop browser, the web app and the [mobile app](htt
 - A task that belongs on the phone is done when the pull requests for every client are merged. Link them to each other. If the phone is left out, say why in the pull request.
 - Changes to Tet's API, `shared/` or Connect grants reach phones that already have the app installed. Check that the mobile client still handles them. It keeps adapted copies of `NostrekaConnect.sys.mjs` and of files from `shared/`, `client/` and `web/`. Before you finish a fix in one of those, search the mobile repository for `nostreka/nostreka@`, which marks every copy with its source file, and port the fix there too.
 
-# Browser releases
+# Releases
 
-Desktop browser changes do not require a full `./release.sh` run on every merge. When a fast update channel is configured, publish browser changes with `./updates/publish-channel.sh` (see `updates/README.md`). Reserve `./release.sh` for scheduled nightly public releases or when an immediate full public release is explicitly requested.
+A merged change does not need a release of its own. Nostreka AI, the fast browser channel and the nightly public browser are released on a schedule. Don't run `./updates/publish-channel.sh`, `./release.sh` or the release workflow after a merge unless you are asked to.

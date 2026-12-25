@@ -35,7 +35,7 @@ export async function attachControl(origin, info, {
   let leaseTimer, previous = 0, queued = 0, quick = 0, failures = 0;
   let resume, resumeMs, waiting, again, ticket, subscribed, spare;
   const attempts = [];
-  let heard = 0, asked = 0, probing, rtt = 750;
+  let heard = 0, asked = 0, probing, probeEnd, rtt = 750;
   const auth = setTimeout(() => close(4008), 20000);
 
   function send(message) {
@@ -194,10 +194,10 @@ export async function attachControl(origin, info, {
     if (!started || closed) return;
     if (waiting) return reattach();
     const end = performance.now() + ms;
-    if (probing && end >= probing.end) return;
+    if (probing && end >= probeEnd) return;
     clearTimeout(probing);
     probing = setTimeout(doubt, ms);
-    probing.end = end;
+    probeEnd = end;
     asked = performance.now();
     send({ type: "lease", channels: [], challenge: nonce() });
   }

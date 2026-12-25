@@ -490,6 +490,10 @@ test("encrypted tools sync follows Tet revisions until a work host overrides the
 test("channels wait out a silent connection and move to the first one that answers", { timeout: 10_000 }, async t => {
   const { attachControl } = await import("../shared/control.mjs");
   const tick = clock(t), sockets = [];
+  // Pages load the same file, and there a timer is a number.
+  const { setTimeout, clearTimeout } = globalThis, timers = [];
+  t.mock.property(globalThis, "setTimeout", (...args) => timers.push(setTimeout(...args)));
+  t.mock.property(globalThis, "clearTimeout", id => clearTimeout(timers[id - 1]));
   t.mock.property(globalThis, "WebSocket", function (url) {
     const socket = Object.assign(this, { url, readyState: 1, bufferedAmount: 0, sent: [],
       send: data => socket.sent.push(typeof data === "string" ? JSON.parse(data) : data),

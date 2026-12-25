@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use nostreka_host::error::{AppError, AppResult};
-use nostreka_host::{browser, claude_sdk, connect, install, service, session, sys, update};
+use nostreka_host::{addon, browser, claude_sdk, connect, install, service, session, sys, update};
 
 const HELP: &str = "\
 Usage: nostreka-ai install
@@ -16,6 +16,7 @@ Usage: nostreka-ai install
        nostreka-ai update [TAG]
        nostreka-ai rollback
        nostreka-ai claude-sdk
+       nostreka-ai addon add DIR | list | enable NAME | disable NAME | remove NAME | logs NAME
        nostreka-ai serve [--host-only | --tet-only] PROJECT
        nostreka-ai serve --storage-only [--config STORAGE_CONFIG] [HOME]
        nostreka-ai serve --browser-only [HOME]
@@ -165,6 +166,12 @@ fn main() -> ExitCode {
             return finish(
                 claude_sdk::run(&home),
                 "Could not install the Claude Agent SDK.",
+            );
+        }
+        "addon" => {
+            return finish(
+                addon::run_cli(&root, &home, rest),
+                "Nostreka add-ons unavailable",
             );
         }
         "restore-threads" if matches!(rest.len(), 1 | 2) => {

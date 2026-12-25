@@ -850,6 +850,18 @@ pub fn mkdir_p_private(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Move a log longer than `limit` to `<path>.1`. Its writers append, so they
+/// continue at the start of the emptied file.
+pub fn rotate_log(path: &Path, limit: u64) -> io::Result<()> {
+    if fs::metadata(path)?.len() <= limit {
+        return Ok(());
+    }
+    let mut previous = path.as_os_str().to_owned();
+    previous.push(".1");
+    fs::copy(path, previous)?;
+    fs::OpenOptions::new().write(true).open(path)?.set_len(0)
+}
+
 pub fn path_bytes(path: &Path) -> &[u8] {
     OsStr::as_bytes(path.as_os_str())
 }

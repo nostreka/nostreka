@@ -1273,7 +1273,7 @@ fn enable(base: &Path) -> AppResult<()> {
     Ok(())
 }
 
-pub(crate) fn ready(base: &Path, config: &ManagedConfig) -> bool {
+pub fn ready(base: &Path, config: &ManagedConfig) -> bool {
     let home = PathBuf::from(&config.home);
     let Ok(state) = read_json_map(&home.join("service.json")) else {
         return false;
@@ -1361,24 +1361,11 @@ fn keep_log(path: PathBuf) -> io::Result<()> {
     }
     std::thread::spawn(move || {
         loop {
-            let _ = rotate_log(&path, 1 << 20);
+            let _ = sys::rotate_log(&path, 1 << 20);
             std::thread::sleep(Duration::from_secs(10 * 60));
         }
     });
     Ok(())
-}
-
-/// Move a log longer than `limit` to `<path>.1`. Its writers append, so they
-/// continue at the start of the emptied file.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn rotate_log(path: &Path, limit: u64) -> io::Result<()> {
-    if fs::metadata(path)?.len() <= limit {
-        return Ok(());
-    }
-    let mut previous = path.as_os_str().to_owned();
-    previous.push(".1");
-    fs::copy(path, previous)?;
-    fs::OpenOptions::new().write(true).open(path)?.set_len(0)
 }
 
 pub fn run_from_unit(root: &Path) -> AppResult<()> {
@@ -1442,6 +1429,11 @@ pub fn run_from_unit(root: &Path) -> AppResult<()> {
 /// is confirmed once its storage process has stayed up through the window and,
 /// on a paired host, has reached Connect during it.
 fn run_storage(base: &Path, root: &Path, config: &ManagedConfig, attempt: bool) -> AppResult<()> {
+    let operator = Path::new(&config.operator);
+    crate::addon::AddonSupervisor::clear_secrets(operator);
+    if crate::addon::has_enabled_addons(operator) {
+        sys::log_error("Add-ons cannot run on a storage-only host.");
+    }
     let wakeup = SignalWakeup::install()?;
     let mut storage = Command::new(root.join("node"))
         .arg(root.join("storage/main.mjs"))
@@ -1770,9 +1762,9 @@ mod tests {
             .open(&path)
             .unwrap();
         log.write_all(b"old line\n").unwrap();
-        rotate_log(&path, 9).unwrap();
+        sys::rotate_log(&path, 9).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"old line\n");
-        rotate_log(&path, 8).unwrap();
+        sys::rotate_log(&path, 8).unwrap();
         log.write_all(b"new\n").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new\n");
         assert_eq!(

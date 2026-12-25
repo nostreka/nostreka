@@ -263,11 +263,11 @@ test("the question how things stand goes the way of a typed text", async () => {
   page.input.oninput();
   const sent = ask.click();
   ask.click();
-  assert.deepEqual([page.input.value, ask.hidden], ["How do things stand?", true]);
+  assert.deepEqual([page.input.value, ask.hidden], ["How do things stand in the Space Home?", true]);
   gate.reject(new Error("Studio is offline."));
   await sent;
-  assert.deepEqual([page.input.value, pages.failures], ["How do things stand?", ["Studio is offline."]]);
-  assert.deepEqual(pages.asked.filter(([method]) => method === "startThread").map(([, params]) => params.text), ["How do things stand?"]);
+  assert.deepEqual([page.input.value, pages.failures], ["How do things stand in the Space Home?", ["Studio is offline."]]);
+  assert.deepEqual(pages.asked.filter(([method]) => method === "startThread").map(([, params]) => params.text), ["How do things stand in the Space Home?"]);
   const quiet = pages.open({ spaces: spaces.filter(s => !s.parentId) });
   await tick();
   assert.equal(quiet.main.querySelector(".space-ask").hidden, true);

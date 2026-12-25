@@ -117,9 +117,9 @@ export function spacePage(main) {
   const fieldNote = el("p", "muted space-note");
   fieldNote.role = "status";
   // The question asked most, for a Space with work to tell about. It goes the way of a typed text.
-  const question = t("How do things stand?", "Jak stoimy?");
-  const ask = button(question, () => {
-    input.value = question;
+  const ask = button(t("How do things stand?", "Jak stoimy?"), () => {
+    // An agent that starts with nothing else has to know what this is about.
+    input.value = t(`How do things stand in the Space ${space.name}?`, `Jak stoimy w Space ${space.name}?`);
     input.oninput();
     return start();
   }, "secondary space-ask");

@@ -7,7 +7,7 @@ import { runInNewContext } from "node:vm";
 
 const settings = readFileSync(new URL("../overlay/src/zen/migration/settings.js", import.meta.url), "utf8");
 const source = readFileSync(new URL("../client/view/computer-settings.js", import.meta.url), "utf8");
-const desktop = settings.slice(settings.indexOf("  function managementRevocationHint()"), settings.indexOf("  const { managedPages, renderManagement"));
+const desktop = settings.slice(settings.indexOf("  let selectedComputer = \"\", requestedComputer;"), settings.indexOf("  const { managedPages, renderManagement"));
 
 function element(tag, textContent) {
   return {
@@ -294,11 +294,11 @@ test("per-computer sections share selection, handle old hosts and drop stale pan
     render();
     assert.match(get("managementStatus").textContent, /offline/);
     get("managementHosts").children.at(-1).click();
-    assert.equal(get("managementAccess").children[0].textContent, "Allow management");
+    assert.equal(get("managementAccess").children[0].textContent, "Refresh access");
     get("panel-storage").hidden = true;
     get("panel-providers").hidden = false;
     render();
-    assert.equal(get("managementAccess").children[0].textContent, "Allow management");
+    assert.equal(get("managementAccess").children[0].textContent, "Refresh access");
     assert.equal(get("providerDetails").hidden, true);
   }
 });

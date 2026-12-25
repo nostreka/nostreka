@@ -9,7 +9,7 @@ Use the same HTTPS origin and account on each device. Signing in at `/login` let
 3. [Link your hosts](#use-a-host-or-tet-from-another-machine). Use an independently verified terminal on each host to check its full ID and the original owner's ID. Check the offered services and give each host a private name.
 4. Choose **Set up Fleet**. Use a long, unique encryption passphrase of at least 15 characters. Keep it separate from sign-in. **We cannot retrieve, reset or change the passphrase or recover encrypted data after its loss.** Keep private backups. You can add hosts later without changing the passphrase.
 
-**Unlock Fleet automatically on this computer** is selected by default during setup and unlock. On the first unlock after upgrading, leave it checked to have Nostreka protect a derived key in this profile. Anyone using the profile can then open Tet, conversations and files. **Lock Fleet** clears the saved key and ends access to conversations on this computer. Your existing pairings stay in place. On a shared computer, clear the checkbox before unlocking.
+**Unlock Fleet automatically on this computer** is selected by default during setup and unlock. Leave it checked to have Nostreka protect a derived key in this profile so anyone using the profile can open Tet, conversations and files. On a shared computer, clear the checkbox before unlocking — Nostreka remembers this choice across visits and restarts, and you can change it later in Fleet without unpairing. **Lock Fleet** clears the saved unlock key and ends access to conversations on this computer; **Browser Sync** pauses separately. Your existing pairings stay in place.
 
 While Fleet is unlocked, you can edit your own Rules & Skills in every Space from the installed browser and the web app, including in a temporary tab. Locking Fleet, disconnecting or removing the device ends this. If Tet home runs an older version, the client asks you to allow editing for each Space.
 
@@ -41,9 +41,11 @@ If this profile contains a space protected by the operating system, Sync pauses 
 
 ## Add a computer to an existing Fleet
 
-Unlock in the installed application, then choose **Add computer**. On the machine running the service, choose **This computer**. The private local broker exchanges both IDs. Complete sign-in for that service and verify its name and offered services before confirming.
+Unlock in the installed application, then choose **Add computer**. On the machine running the service, choose **This computer**. The private local broker exchanges and verifies both IDs once. Complete sign-in for that service and review its roles, whether Tet may run agents there, Space files access and private name before confirming.
 
-For a headless server, run the [pair command](OWNER.md#grant-access-to-an-existing-browser) there. Paste the entire **Host ID** from that trusted terminal into Fleet. Confirm the services and private name, then paste the full **Owner ID** from Fleet back into the terminal. If the list changed elsewhere, check it and try again. Keep the existing bindings. Your other computers can connect to the new host right away. On existing web and phone sessions, open **Fleet** and unlock it to reach the new host. Sync stays optional.
+For a headless server, run the [pair command](OWNER.md#grant-access-to-an-existing-browser) there. Paste the entire **Host ID** from that trusted terminal into Fleet once. Review the roles and private name, then paste the full **Owner ID** from Fleet back into the terminal. If the list changed elsewhere, Fleet refreshes the affected part so you can check your choices and try again without locking and unlocking. This computer and your other computers connect to the new host right away, keeping existing route IDs. On existing web and phone sessions, open **Fleet** and unlock it to reach the new host. Sync stays optional.
+
+To choose or change **Tet home** among verified online computers after setup, use the **Tet home** section in Fleet. Before moving Tet home, Fleet shows what stays on the previous home (memory, conversations, tasks, reminders, files, backups and host identity — nothing is copied automatically) and which connections and personal contacts are affected. Contacts with other people's Tets are never moved silently and must be withdrawn before moving Tet home. A sleeping or unlisted home keeps its saved role; after manually removing the active home, Fleet offers the remaining eligible computers.
 
 ### Link your agent computers
 
@@ -98,7 +100,7 @@ If Connect is down, the browser can reopen local conversations with the saved un
 
 ## Remove access
 
-Use **Revoke** for a service or **Remove device** in Fleet. If a device is missing, sign in at `/login` and request a block by its full ID. Blocking does not need the passphrase. The directory can deny access immediately. Treat the block as pending on each host until it has received and enforced it. A disconnected operator checks grants again before resuming remote service. Direct local access checks the last grant and withdrawals recorded on this computer, so a change made elsewhere takes effect once it arrives here.
+Use **Remove computer**, **Log out** for sessions, or **Remove device** under **Technical details** in Fleet (and role switches for host roles). You can also remove computers, log out sessions and block lost devices while reviewing roles. If a device is missing, choose **Block lost computer** in Fleet or sign in at `/login` and request a block by its full ID. Blocking does not need the passphrase. The directory can deny access immediately. Treat the block as pending on each host until it has received and enforced it. A disconnected operator checks grants again before resuming remote service. Direct local access checks the last grant and withdrawals recorded on this computer, so a change made elsewhere takes effect once it arrives here.
 
 Remove blocked sidebar readers in Fleet to rotate keys before sharing new data. A block cannot erase downloads, old keys, computer names the device already knew or independent pairings. Check the [one-time upgrade steps](OWNER.md#upgrade-from-01a5) for older direct invitations.
 

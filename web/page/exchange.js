@@ -374,9 +374,15 @@ export function waitingTabs({ threads, notices }) {
 
 // What a person typed or a link says, as an address that a remote tab can open. Browser decides whether it is public.
 export function remoteAddress(text) {
+  if (typeof text !== "string") return;
   const typed = text.trim();
+  if (!typed || /[\s\\]/.test(typed)) return;
   const url = URL.parse(/^[a-z][a-z\d+.-]*:\/\//i.test(typed) ? typed : "https://" + typed);
-  if (url?.protocol === "https:" && !url.username && !url.password && /[^.]\.[^.]/.test(url.hostname)) return url.href;
+  if (!url || url.protocol !== "https:" || url.port || url.username || url.password || url.href.length > 4096) return;
+  const name = url.hostname.replace(/\.$/, "");
+  if (!/[^.]\.[^.]/.test(name) || name.includes("[") || /\.(localhost|local|internal)$/.test(name) ||
+      /^(?:0|10|127|169\.254|172\.(?:1[6-9]|2\d|3[01])|192\.168|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.[\d.]+$/.test(name)) return;
+  return url.href;
 }
 
 export function waitingRows({ threads, decisions = [], contactWaiting, waitingJobs = [], integrationActions = [], integrationSignIns = [], contact }, selected = new Set()) {

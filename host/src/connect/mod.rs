@@ -99,6 +99,9 @@ pub struct Route {
     pub side: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<bool>,
+    /// Manager-attested installed desktop browser grant (never from the directory).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<bool>,
     /// Owner public key authenticated against the operator pin for session management.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_manager: Option<String>,

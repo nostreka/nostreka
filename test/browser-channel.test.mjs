@@ -21,7 +21,7 @@ test("only the current permanent host opening can bind a browser socket", t => {
     close() { this.closed = true; }
   });
   const device = randomBytes(32).toString("base64url");
-  const route = { side: "host", service: "host", mode: "control", id: "route", device };
+  const route = { side: "host", service: "host", mode: "control", id: "route", device, desktop: true };
   const host = { environmentId: "host", person: { subject: "alice" } };
   const channel = { active: true };
   const controller = new AbortController();
@@ -29,6 +29,7 @@ test("only the current permanent host opening can bind a browser socket", t => {
   const start = changes => openBrowserChannel(home, { ...route, ...changes }, channel,
     () => live, host, { device, signal: controller.signal });
   for (const change of [{ service: "tet" }, { service: "tools" }, { web: true }, { device: "other" },
+    { desktop: undefined }, { desktop: false }, { desktop: "true" },
     { expires: Date.now() + 60000 }]) assert.equal(start(change), undefined);
   const first = start();
   const grant = { opening: first.id, routeId: route.id, environmentId: "host", person: "alice",

@@ -10,6 +10,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
+import { openBrowserChannel } from "../client/browser-channel.mjs";
 
 // A restart or a late OS lock must not let a data request escape while host discovery continues.
 test("a protected profile keeps directory access but stops sidebar transfers", async t => {
@@ -1713,4 +1714,79 @@ test("createFleetVault accepts confirmed roles, rejects two Tet homes, and setti
   assert.ok(xhtml.includes('id="autoUnlock"'));
   assert.ok(xhtml.includes('id="homeReview"'));
   assert.ok(xhtml.includes('id="manualVerify"'));
+});
+
+test("only manager-attested installed desktop host routes open the agent browser channel", async t => {
+  const { owner, host, phrase, origin, routes } = await fleet(t, ["host", "tet", "storage"]);
+  const homeDir = mkdtempSync(join(tmpdir(), "browser-attest-"));
+  t.after(() => rmSync(homeDir, { recursive: true }));
+  mkdirSync(join(homeDir, "userdata/secrets"), { recursive: true });
+  writeFileSync(join(homeDir, "userdata/secrets/browser-operator.bin"), randomBytes(32), { mode: 0o600 });
+
+  // Installed desktop browser gets desktop: true on its host route (and never on tet/storage/manage).
+  const desktop = await Connect.begin(origin, "Desktop");
+  await desktop.unlockFleet(phrase, undefined, { installed: true });
+  await desktop.allowFleet({ recipient: desktop.id });
+
+  // Mobile and web sessions never get desktop: true on their host routes.
+  const mobile = await Connect.begin(origin, "Phone");
+  await mobile.unlockFleet(phrase);
+  await mobile.allowFleet({ recipient: mobile.id, mobile: true });
+
+  const web = await Connect.begin(origin, "Web");
+  await web.unlockFleet(phrase);
+  await web.allowFleet({ recipient: web.id, web: true });
+
+  // A spoofed desktop flag on the Connect directory route is ignored by the operator.
+  for (const r of routes) {
+    if (r.device === mobile.id || r.device === web.id) r.desktop = true;
+  }
+
+  const operatorRoutes = await host.routes(await host.status(), owner.id);
+  const desktopHost = operatorRoutes.find(r => r.device === desktop.id && r.service === "host");
+  const desktopTet = operatorRoutes.find(r => r.device === desktop.id && r.service === "tet");
+  const mobileHost = operatorRoutes.find(r => r.device === mobile.id && r.service === "host");
+  const webHost = operatorRoutes.find(r => r.device === web.id && r.service === "host");
+
+  assert.equal(desktopHost.desktop, true);
+  assert.equal(desktopTet.desktop, undefined);
+  assert.equal(mobileHost.desktop, undefined);
+  assert.equal(mobileHost.web, undefined);
+  assert.equal(mobileHost.expires, undefined);
+  assert.equal(webHost.desktop, undefined);
+  assert.equal(webHost.web, true);
+
+  const probe = route => openBrowserChannel(homeDir, route, { active: true }, () => true,
+    { environmentId: "env", personal: true }, { device: route.device, signal: new AbortController().signal });
+  assert.ok(probe(desktopHost)?.id);
+  assert.equal(probe(mobileHost), undefined);
+  assert.equal(probe(webHost), undefined);
+
+  // Adding a new host from a mobile session still attests desktop: true for installed computers.
+  await mobile.refreshFleet();
+  const second = await Connect.begin(origin, "Second", undefined, { operator: true, services: ["host"] });
+  await mobile.addFleetHost({ id: second.id, name: "Second", services: ["host"] });
+  await mobile.grantComputers(second.id);
+  const secondRoutes = await second.routes(await second.status(), owner.id);
+  const grantedDesktop = secondRoutes.find(r => r.device === desktop.id && r.service === "host");
+  assert.equal(grantedDesktop.desktop, true);
+  assert.ok(probe(grantedDesktop)?.id);
+
+  // Pre-attestation desktop host routes are upgraded in place when an installed desktop runs allowFleet.
+  const legacy = await Connect.begin(origin, "Legacy Desktop");
+  await legacy.unlockFleet(phrase);
+  await legacy.allowFleet({ recipient: legacy.id });
+  const beforeUpgrade = (await host.routes(await host.status(), owner.id))
+    .find(r => r.device === legacy.id && r.service === "host");
+  assert.equal(beforeUpgrade.desktop, undefined);
+  assert.equal(probe(beforeUpgrade), undefined);
+
+  await legacy.unlockFleet(phrase, undefined, { installed: true });
+  await legacy.allowFleet({ recipient: legacy.id });
+  const afterUpgrade = (await host.routes(await host.status(), owner.id))
+    .filter(r => r.device === legacy.id && r.service === "host");
+  assert.equal(afterUpgrade.length, 1);
+  assert.notEqual(afterUpgrade[0].id, beforeUpgrade.id);
+  assert.equal(afterUpgrade[0].desktop, true);
+  assert.ok(probe(afterUpgrade[0])?.id);
 });

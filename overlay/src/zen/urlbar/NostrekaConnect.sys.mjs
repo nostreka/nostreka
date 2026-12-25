@@ -956,7 +956,8 @@ export class Connect {
       const ownDesktop = isDesktop && target.id === this.id;
       if ((!vault.devices[target.id]?.native && !ownDesktop) || target.vaulted || target.pending || target.blocked || target.operator ||
           target.session || (target.id !== vault.owner && target.approvedBy !== vault.owner)) continue;
-      for (const service of this.#missing(status, target).selected) {
+      const desktop = vault.devices[target.id]?.native === true || (ownDesktop && fleet.installed === true);
+      for (const service of this.#missing(status, target, { desktop }).selected) {
         if (service.host !== host) continue;
         const route = await manager.#route(status.devices, target, service);
         requireValid(this.#fleet === fleet, 403);
@@ -969,7 +970,7 @@ export class Connect {
   // Pending withdrawals still occupy the route until the host confirms them.
   // Older vaults with multiple Tet pins need the owner's choice of home.
   // A pin missing from the roster must not make the remaining home ambiguous.
-  #missing(status, target, { web = false, session = web } = {}) {
+  #missing(status, target, { web = false, session = web, desktop = false } = {}) {
     const { hosts, owner } = this.#vault ?? this.#fleet;
     const { hosts: listed, unlistedHosts } = fleetHosts(hosts, status.devices);
     const homes = unlistedHosts.some(h => h.roles?.home) ? [] :
@@ -989,7 +990,7 @@ export class Connect {
         if (service === "manage") manageable.push(host);
         const existing = status.routes.find(r => r.device === target.id && r.host === host && r.service === service);
         if (existing?.pending) continue;
-        const spec = { host, service, web, allowTools: service === "tet" };
+        const spec = { host, service, web, allowTools: service === "tet", ...(service === "host" && desktop && { desktop: true }) };
         if (service === "manage" && sessionManage) spec.sessionGrant = existing?.id ?? random();
         pins.push(spec);
         if (!existing) selected.push(spec);
@@ -1061,7 +1062,7 @@ export class Connect {
     const fleet = this.#fleet, manager = this.#manager;
     requireValid(recipient === this.id && !Object.keys(unknown).length &&
       typeof sidebar === "boolean" && typeof web === "boolean" && typeof mobile === "boolean" &&
-      !(web && mobile) && (!this.#credentials.web || web) &&
+      !(web && mobile) && (!this.#credentials.web || web) && (!this.#credentials.mobile || mobile) &&
       (!scoped || !sidebar && manage === undefined && edit === undefined && !this.#credentials.syncOwner &&
         !fleet.key.extractable), 403);
     const { hosts } = fleet;
@@ -1075,7 +1076,8 @@ export class Connect {
         !target.manager && !target.sidebar && manager.id !== this.id), 403);
     if (sidebar) requireValid(status.sidebar && !target.sidebar, 403);
 
-    const { selected, manageable, pins } = this.#missing(status, target, { web, session: scoped });
+    const desktop = !scoped && fleet.installed === true;
+    const { selected, manageable, pins } = this.#missing(status, target, { web, session: scoped, desktop });
     requireValid(manage === undefined || manageable.includes(manage), 403);
     if (edit !== undefined) {
       requireValid(hosts.some(h => h.id === edit?.host && h.services.includes("tet")), 403);
@@ -1113,6 +1115,27 @@ export class Connect {
         const route = await manager.#route(status.devices, target, service);
         check();
         await manager.#request("grant", route);
+      }
+      // Replace pre-attestation installed desktop host routes in place (grant before revoke).
+      if (desktop && status.routes.some(r => !r.pending && r.device === target.id && r.service === "host")) {
+        const own = await this.routes(await this.status());
+        check();
+        const attested = new Set(own.filter(r => r.service === "host" && r.side === "device" &&
+          r.device === target.id && r.desktop === true).map(r => r.host));
+        for (const prior of own) {
+          if (prior.service !== "host" || prior.side !== "device" || prior.device !== target.id || prior.desktop === true) continue;
+          if (!hosts.some(h => h.id === prior.host && serves(h.services, "host"))) continue;
+          if (!status.devices.some(d => d.id === prior.host && !d.blocked && !d.pending && d.operator &&
+              d.approvedBy === manager.id && serves(d.services, "host"))) continue;
+          if (!attested.has(prior.host) && !selected.some(s => s.host === prior.host && s.service === "host")) {
+            const route = await manager.#route(status.devices, target, { host: prior.host, service: "host", desktop: true });
+            check();
+            await manager.#request("grant", route);
+            attested.add(prior.host);
+          }
+          check();
+          await manager.revoke(prior.id).catch(error => { if (error.status !== 404) throw error; });
+        }
       }
     }
     check();
@@ -1159,7 +1182,7 @@ export class Connect {
     requireValid(fleet.installed && fleet.owner === this.id, 403);
     const target = { id: next.id, publicKey: next.#credentials.publicKey };
     const status = await manager.status(signal);
-    const routes = await Promise.all(this.#missing(status, target).selected
+    const routes = await Promise.all(this.#missing(status, target, { desktop: true }).selected
       .map(service => manager.#route(status.devices, target, service)));
     signal?.throwIfAborted();
     requireValid(this.#fleet === fleet, 403);
@@ -1827,7 +1850,7 @@ export class Connect {
     return this.#unwrap(envelope, "extension/" + purpose);
   }
 
-  async #route(devices, recipient, { host, service, device, expires, guidance, tetRouteId, web, editKey, backupWriter, allowTools, sessionGrant }) {
+  async #route(devices, recipient, { host, service, device, expires, guidance, tetRouteId, web, editKey, backupWriter, allowTools, sessionGrant, desktop }) {
     requireValid(service !== "browser", 403);
     if (service === "tet") requireValid(allowTools === true, 403);
     const operator = devices.find(d => d.id === host && !d.blocked && !d.pending && d.operator && d.approvedBy === this.id);
@@ -1843,7 +1866,9 @@ export class Connect {
     const id = sessionGrant ?? random(), secret = random(), hostToken = random(), deviceToken = random();
     const prefix = sessionGrant ? "extension/fleet/1/session-manage" : "fleet/1/route";
     const purpose = `${prefix}/${id}/${host}/${target.id}/${service}`;
-    const grant = { secret, expires, guidance, tetRouteId, web: sessionGrant ? web : web || undefined };
+    // Only the manager attests an installed desktop browser in the route envelope.
+    desktop = service === "host" && !peerServices && !web && expires === undefined && desktop === true || undefined;
+    const grant = { secret, expires, guidance, tetRouteId, web: sessionGrant ? web : web || undefined, desktop };
     const receiver = { ...grant, token: deviceToken };
     // A storage host cannot see its peers in the directory, so the manager
     // seals which storage peer is a Tet home that may write backups.
@@ -1899,13 +1924,15 @@ export class Connect {
       // The relay cannot strip the session marker to get desktop sign-in privileges.
       const prefix = sessionManage ? "extension/fleet/1/session-manage" : "fleet/1/route";
       const purpose = `${prefix}/${id}/${host}/${device}/${service}/${side}`;
-      const { secret, token, expires, guidance, tetRouteId, web, backupWriter, browser } = tabEdit
+      const { secret, token, expires, guidance, tetRouteId, web, backupWriter, browser, desktop } = tabEdit
         ? await open(fleet.edits.get(id), purpose, route.box) : await this.#unwrap(route, purpose);
       requireValid(validId(secret) && validId(token) && (expires === undefined || Number.isSafeInteger(expires)), 403);
       // Someone can have changed the type of this session in Fleet. A route sealed for the other kind opens nothing here.
       if (browserSession && browser?.session !== (fleet.web ? "web" : "mobile")) continue;
       requireValid((sessionManage ? typeof web === "boolean" : web === undefined || web === true && service !== "tools") &&
         (operatorPin || !!web === !!fleet.web && (!web || tabEdit || expires === undefined)), 403);
+      requireValid(desktop === undefined || desktop === true && service === "host" && !web && expires === undefined &&
+        (operatorPin || !this.#credentials.mobile), 403);
       // Another tab can have refreshed the same browser's scope. Authenticate
       // new envelopes, but leave this tab on the pins it actually unlocked.
       if (!operatorPin && !pinned && !browserSession) continue;
@@ -1942,6 +1969,7 @@ export class Connect {
       }
       result.push({ id, host, device, service, side, web, guidance: scope, tetRouteId, mode: route.mode, origin: this.origin,
         stun: status.stun, secret, token, expires, fleetUnlocked: !operatorPin,
+        ...(desktop === true && { desktop: true }),
         ...(sessionManage && operatorPin && { sessionManager: sender }),
         ...(sessionManage && !operatorPin && { sessionManage: 1 }),
         ...(service === "browser" && { browser }),

@@ -113,11 +113,11 @@ export async function serveHost({ home, saved, route, channel, current, host, te
         guidance: permanent || route.web ? await guidanceEditor(tet, route.device, current, { permanent }) : undefined,
         ...(tetNotifications && permanent && { notifications: key => tetNotifications(route.device, key) }) }
       : { host, client: probe, current, ...(notifications && permanent && { notifications: key => notifications(route.device, key) }) };
-    // Only a permanent host grant can bind a native session. Neither the
-    // hello frame nor the directory supplies the identity or lifetime.
+    // Only a manager-attested installed desktop host grant can bind a native
+    // session. Neither the hello frame nor the directory supplies it.
     const device = route.device;
     if (onHostHello === undefined) onHostHello = openBrowserChannel.bind(null, saved.home ?? home);
-    const confirmed = service.host && !route.web && route.expires === undefined && onHostHello
+    const confirmed = service.host && route.desktop === true && !route.web && route.expires === undefined && onHostHello
       ? () => { channel.browser = onHostHello(route, channel, current, host, { device, signal: access.signal }); }
       : undefined;
     serveDevice(channel, device, { ...service, web: route.web }, current, confirmed);

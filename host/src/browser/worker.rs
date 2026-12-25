@@ -63,6 +63,21 @@ pub(super) fn shutdown(home: &Path) -> AppResult<()> {
     request(home, "shutdown", Tabs::None).map(|_| ())
 }
 
+/// Ask the worker to keep unused tabs before a service stop. Returns `false`
+/// when the worker did not answer `status`, so the stop skips `shutdown` too.
+pub(super) fn keep_unused(home: &Path) -> bool {
+    let Ok(_lock) = lock(home, "maintenance.lock") else {
+        return true;
+    };
+    let Ok(current) = status(home) else {
+        return false;
+    };
+    if current["draining"] == false && matches(&current, Tabs::Unused) {
+        let _ = request(home, "drain", Tabs::Unused);
+    }
+    true
+}
+
 fn matches(value: &Value, tabs: Tabs) -> bool {
     value["pendingOpens"] == 0
         && match tabs {

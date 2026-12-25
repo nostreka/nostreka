@@ -11,8 +11,11 @@ const SLOTS = 3;
 const BATCH = 5;
 // A task the caretaker keeps starting without an end goes to the person.
 const STARTS = 5;
+const FAILURES = 4;
 const modes = ["off", "care", "act"];
 const reasons = ["answered", "first", "release", "resume", "check", "next"];
+// The agent's own note tells when the work last moved. A setting of the person changes only the task.
+const moved = task => task.at ?? task.updatedAt;
 const unfinished = new Set(["working", "review", "answered", "check", "assigned"]);
 
 // What to start, the most important first. `left(task, ms)` tells that nobody has worked on it for so long.
@@ -30,8 +33,7 @@ export function planWork(tasks, { mode, taken = new Set(), left, active, now }) 
   };
   for (const task of tasks) {
     if (taken.has(task.uid) || active(task)) continue;
-    // The agent's own note tells when the work last moved. A setting of the person changes only the task.
-    const age = now - Date.parse(task.at ?? task.updatedAt);
+    const age = now - Date.parse(moved(task));
     if (task.stage === "answered") add("answered", task);
     else if (task.stage === "release") gather("release", task);
     else if (task.stage === "ready") {
@@ -45,7 +47,7 @@ export function planWork(tasks, { mode, taken = new Set(), left, active, now }) 
       ["waiting", "live"].includes(task.stage) && age > day && left(task, day)) gather("check", task);
   }
   // Changes merged one after another go out together.
-  const due = job => job.reason !== "release" || job.tasks.some(task => now - Date.parse(task.at ?? task.updatedAt) > 2 * hour);
+  const due = job => job.reason !== "release" || job.tasks.some(task => now - Date.parse(moved(task)) > 2 * hour);
   const rank = ({ reason, tasks: [task] }) => [reasons.indexOf(reason), task.priority ?? 5];
   return jobs.filter(due).sort((a, b) => rank(a)[0] - rank(b)[0] || rank(a)[1] - rank(b)[1]);
 }
@@ -73,15 +75,14 @@ export function brief({ reason, tasks, earlier = [] }, { space, language }) {
 Work by the skill \`nostreka-work\`. Claim the task with \`ntsk\` before you start. If a thread that is still at work holds it, leave it alone and finish here.
 First make sure that the task still makes sense. Close one that is already done, a duplicate or outdated, with evidence.
 Then see it through to the end: build, verify, review, merge and check it where people use it, as far as the project's own rules and the person's rules allow.
-Do not release a change on its own. When it is merged and only the release is missing, set \`release\` in \`nostreka.now\`. The caretaker releases such changes together.
-
+${reason === "release" ? "" : "Do not release a change on its own. When it is merged and only the release is missing, set `release` in `nostreka.now`. The caretaker releases such changes together.\n"}
 Bring these to the person instead of deciding yourself:
 - a new look or behavior that nobody has settled
 - two decisions of theirs that contradict each other
 - anything that deletes data, costs money, touches accounts or access, or writes to other people
 Set \`decide\` in \`nostreka.now\` with one question and your recommendation, and end your turn. The caretaker returns with the answer. Do not ask in this thread, where nobody looks.
 
-Before you end your turn, every task here is closed or its \`nostreka.now\` says \`decide\`, \`accept\`, \`release\` or \`waiting\`. Use \`waiting\` also when you wait for a check that will wake you.
+Before you end your turn, every task here is closed, paused at the person's word, held by another thread at work, or its \`nostreka.now\` says \`decide\`, \`accept\`, \`release\` or \`waiting\`${reason === "check" ? ", or has no \`state\` because work is left" : ""}. Use \`waiting\` also when you wait for a check that will wake you.
 Write everything on the tasks in ${languages[language] ?? "the language the tasks are written in"}, in plain words. If the person writes in this thread, follow them.`;
 }
 
@@ -90,8 +91,8 @@ const again = (tasks, failed) => (failed ? "Your last turn failed" : "You ended 
   "`decide`, `accept`, `release` or `waiting`. If you cannot go on, ask the person with `decide`.";
 const decided = "The person has answered. Their words are in `nostreka.now` and in the last comment on the task. Carry them out and see the task through as before.";
 const stuck = language => language === "pl"
-  ? { text: "Opiekun próbował doprowadzić to do końca, ale praca za każdym razem stawała.", next: "Co z tym zrobić? Napisz, jak podejść do tego inaczej, albo zamknij zadanie." }
-  : { text: "The caretaker tried to see this through, but the work kept stopping.", next: "What should happen with it? Say how to approach it differently, or close the task." };
+  ? { text: "Opiekun próbował doprowadzić to do końca, ale praca za każdym razem stawała.", last: "Ostatni zapis: ", next: "Co z tym zrobić? Napisz, jak podejść do tego inaczej, albo zamknij zadanie." }
+  : { text: "The caretaker tried to see this through, but the work kept stopping.", last: "Last note: ", next: "What should happen with it? Say how to approach it differently, or close the task." };
 
 export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHost, start, result, write, changed, now = Date.now, every = minute }) {
   db.exec(`CREATE TABLE IF NOT EXISTS tet_care (spaceId TEXT PRIMARY KEY, mode TEXT NOT NULL, language TEXT, rest INTEGER NOT NULL DEFAULT 0);
@@ -106,11 +107,12 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
   function save({ id, spaceId, ...data }) {
     sql.run`INSERT INTO tet_care_work VALUES (${id},${spaceId},NULL,${JSON.stringify(data)}) ON CONFLICT(id) DO UPDATE SET data=excluded.data`;
   }
-  // The thread that last worked on this task alone.
+  // The thread that last worked on this task alone, when it came to an end by itself.
   function previous(spaceId, uid) {
     const row = sql.get`SELECT data FROM tet_care_work WHERE spaceId=${spaceId} AND ended IS NOT NULL AND data->'$.ref' IS NOT NULL
       AND json_array_length(data,'$.tasks')=1 AND data->>'$.tasks[0].uid'=${uid} ORDER BY rowid DESC`;
-    return row && JSON.parse(row.data);
+    const job = row && JSON.parse(row.data);
+    return job?.settled ? job : undefined;
   }
   const end = job => sql.run`UPDATE tet_care_work SET ended=${now()} WHERE id=${job.id}`;
   const rest = spaceId => sql.run`UPDATE tet_care SET rest=${now() + 30 * minute} WHERE spaceId=${spaceId}`;
@@ -135,93 +137,112 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
       if ((error.status >= 400 && error.status < 500) || now() - job.startedAt > day) {
         console.warn("The caretaker could not start work:", error.status ?? error.name);
         end(job);
-        rest(job.spaceId);
+        // A thread that takes no more messages is no reason to hold the others up. The task gets a new one.
+        if (!job.message) rest(job.spaceId);
       } else if (!job.refused) save(Object.assign(job, { refused: true }));
       return false;
     }
   }
 
   async function ask(project, task, language) {
-    await kata.say(project, task.ref, { state: "decide", ...stuck(language), at: new Date(now()).toISOString() }, signal);
+    const { text, last, next } = stuck(language);
+    await kata.say(project, task.ref, { state: "decide", text: task.text ? `${text} ${last}${task.text}` : text, next, at: new Date(now()).toISOString() }, signal);
     sql.run`DELETE FROM tet_care_starts WHERE uid=${task.uid}`;
   }
 
-  // Settles what a thread did. Returns whether it is still at work.
-  async function follow(job, board, projects, states, { mode, language }) {
+  // Settles what a thread did. Returns whether it takes up one of the places.
+  async function follow(job, board, projects, { states }) {
+    // The person can switch the caretaker off while a round is on.
+    const setting = () => settings(job.spaceId), off = () => setting().mode === "off";
     if (!job.ref || job.message) {
-      if (mode === "off") end(job);
+      if (off()) end(job);
       else await dispatch(job);
       return true;
     }
     // A check or a subagent in the background wakes the thread again.
     const found = states.get(job.ref.threadId)?.active ? { status: "working" } : await result(job.spaceId, job, signal).catch(error => {
       signal.throwIfAborted();
-      return { status: error.status === 503 ? "working" : "unknown" };
+      return { status: error.status === 503 ? "away" : "unknown" };
     });
-    if (["working", "waiting"].includes(found.status)) {
+    const { status, runId } = found;
+    if (status === "working" || status === "waiting") {
       if (job.quiet) save(Object.assign(job, { quiet: undefined }));
       return true;
     }
-    const { status, runId } = found;
+    if (status === "deleted") return void end(job);
     if (job.quiet?.status !== status || job.quiet.runId !== runId) {
       save(Object.assign(job, { quiet: { status, runId, at: now() } }));
       if (status === "failed") rest(job.spaceId);
     }
     const tasks = job.tasks.map(({ uid }) => board.tasks.find(task => task.uid === uid));
-    if (board.partial && tasks.includes(undefined)) return false;
-    const open = tasks.filter(task => task && (unfinished.has(task.stage) || task.stage === job.reason ||
-      (task.stage === "ready" && ["first", "next"].includes(job.reason))));
+    if (board.partial && tasks.includes(undefined)) return true;
+    // What this thread leaves unsettled. A task that another thread works on is that thread's.
+    const open = tasks.filter((task, i) => task && !task.threadIds?.some(id => id !== job.ref.threadId && states.get(id)?.active) &&
+      (unfinished.has(task.stage) || task.stage === job.reason || (task.stage === "ready" && ["first", "next"].includes(job.reason)) ||
+        (job.reason === "check" && ["waiting", "live"].includes(task.stage) && moved(task) === job.tasks[i].moved)));
     // A restart picks a stopped turn up again and a new turn takes a moment to start, so only a lasting silence counts.
-    if (now() - job.quiet.at < ({ completed: open.length ? 30 * minute : 0, cancelled: 5 * minute, unknown: hour }[status] ?? 30 * minute)) return false;
+    // A turn fails mostly because the models are at their limits, so each next try waits longer.
+    const failures = job.failures ?? 0;
+    const silence = { completed: open.length ? 30 * minute : 0, failed: 30 * minute * 2 ** failures, cancelled: 5 * minute, away: day }[status] ?? hour;
+    // A computer that is away does not keep the others from working.
+    if (now() - job.quiet.at < silence) return status !== "away";
     // The person wrote there and leads the work now.
     const theirs = found.inputs?.some(input => !job.sent.includes(input.id));
-    if (!open.length || theirs || mode === "off" || status === "unknown") {
-      end(job);
-    } else if (status === "cancelled") {
+    if (status === "completed" && !open.length && !theirs) save(Object.assign(job, { settled: true }));
+    if (!open.length || theirs || off() || status === "unknown" || status === "away") return void end(job);
+    if (status === "cancelled") {
       // Stopped by the person, so it waits until they resume the task.
-      await kata.change(projects, open.map(({ project, ref }) => ({ project, ref, set: { paused: true } })), signal);
-      end(job);
-    } else if (job.nudged) {
-      for (const task of open) await ask(projects.find(row => row.id === task.project), task, language);
-      end(job);
-    } else {
-      const named = open.map(task => ({ ...task, name: projects.find(row => row.id === task.project).kataProject }));
-      Object.assign(job, { nudged: true, quiet: undefined, message: { id: randomUUID(), text: again(named, status === "failed") } });
-      save(job);
-      await dispatch(job);
-      return true;
+      const { failed } = await kata.change(projects, open.map(({ project, ref }) => ({ project, ref, set: { paused: true } })), signal);
+      if (failed.length) return true;
+      return void end(job);
     }
-    return false;
+    if (status === "failed" ? failures >= FAILURES : job.nudged) {
+      for (const task of open) await ask(projects.find(row => row.id === task.project), task, setting().language);
+      return void end(job);
+    }
+    const named = open.map(task => ({ ...task, name: projects.find(row => row.id === task.project).kataProject }));
+    Object.assign(job, status === "failed" ? { failures: failures + 1 } : { nudged: true },
+      { quiet: undefined, message: { id: randomUUID(), text: again(named, status === "failed") } });
+    save(job);
+    await dispatch(job);
+    return true;
   }
 
-  // Every thread of the person's computers: when it last moved and whether it is at work or was stopped.
+  // The threads on the person's computers: when each last moved and whether it is at work or was stopped.
+  // `complete` when every computer answered, so a thread that is missing does not exist any more.
   async function threadStates() {
     const states = new Map();
-    await Promise.all([...readers.values()].filter(host => host.ready).map(async host => {
-      const rows = await listThreads(host).catch(() => []);
-      for (const row of rows) states.set(row.id, { environmentId: host.environmentId, at: Date.parse(row.updatedAt?.toJSON?.() ?? row.updatedAt),
+    let complete = true;
+    await Promise.all([...readers.values()].map(async host => {
+      const rows = host.ready && await listThreads(host).catch(() => null);
+      if (!rows) complete = false;
+      for (const row of rows || []) states.set(row.id, { at: Date.parse(row.updatedAt?.toJSON?.() ?? row.updatedAt),
         active: !!(row.busy ?? busy(row)), stopped: ["cancelled", "interrupted"].includes(row.status) });
     }));
-    return states;
+    return { states, complete };
   }
 
   async function care(space) {
-    const setting = settings(space.id), jobs = atWork(space.id);
-    if (setting.mode === "off" && !jobs.length) return;
+    const jobs = atWork(space.id);
+    if (settings(space.id).mode === "off" && !jobs.length) return;
     const projects = projectsIn(space.id);
     const board = await kata.board(projects, signal);
-    const states = await threadStates();
+    const threads = await threadStates(), { states } = threads;
     let used = 0;
-    for (const job of jobs) if (await follow(job, board, projects, states, setting)) used++;
-    if (setting.mode === "off" || settings(space.id).rest > now()) return;
+    for (const job of jobs) if (await follow(job, board, projects, threads)) used++;
+    const setting = settings(space.id);
+    if (setting.mode === "off" || setting.rest > now()) return;
     const running = atWork(space.id);
     // The board is older than what just happened to these tasks. The next round sees them as they are.
     const taken = new Set(jobs.flatMap(job => job.tasks.map(task => task.uid)));
-    const of = task => (task.threadIds ?? []).map(id => states.get(id));
-    const plan = planWork(board.tasks, { mode: setting.mode, now: now(), taken,
-      active: task => of(task).some(state => state?.active),
-      // A computer that is away may still hold the work, so its threads count as left only after a week.
-      left: (task, time) => of(task).every(state => state ? !state.stopped && now() - state.at > time : now() - Date.parse(task.updatedAt) > 7 * day) });
+    const of = task => (task.threadIds ?? []).map(id => states.get(id)).filter(Boolean);
+    function left(task, time) {
+      const last = task.threadIds?.at(-1);
+      // The last thread may be on a computer that is away and still hold the work.
+      if (last && !states.has(last) && !threads.complete) return now() - Date.parse(task.updatedAt) > 7 * day;
+      return !states.get(last)?.stopped && of(task).every(state => now() - state.at > time);
+    }
+    const plan = planWork(board.tasks, { mode: setting.mode, now: now(), taken, left, active: task => of(task).some(state => state.active) });
     for (const { reason, project, tasks } of plan) {
       if (used >= SLOTS || signal.aborted || settings(space.id).mode === "off") break;
       if (["check", "release"].includes(reason) && running.some(job => job.reason === reason && (reason === "check" || job.tasks[0].project === project))) continue;
@@ -233,11 +254,12 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
         await ask(owner, first, setting.language);
         continue;
       }
-      const listed = tasks.map(task => ({ project, name: owner.kataProject, uid: task.uid, ref: task.ref, title: task.title }));
+      const listed = tasks.map(task => ({ project, name: owner.kataProject, uid: task.uid, ref: task.ref, title: task.title, moved: moved(task) }));
       const job = { id: randomUUID(), spaceId: space.id, reason, tasks: listed, startedAt: now() };
       // The thread that asked knows the matter best.
       const asker = reason === "answered" && previous(space.id, first.uid);
-      if (asker && states.has(asker.ref.threadId)) {
+      const its = asker && states.get(asker.ref.threadId);
+      if (its && !its.active && !its.stopped) {
         Object.assign(job, { ref: asker.ref, messageId: asker.messageId, sent: asker.sent, message: { id: randomUUID(), text: decided } });
       } else {
         try { job.environmentId = taskHost(); } catch { break; }
@@ -267,14 +289,15 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
     running = (async () => {
       do {
         queued = false;
-        sql.run`DELETE FROM tet_care_work WHERE ended<${now() - 30 * day}`;
-        for (const space of spaces()) {
-          try { await care(space); } catch (error) {
+        // The ledger or a computer is away. The next round reads everything again.
+        const failed = error => { if (!signal.aborted) console.warn("The caretaker's round failed:", error.status ?? error.name); };
+        try {
+          sql.run`DELETE FROM tet_care_work WHERE ended<${now() - 30 * day}`;
+          for (const space of spaces()) {
+            await care(space).catch(failed);
             if (signal.aborted) return;
-            // The ledger or a computer is away. The next round reads everything again.
-            console.warn("The caretaker's round failed:", error.status ?? error.name);
           }
-        }
+        } catch (error) { failed(error); }
       } while (queued && !signal.aborted);
     })().finally(() => {
       running = null;
@@ -301,10 +324,10 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
       changed();
       void check();
     },
+    // A round that waits for a slow computer ends by itself. Closing does not wait for it.
     close() {
       controller.abort();
       clearTimeout(timer);
-      return running;
     },
   };
 }

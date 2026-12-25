@@ -584,7 +584,7 @@ export function spacePage(main) {
       clearTimeout(saving);
       window.removeEventListener("pagehide", flushDraft, true);
       const known = lines.stop();
-      if (space) places.set(space.id, { access: revision, tab, filter, limit, tasks, taskError, documents, known,
+      if (space) places.set(space.id, { access: revision, tab, filter, limit, tasks, taskError, documents, known, care: care.place(),
         board: showing === "tasks" ? { ...board.place(), scroll: scroller.scrollTop } : undefined, back: showing ? back : left && { scroll: scroller.scrollTop, left } });
       timers.forEach(clearInterval);
       storage.dispose();
@@ -635,6 +635,7 @@ export function spacePage(main) {
           else {
             ({ limit, tasks, taskError, documents, back, board: boardPlace } = place);
             if (boardPlace) showing = "tasks";
+            care.reset(place.care);
             lines.restart(place.known);
           }
         }

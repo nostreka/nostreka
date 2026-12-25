@@ -487,7 +487,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
   }
 
   caretaker = assistant.kata && createCaretaker(db, {
-    kata: assistant.kata, readers, projectsIn, changed, result: assistant.jobResult, taskHost: () => work.taskHost(), now: config.now,
+    kata: assistant.kata, readers, projectsIn, changed, result: (s, job, signal) => assistant.jobResult(s, job, signal, { inputsOnly: true }), taskHost: () => work.taskHost(), now: config.now,
     spaces: () => granted(home) ? lib.spaces().filter(row => !row.archived && !row.kataProject) : [],
     start: (s, { environmentId, text, commandId }, signal) =>
       call("startWork", s, { targetEnvironmentId: environmentId, text, files: [], commandId }, signal),
@@ -1420,7 +1420,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       await embeddings.close();
       projectSync.abort();
       clearTimeout(projectTimer);
-      await caretaker?.close();
+      caretaker?.close();
       work.close();
       await updates.close();
       await watches.close();

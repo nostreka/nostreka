@@ -41,6 +41,7 @@ async function openSpace(t, titles) {
     },
     result: async (s, { ref }) => threads.get(ref.threadId).result,
     async write(s, { ref, text, commandId }) {
+      if (world.closed) throw Object.assign(new Error("Closed"), { status: 403 });
       sent.push({ id: ref.threadId, text, nudge: true });
       Object.assign(threads.get(ref.threadId), { result: { status: "working", runId: commandId } });
       threads.get(ref.threadId).shell.activeRunId = commandId;
@@ -48,7 +49,7 @@ async function openSpace(t, titles) {
   });
   let caretaker = open();
   t.after(async () => {
-    await caretaker.close();
+    caretaker.close();
     db.close();
     await daemon.close();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -68,7 +69,7 @@ async function openSpace(t, titles) {
     },
     async mode(mode) { caretaker.set(space, { mode, language: "pl" }); await caretaker.check(); },
     async pass(time = 0) { clock.now += time; await caretaker.check(); },
-    async restart() { await caretaker.close(); caretaker = open(); },
+    async restart() { caretaker.close(); caretaker = open(); },
     host: () => caretaker.read(space).host,
     work: () => caretaker.read(space).work.map(row => row.tasks.map(task => task.ref)),
   };
@@ -106,7 +107,7 @@ test("a lost answer never starts a task twice", { timeout: 30000 }, async t => {
 });
 
 // Catches work that stops without a word, endless retries, and an answer nobody picks up.
-test("stopped work is resumed once, then the person decides and the same thread goes on", { timeout: 30000 }, async t => {
+test("stopped work is resumed once, then the person decides, and whoever asked goes on", { timeout: 30000 }, async t => {
   const { refs, sent, set, say, stop, answer, mode, pass, stage } = await openSpace(t, ["First"]);
   const [ref] = refs;
   await set(ref, { priority: 0 });
@@ -118,15 +119,84 @@ test("stopped work is resumed once, then the person decides and the same thread 
   assert.equal(sent.length, 1);
   await pass(31 * minute);
   assert.deepEqual([sent.length, sent[1].id, sent[1].nudge], [2, id, true]);
-  stop(id, "failed");
+  stop(id, "completed");
   await pass(minute);
   await pass(31 * minute);
   assert.equal((await stage(ref)).stage, "decide");
+  assert.match((await stage(ref)).text, /Started\.$/);
   await pass(12 * hour);
   assert.equal(sent.length, 2);
   await answer(ref, "Try it without the cache.");
   await pass(minute);
-  assert.deepEqual([sent.length, sent[2].id, sent[2].nudge], [3, id, true]);
+  // A thread that got stuck twice makes room for a new one.
+  assert.deepEqual([sent.length, sent[2].nudge], [3, undefined]);
+  await say(ref, { state: "decide", next: "Which one?" });
+  stop(sent[2].id, "completed");
+  await pass(minute);
+  await answer(ref, "The blue one.");
+  await pass(minute);
+  assert.deepEqual([sent.length, sent[3].id, sent[3].nudge], [4, sent[2].id, true]);
+});
+
+// Catches questions to the person about work that only ran into the limits of its models.
+test("failed turns are tried again for hours before the person hears of them", { timeout: 30000 }, async t => {
+  const { refs, sent, set, stop, mode, pass, stage } = await openSpace(t, ["First"]);
+  await set(refs[0], { priority: 0 });
+  await mode("care");
+  for (const hours of [0.5, 1, 2, 4]) {
+    const before = sent.length;
+    stop(sent[0].id, "failed");
+    await pass();
+    await pass((hours - 0.1) * hour);
+    assert.equal(sent.length, before);
+    await pass(0.2 * hour);
+    assert.deepEqual([sent.length, (await stage(refs[0])).stage], [before + 1, "ready"]);
+  }
+  stop(sent[0].id, "failed");
+  await pass();
+  await pass(9 * hour);
+  assert.equal((await stage(refs[0])).stage, "decide");
+});
+
+// Catches a new visit every minute to a task whose state the last visit left as it was, and a visit the person stopped.
+test("a visit that changes nothing is not repeated over and over", { timeout: 30000 }, async t => {
+  const { refs, sent, say, stop, mode, pass, stage } = await openSpace(t, ["Waits for the store"]);
+  await say(refs[0], { state: "waiting", text: "Sent to the store." });
+  await pass(25 * hour);
+  await mode("care");
+  assert.equal(sent.length, 1);
+  stop(sent[0].id, "completed");
+  for (let i = 0; i < 5; i++) await pass(minute);
+  assert.equal(sent.length, 1);
+  await pass(31 * minute);
+  assert.deepEqual([sent.length, sent[1].nudge], [2, true]);
+  stop(sent[0].id, "cancelled");
+  await pass(minute);
+  await pass(6 * minute);
+  assert.equal((await stage(refs[0])).stage, "paused");
+  await pass(48 * hour);
+  assert.equal(sent.length, 2);
+});
+
+// Catches a task held for a day by a thread that is gone, and an answer lost because its thread takes no more messages.
+test("a task outlives its thread", { timeout: 30000 }, async t => {
+  const { refs, sent, threads, world, set, say, stop, answer, mode, pass } = await openSpace(t, ["First"]);
+  await set(refs[0], { priority: 0 });
+  await mode("care");
+  threads.get(sent[0].id).result = { status: "deleted", runId: null };
+  threads.get(sent[0].id).shell.activeRunId = null;
+  await pass(minute);
+  await pass(minute);
+  assert.deepEqual([sent.length, sent[1].nudge], [2, undefined]);
+  await say(refs[0], { state: "decide", next: "Which one?" });
+  stop(sent[1].id, "completed");
+  await pass(minute);
+  await answer(refs[0], "The blue one.");
+  world.closed = true;
+  await pass(minute);
+  await pass(minute);
+  assert.deepEqual([sent.length, sent[2].nudge], [3, undefined]);
+  assert.notEqual(sent[2].id, sent[1].id);
 });
 
 // Catches the caretaker restarting what the person stopped, or writing over a conversation they lead.

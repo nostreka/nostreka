@@ -14,8 +14,8 @@ const countOf = n => t(n + (n === 1 ? " task" : " tasks"), n + " " + ({ one: "za
 const hour = new Intl.DateTimeFormat(locale, { timeStyle: "short" });
 
 export function caretaker() {
-  let state, useful = false;
-  // A slow answer never replaces what the person chose meanwhile.
+  let state, useful = false, saving = false;
+  // An answer from before a choice or from another Space is out of date.
   let version = 0;
   const choices = Object.entries(modes).map(([key, [label]]) => {
     const choice = button(label, () => choose(key));
@@ -33,7 +33,10 @@ export function caretaker() {
   function draw() {
     node.hidden = !state || !useful;
     if (!state) return;
-    for (const [key, choice] of choices) choice.ariaPressed = String(key === state.mode);
+    for (const [key, choice] of choices) {
+      choice.ariaPressed = String(key === state.mode);
+      choice.ariaDisabled = String(saving);
+    }
     const tasks = state.work.flatMap(row => row.tasks);
     const on = state.mode !== "off";
     hint.textContent = [modes[state.mode][1],
@@ -45,9 +48,11 @@ export function caretaker() {
   }
 
   async function choose(mode) {
-    if (mode === state.mode) return;
+    // One choice at a time, so the last one the person made is the one that stays.
+    if (mode === state.mode || saving) return;
     const before = state;
     const mine = ++version;
+    saving = true;
     state = { ...state, mode };
     draw();
     try {
@@ -56,11 +61,15 @@ export function caretaker() {
     } catch (error) {
       if (mine === version) state = before;
       throw error;
-    } finally { draw(); }
+    } finally {
+      if (mine === version) saving = false;
+      draw();
+    }
   }
 
   return { node, get on() { return !!state && state.mode !== "off"; },
     async load() {
+      if (saving) return;
       const mine = ++version;
       let next;
       // A home from before the caretaker does not know the request, and the page does without it.
@@ -75,9 +84,11 @@ export function caretaker() {
       useful = next;
       draw();
     },
-    reset() {
+    place: () => state,
+    reset(place) {
       version++;
-      state = undefined;
+      saving = false;
+      state = place;
       draw();
     } };
 }

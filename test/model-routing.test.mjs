@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { picker, rememberedTier } from "../build/seszat/client/models.mjs";
-import { refreshModelRoutingPreview, routingPreviewKey } from "../build/seszat/shared/seszat.mjs";
+import { chooseModel, refreshModelRoutingPreview, routingPreviewKey } from "../build/seszat/shared/seszat.mjs";
 import { mergeRoutingPools, modelRouting, routingCatalog } from "../build/seszat/client/model-routing.mjs";
-import { serveWork } from "../build/seszat/connect/work.mjs";
+import { serveWork, workClient } from "../build/seszat/connect/work.mjs";
 import { createAssistant } from "../build/seszat/tet/assistant.mjs";
 import { workHosts } from "../build/seszat/tet/work-hosts.mjs";
 
@@ -786,4 +786,48 @@ test("a send without an answer stays unconfirmed until the host has the message"
   for (let i = 0; i < 20 && state.unconfirmed; i++) await new Promise(setImmediate);
   assert.equal(state.unconfirmed, undefined);
   assert.equal(acks[0].recovered, arrived.commandId);
+});
+
+// Asking for Codex must never quietly start a helper on another family, and the start must carry exactly the checked model.
+test("a work host starts a helper on the requested family and level or refuses", async t => {
+  const { host: server, device: peer } = channelPair();
+  const signal = AbortSignal.timeout(5000), created = [];
+  const row = (modelFamily, instanceId, model, available = true) => ({ modelFamily, instanceId, model, available,
+    options: modelFamily === "openai" ? [{ id: "reasoningEffort", value: "high" }] : [] });
+  const claude = { instanceId: "local-claude", driver: "claudeAgent", displayName: "Claude", enabled: true, installed: true, status: "ready",
+    auth: { status: "authenticated" }, models: [{ slug: "opus", name: "Opus", isDefault: true, capabilities: { modelFamily: "anthropic" } }] };
+  const config = { environment: { capabilities: { threadModelRouting: true } }, providers: [codexProvider, claude],
+    settings: { providerInstances: { "local-codex": { enabled: true }, "local-claude": { enabled: true } }, projectSettingsOverrides: {}, defaultRuntimeMode: "full-access" } };
+  let alternatives = [row("anthropic", "local-claude", "opus"), row("openai", "local-codex", "astra-6.3")];
+  const client = {
+    getConfig: async () => config,
+    async rpc(method, { tiers }) {
+      assert.equal(method, "server.previewModelRouting");
+      return { tiers: tiers.map(complexity => ({ complexity, winner: alternatives[0], alternatives, reason: null })) };
+    },
+    threads: { create: async input => { created.push(input); } },
+  };
+  const host = { client, config, ready: true, environmentId: "work", url: "https://synthetic.invalid" };
+  server.onclose = () => {};
+  serveWork(server, ":memory:", "grant", host);
+  t.after(() => server.onclose());
+  const call = workClient(peer);
+  assert.equal((await call("hello")).modelChoices, true);
+
+  const space = "personal";
+  const choices = await call("modelChoices", { space, complexity: "complex" });
+  const { name, ...model } = chooseModel(choices, "complex", "openai");
+  assert.equal(name, "Astra 6.3");
+  await call("start", { space, commandId: crypto.randomUUID(), text: "Zrób", model });
+  await call("start", { space, commandId: crypto.randomUUID(), text: "Zrób" });
+  assert.deepEqual(created.map(input => input.modelSelection), [{ complexity: "complex",
+    pin: { instanceId: "local-codex", model: "astra-6.3", options: [{ id: "reasoningEffort", value: "high" }] } }, undefined]);
+
+  assert.equal(chooseModel(choices, "complex").pin.model, "opus");
+  assert.throws(() => chooseModel(choices, "complex", "google"), { status: 409, message: /No google model.*families: anthropic, openai/ });
+  alternatives = [alternatives[0], row("openai", "local-codex", "astra-6.3", false)];
+  const limited = await call("modelChoices", { space, complexity: "complex" });
+  assert.throws(() => chooseModel(limited, "complex", "openai"), { status: 409 });
+  await assert.rejects(call("modelChoices", { space, complexity: "huge" }), { status: 400 });
+  assert.equal(created.length, 2);
 });

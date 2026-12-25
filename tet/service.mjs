@@ -1365,7 +1365,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         p.onReserved?.(reserved.ref);
         const result = await work.call(p.targetEnvironmentId, "start", {
           space: s, text: p.text, files: p.files, commandId: p.commandId, requireResult: p.requireResult === true,
-          ...(p.consultation && { consultation: true }),
+          ...(p.consultation && { consultation: true }), ...(p.model && { model: p.model }),
         });
         if (result.ref.threadId !== reserved.ref.threadId || result.messageId !== reserved.messageId) fail(409, "Work changed.");
         return modified(result);

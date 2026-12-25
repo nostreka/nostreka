@@ -311,7 +311,9 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     });
     const automatic = kind === "tet" || kind === "work";
     const queue = kind === "tet" ? !create : params.queue;
-    let modelSelection = automatic || targetRunId ? undefined : params.modelSelection;
+    // Only Tet's own launch names a model for work. The client's work requests stay automatic.
+    const chosen = kind === "work" ? params.model : undefined;
+    let modelSelection = chosen ? chosen.pin : automatic || targetRunId ? undefined : params.modelSelection;
     check();
     const context = [];
     let title;
@@ -355,7 +357,8 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       fresh = await assistant.shouldStartFresh(s, { ...ref, messageId }, { signal });
       check();
     }
-    const dispatch = freshContext => send(home, ref, message, { create, title, commandId, messageId, automatic, modelSelection, applicationAgentId,
+    const dispatch = freshContext => send(home, ref, message, { create, title, commandId, messageId, automatic: automatic && !chosen, modelSelection,
+      routedComplexity: chosen?.complexity, applicationAgentId,
       freshContext, delivery: targetRunId ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
     try {
       if (kind === "tet") await assistant.dispatchTurn(s, fresh, dispatch, { commandId });

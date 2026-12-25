@@ -3,7 +3,7 @@ import { sees } from "./library.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { WS_METHODS } from "@seszat/contracts";
 import { createSeszatClient } from "@seszat/sdk";
-import { fail, granted, liveRef } from "../shared/seszat.mjs";
+import { chooseModel, fail, granted, liveRef, modelChoices } from "../shared/seszat.mjs";
 import { mergeRoutingPools, modelRouting, publishRouting, routingCatalog, routingDocument, routingSnapshot, validateRouting } from "../client/model-routing.mjs";
 import { messageContext } from "./catalog.mjs";
 import { memoryContext } from "./conversations.mjs";
@@ -1262,13 +1262,23 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         const emoji = args.emoji?.trim().match(/^\p{RGI_Emoji}$/v)?.[0];
         const idea = args.idea && matters.ideas.read(s, args.idea);
         if (args.idea && !idea) fail(404, "Suggestion unavailable here.");
+        // Settle the model first, so that a refusal leaves no matter behind.
+        let model;
+        if (args.complexity || args.family) {
+          const { complexity = "standard", family } = args;
+          const choices = await (environmentId === home.environmentId ? modelChoices(home, complexity, signal)
+            : work.call(environmentId, "modelChoices", { space: s, complexity }, signal));
+          model = chooseModel(choices, complexity, family);
+          checkLatest(ref);
+        }
         // The home records the brief, the asking message, its Space and Tet's run before dispatch.
         const text = threadOnly ? brief : "Tet delegated this matter. This brief is revision 1 and the full scope." +
           (language && !consultation ? " Write your reports for the person in " + (language === "pl" ? "Polish" : "English") + "." : "") + "\n" + brief;
-        return matters.launch(s, ref, { commandId, environmentId, title, emoji, brief, language, tell, consultation, delegated: !threadOnly, ...(idea && { idea: idea.id }),
+        const launched = await matters.launch(s, ref, { commandId, environmentId, title, emoji, brief, language, tell, consultation, delegated: !threadOnly, ...(idea && { idea: idea.id }),
           tetRunId: turns.get(ref.messageId)?.runId },
           signal, onReserved => call("startWork", s, { targetEnvironmentId: environmentId, text, files, commandId, consultation,
-            requireResult: !threadOnly, onReserved }, signal));
+            requireResult: !threadOnly, ...(model && { model }), onReserved }, signal));
+        return model ? { ...launched, model: model.name } : launched;
       }
       case "write_to_matter":
         return matters.write(matterSpace, { id: args.id, text: args.text, answers: args.answers, answer: args.answer,

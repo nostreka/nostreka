@@ -6,6 +6,7 @@ import { connectHost, fail, granted, liveRef, online } from "../shared/seszat.mj
 import { reconcileHandoffs, storageRoute } from "../shared/transport.mjs";
 import { chunkSize } from "../client/space-download.mjs";
 import { available, createCatalog } from "./catalog.mjs";
+import { createCaretaker } from "./caretaker.mjs";
 import { createBackup } from "./backup.mjs";
 import { createAssistant } from "./assistant.mjs";
 import { createDynamicHelpers } from "./dynamic-helpers.mjs";
@@ -84,7 +85,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     changed();
     return quietHours;
   }
-  let watches, assistant, updates, notifier, presence;
+  let watches, assistant, updates, notifier, presence, caretaker;
   const changed = () => {
     notifier?.sync();
     presence?.sync();
@@ -218,7 +219,10 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     undefined,
     {
       readers, db, observeHandoffs,
-      jobSettled: (space, ref) => assistant.background.jobSettled(space, ref),
+      jobSettled(space, ref) {
+        assistant.background.jobSettled(space, ref);
+        void caretaker?.check();
+      },
       onStatus: status => updates?.observe(status),
       notifications: {
         register(device, key) {
@@ -481,6 +485,14 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     return modified(await work.call(p.ref.environmentId, action,
       { space: s, threadId: p.ref.threadId, text, files, runId, commandId, lookup, report }, signal));
   }
+
+  caretaker = assistant.kata && createCaretaker(db, {
+    kata: assistant.kata, readers, projectsIn, changed, result: assistant.jobResult, taskHost: () => work.taskHost(), now: config.now,
+    spaces: () => granted(home) ? lib.spaces().filter(row => !row.archived && !row.kataProject) : [],
+    start: (s, { environmentId, text, commandId }, signal) =>
+      call("startWork", s, { targetEnvironmentId: environmentId, text, files: [], commandId }, signal),
+    write: (s, p, signal) => control(s, "write", p, signal),
+  });
 
   // The Space of the calling conversation, or of its parent for a subagent. Archiving it changes nothing here.
   function agentSpace(environmentId, threadId, parentThreadId) {
@@ -1008,12 +1020,21 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         signal.throwIfAborted();
         available(granted(home) && lib.spaces().some(row => row.id === s));
         // Your turn shows what waits, so an answer has to leave it at once.
-        if (method !== "taskBoard") void discoverProjects();
+        if (method !== "taskBoard") {
+          void discoverProjects();
+          void caretaker.check();
+        }
         if (method === "answerTask") return result;
         // A project may have moved to another Space meanwhile.
         const current = new Set(reach().map(row => row.id));
         return { ...result, ...(result.projects && { projects: result.projects.filter(row => current.has(row.id)) }),
           tasks: result.tasks.filter(row => current.has(row.project)) };
+      }
+      // Who sees to the tasks of a Space when nobody asks: nobody, or the caretaker, which can also choose what comes next.
+      case "caretaker": {
+        available(caretaker && !space.kataProject && !space.archived);
+        if (p.mode !== undefined) caretaker.set(space, p);
+        return caretaker.read(space);
       }
       case "projectTasks":
       case "resolveTaskProposal": {
@@ -1130,6 +1151,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           waitingJobs, taskLinks: links?.flatMap(projectTask), decisions: waiting.flatMap(projectTask),
           // Tells a client that taskBoard, changeTasks and answerTask are here, without reading a whole board to find out.
           taskBoard: !!assistant.kata,
+          caretaker: !!caretaker,
           decisionsPartial: decisions?.partial, integrationActions: assistant.integrationActions(visibleMatter),
           integrationSignIns: ownerRequest ? assistant.integrationSignIns(visibleMatter) : undefined,
           contact, contactLastMessageAt, contactWaiting,
@@ -1380,6 +1402,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       notifier.start();
       presence.sync();
       if (assistant.kata) void discoverProjects();
+      void caretaker?.check();
       // A home on the same computer as the work sees the repositories itself.
       if (assistant.kata && !home.tetOnly) void watchRepositories(home, (threadId, repositories) =>
         placeThread({ environmentId: homeEnvironmentId, threadId, repositories }, projectSync.signal), { signal: projectSync.signal }).catch(() => {});
@@ -1392,6 +1415,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       await embeddings.close();
       projectSync.abort();
       clearTimeout(projectTimer);
+      await caretaker?.close();
       work.close();
       await updates.close();
       await watches.close();

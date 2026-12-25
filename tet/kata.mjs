@@ -376,6 +376,13 @@ export function createKata(tasks) {
       return row;
     },
 
+    // The caretaker's own note on how a task stands.
+    async say(space, ref, now, signal) {
+      const project = await resolveProject(space, signal);
+      await tasks.request("POST", `/api/v1/projects/${project.id}/issues/${ref}/metadata`,
+        { signal, body: { actor: "caretaker", patch: { "nostreka.now": now } } });
+    },
+
     async candidates(space, select, signal) {
       const project = await resolveProject(space, signal);
       const { data } = await tasks.request(

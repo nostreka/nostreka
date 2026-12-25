@@ -6,7 +6,7 @@ import { fail } from "../shared/seszat.mjs";
 const flags = ["watch", "deep", "paused"];
 const involvements = ["accept", "decide"];
 // What an agent can say about its work. The rest follows from the task itself.
-const reported = new Set(["working", "review", "waiting", "check", "live", "decide", "accept", "answered"]);
+const reported = new Set(["working", "review", "waiting", "check", "live", "release", "decide", "accept", "answered"]);
 const LONGEST = 2000;
 
 const line = value => typeof value === "string" && value.trim() ? value.trim().slice(0, LONGEST) : undefined;
@@ -33,6 +33,8 @@ export function taskState(issue) {
     priority: Number.isInteger(issue.priority) ? issue.priority : undefined,
     ...Object.fromEntries(flags.filter(key => metadata["nostreka." + key] === true).map(key => [key, true])),
     involve: involvements.includes(involve) ? involve : undefined,
+    // The person said to get it done. The caretaker starts it.
+    go: metadata["nostreka.go"] === true || undefined,
     labels: labels.length ? labels : undefined,
   };
 }

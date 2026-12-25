@@ -3,7 +3,7 @@
 export const settings = ["priority", "paused", "involve", "deep"];
 
 // A home newer than this page may name a stage that the page does not know.
-const known = ["ready", "assigned", "working", "review", "waiting", "check", "live", "decide", "accept", "answered", "blocked", "paused", "done"];
+const known = ["ready", "assigned", "working", "review", "waiting", "check", "live", "release", "decide", "accept", "answered", "blocked", "paused", "done"];
 export const stageOf = task => known.includes(task.stage) ? task.stage : "assigned";
 export const involvement = task => task.involve ?? "report";
 

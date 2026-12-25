@@ -59,6 +59,8 @@
 .space-more svg { width: 15px; height: 15px; }
 .space-page section > .muted { padding: 8px 0; border-top: 1px solid var(--line); }
 .space-page details > summary { padding: 9px 0; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; cursor: pointer; }
+.space-caretaker > .space-pick { margin: 0; }
+.space-caretaker h2 { margin: 0; }
 .space-pair { display: grid; column-gap: 34px; align-items: start; }
 .space-pair > div > section[hidden] + .space-more { margin-top: 28px; }
 @container (min-width: 560px) {

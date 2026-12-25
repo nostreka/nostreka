@@ -53,8 +53,9 @@ ntsk --project <project> meta set <ref> nostreka.now --json-value \
 ```
 
 - `state` is `working`, `review`, `waiting` (for a result outside your
-  control), `check` (you still have to verify it), `live`, `decide` (the
-  person has to choose) or `accept` (ready for the person to try).
+  control), `check` (you still have to verify it), `release` (merged, only a
+  release is missing), `live`, `decide` (the person has to choose) or
+  `accept` (ready for the person to try).
 - `text` says in one to three sentences what works, what does not and since
   when. `next` says what comes next. For `decide` write one question with your
   recommendation, for `accept` the steps to try and what should happen.
@@ -65,6 +66,12 @@ ntsk --project <project> meta set <ref> nostreka.now --json-value \
 - The label `needs-decision` shows the ticket as waiting for the person
   whatever `nostreka.now` says. Remove it once they have decided.
 
+A Space can have a caretaker. It starts a thread when the person has decided,
+when work stopped halfway, when something waits to be checked, and once for all
+changes in `release`. It goes by `nostreka.now`, so an outdated state makes it
+start work that somebody already does. Before you end a turn to wait for a
+check or a build, set `waiting`.
+
 Record a merge, a release or a finding on the ticket it concerns. Message
 another thread only when it has a step to take, never just to inform it.
 
@@ -73,7 +80,11 @@ another thread only when it has a step to take, never just to inform it.
 Read the ticket's metadata before you claim it. These keys belong to the
 person. Change them only when they ask for it.
 
-- `nostreka.paused`: leave the ticket alone until the person resumes it.
+- `nostreka.paused`: leave the ticket alone until the person resumes it. When
+  they tell you in a conversation to put work on hold, set it to true on its
+  tickets.
+- `nostreka.go`: the person said to get this done. Set it to true when they
+  tell you so and you leave the work to somebody else.
 - `nostreka.involve` is `accept`: finish the work, set `accept` in
   `nostreka.now` and leave the ticket open. Closing it is refused until the
   person accepts the result.

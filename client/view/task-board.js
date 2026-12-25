@@ -7,7 +7,7 @@ const stages = {
   ready: [t("Ready", "Do podjęcia"), "ready"], assigned: [t("Assigned", "Przypisane"), "account"],
   working: [t("In progress", "W toku"), "inProgress", "blue"], review: [t("In review", "W recenzji"), "preview", "purple"],
   waiting: [t("Waiting for a result", "Czeka na wynik"), "background", "orange"], check: [t("To verify", "Do sprawdzenia"), "search", "purple"],
-  live: [t("Live", "Wdrożone"), "closed", "green"], decide: [t("Your decision", "Do decyzji"), "waiting", "rose"],
+  live: [t("Live", "Wdrożone"), "closed", "green"], release: [t("To release", "Do wydania"), "send", "orange"], decide: [t("Your decision", "Do decyzji"), "waiting", "rose"],
   accept: [t("Ready for you to try", "Do wypróbowania"), "smile", "blue"], answered: [t("Decided", "Ustalono"), "closed", "green"],
   blocked: [t("Blocked", "Zablokowane"), "failed", "red"], paused: [t("Paused", "Wstrzymane"), "pause", "orange"],
   done: [t("Closed", "Zamknięte"), "closed", "green"],
@@ -103,7 +103,7 @@ function settingsForm(values, change) {
 const valuesOf = tasks => Object.fromEntries(settings.map(key => [key, common(tasks, key)]));
 
 // What the details of a task say about the work, with everything the person can do there.
-export function taskWork(task, { changed, start, close }) {
+export function taskWork(task, { changed, start, caretaker, close }) {
   const node = el("div", "stack task-work");
   const adopt = next => {
     Object.assign(task, { text: undefined, next: undefined, at: undefined, priority: undefined, watch: undefined, deep: undefined,
@@ -141,6 +141,7 @@ export function taskWork(task, { changed, start, close }) {
   function asks() {
     if (task.stage === "decide") return reply(t("Save decision", "Zapisz decyzję"), t("What do you decide?", "Jak ma być?"),
       t("It stays on the task for agents.", "Zostanie przy zadaniu dla agentów."));
+    if (task.stage === "answered" && caretaker) return el("small", "", t("The caretaker takes this up in a moment.", "Opiekun zaraz się tym zajmie."));
     // Nothing wakes the agent that worked on this, so the next step is right here.
     if (task.stage === "answered" && start) return el("div", "row end", el("small", "grow", t("An agent takes this up when you hand it over.", "Agent zajmie się tym, gdy mu to przekażesz.")),
       button(t("Hand to an agent", "Przekaż agentowi"), () => start(task), "primary", "threads"));

@@ -401,7 +401,12 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
   // Connect holds the channel of a peer that lost its connection and closes it
   // when that peer stays away. Frames wait in the window until then.
   const patience = () => !link.resumes ? 15000 : path ? 60000 : 200000;
+  let ticked = started;
   const timer = setInterval(() => {
+    // Time the computer slept through does not count as a stalled peer.
+    const slept = performance.now() - ticked > 5000;
+    ticked = performance.now();
+    if (slept && link.resumes) for (const lane of lanes) lane.progress = ticked;
     if (!live() || (!ready && performance.now() - started > 30000)) return link.stop();
     // A short navigation request can skip WebRTC only while the relay works.
     // Even after the request was acknowledged, its reply may still need a path.

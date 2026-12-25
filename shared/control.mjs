@@ -35,7 +35,7 @@ export async function attachControl(origin, info, {
   let leaseTimer, previous = 0, queued = 0, quick = 0, failures = 0;
   let resume, resumeMs, waiting, again, ticket, subscribed, spare;
   const attempts = [];
-  let heard = 0, asked = 0, probing, probeEnd, rtt = 750;
+  let heard = 0, heardAt = 0, asked = 0, probing, probeEnd, rtt = 750;
   const auth = setTimeout(() => close(4008), 20000);
 
   function send(message) {
@@ -97,7 +97,8 @@ export async function attachControl(origin, info, {
   // old connection and race new ones against it. Whichever answers is used.
   function doubt() {
     if (closed || waiting) return;
-    if (!resume) return close(4008);
+    // After a long sleep Connect has given the channels up. Asking for them only costs time.
+    if (!resume || Date.now() - heardAt > resumeMs) return close(4008);
     clearTimeout(probing);
     probing = null;
     clearTimeout(retry);
@@ -140,7 +141,7 @@ export async function attachControl(origin, info, {
       lostRelay();
       bind(ws);
       if (relay?.readyState < 2) follow(relay);
-      heard = performance.now();
+      hear();
       resumed(v);
       if (relay && data === relay) for (const event of early.splice(0)) relay.onmessage(event);
     };
@@ -190,7 +191,8 @@ export async function attachControl(origin, info, {
   }
 
   // Connect echoes an empty lease. Traffic on either socket also proves the path is alive.
-  function probe(ms = Math.min(10000, Math.max(3000, 4 * rtt))) {
+  // Without a resume a wrong guess ends the channels, and an upload can fill a slow link for a while.
+  function probe(ms = resume ? Math.min(10000, Math.max(3000, 4 * rtt)) : 10000) {
     if (!started || closed) return;
     if (waiting) return reattach();
     const end = performance.now() + ms;
@@ -201,8 +203,12 @@ export async function attachControl(origin, info, {
     asked = performance.now();
     send({ type: "lease", channels: [], challenge: nonce() });
   }
-  function answered() {
+  function hear() {
     heard = performance.now();
+    heardAt = Date.now();
+  }
+  function answered() {
+    hear();
     if (waiting) {
       settle();
       requestRelay();
@@ -214,8 +220,8 @@ export async function attachControl(origin, info, {
   }
   // Nothing reports a connection that died silently. An operator renews leases instead.
   const pulse = setInterval(() => {
-    if (!started || waiting || probing || leaseTimer || !channels.size) return;
-    const busy = [...channels.values()].some(link => link.unanswered?.());
+    if (!started || waiting || probing || leaseTimer || !(channels.size || pending.size)) return;
+    const busy = pending.size || [...channels.values()].some(link => link.unanswered?.());
     if (performance.now() - heard >= (busy ? busyMs : quietMs)) probe();
   }, 1000);
 

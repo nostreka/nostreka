@@ -67,12 +67,13 @@ Limited requests, drafts and discardable experiments end at their stated
 boundary.
 
 Track existing CI runs and pull requests by their run or revision identities,
-and fix failures caused by the change. Where `watch_pull_request` is available,
-it is the way to wait for a pull request, and with `until: "merge-checks"` also
-for the base branch's CI after the merge. If completion needs unavailable
-access or a human-only step, report exactly what is proved, what remains and
-the next action. A session handoff must transfer the remaining obligation
-explicitly.
+and fix failures caused by the change. When the person's rules name a tool that
+merges and releases, hand the pull request to it and end your turn instead of
+waiting. Otherwise, where `watch_pull_request` is available, it is the way to
+wait for a pull request, and with `until: "merge-checks"` also for the base
+branch's CI after the merge. If completion needs unavailable access or a
+human-only step, report exactly what is proved, what remains and the next
+action. A session handoff must transfer the remaining obligation explicitly.
 
 Make the relevant checks you can perform yourself. Close a ticket with
 evidence once the requested work is delivered and checked. If only the

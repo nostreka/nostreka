@@ -177,7 +177,6 @@ dialog.invite .choices { max-height:44dvh; overflow:auto }
 #thread-head .tool[aria-pressed=true] { color:var(--blue); background:var(--tint); width:auto; padding-inline:6px; gap:4px }
 #recent small .space-marker { display:inline }
 .space-marker::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; margin-inline-end:5px; background:hsl(var(--hue) 62% 52%) }
-#recent .private-thread button + button { width:auto; flex:none; color:var(--blue) }
 #recent { order:1; overflow:auto; overscroll-behavior:contain; flex:1; padding-bottom:10px }
 #recent p { padding:15px 10px }
 #recent button { width:100%; min-height:36px; padding:7px 10px; gap:7px; font-size:13px; font-weight:460 }

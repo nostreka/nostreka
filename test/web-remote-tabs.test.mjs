@@ -23,19 +23,19 @@ function fixture({ request = () => {}, home = true, spaces = [space("personal"),
   };
 }
 
-// Catches the list naming a page from a hidden Space, or offering one whose thread this browser can't reach.
+// Catches the list hiding a page of the owner's hidden Space, naming one nobody can place, or offering one whose thread this browser can't reach.
 test("a remote tab is named and opened only as its thread and Space allow", () => {
   const place = fixture();
   assert.deepEqual(place(tab("open")), { thread: "open", title: "Title open", reason: null, concealed: false, agent: undefined });
   // A subagent's page opens in the parent, which lists it.
   assert.deepEqual(place(tab("child")), { thread: "open", title: "Title open", reason: null, concealed: false, agent: "Child" });
-  assert.deepEqual(place(tab("hidden")), { thread: "hidden", title: undefined, reason: null, concealed: true, agent: undefined });
-  assert.deepEqual(place(tab("hidden-child")), { thread: "hidden", title: undefined, reason: null, concealed: true, agent: undefined });
+  assert.deepEqual(place(tab("hidden")), { thread: "hidden", title: "Title hidden", reason: null, concealed: false, agent: undefined });
+  assert.deepEqual(place(tab("hidden-child")), { thread: "hidden", title: "Title hidden", reason: null, concealed: false, agent: "Child" });
   assert.equal(place(tab("settled")).reason, "closed");
   // The home knows the Space even of a thread on a computer this browser has no access to.
   assert.deepEqual([place(tab("away", "nas", "far")), place(tab("away-hidden", "nas", "far"))].map(p => [p.reason, p.concealed]),
-    [["access", false], ["access", true]]);
-  // Nobody can tell its Space, so it may be the hidden one. The same thread ID on another computer is another thread.
+    [["access", false], ["access", false]]);
+  // Nobody can tell its Space. The same thread ID on another computer is another thread.
   assert.deepEqual([place(tab("unknown")), place(tab("open", "nas"))].map(p => [p.thread, p.reason, p.concealed]),
     [[undefined, "thread", true], [undefined, "access", false]]);
   assert.equal(fixture({ spaces: [space("personal")] })(tab("unknown")).concealed, false);
@@ -47,7 +47,7 @@ test("a remote tab is named and opened only as its thread and Space allow", () =
   // The person's own tab has no thread to hide or to wait for. With an agent invited it follows the thread's rules.
   const own = { ...tab("page", "@personal", "personal"), personal: true };
   assert.deepEqual([away(own).reason, away(own).concealed], [null, false]);
-  assert.equal(place({ ...tab("hidden"), personal: true }).concealed, true);
+  assert.equal(place({ ...tab("unknown"), personal: true }).concealed, true);
 });
 
 test("only the exact page an agent asks about waits, also in a hidden Space", () => {

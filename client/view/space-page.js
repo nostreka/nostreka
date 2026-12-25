@@ -211,9 +211,9 @@ export function spacePage(main) {
 
   // Threads
   function threadRow({ thread, line, question, busy }) {
-    const { environmentId, threadId, hidden, status } = thread;
+    const { environmentId, threadId, status } = thread;
     const ref = { environmentId, threadId };
-    const name = hidden ? t("Private thread", "Prywatny wątek") : thread.title || t("Untitled", "Bez tytułu");
+    const name = thread.title || t("Untitled", "Bez tytułu");
     const first = question?.questions?.[0];
     // A subagent's question is not in what was read, but the list knows what it is about.
     const page = question?.page ? { step: question.page.step, site: pageSite(question.page.origin) } : thread.page;
@@ -234,7 +234,7 @@ export function spacePage(main) {
       options.ariaLabel = first.question;
       body.append(options);
     }
-    const close = thread.closable && tool(t("Done, close thread", "Gotowe, zamknij wątek") + (hidden ? "" : " · " + name), "done", () => closeThread(ref, name));
+    const close = thread.closable && tool(t("Done, close thread", "Gotowe, zamknij wątek") + " · " + name, "done", () => closeThread(ref, name));
     return el("div", "space-item" + (thread.unread ? " unread" : ""), mark(thread), body, close);
   }
 

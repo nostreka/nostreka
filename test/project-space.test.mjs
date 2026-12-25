@@ -105,6 +105,10 @@ test("Tasks projects open as read-only Spaces through the Tet grant", { timeout:
   const hidden = await home.call("catalog", "personal", {}, t.signal);
   assert.equal(hidden.decisions.length, 1);
   assert.equal(hidden.decisions[0].title, undefined);
+  // The owner's own list says what to decide. The switches stay as they are.
+  const owned = await home.call("catalog", "personal", {}, t.signal, true);
+  assert.deepEqual(owned.decisions.map(row => [row.spaceId, row.title]), [[space.id, working.title]]);
+  assert.equal(owned.taskLinks?.find(row => row.spaceId === space.id)?.title, undefined);
   activeToken = "";
   await assert.rejects(call("projectTasks"), { status: 502 });
 });
@@ -224,7 +228,7 @@ test("pending threads and Kata decisions share one list across Spaces", () => {
     decisions: [{ spaceId: "work", issue: "abcd", title: "Choose" }],
     waitingJobs: [{ ...ref("a"), spaceId: "work", title: "Also relayed by Tet" }] };
   const rows = () => waitingRows(portalNavigation([host], [{ nav, route: {} }], new Map()));
-  assert.deepEqual(rows().map(row => row.title), ["Question", undefined, "Choose"]);
+  assert.deepEqual(rows().map(row => row.title), ["Question", "Private approval", "Choose"]);
   a.waiting = false;
   assert.deepEqual(rows().map(row => row.threadId ?? row.issue), ["b", "abcd"]);
   assert.equal(rows()[0].environmentId, "host");

@@ -110,10 +110,10 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
   function add(row) {
     const space = byId.get(row.spaceId);
     if (home && !space) return;
-    if (space?.visibleToOthers === false) {
-      delete row.title;
-      row.notices = row.notices?.map(({ title, page, ...notice }) => ({ ...notice, body: notice.plain }));
-      if (row.agents) row.agents = row.agents.map(({ threadId }) => ({ threadId }));
+    if (space?.visibleToOthers === false && row.notices) {
+      // The owner's list names everything. Its notices also feed system notifications, which say only that something waits.
+      row.page = row.notices.find(notice => notice.page)?.page;
+      row.notices = row.notices.map(({ page, ...notice }) => ({ ...notice, title: "Nostreka", body: notice.plain }));
     }
     threads.push(row);
   }
@@ -394,7 +394,6 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     if (!v.pagesOnly && method === "resolveIntegrationAction") return call(method, params);
     if (!v.pagesOnly && method === "usageLimits") return usageLimits(v.client, signal);
     if (!v.pagesOnly && method === "scheduledTasks") return tasks(v.client, params, signal);
-    if (!v.pagesOnly && method === "stopListedThread") return app.stopListedThread(params);
     if (!v.pagesOnly && method === "peekThreads") return app.peekThreads(params, signal);
     if (mode === "space") {
       if (!spaceFileMethods.includes(method) && !["spaceTasks", "spaceDocuments", "projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask", "taskBoard", "changeTasks", "answerTask", "caretaker", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder"].includes(method))

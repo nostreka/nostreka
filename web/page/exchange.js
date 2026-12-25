@@ -268,9 +268,8 @@ export function portalNavigation(executors, homes, names) {
     if (!a.open) return from;
     return to;
   };
-  // Until the home says where the thread is, a hidden Space it may be in keeps its title.
-  const hidden = move => !!move && !move.confirmed && (move.elsewhere ||
-    byId.get(move.from)?.visibleToOthers === false || byId.get(move.to)?.visibleToOthers === false);
+  // It left the Space where the page knew it. Until the home says where it is, nothing names it.
+  const lost = move => !!move && !move.confirmed && !!move.elsewhere;
   let assignments = rawAssignments;
   let history = rawHistory;
   if (moves?.size) {
@@ -301,9 +300,14 @@ export function portalNavigation(executors, homes, names) {
   function add(row, hide) {
     const space = byId.get(row.spaceId);
     if (!space) return;
-    if (hide || space.visibleToOthers === false) {
+    if (row.notices && (hide || space.visibleToOthers === false)) {
+      // The owner's list names everything. Its notices also feed system notifications, which say only that something waits.
+      row.page = row.notices.find(notice => notice.page)?.page;
+      row.notices = row.notices.map(({ page, ...notice }) => ({ ...notice, title: "Nostreka", body: notice.plain }));
+    }
+    if (hide) {
       delete row.title;
-      row.notices = row.notices?.map(({ title, page, ...notice }) => ({ ...notice, body: notice.plain }));
+      delete row.page;
       if (row.agents) row.agents = row.agents.map(({ threadId }) => ({ threadId }));
     }
     threads.push(row);
@@ -328,14 +332,14 @@ export function portalNavigation(executors, homes, names) {
       const move = moves?.get(id);
       add({ ...row, ...(archive && { originRef: archive.ref, title: archive.title }),
         hiddenHelper: home.nav.hiddenHelpers?.[id], spaceId: placement.has(id) ? placement.get(id) : "personal",
-        ...(move?.elsewhere && { unplaced: true }) }, hidden(move));
+        ...(move?.elsewhere && { unplaced: true }) }, lost(move));
     }
   }
   // Imported history is opened through the home, independently of live host grants.
   for (const row of history) {
     if (!["chatgpt", "backup"].includes(row.ref?.source) || row.isDocument || continued.has(row)) continue;
     add({ environmentId: homeId, originRef: row.ref, title: row.title, date: row.createdAt, spaceId: row.spaceId, archived: true },
-      !!row.live && hidden(moves?.get(key(row.live))));
+      !!row.live && lost(moves?.get(key(row.live))));
   }
   return { environments, threads, home: !!home, homeId, contact, split: home?.route.host, unread, notices,
     spaces, assignments, history, files, feeds, taskLinks, decisions, decisionsPartial, contactWaiting, contactPresence, waitingJobs, integrationActions, integrationSignIns,
@@ -343,7 +347,7 @@ export function portalNavigation(executors, homes, names) {
 }
 
 // What this page may say about a remote tab, and the thread it opens in. Browser knows nothing about Spaces,
-// so a tab from a hidden Space, or from one that nobody can name now, is concealed.
+// so a tab whose Space nobody can name now is concealed while any Space is hidden from the others.
 export function remoteTabPlace({ environmentId, personal, remote: { peer, thread } }, executors, homes, nav) {
   // The person's own tab, with no agent invited, belongs to no thread or Space.
   if (personal && peer === "@personal") return { own: true, concealed: false, reason: null };
@@ -354,8 +358,8 @@ export function remoteTabPlace({ environmentId, personal, remote: { peer, thread
     ([row.threadId, row.liveThreadId].includes(thread) || row.agents?.some(agent => agent.threadId === thread)));
   const spaceId = row?.spaceId ?? nav.assignments.find(({ ref }) => ref.environmentId === environmentId && ref.threadId === thread)?.spaceId;
   const space = nav.spaces.find(space => space.id === spaceId);
-  const hidden = space => space.visibleToOthers === false;
-  const concealed = homes.length > 0 && (!nav.home || (space && !row?.unplaced ? hidden(space) : nav.spaces.some(hidden)));
+  const concealed = homes.length > 0 && (!nav.home ||
+    ((!space || !!row?.unplaced) && nav.spaces.some(space => space.visibleToOthers === false)));
   const reason = homes.length && !nav.home ? "tet" : !host ? "access" : !host.request ? "offline" : !host.nav ? "loading" :
     !row ? "thread" : !environment.ready ? "offline" : row.archived || row.settled || space?.archived ? "closed" : null;
   return { row, space, concealed, reason, agent: row?.agents?.find(agent => agent.threadId === thread) };
@@ -419,17 +423,8 @@ function threadsFirst(hits) {
   return [...first, ...more];
 }
 
-export function searchResults(results, current, hasHome, spaceId = "personal") {
-  const readable = new Set([spaceId]);
-  const reader = current.spaces?.find(space => space.id === spaceId);
-  if (reader) {
-    // The rule of shared/spaces.mjs: a project and the Space that holds it always reach each other.
-    const holder = reader.parentId ?? reader.id;
-    for (const space of current.spaces) {
-      if ((space.parentId ?? space.id) === holder || (reader.seesOthers && space.visibleToOthers)) readable.add(space.id);
-    }
-  }
-  const visible = new Set(current.threads.filter(row => !row.unplaced && (!current.home || readable.has(row.spaceId)))
+export function searchResults(results, current, hasHome) {
+  const visible = new Set(current.threads.filter(row => !row.unplaced)
     .map(row => JSON.stringify([row.environmentId, row.threadId])));
   let partial = results.partial || (!current.home && hasHome);
   let truncated = false;

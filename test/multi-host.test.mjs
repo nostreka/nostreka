@@ -81,25 +81,33 @@ test("search shows each conversation once before repeating any", async t => {
   assert.ok(searchTerms("wydania nostreka").every(term => title.includes(term)));
 });
 
-// Catches a search that still reaches a Space another device has hidden since the home was last heard from.
-test("search leaves its own Space only while the Tet home answers", async t => {
-  const ids = ["personal", "open"], asked = [];
+// Catches the owner's search narrowing to what the open conversation may read, reaching a thread nobody can place,
+// or handing its results to a model.
+test("the owner searches every Space while the Tet home answers, and an agent's Space only sees what its switches allow", async t => {
+  const ids = ["personal", "open", "hidden", "apart", "unverified"], asked = [], methods = [];
   const host = { environmentId: "work", generation: 1, catalogSynced: Promise.resolve(true), ready: true,
     threads: new Map(ids.map(id => [id, { id, title: id }])), config: { environment: { capabilities: { scopedThreadSearch: true } } },
     client: { threads: { async search({ threadIds }) { asked.push(threadIds); return { matches: [] }; } } } };
   const app = workspace({ hosts: new Map([["work", host]]), emit() {} });
   t.after(() => app.dispose());
-  app.setHome({ remote: true, homeEnvironmentId: "home", async request({ method }) {
+  app.setHome({ remote: true, homeEnvironmentId: "home", async request({ method, spaceId, params }) {
     if (method === "changes") return new Promise(() => {});
+    if (method !== "catalog") methods.push([method, spaceId, params.everywhere]);
     return { status: 200, data: { value: method === "catalog" ? { owner: "me", homeEnvironmentId: "home", tetOnly: true, available: true,
-      spaces: ids.map(id => ({ id, name: id, seesOthers: true, visibleToOthers: true })),
-      assignments: [{ ref: { source: "seszat", environmentId: "work", threadId: "open" }, spaceId: "open" }] } : { hits: [] } } };
+      spaces: ids.slice(0, -1).map(id => ({ id, name: id, seesOthers: id !== "apart", visibleToOthers: id !== "hidden" })),
+      assignments: ids.slice(1).map(id => ({ ref: { source: "seszat", environmentId: "work", threadId: id }, spaceId: id === "unverified" ? null : id })) } : { hits: [] } } };
   } });
   await app.refresh();
   await app.searchConversations({ query: "wydanie" });
+  await app.similarThreads({ query: "wydanie" });
+  assert.deepEqual(methods.splice(0), [["search", "personal", true], ["contactSearch", "personal", undefined], ["similarThreads", "personal", true]]);
+  // A picker that shows one Space keeps to it and to what it may read.
+  await app.searchConversations({ spaceId: "personal", query: "wydanie" });
+  await app.searchConversations({ spaceId: "apart", query: "wydanie" });
+  assert.ok(methods.every(([, , everywhere]) => everywhere === undefined));
   app.suspendHome();
   await app.searchConversations({ query: "wydanie" });
-  assert.deepEqual(asked, [ids, ["personal"]]);
+  assert.deepEqual(asked, [ids.slice(0, -1), ["personal", "open", "apart"], ["apart"], ["personal"]]);
 });
 
 // Repeated panels may skip a settled run's snapshot only within its original grant and access generation.

@@ -73,6 +73,9 @@ export const MAX_DESCRIPTION = 500;
 export { sees };
 const isProject = id => id.startsWith('kata-');
 
+// The reader of a list or search that the owner asked for. It sees every Space. Agents always read as a Space.
+export const OWNER = '*';
+
 export function createLibrary(db, sourceThread = ref => ref, options = {}) {
   const sql = db.createTagStore();
   atomic(() => {
@@ -108,7 +111,8 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       CREATE VIEW lib_access AS WITH own AS (SELECT c.id, c.seesOthers, c.visibleToOthers,
           IIF(c.seesOthers=p.seesOthers AND c.visibleToOthers=p.visibleToOthers, p.id, c.id) home
           FROM lib_spaces c LEFT JOIN lib_spaces p ON p.id=c.parentId)
-        SELECT r.id reader, s.id source FROM own r JOIN own s ON r.home=s.home OR (r.seesOthers AND s.visibleToOthers);
+        SELECT r.id reader, s.id source FROM own r JOIN own s ON r.home=s.home OR (r.seesOthers AND s.visibleToOthers)
+        UNION ALL SELECT '${OWNER}', id FROM lib_spaces;
     `);
     if (spaceCols.has('parentId')) {
       // An older release changes switches one row at a time. A project it closed stands apart. Any other follows its Space.

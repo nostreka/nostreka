@@ -1384,8 +1384,6 @@ nostreka-files {
 #nostreka-recent .integration-buttons.choices button { width: auto; max-width: 100%; white-space: normal; }
 #nostreka-recent .integration-buttons button { padding: 8px 18px; background: var(--pale); }
 #nostreka-recent .integration-buttons button.primary { color: var(--blue); background: var(--tint); }
-#nostreka-recent .private-thread { display: flex; align-items: center; }
-#nostreka-recent .private-thread button + button { color: var(--blue); padding: 10px; }
 #nostreka-recent .sheet-query {
   color: var(--dim); background: var(--pale); padding: 0 11px; height: 41px;
   border: 1px solid var(--line); margin-right: 5px; border-radius: 11px;

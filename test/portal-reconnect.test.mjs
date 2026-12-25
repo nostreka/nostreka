@@ -378,10 +378,10 @@ test("moving a live thread on the portal updates hidden-Space rules immediately,
     { action: "move", data: { spaceId: "open", ref: { source: "seszat", environmentId: "env", threadId: "open" }, to: "secret", preview: "preview-secret" } },
   ]);
 
-  // Immediately hidden in the thread list, guidance drops, and sends in the already-open view exclude personal guidance.
+  // The list has it in its new Space at once and still names it, guidance drops, and sends in the already-open view exclude personal guidance.
   const row = portal.navigation().threads.find(r => r.threadId === "open");
   assert.equal(row.spaceId, "secret");
-  assert.equal(row.title, undefined, "moved thread title must be hidden at once");
+  assert.equal(row.title, "Title open");
   assert.equal(portal.guidanceAccess({ mode: "thread", environmentId: "env", threadId: "open" }), undefined);
   await call(viewId);
   assert.deepEqual(sent.splice(0), [["send", "open", true]]);
@@ -459,10 +459,9 @@ test("a pending navigation read does not restore the old Space after a move", { 
   pendingNavs[0].resolve(oldCatalog);
   while (pendingNavs.length < 2) await delay(5);
 
-  // The stale read must NOT restore the old "open" assignment or title.
+  // The stale read must NOT restore the old "open" assignment.
   const row = portal.navigation().threads.find(r => r.threadId === "open");
   assert.equal(row.spaceId, "secret");
-  assert.equal(row.title, undefined, "stale navigation must not restore title");
   await call(viewId);
   assert.deepEqual(sent.splice(0), [["send", "open", true]]);
 
@@ -634,7 +633,7 @@ test("an uncertain or view-aborted move keeps stricter Space rules and does not 
     return { readers: [], unavailable: [], preview: "p-" + data.to };
   };
   await assert.rejects(portal.post("call", { id: viewId, method: "move", params: { spaceId: "secret" } }), { status: 502 });
-  assert.equal(portal.navigation().threads.find(r => r.threadId === "open").title, undefined, "uncertain move to hidden Space must hide title");
+  assert.equal(portal.navigation().threads.find(r => r.threadId === "open").spaceId, "secret");
   await call(viewId);
   assert.deepEqual(sent.splice(0), [["send", "open", true]]);
   tet.mode = "offline";
@@ -778,11 +777,11 @@ test("after a failed move the page asks the home where the thread is", { timeout
   });
   await known(true);
   const viewId = await open("open");
-  const title = () => portal.navigation().threads.find(r => r.threadId === "open").title;
+  const place = () => portal.navigation().threads.find(r => r.threadId === "open").spaceId;
   await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "secret" } });
   await assert.rejects(portal.post("call", { id: viewId, method: "move", params: { spaceId: "secret" } }), { status: 502 });
-  assert.equal(title(), undefined);
-  while (!title()) await delay(5);
+  assert.equal(place(), "secret");
+  while (place() !== "open") await delay(5);
 });
 
 // Catches a second Tet grant appearing during a move stopping known from updating and letting the old assignment win.

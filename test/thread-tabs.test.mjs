@@ -96,7 +96,7 @@ function sidebar(restored = new Promise(() => {})) {
 }
 
 test("the sidebar opens just the named subagent page and rejects an old worker or missing route", async () => {
-  const { api, context, owner, parent, catalog, add } = sidebar();
+  const { api, context, owner, parent, catalog, key, add } = sidebar();
   const tabs = api.remoteTabsFor(parent.ownerDocument.defaultView);
   const remote = { browser: "firefox", worker: "boot", peer: "computer", thread: "child", tab: "page" };
   const page = { remote, environmentId: "host", title: "Timetable", controller: "agent" };
@@ -115,8 +115,12 @@ test("the sidebar opens just the named subagent page and rejects an old worker o
   assert.equal(tabs.describe(page).title, "Timetable");
   assert.match(tabs.describe(page).detail, /Work/);
   catalog.spaces[0].visibleToOthers = false;
+  assert.equal(tabs.describe(page).title, "Timetable");
+  // Tet can no longer say where the thread is.
+  catalog.threadSpaces[key] = null;
   assert.equal(tabs.describe(page).locked, true);
   assert.doesNotMatch(JSON.stringify(tabs.describe(page)), /Timetable|Work/);
+  catalog.threadSpaces[key] = "personal";
   catalog.spaces[0].visibleToOthers = true;
   assert.doesNotMatch(JSON.stringify(tabs.describe({ ...page, private: true })), /Timetable|Work/);
   const opened = [];
@@ -211,8 +215,8 @@ test("remote tab setup distinguishes locked Fleet, missing Browser, revoked acce
   assert.deepEqual([tabs.connected(), !!tabs.configured(), tabs.routes().length], [true, true, 1]);
 });
 
-test("the invite picker filters hidden threads and unauthorized peers and offers a personal tab first", () => {
-  const { api, context, parent, owner, ref, catalog } = sidebar();
+test("the invite picker filters unverified threads and unauthorized peers and offers a personal tab first", () => {
+  const { api, context, parent, owner, ref, catalog, key } = sidebar();
   const win = parent.ownerDocument.defaultView;
   owner.threadMenu = { operate: true };
   Object.assign(context.sync, { services: [{ id: "route", device: "me", host: "computer", service: "host" }],
@@ -229,6 +233,9 @@ test("the invite picker filters hidden threads and unauthorized peers and offers
   assert.deepEqual({ ...api.pickInvite(win, ref) }, { ...ref, routeId: "route", peer: "computer" });
   pick = 0;
   catalog.spaces[0].visibleToOthers = false;
+  assert.equal(api.pickInvite(win).create, true);
+  assert.deepEqual(choices, ["New thread · Hephaistos", "Work · Hephaistos"]);
+  catalog.threadSpaces[key] = null;
   assert.equal(api.pickInvite(win).create, true);
   assert.deepEqual(choices, ["New thread · Hephaistos"]);
   context.sync.fleet.devices.computer.household = true;
@@ -907,16 +914,23 @@ test("offline SessionStore restore waits for the matching host grant and home", 
 });
 
 // Losing Tet must not reveal private titles from an online host or revive an explicitly unverified thread.
-test("private and unverified placements clear both labels and the saved placement", () => {
+test("a hidden Space keeps its titles for the owner, while an unverified placement clears labels and the saved placement", () => {
   const { context, catalog, ref, key, api, parent, child, layout } = sidebar();
   catalog.assignments = [{ ref, spaceId: "private" }];
-  catalog.spaces.push({ id: "private", visibleToOthers: false });
-  for (const id of [null, "private"]) {
+  catalog.spaces = [...catalog.spaces, { id: "private", name: "Case", visibleToOthers: false }];
+  // The home could not verify the thread, or its Space is gone.
+  for (const id of [null, "removed"]) {
+    catalog.threadSpaces[key] = "private";
+    layout();
+    assert.deepEqual([parent.label, child.label, parent.marker.textContent], ["Work", "Review", "Case"]);
+    assert.equal(JSON.parse(parent.saved).lastPlacement.spaceId, "private");
     catalog.threadSpaces[key] = id;
     layout();
     assert.deepEqual([parent.label, child.label, parent.marker], ["Finished", "Unavailable", undefined]);
     assert.equal(JSON.parse(parent.saved).lastPlacement, undefined);
   }
+  catalog.threadSpaces[key] = "private";
+  layout();
   context.catalog = null;
   api.homeRemoved(catalog);
   layout();

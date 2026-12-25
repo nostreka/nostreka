@@ -109,7 +109,8 @@ export async function serveHost({ home, saved, route, channel, current, host, te
     // and host and Tet notifiers stay separate so one route can never write the other's keys.
     const permanent = !route.web && route.expires === undefined;
     const service = route.service === "tet"
-      ? { tet, client: probe, current, guidance: permanent ? await guidanceEditor(tet, route.device, current) : undefined,
+      ? { tet, client: probe, current,
+        guidance: permanent || route.web ? await guidanceEditor(tet, route.device, current, { permanent }) : undefined,
         ...(tetNotifications && permanent && { notifications: key => tetNotifications(route.device, key) }) }
       : { host, client: probe, current, ...(notifications && permanent && { notifications: key => notifications(route.device, key) }) };
     // Only a permanent host grant can bind a native session. Neither the

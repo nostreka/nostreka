@@ -969,3 +969,270 @@ test("reconnecting during an in-flight move waits for the move before answering 
   await assert.rejects(portal.post("call", { id: view.id, method: "send", params: { text: "Hello" } }), { status: 503 });
   assert.deepEqual(sent, []);
 });
+
+// Web portal Rules & Skills harness: exercises remembered and "Don't remember" sessions, two Spaces,
+// offline/reconnect, lock without network, device removal, expiry, and older-home fallback.
+async function guidancePortal(t, { trusted = true, directHome = true, expires } = {}) {
+  const window = new EventTarget();
+  t.after(() => window.dispatchEvent(new Event("pagehide")));
+  const document = Object.assign(new EventTarget(), { hidden: false });
+  const routes = [{ id: "tet-1", host: "home", service: "tet", web: true, mode: "control", ...(expires !== undefined && { expires }) }];
+  const spaces = [
+    { id: "personal", name: "Personal", open: true },
+    { id: "work", name: "Work", open: false },
+  ];
+  const entries = new Map([["personal", { revision: 1, entries: [] }], ["work", { revision: 1, entries: [] }]]);
+  const state = {
+    directHome,
+    useCount: 0,
+    allowTabCalled: 0,
+    leftDevice: 0,
+    holdLeave: null,
+    holdEdit: null,
+    holdNav: null,
+    view: null,
+    controls: [],
+    channels: [],
+    gates: [],
+    forgotten: 0,
+  };
+  const client = {
+    id: "web-browser",
+    unlocked: true,
+    attach() {},
+    routes: async () => routes.map(r => ({ ...r })),
+    async status() { return { version: 1 }; },
+    lock() { client.unlocked = false; },
+    async allowTabGuidance() { state.allowTabCalled++; },
+    async revoke() {},
+  };
+  function connectRoute({ host }, options) {
+    const channel = {
+      binary: true,
+      active: true,
+      relayOnly() {},
+      recordUse() { state.useCount++; },
+      stop(code) {
+        if (!channel.active) return;
+        channel.active = false;
+        channel.onclose?.(code);
+        options.onclose(code, "offline");
+      },
+      close: () => channel.stop(4000),
+      async send({ request, action, data }) {
+        await delay(1);
+        try {
+          let value;
+          if (action === "navigation") {
+            if (state.holdNav) await state.holdNav.promise;
+            value = {
+              environments: [], threads: [], home: true, homeId: "home-env",
+              contact: { environmentId: "home-env", threadId: "tet-thread" },
+              spaces, assignments: [], history: [],
+              ...(state.directHome && { guidance: true }),
+            };
+          } else if (action === "open") {
+            value = {
+              id: "tet-view-" + (data.spaceId || "personal"), version: 1, revision: 1,
+              state: { mode: "tet", contactOnly: true, environmentId: "home-env", spaceId: data.spaceId || "personal" },
+            };
+          } else if (action === "guidance") {
+            if (!state.directHome) throw Object.assign(new Error("Guidance access unavailable."), { status: 403 });
+            const { method, spaceId, params } = data;
+            const bucket = entries.get(spaceId);
+            if (!bucket) throw Object.assign(new Error("Unknown Space."), { status: 404 });
+            if (method === "getGuidance") {
+              value = { revision: bucket.revision, entries: [...bucket.entries] };
+            } else if (method === "editGuidance") {
+              if (state.holdEdit) await state.holdEdit.promise;
+              if (!channel.active) return;
+              if (params.baseRevision !== bucket.revision) throw Object.assign(new Error("Stale revision."), { status: 409 });
+              bucket.revision++;
+              bucket.entries.push({ name: params.name, instructions: params.instructions });
+              value = { revision: bucket.revision, entries: [...bucket.entries] };
+            } else {
+              throw Object.assign(new Error("Forbidden."), { status: 403 });
+            }
+          } else {
+            value = {};
+          }
+          if (!channel.active) return;
+          channel.onmessage({ request, status: 200, value });
+        } catch (error) {
+          if (!channel.active) return;
+          channel.onmessage({ request, status: error.status || 500, error: error.message });
+        }
+      },
+    };
+    state.channels.push(channel);
+    setTimeout(() => options.onopen(channel), 1);
+    return channel;
+  }
+  async function attachControl(origin, info, { onchange, onlost }) {
+    const control = {
+      version: 1,
+      close() { for (const c of state.channels) c.stop(4000); },
+      subscribe() {},
+      refresh() { onchange(control); },
+      lose(code) { control.close(); onlost(code, control); },
+    };
+    state.controls.push(control);
+    return control;
+  }
+  const source = readFileSync(new URL("../build/seszat/web/page/portal.js", import.meta.url), "utf8");
+  const connectPortal = runInNewContext(source.replace(/^import .*$/gm, "").replace("export function", "function")
+    .replace('import("./browser.js")', "Promise.resolve({})") + "\nconnectPortal", {
+    ...exchanges, connectRoute, readHosts, attachControl, document, window, crypto, AbortController, AbortSignal,
+    BroadcastChannel: class { close() {} }, isSecureContext: true, location: { replace() {} },
+    setTimeout, clearTimeout, setInterval, clearInterval,
+    localStorage: { getItem: () => trusted ? "web-browser" : null },
+    sessionStorage: { getItem: () => trusted ? null : "web-browser" },
+    browserSlot: "nostreka.browser", signInSlot: "nostreka.sign-in",
+    forgetDevice() {},
+    leaveDevice: async () => {
+      state.leftDevice++;
+      if (state.holdLeave) await state.holdLeave.promise;
+    },
+    t: en => en, button() {},
+    device: async () => ({ client, trusted, names: new Map([["home", "Athena"]]) }),
+  });
+  const ready = Promise.withResolvers();
+  const portal = connectPortal({
+    gate: title => state.gates.push(title),
+    resetView() { state.view = null; },
+    renderNav() {},
+    guidanceChanged() {},
+    forget() { state.forgotten++; },
+    pause() {},
+    active: () => state.view,
+    restore: () => ({}),
+    async open(route) {
+      const next = { mode: "tet", spaceId: route.spaceId || "personal", environmentId: "home-env" };
+      portal.target(next);
+      const { value } = await portal.post("open", next);
+      state.view = { route: next, id: value.id, controller: new AbortController() };
+      ready.resolve();
+    },
+  });
+  await portal.start();
+  await ready.promise;
+  async function openSpace(spaceId) {
+    const next = { mode: "tet", spaceId, environmentId: "home-env" };
+    portal.target(next);
+    const { value } = await portal.post("open", next);
+    state.view = { route: next, id: value.id, controller: new AbortController() };
+    const viewState = { ...value.state, guidanceAccess: undefined };
+    viewState.guidanceAccess = portal.guidanceAccess(viewState);
+    return viewState;
+  }
+  return { portal, client, routes, state, entries, openSpace, document };
+}
+
+test("web portal edits Rules & Skills across two Spaces in both remembered and Don't remember modes without a 30-minute limit", { timeout: 10_000 }, async t => {
+  for (const trusted of [true, false]) {
+    const { portal, state, entries, openSpace, document } = await guidancePortal(t, { trusted });
+    assert.equal(portal.trusted(), trusted);
+    // Edit in two Spaces directly without any per-Space permission or passphrase.
+    for (const spaceId of ["personal", "work"]) {
+      const viewState = await openSpace(spaceId);
+      const access = viewState.guidanceAccess;
+      assert.equal(access?.direct, true);
+      assert.equal(access?.grant, "tet-1");
+      assert.equal(access?.ready, true);
+      assert.equal(access?.offline, false);
+      // Switching to another browser tab keeps direct editing open (no lost form draft or false save error).
+      document.hidden = true;
+      assert.equal(portal.guidanceAccess(viewState)?.direct, true);
+      document.hidden = false;
+      // Attempting legacy allow/revoke flow is refused when direct access is active.
+      await assert.rejects(portal.changeGuidance(state.view, viewState, "pass"), { status: 410 });
+      assert.equal(state.allowTabCalled, 0);
+      const useBefore = state.useCount;
+      const before = await portal.guidance(state.view, viewState, "getGuidance", { environmentId: "home-env", spaceId });
+      await portal.guidance(state.view, viewState, "editGuidance", {
+        environmentId: "home-env", spaceId, action: "save", kind: "instruction",
+        name: `rule-${spaceId}`, instructions: "Be direct.", baseRevision: before.revision,
+      });
+      assert.ok(state.useCount > useBefore, "guidance edits record active session use");
+      assert.deepEqual(entries.get(spaceId).entries.map(e => e.name), [`rule-${spaceId}`]);
+    }
+    // Read-only view never receives guidance editing access.
+    const roState = { mode: "tet", contactOnly: true, environmentId: "home-env", spaceId: "personal", readOnly: true };
+    assert.equal(portal.guidanceAccess(roState), undefined);
+  }
+
+  // Older Tet home (without `guidance: true` on navigation) still falls back to per-Space grants.
+  const older = await guidancePortal(t, { trusted: true, directHome: false });
+  const oldState = await older.openSpace("personal");
+  assert.equal(oldState.guidanceAccess?.direct, undefined);
+  assert.equal(oldState.guidanceAccess?.grant, undefined);
+  assert.equal(oldState.guidanceAccess?.ready, false);
+});
+
+test("web portal ends guidance editing immediately on offline, lock without network, removal, and expiry", { timeout: 10_000 }, async t => {
+  // 1. Offline -> reconnect re-checks access before resuming.
+  const { portal, routes, state, entries, openSpace } = await guidancePortal(t, { trusted: true });
+  const viewState = await openSpace("personal");
+  assert.equal(viewState.guidanceAccess?.direct, true);
+  routes[0].mode = "offline";
+  state.controls.at(-1).refresh();
+  await delay(60);
+  const offlineAccess = portal.guidanceAccess(viewState);
+  assert.equal(offlineAccess?.offline, true);
+  assert.equal(offlineAccess?.direct, true);
+  await assert.rejects(portal.guidance(state.view, viewState, "editGuidance", {
+    environmentId: "home-env", spaceId: "personal", name: "offline-rule", instructions: "x", baseRevision: 1,
+  }), { status: 503 });
+
+  // Reconnect: stays offline while fresh navigation is still loading, then resumes once confirmed.
+  state.holdNav = Promise.withResolvers();
+  routes[0].mode = "control";
+  state.controls.at(-1).refresh();
+  await delay(60);
+  assert.equal(portal.guidanceAccess(viewState)?.offline, true);
+  state.holdNav.resolve();
+  state.holdNav = null;
+  await delay(60);
+  assert.equal(portal.guidanceAccess(viewState)?.offline, false);
+  await portal.guidance(state.view, viewState, "editGuidance", {
+    environmentId: "home-env", spaceId: "personal", name: "after-reconnect", instructions: "ok", baseRevision: 1,
+  });
+  assert.deepEqual(entries.get("personal").entries.map(e => e.name), ["after-reconnect"]);
+
+  // 2. Local lock ends access immediately even when network leaveDevice never replies.
+  state.holdLeave = Promise.withResolvers();
+  const leaving = portal.leave();
+  assert.equal(portal.guidanceAccess(viewState), undefined);
+  await assert.rejects(portal.guidance(state.view, viewState, "editGuidance", {
+    environmentId: "home-env", spaceId: "personal", name: "after-lock", instructions: "no", baseRevision: 2,
+  }), { status: 403 });
+  assert.equal(state.forgotten, 1);
+  state.holdLeave.resolve();
+  await leaving;
+
+  // 3. Remote device removal (control 4003) aborts in-flight edit and prevents saving.
+  const removed = await guidancePortal(t, { trusted: false });
+  const remState = await removed.openSpace("personal");
+  removed.state.holdEdit = Promise.withResolvers();
+  const inflight = assert.rejects(removed.portal.guidance(removed.state.view, remState, "editGuidance", {
+    environmentId: "home-env", spaceId: "personal", name: "stale", instructions: "no", baseRevision: 1,
+  }));
+  await delay(10);
+  removed.state.controls.at(-1).lose(4003);
+  removed.state.holdEdit.resolve();
+  await inflight;
+  assert.equal(removed.portal.guidanceAccess(remState), undefined);
+  assert.deepEqual(removed.entries.get("personal").entries, []);
+
+  // 4. Expired session route ends access for both reading and editing.
+  const expiring = await guidancePortal(t, { trusted: true, expires: Date.now() + 60_000 });
+  const expState = await expiring.openSpace("personal");
+  assert.equal(expState.guidanceAccess?.direct, true);
+  expiring.routes[0].expires = Date.now() - 1;
+  expiring.state.controls.at(-1).refresh();
+  await delay(60);
+  assert.equal(expiring.portal.guidanceAccess(expState), undefined);
+  await assert.rejects(expiring.portal.guidance(expiring.state.view, expState, "editGuidance", {
+    environmentId: "home-env", spaceId: "personal", name: "expired", instructions: "no", baseRevision: 1,
+  }), { status: 403 });
+});

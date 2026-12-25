@@ -973,8 +973,8 @@ async function guidanceDesktop(t) {
   return { app, attach, connect, gate, rule, call, open, saved, spaces: ["personal", other.id] };
 }
 
-// Catches editing on a paired computer needing a grant per Space again, or reaching web and temporary access.
-test("a paired computer edits every Space over its Tet connection while a web tab cannot", { timeout: 5000 }, async t => {
+// Catches editing on a paired computer or unlocked web session needing a grant per Space again, or reaching non-web temporary access.
+test("a paired computer and web session edit every Space over their Tet connection while non-web temporary access cannot", { timeout: 5000 }, async t => {
   const { attach, connect, rule, call, open, saved, spaces } = await guidanceDesktop(t);
   await attach();
   for (const space of spaces) {
@@ -986,12 +986,30 @@ test("a paired computer edits every Space over its Tet connection while a web ta
   const edit = spaceId => ({ method: "editGuidance", spaceId, params: { ...rule, name: "other" } });
   const temporary = (await remote((await connect({ expires: Date.now() + 60_000 })).device)).tet;
   assert.equal(temporary.guidance, false);
-  const web = binaryExchange((await connect({ web: true })).device);
-  const { id } = await web("open", { mode: "tet", spaceId: "personal" });
+  const webChannel = await connect({ web: true });
+  const web = binaryExchange(webChannel.device);
+  const nav = await web("navigation", {});
+  assert.equal(nav.guidance, true);
+  const { id, navigation: openNav } = await web("open", { mode: "tet", spaceId: "personal" });
+  assert.equal(openNav.guidance, true);
+  // Conversation `call` never carries guidance writes.
   await assert.rejects(web("call", { id, method: "editGuidance", params: { ...rule, name: "other" } }), { status: 403 });
+  // Direct web `guidance` edits every Space without a separate grant or 30-minute limit.
+  for (const space of spaces) {
+    const current = await web("guidance", { method: "getGuidance", spaceId: space, params: { sharing: true } });
+    assert.equal(current.sharing, undefined, "web session never receives desktop sharing metadata");
+    await web("guidance", { method: "editGuidance", spaceId: space,
+      params: { ...rule, name: "web-rule", baseRevision: current.revision } });
+    assert.deepEqual(await saved(space), ["language", "web-rule"]);
+  }
+  // Web sessions keep the same Space, revision, Git-source and agent-edit boundaries.
+  await assert.rejects(web("guidance", { method: "editGuidance", spaceId: "missing", params: { ...rule, baseRevision: 0 } }));
+  await assert.rejects(web("guidance", { method: "editGuidance", spaceId: "personal", params: { ...rule, baseRevision: undefined } }), { status: 409 });
+  await assert.rejects(web("guidance", { method: "listGitSources", spaceId: spaces[1], params: {} }), { status: 403 });
+  await assert.rejects(web("guidance", { method: "agentEditGuidance", spaceId: "personal", params: rule }), { status: 403 });
   for (const space of spaces) {
     assert.equal((await temporary.request(edit(space), t.signal)).status, 403);
-    assert.deepEqual(await saved(space), ["language"]);
+    assert.deepEqual(await saved(space), ["language", "web-rule"]);
   }
   // The home still refuses a Space it does not have, a missing revision and Git sources outside Personal.
   const { tet } = await remote((await connect()).device);
@@ -1000,6 +1018,25 @@ test("a paired computer edits every Space over its Tet connection while a web ta
   assert.equal(await status({ method: "editGuidance", spaceId: "personal", params: { ...rule, baseRevision: undefined } }), 409);
   assert.equal(await status({ method: "listGitSources", spaceId: spaces[1], params: {} }), 403);
   assert.equal(await status({ method: "agentEditGuidance", spaceId: "personal", params: rule }), 403);
+});
+
+// Catches an in-flight web guidance save completing after the web Tet channel closes or is revoked.
+test("a closed web Tet channel aborts an in-flight guidance edit", { timeout: 5000 }, async t => {
+  const { connect, gate, rule, saved } = await guidanceDesktop(t);
+  const { server, device } = await connect({ web: true });
+  const web = binaryExchange(device);
+  const { revision } = await web("guidance", { method: "getGuidance", spaceId: "personal", params: {} });
+  const reached = Promise.withResolvers(), release = Promise.withResolvers();
+  gate.wait = () => { reached.resolve(); return release.promise; };
+  const pending = assert.rejects(
+    web("guidance", { method: "editGuidance", spaceId: "personal", params: { ...rule, baseRevision: revision } }),
+    { status: 503 },
+  );
+  await reached.promise;
+  server.close();
+  release.resolve();
+  await pending;
+  assert.deepEqual(await saved("personal"), []);
 });
 
 // Catches an in-flight or stale editor saving after its connection was lost or Fleet was locked.

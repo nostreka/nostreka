@@ -15,7 +15,7 @@ export async function serveContact(channel, route, home, tet, active, notificati
   if (route.service === "guidance") return serveGuidance(channel, route, tet, current);
   if (route.service !== "tet") return channel.close();
   const permanent = !route.web && route.expires === undefined;
-  const guidance = permanent ? await guidanceEditor(tet, route.device, current) : undefined;
+  const guidance = permanent || route.web ? await guidanceEditor(tet, route.device, current, { permanent }) : undefined;
   serveDevice(channel, route.device, { tet, client: home.client, current, web: route.web, guidance,
     ...(notifications && permanent && { notifications: key => notifications(route.device, key) }) }, current);
 }
@@ -29,7 +29,7 @@ export function serveDevice(channel, device, service, current, onHostHello) {
     if (!service.web && message?.hello === true && Number.isSafeInteger(message.id)) {
       serveRemote(channel, service);
     } else if (Number.isSafeInteger(message?.request) && typeof message.action === "string") {
-      servePage(channel, device, service.host, service.tet, current, service.client);
+      servePage(channel, device, service.host, service.tet, current, service.client, service.guidance);
     } else return channel.close();
     const close = channel.onclose, receive = channel.onmessage;
     channel.onclose = code => { try { close(code); } finally { finish?.(code); } };
@@ -51,7 +51,7 @@ function movesFor(tet, device) {
 }
 
 // Each grant owns a separate workspace, even when both services run on one computer.
-function servePage(channel, device, host, tet, current, hostClient) {
+function servePage(channel, device, host, tet, current, hostClient, guidance) {
   if (Boolean(host) === Boolean(tet)) throw new Error("Serve exactly one host or Tet home.");
   const client = { id: device };
   const lifetime = new AbortController();
@@ -134,7 +134,18 @@ function servePage(channel, device, host, tet, current, hostClient) {
     if (action === "scheduledTasks" && host) return app.scheduledTasks(client, { ...data, environmentId: host.environmentId }, signal);
     if (action === "stopListedThread" && host) return app.stopListedThread({ environmentId: host.environmentId, threadId: data.threadId });
     if (action === "peekThreads" && host) return app.peekThreads({ environmentId: host.environmentId, threadIds: data.threadIds }, signal);
-    if (action === "navigation") return app.navigation();
+    if (action === "guidance") {
+      if (!guidance) fail(403, "Guidance access unavailable.");
+      if (!data || typeof data !== "object" || Array.isArray(data)) fail(400, "Invalid request.");
+      const { status, data: reply } = await guidance(data, signal);
+      if (!authorized(client)) return channel.close();
+      if (status !== 200) fail(status, reply?.error || "Guidance access unavailable.");
+      return reply.value;
+    }
+    if (action === "navigation") {
+      const nav = app.navigation();
+      return guidance ? { ...nav, guidance: true } : nav;
+    }
     if (action === "open") return app.open(client, data, signal);
     if (action === "resolve" && host) return app.resolve(data.ref);
     return app.request(client, action, data, signal, transfer);
@@ -171,6 +182,7 @@ function servePage(channel, device, host, tet, current, hostClient) {
       } } : undefined;
       let value = await run(action, data, signal, transfer);
       if (!authorized(client)) return channel.close();
+      if (guidance && value?.navigation) value = { ...value, navigation: { ...value.navigation, guidance: true } };
       if (binary && action === "open") value.binary = true;
       if (download && value.base64 !== undefined) value = await sendFile(channel, request, value, signal);
       signal.throwIfAborted();

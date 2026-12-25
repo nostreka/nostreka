@@ -69,8 +69,8 @@ function chooseAccess(gate, client, signal) {
       }
       const remember = button(t("Remember this browser", "Zapamiętaj tę przeglądarkę"), () => allow(true), "primary");
       gate(t("Remember access?", "Zapamiętać dostęp?"),
-        t("Anyone using this profile can open Tet and threads, edit Space files, change computer settings, install providers and run MCP servers. On a shared computer, choose Don’t remember and close the tab when done.",
-          "Każdy, kto używa tego profilu, może otwierać Teta i wątki, edytować pliki Spaces, zmieniać ustawienia komputerów, instalować dostawców i uruchamiać serwery MCP. Na wspólnym komputerze wybierz „Nie zapamiętuj” i zamknij kartę po pracy."),
+        t("Anyone using this profile can open Tet and threads, edit Space files, edit your Rules & Skills (which can affect future agent actions), change computer settings, install providers and run MCP servers. On a shared computer, choose Don’t remember and close the tab when done.",
+          "Każdy, kto używa tego profilu, może otwierać Teta i wątki, edytować pliki Spaces, edytować Twoje Zasady i umiejętności (które mogą wpływać na przyszłe działania agentów), zmieniać ustawienia komputerów, instalować dostawców i uruchamiać serwery MCP. Na wspólnym komputerze wybierz „Nie zapamiętuj” i zamknij kartę po pracy."),
         remember, button(t("Don’t remember", "Nie zapamiętuj"), () => allow(false), "secondary"), cancel);
       remember.focus();
     } catch (e) {

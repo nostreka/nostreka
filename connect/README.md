@@ -11,7 +11,7 @@ Use the same HTTPS origin and account on each device. Signing in at `/login` let
 
 **Unlock Fleet automatically on this computer** is selected by default during setup and unlock. On the first unlock after upgrading, leave it checked to have Nostreka protect a derived key in this profile. Anyone using the profile can then open Tet, conversations and files. **Lock Fleet** clears the saved key and ends access to conversations on this computer. Your existing pairings stay in place. On a shared computer, clear the checkbox before unlocking.
 
-While Fleet is unlocked, you can edit your own Rules & Skills in every Space from the installed browser. Locking Fleet, disconnecting or removing the device ends this. If Tet home runs an older version, the browser asks you to allow editing for each Space.
+While Fleet is unlocked, you can edit your own Rules & Skills in every Space from the installed browser and the web app, including in a temporary tab. Locking Fleet, disconnecting or removing the device ends this. If Tet home runs an older version, the client asks you to allow editing for each Space.
 
 A [private terminal](OWNER.md#start-without-the-desktop-app) can initialize service access without sidebar sync.
 

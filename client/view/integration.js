@@ -308,7 +308,9 @@ export function spaceActivity(spaceId, spaces, rows, { decisions = [], waiting =
     // A settled thread is done, however its last run ended and whether or not anybody read the result.
     const over = row.settled && !row.waiting && !row.running && !row.background;
     // An unplaced one has left its Space, and the home has yet to say where it went.
-    if (!threadId || !inside.has(row.spaceId) || row.unplaced || row.hiddenHelper || row.archived || over) return [];
+    // What the caretaker does shows while it goes on. The result is on the task.
+    const helper = row.hiddenHelper && !(row.hiddenHelper === "caretaker" && ["waiting", "running", "background"].includes(status));
+    if (!threadId || !inside.has(row.spaceId) || row.unplaced || helper || row.archived || over) return [];
     const hidden = inside.get(row.spaceId).visibleToOthers === false;
     // A second question on a thread that already waited has its own notice.
     const page = status === "waiting" ? row.notices?.find(notice => notice.page)?.page : undefined;

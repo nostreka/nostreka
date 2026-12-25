@@ -668,8 +668,9 @@ function mark(tab) {
   }
   const unread = !!(owner?.ready && !view.attachmentId && thread?.unread);
   tab.toggleAttribute("nostreka-thread", !view.attachmentId && !view.mode);
+  // A thread of the caretaker is an ordinary tab once the person opens it.
   tab.toggleAttribute("nostreka-helper", !!(view.threadId && !view.mode && !view.attachmentId &&
-    catalog?.hiddenHelpers?.[JSON.stringify([view.environmentId, view.threadId])]));
+    catalog?.hiddenHelpers?.[JSON.stringify([view.environmentId, view.threadId])] === true));
   tab.toggleAttribute("nostreka-pr-attention", !view.mode && !view.attachmentId && !!thread?.pullRequests?.some(pr => pr.attention));
   tab.toggleAttribute("nostreka-unread", unread);
   tab.toggleAttribute("nostreka-pinned", !!thread?.pinned && !view.attachmentId);
@@ -1800,7 +1801,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       }
       if (view.mode === "tet" && ref.source === "seszat" && !target.contact && !target.document &&
           (catalog?.hiddenHelpers?.[JSON.stringify([ref.environmentId, ref.threadId])] ??
-            view.helpers?.some(h => h.environmentId === ref.environmentId && h.threadId === ref.threadId))) {
+            view.helpers?.some(h => h.environmentId === ref.environmentId && h.threadId === ref.threadId)) === true) {
         return openHelper(entry, ref);
       }
       return openReference(win, target);

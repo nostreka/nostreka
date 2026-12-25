@@ -12,20 +12,25 @@ const BATCH = 5;
 // A task the caretaker keeps starting without an end goes to the person.
 const STARTS = 5;
 const FAILURES = 4;
+// A task nobody works on is looked at again after this long, in case the product has moved on.
+const REVIEW = 30 * day;
 const modes = ["off", "care", "act"];
-const reasons = ["answered", "first", "release", "resume", "check", "next"];
+const reasons = ["answered", "first", "release", "resume", "check", "review", "next"];
+// Visits to several tasks at once.
+const visits = ["release", "check", "review"];
 // The agent's own note tells when the work last moved. A setting of the person changes only the task.
 const moved = task => task.at ?? task.updatedAt;
 const unfinished = new Set(["working", "review", "answered", "check", "assigned"]);
 
-// What to start, the most important first. `left(task, ms)` tells that nobody has worked on it for so long.
-export function planWork(tasks, { mode, taken = new Set(), left, active, now }) {
+// What to start, the most important first. `left(task, ms)` tells that nobody has worked on it for so long,
+// `reviewed(task)` that somebody lately made sure it still makes sense.
+export function planWork(tasks, { mode, taken = new Set(), left, active, reviewed = () => false, now }) {
   const jobs = [], gathered = new Map();
   const add = (reason, task) => jobs.push({ reason, project: task.project, tasks: [task] });
   const gather = (reason, task) => {
     const key = reason + "/" + task.project;
     let job = gathered.get(key);
-    if (!job || (reason === "check" && job.tasks.length === BATCH)) {
+    if (!job || (reason !== "release" && job.tasks.length === BATCH)) {
       jobs.push(job = { reason, project: task.project, tasks: [] });
       gathered.set(key, job);
     }
@@ -36,10 +41,11 @@ export function planWork(tasks, { mode, taken = new Set(), left, active, now }) 
     const age = now - Date.parse(moved(task));
     if (task.stage === "answered") add("answered", task);
     else if (task.stage === "release") gather("release", task);
-    else if (task.stage === "ready") {
-      if (task.children?.open) continue;
-      if (task.priority === 0 || task.go) add("first", task);
-      else if (mode === "act") add("next", task);
+    else if (task.stage === "ready" || task.stage === "blocked") {
+      const mine = task.stage === "ready" && !task.children?.open;
+      if (mine && (task.priority === 0 || task.go)) add("first", task);
+      else if (now - Date.parse(task.createdAt) > day && !reviewed(task)) gather("review", task);
+      else if (mine && mode === "act") add("next", task);
     } else if (["working", "review", "assigned"].includes(task.stage)) {
       const patience = task.priority === 0 ? hour : 6 * hour;
       if (age > patience && left(task, patience)) add("resume", task);
@@ -61,6 +67,10 @@ const purposes = {
   check: "These look finished or have waited long for something. Find out how each one stands now. Try things in the real product where you can, " +
     "one visit for all of them. Close what works with evidence. Finish something small that is missing. If more is missing, release your claim " +
     "and remove the `state` from `nostreka.now`, with `text` saying what is left. If the wait is still justified, renew `nostreka.now` with the present state.",
+  review: "Nobody works on these. Only find out whether each one still makes sense, and leave the list easier to read. Build nothing and claim " +
+    "nothing. Look at the current code, the released product and newer tasks. Age alone proves nothing. Close one that is done, a duplicate or " +
+    "outdated, with evidence. When you are not sure, leave it open. Rewrite a title that would not tell the person what it is about three months " +
+    "later, and correct a description that is no longer true, keeping the person's own words. Link tasks that belong together.",
   release: "These changes are merged and wait for a release. Release them together the way the project describes, once, then check each task in " +
     "what you released. Look first whether a release already contains them or is under way. If a machine or an account you need is unavailable, " +
     "say so with `waiting`.",
@@ -70,7 +80,8 @@ export function brief({ reason, tasks, earlier = [] }, { space }) {
   return `You take on ${tasks.length === 1 ? "a task" : tasks.length + " tasks"} for the caretaker of the Space "${space}". ` +
     "The person agreed that this runs without them, and nobody watches this thread.\n\n" +
     tasks.map(task => `- ${task.name}#${task.ref}: ${task.title}`).join("\n") + "\n\n" + purposes[reason] + "\n" +
-    (earlier.length ? "Earlier threads: " + earlier.join(", ") + "\n" : "") + `
+    (earlier.length ? "Earlier threads: " + earlier.join(", ") + "\n" : "") + (reason === "review" ? `
+Work by the skill \`nostreka-work\`, except for claiming. Leave alone what another thread has taken up meanwhile. Set no \`state\` in \`nostreka.now\`, and ask the person nothing.` : `
 Work by the skill \`nostreka-work\`. Claim the task with \`ntsk\` before you start. If a thread that is still at work holds it, leave it alone and finish here.
 First make sure that the task still makes sense. Close one that is already done, a duplicate or outdated, with evidence.
 Then see it through to the end: build, verify, review, merge and check it where people use it, as far as the project's own rules and the person's rules allow.
@@ -81,7 +92,7 @@ Bring these to the person instead of deciding yourself:
 - anything that deletes data, costs money, touches accounts or access, or writes to other people
 Set \`decide\` in \`nostreka.now\` with one question and your recommendation, and end your turn. The caretaker returns with the answer. Do not ask in this thread, where nobody looks.
 
-Before you end your turn, every task here is closed, paused at the person's word, held by another thread at work, or its \`nostreka.now\` says \`decide\`, \`accept\`, \`release\` or \`waiting\`${reason === "check" ? ", or has no \`state\` because work is left" : ""}. Use \`waiting\` also when you wait for a check that will wake you.
+Before you end your turn, every task here is closed, paused at the person's word, held by another thread at work, or its \`nostreka.now\` says \`decide\`, \`accept\`, \`release\` or \`waiting\`${reason === "check" ? ", or has no \`state\` because work is left" : ""}. Use \`waiting\` also when you wait for a check that will wake you.`) + `
 Write everything on the tasks in the language the person talks to their agents in, in plain words. Their rules and earlier threads show it. Older tasks may be in another one. If the person writes in this thread, follow them.`;
 }
 
@@ -99,6 +110,9 @@ const stuck = tasks => tasks.some(task => /[ąćęłńśźż]/i.test(task.text ?
 export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHost, start, result, write, changed, now = Date.now, every = minute }) {
   db.exec(`CREATE TABLE IF NOT EXISTS tet_care (spaceId TEXT PRIMARY KEY, mode TEXT NOT NULL, rest INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS tet_care_starts (uid TEXT PRIMARY KEY, starts INTEGER NOT NULL, answer TEXT);
+    CREATE TABLE IF NOT EXISTS tet_care_reviews (uid TEXT PRIMARY KEY, at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS tet_care_threads (environmentId TEXT, threadId TEXT, wrote INTEGER NOT NULL, theirs INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (environmentId,threadId));
     CREATE TABLE IF NOT EXISTS tet_care_work (id TEXT PRIMARY KEY, spaceId TEXT NOT NULL, ended INTEGER, data TEXT NOT NULL)`);
   const sql = db.createTagStore();
   const controller = new AbortController();
@@ -116,18 +130,34 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
     const job = row && JSON.parse(row.data);
     return job?.settled ? job : undefined;
   }
-  const end = job => sql.run`UPDATE tet_care_work SET ended=${now()} WHERE id=${job.id}`;
+  function end(job, status) {
+    sql.run`UPDATE tet_care_work SET ended=${now()} WHERE id=${job.id}`;
+    // A visit the person ended counts too, or it would start again at once.
+    if (job.reason !== "review" || !["completed", "cancelled", "deleted"].includes(status)) return;
+    for (const { uid } of job.tasks) sql.run`INSERT INTO tet_care_reviews VALUES (${uid},${now()}) ON CONFLICT(uid) DO UPDATE SET at=excluded.at`;
+  }
   const rest = spaceId => sql.run`UPDATE tet_care SET rest=${now() + 30 * minute} WHERE spaceId=${spaceId}`;
+
+  // Remembers a thread as the caretaker's, and when the caretaker last wrote in it.
+  const own = ({ environmentId, threadId }) => sql.run`INSERT INTO tet_care_threads (environmentId,threadId,wrote) VALUES (${environmentId},${threadId},${now()})
+    ON CONFLICT DO UPDATE SET wrote=excluded.wrote`;
+  // The threads it started before it remembered them.
+  for (const { ref } of sql.all`SELECT data->'$.ref' AS ref FROM tet_care_work WHERE data->'$.ref' IS NOT NULL`) {
+    const { environmentId, threadId } = JSON.parse(ref);
+    sql.run`INSERT OR IGNORE INTO tet_care_threads (environmentId,threadId,wrote) VALUES (${environmentId},${threadId},${now()})`;
+  }
 
   // The same command starts at most one thread, so a lost answer is settled by sending it again. Returns whether it was sent.
   async function dispatch(job) {
     try {
       if (job.message) {
         await write(job.spaceId, { ref: job.ref, text: job.message.text, commandId: job.message.id }, signal);
+        own(job.ref);
         job.sent.push(job.message.id);
         job.message = undefined;
       } else {
-        const { ref, messageId } = await start(job.spaceId, { environmentId: job.environmentId, title: threadTitle(job.tasks), text: job.text, commandId: job.id }, signal);
+        const { ref, messageId } = await start(job.spaceId, { environmentId: job.environmentId, title: threadTitle(job.tasks), text: job.text, commandId: job.id, onReserved: own }, signal);
+        own(ref);
         Object.assign(job, { ref, messageId, sent: [messageId], text: undefined });
       }
       job.refused = undefined;
@@ -171,7 +201,7 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
       if (job.quiet) save(Object.assign(job, { quiet: undefined }));
       return true;
     }
-    if (status === "deleted") return void end(job);
+    if (status === "deleted") return void end(job, status);
     if (job.quiet?.status !== status || job.quiet.runId !== runId) {
       save(Object.assign(job, { quiet: { status, runId, at: now() } }));
       if (status === "failed") rest(job.spaceId);
@@ -191,12 +221,12 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
     // The person wrote there and leads the work now.
     const theirs = found.inputs?.some(input => !job.sent.includes(input.id));
     if (status === "completed" && !open.length && !theirs) save(Object.assign(job, { settled: true }));
-    if (!open.length || theirs || off() || status === "unknown" || status === "away") return void end(job);
+    if (!open.length || theirs || off() || status === "unknown" || status === "away") return void end(job, status);
     if (status === "cancelled") {
       // Stopped by the person, so it waits until they resume the task.
       const { failed } = await kata.change(projects, open.map(({ project, ref }) => ({ project, ref, set: { paused: true } })), signal);
       if (failed.length) return true;
-      return void end(job);
+      return void end(job, status);
     }
     if (status === "failed" ? failures >= FAILURES : job.nudged) {
       for (const task of open) await ask(projects.find(row => row.id === task.project), task, board);
@@ -212,15 +242,24 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
 
   // The threads on the person's computers: when each last moved and whether it is at work or was stopped.
   // `complete` when every computer answered, so a thread that is missing does not exist any more.
+  const instant = at => Date.parse(at?.toJSON?.() ?? at) || 0;
+  let looked = false;
   async function threadStates() {
+    looked = true;
     const states = new Map();
     let complete = true;
     await Promise.all([...readers.values()].map(async host => {
       const rows = host.ready && await listThreads(host).catch(() => null);
       if (!rows) complete = false;
-      for (const row of rows || []) states.set(row.id, { at: Date.parse(row.updatedAt?.toJSON?.() ?? row.updatedAt),
+      for (const row of rows || []) states.set(row.id, { environmentId: host.environmentId, wrote: instant(row.latestUserAuthoredMessageAt), at: instant(row.updatedAt),
         active: !!(row.busy ?? busy(row)), stopped: ["cancelled", "interrupted"].includes(row.status) });
     }));
+    // A thread the person writes in is theirs, and belongs on their list. Clocks of two computers differ a little.
+    let found = 0;
+    for (const { threadId, wrote } of sql.all`SELECT threadId,wrote FROM tet_care_threads WHERE theirs=0`) {
+      if (states.get(threadId)?.wrote > wrote + minute) found += sql.run`UPDATE tet_care_threads SET theirs=1 WHERE threadId=${threadId}`.changes;
+    }
+    if (found) changed();
     return { states, complete };
   }
 
@@ -244,12 +283,14 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
       if (last && !states.has(last) && !threads.complete) return now() - Date.parse(task.updatedAt) > 7 * day;
       return !states.get(last)?.stopped && of(task).every(state => now() - state.at > time);
     }
-    const plan = planWork(board.tasks, { mode: setting.mode, now: now(), taken, left, active: task => of(task).some(state => state.active) });
+    const reviewed = task => !!sql.get`SELECT 1 FROM tet_care_reviews WHERE uid=${task.uid} AND at>${now() - REVIEW}`;
+    const plan = planWork(board.tasks, { mode: setting.mode, now: now(), taken, left, reviewed, active: task => of(task).some(state => state.active) });
     for (const { reason, project, tasks } of plan) {
       if (used >= SLOTS || signal.aborted || settings(space.id).mode === "off") break;
-      if (["check", "release"].includes(reason) && running.some(job => job.reason === reason && (reason === "check" || job.tasks[0].project === project))) continue;
+      const visit = visits.includes(reason);
+      if (visit && running.some(job => job.reason === reason && (reason !== "release" || job.tasks[0].project === project))) continue;
       const owner = projects.find(row => row.id === project), [first] = tasks;
-      const counted = !["check", "release"].includes(reason);
+      const counted = !visit;
       // A new answer from the person is a new beginning.
       if (reason === "answered") sql.run`DELETE FROM tet_care_starts WHERE uid=${first.uid} AND answer IS NOT ${first.at ?? null}`;
       if (counted && sql.get`SELECT 1 FROM tet_care_starts WHERE uid=${first.uid} AND starts>=${STARTS}`) {
@@ -280,6 +321,12 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
     }
   }
 
+  // Work of the caretaker shows on the page of its Space and stays off the person's list of threads.
+  function hide(assignments) {
+    const hidden = new Set(sql.all`SELECT environmentId,threadId FROM tet_care_threads WHERE theirs=0`.map(row => row.environmentId + "/" + row.threadId));
+    for (const item of assignments) if (!item.helper && hidden.has(item.ref.environmentId + "/" + item.ref.threadId)) item.hiddenHelper = "caretaker";
+  }
+
   let timer, running, queued = false;
   function check() {
     clearTimeout(timer);
@@ -295,10 +342,13 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
         const failed = error => { if (!signal.aborted) console.warn("The caretaker's round failed:", error.status ?? error.name); };
         try {
           sql.run`DELETE FROM tet_care_work WHERE ended<${now() - 30 * day}`;
+          looked = false;
           for (const space of spaces()) {
             await care(space).catch(failed);
             if (signal.aborted) return;
           }
+          // The person can also write in a thread after they switched the caretaker off.
+          if (!looked && sql.get`SELECT 1 FROM tet_care_threads WHERE theirs=0`) await threadStates();
         } catch (error) { failed(error); }
       } while (queued && !signal.aborted);
     })().finally(() => {
@@ -309,7 +359,7 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
   }
 
   return {
-    check,
+    check, hide,
     read(space) {
       const { mode, rest: until } = settings(space.id);
       const jobs = atWork(space.id);

@@ -73,8 +73,9 @@ ntsk --project <project> meta set <ref> nostreka.now --json-value \
   whatever `nostreka.now` says. Remove it once they have decided.
 
 A Space can have a caretaker. It starts a thread when the person has decided,
-when work stopped halfway, when something waits to be checked, and once for all
-changes in `release`. It goes by `nostreka.now`, so an outdated state makes it
+when work stopped halfway, when something waits to be checked, once for all
+changes in `release`, and now and then to see whether old tickets still make
+sense. It goes by `nostreka.now`, so an outdated state makes it
 start work that somebody already does. Before you end a turn to wait for a
 check or a build, set `waiting`.
 

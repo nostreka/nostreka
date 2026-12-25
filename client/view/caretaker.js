@@ -4,8 +4,8 @@ import { button, el, locale, request, t } from "./ui.js";
 
 const modes = {
   off: [t("Off", "Wyłączony"), t("Nothing starts by itself. You hand tasks to agents.", "Nic nie rusza samo. Zadania przekazujesz agentom ręcznie.")],
-  care: [t("Looks after", "Pilnuje"), t("Finishes what was started, checks what looks done and releases changes. Of new tasks it starts only the ones first in line.",
-    "Kończy zaczęte prace, sprawdza to, co wygląda na gotowe, i wydaje zmiany. Z nowych zadań zaczyna tylko te z pierwszeństwem.")],
+  care: [t("Looks after", "Pilnuje"), t("Finishes what was started, checks what looks done, tidies up old tasks and releases changes. Of new tasks it starts only the ones first in line.",
+    "Kończy zaczęte prace, sprawdza to, co wygląda na gotowe, porządkuje stare zadania i wydaje zmiany. Z nowych zadań zaczyna tylko te z pierwszeństwem.")],
   act: [t("Gets on with it", "Działa"), t("Does the same and picks the next tasks from the list by itself, until you switch it back.",
     "Robi to samo, a do tego sam bierze kolejne zadania z listy, dopóki go nie przełączysz.")],
 };

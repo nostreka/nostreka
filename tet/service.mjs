@@ -489,8 +489,8 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
   caretaker = assistant.kata && createCaretaker(db, {
     kata: assistant.kata, readers, projectsIn, changed, result: (s, job, signal) => assistant.jobResult(s, job, signal, { inputsOnly: true }), taskHost: () => work.taskHost(), now: config.now,
     spaces: () => granted(home) ? lib.spaces().filter(row => !row.archived && !row.kataProject) : [],
-    start: (s, { environmentId, title, text, commandId }, signal) =>
-      call("startWork", s, { targetEnvironmentId: environmentId, title, text, files: [], commandId }, signal),
+    start: (s, { environmentId, title, text, commandId, onReserved }, signal) =>
+      call("startWork", s, { targetEnvironmentId: environmentId, title, text, files: [], commandId, onReserved }, signal),
     write: (s, p, signal) => control(s, "write", p, signal),
   });
 
@@ -1116,6 +1116,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
             assignments.push({ ref, spaceId });
         }
         assistant.background.labelHelpers(assignments, visibleMatter);
+        caretaker?.hide(assignments);
         const history = lib.threads(s);
         const files = lib.items(s).map(({ id, spaceId, name, createdAt, kind, revisionId }) =>
           ({ id, spaceId, name, createdAt, kind, revisionId }));

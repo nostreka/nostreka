@@ -218,7 +218,7 @@ test("the field shows what happens to its text", async () => {
   const page = pages.open({ draft: { text: "Compare" } }), send = page.main.querySelector(".primary");
   const note = () => page.main.querySelector(".space-note").textContent;
   assert.equal(page.input.value, "Compare");
-  assert.equal(page.input.placeholder, "Start a thread in this Space");
+  assert.equal(page.input.placeholder, "Ask, decide or hand something over");
   page.input.value = "Compare offers";
   page.input.oninput();
   page.flushDraft();
@@ -247,6 +247,30 @@ test("the field shows what happens to its text", async () => {
   assert.deepEqual(field(), ["Compare offers", true, true, "Sending…"]);
   page.draft({ text: "" });
   assert.deepEqual(field(), ["", false, true, ""]);
+});
+
+// Catches the ready question replacing what the person typed, asked twice, or lost when no computer takes it.
+test("the question how things stand goes the way of a typed text", async () => {
+  const gate = Promise.withResolvers();
+  const pages = openPages({ startThread: () => gate.promise }), page = pages.open();
+  const ask = page.main.querySelector(".space-ask");
+  await tick();
+  assert.equal(ask.hidden, false);
+  page.input.value = "Compare offers";
+  page.input.oninput();
+  assert.equal(ask.hidden, true);
+  page.input.value = "";
+  page.input.oninput();
+  const sent = ask.click();
+  ask.click();
+  assert.deepEqual([page.input.value, ask.hidden], ["How do things stand?", true]);
+  gate.reject(new Error("Studio is offline."));
+  await sent;
+  assert.deepEqual([page.input.value, pages.failures], ["How do things stand?", ["Studio is offline."]]);
+  assert.deepEqual(pages.asked.filter(([method]) => method === "startThread").map(([, params]) => params.text), ["How do things stand?"]);
+  const quiet = pages.open({ spaces: spaces.filter(s => !s.parentId) });
+  await tick();
+  assert.equal(quiet.main.querySelector(".space-ask").hidden, true);
 });
 
 // Catches the focus lost after Undo, and an Undo that would reopen a thread somebody has closed again elsewhere.

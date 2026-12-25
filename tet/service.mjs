@@ -2,11 +2,12 @@
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { connectHost, fail, granted, liveRef, online } from "../shared/seszat.mjs";
+import { busy, connectHost, fail, granted, liveRef, online } from "../shared/seszat.mjs";
 import { reconcileHandoffs, storageRoute } from "../shared/transport.mjs";
 import { chunkSize } from "../client/space-download.mjs";
 import { available, createCatalog } from "./catalog.mjs";
 import { awaitsPerson } from "./task-board.mjs";
+import { spaceStatus } from "./space-status.mjs";
 import { createCaretaker } from "./caretaker.mjs";
 import { createBackup } from "./backup.mjs";
 import { createAssistant } from "./assistant.mjs";
@@ -570,6 +571,34 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       spaces: rows.map(row => ({ ...describeSpace(row), ...overview?.get(row.id) })) };
   }
 
+  // Without a name it is the Space of the conversation that asks. A project answers for itself.
+  async function agentSpaceStatus(caller, { space: query }, signal) {
+    const row = query === undefined ? caller : findAgentSpace(caller, query);
+    const holder = row.parentId ?? row.id;
+    const projects = row.kataProject ? [row] : projectsIn(row.id).filter(agentSees(caller));
+    const hosts = [...readers.values()], away = [];
+    const [board, rows] = await Promise.all([
+      projects.length && assistant.kata ? assistant.kata.board(projects, signal) : { tasks: [], partial: false },
+      Promise.all(hosts.map(async host => {
+        const found = host.ready && await listThreads(host).catch(() => null);
+        if (!found) away.push(host.name ?? host.environmentId);
+        return (found || []).map(thread => ({ ref: liveRef(host.environmentId, thread.id), thread }));
+      })),
+    ]);
+    signal.throwIfAborted();
+    const assignments = rows.flat().filter(({ ref, thread }) => !thread.settledAt && !thread.archivedAt && sourceThread(readers, ref) === ref && lib.spaceOf(ref) === holder);
+    assistant.background.labelHelpers(assignments, id => id === holder);
+    caretaker?.hide(assignments);
+    // Tet's helpers are its own business, and what the caretaker's threads achieved is on the tasks.
+    const threads = assignments.filter(row => !row.hiddenHelper || (row.hiddenHelper === "caretaker" && busy(row.thread)))
+      .sort((a, b) => Date.parse(b.thread.updatedAt) - Date.parse(a.thread.updatedAt)).map(({ thread, hiddenHelper }) => ({ threadId: thread.id, title: thread.title,
+      status: thread.pendingRuntimeRequest ? "asks the person" : busy(thread) ? "running" : "ended its turn", ...(hiddenHelper && { caretaker: true }) }));
+    const setting = caretaker && !row.kataProject && projects.length ? caretaker.read(row) : undefined;
+    return { space: row.name, ...spaceStatus({ projects, board, threads, away, now: (config.now ?? Date.now)(),
+      caretaker: setting && { mode: setting.mode, threads: setting.threads, rest: setting.rest, ...(setting.host === false && { cannotStart: true }),
+        work: setting.work.map(({ reason, tasks }) => ({ reason, tasks: tasks.map(task => task.title) })) } }) };
+  }
+
   async function editAgentSpace(caller, { space: query, name, description, archived, moveTo, caretaker: mode, caretakerThreads: threads }, signal) {
     if (name !== undefined && (typeof name !== "string" || !name.trim())) fail(400, "Enter a Space name.");
     if (description !== undefined && (typeof description !== "string" || description.trim().length > MAX_DESCRIPTION)) {
@@ -725,7 +754,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     }
     if ([
       "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp",
-      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentListSpaces", "agentEditSpace", "agentReadModelPolicy", "agentEditModelPolicy", "placeThread", "undoGuidance", "resolveGuidanceProposal",
+      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentListSpaces", "agentSpaceStatus", "agentEditSpace", "agentReadModelPolicy", "agentEditModelPolicy", "placeThread", "undoGuidance", "resolveGuidanceProposal",
       "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
     ].includes(method)) {
       if (!ownerRequest) fail(403, "Guidance access unavailable.");
@@ -760,12 +789,13 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         return method === "agentReadModelPolicy" ? assistant.modelPolicy(signal) : assistant.updateModelRouting(p, signal);
       }
       // Tet asks from its own Space. A host's request names the calling conversation, resolved as for its files.
-      if (method === "agentListSpaces" || method === "agentEditSpace") {
+      if (["agentListSpaces", "agentSpaceStatus", "agentEditSpace"].includes(method)) {
         if (p.environmentId !== undefined) {
           if (s !== "personal") fail(403, "Spaces bridge requires the Personal sync scope.");
           if (typeof p.threadId !== "string" || !p.threadId) fail(400, "Spaces need the calling conversation.");
         }
         const caller = p.environmentId === undefined ? space : agentSpace(p.environmentId, p.threadId, p.parentThreadId);
+        if (method === "agentSpaceStatus") return agentSpaceStatus(caller, p, signal);
         return method === "agentListSpaces" ? listAgentSpaces(caller, p, signal) : modified(await editAgentSpace(caller, p, signal));
       }
       // An owner conversation on a host uses the integrations enabled in its own Space, resolved as for its files.

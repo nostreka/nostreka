@@ -86,6 +86,30 @@ When the person says to get on with a Space without naming a task, set its
 Record a merge, a release or a finding on the ticket it concerns. Message
 another thread only when it has a step to take, never just to inform it.
 
+## When the person asks how things stand
+
+Call `space_status`. The home keeps the answer ready, so don't read threads
+or task lists for it. Look closer only at what they ask about next.
+
+- Start with one sentence: whether anything needs them or has got stuck. Then
+  name what waits for them, what stands still and what goes on by itself.
+  Leave out the rest and offer no list of everything.
+- Say what a task is about and link its title with the `link` you got.
+- Name a wait that no longer has a reason, such as one for a release that is
+  out. Correct the task's `nostreka.now` to `check`, so that the caretaker
+  takes it up.
+- Say it when the status is incomplete.
+
+When several tasks wait for the same choice, ask the person once and say
+which tasks it covers. Put their answer on each of them as a comment, set
+`answered` in `nostreka.now`, and clear `nostreka.paused` if they want it done.
+
+When they hand something over that isn't this thread's work, put it on the
+task that covers it, in their words, or create one. Set `nostreka.go` to true
+and tell them which task it is. The caretaker leads it from there and they
+can close the conversation. If the caretaker is off, ask whether to switch it
+on, or to start on it here. Work they ask of this thread itself stays here.
+
 ## Follow the person's settings
 
 Read the ticket's metadata before you claim it. These keys belong to the

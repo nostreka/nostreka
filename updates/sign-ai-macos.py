@@ -251,6 +251,8 @@ def sign_binaries(root: Path, binaries: list[Path], identity: str, keychain: Pat
         plistlib.dumps({
             "com.apple.security.cs.allow-jit": True,
             "com.apple.security.cs.allow-unsigned-executable-memory": True,
+            # Seszat installs tools with native addons, such as serve-sim, that our team did not sign.
+            "com.apple.security.cs.disable-library-validation": True,
         })
     )
 

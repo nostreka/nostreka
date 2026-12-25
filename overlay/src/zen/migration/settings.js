@@ -1879,7 +1879,7 @@ export function start(mark) {
   }
   function showContacts(list) {
     contacts = list;
-    get("showContacts").hidden = !!list;
+    message("showContacts", list ? t("Refresh", "Odśwież") : t("Show contacts", "Pokaż kontakty"));
     message("contactsHint", !list ? t("People whose Tets can ask yours, and the ones you’re waiting for.", "Osoby, których Tety mogą pytać Twojego, i te, na których zgodę czekasz.")
       : list.length ? "" : t("No contacts", "Brak kontaktów"));
     get("contactList").replaceChildren(...(list ?? []).map(contact => {
@@ -1911,8 +1911,8 @@ export function start(mark) {
       if (!fleet || sync.fleet !== fleet) return;
       const list = await sync.contacts();
       if (sync.fleet === fleet) showContacts(list);
-    }, t("Loading contacts…", "Wczytuję kontakty…"), t("Couldn’t load contacts. Check your connection and try again.",
-      "Nie udało się wczytać kontaktów. Sprawdź połączenie i spróbuj ponownie."));
+    }, t("Loading contacts…", "Wczytuję kontakty…"), e => [401, 403, 426, 429].includes(e.status) ? "" :
+      t("Couldn’t load contacts. Check your connection and try again.", "Nie udało się wczytać kontaktów. Sprawdź połączenie i spróbuj ponownie."));
   });
 
   let devicesKey, editorScope, renderedFleet;
@@ -1985,7 +1985,7 @@ export function start(mark) {
         for (const d of group) names.set(d.id, name);
       }
       // Two computers can share a name. Show their IDs, so nobody blocks the wrong one.
-      const alike = new Set([...groups.values()].map(g => names.get(g[0].id)).filter((name, i, all) => all.indexOf(name) !== i));
+      const alike = new Set([...groups.values(), ...sessions.map(d => [d])].map(g => names.get(g[0].id)).filter((name, i, all) => all.indexOf(name) !== i));
       const routes = sync.services
         .filter(r => !fleet.unlistedHosts.some(h => h.id === r.host || h.id === r.device));
       if (reviewing) {

@@ -1460,6 +1460,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       case "spaceFilesMkdir": return handle.mkdir(sp, params.path, signal);
       case "spaceFilesMove": return handle.move(sp, params.from, params.to, { baseRevisionId: params.baseRevisionId, expectedKind: params.expectedKind }, signal);
       case "spaceFilesRemove": return handle.remove(sp, params.path, { baseRevisionId: params.baseRevisionId, expectedKind: params.expectedKind, recursive: params.recursive === true }, signal);
+      case "spaceFilesTrash": return handle.trash(sp, params.path, { baseRevisionId: params.baseRevisionId, expectedKind: params.expectedKind, operationId: params.operationId ?? null }, signal);
+      case "spaceFilesDeletePreview": return handle.deletePreview(sp, params.path, { expectedKind: params.expectedKind }, signal);
+      case "spaceFilesDeletePermanently": return handle.deletePermanently(sp, params.path, { confirmToken: params.confirmToken, operationId: params.operationId ?? null }, signal);
+      case "spaceFilesDeletionStatus": return handle.deletionStatus(sp, { operationId: params.operationId ?? null, path: params.path }, signal);
+      case "spaceFilesDeletedTexts": return handle.deletedTexts(sp, { cursor: params.cursor ?? null, limit: params.limit }, signal);
       case "spaceFilesUploadStart": return handle.uploadStart(sp, params, signal);
       case "spaceFilesUploadStatus": return handle.uploadStatus(sp, params.uploadId, signal);
       case "spaceFilesUploadChunk": {
@@ -1486,7 +1491,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       case "spaceFilesUploadAbort": return handle.uploadAbort(sp, params.uploadId, signal);
       case "spaceFilesUndoList": return handle.undoList(sp, params.path, signal);
       case "spaceFilesUndoRead": return handle.undoRead(sp, params.path, params.revisionId, signal);
-      case "spaceFilesUndoRestore": return handle.undoRestore(sp, params.path, params.revisionId, { baseRevisionId: params.baseRevisionId ?? null }, signal);
+      case "spaceFilesUndoRestore": return handle.undoRestore(sp, params.path, params.revisionId, {
+        baseRevisionId: params.baseRevisionId ?? null,
+        ...(params.toPath !== undefined ? { toPath: params.toPath } : {}),
+      }, signal);
       default: fail(400, "Unknown Space file operation.");
     }
   }
@@ -2881,9 +2889,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         if (v.mode !== "spaces") fail(403, "Open Spaces to recreate the folder.");
         return storageCall(v, method, { spaceId: params.spaceId });
       case "spaceFilesList": case "spaceFilesStat": case "spaceFilesRead": case "spaceFilesReadStream":
-      case "spaceFilesUndoList": case "spaceFilesUndoRead":
+      case "spaceFilesUndoList": case "spaceFilesUndoRead": case "spaceFilesDeletionStatus": case "spaceFilesDeletedTexts":
         return callSpaceFiles(v, method, params, signal);
       case "spaceFilesWrite": case "spaceFilesMkdir": case "spaceFilesMove": case "spaceFilesRemove":
+      case "spaceFilesTrash": case "spaceFilesDeletePreview": case "spaceFilesDeletePermanently":
       case "spaceFilesUploadStart": case "spaceFilesUploadStatus": case "spaceFilesUploadChunk":
       case "spaceFilesUploadBuffer": case "spaceFilesUploadCommit": case "spaceFilesUploadAbort":
       case "spaceFilesUndoRestore":
@@ -3411,7 +3420,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         break;
       }
       case "changeReminder": case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
-      case "helper": case "createSpace": case "editSpace": case "deleteSpace":
+      case "helper": case "createSpace": case "editSpace": case "spaceDeletePreview": case "deleteSpace":
         result = await action(method, params);
         break;
       case "previewMove": case "move": case "moveSaved": {

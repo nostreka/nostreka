@@ -107,7 +107,6 @@
       </div>
       <p id="blockHint"><span data-pl="Jeśli urządzenie trafiło w niepowołane ręce, zablokuj je na swoim koncie. Nie potrzebujesz do tego frazy.">If a device falls into the wrong hands, block it in your account. You don’t need the passphrase for that.</span> <button class="plain" id="blockAccount" dir="ltr"></button></p>
     </section>
-    <p id="sidebarHint"></p>
     <section id="assignments" class="box" hidden="hidden">
       <h2 data-pl="Przypisania komputerów">Computer assignments</h2>
       <p id="assignmentHint" role="status"></p>
@@ -318,22 +317,29 @@
     <h2 data-pl="Synchronizacja przeglądarki">Browser Sync</h2>
     <h3 id="syncTitle"></h3>
     <p id="syncHint" role="status"></p>
-    <p id="tabsSynced"></p>
     <button id="sidebar" aria-describedby="syncHint" hidden="hidden"></button>
     <div id="syncSettings" hidden="hidden">
+      <label class="choice role-switch">
+        <span><span id="tabsTitle"></span>
+          <small id="tabsWarning" data-pl="Karty z pełnymi adresami, niezbędne karty, foldery i układy Split View. Zamknięcie karty lub usunięcie folderu zadziała też na pozostałych komputerach.">Share tabs with full URLs, Essentials, folders and Split View. Closing a tab or deleting a folder does it on your other computers too.</small>
+          <small id="tabsMerge" data-pl="Za pierwszym razem karty z tego komputera połączą się ze wspólnymi w jeden pasek. Późniejsze wyłączenie ich nie rozdzieli.">The first time, this computer’s tabs join the shared ones in one sidebar. Turning this off later won’t separate them.</small>
+          <small id="tabsSynced"></small>
+        </span>
+        <input type="checkbox" id="tabsSwitch" role="switch" aria-labelledby="tabsTitle" aria-describedby="tabsWarning tabsMerge tabsSynced"/>
+      </label>
       <label class="choice role-switch">
         <span><span id="bookmarksTitle"></span>
           <small id="bookmarksWarning" data-pl="Zakładki, foldery i pełne adresy. Zmiany i usunięcia trafią też na pozostałe komputery.">Share bookmarks, folders and full URLs. Edits and deletions sync too.</small>
           <small id="bookmarksSynced"></small>
         </span>
-        <input type="checkbox" id="bookmarks" role="switch" aria-labelledby="bookmarksTitle" aria-describedby="bookmarksWarning bookmarksSynced"/>
+        <input type="checkbox" id="bookmarksSwitch" role="switch" aria-labelledby="bookmarksTitle" aria-describedby="bookmarksWarning bookmarksSynced"/>
       </label>
       <label class="choice role-switch">
         <span><span id="historyTitle"></span>
           <small id="historyWarning" data-pl="Adresy, tytuły stron i godziny wizyt. Wyczyszczenie historii obejmie też pozostałe komputery.">Share visited URLs, page titles and visit times. Deletions sync too.</small>
           <small id="historySynced"></small>
         </span>
-        <input type="checkbox" id="history" role="switch" aria-labelledby="historyTitle" aria-describedby="historyWarning historySynced"/>
+        <input type="checkbox" id="historySwitch" role="switch" aria-labelledby="historyTitle" aria-describedby="historyWarning historySynced"/>
       </label>
       <p id="grantHint"></p>
       <button data-go="fleet" class="plain" data-pl="Zarządzaj dostępem we Flocie">Manage access in Fleet</button>

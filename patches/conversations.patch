@@ -1,13 +1,13 @@
 diff --git a/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch b/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch
-index 416d4df..1d59553 100644
+index 84001ef..11eaa27 100644
 --- a/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch
 +++ b/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch
-@@ -775,10 +775,13 @@ index 6787ab6028bebbf2df58f41134e91ecc600d2852..50161afac00793894e902cb8e689a4e2
+@@ -776,10 +776,13 @@ index 6787ab6028bebbf2df58f41134e91ecc600d2852..70d39b575977617a263c1b98be70ab17
   
         if (closedTabCount > 0) {
           this.recordTabMetrics(
--@@ -6513,6 +6777,14 @@ export class Tabbrowser {
-+@@ -6513,6 +6777,17 @@ export class Tabbrowser {
+-@@ -6513,6 +6778,14 @@ export class Tabbrowser {
++@@ -6513,6 +6778,17 @@ export class Tabbrowser {
         return;
       }
   
@@ -17,12 +17,12 @@ index 416d4df..1d59553 100644
  +    if (this.documentGlobal.gZenWorkspaces.workspaceEnabled) {
  +      let newTab = this.documentGlobal.gZenWorkspaces.handleTabBeforeClose(aTab, closeWindowWithLastTab);
  +      if (newTab) {
-@@ -1002,12 +1005,15 @@ index 6787ab6028bebbf2df58f41134e91ecc600d2852..50161afac00793894e902cb8e689a4e2
+@@ -1003,12 +1006,15 @@ index 6787ab6028bebbf2df58f41134e91ecc600d2852..70d39b575977617a263c1b98be70ab17
   
       this.setTabTitle(aOurTab);
   
--@@ -7806,10 +8098,10 @@ export class Tabbrowser {
-+@@ -7806,10 +8098,13 @@ export class Tabbrowser {
+-@@ -7806,10 +8099,10 @@ export class Tabbrowser {
++@@ -7806,10 +8099,13 @@ export class Tabbrowser {
       }
     }
   
@@ -35,10 +35,10 @@ index 416d4df..1d59553 100644
         aTab.hidden ||
  -      aTab.pinned ||
 diff --git a/src/zen/browser-toolbar/ZenBrowserToolbar.sys.mjs b/src/zen/browser-toolbar/ZenBrowserToolbar.sys.mjs
-index 839455f..c36291c 100644
+index 529c332..babd738 100644
 --- a/src/zen/browser-toolbar/ZenBrowserToolbar.sys.mjs
 +++ b/src/zen/browser-toolbar/ZenBrowserToolbar.sys.mjs
-@@ -365,6 +365,7 @@ export class ZenBrowserToolbar extends ZenUIComponent {
+@@ -364,6 +364,7 @@ export class ZenBrowserToolbar extends ZenUIComponent {
      const allowed =
        Services.prefs.getBoolPref(ENABLED_PREF, false) &&
        !Services.prefs.getBoolPref(POLICY_DISABLED_PREF, false) &&
@@ -46,15 +46,22 @@ index 839455f..c36291c 100644
        isDeveloperModeAllowed(uri);
      if (
        allowed &&
-@@ -623,7 +624,7 @@ export class ZenBrowserToolbar extends ZenUIComponent {
-         exposable &&
-           /^https?$/.test(exposable.scheme) &&
-           !Services.prefs.getBoolPref("zen.browser-toolbar.full-url", false)
--          ? exposable.displayHost.replace(/^www\./, "")
-+          ? this.window.Nostreka?.hostLabel(browser, uri) || exposable.displayHost.replace(/^www\./, "")
-           : spec.replace(/\/$/, "")
-       );
-     toolbar
+@@ -615,7 +616,14 @@ export class ZenBrowserToolbar extends ZenUIComponent {
+       ? lazy.BrowserUIUtils.trimURL(exposable.displaySpec)
+       : "";
+     toolbar.querySelector(".zen-browser-toolbar-input").value = spec;
+-    const [subdomain, domain, path] = this.#addressParts(exposable, spec);
++    const label =
++      exposable &&
++      /^https?$/.test(exposable.scheme) &&
++      !Services.prefs.getBoolPref("zen.browser-toolbar.full-url", false) &&
++      this.window.Nostreka?.hostLabel(browser, uri);
++    const [subdomain, domain, path] = label
++      ? ["", label, ""]
++      : this.#addressParts(exposable, spec);
+     const address = toolbar.querySelector(".zen-browser-toolbar-address");
+     address.setAttribute("value", subdomain + domain + path);
+     address
 diff --git a/src/zen/common/modules/ZenUIManager.mjs b/src/zen/common/modules/ZenUIManager.mjs
 index 73d2df5..4770409 100644
 --- a/src/zen/common/modules/ZenUIManager.mjs

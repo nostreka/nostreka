@@ -734,6 +734,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         case "spaceFilesReadStream": return exchange.readStream(space, path, { ...params, signal });
         case "spaceFilesUndoList": return exchange.undoList(space, path, signal);
         case "spaceFilesUndoRead": return exchange.undoRead(space, path, revisionId, signal);
+        case "spaceFilesDeletionStatus": return exchange.deletionStatus(space, params, signal);
+        case "spaceFilesDeletedTexts": return exchange.deletedTexts(space, params, signal);
       }
       if (view.readOnly) throw failure(403, "Read-only Space.");
       switch (method) {
@@ -741,6 +743,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         case "spaceFilesMkdir": return exchange.mkdir(space, path, signal);
         case "spaceFilesMove": return exchange.move(space, params.from, params.to, params, signal);
         case "spaceFilesRemove": return exchange.remove(space, path, params, signal);
+        case "spaceFilesTrash": return exchange.trash(space, path, params, signal);
+        case "spaceFilesDeletePreview": return exchange.deletePreview(space, path, params, signal);
+        case "spaceFilesDeletePermanently": return exchange.deletePermanently(space, path, params, signal);
         case "spaceFilesUploadStart": return exchange.uploadStart(space, params, signal);
         case "spaceFilesUploadStatus": return exchange.uploadStatus(space, uploadId, signal);
         case "spaceFilesUploadChunk": {

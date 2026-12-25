@@ -1,22 +1,38 @@
 diff --git a/src/zen/boosts/ZenBoostsEditor.mjs b/src/zen/boosts/ZenBoostsEditor.mjs
-index 0aba786..bbe389e 100644
+index 5353931..8839ff9 100644
 --- a/src/zen/boosts/ZenBoostsEditor.mjs
 +++ b/src/zen/boosts/ZenBoostsEditor.mjs
-@@ -129,6 +129,4 @@ export class nsZenBoostEditor {
+@@ -132,6 +132,4 @@ export class nsZenBoostEditor {
        .getElementById("zen-boost-code")
        .addEventListener("click", this.onCodeButtonPressed.bind(this));
 -    const shareButton = this.doc.getElementById("zen-boost-share");
 -    shareButton.addEventListener("click", this.onShareBoostPressed.bind(this));
-     this.doc
-       .getElementById("zen-boost-back")
-@@ -547,22 +545,4 @@ export class nsZenBoostEditor {
+     for (const language of ["css", "js"]) {
+       this.doc
+@@ -248,5 +246,4 @@ export class nsZenBoostEditor {
+         this.onUpdateZapValue();
+         this.currentBoostData.changeWasMade = true;
+-        this.updateShareButton();
+         break;
+       case "zen-boosts-kill-editor":
+@@ -446,12 +443,4 @@ export class nsZenBoostEditor {
+   }
+ 
+-  /**
+-   * Only a boost that changes something can be shared
+-   */
+-  updateShareButton() {
+-    this.doc.getElementById("zen-boost-share").disabled =
+-      !this.currentBoostData?.changeWasMade;
+-  }
+-
+   /**
+    * The curated fonts of the grid, four rows of five. Each slot lists the
+@@ -653,19 +642,4 @@ export class nsZenBoostEditor {
    }
  
 -  onShareBoostPressed() {
 -    if (!this.currentBoostData?.changeWasMade) {
--      this.openerWindow.gZenUIManager.showToast(
--        "zen-boost-share-nothing-toast"
--      );
 -      return;
 -    }
 -    this.saveBoost();
@@ -32,11 +48,23 @@ index 0aba786..bbe389e 100644
 -
    /**
     * Handles the back button in the code view, resizing and offsetting the window and changing back to boost view
+@@ -1585,5 +1559,4 @@ ${cssSelector} {
+     boost.boostEntry.boostData = this.currentBoostData;
+     gZenBoostsManager.updateBoost(boost);
+-    this.updateShareButton();
+   }
+ 
+@@ -1931,5 +1904,4 @@ ${cssSelector} {
+     this.onUpdateZapButtonVisual();
+     this.onUpdateCodeButtonVisual();
+-    this.updateShareButton();
+   }
+ 
 diff --git a/src/zen/boosts/ZenBoostsManager.sys.mjs b/src/zen/boosts/ZenBoostsManager.sys.mjs
-index 1c2edf1..509222c 100644
+index 13ae3c8..7fe133c 100644
 --- a/src/zen/boosts/ZenBoostsManager.sys.mjs
 +++ b/src/zen/boosts/ZenBoostsManager.sys.mjs
-@@ -799,19 +799,4 @@ class nsZenBoostsManager {
+@@ -853,23 +853,4 @@ class nsZenBoostsManager {
    }
  
 -  /**
@@ -48,6 +76,10 @@ index 1c2edf1..509222c 100644
 -   * @returns {Promise<void>} Resolves once the dialog closes
 -   */
 -  shareBoost(parentWindow, boost, browser = null) {
+-    if (this.boostHasJS(boost.boostEntry.boostData)) {
+-      this.#showToast("zen-boost-share-js-toast");
+-      return Promise.resolve();
+-    }
 -    return parentWindow.gDialogBox.open(
 -      "chrome://browser/content/zen-components/windows/zen-boost-share.xhtml",
 -      { parentWindow, browser, boost }
@@ -678,3 +710,48 @@ index 3fd46ef..78d66b4 100644
 -
    /**
     * Splits the selected tabs.
+diff --git a/src/zen/tests/boosts/browser_boosts_javascript.js b/src/zen/tests/boosts/browser_boosts_javascript.js
+index 5e222e7..c7fd4fa 100644
+--- a/src/zen/tests/boosts/browser_boosts_javascript.js
++++ b/src/zen/tests/boosts/browser_boosts_javascript.js
+@@ -111,21 +111,18 @@ add_task(async function test_boosts_with_script_stay_on_this_profile() {
+       false,
+       "A shared boost with a script is not offered"
+     );
+-    await gZenBoostsManager.shareBoost(window, boost);
+-    ok(!window.gDialogBox.isOpen, "A boost with a script is not shared");
+   } finally {
+     gZenBoostsManager.deleteBoost(boost);
+     for (const id of [
+       "zen-boost-export-js-toast",
+       "zen-boost-import-js-toast",
+-      "zen-boost-share-js-toast",
+     ]) {
+       gZenUIManager.hideToast(id);
+     }
+   }
+ });
+ 
+-add_task(async function test_share_needs_a_change() {
++add_task(async function test_script_editor() {
+   await BrowserTestUtils.withNewTab("https://example.com/", async browser => {
+     const boost = gZenBoostsManager.createNewBoost(DOMAIN);
+     const editor = gZenBoostsManager.openBoostWindow(
+@@ -139,9 +136,6 @@ add_task(async function test_share_needs_a_change() {
+       () => editor.boostEditor?.codeEditorReady,
+       "The editor should finish loading"
+     );
+-    const share = editor.document.getElementById("zen-boost-share");
+-    ok(share.disabled, "Share is off for an untouched boost");
+-
+     editor.boostEditor.setCodeLanguage("js");
+     editor._editor.setText("document.title = 'boosted';");
+     is(
+@@ -154,7 +148,6 @@ add_task(async function test_share_needs_a_change() {
+       "",
+       "The CSS is left alone"
+     );
+-    ok(!share.disabled, "Share turns on once the boost changes something");
+ 
+     const notice = editor.document.getElementById("zen-boost-js-notice");
+     const run = editor.document.getElementById("zen-boost-js-run");

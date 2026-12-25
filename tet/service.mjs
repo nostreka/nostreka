@@ -1021,6 +1021,10 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         });
       case "spaceFilesUndoList": return requireSpaceFiles().listUndo(space, p.path);
       case "spaceFilesUndoRead": return requireSpaceFiles().readUndo(space, p.path, p.revisionId);
+      case "spaceFilesDeletionStatus":
+        return requireSpaceFiles().deletionStatus(space, { operationId: p.operationId ?? null, path: p.path });
+      case "spaceFilesDeletedTexts":
+        return requireSpaceFiles().listDeletedTexts(space, { cursor: p.cursor ?? null, limit: p.limit });
       case "spaceFilesChanges": {
         const sf = requireSpaceFiles();
         lib.reconcileSpaceFiles(s);
@@ -1290,7 +1294,59 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       case "openSaved": return catalog.document(s, p.id, p.versionId);
       case "createSpace": return modified(await createSpace(p));
       case "editSpace": return modified(lib.updateSpace(p.id, p));
-      case "deleteSpace": return modified(lib.deleteSpace(p.id));
+      case "spaceDeletePreview": {
+        const sp = lib.space(p.id);
+        let remoteStats = null;
+        let remoteAvailable = true;
+        let remoteComputer = null;
+        if (lib.spaceFiles?.enabled) {
+          const binding = lib.spaceFiles.effectiveBinding(sp);
+          if (!lib.spaceFiles.isLocalHost(binding.storageHostId)) {
+            remoteComputer = { id: binding.storageHostId, name: work.storage.name?.(binding.storageHostId) ?? binding.storageHostId };
+            try {
+              remoteStats = await work.storage.call(binding.storageHostId, client => client.spaceStats({
+                id: sp.id, name: sp.name, folderName: sp.folderName, storageRootId: binding.storageRootId,
+              }));
+            } catch {
+              remoteAvailable = false;
+            }
+          }
+        }
+        return lib.spaceDeletePreview(p.id, { remoteStats, remoteAvailable, remoteComputer });
+      }
+      case "deleteSpace": {
+        const sp = lib.space(p.id);
+        let remoteStats = null;
+        let remoteAvailable = true;
+        let remoteComputer = null;
+        let remoteBinding = null;
+        if (lib.spaceFiles?.enabled) {
+          const binding = lib.spaceFiles.effectiveBinding(sp);
+          if (!lib.spaceFiles.isLocalHost(binding.storageHostId)) {
+            remoteBinding = binding;
+            remoteComputer = { id: binding.storageHostId, name: work.storage.name?.(binding.storageHostId) ?? binding.storageHostId };
+            try {
+              remoteStats = await work.storage.call(binding.storageHostId, client => client.spaceStats({
+                id: sp.id, name: sp.name, folderName: sp.folderName, storageRootId: binding.storageRootId,
+              }));
+            } catch {
+              remoteAvailable = false;
+            }
+          }
+        }
+        const out = lib.deleteSpace(p.id, {
+          ...(p.versions !== undefined ? { versions: p.versions } : {}),
+          remoteStats,
+          remoteAvailable,
+          remoteComputer,
+        });
+        if (remoteBinding && (out === true || out?.outcome === "deleted")) {
+          void work.storage.call(remoteBinding.storageHostId, client => client.cleanupSpace({
+            id: sp.id, name: sp.name, folderName: sp.folderName, storageRootId: remoteBinding.storageRootId,
+          })).catch(() => {});
+        }
+        return out?.outcome === "changed" ? out : modified(out);
+      }
       case "readNotification": return watches.readNotification(p.id, s);
       case "pause": case "resume": case "cancel": return watches[method](p.id, s);
       case "changeReminder": {
@@ -1346,9 +1402,25 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           expectedKind: p.expectedKind,
           recursive: p.recursive === true,
         }));
+      case "spaceFilesTrash":
+        return modified(await requireSpaceFiles().trash(space, p.path, {
+          baseRevisionId: p.baseRevisionId,
+          expectedKind: p.expectedKind,
+          operationId: p.operationId ?? null,
+        }));
+      case "spaceFilesDeletePreview":
+        return requireSpaceFiles().deletePreview(space, p.path, {
+          expectedKind: p.expectedKind,
+        });
+      case "spaceFilesDeletePermanently":
+        return modified(await requireSpaceFiles().deletePermanently(space, p.path, {
+          confirmToken: p.confirmToken,
+          operationId: p.operationId ?? null,
+        }));
       case "spaceFilesUndoRestore":
         return modified(await requireSpaceFiles().restoreUndo(space, p.path, p.revisionId, {
           baseRevisionId: p.baseRevisionId ?? null,
+          ...(p.toPath !== undefined ? { toPath: p.toPath } : {}),
         }));
       case "spaceFilesUploadChunk": {
         const file = p.files?.[0];

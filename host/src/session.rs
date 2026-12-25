@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::addon::{self, AddonSupervisor};
 use crate::error::{AppError, AppResult};
 use crate::http::HttpConnection;
 use crate::service::ready as service_ready;
@@ -1370,6 +1371,7 @@ fn serve_headless(
 ) -> AppResult<()> {
     let mut listener: Option<Child> = None;
     let mut standalone_library: Option<Child> = None;
+    let mut addons: Option<AddonSupervisor> = None;
     let result = (|| -> AppResult<()> {
         service.reap_clients()?;
         let has_tet = if host_only {
@@ -1418,12 +1420,37 @@ fn serve_headless(
             .parent()
             .ok_or_else(|| AppError::internal("Missing installation directory"))?
             .to_path_buf();
+        let operator_home = service
+            .managed
+            .as_ref()
+            .map(|cfg| PathBuf::from(&cfg.operator))
+            .unwrap_or_else(|| service.home.clone());
+        if service.tet_only {
+            AddonSupervisor::cleanup_orphans_in(&operator_home);
+            AddonSupervisor::clear_secrets(&operator_home);
+            if addon::has_enabled_addons(&operator_home) {
+                sys::log_error("Add-ons cannot run on a dedicated Tet home (--tet-only).");
+            }
+        } else {
+            let bridge_path = if has_tet {
+                service.tet_folder.join("tasks-local.json")
+            } else {
+                host_tasks_bridge(&service.home, service.managed.as_ref())
+            };
+            let mut sup = AddonSupervisor::new(operator_home, bridge_path);
+            sup.prepare_startup();
+            addons = Some(sup);
+        }
+
         let mut retry = Instant::now();
         // An attempt's window starts once its required children run and the host is
         // ready. A failed readiness check starts it again.
         let mut window: Option<(Instant, std::time::SystemTime)> = None;
 
         while !sys::is_stopping() {
+            if let Some(sup) = addons.as_mut() {
+                sup.tick();
+            }
             if let Some((operator, external, binding)) = managed_meta.as_ref()
                 && Instant::now() >= retry
             {
@@ -1506,16 +1533,17 @@ fn serve_headless(
                 }
                 retry = Instant::now() + Duration::from_secs(if started { 5 } else { 15 });
             }
-            let timeout_ms = if managed_meta.is_some() {
-                Some(
-                    retry
-                        .saturating_duration_since(Instant::now())
-                        .as_millis()
-                        .min(i32::MAX as u128) as i32,
-                )
-            } else {
-                None
-            };
+            let managed_timeout = managed_meta
+                .is_some()
+                .then(|| retry.saturating_duration_since(Instant::now()));
+            let addon_timeout = addons.as_ref().map(AddonSupervisor::next_poll_timeout);
+            let timeout_ms = match (managed_timeout, addon_timeout) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            }
+            .map(|d| d.as_millis().min(i32::MAX as u128) as i32);
             let ready = sys::poll_fds(&[pidfd, service.wakeup_fd], timeout_ms)?;
             if ready[0] {
                 let code = service
@@ -1532,6 +1560,8 @@ fn serve_headless(
 
     // Stop the children together. The engine may take up to a minute to save
     // continuations, and the whole stop stays under the service manager's 90 s.
+    // Signal add-ons alongside them so add-ons never extend the shutdown budget.
+    let addon_shutdown = addons.as_mut().map(AddonSupervisor::begin_shutdown);
     let started = service.process.is_some();
     sys::terminate_children(
         &mut [&mut standalone_library, &mut listener, &mut service.process],
@@ -1539,6 +1569,9 @@ fn serve_headless(
     );
     if started {
         let _ = service.shutdown();
+    }
+    if let (Some(sup), Some(when)) = (addons.as_mut(), addon_shutdown) {
+        sup.finish_shutdown(when);
     }
     result
 }

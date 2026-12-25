@@ -360,10 +360,89 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return result;
   }
 
-  function deleteSpace(id) {
+  function spaceDeletePreview(id, { remoteStats = null, remoteAvailable = true, remoteComputer = null } = {}) {
+    const sp = space(id);
+    const projectCount = Number(sql.get`SELECT count(*) AS n FROM lib_spaces WHERE parentId=${id}`?.n ?? 0);
+    const threadCount = Number(sql.get`SELECT count(*) AS n FROM lib_threads WHERE spaceId=${id}`?.n ?? 0);
+    const savedCount = Number(sql.get`SELECT count(*) AS n FROM lib_revisions WHERE spaceId=${id}`?.n ?? 0);
+    let fileCount = 0;
+    let versions = 0;
+    let computer = null;
+    let folder = null;
+    let available = true;
+    if (spaceFiles?.enabled) {
+      const binding = spaceFiles.effectiveBinding(sp);
+      const localVersions = spaceFiles.countRetainedVersions(id);
+      if (spaceFiles.isLocalHost(binding.storageHostId)) {
+        try {
+          const stats = spaceFiles.spaceStats(sp);
+          fileCount = stats.fileCount;
+          versions = stats.versions;
+          computer = stats.computer;
+          folder = stats.folder;
+        } catch {
+          available = false;
+          versions = localVersions;
+          computer = spaceFiles.computerInfo();
+        }
+      } else {
+        computer = remoteStats?.computer ?? remoteComputer ?? { id: binding.storageHostId, name: binding.storageHostId };
+        if (remoteAvailable && remoteStats) {
+          fileCount = Number(remoteStats.fileCount ?? 0);
+          versions = localVersions + Number(remoteStats.versions ?? 0);
+          folder = remoteStats.folder ?? sp.folderName;
+        } else {
+          available = false;
+          versions = localVersions;
+          fileCount = Number(sql.get`SELECT count(*) AS n FROM lib_space_files WHERE spaceId=${id} AND deleted=0`?.n ?? 0);
+        }
+      }
+      if (fileCount === 0) {
+        const indexed = Number(sql.get`SELECT count(*) AS n FROM lib_space_files WHERE spaceId=${id} AND deleted=0`?.n ?? 0);
+        if (indexed > 0 && !available) fileCount = indexed;
+      }
+    }
+    return {
+      id: sp.id,
+      name: sp.name,
+      archived: sp.archived,
+      personal: id === 'personal',
+      isProject: projects.has(id),
+      blockers: {
+        projects: projectCount,
+        threads: threadCount,
+        files: fileCount,
+        saved: savedCount,
+      },
+      versions,
+      computer,
+      folder,
+      available,
+    };
+  }
+
+  function deleteSpace(id, options = {}) {
     return atomic(() => {
-      space(id);
+      const sp = space(id);
       check(id !== 'personal');
+      const hasVersionsCheck = options && options.versions !== undefined;
+      if (hasVersionsCheck) {
+        const preview = spaceDeletePreview(id, options);
+        const totalBlockers = preview.blockers.projects + preview.blockers.threads + preview.blockers.files + preview.blockers.saved;
+        if (!preview.available || preview.isProject || totalBlockers > 0 || preview.versions !== Number(options.versions)) {
+          return { outcome: 'changed', preview };
+        }
+        spaceFiles?.cleanupSpaceBlobs(id);
+        sql.run`DELETE FROM lib_spaces WHERE id=${id}`;
+        return { outcome: 'deleted', computer: preview.computer, folder: preview.folder };
+      }
+      if (spaceFiles?.enabled) {
+        const binding = spaceFiles.effectiveBinding(sp);
+        if (!spaceFiles.isLocalHost(binding.storageHostId)) {
+          conflict(options.remoteAvailable === true && options.remoteStats && Number(options.remoteStats.fileCount ?? 1) === 0,
+            'Space storage host is offline or Space is not empty');
+        }
+      }
       conflict(!projects.has(id) && !hasContents(id), 'Space is not empty');
       // Remove orphaned undo/archive blobs inside NOSTREKA_HOME, never deleting the Space folder on disk.
       spaceFiles?.cleanupSpaceBlobs(id);
@@ -1308,7 +1387,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return { space: space(id), status: storageStatus(id, { all: true }) };
   }
 
-  return { spaces, space, allSpaces, assignments, reserveHandoff, finishHandoff, handoffs, linkProjects, renameProject, createSpace, updateSpace, deleteSpace, move, assign, keep, unplaced, place, spaceOf, canRead, canReadRestored, page,
+  return { spaces, space, allSpaces, assignments, reserveHandoff, finishHandoff, handoffs, linkProjects, renameProject, createSpace, updateSpace, spaceDeletePreview, deleteSpace, move, assign, keep, unplaced, place, spaceOf, canRead, canReadRestored, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file, fileSize,
     search, readHit, items, item, documents, versions, versionHistory, note, save, undo,
     spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage, recreateSpaceFolder, uncreatedSpaces, markSpaceFolderCreated };

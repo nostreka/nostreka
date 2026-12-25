@@ -21,9 +21,16 @@ async function renderSpaces(t, language = "", spaces = [{ id: "personal", name: 
         for (const item of items) if (item.tag) item.parentElement = this;
         this.children.push(...items);
       },
+      prepend(...items) {
+        for (const item of items) if (item.tag) item.parentElement = this;
+        this.children.unshift(...items);
+      },
       replaceChildren(...items) { this.children = []; this.append(...items); },
       querySelectorAll(selector) {
-        return this.children.flatMap(child => child.tag === selector ? [child] : child.querySelectorAll?.(selector) ?? []);
+        const match = child => selector.startsWith(".")
+          ? selector.slice(1).split(".").every(cls => String(child.className || "").split(/\s+/).includes(cls))
+          : child.tag === selector;
+        return this.children.flatMap(child => match(child) ? [child] : child.querySelectorAll?.(selector) ?? []);
       },
       querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; } };
   }
@@ -43,7 +50,8 @@ async function renderSpaces(t, language = "", spaces = [{ id: "personal", name: 
 // Opens dialogs on the fake page and answers every request the page sends.
 function dialogs(t, language = "") {
   const boxes = [], sent = [];
-  document.querySelector = selector => selector === "dialog" ? boxes.at(-1) ?? null : null;
+  const noticeEl = document.createElement("div");
+  document.querySelector = selector => selector === "dialog" ? boxes.at(-1) ?? null : (selector === "#notice" ? noticeEl : null);
   document.body = { append(box) { Object.assign(box, { remove() {}, showModal() { box.open = true; }, close() { box.open = false; } }); boxes.push(box); } };
   globalThis.Option = class { constructor(text, value) { Object.assign(this, { text, value }); } };
   t.after(() => { delete globalThis.Option; });
@@ -203,4 +211,40 @@ test("a project shows the switches of the Space it moves into and keeps its own 
   holder.onchange();
   await press(box, "Save changes");
   assert.deepEqual(sent.at(-1), ["editSpace", { id: "app", description: "", parentId: "closed" }]);
+});
+
+test("an empty non-archived Space can be deleted from Edit, confirming retained versions when present", async t => {
+  const { main } = await renderSpaces(t, "", [
+    { id: "personal", name: "Personal", seesOthers: true, visibleToOthers: true },
+    { id: "empty", name: "Empty", seesOthers: true, visibleToOthers: true },
+  ]);
+  const boxes = [], sent = [];
+  const noticeEl = document.createElement("div");
+  document.querySelector = selector => selector === "dialog" ? boxes.at(-1) ?? null : (selector === "#notice" ? noticeEl : null);
+  document.body = { append(box) { Object.assign(box, { remove() {}, showModal() { box.open = true; }, close() { box.open = false; } }); boxes.push(box); } };
+  window.addEventListener("WebChannelMessageToChrome", ({ detail }) => {
+    const { requestId, method, params } = JSON.parse(detail).message;
+    sent.push([method, params]);
+    let value;
+    if (method === "spaceDeletePreview") {
+      value = { id: "empty", name: "Empty", archived: false, personal: false, isProject: false,
+        blockers: { projects: 0, threads: 0, files: 0, saved: 0 }, versions: 3,
+        computer: { id: "h1", name: "Draugr" }, folder: "/spaces/Empty", available: true };
+    } else if (method === "deleteSpace") {
+      value = { outcome: "deleted", computer: { id: "h1", name: "Draugr" }, folder: "/spaces/Empty" };
+    }
+    bridges[""].dispatchEvent(new CustomEvent("WebChannelMessageToContent", { detail: { id: "nostreka", message: { requestId, value } } }));
+  });
+  const press = (node, label) => node.querySelectorAll("button").find(b => b.children.includes(label)).onclick();
+  const row = main.querySelectorAll("h3").at(-1).parentElement.parentElement.parentElement;
+  await press(row, "Edit");
+  const editBox = boxes.at(-1);
+  await press(editBox, "Delete Space");
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(sent.at(-1), ["spaceDeletePreview", { id: "empty" }]);
+  const confirmBox = boxes.at(-1);
+  const text = confirmBox.querySelectorAll("p").map(p => p.children.join("")).join("\n");
+  assert.match(text, /Saved file versions that will be lost: 3/);
+  await press(confirmBox, "Delete Space");
+  assert.deepEqual(sent.at(-1), ["deleteSpace", { id: "empty", versions: 3 }]);
 });

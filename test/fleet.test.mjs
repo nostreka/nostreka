@@ -35,6 +35,52 @@ test("a protected profile keeps directory access but stops sidebar transfers", a
   await assert.rejects(restored.read(0), { status: 423 });
 });
 
+// A protected tab set must not keep a lost computer's key valid, and removing it must not send local data.
+// CONNECT_SRC=/path/to/connect node --test --test-name-pattern="protected profile can remove" test/fleet.test.mjs
+test("a protected profile can remove a syncing computer but still sends nothing of its own", {
+  skip: !process.env.CONNECT_SRC,
+}, async t => {
+  const { start } = await import(pathToFileURL(join(process.env.CONNECT_SRC, "test/server.mjs")));
+  const srv = await start(t);
+  let locked = false;
+  const checkSidebar = () => {
+    if (locked) throw Object.assign(new Error("Sync paused"), { status: 423 });
+  };
+  const enroll = async (name, options) => {
+    const client = await Connect.begin(srv.origin, name, undefined, options);
+    const response = await fetch(srv.origin + "/v1/identify", { method: "POST", body: JSON.stringify({ id: client.id }),
+      headers: { Origin: srv.origin, Authorization: "Bearer " + srv.token(), "Content-Type": "application/json" } });
+    assert.ok(response.ok);
+    return client;
+  };
+  const first = await enroll("First");
+  await first.start(null);
+  const owner = await Connect.restore(first.credentials(), { originalOwner: true });
+  const host = await enroll("Host", { operator: true, services: ["host"] });
+  await owner.status();
+  await owner.trustOperator(host.id);
+  const phrase = randomBytes(32).toString("base64url");
+  await owner.createFleetVault(phrase, [{ id: host.id, name: "Host", services: ["host"] }]);
+  const enter = async name => {
+    const client = await enroll(name, { checkSidebar });
+    await client.unlockFleet(phrase, undefined, { installed: true });
+    await client.allowFleet({ recipient: client.id });
+    return client;
+  };
+  const here = await enter("Here"), lost = await enter("Lost");
+  await here.startSidebar({});
+  await lost.allowFleet({ recipient: lost.id, sidebar: true });
+  const { revision, state } = await here.read(0);
+  locked = true;
+  await here.removeComputer(lost.id);
+  await assert.rejects(here.write(revision + 1, state), { status: 423 });
+  await assert.rejects(here.read(0), { status: 423 });
+  locked = false;
+  const after = await here.read(0);
+  assert.deepEqual([Object.hasOwn(after.state.devices, lost.id), after.state.items], [false, {}]);
+  await assert.rejects(lost.status(), { status: 401 });
+});
+
 // A proxy denial or a different installation must not make a client discard a saved session.
 test("only the pinned status endpoint can confirm revocation", async t => {
   const { owner } = await fleet(t);

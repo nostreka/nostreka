@@ -8,14 +8,18 @@ diff --git a/src/zen/tests/about/browser.toml b/src/zen/tests/about/browser.toml
 diff --git a/src/zen/tests/boosts/browser.toml b/src/zen/tests/boosts/browser.toml
 --- a/src/zen/tests/boosts/browser.toml
 +++ b/src/zen/tests/boosts/browser.toml
-@@ -4,4 +4,6 @@
+@@ -4,5 +4,9 @@
  
  [DEFAULT]
-+# Navigation must destroy the actor instead of keeping it in the back-forward cache.
-+prefs = ["browser.sessionhistory.max_total_viewers=0"]
+-prefs = ["zen.boosts.intro.dismissed=true"]
++prefs = [
++  "zen.boosts.intro.dismissed=true",
++  # Navigation must destroy the actor instead of keeping it in the back-forward cache.
++  "browser.sessionhistory.max_total_viewers=0",
++]
  support-files = [
    "head.js",
-@@ -25,4 +27,5 @@
+@@ -26,4 +30,5 @@ support-files = [
  
  ["browser_boosts_code_editor.js"]
 +skip-if = ["true"] # Upstream: The editor lacks the zen-boost-magic-theme string and closes with Zap queries pending.
@@ -228,13 +232,13 @@ diff --git a/src/zen/tests/ub-actions/browser.toml b/src/zen/tests/ub-actions/br
 diff --git a/src/zen/tests/ui/browser.toml b/src/zen/tests/ui/browser.toml
 --- a/src/zen/tests/ui/browser.toml
 +++ b/src/zen/tests/ui/browser.toml
-@@ -17,4 +17,5 @@
+@@ -17,4 +17,5 @@ support-files = [
  
  ["browser_browser_toolbar.js"]
 +skip-if = ["true"] # Upstream: The tint fixture starts at y=4px but Zen samples the page at y=1px.
  
- ["browser_tab_loading_indicator.js"]
-@@ -25,2 +26,3 @@
+ ["browser_sidebar_splitter.js"]
+@@ -27,2 +28,3 @@ support-files = [
  
  ["browser_zen_commands.js"]
 +skip-if = ["true"] # Nostreka: Space switching commands were removed.

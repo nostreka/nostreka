@@ -7,10 +7,12 @@ import { chunkSize } from "./space-download.mjs";
 import { endpoint, fail } from "../shared/seszat.mjs";
 
 export const spaceFileReads = [
-  "spaceFilesList", "spaceFilesStat", "spaceFilesRead", "spaceFilesUndoList", "spaceFilesUndoRead", "spaceFilesDownloadChunk",
+  "spaceFilesList", "spaceFilesStat", "spaceFilesRead", "spaceFilesUndoList", "spaceFilesUndoRead",
+  "spaceFilesDeletedTexts", "spaceFilesDeletionStatus", "spaceFilesDownloadChunk",
 ];
 export const spaceFileMethods = [...spaceFileReads, "spaceFilesWrite", "spaceFilesMkdir", "spaceFilesMove",
-  "spaceFilesRemove", "spaceFilesUndoRestore", "spaceFilesUploadStart", "spaceFilesUploadStatus",
+  "spaceFilesRemove", "spaceFilesTrash", "spaceFilesDeletePreview", "spaceFilesDeletePermanently",
+  "spaceFilesUndoRestore", "spaceFilesUploadStart", "spaceFilesUploadStatus",
   "spaceFilesUploadChunk", "spaceFilesUploadCommit", "spaceFilesUploadAbort"];
 
 // Only these two operations leave /call. Construct the authenticated route here,

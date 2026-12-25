@@ -1025,3 +1025,31 @@ test("queued messages, events and choice answers rotate Spaces and only an unint
   assert.doesNotMatch(choice.context, /Poufne dane raportu/);
   await agent.close();
 });
+
+// A model the work host refuses must not leave a matter behind, and a chosen one must reach the launch and the reply.
+test("Tet starts a helper on the model the person named", async t => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000), starts = [], asked = [];
+  const worker = { source: "seszat", environmentId: "work", threadId: "server" };
+  const model = { complexity: "complex", pin: { instanceId: "codex", model: "astra" }, name: "Astra" };
+  const h = makeHarness(db, {
+    work: { list: () => [{ environmentId: "work", ready: true, result: true }], async call(environmentId, action, fields) {
+      if (action !== "modelChoices") return { status: "working", runId: "run" };
+      asked.push(fields);
+      return [{ family: "openai", available: true, name: model.name, pin: model.pin }];
+    } },
+    call(method, space, args) { starts.push(args); h.lib.assign(worker, space); return { ref: worker, messageId: "brief" }; },
+  });
+  const agent = h.makeAgent();
+  t.after(() => agent.close());
+  const { messageId, ref } = await h.conversation.submit("personal", "tet", { commandId: randomUUID(), text: "Na Codexie" }, signal, agent);
+  const use = (name, args) => h.invoke({ threadId: ref.threadId, runId: messageId, userMessageId: messageId, name, arguments: args, signal });
+  await use("seszat_turn_context", { sessionState: "fresh" });
+  const work = { environmentId: "work", title: "Raport", brief: "Przygotuj raport" };
+  await assert.rejects(use("start_matter", { ...work, family: "google" }), /No google model/);
+  assert.equal(agent.background.contactWork(() => true).matters.length, 0);
+  const started = await use("start_matter", { ...work, family: "openai", complexity: "complex" });
+  assert.equal(started.model, "Astra");
+  assert.deepEqual(asked[1], { space: "personal", complexity: "complex" });
+  assert.deepEqual(starts.map(args => args.model), [model]);
+});

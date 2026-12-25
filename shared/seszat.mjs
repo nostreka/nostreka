@@ -414,6 +414,30 @@ async function automaticModel(host, projectId, signal) {
   return result.modelSelection;
 }
 
+// The best model of each family for one level of work, from the host's own routing. The routing's own choice comes first.
+export async function modelChoices(host, complexity, signal) {
+  if (!host.config?.environment.capabilities.threadModelRouting) fail(409, "This computer cannot choose a model by level or family.");
+  const { tiers } = await host.client.rpc(WS_METHODS.serverPreviewModelRouting,
+    { projectId: null, locationContext: false, tiers: [complexity] }, signal);
+  signal?.throwIfAborted();
+  return (tiers.find(row => row.complexity === complexity)?.alternatives ?? []).map(row => {
+    const provider = host.config.providers?.find(p => p.instanceId === row.instanceId);
+    return { family: row.modelFamily, available: row.available, name: catalogModel(provider, row.model)?.name || row.model,
+      pin: { instanceId: row.instanceId, model: row.model, ...(row.options?.length && { options: row.options }) } };
+  });
+}
+
+// A family the level does not offer or that is out of quota is an error, never another model.
+export function chooseModel(choices, complexity, family) {
+  const pick = choices.find(row => row.available && (!family || row.family === family));
+  if (!pick) {
+    const free = choices.filter(row => row.available).map(row => row.family);
+    fail(409, `No ${family ? family + " " : ""}model is available for ${complexity} work on this computer now.` +
+      (free.length ? ` Available families: ${free.join(", ")}.` : ""));
+  }
+  return { complexity, pin: pick.pin, name: pick.name };
+}
+
 // A launch and the initial message are one command. Retries reuse both IDs.
 // Never start work as a side effect of reading a projection or reconnecting.
 export async function send(host, ref, message, {

@@ -5,7 +5,7 @@ import { PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile } from "@seszat/contracts"
 import { publishRouting, routingCatalog, routingDocument, routingSnapshot } from "../client/model-routing.mjs";
 import { outgoing, pendingRequests } from "../client/transcript.mjs";
 import { receiveFiles, sendFile } from "../shared/remote.mjs";
-import { busy, fail, granted, liveRef, send } from "../shared/seszat.mjs";
+import { busy, fail, granted, liveRef, modelChoices, routingTiers, send } from "../shared/seszat.mjs";
 import { readBackup } from "../tet/backup-read.mjs";
 import { listed, listThreads, ownsThread } from "../tet/lineage.mjs";
 import {
@@ -269,7 +269,7 @@ export function serveWork(channel, path, grant, host) {
     // Result 3 stays compatible with homes that predate thread adoption.
     // History 1: the read-only history actions below for Tet's memory.
     if (action === "hello") return { name, environmentId, result: 3, adopt: true, prepare: true, guidanceSync: true,
-      modelRouting: routing, gitSources: typeof host.gitSources === "function", history: 1,
+      modelRouting: routing, modelChoices: routing, gitSources: typeof host.gitSources === "function", history: 1,
       // What kind of computer this is, so the home can prefer one that stays on.
       machine: (await client.getConfig().catch(() => null))?.environment.platform?.machine };
     if (action === "routingCatalog" && routing) {
@@ -315,6 +315,10 @@ export function serveWork(channel, path, grant, host) {
     if (typeof space !== "string" || !space.trim() || space.length > 200 || space.includes("\0")) {
       fail(400, "Invalid Space.");
     }
+    if (action === "modelChoices" && routing) {
+      if (!routingTiers.includes(rest.complexity)) fail(400, "Invalid model choice.");
+      return modelChoices(host, rest.complexity, signal);
+    }
     if (action === "adopt") {
       if (!validCommandId(commandId) || !validId(threadId)) fail(400, "Invalid work.");
       const agent = await adoptWork(host, threadId, signal);
@@ -327,6 +331,10 @@ export function serveWork(channel, path, grant, host) {
     if (action === "start" || action === "prepare") {
       if (!validCommandId(commandId) || (action === "start" && (typeof text !== "string" || !text.trim()))) {
         fail(400, "Invalid work.");
+      }
+      const { model } = rest;
+      if (model !== undefined && (!routingTiers.includes(model?.complexity) || !validId(model.pin?.instanceId) || !validId(model.pin.model))) {
+        fail(400, "Invalid model choice.");
       }
       const row = db.prepare("SELECT * FROM jobs WHERE grantId=? AND commandId=?").get(grant, commandId);
       if (row && row.messageId === null) fail(409, "This command already adopted a thread.");
@@ -341,7 +349,8 @@ export function serveWork(channel, path, grant, host) {
         const report = requireResult && { outputSchema: reportSchema };
         if (requireResult) text = workBrief(text, initialMessageId, files, rest.consultation);
         const attachments = await outgoing(files, host, signal);
-        await send(host, ref, { text, attachments, ...report }, { create: true, automatic: true, commandId, messageId: initialMessageId, signal });
+        await send(host, ref, { text, attachments, ...report }, { create: true, automatic: !model,
+          ...(model && { modelSelection: model.pin, routedComplexity: model.complexity }), commandId, messageId: initialMessageId, signal });
         if (guided) return { ref, messageId: initialMessageId, guided: true };
       }
       return { ref, messageId: initialMessageId };

@@ -78,7 +78,13 @@ export async function searchThreads(host, threadIds, query) {
     fail(503, "Thread search is unavailable in this Space.");
   }
   const allowed = new Set(threadIds);
-  const { matches: rows } = await host.client.threads.search({ query: searchTerms(query).join(" "), threadIds, limit: 50 });
+  const includeQuestionAnswers = host.config?.environment.capabilities.questionAnswerSearch === true;
+  const { matches: rows } = await host.client.threads.search({
+    query: searchTerms(query).join(" "),
+    threadIds,
+    limit: 50,
+    ...(includeQuestionAnswers && { includeQuestionAnswers: true }),
+  });
   return rows.filter(m => allowed.has(m.threadId) && m.messageId).map(({ threadId, messageId, snippet }) => {
     const raw = answerSnippet(messageId, snippet).normalize("NFC").replace(/\s+/gu, " ").trim();
     const cleaned = clean(raw);

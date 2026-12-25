@@ -146,7 +146,11 @@ function evidenceFor(hits, terms) {
 
 async function context(host, ref, canRead, around, posts) {
   const { threadId, messageId } = ref;
-  const result = await host.client.threads.readMessageContext({ threadId, messageId, ...around });
+  const includeQuestionAnswers = host.config?.environment?.capabilities?.questionAnswerSearch === true;
+  const result = await host.client.threads.readMessageContext({
+    threadId, messageId, ...around,
+    ...(includeQuestionAnswers && { includeQuestionAnswers: true }),
+  });
   const { thread, target, before, after } = result;
   if (thread.id !== threadId || !ownsThread(host, thread) || thread.deletedAt != null || target.messageId !== messageId ||
     target.streaming || !canRead(ref)) fail('Conversation unavailable.');
@@ -165,7 +169,7 @@ async function context(host, ref, canRead, around, posts) {
     const files = (row.attachments ?? []).map(({ id, name, mimeType }) =>
       ({ id, name, mime: mimeType, ref: { ...at, fileId: id } })).filter(file => canRead(file.ref));
     return { ref: at, files, text: row.text, role: row.role, createdAt: iso(row.createdAt),
-      author: row.author || (row.role === 'assistant' ? 'Assistant' : 'User') };
+      author: row.author ?? '' };
   }
   // System wake prompts have no message item to open from a citation.
   const nearby = rows => rows.filter(row => !row.streaming && (row.role !== 'user' || row.turnItemId != null) &&
@@ -340,7 +344,11 @@ export function createMemory({ db, contact, lib, hosts, home, embeddings }) {
             return [];
           }
           try {
-            const { matches } = await client.threads.search({ query, threadIds: ids, limit: 50 });
+            const includeQuestionAnswers = config.environment.capabilities.questionAnswerSearch === true;
+            const { matches } = await client.threads.search({
+              query, threadIds: ids, limit: 50,
+              ...(includeQuestionAnswers && { includeQuestionAnswers: true }),
+            });
             return matches;
           } catch {
             signal?.throwIfAborted();

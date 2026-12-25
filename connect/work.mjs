@@ -105,7 +105,7 @@ const contextRow = ({ messageId, runId, turnItemId, role, text, author, createdA
     attachments: (attachments ?? []).map(({ id, name, mimeType }) => ({ id, name, mimeType })) });
 const historyThread = ({ id, title, deletedAt }) => ({ id, title, deletedAt: deletedAt ?? null });
 
-async function readHistory(host, action, { threadId, messageId, query, threadIds, before, after, cursor }, signal) {
+async function readHistory(host, action, { threadId, messageId, query, threadIds, before, after, cursor, includeQuestionAnswers }, signal) {
   const generation = await verifyAccess(host, undefined, signal);
   if (generation == null) fail(503, "Reconnect to the work host.");
   const { client } = host;
@@ -136,17 +136,25 @@ async function readHistory(host, action, { threadId, messageId, query, threadIds
     }));
   } else if (action === "historySearch") {
     if (typeof query !== "string" || query.length < 2 || query.length > 200 || query.includes("\0") ||
-        !Array.isArray(threadIds) || threadIds.length > 10_000) fail(400, "Invalid search.");
+        !Array.isArray(threadIds) || threadIds.length > 10_000 ||
+        (includeQuestionAnswers !== undefined && typeof includeQuestionAnswers !== "boolean")) fail(400, "Invalid search.");
     const ids = new Set(await owned(threadIds));
     // An engine without scoped search ignores threadIds, so keep only the person's threads.
-    const { matches } = ids.size ? await client.threads.search({ query, threadIds: [...ids], limit: 50 }) : { matches: [] };
+    const { matches } = ids.size ? await client.threads.search({
+      query, threadIds: [...ids], limit: 50,
+      ...(includeQuestionAnswers === true && { includeQuestionAnswers: true }),
+    }) : { matches: [] };
     result = { matches: matches.filter(row => ids.has(row.threadId)).map(({ threadId, messageId, quality, createdAt, snippet, source }) =>
       ({ threadId, messageId, quality, createdAt, snippet, source })) };
   } else if (action === "historyContext") {
     const span = value => Number.isSafeInteger(value) && value >= 0 && value <= 10;
-    if (!validId(messageId, 1024) || !span(before) || !span(after)) fail(400, "Invalid message context.");
+    if (!validId(messageId, 1024) || !span(before) || !span(after) ||
+        (includeQuestionAnswers !== undefined && typeof includeQuestionAnswers !== "boolean")) fail(400, "Invalid message context.");
     await own(threadId);
-    const context = await client.threads.readMessageContext({ threadId, messageId, before, after });
+    const context = await client.threads.readMessageContext({
+      threadId, messageId, before, after,
+      ...(includeQuestionAnswers === true && { includeQuestionAnswers: true }),
+    });
     checkThread(context.thread);
     result = { thread: historyThread(context.thread), target: contextRow(context.target),
       before: context.before.map(contextRow), after: context.after.map(contextRow) };

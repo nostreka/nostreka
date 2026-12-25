@@ -115,11 +115,13 @@ export function mediaSocket(transmit, stop) {
 }
 
 // The helper starts capturing for its first stream reader, and its input socket needs that.
+// A Simlock host has no MJPEG stream (404) and takes input without one.
 async function prime(call, { hostId, device }, signal) {
   const done = new AbortController();
   try {
     const response = await call(`/api/device-hub/vendor/serve-sim/helper/${encodeURIComponent(device)}/stream.mjpeg`,
       hostId === undefined ? null : { hostId }, { signal: AbortSignal.any([signal, done.signal]) });
+    if (response.status === 404) return;
     if (!response.ok) refused(response, "The simulator is unavailable.");
     const first = await response.body?.getReader().read().catch(() => null);
     if (!first?.value?.length) fail(503, "The simulator is unavailable.");

@@ -72,7 +72,8 @@ ntsk --project <project> meta set <ref> nostreka.now --json-value \
 - The label `needs-decision` shows the ticket as waiting for the person
   whatever `nostreka.now` says. Remove it once they have decided.
 
-A Space can have a caretaker. It starts a thread when the person has decided,
+A Space can have a caretaker. When the person has decided, it passes their
+words to the thread that asked. It starts a thread when that one is closed,
 when work stopped halfway, when something waits to be checked, once for all
 changes in `release`, and now and then to see whether old tickets still make
 sense. It goes by `nostreka.now`, so an outdated state makes it

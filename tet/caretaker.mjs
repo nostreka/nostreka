@@ -59,7 +59,8 @@ export function planWork(tasks, { mode, taken = new Set(), left, active, reviewe
 }
 
 const purposes = {
-  answered: "The person has decided. Their words are in `nostreka.now` and in the last comment. Carry them out.",
+  answered: "The person has decided. Their words are in `nostreka.now` and in the last comment. Carry them out. " +
+    "Read first what the earlier threads agreed with the person. Do not propose again what they turned down.",
   first: "The person wants this done now.",
   next: "The person asked for progress in this Space and left the choice of tasks open. This one is next.",
   resume: "Somebody started this and stopped. Read how it stands and the last messages of its earlier threads before you touch anything. " +
@@ -103,12 +104,14 @@ const again = (tasks, failed) => (failed ? "Your last turn failed" : "You ended 
   tasks.map(task => `${task.name}#${task.ref}`).join(", ") + ". Continue from where you stopped until each task is closed or its `nostreka.now` says " +
   "`decide`, `accept`, `release` or `waiting`. If you cannot go on, ask the person with `decide`.";
 const decided = "The person has answered. Their words are in `nostreka.now` and in the last comment on the task. Carry them out and see the task through as before.";
+// A thread the person leads gets their words the way they would have written them there.
+const words = (task, name) => task.text ? `> ${name}#${task.ref}: ${task.title}\n\n${task.text}` : `${name}#${task.ref}: ${decided}`;
 // Agents write in the person's language, so what they wrote last tells which one it is.
 const stuck = tasks => tasks.some(task => /[ąćęłńśźż]/i.test(task.text ?? ""))
   ? { text: "Opiekun próbował doprowadzić to do końca, ale praca za każdym razem stawała.", last: "Ostatni zapis: ", next: "Co z tym zrobić? Napisz, jak podejść do tego inaczej, albo zamknij zadanie." }
   : { text: "The caretaker tried to see this through, but the work kept stopping.", last: "Last note: ", next: "What should happen with it? Say how to approach it differently, or close the task." };
 
-export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHost, start, result, write, changed, now = Date.now, every = minute }) {
+export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHost, start, adopt, result, write, changed, now = Date.now, every = minute }) {
   db.exec(`CREATE TABLE IF NOT EXISTS tet_care (spaceId TEXT PRIMARY KEY, mode TEXT NOT NULL, rest INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS tet_care_starts (uid TEXT PRIMARY KEY, starts INTEGER NOT NULL, answer TEXT);
     CREATE TABLE IF NOT EXISTS tet_care_reviews (uid TEXT PRIMARY KEY, at INTEGER NOT NULL);
@@ -131,6 +134,20 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
     const job = row && JSON.parse(row.data);
     return job?.settled ? job : undefined;
   }
+  // The thread of the person's own that asked about this task. Agents add themselves to the list when they write on a task.
+  function leading(task, states) {
+    for (const id of (task.threadIds ?? []).toReversed()) {
+      const state = states.get(id);
+      // A subagent worked for a thread that is on the list too, and a look through old tasks asks nothing.
+      if (state?.child) continue;
+      if (sql.get`SELECT 1 FROM tet_care_threads WHERE threadId=${id} AND theirs=0`) {
+        const row = sql.get`SELECT data->>'$.reason' AS reason FROM tet_care_work WHERE data->>'$.ref.threadId'=${id} ORDER BY rowid DESC`;
+        if (row?.reason === "review") continue;
+        return;
+      }
+      return state && !state.stopped && !state.closed ? { source: "seszat", environmentId: state.environmentId, threadId: id } : undefined;
+    }
+  }
   function end(job, status) {
     sql.run`UPDATE tet_care_work SET ended=${now()} WHERE id=${job.id}`;
     // A visit the person ended counts too, or it would start again at once.
@@ -143,7 +160,7 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
   const own = ({ environmentId, threadId }) => sql.run`INSERT INTO tet_care_threads (environmentId,threadId,wrote) VALUES (${environmentId},${threadId},${now()})
     ON CONFLICT DO UPDATE SET wrote=excluded.wrote`;
   // The threads it started before it remembered them.
-  for (const { ref } of sql.all`SELECT data->'$.ref' AS ref FROM tet_care_work WHERE data->'$.ref' IS NOT NULL`) {
+  for (const { ref } of sql.all`SELECT data->'$.ref' AS ref FROM tet_care_work WHERE data->'$.ref' IS NOT NULL AND data->'$.answer' IS NULL`) {
     const { environmentId, threadId } = JSON.parse(ref);
     sql.run`INSERT OR IGNORE INTO tet_care_threads (environmentId,threadId,wrote) VALUES (${environmentId},${threadId},${now()})`;
   }
@@ -152,8 +169,11 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
   async function dispatch(job) {
     try {
       if (job.message) {
+        // The person leads this thread. It gets the answer and nothing more from here.
+        if (job.answer) await adopt(job.spaceId, { ref: job.ref, commandId: job.id }, signal);
         await write(job.spaceId, { ref: job.ref, text: job.message.text, commandId: job.message.id }, signal);
-        own(job.ref);
+        if (job.answer) job.delivered = true;
+        else own(job.ref);
         job.sent.push(job.message.id);
         job.message = undefined;
       } else {
@@ -163,6 +183,7 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
       }
       job.refused = undefined;
       save(job);
+      if (job.answer) end(job);
       return true;
     } catch (error) {
       if (signal.aborted) return false;
@@ -253,7 +274,8 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
       const rows = host.ready && await listThreads(host).catch(() => null);
       if (!rows) complete = false;
       for (const row of rows || []) states.set(row.id, { environmentId: host.environmentId, wrote: instant(row.latestUserAuthoredMessageAt), at: instant(row.updatedAt),
-        active: !!(row.busy ?? busy(row)), stopped: ["cancelled", "interrupted"].includes(row.status) });
+        child: !!(row.delegatedFrom || row.lineage?.relationshipToParent === "subagent" || row.lineage?.sideChat || row.lineage?.workflowStep),
+        closed: !!(row.settledAt || row.archivedAt), active: !!(row.busy ?? busy(row)), stopped: ["cancelled", "interrupted"].includes(row.status) });
     }));
     // A thread the person writes in is theirs, and belongs on their list. Clocks of two computers differ a little.
     let found = 0;
@@ -291,6 +313,15 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
       const visit = visits.includes(reason);
       if (visit && running.some(job => job.reason === reason && (reason !== "release" || job.tasks[0].project === project))) continue;
       const owner = projects.find(row => row.id === project), [first] = tasks;
+      const answer = first.at ?? first.updatedAt;
+      let lead = reason === "answered" && leading(first, states);
+      const told = lead && sql.get`SELECT data->>'$.delivered' AS delivered FROM tet_care_work
+        WHERE data->>'$.tasks[0].uid'=${first.uid} AND data->>'$.answer'=${answer} ORDER BY rowid DESC`;
+      if (told) {
+        // The thread has the answer already. Another one takes over only when nothing comes of it.
+        if (told.delivered && !left(first, 6 * hour)) continue;
+        lead = undefined;
+      }
       const counted = !visit;
       // A new answer from the person is a new beginning.
       if (reason === "answered") sql.run`DELETE FROM tet_care_starts WHERE uid=${first.uid} AND answer IS NOT ${first.at ?? null}`;
@@ -301,9 +332,11 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
       const listed = tasks.map(task => ({ project, name: owner.kataProject, uid: task.uid, ref: task.ref, title: task.title, moved: moved(task) }));
       const job = { id: randomUUID(), spaceId: space.id, reason, tasks: listed, startedAt: now() };
       // The thread that asked knows the matter best.
-      const asker = reason === "answered" && previous(space.id, first.uid);
+      const asker = reason === "answered" && !lead && previous(space.id, first.uid);
       const its = asker && states.get(asker.ref.threadId);
-      if (its && !its.active && !its.stopped) {
+      if (lead) {
+        Object.assign(job, { ref: lead, answer, sent: [], message: { id: randomUUID(), text: words(first, owner.kataProject) } });
+      } else if (its && !its.active && !its.stopped) {
         Object.assign(job, { ref: asker.ref, messageId: asker.messageId, sent: asker.sent, message: { id: randomUUID(), text: decided } });
       } else {
         try { job.environmentId = taskHost(); } catch { break; }

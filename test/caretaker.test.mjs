@@ -40,6 +40,7 @@ async function openSpace(t, titles) {
       return { ref: { source: "seszat", environmentId: "host", threadId: id }, messageId: "first" };
     },
     result: async (s, { ref }) => threads.get(ref.threadId).result,
+    async adopt(s, { ref }) { world.adopted = ref.threadId; },
     async write(s, { ref, text, commandId }) {
       if (world.closed) throw Object.assign(new Error("Closed"), { status: 403 });
       sent.push({ id: ref.threadId, text, nudge: true });
@@ -60,6 +61,12 @@ async function openSpace(t, titles) {
     set: (ref, set) => kata.change([studio], [{ project: studio.id, ref, set }], t.signal),
     answer: (ref, text) => kata.answer(studio, { ref, action: "answer", text }, t.signal),
     async stage(ref) { return (await kata.board([studio], t.signal)).tasks.find(task => task.ref === ref); },
+    // A thread the person started works on the task.
+    async join(ref, id, more) {
+      threads.set(id, { shell: { id, updatedAt: new Date(clock.now).toISOString(), activeRunId: null, ...more }, result: { status: "completed", runId: "run" } });
+      const { threadIds = [] } = (await kata.board([studio], t.signal)).tasks.find(task => task.ref === ref);
+      await tasks.request("POST", `${issues}/${ref}/metadata`, { body: { actor: "agent", patch: { "seszat.threads": [...threadIds, id] } } });
+    },
     // The thread's turn ends.
     stop(id, status) {
       const row = threads.get(id);
@@ -143,6 +150,39 @@ test("stopped work is resumed once, then the person decides, and whoever asked g
   await answer(ref, "The blue one.");
   await pass(minute);
   assert.deepEqual([sent.length, sent[3].id, sent[3].nudge], [4, sent[2].id, true]);
+});
+
+// Catches an answer that starts a stranger while the person's own thread waits for it, one that thread hears over and
+// over, and that thread disappearing from the person's list.
+test("an answer goes to the person's thread that asked", { timeout: 30000 }, async t => {
+  const { refs, sent, world, join, say, stop, answer, mode, pass, hidden, restart } = await openSpace(t, ["Talk", "Closed", "Refused"]);
+  await mode("care");
+  await join(refs[0], "mine");
+  await join(refs[0], "helper", { lineage: { relationshipToParent: "subagent", parentThreadId: "mine" } });
+  await say(refs[0], { state: "decide", next: "Shall we build it?" });
+  await answer(refs[0], "Details first.");
+  await pass(minute);
+  assert.deepEqual(sent, [{ id: "mine", text: `> studio#${refs[0]}: Talk\n\nDetails first.`, nudge: true }]);
+  assert.equal(world.adopted, "mine");
+  // It talks with the person and forgets to say so on the task.
+  stop("mine", "completed");
+  for (let i = 0; i < 4; i++) await pass(hour);
+  await restart();
+  await pass(minute);
+  assert.deepEqual([sent.length, hidden("mine")], [1, undefined]);
+  await pass(3 * hour);
+  assert.deepEqual([sent.length, sent[1].nudge], [2, undefined]);
+  // A thread the person closed stays closed, and one that takes no message does not lose the answer.
+  await join(refs[1], "done", { settledAt: new Date().toISOString() });
+  await answer(refs[1], "Yes.");
+  await pass(minute);
+  assert.deepEqual([sent.length, sent[2].nudge], [3, undefined]);
+  world.closed = true;
+  await join(refs[2], "locked");
+  await answer(refs[2], "Yes.");
+  await pass(minute);
+  await pass(minute);
+  assert.deepEqual([sent.length, sent[3].nudge], [4, undefined]);
 });
 
 // Catches questions to the person about work that only ran into the limits of its models.

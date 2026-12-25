@@ -818,6 +818,14 @@ test("the owner finds same-named conversations of two hidden Spaces, and other S
   assert.deepEqual(await agent(spaces[0]), ["offer-0"]);
   await assert.rejects(home.call("search", "*", { query: "rabat jesienny" }, t.signal));
   assert.deepEqual((await home.call("catalog", "personal", {}, t.signal)).history, []);
+  // An archived Tet message found while standing in a restricted Space resolves in personal, not the restricted Space.
+  lib.importConversation({ source: "tet", environmentId: "home", threadId: "tet-archive", title: "Tet",
+    messages: [{ role: "user", author: "You", id: "tm1", text: "Haslo archiwalne", createdAt: "2026-04-04T11:05:00Z" }] }, { spaceId: "personal" });
+  const tetHits = (await home.call("search", spaces[0], { query: "haslo archiwalne", everywhere: true }, t.signal, true)).hits;
+  assert.equal(tetHits.length, 1);
+  assert.equal(tetHits[0].ref.source, "tet");
+  await assert.rejects(home.call("reference", spaces[0], { ref: tetHits[0].ref }, t.signal, true), { status: 404 });
+  assert.equal((await home.call("reference", "personal", { ref: tetHits[0].ref }, t.signal, true)).spaceId, "personal");
 });
 
 // Turning memory back on must not read what the person wrote while it was off, and Tet must not see the pages meanwhile.

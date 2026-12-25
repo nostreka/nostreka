@@ -1463,7 +1463,9 @@ function showSearch(query) {
     selected = hit;
     const choice = generation;
     try {
-      const { value } = await post("resolve", { id, ref: hit.ref, spaceId: !hit.contact && row?.spaceId || spaceId, contact: !!hit.contact }, signal);
+      const { value } = await post("resolve", { id, ref: hit.ref,
+        spaceId: hit.ref?.source === "tet" ? "personal" : !hit.contact && row?.spaceId || spaceId,
+        contact: !!hit.contact }, signal);
       if (!signal.aborted && selected === hit && choice === generation) return openReference(value, signal);
     } catch {
       if (!signal.aborted && selected === hit && choice === generation) {

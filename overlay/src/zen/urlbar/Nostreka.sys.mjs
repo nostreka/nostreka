@@ -3276,9 +3276,10 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
     time: Date.parse(thread?.lastMessageAt || catalog.contactLastMessageAt || earlier[0]?.createdAt) || 0,
     status: (!catalog.available && !catalog.offlineTimer) || away(home) ? "offline" : thread ? status(thread) : catalog.contactWaiting ? "waiting" : "",
     async open(ref) {
-      if (ref) await broker("resolve", { ref, spaceId, contact: true });
+      const targetSpace = ref?.source === "tet" ? "personal" : spaceId;
+      if (ref) await broker("resolve", { ref, spaceId: targetSpace, contact: true });
       if (home !== homeHost() || home.denied) return;
-      return openTet(win, spaceId, ref);
+      return openTet(win, targetSpace, ref);
     } });
   return rows;
 }

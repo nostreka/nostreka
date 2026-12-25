@@ -126,9 +126,10 @@ export function Queue({ messages, state, composer }) {
     })}
     {!edit && state.waiting?.map(m => {
       const title = m.text || m.files[0]?.name || m.quote || m.reply?.text;
-      return <div key={m.id} className="row" title={hostError(m.error ?? "") || undefined}>
-        <small className={"truncate" + (m.error ? " warning" : "")}>{m.stopped ? t("Not sent", "Nie wysłano") :
-          t("Waiting for connection", "Czeka na połączenie")}</small>
+      const status = m.stopped ? [t("Not sent", "Nie wysłano"), m.error && hostError(m.error)].filter(Boolean).join(" · ") :
+        t("Waiting for connection", "Czeka na połączenie");
+      return <div key={m.id} className="row">
+        <small className={"truncate" + (m.error ? " warning" : "")} title={status}>{status}</small>
         <span className="grow truncate">{title}</span>
         <button className="accent" disabled={state.readOnly} onClick={() => composer.current?.takeBack(m)}>{t("Edit", "Edytuj")}</button>
       </div>;

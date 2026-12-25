@@ -209,6 +209,16 @@ test("a message written offline leaves once, without its tab, across a restart a
   assert.deepEqual([...remote.accepted.values()], [sent]);
 });
 
+test("a locked profile keeps a waiting message", async () => {
+  const removed = [];
+  const { outbox } = await savedCopies(async (_, { folder, name, value }) => {
+    if (!folder) return [{ folder: "outbox", names: ["message"] }];
+    if (value === null) removed.push(name);
+    else throw new Error("Locked");
+  }).restore(true);
+  assert.deepEqual([outbox, removed], [[], []]);
+});
+
 test("a connection lost while sending keeps the message instead of an error", { timeout: 8000 }, async t => {
   const remote = computer(), run = await browser(t, new Map(), remote);
   run.connect();

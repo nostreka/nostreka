@@ -1117,7 +1117,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       return;
     }
     if (!v.ref || v.stream?.threadId === v.ref.threadId) return;
-    if (!host?.ready) return void showCopy(v, host);
+    if (!host?.ready) return void showCopy(v, host).catch(() => {});
     // Tet can return a reserved ID before launch. The host's shell update calls subscribe again.
     if ((v.mode === "tet" || v.originRef) && !host.threads.has(v.ref.threadId)) return;
     v.stream?.stop();
@@ -1130,7 +1130,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         return close(v.id, true);
       }
       const { files, ...rest } = data;
-      if (rest.messages && !rest.reconnecting && saved?.keeps(host)) saved.saveThread(host, id, v.stream.checkpoint());
+      if (rest.messages && !rest.reconnecting && saved?.keeps(host)) saved.saveThread(host, id, v.stream.checkpoint(), !rest.running);
       if (files && (files.length || v.documents)) {
         const refs = rest.messages.flatMap(message => message.files).filter(file => file.version).map(file => file.ref);
         const documents = { environmentId: v.environmentId, threadId: id, files, refs };

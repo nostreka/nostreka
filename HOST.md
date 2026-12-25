@@ -105,7 +105,13 @@ Type `/` at the start of the message to see available model commands. Use Page U
 
 Select a folded message from another agent to read it, or select the thread name to visit the source.
 
-A usage reading of 100% is informational. You can still send with the selected model. If the provider refuses the request, review the error and your draft before trying again. Nostreka does not switch models or resend the message automatically. If the connection drops before you receive confirmation, check the thread before sending again.
+A usage reading of 100% is informational. You can still send with the selected model. If the provider refuses the request, review the error and your draft before trying again. Nostreka does not switch models or resend a refused message automatically. If the connection drops before you receive confirmation of a new thread, check the list before sending again.
+
+### Work without a connection
+
+The browser keeps the thread list of each remote computer, the last 20 threads you opened on it and Tet's recent messages, encrypted in your profile. They open at once, even after a restart without a network, and update in place when the computer answers. After a restart they open for a day after that computer last confirmed your access. Losing access, locking Fleet, signing out or removing the computer deletes them. Threads on this computer need no copy.
+
+You can keep writing in an existing thread or to Tet. The message shows **Waiting for connection** above the message box and leaves by itself once, even if you close the tab or restart the browser. Choose **Edit** to take it back. If the computer refuses it, or the thread was rewound or archived in the meantime, it returns to your draft with the reason. Starting a new thread, approvals, **Stop** and other actions need a connection. On the web, keep the draft and send it when the connection returns.
 
 Open **⋯** → **Rules & Skills** in Tet or a Personal coding thread. **What applies here?** shows the rules and skill descriptions for your next message. **Show all** includes inactive entries. For the full list, open **Settings** → **Rules & Skills** in the browser or **Account** → **Rules & Skills** on the web.
 

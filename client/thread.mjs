@@ -208,9 +208,9 @@ export function follow(host, threadId, focusId, update, resume, parentThreadId) 
   async function stream() {
     let mismatches = 0, backoff = 500;
     const saved = copy && await copy;
-    if (saved?.scope === scope) {
-      const value = await savedThread(host, saved);
-      if (signal.aborted) return;
+    const value = saved?.scope === scope && await savedThread(host, saved).catch(() => null);
+    if (signal.aborted) return;
+    if (value) {
       ({ base } = saved);
       details = new Map(saved.details);
       shown = true;

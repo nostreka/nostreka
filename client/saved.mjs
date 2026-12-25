@@ -12,7 +12,7 @@ const items = codec(Schema.Array(OrchestrationV2TurnItemJson));
 
 // Nobody can hear of withdrawn access offline, so a restarted browser shows what a computer or Tet confirmed within a day. Same as on the phone.
 const day = 24 * 60 * 60 * 1000;
-const threadsKept = 20, sizeLimit = 16 * 1024 * 1024, writeDelay = 15_000;
+const threadsKept = 20, sizeLimit = 16 * 1024 * 1024;
 
 const id = value => createHash("sha256").update(value).digest("base64url");
 const fresh = copy => copy && Date.now() - copy.at < day && copy.at <= Date.now() ? copy : null;
@@ -54,11 +54,17 @@ export function savedCopies(native) {
     threads.set(folder, names);
     for (const old of names.slice(0, -threadsKept)) void forget(folder, old);
   }
-  // A running reply changes a thread many times a second.
-  function save(folder, name, make) {
+  // A running reply changes a thread many times a second, and a long thread takes a while to write. A lost connection writes at once.
+  function save(folder, name, make, settled = false) {
     const key = folder + "/" + name;
-    const timer = later.get(key)?.timer ?? setTimeout(() => write(later.get(key)), writeDelay).unref();
-    later.set(key, { folder, name, make, timer });
+    let { timer, due = Infinity } = later.get(key) ?? {};
+    const next = Date.now() + (settled ? 2000 : 60_000);
+    if (next < due) {
+      clearTimeout(timer);
+      due = next;
+      timer = setTimeout(() => write(later.get(key)), due - Date.now()).unref();
+    }
+    later.set(key, { folder, name, make, timer, due });
   }
   const threadName = threadId => "thread-" + id(threadId);
 
@@ -73,7 +79,9 @@ export function savedCopies(native) {
         if (folder === "outbox") {
           for (const name of names) {
             const entry = await read(folder, name);
-            if (entry && Date.now() - entry.at < 30 * day) outbox.push(entry);
+            // The profile's key can be locked. Only a message that was read can be too old.
+            if (!entry) continue;
+            if (Date.now() - entry.at < 30 * day) outbox.push(entry);
             else void forget(folder, name);
           }
         } else if (folder === "tet") {
@@ -98,9 +106,9 @@ export function savedCopies(native) {
       save(id(environmentId), "threads", () => ({ snapshot: shell.encode(state.snapshot), sequence: state.sequence, archived: rows.encode(archived),
         host: { environmentId, url, name, ownName, routeId, browserOperator, person, personal, environmentOwnerSubject, account: host.account } }));
     },
-    saveThread({ environmentId }, threadId, { scope, base, details }) {
+    saveThread({ environmentId }, threadId, { scope, base, details }, settled) {
       save(id(environmentId), threadName(threadId), () => ({ scope, details: [...details.keys()], items: items.encode([...details.values()]),
-        base: { ...base, projection: projection.encode(base.projection) } }));
+        base: { ...base, projection: projection.encode(base.projection) } }), settled);
     },
     async thread({ environmentId }, threadId) {
       const copy = await read(id(environmentId), threadName(threadId));
@@ -118,7 +126,7 @@ export function savedCopies(native) {
     },
     forget: (environmentId, threadId) => void forget(id(environmentId), threadId && threadName(threadId)),
 
-    saveHome: (name, value) => save("tet", name, () => value),
+    saveHome: (name, value) => save("tet", name, () => value, true),
     forgetHome: () => void forget("tet"),
 
     // A message counts as accepted only once it is on disk.

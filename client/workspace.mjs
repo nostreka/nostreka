@@ -219,7 +219,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   let libraryRevision = 0;
   let personalFiles;
   let access = new AbortController();
-  let metadataTimer;
+  let metadataTimer, refreshDelay = 4000;
 
   function active(v) {
     return views.get(v.id) === v;
@@ -1214,7 +1214,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   }
   async function loadCatalog(current) {
     const threads = visibleThreads();
-    const next = await library("catalog", "personal", { notices: true, ...(!homeConfig.remote && { threads }) });
+    const next = await library("catalog", "personal", { notices: true, ...(!homeConfig.remote && { threads }) },
+      // A read stuck on a lost channel must not hold the old list for minutes. The web app gives it as long.
+      AbortSignal.timeout(20_000));
     // A cold web channel can open History while navigation or a change
     // notification refreshes the same catalog. Wait for the winning read.
     if (current !== latestRefresh) return latestRefresh?.done;
@@ -1270,12 +1272,18 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     }
   }
 
-  function scheduleRefresh() {
+  function scheduleRefresh(wait = 140) {
     if (!home || metadataTimer) return;
     metadataTimer = setTimeout(() => {
       metadataTimer = null;
-      refresh().catch(() => {});
-    }, 140);
+      const source = home;
+      // The next change may be far off, so a failed read is tried again.
+      refresh().then(() => { refreshDelay = 4000; }, () => {
+        if (home !== source) return;
+        scheduleRefresh(refreshDelay);
+        refreshDelay = Math.min(30_000, refreshDelay * 2);
+      });
+    }, wait);
   }
   function offline() {
     homeOffline = true;
@@ -2371,11 +2379,12 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       if (method === "spaceStorageBindings") return library(method, v.spaceId, {}, v.cancel.signal);
       if (method === "spaceStorageStatus" || method === "recreateSpaceFolder") return storageCall(v, method, {});
       if (method === "taskBoard") return library(method, v.spaceId, {}, v.cancel.signal);
-      if (method === "changeTasks") return library(method, v.spaceId, { changes: params.changes }, v.cancel.signal);
+      // What the person just did shows without waiting for word from the home.
+      if (method === "changeTasks") return library(method, v.spaceId, { changes: params.changes }, v.cancel.signal).finally(scheduleRefresh);
       if (method === "caretaker") return library(method, v.spaceId, { mode: params.mode, threads: params.threads }, v.cancel.signal);
       if (method === "answerTask") {
         const { project, ref, action, text } = params;
-        return library(method, v.spaceId, { project, ref, action, text }, v.cancel.signal);
+        return library(method, v.spaceId, { project, ref, action, text }, v.cancel.signal).finally(scheduleRefresh);
       }
       if (["spaceTasks", "spaceDocuments"].includes(method) && !space.kataProject) return library(method, v.spaceId, {}, v.cancel.signal);
       // The page of a Space opens the tasks of its projects in place.

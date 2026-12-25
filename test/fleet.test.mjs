@@ -868,7 +868,8 @@ test("a mobile recipient retains all native content services, while web rejects 
   phone.lock();
   const reopened = await Connect.restore(profile.credentials);
   await assert.rejects(reopened.resumeWeb(profile.hosts), denied);
-  await assert.rejects(reopened.unlockFleet(phrase), denied);
+  await assert.rejects(reopened.unlockFleet(phrase, undefined, { installed: true }), denied);
+  await assert.rejects(reopened.unlockFleet(phrase, undefined, { remember() {} }), denied);
   const deny = instance => fetch.mock.mockImplementationOnce(async () =>
     Response.json({ code: "revoked", instance }, { status: 401 }));
   deny("other");

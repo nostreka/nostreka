@@ -729,6 +729,7 @@ export class Connect {
   }
 
   async unlockFleet(passphrase, signal, { remembered, remember, localOperators, installed = false } = {}) {
+    requireValid(!this.#credentials.mobile || (!remembered && !remember && !installed), 403);
     this.lock();
     this.#overview = installed;
     const generation = this.#generation;

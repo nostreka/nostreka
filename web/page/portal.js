@@ -110,9 +110,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     stop();
     forget();
     if (id) await leaveDevice(id, remember, client);
-    const offlineNote = navigator.onLine ? ""
-      : " " + t("This session stays listed in Fleet until you log it out there or 30 days pass.",
-        "Ta sesja pozostanie na liście we Flocie, dopóki nie wylogujesz jej z innego urządzenia lub nie minie 30 dni.");
+    const offlineNote = typeof navigator === "object" && navigator.onLine === false
+      ? " " + t("This session stays listed in Fleet until you log it out there or 30 days pass.",
+        "Ta sesja pozostanie na liście we Flocie, dopóki nie wylogujesz jej z innego urządzenia lub nie minie 30 dni.")
+      : "";
     gate(remember ? t("This browser is locked", "Ta przeglądarka jest zablokowana")
       : t("This tab is locked", "Ta karta jest zablokowana"),
       t("You’re still signed in to your account.", "Nadal jesteś zalogowany na konto.") + offlineNote,
@@ -1616,7 +1617,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
   const fleet = {
     signal,
-    origin: location.origin,
+    origin: typeof location === "object" ? location.origin : "",
     selfId: () => client?.id,
     trusted: () => trusted,
     canManage: () => !!client?.canManageFleet,

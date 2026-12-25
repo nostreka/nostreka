@@ -179,9 +179,9 @@ function clear(message = "") {
   }
   key = null;
   drafts.clear();
-  const start = button("Request access", () => signIn(true), "primary");
-  gate(message || "Open this computer",
-    "Approve this browser on the computer to read threads and run agents.", start);
+  const start = button(t("Request access", "Poproś o dostęp"), () => signIn(true), "primary");
+  gate(message || t("Open this computer", "Otwórz ten komputer"),
+    t("Approve this browser on the computer to read threads and run agents.", "Zatwierdź tę przeglądarkę na komputerze, żeby czytać wątki i uruchamiać agentów."), start);
 }
 
 async function post(action, data = {}, signal, keepalive = false) {
@@ -196,7 +196,7 @@ async function post(action, data = {}, signal, keepalive = false) {
     body: JSON.stringify(data), referrerPolicy: "same-origin",
   });
   if (response.status === 401) {
-    if (credential === key) clear("Access ended");
+    if (credential === key) clear(t("Access ended", "Dostęp zakończony"));
     throw new DOMException("Access ended", "AbortError");
   }
   let result;
@@ -217,7 +217,7 @@ async function post(action, data = {}, signal, keepalive = false) {
 async function leave() {
   if (portal) return portal.leave();
   await post("logout");
-  clear("Disconnected");
+  clear(t("Disconnected", "Rozłączono"));
 }
 
 // Keep project names and the authenticated route out of the URL.
@@ -243,7 +243,7 @@ async function signIn(begin) {
       login = session.id;
       sessionStorage.setItem(slot + ".login", login);
       sessionExpires = session.expires;
-      loginTimer = setTimeout(() => clear("Access ended"), sessionExpires - Date.now());
+      loginTimer = setTimeout(() => clear(t("Access ended", "Dostęp zakończony")), sessionExpires - Date.now());
       const route = savedRoute();
       try { return await open(route); }
       catch (error) {
@@ -253,23 +253,27 @@ async function signIn(begin) {
     }
     if (get("actions").dataset.request !== session.id) {
       const command = "./nostreka-ai web approve " + session.id;
-      const copy = button("Copy", async () => {
+      const copy = button(t("Copy", "Kopiuj"), async () => {
         await navigator.clipboard.writeText(command);
-        copy.textContent = "Copied";
+        copy.textContent = t("Copied", "Skopiowano");
       }, "secondary");
-      gate("Approve this browser", "On the computer, run this command to allow threads and agent work for 24 hours.",
+      gate(t("Approve this browser", "Zatwierdź tę przeglądarkę"),
+        t("On the computer, run this command to allow threads and agent work for 24 hours.",
+          "Uruchom to polecenie na komputerze, żeby zezwolić na wątki i pracę agentów przez 24 godziny."),
         el("div", "command row", el("code", "grow", command), copy),
-        el("small", "", "Waiting for approval until " + new Date(session.expires).toLocaleTimeString([], {
+        el("small", "", t("Waiting for approval until ", "Oczekiwanie na zatwierdzenie do ") + new Date(session.expires).toLocaleTimeString(locale, {
           hour: "2-digit", minute: "2-digit",
-        }) + "."), button("Cancel", leave));
+        }) + "."), button(t("Cancel", "Anuluj"), leave));
       get("actions").dataset.request = session.id;
     }
     loginTimer = setTimeout(() => signIn(false), 2000);
   } catch (error) {
     if (error.name === "AbortError") return;
     delete get("actions").dataset.request;
-    gate("Couldn’t open this computer", error.status ? error.message : "Check the connection to your private network.",
-      button("Try again", () => signIn(false), "primary"), button("Start over", () => clear()));
+    gate(t("Couldn’t open this computer", "Nie udało się otworzyć tego komputera"),
+      error.status ? error.message : t("Check the connection to your private network.", "Sprawdź połączenie z prywatną siecią."),
+      button(t("Try again", "Spróbuj ponownie"), () => signIn(false), "primary"),
+      button(t("Start over", "Zacznij od nowa"), () => clear()));
   }
 }
 

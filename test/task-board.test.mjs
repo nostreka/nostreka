@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createHome } from "../build/seszat/tet/service.mjs";
+import { spaceStatus } from "../build/seszat/tet/space-status.mjs";
 import { createTasksClient, proxyTasksRpc, startTasksDaemon } from "../build/seszat/tet/tasks.mjs";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
 import { changesFor, common, visibleTasks } from "../client/view/task-list.js";
@@ -138,6 +139,35 @@ test("a decided task leaves Your turn at once", { timeout: 30000 }, async t => {
   open.resolve();
   await rounds[1].promise;
   assert.deepEqual(await turn(), []);
+});
+
+// Catches an answer about how things stand that leaves out what waits, hides that part of the picture is missing, or
+// takes a task for work in progress when no thread is on it.
+test("the status of a Space says what waits, goes on and is missing", { timeout: 30000 }, async t => {
+  const { id, issues, refs, ledger, ask, home } = await openHome(t, ["Choose", "Try", "Store", "Pause", "New", "Closed"]);
+  const say = (ref, now) => ledger("POST", `${issues}/${ref}/metadata`, { patch: { "nostreka.now": { at: "2026-12-24T10:00:00Z", ...now } } });
+  await say(refs[0], { state: "decide", next: "Blue or green?" });
+  await say(refs[1], { state: "accept" });
+  await say(refs[2], { state: "waiting", text: "Sent to the store." });
+  await ask("changeTasks", { changes: [{ project: id, ref: refs[3], set: { paused: true } }] });
+  await ledger("POST", `${issues}/${refs[5]}/actions/close`, { reason: "done", message: "Everything works and was checked on production.",
+    evidence: [{ type: "external", account: "Checked by hand on production." }] });
+  // An agent of the person asks from a conversation in Personal, which holds the project.
+  const read = params => home.call("agentSpaceStatus", "personal", { environmentId: "home", threadId: "talk", ...params }, t.signal, true);
+  const status = await read();
+  const titles = key => status[key].tasks.map(row => row.title).sort();
+  assert.deepEqual([titles("waitsForPerson"), titles("waiting"), titles("paused"), status.notStarted, status.closedInLastDay],
+    [["Choose", "Try"], ["Store"], ["Pause"], 1, { total: 1, titles: ["Closed"] }]);
+  const choose = status.waitsForPerson.tasks.find(row => row.title === "Choose");
+  assert.deepEqual([choose.task, choose.next, choose.since], [`studio#${refs[0]}`, "Blue or green?", "2026-12-24T10:00:00.000Z"]);
+  assert.match(choose.link, /^nostreka:\/\/task\/\w{26}$/);
+  assert.deepEqual([status.caretaker.mode, status.incomplete], ["off", { computersAway: ["Home"] }]);
+  assert.equal((await read({ space: "studio" })).caretaker, undefined);
+  await assert.rejects(read({ space: "nowhere" }), { status: 404 });
+  const task = (ref, threadIds) => ({ project: "p", ref, uid: ref, title: ref, stage: "working", updatedAt: "2026-12-24T10:00:00Z", threadIds });
+  const { working, threads } = spaceStatus({ projects: [{ id: "p", kataProject: "plan" }], board: { tasks: [task("a", ["one"]), task("b", ["two"])] },
+    threads: [{ threadId: "one", title: "One", status: "running" }, { threadId: "two", title: "Two", status: "ended its turn" }], now: Date.now() });
+  assert.deepEqual([working.tasks.map(row => row.threadAtWork), threads.total], [[true, false], 2]);
 });
 
 // Catches search that misses Polish letters or closed work, and a mixed setting shown as one value.

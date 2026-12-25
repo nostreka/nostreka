@@ -22,6 +22,7 @@
 }
 .space-compose:focus-within { border-color: var(--blue); outline: 1px solid var(--blue); }
 .space-compose textarea { flex: 1; padding: 6px 9px; border: 0; background: none; resize: none; outline: none; field-sizing: content; max-height: 30dvh; }
+.space-ask { margin-top: 8px; padding-inline: 12px; border-radius: 17px; }
 .space-note { margin: 6px 2px 0; }
 .space-note:empty { display: none; }
 .space-item { display: flex; align-items: flex-start; gap: 11px; padding: 10px 0; border-top: 1px solid var(--line); }
@@ -70,7 +71,7 @@
   .space-pair:has(> section:not([hidden])) { grid-template-columns: 1fr 1fr; }
 }
 @media (pointer: coarse) {
-  .space-answers button, .space-tabs button, .space-row, .space-more, .space-item > .tool { min-height: 44px; }
+  .space-ask, .space-answers button, .space-tabs button, .space-row, .space-more, .space-item > .tool { min-height: 44px; }
   .space-most select { min-height: 44px; }
   .space-item > .tool { width: 44px; margin: -11px -10px 0 0; }
 }

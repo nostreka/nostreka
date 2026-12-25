@@ -1464,7 +1464,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     if ((name === "edit_helper" || (name === "call_helper" && change) || (name === "run_skill" && change)) && !ownerTurn && !consented)
       fail(403, "Only the owner’s current request can use custom helpers.");
     if (name === "standing_rules" && !ownerTurn) fail(403, "Only the owner’s current request can use their rules.");
-    if ((name === "list_spaces" || name === "edit_space") && !ownerTurn) fail(403, "Only the owner’s current request can list or change Spaces.");
+    if (["list_spaces", "space_status", "edit_space"].includes(name) && !ownerTurn) fail(403, "Only the owner’s current request can list or change Spaces.");
     if (name === "connect_integration" && (target.context?.guest || !thisTurn || !turn.ownerRequest)) {
       fail(403, "Only the owner can start connecting an integration.");
     }
@@ -1514,6 +1514,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         const helperSpaces = ownerTurn ? helpers.visible(s).map(({ id, name, kataProject }) => ({ id, name, kataProject })) : undefined;
         return { ...data, helpers: panel.helpers, helperSpaces, watches: watchesVisible, jobs };
       }
+      case "space_status": return call("agentSpaceStatus", s, args, signal, ownerTurn);
       case "list_spaces": return call("agentListSpaces", s, args, signal, ownerTurn);
       case "threads": {
         const result = await (args.threadId ? threads.read(s, args, signal) : threads.list(s, args, signal));

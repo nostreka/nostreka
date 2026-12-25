@@ -100,7 +100,7 @@ export function spacePage(main) {
   // Starting a thread. The text stays until the shell shows the new thread.
   const input = el("textarea");
   input.rows = 1;
-  input.placeholder = input.ariaLabel = t("Start a thread in this Space", "Zacznij wątek w tym Space");
+  input.placeholder = input.ariaLabel = t("Ask, decide or hand something over", "Zapytaj, zdecyduj albo zleć coś");
   const send = tool(t("Start thread", "Zacznij wątek"), "send", start);
   send.classList.add("primary");
   const compose = el("form", "space-compose", input, send);
@@ -116,8 +116,17 @@ export function spacePage(main) {
   let starting = false, sending = false;
   const fieldNote = el("p", "muted space-note");
   fieldNote.role = "status";
+  // The question asked most, for a Space with work to tell about. It goes the way of a typed text.
+  const question = t("How do things stand?", "Jak stoimy?");
+  const ask = button(question, () => {
+    input.value = question;
+    input.oninput();
+    return start();
+  }, "secondary space-ask");
+  let tellable = false;
   function drawField() {
     const busy = starting || sending;
+    ask.hidden = !tellable || busy || !!input.value;
     input.readOnly = busy;
     send.disabled = busy || !input.value.trim();
     fieldNote.textContent = busy ? t("Sending…", "Wysyłam…") : state?.unconfirmed && input.value ? noConfirmation(false) : "";
@@ -131,7 +140,7 @@ export function spacePage(main) {
     clearTimeout(saving);
     saving = setTimeout(flushDraft, 250);
   };
-  send.disabled = true;
+  send.disabled = ask.hidden = true;
   input.onkeydown = event => {
     if (!submitOnEnter(event)) return;
     event.preventDefault();
@@ -170,7 +179,7 @@ export function spacePage(main) {
   const update = el("p", "muted");
   const allFiles = button(t("All files", "Wszystkie pliki"), () => browse("files"), "space-more", "folder");
   const pair = el("div", "space-pair", el("div", "", recent.node, allFiles), projects.node);
-  const overview = el("div", "", compose, fieldNote, turn.node, work.node, status, care.node, taskSection.node, update, pair);
+  const overview = el("div", "", compose, ask, fieldNote, turn.node, work.node, status, care.node, taskSection.node, update, pair);
   const fileArea = el("div", "project-documents");
   const boardArea = el("div", "");
   const page = el("div", "space-page", crumbs, el("header", "row", title, refresh, manage), lead, storage.bar, overview, fileArea, boardArea);
@@ -397,6 +406,8 @@ export function spacePage(main) {
     const all = rows.some(row => tabs.some(([key]) => row[key].length));
     const any = isProject ? !space.archived : state.spaces.some(s => s.parentId === space.id && !s.archived);
     care.show(any && !isProject);
+    tellable = any && !isProject;
+    drawField();
     taskSection.node.hidden = !any || taskError === "update" || (!!tasks && !all && !tasks.partial && !rows.some(row => row.open));
     if (filter && tasks && !rows.some(row => row.id === filter)) filter = "";
     const chosen = filter ? rows.filter(row => row.id === filter) : rows;

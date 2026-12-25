@@ -10,12 +10,12 @@ const rows = codec(Schema.Array(OrchestrationV2ThreadShellJson));
 const projection = codec(OrchestrationV2ThreadProjectionJson);
 const items = codec(Schema.Array(OrchestrationV2TurnItemJson));
 
-// Nobody can hear of withdrawn access offline, so a copy opens for a day after its computer last confirmed it. Same as on the phone.
-const readable = 24 * 60 * 60 * 1000;
+// Nobody can hear of withdrawn access offline, so a restarted browser shows what a computer or Tet confirmed within a day. Same as on the phone.
+const day = 24 * 60 * 60 * 1000;
 const threadsKept = 20, sizeLimit = 16 * 1024 * 1024, writeDelay = 15_000;
 
 const id = value => createHash("sha256").update(value).digest("base64url");
-const fresh = copy => copy && Date.now() - copy.at < readable && copy.at <= Date.now() ? copy : null;
+const fresh = copy => copy && Date.now() - copy.at < day && copy.at <= Date.now() ? copy : null;
 
 // Copies for reading without a connection and messages that wait for one. The browser seals them with the key of its
 // profile, like drafts. Each computer has its own folder, so losing access to it removes everything at once.
@@ -73,11 +73,12 @@ export function savedCopies(native) {
         if (folder === "outbox") {
           for (const name of names) {
             const entry = await read(folder, name);
-            if (entry) outbox.push(entry);
+            if (entry && Date.now() - entry.at < 30 * day) outbox.push(entry);
+            else void forget(folder, name);
           }
         } else if (folder === "tet") {
           const catalog = connect && fresh(await read(folder, "catalog"));
-          if (catalog) home = { ...catalog, contact: fresh(await read(folder, "contact")) };
+          if (catalog) home = { ...catalog, contact: await read(folder, "contact") };
           else void forget(folder);
         } else {
           const copy = fresh(await read(folder, "threads"));
@@ -102,7 +103,7 @@ export function savedCopies(native) {
         base: { ...base, projection: projection.encode(base.projection) } }));
     },
     async thread({ environmentId }, threadId) {
-      const copy = fresh(await read(id(environmentId), threadName(threadId)));
+      const copy = await read(id(environmentId), threadName(threadId));
       if (!copy) return;
       try {
         const values = items.decode(copy.items);
@@ -112,7 +113,8 @@ export function savedCopies(native) {
     },
     // A lost connection may come before the browser closes.
     flush(environmentId) {
-      for (const entry of [...later.values()]) if (entry.folder === id(environmentId)) write(entry);
+      const folder = environmentId ? id(environmentId) : "tet";
+      for (const entry of [...later.values()]) if (entry.folder === folder) write(entry);
     },
     forget: (environmentId, threadId) => void forget(id(environmentId), threadId && threadName(threadId)),
 

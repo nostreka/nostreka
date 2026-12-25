@@ -31,7 +31,7 @@ function reading(host, { thread, runs }, messages, cursor, page) {
   return { at: new Date(through).toISOString(), since: visited, earlier: earlier ? page + 1 : undefined };
 }
 
-export const threadScope = (host, threadId) => JSON.stringify([host.environmentId, host.url, host.routeId, host.person?.subject, threadId]);
+const threadScope = (host, threadId) => JSON.stringify([host.environmentId, host.url, host.routeId, host.person?.subject, threadId]);
 
 // A copy from the disk, before its computer answers. Whatever it does not hold in full stays as it was saved.
 export async function savedThread(host, { base, details }) {

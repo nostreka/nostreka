@@ -1274,8 +1274,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     homeOffline = false;
     reconcileMoves();
     publishCatalog(threads);
-    if (homeConfig.remote) saved?.saveHome("catalog", { owner: next.owner, homeEnvironmentId: next.homeEnvironmentId, routeId: homeConfig.routeId,
+    keepCatalog = () => saved?.saveHome("catalog", { owner: next.owner, homeEnvironmentId: next.homeEnvironmentId, routeId: homeConfig.routeId,
       catalog: { ...next, notices: undefined }, threads });
+    if (homeConfig.remote) keepCatalog();
     for (const v of views.values()) {
       resolveContact(v);
       if (v.mode !== "space" && !next.spaces.some(space => space.id === currentSpace(v))) {
@@ -1323,6 +1324,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     homeConfig = { owner, homeEnvironmentId, routeId, remote: true, restored: true };
     contactCopy = contact ?? undefined;
     catalog = next;
+    homeOffline = true;
     knownSpaces = new Map(next.spaces.map(space => [space.id, space]));
     publishCatalog(threads);
     offline();
@@ -1344,7 +1346,13 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       });
     }, wait);
   }
+  let keepCatalog;
   function offline() {
+    // Even an unchanged catalog was confirmed until now.
+    if (saved && catalog && !homeOffline && homeConfig?.remote) {
+      keepCatalog();
+      saved.flush();
+    }
     homeOffline = true;
     emit("homeOffline");
     for (const v of views.values()) push(v);
@@ -1921,6 +1929,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const message = canWait(v) && !asking && !prepared && !last && { text, quote, reply, source, point: input.point, preview, freshContext,
       excludePersonalGuidance: input.excludePersonalGuidance === true,
       files: files.map(entry => entry.ref ? { ...entry, ref: visibleFile(v, entry.ref).ref } : entry) };
+    if (special && view.offline) fail(503, (v.contactOnly ? "Tet" : view.host) + " is offline. Your draft is still here.");
     if (message && view.offline) return keepWaiting(v, message);
     checkTarget();
     const contact = v.mode === "tet";

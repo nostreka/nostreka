@@ -206,6 +206,12 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
   function keep(host, state, archived) {
     if (saved?.keeps(host)) saved.saveThreads(host, state, archived);
   }
+  // Even an unchanged list was confirmed until now.
+  function keepLast(host, current) {
+    const copy = current && saved && shellCache.get(shellCacheKey(host));
+    if (copy) keep(host, copy.state, copy.archived);
+    saved?.flush(host.environmentId);
+  }
   // The computer confirms or replaces these rows when it connects.
   function showRestored(host) {
     const copy = restored.get(host.environmentId);
@@ -496,6 +502,7 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
     const connection = spec.threadReadSocket ? { ...spec, webSocketConstructor: spec.threadReadSocket } : spec;
     const host = openHost(connection, current => {
       if (hosts.get(environmentId) !== current || current.parked) return;
+      const { shellCurrent } = host;
       host.controller?.abort();
       host.limitRequest = null;
       host.pools = undefined;
@@ -509,7 +516,7 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
           host.onReady?.(false);
           host.onReady = null;
         }
-        else saved?.flush(environmentId);
+        else keepLast(host, shellCurrent);
         emit("disconnected", { environmentId, denied: current.denied, routeId });
         changed(host);
         return;
@@ -636,9 +643,10 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
     const host = hosts.get(environmentId);
     if (!host || host.suspended) return;
     host.suspended = true;
+    const { shellCurrent } = host;
     host.controller?.abort();
     void host.close();
-    saved?.flush(environmentId);
+    keepLast(host, shellCurrent);
     emit("disconnected", { environmentId, denied: false, routeId: host.routeId });
     changed(host);
   }

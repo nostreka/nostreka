@@ -174,6 +174,12 @@ test("lost access removes everything saved from that computer", { timeout: 8000 
     [{ folder: [...disk.keys()][0].split("/")[0], names: [...disk.keys()].map(key => key.split("/")[1]) }]).restore(false)).computers.length, 0);
   for (const [key, text] of disk) disk.set(key, JSON.stringify({ ...JSON.parse(text), at: Date.now() - 25 * 3600_000 }));
   assert.equal((await browser(t, disk, computer())).events.length, 0);
+  // The computer's word covers its threads too, however long ago they were last open.
+  const { disk: idle, remote } = await used(t);
+  for (const [key, text] of idle) if (key.includes("/thread-")) idle.set(key, JSON.stringify({ ...JSON.parse(text), at: Date.now() - 72 * 3600_000 }));
+  const next = await browser(t, idle, remote);
+  await next.app.open({ id: "view", ...open });
+  await until(() => next.views.get("view")?.messages.length === 2);
 });
 
 test("a message written offline leaves once, without its tab, across a restart and a lost reply", { timeout: 8000 }, async t => {
@@ -285,13 +291,11 @@ test("Tet's conversation opens from its copy and sends a waiting message once", 
     return reply({ matters: [], files: [] });
   } });
   const first = await browser(t, disk, computer());
-  t.mock.timers.enable({ apis: ["setTimeout"] });
   first.app.setHome(home());
   await first.app.refresh();
   await first.app.open({ id: "tet", mode: "tet", environmentId: "home" });
-  while (!first.views.get("tet")?.messages.length) await new Promise(setImmediate);
-  t.mock.timers.tick(15_000);
-  t.mock.timers.reset();
+  await until(() => first.views.get("tet")?.messages.length);
+  first.app.suspendHome();
   await until(() => disk.size === 2);
   first.app.dispose();
 

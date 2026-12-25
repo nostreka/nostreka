@@ -63,8 +63,8 @@ function streamCodec() {
 // The engine sends the next part of a stream only after the last one was
 // acknowledged. Over a long link that is one part per round trip, so the host
 // acknowledges as soon as the channel's window has taken it.
-const streamPart = /^\u001e?\{"_tag":"Chunk","requestId":("[^"]{1,64}")/;
-const streamAck = /^\{"_tag":"Ack","requestId":("[^"]{1,64}")/;
+const streamPart = /^\u001e?\{"_tag":"Chunk","requestId":(\d{1,16}|"[^"]{1,64}")/;
+const streamAck = /^\{"_tag":"Ack","requestId":(\d{1,16}|"[^"]{1,64}")/;
 const socketPing = '{"_tag":"Ping"}', socketPong = '{"_tag":"Pong"}';
 const ticketPath = /^\/api\/auth\/websocket-ticket(\/rpc)?$/;
 const jsonPath = /^\/api\/(projects\/mutate|pull-requests\/diff)$/;

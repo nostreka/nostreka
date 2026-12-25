@@ -570,3 +570,44 @@ test("channels wait out a silent connection and move to the first one that answe
   assert.equal(channel.active, false);
   assert.deepEqual(lost, [4000]);
 });
+
+// The engine sends the next part of a stream only after an acknowledgement. When neither end gave one, a
+// conversation stopped after its first part. An engine with another frame format must still get the client's own.
+test("a stream goes on without a round trip for each part", { timeout: 10_000 }, async t => {
+  const { remote, serveRemote } = await import("../build/seszat/shared/remote.mjs");
+  const { host, device } = await pair(t);
+  let engine;
+  t.mock.property(globalThis, "WebSocket", Object.assign(class extends EventTarget {
+    readyState = 1;
+    acks = [];
+    constructor() { super(); engine = this; queueMicrotask(() => this.onopen()); }
+    send(data) { this.acks.push(data); this.wake?.(); }
+    close() {}
+    async part(data) {
+      const acknowledged = new Promise(resolve => { this.wake = resolve; });
+      this.onmessage({ data });
+      await acknowledged;
+    }
+  }, { CONNECTING: 0, OPEN: 1 }));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ticket: "real" }));
+  serveRemote(host.channel, { current: () => true, host: { name: "Synthetic", environmentId: "test",
+    url: "https://example.invalid", auth: { type: "bearer", token: random() } } });
+  const { host: peer } = await remote(device.channel);
+  const { ticket } = await (await peer.fetch(peer.url + "/api/auth/websocket-ticket/rpc", { method: "POST" })).json();
+  assert.notEqual(ticket, "real");
+  const socket = peer.webSocketConstructor("wss://remote.invalid/ws?wsTicket=" + ticket), received = [];
+  socket.addEventListener("message", ({ data }) => {
+    received.push(data);
+    // The host answers for the parts it knows, so nothing here may be needed for them.
+    if (data.includes("other")) socket.send('{"_tag":"Ack","requestId":"other"}');
+  });
+  while (!engine?.onmessage) await new Promise(setImmediate);
+  const parts = Array.from({ length: 20 }, (_, i) => JSON.stringify({ _tag: "Chunk", requestId: 14, values: [{ text: "word ".repeat(i) }] }));
+  for (const part of parts) await engine.part(part);
+  assert.equal(engine.acks.length, parts.length);
+  socket.send('{"_tag":"Ack","requestId":14}');
+  await engine.part('{"requestId":"other","_tag":"Chunk"}');
+  while (received.length <= parts.length) await new Promise(setImmediate);
+  assert.deepEqual(received.slice(0, -1), parts);
+  assert.deepEqual(engine.acks.slice(parts.length), ['{"_tag":"Ack","requestId":"other"}']);
+});

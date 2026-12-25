@@ -99,9 +99,9 @@ run_host() {
     if [[ $want_installer == 1 ]]; then
       mkdir -p "$work/installers"
       if [[ $plat == darwin-arm64 ]]; then
-        cp -a build/archives/nostreka-*-darwin-arm64.dmg{,.sha256} "$work/installers/"
+        cp -a build/archives/nostreka-[0-9]*-darwin-arm64.dmg{,.sha256} "$work/installers/"
       else
-        cp -a build/archives/nostreka-*-linux-x64.tar.gz{,.sha256} "$work/installers/"
+        cp -a build/archives/nostreka-[0-9]*-linux-x64.tar.gz{,.sha256} "$work/installers/"
       fi
     fi
   else
@@ -133,11 +133,11 @@ REMOTE
     if [[ $want_installer == 1 ]]; then
       mkdir -p "$work/installers"
       if [[ $plat == darwin-arm64 ]]; then
-        rsync -rt "$host:$cache_rel/repo/build/archives/nostreka-*-darwin-arm64.dmg" \
-          "$host:$cache_rel/repo/build/archives/nostreka-*-darwin-arm64.dmg.sha256" "$work/installers/"
+        rsync -rt "$host:$cache_rel/repo/build/archives/nostreka-[0-9]*-darwin-arm64.dmg" \
+          "$host:$cache_rel/repo/build/archives/nostreka-[0-9]*-darwin-arm64.dmg.sha256" "$work/installers/"
       else
-        rsync -rt "$host:$cache_rel/repo/build/archives/nostreka-*-linux-x64.tar.gz" \
-          "$host:$cache_rel/repo/build/archives/nostreka-*-linux-x64.tar.gz.sha256" "$work/installers/"
+        rsync -rt "$host:$cache_rel/repo/build/archives/nostreka-[0-9]*-linux-x64.tar.gz" \
+          "$host:$cache_rel/repo/build/archives/nostreka-[0-9]*-linux-x64.tar.gz.sha256" "$work/installers/"
       fi
     fi
   fi

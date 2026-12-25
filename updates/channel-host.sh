@@ -35,6 +35,7 @@ client_fresh() {
   tar -xzOf "$client_archive" nostreka-client/inputs.sha256 2>/dev/null | cmp -s - <(bash seszat/inputs.sh --client)
 }
 if ! client_fresh; then
+  ./build-seszat.sh --upstream
   ./build-seszat.sh --client
 fi
 
@@ -42,8 +43,8 @@ update="build/archives/updates/browser/$target/$NOSTREKA_UPDATE_CHANNEL"
 rm -rf -- "$update"
 export NOSTREKA_SKIP_INSTALLER=${NOSTREKA_SKIP_INSTALLER:-1}
 if [[ $NOSTREKA_SKIP_INSTALLER != 1 ]]; then
-  rm -f build/archives/nostreka-*-"$key".dmg build/archives/nostreka-*-"$key".dmg.sha256 \
-    build/archives/nostreka-*-"$key".tar.gz build/archives/nostreka-*-"$key".tar.gz.sha256
+  rm -f build/archives/nostreka-[0-9]*-"$key".dmg build/archives/nostreka-[0-9]*-"$key".dmg.sha256 \
+    build/archives/nostreka-[0-9]*-"$key".tar.gz build/archives/nostreka-[0-9]*-"$key".tar.gz.sha256
 fi
 if [[ -n ${NOSTREKA_MAR_DATABASE-} && -n ${NOSTREKA_MAR_NICKNAME-} ]]; then
   ./package.sh --mar

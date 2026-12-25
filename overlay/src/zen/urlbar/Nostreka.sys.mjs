@@ -1223,6 +1223,13 @@ function event(frame) {
     for (const win of windows) win.dispatchEvent(new win.CustomEvent("NostrekaBrowserChanged"));
     return;
   }
+  if (frame.event === "unsent") {
+    // The message comes back to the message box of its thread, so the thread needs a tab. Tet always has a place of its own.
+    const owner = frame.mode === "thread" && hostFor(frame.environmentId), thread = owner?.threads.get(frame.threadId);
+    const win = [...windows].find(w => !w.closed);
+    if (win && thread && ![...windows].some(w => openTabFor(w, owner, thread.id))) openView(win, threadView(owner, thread), true);
+    return;
+  }
   if (frame.event === "view" && frame.update.state && !frame.update.state.loading) offScreenViews.get(frame.id)?.loaded();
   const entry = sessions.get(frame.id);
   if (!entry) return;

@@ -2138,7 +2138,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       fail(413, "These files are too large to wait for a connection. Your draft is still here.");
     const entry = { id: randomUUID(), messageId: randomUUID(), ...sent, ...message, at: Date.now(), mode: v.mode, environmentId: v.environmentId,
       threadId: v.ref?.threadId, spaceId: currentSpace(v), addressee: addressee(v), choice: v.choice,
-      latestRunId: v.live.latestRun?.id, archived: !!v.live.archived };
+      latestRunId: v.live.latestRun?.id };
     v.outbox.sending = true;
     try {
       await saved.saveMessage(entry);
@@ -2201,6 +2201,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
           Object.assign(entry, { stopped: true, error: error.status && !error._tag ? error.message : "The message wasn’t sent. Send it again." });
           void saved.saveMessage(entry).catch(() => {});
           showWaiting(entry);
+          emit("unsent", { mode: entry.mode, environmentId: entry.environmentId, threadId: entry.threadId });
         } else lost = !going.again;
       }
     }
@@ -2227,7 +2228,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (await host.catalogSynced !== true) fail(503, host.name + " is offline.");
     const row = host.threads.get(threadId);
     if (!row) return;
-    if (row.readOnly || (row.archivedAt && !entry.archived)) fail(409, "This thread changed.");
+    if (row.readOnly) fail(409, "This thread is read-only.");
     const { projection } = await host.client.threads.getSnapshot(threadId, { bounded: true });
     signal.throwIfAborted();
     const { thread, runs, messages } = projection;

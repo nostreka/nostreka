@@ -262,7 +262,8 @@ test("a refused message and a rewound conversation hand the message back with it
     [remote => { remote.projection = { ...projection, runs: projection.runs.map(run => ({ ...run, status: "rolled_back" })) }; }, "This conversation changed."],
   ]) {
     const { remote, first, disk } = await used(t);
-    await first.app.call("view", "send", { text: "First", quote: "Lisbon" });
+    const files = change.toString().includes("rolled_back") ? [{ name: "seat.txt", mime: "text/plain", base64: "MTJB" }] : [];
+    await first.app.call("view", "send", { text: "First", quote: "Lisbon", files });
     await first.app.call("view", "send", { text: "Second" });
     change(remote);
     first.connect();
@@ -271,8 +272,9 @@ test("a refused message and a rewound conversation hand the message back with it
     assert.deepEqual([stopped.error, held.text, held.stopped], [reason, "Second", undefined]);
     assert.equal(remote.accepted.size, 0);
 
-    const { text, quote } = await first.app.call("view", "takeWaiting", { id: stopped.id });
-    assert.deepEqual([text, quote], ["First", "Lisbon"]);
+    assert.equal(first.events.filter(e => e.type === "unsent" && e.threadId === threadId).length, 1);
+    const back = await first.app.call("view", "takeWaiting", { id: stopped.id });
+    assert.deepEqual([back.text, back.quote, back.files], ["First", "Lisbon", files]);
     Object.assign(remote, { refuse: undefined, projection });
     await first.app.call("view", "dropWaiting", { id: stopped.id });
     await until(() => !first.views.get("view").waiting);

@@ -241,8 +241,8 @@ test("paired-host files CLI and widened MCP stream >50 MiB 1-hop to remote stora
   assert.equal(putJson.sha256, expectedSha);
   assert.equal(putJson.size, 52 * 1024 * 1024);
   assert.ok(putJson.revisionId);
-  // Confirm Tet home only resolved binding, NEVER received spaceFilesHomeOp or bytes.
-  assert.deepEqual(homeMethodsSeen, ["spaceFilesResolve"]);
+  // Tet home resolves the Space before the upload and again before it appears, and NEVER receives spaceFilesHomeOp or bytes.
+  assert.deepEqual(homeMethodsSeen, ["spaceFilesResolve", "spaceFilesResolve"]);
 
   await runCli(["get", "Media", "archive/big.bin", "-o", bigDst], "thread-personal");
   assert.equal(await sha256File(bigDst), expectedSha);
@@ -349,11 +349,9 @@ test("local home loopback files bridge streams local and remote-storage Spaces w
 
   const token = randomBytes(32).toString("base64url");
   const backend = createAgentFilesBackend({
-    resolveSpace: ({ space, threadId }) => {
-      const res = home.resolveAgentSpaces("local-home", threadId, space);
-      return { callerSpaceId: res.callerSpaceId, space: res.space };
-    },
-    listSpaces: ({ threadId }) => home.resolveAgentSpaces("local-home", threadId, null),
+    resolveSpace: ({ space, threadId }) =>
+      home.call("spaceFilesResolve", "personal", { environmentId: "local-home", threadId, space }, t.signal, true),
+    listSpaces: ({ threadId }) => home.call("spaceFilesResolve", "personal", { environmentId: "local-home", threadId }, t.signal, true),
     getRemoteStorage: hostId => ({
       name: storageFacade.name(hostId),
       online: true,

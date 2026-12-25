@@ -141,7 +141,8 @@ async function person(origin) {
     check(/^[\w-]{43}$/.test(peer) && home !== peer, "Check the other home ID.");
     const name = (await terminal.question("Private name for this person: ")).trim();
     check(name && name.length <= 60, "Use a name of 1–60 characters.");
-    console.log("Both Tets can ask and answer using Personal memory. Actions require the receiving owner.");
+    console.log("Your Tet may answer this person's Tet automatically, using your context visible from Personal, including visible projects.\n" +
+      "They get no direct access to your history. Actions on your side still need your approval. Either of you can withdraw at any time.");
     check(await confirm(`Allow ${name} between ${home} and ${peer}?`), "Cancelled.");
     await client.personConsent({ home, peer, name });
     console.log("Consent saved. Both owners must allow the connection.");

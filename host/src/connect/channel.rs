@@ -26,6 +26,10 @@ const MAX_MESSAGE: usize = 75 * 1024 * 1024;
 const MAX_BINARY: usize = 48 * 1024;
 const MAX_NAME: usize = 512;
 const WINDOW: usize = 8;
+// A model's answer is many small frames. Let more of them travel at once, but no
+// more bytes than eight full ones, or input would wait behind them on a slow link.
+const SMALL_WINDOW: usize = 32;
+const WINDOW_BYTES: usize = WINDOW * CHUNK;
 // Match the optional Browser receive window in shared/channel.mjs. Only the
 // device receives images. The broker keeps the default until we opt in.
 const IMAGE_WINDOW: usize = 64;
@@ -231,6 +235,8 @@ struct State {
     link_id: u32,
     /// Connect holds the channel while its recipient changes connections.
     resumes: bool,
+    /// How many messages the peer takes ahead of the oldest unacknowledged one.
+    message_window: usize,
     counter: u64,
     signal_number: u32,
     last_signal: u32,
@@ -309,6 +315,7 @@ impl Channel {
                 path: None,
                 link_id: 0,
                 resumes: false,
+                message_window: WINDOW,
                 counter: 0,
                 signal_number: 0,
                 last_signal: 0,
@@ -782,7 +789,9 @@ impl Channel {
         loop {
             let oldest = {
                 let state = self.0.state.lock().unwrap();
-                if state.lanes[lane].window.len() < WINDOW {
+                let window = &state.lanes[lane].window;
+                let bytes = || window.values().map(|item| item.packet.len()).sum::<usize>();
+                if window.len() < WINDOW || lane == 0 && window.len() < state.message_window && bytes() < WINDOW_BYTES {
                     break;
                 }
                 state.lanes[lane].window.values().next().unwrap().done.clone()
@@ -866,7 +875,11 @@ impl Channel {
             return self.accept_ack(&mut state, n, bytes[0]);
         }
         let incoming = state.lanes[lane].incoming;
-        let window = if lane == 1 && self.receives_images() { IMAGE_WINDOW } else { WINDOW };
+        let window = match lane {
+            0 => SMALL_WINDOW,
+            _ if self.receives_images() => IMAGE_WINDOW,
+            _ => WINDOW,
+        };
         if (if lane == 1 { kind != 4 } else { kind != 1 && kind != 2 })
             || n == 0
             || n as u64 > incoming as u64 + window as u64
@@ -1007,7 +1020,7 @@ impl Channel {
             state.keys = Some(keys);
         }
         let side = if self.0.route.host_side { "host" } else { "device" };
-        let mut hello = json!({ "hello": side });
+        let mut hello = json!({ "hello": side, "window": SMALL_WINDOW });
         if self.receives_images() {
             hello["imageWindow"] = json!(IMAGE_WINDOW);
         }
@@ -1041,6 +1054,9 @@ impl Channel {
         }
         let brief = {
             let mut state = self.0.state.lock().unwrap();
+            if message.get("window") == Some(&json!(SMALL_WINDOW)) {
+                state.message_window = SMALL_WINDOW;
+            }
             state.ready = true;
             state.brief
         };

@@ -6,6 +6,9 @@ const text = new TextDecoder("utf-8", { fatal: true });
 const chunk = 12 * 1024;
 const maxMessage = 75 * 1024 * 1024;
 const windowSize = 8;
+// A model's answer is many small frames. Let more of them travel at once, but no
+// more bytes than eight full ones, or input would wait behind them on a slow link.
+const smallWindow = 32, windowBytes = windowSize * chunk;
 // Browser viewers consume images in memory. Allow one typical full viewport
 // (up to 768 KiB) in flight without widening the window for files or input.
 const imageWindow = 64;
@@ -73,7 +76,7 @@ export function guidanceSession(channel, route, current) {
 export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnection, onopen, onclose, onpath, brief }) {
   const viewer = route.service === "browser" && route.side === "device";
   const pendingLimit = viewer ? 1024 * 1024 : 512 * 1024;
-  let binaryWindow = windowSize;
+  let binaryWindow = windowSize, messageWindow = windowSize;
   const lanes = [0, 1].map(() => ({
     sent: 0, incoming: 0, queued: Promise.resolve(), window: new Map(), buffered: new Map(),
     progress: 0, delay: 1000,
@@ -182,9 +185,16 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
     onpath?.(path);
   }
 
+  function full(window, lane) {
+    if (lane) return window.size >= binaryWindow;
+    if (window.size < windowSize) return false;
+    let size = 0;
+    for (const { packet } of window.values()) size += packet.length;
+    return window.size >= messageWindow || size >= windowBytes;
+  }
   async function transmit(lane, type, bytes) {
     const state = lanes[lane];
-    while (state.window.size >= (lane ? binaryWindow : windowSize)) {
+    while (full(state.window, lane)) {
       await state.window.values().next().value.done.promise;
       check();
     }
@@ -296,7 +306,7 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
     const lane = packet[4], state = lanes[lane];
     if (!state) throw disconnected();
     if (type === 3 && !lane && bytes.length === 1) return acceptAck(n, bytes[0]);
-    const limit = lane && viewer ? imageWindow : windowSize;
+    const limit = lane ? viewer ? imageWindow : windowSize : smallWindow;
     if ((lane ? type !== 4 : type !== 1 && type !== 2) || !n || n > state.incoming + limit) throw disconnected();
     if (n <= state.incoming) return ack(lane);
     if (state.buffered.has(n)) return;
@@ -336,7 +346,7 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
   link.connected = nonce => {
     signaling = signaling.then(async () => {
       [encrypt, decrypt] = await keys(route, link, nonce);
-      await signal({ hello: route.side, ...(viewer && { imageWindow }) });
+      await signal({ hello: route.side, window: smallWindow, ...(viewer && { imageWindow }) });
     }).catch(() => link.stop());
   };
   link.signaled = data => {
@@ -351,6 +361,7 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
         if (message.hello !== (route.side === "device" ? "host" : "device")) throw disconnected();
         if (route.service === "browser" && route.side === "host" && message.imageWindow === imageWindow)
           binaryWindow = imageWindow;
+        if (message.window === smallWindow) messageWindow = smallWindow;
         ready = true;
         link.useRelay(true);
         if (!brief) void rtc.start();

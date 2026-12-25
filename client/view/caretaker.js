@@ -56,7 +56,7 @@ export function caretaker() {
     state = { ...state, mode };
     draw();
     try {
-      const next = await request("caretaker", { mode, language: locale.startsWith("pl") ? "pl" : "en" });
+      const next = await request("caretaker", { mode });
       if (mine === version) state = next;
     } catch (error) {
       if (mine === version) state = before;

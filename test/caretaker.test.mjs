@@ -67,7 +67,7 @@ async function openSpace(t, titles) {
       row.shell.status = status;
       row.result = { ...row.result, status };
     },
-    async mode(mode) { caretaker.set(space, { mode, language: "pl" }); await caretaker.check(); },
+    async mode(mode) { caretaker.set(space, { mode }); await caretaker.check(); },
     async pass(time = 0) { clock.now += time; await caretaker.check(); },
     async restart() { caretaker.close(); caretaker = open(); },
     host: () => caretaker.read(space).host,
@@ -85,7 +85,6 @@ test("a watching caretaker starts only what the person put first", { timeout: 30
   await mode("care");
   assert.deepEqual(work(), [[refs[1]]]);
   assert.match(sent[0].text, new RegExp(`studio#${refs[1]}: First`));
-  assert.match(sent[0].text, /in Polish/);
   await mode("act");
   assert.deepEqual(work().flat().sort(), [refs[0], refs[1]].sort());
   assert.equal(sent.length, 2);
@@ -113,7 +112,7 @@ test("stopped work is resumed once, then the person decides, and whoever asked g
   await set(ref, { priority: 0 });
   await mode("care");
   const [{ id }] = sent;
-  await say(ref, { state: "working", text: "Started." });
+  await say(ref, { state: "working", text: "Zacząłem." });
   stop(id, "completed");
   await pass(minute);
   assert.equal(sent.length, 1);
@@ -123,7 +122,7 @@ test("stopped work is resumed once, then the person decides, and whoever asked g
   await pass(minute);
   await pass(31 * minute);
   assert.equal((await stage(ref)).stage, "decide");
-  assert.match((await stage(ref)).text, /Started\.$/);
+  assert.match((await stage(ref)).text, /^Opiekun .* Zacząłem\.$/);
   await pass(12 * hour);
   assert.equal(sent.length, 2);
   await answer(ref, "Try it without the cache.");

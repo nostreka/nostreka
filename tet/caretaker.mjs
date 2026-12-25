@@ -52,7 +52,6 @@ export function planWork(tasks, { mode, taken = new Set(), left, active, now }) 
   return jobs.filter(due).sort((a, b) => rank(a)[0] - rank(b)[0] || rank(a)[1] - rank(b)[1]);
 }
 
-const languages = { pl: "Polish", en: "English" };
 const purposes = {
   answered: "The person has decided. Their words are in `nostreka.now` and in the last comment. Carry them out.",
   first: "The person wants this done now.",
@@ -67,7 +66,7 @@ const purposes = {
     "say so with `waiting`.",
 };
 
-export function brief({ reason, tasks, earlier = [] }, { space, language }) {
+export function brief({ reason, tasks, earlier = [] }, { space }) {
   return `You take on ${tasks.length === 1 ? "a task" : tasks.length + " tasks"} for the caretaker of the Space "${space}". ` +
     "The person agreed that this runs without them, and nobody watches this thread.\n\n" +
     tasks.map(task => `- ${task.name}#${task.ref}: ${task.title}`).join("\n") + "\n\n" + purposes[reason] + "\n" +
@@ -83,19 +82,20 @@ Bring these to the person instead of deciding yourself:
 Set \`decide\` in \`nostreka.now\` with one question and your recommendation, and end your turn. The caretaker returns with the answer. Do not ask in this thread, where nobody looks.
 
 Before you end your turn, every task here is closed, paused at the person's word, held by another thread at work, or its \`nostreka.now\` says \`decide\`, \`accept\`, \`release\` or \`waiting\`${reason === "check" ? ", or has no \`state\` because work is left" : ""}. Use \`waiting\` also when you wait for a check that will wake you.
-Write everything on the tasks in ${languages[language] ?? "the language the tasks are written in"}, in plain words. If the person writes in this thread, follow them.`;
+Write everything on the tasks in the language the person talks to their agents in, in plain words. Their rules and earlier threads show it. Older tasks may be in another one. If the person writes in this thread, follow them.`;
 }
 
 const again = (tasks, failed) => (failed ? "Your last turn failed" : "You ended your turn") + " and this is not settled yet: " +
   tasks.map(task => `${task.name}#${task.ref}`).join(", ") + ". Continue from where you stopped until each task is closed or its `nostreka.now` says " +
   "`decide`, `accept`, `release` or `waiting`. If you cannot go on, ask the person with `decide`.";
 const decided = "The person has answered. Their words are in `nostreka.now` and in the last comment on the task. Carry them out and see the task through as before.";
-const stuck = language => language === "pl"
+// Agents write in the person's language, so what they wrote last tells which one it is.
+const stuck = tasks => tasks.some(task => /[ąćęłńśźż]/i.test(task.text ?? ""))
   ? { text: "Opiekun próbował doprowadzić to do końca, ale praca za każdym razem stawała.", last: "Ostatni zapis: ", next: "Co z tym zrobić? Napisz, jak podejść do tego inaczej, albo zamknij zadanie." }
   : { text: "The caretaker tried to see this through, but the work kept stopping.", last: "Last note: ", next: "What should happen with it? Say how to approach it differently, or close the task." };
 
 export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHost, start, result, write, changed, now = Date.now, every = minute }) {
-  db.exec(`CREATE TABLE IF NOT EXISTS tet_care (spaceId TEXT PRIMARY KEY, mode TEXT NOT NULL, language TEXT, rest INTEGER NOT NULL DEFAULT 0);
+  db.exec(`CREATE TABLE IF NOT EXISTS tet_care (spaceId TEXT PRIMARY KEY, mode TEXT NOT NULL, rest INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS tet_care_starts (uid TEXT PRIMARY KEY, starts INTEGER NOT NULL, answer TEXT);
     CREATE TABLE IF NOT EXISTS tet_care_work (id TEXT PRIMARY KEY, spaceId TEXT NOT NULL, ended INTEGER, data TEXT NOT NULL)`);
   const sql = db.createTagStore();
@@ -144,8 +144,8 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
     }
   }
 
-  async function ask(project, task, language) {
-    const { text, last, next } = stuck(language);
+  async function ask(project, task, board) {
+    const { text, last, next } = stuck(board.tasks);
     await kata.say(project, task.ref, { state: "decide", text: task.text ? `${text} ${last}${task.text}` : text, next, at: new Date(now()).toISOString() }, signal);
     sql.run`DELETE FROM tet_care_starts WHERE uid=${task.uid}`;
   }
@@ -153,7 +153,7 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
   // Settles what a thread did. Returns whether it takes up one of the places.
   async function follow(job, board, projects, { states }) {
     // The person can switch the caretaker off while a round is on.
-    const setting = () => settings(job.spaceId), off = () => setting().mode === "off";
+    const off = () => settings(job.spaceId).mode === "off";
     if (!job.ref || job.message) {
       if (off()) end(job);
       else await dispatch(job);
@@ -197,7 +197,7 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
       return void end(job);
     }
     if (status === "failed" ? failures >= FAILURES : job.nudged) {
-      for (const task of open) await ask(projects.find(row => row.id === task.project), task, setting().language);
+      for (const task of open) await ask(projects.find(row => row.id === task.project), task, board);
       return void end(job);
     }
     const named = open.map(task => ({ ...task, name: projects.find(row => row.id === task.project).kataProject }));
@@ -251,7 +251,7 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
       // A new answer from the person is a new beginning.
       if (reason === "answered") sql.run`DELETE FROM tet_care_starts WHERE uid=${first.uid} AND answer IS NOT ${first.at ?? null}`;
       if (counted && sql.get`SELECT 1 FROM tet_care_starts WHERE uid=${first.uid} AND starts>=${STARTS}`) {
-        await ask(owner, first, setting.language);
+        await ask(owner, first, board);
         continue;
       }
       const listed = tasks.map(task => ({ project, name: owner.kataProject, uid: task.uid, ref: task.ref, title: task.title, moved: moved(task) }));
@@ -264,7 +264,7 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
       } else {
         try { job.environmentId = taskHost(); } catch { break; }
         const earlier = [...new Set(tasks.flatMap(task => task.threadIds ?? []))].slice(-5).map(id => `t3-thread://v1/${id}`);
-        job.text = brief({ reason, tasks: listed, earlier }, { space: space.name, language: setting.language });
+        job.text = brief({ reason, tasks: listed, earlier }, { space: space.name });
       }
       save(job);
       if (counted) sql.run`INSERT INTO tet_care_starts VALUES (${first.uid},1,${reason === "answered" ? first.at ?? null : null})
@@ -317,10 +317,9 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
         work: jobs.filter(job => job.ref).map(({ reason, ref, startedAt, tasks }) => ({ reason, startedAt: new Date(startedAt).toISOString(),
           environmentId: ref.environmentId, threadId: ref.threadId, tasks: tasks.map(({ project, ref, title }) => ({ project, ref, title })) })) };
     },
-    set(space, { mode, language }) {
-      if (!modes.includes(mode) || (language !== undefined && !Object.hasOwn(languages, language))) fail(400, "Invalid caretaker setting.");
-      sql.run`INSERT INTO tet_care (spaceId,mode,language) VALUES (${space.id},${mode},${language ?? null})
-        ON CONFLICT(spaceId) DO UPDATE SET mode=excluded.mode,language=COALESCE(excluded.language,language),rest=0`;
+    set(space, { mode }) {
+      if (!modes.includes(mode)) fail(400, "Invalid caretaker setting.");
+      sql.run`INSERT INTO tet_care (spaceId,mode) VALUES (${space.id},${mode}) ON CONFLICT(spaceId) DO UPDATE SET mode=excluded.mode,rest=0`;
       changed();
       void check();
     },

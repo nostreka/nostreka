@@ -11,13 +11,13 @@ const computer = device => label(device.name) + " · " + device.id.slice(0, 12);
 function scope(view, allowOffline = false) {
   const work = !view.mode && !view.parentThreadId && !view.threadTab && !view.attachmentId;
   const environmentId = work ? catalog?.homeEnvironmentId : view.environmentId;
-  // A thread follows the Rules & Skills of Personal, whichever active Space it is in.
+  // A thread follows the Rules & Skills of Personal, whichever Space it is in.
   const spaceId = work ? "personal" : view.spaceId ?? "personal";
   const fleet = sync.fleet;
   if (!fleet || managed || (!work && view.mode !== "tet") || (view.originRef && !(work && view.threadId)) || !catalog || (!allowOffline && !catalog.available) ||
       catalog.homeEnvironmentId !== environmentId) return;
-  const space = catalog.spaces.find(s => s.id === spaceId && !s.archived);
-  if (!space || (work && !catalog.spaces.some(s => s.id === (view.spaceId ?? "personal") && !s.archived))) return;
+  const space = catalog.spaces.find(s => s.id === spaceId);
+  if (!space || (work && !catalog.spaces.some(s => s.id === (view.spaceId ?? "personal")))) return;
   if (catalog.remote) {
     const editor = sync.tetEditor(environmentId, spaceId);
     if (!editor) return;

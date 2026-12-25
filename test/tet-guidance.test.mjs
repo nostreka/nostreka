@@ -563,7 +563,7 @@ test("work previews require a confirmed machine and thread in the requested Spac
   lib.updateSpace(space.id, { seesOthers: false, visibleToOthers: false });
   assert.deepEqual(check("personal", work), work);
   lib.updateSpace(space.id, { archived: true });
-  assert.throws(() => check("personal", work), { status: 403 });
+  assert.deepEqual(check("personal", work), work);
   assert.throws(() => check("personal", { ...work, environmentId: "unknown" }), { status: 403 });
   assert.throws(() => check(space.id, { threadId: work.threadId }), { status: 403 });
 });
@@ -669,8 +669,8 @@ test("workHosts calls changed when personal guidance syncGrants change", async t
 });
 
 // The switches between Spaces must not take the owner's Rules & Skills from their threads, on a paired host or in a
-// split portal. Archived and unknown Spaces and a caller's own exclusion must keep withholding them.
-test("workspace sends keep the owner's Rules & Skills in every active Space", async t => {
+// split portal. An archived Space keeps them. Unknown Spaces and a caller's own exclusion must keep withholding them.
+test("workspace sends keep the owner's Rules & Skills in every Space", async t => {
   const environmentId = "paired-work";
   const sent = [];
   const modelSelection = { instanceId: "codex", model: "gpt-5" };
@@ -783,14 +783,14 @@ test("workspace sends keep the owner's Rules & Skills in every active Space", as
   assert.equal(excludesPersonalGuidance(nav, { environmentId, threadId: "t-unplaced", spaceId: "personal" }), false);
   assert.equal(excludesPersonalGuidance(nav, { environmentId, threadId: "t-project", spaceId: "personal" }), false);
   assert.equal(excludesPersonalGuidance(nav, { environmentId, threadId: "t-isolated", spaceId: "personal" }), false);
-  assert.equal(excludesPersonalGuidance(nav, { environmentId, threadId: "t-archived", spaceId: "personal" }), true);
+  assert.equal(excludesPersonalGuidance(nav, { environmentId, threadId: "t-archived", spaceId: "personal" }), false);
   assert.equal(excludesPersonalGuidance(nav, { environmentId, spaceId: "isolated" }), false);
   assert.equal(excludesPersonalGuidance(nav, { environmentId, spaceId: "missing" }), true);
   assert.equal(excludesPersonalGuidance({ home: false, spaces: [], assignments: [] }, { environmentId, threadId: "t-isolated", spaceId: "personal" }), false);
 });
 
-// Existing local Tet home databases must upgrade seszat_personal_threads to every active Space, whatever its switches, while excluding removed threads and archived Spaces.
-test("createHome upgrades the seszat_personal_threads view for every active Space", async t => {
+// Existing local Tet home databases must upgrade seszat_personal_threads to every Space, whatever its switches and also an archived one, while excluding removed threads.
+test("createHome upgrades the seszat_personal_threads view for every Space", async t => {
   const dir = mkdtempSync(join(tmpdir(), "nostreka-personal-view-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const dbPath = join(dir, "tet.sqlite");
@@ -842,9 +842,5 @@ test("createHome upgrades the seszat_personal_threads view for every active Spac
   const check = new DatabaseSync(dbPath);
   t.after(() => check.close());
   const list = () => check.prepare("SELECT thread_id FROM seszat_personal_threads WHERE environment_id = ? ORDER BY thread_id").all(envId).map(r => r.thread_id);
-  assert.deepEqual(list(), ["t-isolated", "t-personal", "t-project"]);
-
-  // Archiving a Space takes effect at once.
-  check.prepare("UPDATE lib_spaces SET archived = 1 WHERE id = 'project'").run();
-  assert.deepEqual(list(), ["t-isolated", "t-personal"]);
+  assert.deepEqual(list(), ["t-archived", "t-isolated", "t-personal", "t-project"]);
 });

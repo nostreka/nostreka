@@ -27,7 +27,7 @@ async function openSpace(t, titles) {
   const world = { away: false, lose: false };
   const kata = createKata(tasks);
   const open = () => createCaretaker(db, {
-    kata, spaces: () => [space], projectsIn: () => [studio], changed() {}, now: () => clock.now, every: 1e9,
+    kata, spaces: () => world.archived ? [] : [space], projectsIn: () => [studio], changed() {}, now: () => clock.now, every: 1e9,
     readers: new Map([["host", { ready: true, environmentId: "host", client: { threads: { list: async () => { if (world.restarting) throw Object.assign(new Error("Restarting"), { status: 503 }); return [...threads.values()].map(row => ({ ...row.shell })); } } } }]]),
     taskHost: () => { if (world.away) throw Object.assign(new Error("Away"), { status: 503 }); return "host"; },
     async start(s, { title, text, commandId }) {
@@ -35,12 +35,14 @@ async function openSpace(t, titles) {
       if (!threads.has(id)) {
         threads.set(id, { shell: { id, updatedAt: new Date(clock.now).toISOString(), activeRunId: "run" }, result: { status: "working", runId: "run" } });
         sent.push({ id, title, text });
+        world.started?.();
       }
       if (world.lose) throw Object.assign(new Error("Lost"), { status: 503 });
       return { ref: { source: "seszat", environmentId: "host", threadId: id }, messageId: "first" };
     },
     result: async (s, { ref }) => {
       if (world.restarting) throw Object.assign(new Error("Restarting"), { status: 503 });
+      world.looked?.();
       return threads.get(ref.threadId).result;
     },
     async adopt(s, { ref }) { world.adopted = ref.threadId; },
@@ -107,6 +109,26 @@ test("a watching caretaker starts only what the person put first", { timeout: 30
   assert.match(sent[0].text, new RegExp(`studio#${refs[1]}: First`));
   await mode("act");
   assert.deepEqual(work().flat().sort(), [refs[0], refs[1]].sort());
+  assert.equal(sent.length, 2);
+});
+
+// Catches a round that keeps starting threads, or writing in one, in a Space the person archived meanwhile.
+test("archiving a Space stops the caretaker in the middle of a round", { timeout: 30000 }, async t => {
+  const { sent, stop, mode, pass, world } = await openSpace(t, ["One", "Two"]);
+  world.started = () => { world.archived = true; };
+  await mode("act");
+  assert.equal(sent.length, 1);
+  await pass(minute);
+  assert.equal(sent.length, 1);
+  // Restored, it goes on. Archived again while it reads how a thread ended, it asks that thread for nothing.
+  world.archived = false;
+  world.started = undefined;
+  await pass(minute);
+  assert.equal(sent.length, 2);
+  for (const { id } of sent) stop(id, "completed");
+  await pass(minute);
+  world.looked = () => { world.archived = true; };
+  await pass(31 * minute);
   assert.equal(sent.length, 2);
 });
 

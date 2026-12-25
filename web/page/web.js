@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
-import { freshNotices, groupOpenThreads, isWorkingMoveError, jobKey, jobRequest, moveByPlan, moveChangesAccess, movedNote, moveReviewLines, noticeDefault, noticeKinds, noticeText, pageNeed, pageRequestOf, sees, spaceActivity, spaceChoices, spaceFoldSummary, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
+import { freshNotices, groupOpenThreads, isWorkingMoveError, jobKey, jobRequest, moveByPlan, moveChangesAccess, movedNote, moveReviewLines, noticeDefault, noticeKinds, noticeText, pageNeed, pageRequestOf, sees, spaceActivity, spaceChoices, spaceFoldSummary, spaceLabel, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
 import { jobPages, normalize, remoteAddress, searchTerms, waitingRows, waitingTabs } from "./exchange.js";
 import { button, confirm, dialog, el, field, flash, icon, locale, noBrowserAccess, noConfirmation, notice, notSent, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
@@ -394,13 +394,13 @@ function age(timestamp) {
 }
 
 function marker(space) {
-  const label = el("span", "space-marker truncate", space.name);
+  const label = el("span", "space-marker truncate", spaceLabel(space, t));
   label.style.setProperty("--hue", space.hue ?? 215);
   return label;
 }
 
 function chooseSpaces() {
-  const choices = nav.spaces.filter(s => !s.parentId).map(space => {
+  const choices = nav.spaces.filter(s => !s.parentId).sort((a, b) => !!a.archived - !!b.archived).map(space => {
     const check = Object.assign(el("input"), { type: "checkbox", checked: selectedSpaces.has(space.id) });
     check.onchange = () => {
       waiting = false;
@@ -424,7 +424,7 @@ function included(row) {
 }
 
 function taskThreads(ids) {
-  const reader = nav.spaces.find(s => s.id === current.spaceId && !s.archived);
+  const reader = nav.spaces.find(s => s.id === current.spaceId);
   return nav.threads.flatMap(row => {
     const { environmentId, spaceId, space, title } = row;
     const threadId = row.threadId || row.liveThreadId;
@@ -484,6 +484,7 @@ async function showDropReach(row, spaceId, name) {
 
 function showSpaceTray(row) {
   if (draggedRow !== row) return;
+  // An archived Space stays out of this quick choice. “Move to…” offers it.
   const rest = currentTopSpaces.filter(s => !s.archived && !shownGroupHeadIds.has(s.id) && s.id !== row.spaceId);
   if (!rest.length) return;
   spaceTray?.remove();
@@ -535,7 +536,7 @@ function rowMover(row) {
 // `drag` holds the plans read while the row passed over each Space, and which of them the person has seen.
 async function moveRowToSpace(row, targetSpaceId, drag) {
   const mover = drag?.mover ?? rowMover(row);
-  const target = currentTopSpaces.find(s => s.id === targetSpaceId && !s.archived);
+  const target = currentTopSpaces.find(s => s.id === targetSpaceId);
   const workingNote = workingMoveNote(t);
   const explain = error => isWorkingMoveError(error) ? new Error(workingNote) :
     error?.status === 503 && /tet/i.test(error.message || "") ? new Error(tetOfflineMoveNote(t)) : error;
@@ -552,11 +553,11 @@ async function moveRowToSpace(row, targetSpaceId, drag) {
       listSignature = undefined;
       recent();
       const there = { ...row, spaceId: targetSpaceId, space: target };
-      notice(movedNote(target.name, plan, t), button(t("Undo", "Cofnij"), () => undoRowMove(there, row.spaceId, moved.undo)));
+      notice(movedNote(spaceLabel(target, t), plan, t), button(t("Undo", "Cofnij"), () => undoRowMove(there, row.spaceId, moved.undo)));
     };
     const ask = plan => {
       asking = true;
-      const box = confirm(t("Move to ", "Przenieść do ") + target.name + "?",
+      const box = confirm(t("Move to ", "Przenieść do ") + spaceLabel(target, t) + "?",
         moveReviewLines(plan, target.name, t).map(text => el("p", "warning", text)), t("Move", "Przenieś"), async () => {
           try { await move(plan); } catch (error) { throw explain(error); }
         });
@@ -589,6 +590,10 @@ async function undoRowMove(row, spaceId, undo) {
     mover.close();
   }
 }
+
+// A thread at rest in an archived Space leaves the everyday list with it, unless the filter names that Space.
+// One that needs the person or still works stays.
+const filedAway = row => !!row.space?.archived && !row.pinned && !row.waiting && !row.running && !row.background && !row.unread;
 
 function recent() {
   const desk = get("desk");
@@ -631,7 +636,7 @@ function recent() {
     const openRows = [], settledRows = [], archivedRows = [];
     for (const row of nav.threads.filter(included)) {
       if (row.hiddenHelper) continue;
-      if (row.archived) archivedRows.push(row);
+      if (row.archived || (filedAway(row) && !selectedSpaces.has(row.spaceId))) archivedRows.push(row);
       else if (row.settled && !row.pinned && !row.waiting && !row.running && !row.background && !row.unread) settledRows.push(row);
       else openRows.push(row);
     }
@@ -653,11 +658,11 @@ function recent() {
       fold.ariaExpanded = String(!shut);
       fold.title = fold.ariaLabel = (shut ? t("Expand ", "Rozwiń ") : t("Collapse ", "Zwiń ")) + space.name;
       fold.onclick = () => { foldedSpaces.has(space.id) ? foldedSpaces.delete(space.id) : foldedSpaces.add(space.id); recent(); };
-      const name = button(space.name, () => open({ mode: "space", spaceId: space.id }), "name");
-      name.title = space.name;
+      const name = button(spaceLabel(space, t), () => open({ mode: "space", spaceId: space.id }), "name");
+      name.title = name.textContent;
       const summary = shut && spaceFoldSummary(rows, r => !!r.waiting, t);
       const sum = summary ? el("span", "sum" + (summary.waiting ? " ask" : ""), summary.text) : null;
-      const plus = !space.archived ? Object.assign(tool(t("New thread · ", "Nowy wątek · ") + space.name, "add", () => newConversation(space.id)), { className: "plus" }) : null;
+      const plus = Object.assign(tool(t("New thread · ", "Nowy wątek · ") + space.name, "add", () => newConversation(space.id)), { className: "plus" });
       const head = el("div", "space-head" + (current.mode === "space" && current.spaceId === space.id ? " on" : ""), fold, name, sum, plus);
       head.dataset.spaceDrop = space.id;
       if (!pinned.length && !idx) head.dataset.first = "";
@@ -922,7 +927,7 @@ function tabNames({ title, origin, private: signingIn }, { own, row, space, agen
   const thread = own ? t("Only you", "Tylko Ty") : concealed ? row && t("Private thread", "Prywatny wątek") :
     row && [row.title || untitled, agent?.title].filter(Boolean).join(" › ");
   return { name, secret, where: [site !== name && site, thread,
-    !concealed && portal.navigation().spaces.length > 1 && space?.name].filter(Boolean).join(" · ") };
+    !concealed && portal.navigation().spaces.length > 1 && space && spaceLabel(space, t)].filter(Boolean).join(" · ") };
 }
 
 function remoteTabRow(browser, tab, place, asks) {
@@ -981,7 +986,7 @@ function renderTabs() {
   // Threads change all the time. Draw again only for what the list shows, so a click never loses its button.
   const signature = JSON.stringify([browsers, words, portal.navigation().spaces.length, groups.map(({ rows, ...group }) =>
     [group, rows?.map(({ tab: { generation, ...tab }, asks, place: { own, row, space, agent, concealed } }) =>
-      [tab, asks, own, !!row, row?.title, space?.name, agent?.title, concealed])])]);
+      [tab, asks, own, !!row, row?.title, space && spaceLabel(space, t), agent?.title, concealed])])]);
   if (signature === tabsSignature) return;
   tabsSignature = signature;
   const focused = tabsPage.contains(document.activeElement) && (document.activeElement.dataset.tab || document.activeElement === tabsFilter);
@@ -1096,7 +1101,7 @@ function inviteAgent() {
     const words = searchTerms(search.value);
     const found = rows.filter(({ title, space }) => words.every(word => normalize(title + " " + (space?.name ?? "")).includes(word)));
     list.replaceChildren(...found.slice(0, 40).map(({ environmentId, threadId, title, space, computer }) => {
-      const where = [spaces.length > 1 && space?.name, environments.length > 1 && computer].filter(Boolean).join(" · ");
+      const where = [spaces.length > 1 && space && spaceLabel(space, t), environments.length > 1 && computer].filter(Boolean).join(" · ");
       return button(el("span", "remote-tab", el("strong", "truncate", title), where && el("small", "truncate", where)), async () => {
         await bindShown(shown, portal.remoteTabs().threadTarget(environmentId, threadId));
         box.close();
@@ -1230,8 +1235,8 @@ function openMenu(anchor, items, { clientX, clientY } = {}, className = "") {
 
 function spacesMenu(anchor) {
   openMenu(anchor, [
-    ...spaceChoices(nav.spaces, nav.waiting).map(({ id, name, waiting: count }) =>
-      [name, "", () => open({ mode: "space", spaceId: id }), count && t(count + " waiting", "czeka " + count)]),
+    ...spaceChoices(nav.spaces, nav.waiting).map(({ id, waiting: count, ...space }) =>
+      [spaceLabel(space, t), "", () => open({ mode: "space", spaceId: id }), count && t(count + " waiting", "czeka " + count)]),
     [t("Manage Spaces", "Zarządzaj Spaces"), "", () => open({ mode: "spaces", section: "spaces" })],
   ], undefined, "spaces-menu");
 }
@@ -1275,7 +1280,7 @@ function appendThreads(list, rows, { grouped = false, inlineSpace = false, space
             { environmentId, threadId, spaceId, parentThreadId: row.parentThreadId }), "accent");
         link.disabled = !environmentId && !row.tet;
         link.append(el("span", "truncate grow", link.disabled ? t("Thread unavailable", "Wątek niedostępny") :
-          row.title || t("Open thread", "Otwórz wątek"), space && el("small", "truncate", space.name)));
+          row.title || t("Open thread", "Otwórz wątek"), space && el("small", "truncate", spaceLabel(space, t))));
         list.append(waitingAction(row.action, link, el, t, async params => {
           const { value } = await post("call", { id: view.id, method: "resolveIntegrationAction", params }, view.controller.signal);
           return value;
@@ -1297,10 +1302,10 @@ function appendThreads(list, rows, { grouped = false, inlineSpace = false, space
         row.outcome === "limit" ? t("Limit reached", "Limit osiągnięty") :
         row.background ? t("In the background", "W tle") : t("Finished", "Zakończone");
       const title = el("span", "truncate grow", row.title || t("Untitled", "Bez tytułu"));
-      b.title = title.textContent + (space ? " · " + space.name : "") + (row.date ? " · " + new Date(row.timestamp).toLocaleString(locale) : "");
+      b.title = title.textContent + (space ? " · " + spaceLabel(space, t) : "") + (row.date ? " · " + new Date(row.timestamp).toLocaleString(locale) : "");
       const source = row.tet && space ? "Tet" : row.issue ? "Kata" : row.integration ? t("Sign in required", "Wymagane logowanie") : originRef?.source === "backup" ? "Nostreka" : originRef ? "ChatGPT" : nav.environments.length > 1 && host?.name;
       if (!grouped && !inlineSpace && (space || source)) {
-        title.append(el("small", "truncate", space?.name, space && source && " · ", source));
+        title.append(el("small", "truncate", space && spaceLabel(space, t), space && source && " · ", source));
       } else if (source) {
         title.append(el("small", "truncate", source));
       }
@@ -1317,7 +1322,7 @@ function appendThreads(list, rows, { grouped = false, inlineSpace = false, space
       else if (row.outcome) b.append(el("span", "outcome " + row.outcome, icon(row.outcome)));
       else if (row.background) b.append(el("span", "clock", icon("background"), row.unread && el("span", "dot")));
       else if (row.date && !inlineSpace) b.append(el("time", "", age(row.timestamp)));
-      if (inlineSpace && space) b.append(el("span", "space-name", space.name));
+      if (inlineSpace && space) b.append(el("span", "space-name", spaceLabel(space, t)));
       const info = [(row.waiting || row.running || row.background || row.outcome) && status,
         row.background && space?.open && row.backgroundDescription,
         row.background && !!row.lastRunEnded && t("Last run ended ", "Ostatni przebieg zakończony ") +
@@ -1340,7 +1345,8 @@ function appendThreads(list, rows, { grouped = false, inlineSpace = false, space
           linked.set(task.spaceId, (linked.get(task.spaceId) ?? 0) + (task.closed ? 0 : 1));
         }
         for (const [taskSpace, count] of linked) {
-          const label = [t("Tasks", "Zadania"), taskSpace !== spaceId && nav.spaces.find(s => s.id === taskSpace)?.name, count]
+          const other = taskSpace !== spaceId && nav.spaces.find(s => s.id === taskSpace);
+          const label = [t("Tasks", "Zadania"), other && spaceLabel(other, t), count]
             .filter(Boolean).join(" · ");
           list.append(button(el("span", "truncate", label),
             () => open({ mode: "space", spaceId: taskSpace, section: { threads: ids } }), "thread-task", "ready"));
@@ -2238,7 +2244,7 @@ function update(data, opening) {
 function withArchive(archive, state) {
   if (portal && state.continuable) return { readOnly: false };
   return archive && { title: archive.title, messages: archive.messages.concat(state.messages), hasOlder: archive.hasOlder || state.hasOlder,
-    readOnly: state.readOnly || !!archive.spaces.find(space => space.id === archive.spaceId)?.archived };
+    readOnly: state.readOnly };
 }
 
 function chatModesKey(environmentId) {
@@ -2996,7 +3002,7 @@ get("side").addEventListener("dragover", event => {
     return;
   }
   const spaceId = target.dataset.spaceDrop;
-  if (spaceId === draggedRow.spaceId || !currentTopSpaces.some(s => s.id === spaceId && !s.archived)) {
+  if (spaceId === draggedRow.spaceId || !currentTopSpaces.some(s => s.id === spaceId)) {
     clearSpaceDrop();
     return;
   }
@@ -3014,7 +3020,7 @@ get("side").addEventListener("drop", event => {
   const target = event.target.closest?.("[data-space-drop]");
   const row = draggedRow, drag = rowDrag;
   const spaceId = target?.dataset.spaceDrop;
-  const moves = target && spaceId !== row.spaceId && currentTopSpaces.some(s => s.id === spaceId && !s.archived);
+  const moves = target && spaceId !== row.spaceId && currentTopSpaces.some(s => s.id === spaceId);
   // The move goes on with what the drag has already read.
   if (moves) rowDrag = null;
   endRowDrag();

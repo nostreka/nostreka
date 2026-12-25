@@ -2,6 +2,8 @@
 // The rule of shared/spaces.mjs. A project is always reachable from work in the Space that holds it.
 export const sees = (reader, source) => (reader.parentId ?? reader.id) === (source.parentId ?? source.id) ||
   !!(reader.seesOthers && source.visibleToOthers);
+// An archived Space says so wherever its name shows.
+export const spaceLabel = ({ name, archived }, t) => archived ? name + " · " + t("Archived", "W archiwum") : name;
 
 function attachmentSize(bytes, t, locale) {
   if (typeof bytes !== "number") return "";
@@ -72,7 +74,7 @@ export function describeAction(action, t, locale = t("en", "pl")) {
 }
 
 // A quiet catalog can outlive the deadline. Redraw once when the next decision expires.
-// The Spaces a person can open, each with what waits for them there.
+// The Spaces a person can open, each with what waits for them there. An archived one shows only while something waits.
 export function spaceChoices(spaces, waiting) {
   const holders = new Map(spaces.map(s => [s.id, s.parentId ?? s.id])), counts = new Map();
   for (const { spaceId, action } of waiting) {
@@ -80,7 +82,8 @@ export function spaceChoices(spaces, waiting) {
     const id = holders.get(spaceId);
     counts.set(id, (counts.get(id) ?? 0) + 1);
   }
-  return spaces.filter(s => !s.parentId && !s.archived).map(({ id, name }) => ({ id, name, waiting: counts.get(id) ?? 0 }));
+  return spaces.filter(s => !s.parentId && (!s.archived || counts.has(s.id))).sort((a, b) => !!a.archived - !!b.archived)
+    .map(({ id, name, archived }) => ({ id, name, waiting: counts.get(id) ?? 0, ...(archived && { archived }) }));
 }
 
 export function waitingCount(rows, win, refresh) {
@@ -367,10 +370,11 @@ export function spaceActivity(spaceId, spaces, rows, { decisions = [], waiting =
   return { loading, threads, waiting: waiting.filter(row => inside.has(row.spaceId)).map(({ key, title, page }) => ({ key, title, ...(page && { page }) })),
     decisions: decisions.flatMap(({ spaceId: project, issue, title, accept }) => {
       const space = inside.get(project);
-      return space?.parentId ? [{ project, issue, title, name: space.name, ...(accept && { accept }) }] : [];
+      return space?.parentId ? [{ project, issue, title, name: space.name, ...(space.archived && { archived: true }), ...(accept && { accept }) }] : [];
     }) };
 }
 
-// The Space and the projects it holds now. An answer of the ledger or of a folder may still name one that has left.
+// The Space and the projects it shows now, as heldProjects in shared/spaces.mjs. An answer of the ledger or of a folder
+// may still name one that has left.
 export const heldSpaces = (spaces, space) =>
-  new Set([space.id, ...spaces.filter(s => s.parentId === space.id && !s.archived).map(s => s.id)]);
+  new Set([space.id, ...spaces.filter(s => s.parentId === space.id && (space.archived || !s.archived)).map(s => s.id)]);

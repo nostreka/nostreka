@@ -9,8 +9,8 @@ import { adoptWork, jobRows, jobSummary, reportSchema, settledJob, stopWork, wor
 
 export function memoryContext({ answer, citations, gaps }) {
   // The investigation and adjacent excerpts never become a second transcript.
-  return { answer, gaps, citations: citations.map(({ ref, author, createdAt, sourceLabel, title }) =>
-    ({ ref, author, createdAt, sourceLabel, title })) };
+  return { answer, gaps, citations: citations.map(({ ref, author, createdAt, sourceLabel, title, archivedSpace }) =>
+    ({ ref, author, createdAt, sourceLabel, title, ...(archivedSpace && { archivedSpace }) })) };
 }
 
 export function createConversations(db, { lib, catalog, hosts, home, memory, changed }) {
@@ -294,7 +294,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       signal.throwIfAborted();
       if (asking) memory.requireGeneration();
       available((kind === "tet" ? contact()?.threadId === threadId : lib.spaceOf(ref) === s) &&
-        lib.spaces().some(row => row.id === s && !row.archived));
+        lib.spaces().some(row => row.id === s));
       online(hosts, home.environmentId);
     };
     check();

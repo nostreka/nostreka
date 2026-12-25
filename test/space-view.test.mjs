@@ -150,16 +150,43 @@ test("a project that left the Space takes its tasks and documents along", async 
   await tick();
   await tick();
   page.find("button", "s1").click();
-  for (const gone of [spaces.map(s => s.id === "shop" ? { ...s, parentId: "other" } : s), spaces.map(s => s.id === "shop" ? { ...s, archived: true } : s)]) {
+  // An archived project leaves the lists. Only one that moved away also closes its open task.
+  for (const [gone, closed] of [[spaces.map(s => s.id === "shop" ? { ...s, archived: true } : s)], [spaces.map(s => s.id === "shop" ? { ...s, parentId: "other" } : s), true]]) {
     page.set({ spaces: gone });
     assert.deepEqual(page.rows().filter(row => /^(s\d|prices)/.test(row)), []);
     assert.deepEqual(select.children.map(node => node.value), ["", "plan"]);
     assert.equal(select.value, "");
     assert.ok(page.rows().some(row => row.startsWith("p1")));
+    assert.equal(pages.boxes[1].closed, closed);
   }
-  assert.equal(pages.boxes[1].closed, true);
   await tick();
   assert.equal(pages.boxes.length, 2, "a task that was still loading does not open");
+});
+
+// Catches an archived Space that hides its tasks or takes no new thread, and a decision in an archived project that does not open.
+test("an archived Space keeps its page working", async () => {
+  const filed = spaces.map(s => ["home", "plan", "shop"].includes(s.id) ? { ...s, archived: true } : s);
+  const started = [];
+  const pages = openPages({ startThread: params => { started.push(params); } }), page = pages.open({ spaces: filed });
+  await tick();
+  assert.match(page.main.textContent, /Archived\./);
+  assert.ok(page.rows().includes("s1shop") && page.rows().includes("prices.mdshop"));
+  page.input.value = "Update the estimate";
+  page.input.oninput();
+  page.input.onkeydown({ key: "Enter", preventDefault() {} });
+  await tick();
+  assert.deepEqual(JSON.parse(JSON.stringify(started)), [{ spaceId: "home", text: "Update the estimate" }]);
+  page.close();
+  // Only the project is archived. Its tasks leave the list, and what waits for the person stays.
+  const other = pages.open({ spaces: spaces.map(s => s.id === "shop" ? { ...s, archived: true } : s),
+    activity: { threads: [], decisions: [{ project: "shop", issue: "ab", title: "Choose", name: "shop", archived: true }] } });
+  await tick();
+  assert.ok(!other.rows().includes("s1shop"));
+  assert.match(other.main.textContent, /Archived\. A task in the project shop/);
+  other.find("button", "Choose").click();
+  await tick();
+  await tick();
+  assert.deepEqual([pages.boxes.map(box => box.ariaLabel), pages.boxes[0].closed], [["ab"], undefined]);
 });
 
 // Catches an address that does not say where the person is, and Back that leaves the Space instead of its files or a task.

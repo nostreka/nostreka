@@ -337,9 +337,9 @@ test("only a thread in an open Space works without the Tet home", async t => {
   assert.deepEqual(await blocked(), []);
   away = true;
   app.suspendHome();
-  assert.deepEqual(await blocked(), ["hidden", "closed", "filed", "draft"]);
+  assert.deepEqual(await blocked(), ["hidden", "closed", "draft"]);
   // A new route to the same home, still without an answer.
   app.setHome(home());
   app.suspendHome();
-  assert.deepEqual(await blocked(), ["hidden", "closed", "filed", "draft"]);
+  assert.deepEqual(await blocked(), ["hidden", "closed", "draft"]);
 });

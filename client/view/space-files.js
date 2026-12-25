@@ -138,7 +138,6 @@ function compare(conflict, entries) {
 }
 
 export function spaceFiles(container, space, initial, fileList, refreshStorage) {
-  const writable = !space.archived;
   const filter = field(t("Filter files", "Filtruj pliki"));
   filter.type = "search";
   filter.value = fileList?.filter ?? "";
@@ -178,7 +177,7 @@ export function spaceFiles(container, space, initial, fileList, refreshStorage) 
           el("div", "grow", el("strong", "", t("Sync conflict", "Konflikt synchronizacji")),
             el("small", "", file.name, file.dataless && " · " + cloud)),
           button(t("Compare", "Porównaj"), () => compare(file, result.entries), "accent"),
-          writable && button(removeLabel, () => remove(file), "danger")));
+          button(removeLabel, () => remove(file), "danger")));
       }
       render();
     } catch (error) {
@@ -485,7 +484,7 @@ export function spaceFiles(container, space, initial, fileList, refreshStorage) 
     filterInput.type = "search";
     const listEl = el("div", "version-list scroll");
     const previewEl = el("div", "version-diff scroll");
-    const restoreBtn = writable && button(t("Restore", "Przywróć"), async () => {
+    const restoreBtn = button(t("Restore", "Przywróć"), async () => {
       if (!selectedRow) return;
       restoreBtn.disabled = true;
       try {
@@ -646,13 +645,12 @@ export function spaceFiles(container, space, initial, fileList, refreshStorage) 
     const menu = tool(t("Actions", "Opcje") + " · " + entry.name, "more", () => {
       const box = dialog(entry.name, !directory && details(entry),
         !directory && button(downloadLabel, () => download(entry), "choice", "down"),
-        writable && button(t("Rename", "Zmień nazwę"), () => edit(entry), "choice"),
-        writable && button(t("Move", "Przenieś"), () => edit(entry, true), "choice"),
-        writable && button(removeLabel, () => { box.close(); remove(entry); }, "choice danger"),
-        writable && button(t("Delete permanently…", "Usuń trwale…"), () => { box.close(); openPermanentDelete(entry); }, "choice danger"));
+        button(t("Rename", "Zmień nazwę"), () => edit(entry), "choice"),
+        button(t("Move", "Przenieś"), () => edit(entry, true), "choice"),
+        button(removeLabel, () => { box.close(); remove(entry); }, "choice danger"),
+        button(t("Delete permanently…", "Usuń trwale…"), () => { box.close(); openPermanentDelete(entry); }, "choice danger"));
     });
-    return el("div", "file-row", open, el("small", "", !directory && sizeLabel(entry.size)), modified,
-      writable ? menu : !directory && tool(downloadLabel + " · " + entry.name, "down", () => download(entry)));
+    return el("div", "file-row", open, el("small", "", !directory && sizeLabel(entry.size)), modified, menu);
   }
 
   function render() {
@@ -740,38 +738,36 @@ export function spaceFiles(container, space, initial, fileList, refreshStorage) 
   }
 
   actions.append(tool(t("Deleted texts", "Usunięte teksty"), "history", openDeletedTexts));
-  if (writable) {
-    const pick = Object.assign(el("input"), { type: "file", multiple: true, hidden: true });
-    pick.onchange = () => {
-      void upload([...pick.files].map(file => ({ path: childPath(folder, file.webkitRelativePath || file.name), file })));
-      pick.value = "";
-    };
-    function choose(directory) {
-      pick.webkitdirectory = directory;
-      pick.click();
-    }
-    actions.append(pick, button(t("Upload", "Prześlij"), () => choose(false), "secondary", "send"),
-      tool(t("New", "Utwórz"), "add", () => dialog(t("New", "Utwórz"),
-        button(t("Upload folder", "Prześlij folder"), () => {
-          document.querySelector("dialog").close();
-          choose(true);
-        }, "choice", "send"),
-        button(t("New folder", "Nowy folder"), () => edit(null, false, true), "choice", "folder"),
-        button(t("New text file", "Nowy plik tekstowy"), () => edit(null), "choice", "file"))));
-    area.ondragover = event => {
-      if (!event.dataTransfer.types.includes("Files")) return;
-      event.preventDefault();
-      area.classList.add("dropping");
-    };
-    area.ondragleave = event => { if (!area.contains(event.relatedTarget)) area.classList.remove("dropping"); };
-    area.ondrop = event => {
-      event.preventDefault();
-      area.classList.remove("dropping");
-      const entries = [...event.dataTransfer.items].map(item => item.webkitGetAsEntry?.()).filter(Boolean);
-      if (!entries.length) return void upload([...event.dataTransfer.files].map(file => ({ path: childPath(folder, file.name), file })));
-      const path = folder;
-      void upload((async function* () { for (const entry of entries) yield* dropped(entry, path); })());
-    };
+  const pick = Object.assign(el("input"), { type: "file", multiple: true, hidden: true });
+  pick.onchange = () => {
+    void upload([...pick.files].map(file => ({ path: childPath(folder, file.webkitRelativePath || file.name), file })));
+    pick.value = "";
+  };
+  function choose(directory) {
+    pick.webkitdirectory = directory;
+    pick.click();
   }
+  actions.append(pick, button(t("Upload", "Prześlij"), () => choose(false), "secondary", "send"),
+    tool(t("New", "Utwórz"), "add", () => dialog(t("New", "Utwórz"),
+      button(t("Upload folder", "Prześlij folder"), () => {
+        document.querySelector("dialog").close();
+        choose(true);
+      }, "choice", "send"),
+      button(t("New folder", "Nowy folder"), () => edit(null, false, true), "choice", "folder"),
+      button(t("New text file", "Nowy plik tekstowy"), () => edit(null), "choice", "file"))));
+  area.ondragover = event => {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    area.classList.add("dropping");
+  };
+  area.ondragleave = event => { if (!area.contains(event.relatedTarget)) area.classList.remove("dropping"); };
+  area.ondrop = event => {
+    event.preventDefault();
+    area.classList.remove("dropping");
+    const entries = [...event.dataTransfer.items].map(item => item.webkitGetAsEntry?.()).filter(Boolean);
+    if (!entries.length) return void upload([...event.dataTransfer.files].map(file => ({ path: childPath(folder, file.name), file })));
+    const path = folder;
+    void upload((async function* () { for (const entry of entries) yield* dropped(entry, path); })());
+  };
   return () => load();
 }

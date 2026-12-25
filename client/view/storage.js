@@ -140,15 +140,14 @@ function settings(snapshot, state, save, restore, refresh) {
   const archived = new Set(state.spaces.filter(s => s.archived).map(s => s.id));
   const spaces = [...snapshot.spaces].sort((a, b) => Number(b.spaceId === state.spaceId) - Number(a.spaceId === state.spaceId));
   for (const space of spaces) {
-    const editable = owner && !archived.has(space.spaceId);
     const root = rootFor(snapshot, space);
     const details = [status(root, space), space.logicalBytes != null && size(space.logicalBytes),
       !space.online && !missing(root, space) && (root?.error || space.error),
       archived.has(space.spaceId) && t("Archived", "Zarchiwizowano")];
     const info = el("div", "", el("strong", "", space.name), el("small", "", location(snapshot, space)),
       el("small", space.online ? "" : "warning", details.filter(Boolean).join(" · ")));
-    if (editable && missing(root, space)) info.append(restore(space));
-    const row = el("div", "storage-row", info, editable && selector(snapshot, space, save));
+    if (owner && missing(root, space)) info.append(restore(space));
+    const row = el("div", "storage-row", info, owner && selector(snapshot, space, save));
     if (space.spaceId === state.spaceId) row.classList.add("current-space");
     list.append(row);
   }

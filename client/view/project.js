@@ -95,7 +95,7 @@ export function projectView(main) {
   return {
     update(state) {
       const space = currentSpace(state);
-      const available = !!space?.kataProject && !space.archived && !state.offline;
+      const available = !!space?.kataProject && !state.offline;
       const next = JSON.stringify([state.accessRevision, space, available, state.threadTasks]);
       if (revision === next) return;
       revision = next;

@@ -17,6 +17,7 @@ async function renderSpaces(t, language = "", spaces = [{ id: "personal", name: 
   function node(tag) {
     return { tag, children: [], dataset: {}, isConnected: true, setAttribute(name, value) { this[name] = value; }, addEventListener(type, fn) { this["on" + type] = fn; },
       get firstElementChild() { return this.children[0]; },
+      get childElementCount() { return this.children.filter(child => child.tag).length; },
       focus() { document.activeElement = this; },
       append(...items) {
         for (const item of items) if (item.tag) item.parentElement = this;
@@ -119,6 +120,22 @@ test("restoring a project closes its form", async t => {
   await press(boxes.at(-1), "Restore");
   assert.deepEqual(sent.at(-1), ["editSpace", { id: "app", archived: false }]);
   assert.equal(boxes.at(-1).open, false);
+});
+
+// Catches archived Spaces mixed into everyday choices, or missing where the person deliberately picks a place.
+test("choosing a Space offers the archived ones under their own fold", async t => {
+  await renderSpaces(t);
+  const { boxes, sent, press } = dialogs(t);
+  const { chooseSpace } = await import("../client/view/spaces.js");
+  const spaces = [{ id: "personal", name: "Personal" }, { id: "flat", name: "Flat", archived: true }, { id: "work", name: "Work" },
+    { id: "app", name: "app", parentId: "flat", kataProject: "app", archived: true }];
+  chooseSpace({ mode: "thread", spaceId: "personal", spaces, libraryAvailable: true });
+  const box = boxes.at(-1), [fold] = box.querySelectorAll("details");
+  const names = node => node.querySelectorAll("button").filter(button => button.className.includes("grow")).map(button => button.children.at(-1));
+  assert.deepEqual([names(box), names(fold)], [["Personal", "Work", "Flat"], ["Flat"]]);
+  assert.deepEqual(fold.querySelectorAll("summary")[0].children, ["Archived Spaces (1)"]);
+  await press(fold, "Flat");
+  assert.deepEqual([sent.at(-1), box.open], [["switchSpace", { spaceId: "flat" }], false]);
 });
 
 // Catches switches that speak only of searching, a list of Spaces that disagrees with what agents can reach, and a form
@@ -310,6 +327,43 @@ test("picking a Space moves the thread at once and can be taken back", async t =
   assert.equal(rows().get("Personal").button.disabled, false);
   press(boxes.at(-1), "Create a Space");
   assert.equal(boxes.length, 4);
+});
+
+// Catches an archived Space missing from a move, mixed into everyday ones or checked before anybody asks for it, and a
+// notice or a way back that forgets that it is archived.
+test("a move offers archived Spaces in a fold and can go back to one", async t => {
+  const spaces = [{ id: "personal", name: "Personal" }, { id: "flat", name: "Flat", archived: true }, { id: "work", name: "Work" }];
+  let changed = false;
+  const { boxes, sent, settle, rows, note, undo, choose, text } = await moving(t, (method, { spaceId }) => {
+    if (method === "previewMove") return { readers: [], unavailable: [], preview: "p-" + spaceId };
+    if (changed) refuse("Access changed. Review the move again.");
+    return { undo: "back" };
+  }, { spaces });
+  choose();
+  await settle();
+  const fold = () => boxes.at(-1).querySelectorAll("details").find(node => node.className === "archived-spaces");
+  assert.equal(text(fold().children[0]), "Archived Spaces (1)");
+  assert.deepEqual(sent.map(([, params]) => params.spaceId), ["work"]);
+  assert.deepEqual([fold().querySelectorAll("button").length, rows().get("Flat").button.disabled], [1, true]);
+  fold().open = true;
+  fold().ontoggle();
+  await settle();
+  assert.deepEqual([rows().get("Flat").button.disabled, rows().get("Flat").reach], [false, ["No other Space gains access"]]);
+  sent.length = 0;
+  await rows().get("Flat").button.onclick();
+  assert.deepEqual([sent.splice(0), note()], [[["move", { spaceId: "flat", preview: "p-flat" }]], "Moved to “Flat · Archived”."]);
+  await undo();
+  assert.equal(note(), "Move undone");
+
+  // From an archived Space to an everyday one, where the way back needs a new look: its fold is open.
+  choose({ id: "plan", title: "Plan", spaceId: "flat" }, () => {});
+  await settle();
+  await rows().get("Work").button.onclick();
+  changed = true;
+  await undo();
+  await settle();
+  assert.deepEqual([fold().open, rows().get("Flat").button.disabled], [true, false]);
+  assert.equal(document.activeElement, rows().get("Flat").button);
 });
 
 // Catches a move with consequences the person did not see, or a refusal that looks like changed access.

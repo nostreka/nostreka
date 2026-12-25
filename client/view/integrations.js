@@ -70,7 +70,7 @@ function fields(definition, entry) {
 
 export function integrations(root, { call, redirectUri, authorize, signal, focus, spaces }) {
   const orderedSpaces = spaces.slice()
-    .sort((a, b) => Number(b.id === "personal") - Number(a.id === "personal"));
+    .sort((a, b) => Number(b.id === "personal") - Number(a.id === "personal") || Number(!!a.archived) - Number(!!b.archived));
   root.classList.add("integrations");
   const status = el("div", "muted");
   status.role = "status";
@@ -323,8 +323,7 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
       }
     }
     const choices = row();
-    const availableSpaces = orderedSpaces.filter(space =>
-      (!space.archived && !space.parentId) || entry.spaces.includes(space.id));
+    const availableSpaces = orderedSpaces.filter(space => !space.parentId || entry.spaces.includes(space.id));
     const selected = availableSpaces.map(({ id, name, archived, parentId }) => {
       const check = input("checkbox", entry.spaces.includes(id));
       check.disabled = managed;

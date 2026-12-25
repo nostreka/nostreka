@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { spaceLabel } from "../client/view/integration.js";
 import { runInNewContext } from "node:vm";
 
 const chrome = name => readFileSync(new URL("../overlay/src/zen/urlbar/Nostreka" + name + ".sys.mjs", import.meta.url), "utf8")
@@ -48,7 +49,7 @@ function picker(history = []) {
     browserNotice(_, message) { errors.push(message); return { remove() {} }; },
   });
   const pending = { count: 0 }, waitingList = [];
-  const install = runInNewContext(chrome("Conversations") + "\ninstallConversations", { pl: true, t: (en, pl) => pl, waitingCount: () => pending, matchesShortcut: () => false, shortcutTooltip() {} });
+  const install = runInNewContext(chrome("Conversations") + "\ninstallConversations", { pl: true, t: (en, pl) => pl, spaceLabel, waitingCount: () => pending, matchesShortcut: () => false, shortcutTooltip() {} });
   const { pickThread, nextWaiting } = install(win, { locale: "pl", space: () => "work", spaces: () => spaces, hasHome: () => true, wake: async () => {}, waitingRows: () => ({ rows: [...waitingList] }), selected: () => ({}),
     sources: () => ({ loading: false, offline: ["Hlidskjalf"] }),
     entries: scope => api.conversationRows(win, scope), onError: assert.fail,

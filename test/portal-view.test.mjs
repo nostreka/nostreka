@@ -127,16 +127,18 @@ test("ordinary Spaces transfer large files, separate sync copies and undo extern
   } });
   const open = async spaceId => {
     const { id, state } = await request("open", { mode: "space", spaceId });
-    // Marking every Space read-only would hide the editor even when the host accepts writes.
-    assert.equal(state.readOnly, spaceId === archived.id);
+    // Marking a Space read-only would hide the editor even when the host accepts writes, also in an archived one.
+    assert.equal(state.readOnly, false);
     return (method, params) => request("call", { id, method, params });
   };
   const call = await open(space.id);
   for (const method of ["projectTasks", "resolveTaskProposal", "spaceFilesChanges", "localSpaceFile", "send", "openFile"])
     await assert.rejects(call(method, {}), { status: 403 });
-  const closed = await open(archived.id);
-  assert.deepEqual((await closed("spaceFilesList")).entries, []);
-  await assert.rejects(closed("spaceFilesMkdir", { path: "oops" }), { status: 403 });
+  const filed = await open(archived.id);
+  await filed("spaceFilesMkdir", { path: "plans" });
+  await filed("spaceFilesWrite", { path: "plans/cost.md", text: "12 000 zł" });
+  assert.deepEqual((await filed("spaceFilesList")).entries.map(entry => entry.name), ["plans"]);
+  assert.equal(home.getSpace(archived.id).archived, true);
   // A stale confirmation must never delete a replacement, even when it is also a folder.
   await call("spaceFilesMkdir", { path: "swap" });
   const [folder] = (await call("spaceFilesList")).entries;
@@ -728,7 +730,7 @@ test("Connect guidance requires the exact home placement including explicit Pers
   assert.equal(guidanceSpace(nav, { ...host, environmentId: "laptop" }).id, "personal");
   assert.equal(guidanceSpace(nav, { ...host, environmentId: "unassigned" }), undefined);
   nav.spaces.find(row => row.id === space.id).archived = true;
-  assert.equal(guidanceSpace(nav, host), undefined);
+  assert.equal(guidanceSpace(nav, host).id, space.id);
 });
 
 // Revoking a single editor or contact must preserve unrelated drafts until sign-out.

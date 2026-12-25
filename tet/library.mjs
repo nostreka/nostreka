@@ -316,7 +316,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
         'Change these switches on the Space that holds this project.');
       const to = parentId === current.parentId ? null : space(parentId);
       if (to) {
-        check(isProject(id) && !isProject(parentId) && !to.archived);
+        check(isProject(id) && !isProject(parentId));
         // Its threads come along unless more Spaces could then find them. One the person moved elsewhere stays there.
         const follow = current.visibleToOthers || !to.visibleToOthers;
         conflict(follow || !sql.get`SELECT 1 FROM lib_threads WHERE spaceId=${id}`, "Move this project's threads to another Space first.");
@@ -512,7 +512,8 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       if (!unplaced(ref)) return null;
       const to = space(holder(project));
       const key = json(threadRef(ref));
-      // Leaving a hidden Personal would let other Spaces find the thread. A thread changing computers waits until it is there.
+      // Nobody chose this Space, so an archived one stays out. Leaving a hidden Personal would let other Spaces find
+      // the thread. A thread changing computers waits until it is there.
       if (to.archived || !space('personal').visibleToOthers ||
         sql.get`SELECT 1 FROM lib_handoffs WHERE source=${key} OR target=${key}`) return null;
       sql.run`INSERT OR IGNORE INTO lib_threads(key,spaceId) VALUES (${key},'personal')`;
@@ -545,8 +546,8 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     const source = threadRef({ ...from, source: 'seszat' });
     check(valid(environmentId) && source.environmentId !== environmentId);
     return atomic(() => {
-      const current = space(s);
-      conflict(!current.archived && spaceOf(source, { requireAssignment: true }) === s, 'The thread changed Space.');
+      space(s);
+      conflict(spaceOf(source, { requireAssignment: true }) === s, 'The thread changed Space.');
       const handoffId = randomUUID().replaceAll('-', '');
       const hash = createHash('sha256').update([source.environmentId, source.threadId, handoffId].join('\n')).digest('hex');
       const ref = threadRef({ source: 'seszat', environmentId, threadId: 'thread:import:' + hash.slice(0, 32) });
@@ -845,7 +846,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     if (spaceFiles?.enabled) {
       function requireProjectSpace() {
         const sp = space(s);
-        found(projects.has(s) && !sp.archived);
+        found(projects.has(s));
         return sp;
       }
       return {
@@ -880,7 +881,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       };
     }
     function rows() {
-      found(projects.has(s) && !space(s).archived);
+      found(projects.has(s));
       return items(s, s).filter(projectDocument);
     }
     const info = ({ name, revisionId }) => ({ name, revisionId });
@@ -1156,7 +1157,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       const from = isItem ? (sfRow?.spaceId ?? sql.get`SELECT spaceId FROM lib_revisions WHERE id=${target}`?.spaceId) : spaceOf(ref) ?? (source === undefined && !removed(ref) ? 'personal' : null);
       found(from);
       if (ref) to = holder(to);
-      check(!space(to).archived);
+      space(to);
       const gained = sql.all`SELECT id,name FROM lib_spaces WHERE parentId IS NULL AND id IN (
         SELECT reader FROM lib_access WHERE source=${to} EXCEPT SELECT reader FROM lib_access WHERE source=${from})`;
       const unavailable = new Map();
@@ -1364,7 +1365,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
   }
 
   function uncreatedSpaces() {
-    return sql.all`SELECT * FROM lib_spaces WHERE folderCreated=0 AND archived=0 ORDER BY rowid`.map(spaceInfo);
+    return sql.all`SELECT * FROM lib_spaces WHERE folderCreated=0 ORDER BY rowid`.map(spaceInfo);
   }
 
   function markSpaceFolderCreated(id) {
@@ -1374,7 +1375,6 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
   function recreateSpaceFolder(id) {
     check(spaceFiles?.enabled, 503, 'Space folder storage is not configured.');
     const sp = space(id);
-    check(!sp.archived, 409, 'Restore this Space to make changes.');
     check(spaceFiles.ensureSpaceFolder(sp, { exclusive: true }), 503, 'Storage root unavailable on this host.');
     markSpaceFolderCreated(id);
     return storageStatus(id, { all: true });
@@ -1383,7 +1383,6 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
   async function setSpaceStorage(id, binding) {
     check(spaceFiles?.enabled, 503, 'Space folder storage is not configured.');
     const sp = space(id);
-    check(!sp.archived, 409, 'Restore this Space to make changes.');
     await spaceFiles.moveSpaceToBinding(sp, binding);
     return { space: space(id), status: storageStatus(id, { all: true }) };
   }

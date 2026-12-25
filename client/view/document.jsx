@@ -94,7 +94,7 @@ function ProjectDocument({ state }) {
     document.addEventListener("visibilitychange", load);
     return () => { loadId.current++; document.removeEventListener("visibilitychange", load); };
   }, [available, name, revisionId, attempt]);
-  const writable = available && file && !revisionId && !state.readOnly && !space.readOnly && !space.archived;
+  const writable = available && file && !revisionId && !state.readOnly && !space.readOnly;
   const canEdit = writable && editable(file);
   function onUpdated(next) {
     // A read started before the write must not replace the acknowledged revision.

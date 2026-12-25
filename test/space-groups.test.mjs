@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { groupOpenThreads, isWorkingMoveError, moveByPlan, moveChangesAccess, movedNote, moveReviewLines, pageRequestOf, spaceChoices, spaceFoldSummary, tetOfflineMoveNote, waitingCount, workingMoveNote } from "../client/view/integration.js";
+import { groupOpenThreads, isWorkingMoveError, moveByPlan, moveChangesAccess, movedNote, moveReviewLines, pageRequestOf, spaceChoices, spaceFoldSummary, spaceLabel, tetOfflineMoveNote, waitingCount, workingMoveNote } from "../client/view/integration.js";
 import { threadNavigation } from "../build/seszat/web/host.mjs";
 
 // Catches wrong heading thresholds, project rows shown as Spaces, lost catalog order, unlabelled hidden Spaces, or broken pinned/waiting/unknown placement.
@@ -83,6 +83,9 @@ test("lists the Spaces to open with what waits in each", () => {
   assert.deepEqual(spaceChoices(spaces, [{ spaceId: "studio" }, { spaceId: "app" }, { tet: true },
     { spaceId: "personal", action: { status: "pending", expiresAt: earlier } }, { spaceId: "studio", action: { status: "pending", expiresAt: later } }]),
   [{ id: "studio", name: "Studio", waiting: 3 }, { id: "personal", name: "Personal", waiting: 0 }]);
+  // An archived Space appears only while something waits there, after the others and marked as archived.
+  assert.deepEqual(spaceChoices(spaces, [{ spaceId: "old" }]).map(({ id, waiting, archived }) => [id, waiting, archived]),
+    [["studio", 0, undefined], ["personal", 0, undefined], ["old", 1, true]]);
 });
 
 // Catches threadNavigation dropping pinned or settled flags needed to keep pinned threads on top and settled threads out of open Space groups.
@@ -120,7 +123,7 @@ test("dissolving a folded split clears hidden pages and TabSelect skips unnecess
   const src = readFileSync(new URL("../overlay/src/zen/urlbar/NostrekaConversations.sys.mjs", import.meta.url), "utf8")
     .replace(/^import [\s\S]*?;$/gm, "").replace(/^export /gm, "");
   const { installConversations } = runInNewContext(src + "\n({ installConversations })", {
-    pl: false, t: en => en, groupOpenThreads, spaceFoldSummary, waitingCount, waitingAction() {}, matchesShortcut: () => false, shortcutTooltip() {},
+    pl: false, t: en => en, groupOpenThreads, spaceFoldSummary, spaceLabel, waitingCount, waitingAction() {}, matchesShortcut: () => false, shortcutTooltip() {},
   });
 
   function mkEl(tag, cls = "") {
@@ -373,7 +376,7 @@ test("web list drags rows on portal through the home, refuses drops when Tet is 
       el: mkEl, field: () => mkEl("input"), drawing: () => mkEl("svg"), icon: () => mkEl("svg"),
       button: (label, fn, cls = "") => Object.assign(mkEl("button", cls, ...(label ? [label] : [])), { onclick: fn }),
       tool: (title, _ic, fn) => Object.assign(mkEl("button"), { title, onclick: fn }),
-      t: en => en, locale: "en", age: () => "", pageNeed: () => "", pageRequestOf, waitingAction: (action, link) => link, spaceFoldSummary, open: route => { opened.push(route); }, newConversation() {}, startRowDrag() {},
+      t: en => en, locale: "en", age: () => "", pageNeed: () => "", pageRequestOf, waitingAction: (action, link) => link, spaceFoldSummary, spaceLabel, open: route => { opened.push(route); }, newConversation() {}, startRowDrag() {},
       post: async (...args) => { posted.push(args); return { value: {} }; },
       report: err => reported.push(err.message),
       confirm(title, body, label, fn) { confirms.push({ title, body: body.map(n => n.textContent), label, fn }); return { addEventListener() {} }; },
@@ -491,6 +494,34 @@ test("web list drags rows on portal through the home, refuses drops when Tet is 
   assert.deepEqual(rows.map(b => b.textContent.replace(/\?$/, "")),
     ["OfferClient A", "OfferClient B", "OfferClient B", "Thread unavailableClient A", "ChooseClient A · Kata"]);
   assert.deepEqual(rows.map(b => !!b.disabled), [false, false, false, true, false]);
+
+  // Threads at rest in an archived Space fold away. One that needs the person stays, marked, and so does a waiting decision.
+  const f = makeHarness(true), old = { id: "old", name: "Flat", archived: true };
+  f.ctx.nav.spaces = [...f.ctx.nav.spaces, old];
+  const filed = more => ({ environmentId: "h1", spaceId: "old", space: old, ...more });
+  f.ctx.nav.threads = [{ environmentId: "h1", threadId: "p1", spaceId: "personal", space: f.ctx.nav.spaces[1], title: "Lease" },
+    filed({ threadId: "rest", title: "Paint" }), filed({ threadId: "asks", title: "Tiles", waiting: true })];
+  f.api.recent();
+  const [fold] = f.recentEl.children.filter(node => node.tagName === "DETAILS");
+  assert.deepEqual(f.recentEl.children.filter(node => node.tagName === "BUTTON").map(b => b.textContent), ["Tiles?Flat · Archived", "LeasePersonal"]);
+  assert.match(fold.textContent, /Archived.*Paint/);
+  assert.ok(!fold.textContent.includes("Tiles"));
+  // The person asked for that Space, so nothing of it hides in a fold.
+  f.ctx.selectedSpaces.add("old");
+  f.ctx.included = row => row.spaceId === "old";
+  f.api.recent();
+  assert.ok(!f.recentEl.children.some(node => node.tagName === "DETAILS"));
+  assert.match(f.recentEl.textContent, /Flat · Archived.*Paint/);
+  f.ctx.selectedSpaces.clear();
+  f.ctx.included = () => true;
+  f.api.recent();
+  // Dropping a thread on the heading of an archived Space, or choosing it in “Move to…”, moves it there.
+  await f.api.moveRowToSpace(f.ctx.nav.threads[0], "old");
+  assert.deepEqual(f.homeCalls.map(([method, , to]) => [method, to]), [["previewMove", "old"], ["move", "old"]]);
+  f.ctx.waiting = true;
+  f.ctx.nav.waiting = [{ issue: "ab", spaceId: "old", space: old, title: "Choose", waiting: true }];
+  f.api.recent();
+  assert.equal(f.recentEl.children.find(node => node.tagName === "BUTTON").textContent, "ChooseFlat · Archived · Kata?");
   for (const i of [1, 2, 4]) rows[i].onclick();
   assert.deepEqual(h.opened.map(({ spaceId, threadId, section }) => [spaceId, threadId ?? section.issue]), [["b", "offer-b"], ["b", "offer-b"], ["a", "ab"]]);
 });

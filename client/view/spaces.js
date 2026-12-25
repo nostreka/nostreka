@@ -5,7 +5,7 @@ import { storageTitle, storageView } from "./storage.js";
 import { note, result } from "./content.js";
 import { showMemory } from "./memory.js";
 import { tetSettings, tetSettingsTitle } from "./tet-settings.js";
-import { isWorkingMoveError, moveByPlan, moveChangedNote, moveChangesAccess, movedNote, moveMatter, moveReaders, sees, workingMoveNote } from "./integration.js";
+import { isWorkingMoveError, moveByPlan, moveChangedNote, moveChangesAccess, movedNote, moveMatter, moveReaders, sees, spaceLabel, workingMoveNote } from "./integration.js";
 
 function names(spaces) {
   return spaces.map(s => s.name).join(", ");
@@ -66,8 +66,8 @@ function restore({ id }, done) {
 function holderChoice(state, { parentId }) {
   const space = el("select");
   if (!parentId) space.append(new Option(t("A Space of its own", "Osobny Space"), ""));
-  for (const s of onlySpaces(state.spaces)) {
-    if (s.id === parentId || (!s.archived && !s.kataProject)) space.append(new Option(s.name, s.id));
+  for (const s of onlySpaces(state.spaces).sort((a, b) => !!a.archived - !!b.archived)) {
+    if (s.id === parentId || !s.kataProject) space.append(new Option(spaceLabel(s, t), s.id));
   }
   space.value = parentId ?? "";
   return space;
@@ -99,7 +99,7 @@ export function projectList(state, space, manage, disclosures) {
     return el("div", "project-line row", open, el("small", "truncate grow",
       [project.archived && !space.archived && t("Archived", "W archiwum"), project.description].filter(Boolean).join(" · ")), edit);
   }
-  const shown = projects.filter(p => !p.archived && active.has(p.id));
+  const shown = projects.filter(p => (space.archived || !p.archived) && active.has(p.id));
   const quiet = projects.filter(p => !shown.includes(p)).sort((a, b) => a.archived - b.archived);
   const fold = quiet.length > 0 && el("details", "", el("summary", "", (!quiet.some(p => p.archived && !space.archived) ?
     t("Quiet projects", "Nieaktywne projekty") : t("Quiet and archived projects", "Projekty nieaktywne i w archiwum")) + ` (${quiet.length})`),
@@ -235,10 +235,13 @@ export function currentSpace(state) {
   return source.spaces.find(s => s.id === source.spaceId);
 }
 
+const archivedTitle = count => t("Archived Spaces", "Zarchiwizowane Spaces") + ` (${count})`;
+const archivedFold = list => el("details", "archived-spaces", el("summary", "", archivedTitle(list.childElementCount)), list);
+
 // A project carries the name of its Space, because two Spaces can hold files of one name.
-function spaceLabel(spaces, id) {
+function spacePath(spaces, id) {
   const space = spaces.find(s => s.id === id), holder = space?.parentId && spaces.find(s => s.id === space.parentId);
-  return (holder ? holder.name + " › " : "") + (space?.name ?? "");
+  return (holder ? holder.name + " › " : "") + (space ? spaceLabel(space, t) : "");
 }
 
 const itemGone = t("This item is no longer there. The list is up to date now.", "Tej rzeczy już tam nie ma. Lista jest już aktualna.");
@@ -260,14 +263,15 @@ function reachLines(plan, name) {
 
 // Moves a thread, or a saved item, to the Space the person picks. Every row shows its consequences first, so the pick is
 // the whole decision. `at` puts the focus on one Space. With `first`, the preview of that Space for a person who has just
-// created it for this, the move goes on by itself unless there is something to see.
+// created it for this, the move goes on by itself unless there is something to see. Archived Spaces wait in a fold, and
+// their consequences are read once it opens.
 function chooseDestination(state, item, onMoved, at, first) {
   const source = item ? state : (state.spaceMove ?? state);
   const from = item ? item.spaceId : source.spaceId;
   const target = item ? { id: item.id, from } : {};
   const opened = item && state.spaces.find(s => s.id === state.spaceId);
-  const spaces = [...new Set([opened, ...onlySpaces(source.spaces)])].filter(s => s && !s.archived);
-  const rows = [], choices = el("div", "choices");
+  const spaces = [...new Set([opened, ...onlySpaces(source.spaces)])].filter(Boolean);
+  const rows = [], choices = el("div", "choices"), archived = el("div", "choices");
   let picked = false;
 
   const show = (row, lines) => {
@@ -279,6 +283,7 @@ function chooseDestination(state, item, onMoved, at, first) {
   const enable = row => { row.choice.disabled = picked || !row.ready; };
   const preview = row => requestMove("previewMove", { ...target, spaceId: row.space.id });
   async function look(row, asked) {
+    row.looked = true;
     row.plan = undefined;
     row.ready = false;
     enable(row);
@@ -352,19 +357,28 @@ function chooseDestination(state, item, onMoved, at, first) {
 
   for (const space of spaces) {
     const reach = el("span", "stack move-reach");
-    const row = { space, reach, more: el("div", "move-names") };
-    row.choice = button(el("span", "grow", spaceLabel(source.spaces, space.id), reach), () => pick(row), "choice", "spaces");
-    choices.append(el("div", "", row.choice, row.more));
+    // The Space whose files are on screen stays at the top, wherever it is filed.
+    const row = { space, reach, more: el("div", "move-names"), filed: space.archived && space !== opened };
+    row.choice = button(el("span", "grow", row.filed ? space.name : spacePath(source.spaces, space.id), reach), () => pick(row), "choice", "spaces");
+    (row.filed ? archived : choices).append(el("div", "", row.choice, row.more));
     if (space.id === from) {
       row.choice.disabled = true;
       show(row, [{ text: t("Already here", "Jest tutaj") }]);
-    } else rows.push(row);
+    } else {
+      rows.push(row);
+      enable(row);
+    }
   }
   if (state.libraryAvailable) choices.append(button(t("Create a Space", "Utwórz Space"), () => edit(state, null, async created => {
     const spaces = [...source.spaces.filter(s => s.id !== created.id), created];
     const next = { ...state, spaces, ...(state.spaceMove && { spaceMove: { ...state.spaceMove, spaces } }) };
     await chooseDestination(next, item, onMoved, created.id, requestMove("previewMove", { ...target, spaceId: created.id }));
   }), "choice", "add"));
+  const fold = archived.childElementCount > 0 && archivedFold(archived);
+  if (fold) {
+    choices.append(fold);
+    fold.ontoggle = () => { if (fold.open) for (const row of rows) if (!row.looked) look(row).catch(() => {}); };
+  }
 
   const wait = el("div", "stack move-wait", el("p", "", t("This moves when the thread finishes its work. Keep this window open.",
     "Przeniosę, gdy wątek skończy pracę. Zostaw to okno otwarte.")), el("div", "row end wrap",
@@ -381,6 +395,8 @@ function chooseDestination(state, item, onMoved, at, first) {
   let going;
   for (const row of rows) {
     const chosen = row.space.id === at;
+    if (row.filed && !chosen) continue;
+    if (row.filed) fold.open = true;
     const looked = look(row, chosen ? first : undefined).then(() => {
       if (!chosen || picked) return;
       if (first && row.plan && !moveChangesAccess(row.plan, row.space.name)) return pick(row);
@@ -394,7 +410,7 @@ function chooseDestination(state, item, onMoved, at, first) {
 
 function movedNotice(state, item, onMoved, { from, to, plan, undo }) {
   onMoved?.();
-  notice(movedNote(to.name, plan, t), button(t("Undo", "Cofnij"), async () => {
+  notice(movedNote(spaceLabel(to, t), plan, t), button(t("Undo", "Cofnij"), async () => {
     const back = { ...(item && { id: item.id, from: to.id }), spaceId: from };
     try {
       const preview = undo ?? (await requestMove("previewMove", back)).preview;
@@ -417,17 +433,17 @@ export function chooseSpace(state, item, onMoved) {
     await request("switchSpace", { spaceId: space.id, section: state.section });
     box.close();
   };
-  const choices = el("div", "choices");
+  const choices = el("div", "choices"), archived = el("div", "choices");
   for (const space of onlySpaces(source.spaces)) {
-    if (space.archived) continue;
     const choice = button(space.name, () => destination(space), "choice grow", "spaces");
     choice.disabled = space.id === source.spaceId;
-    choices.append(el("div", "row", choice, openSpaceButton(space, async () => {
+    (space.archived ? archived : choices).append(el("div", "row", choice, openSpaceButton(space, async () => {
       await request("openSpace", { spaceId: space.id });
       box.close();
     })));
   }
   if (state.libraryAvailable) choices.append(button(t("Create a Space", "Utwórz Space"), () => edit(state, null, destination), "choice", "add"));
+  if (archived.childElementCount) choices.append(archivedFold(archived));
   const box = dialog(t("Choose Space", "Wybierz Space"), choices);
 }
 
@@ -460,7 +476,7 @@ function settings(state, disclosures) {
       details, projectList(state, space, true, disclosures)));
   }
   if (archived.childElementCount) {
-    archived.prepend(el("summary", "", t("Archived Spaces", "Zarchiwizowane Spaces") + ` (${archived.childElementCount})`));
+    archived.prepend(el("summary", "", archivedTitle(archived.childElementCount)));
     disclosures.set(null, archived);
     list.append(archived);
   }
@@ -684,9 +700,9 @@ function helperRow(state, helper) {
     const project = el("select");
     project.ariaLabel = t("Project", "Projekt");
     const space = currentSpace(state);
-    const projects = state.spaces.filter(s => s.kataProject && !s.archived && sees(space, s));
-    for (const s of projects.sort((a, b) => (b.id === space.id) - (a.id === space.id)))
-      project.append(new Option(s.name, s.id));
+    const projects = state.spaces.filter(s => s.kataProject && sees(space, s));
+    for (const s of projects.sort((a, b) => (b.id === space.id) - (a.id === space.id) || !!a.archived - !!b.archived))
+      project.append(new Option(spaceLabel(s, t), s.id));
     const file = field(t("Markdown file", "Plik Markdown"));
     confirm(name, [permission(), ...(unbound ? [project, file] : []),
       el("pre", "passage", draft.code), el("details", "", el("summary", "", t("Input and sample tests", "Dane wejściowe i testy")),
@@ -770,7 +786,7 @@ function library(state, value) {
   filter.type = "search";
   const list = el("div", "");
   // Agents here also reach items of other Spaces, so each one says where it is.
-  const place = item => state.spaces.length > 1 && spaceLabel(state.spaces, item.spaceId);
+  const place = item => state.spaces.length > 1 && spacePath(state.spaces, item.spaceId);
   function inspect(item) {
     const body = [place(item) && el("small", "", place(item))];
     if (item.text) body.push(el("div", "passage", item.text));
@@ -902,7 +918,7 @@ export function spacesView(main, initial) {
         t(`Spaces is unavailable on ${state.host}.`, `Spaces jest niedostępne na ${state.host}.`))));
       return;
     }
-    header.append(button(space.name, () => chooseSpace({ ...state, section }), "secondary", "spaces"));
+    header.append(button(spaceLabel(space, t), () => chooseSpace({ ...state, section }), "secondary", "spaces"));
     const spaceId = state.spaceId;
     header.append(button("Tet", () => request("openTet", { spaceId })),
       button(t("New thread", "Nowy wątek"), () => request("newThread", { spaceId }), "accent", "add"));

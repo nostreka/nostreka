@@ -3580,7 +3580,6 @@ export async function handleFilesHttpRequest(request, response, {
   // Resumable uploads: POST /uploads, GET|PATCH|DELETE /uploads/:id, POST /uploads/:id/commit
   if (!rest) {
     check(request.method === "POST", 405, "Method not allowed.");
-    check(!space.archived, 409, "Restore this Space to make changes.");
     const body = await readSmallJson(request, signal);
     const started = spaceFiles.startUpload(space, body);
     sendJson(201, started);
@@ -3594,7 +3593,6 @@ export async function handleFilesHttpRequest(request, response, {
       return;
     }
     if (request.method === "PATCH") {
-      check(!space.archived, 409, "Restore this Space to make changes.");
       const rawOffset = request.headers["upload-offset"];
       check(typeof rawOffset === "string" && /^\d+$/.test(rawOffset), 400, "Valid Upload-Offset header is required.");
       const offset = Number(rawOffset);
@@ -3610,7 +3608,6 @@ export async function handleFilesHttpRequest(request, response, {
   }
   if (parts.length === 2 && parts[1] === "commit") {
     check(request.method === "POST", 405, "Method not allowed.");
-    check(!space.archived, 409, "Restore this Space to make changes.");
     const body = await readSmallJson(request, signal);
     const committed = await spaceFiles.commitUpload(space, uploadId, body);
     changed();

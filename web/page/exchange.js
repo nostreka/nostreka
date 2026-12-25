@@ -238,18 +238,17 @@ export function storageExchange(channel, { activityTimeoutMs = 30_000, writeTime
 export function guidanceSpace(nav, state) {
   const id = state.mode === "thread" ? nav.assignments?.find(({ ref }) =>
     ref.environmentId === state.environmentId && ref.threadId === state.threadId)?.spaceId : state.spaceId;
-  return id && nav.spaces.find(space => space.id === id && !space.archived);
+  return id && nav.spaces.find(space => space.id === id);
 }
 
-// Split-portal host views have no Tet catalog. Personal guidance needs a Space that portal navigation knows and that is active.
+// Split-portal host views have no Tet catalog. Personal guidance needs a Space that portal navigation knows.
 export function excludesPersonalGuidance(nav, { environmentId, threadId, spaceId } = {}) {
   if (!nav?.home) return false;
   const assigned = threadId && nav.assignments?.find(({ ref }) =>
     ref.environmentId === environmentId && ref.threadId === threadId)?.spaceId;
   const resolvedId = assigned || spaceId || "personal";
   if (resolvedId === "personal") return false;
-  const space = nav.spaces?.find(s => s.id === resolvedId);
-  return !space || space.archived === true;
+  return !nav.spaces?.some(s => s.id === resolvedId);
 }
 
 // The person's computers that can transcribe for Tet now. The one that did it last stays first.
@@ -371,7 +370,7 @@ export function remoteTabPlace({ environmentId, personal, remote: { peer, thread
   const concealed = homes.length > 0 && (!nav.home ||
     ((!space || !!row?.unplaced) && nav.spaces.some(space => space.visibleToOthers === false)));
   const reason = homes.length && !nav.home ? "tet" : !host ? "access" : !host.request ? "offline" : !host.nav ? "loading" :
-    !row ? "thread" : !environment.ready ? "offline" : row.archived || row.settled || space?.archived ? "closed" : null;
+    !row ? "thread" : !environment.ready ? "offline" : row.archived || row.settled ? "closed" : null;
   return { row, space, concealed, reason, agent: row?.agents?.find(agent => agent.threadId === thread) };
 }
 

@@ -238,6 +238,11 @@ test("an owner turn describes, renames and archives Spaces and still reads the a
   assert.match((await call("list_documents", { space: "old-studio" })).content[1].text, /archived/);
   assert.equal((await edit({ space: "old-studio", archived: false })).archived, false);
 
+  assert.equal((await edit({ space: "personal", caretaker: "act" })).caretaker, "act");
+  assert.equal((await list()).find(row => row.id === "personal").caretaker, "act");
+  assert.equal((await edit({ space: "personal", caretaker: "off" })).caretaker, "off");
+  await refused({ space: "old-studio", caretaker: "act" }, /active Space/);
+
   const created = await edit({ space: null, name: "Renovation" });
   assert.equal((await edit({ space: "Renovation", name: "House" })).id, created.id);
   await refused({ space: null, name: "house" }, /already exists/);

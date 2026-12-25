@@ -6,6 +6,7 @@ import { connectHost, fail, granted, liveRef, online } from "../shared/seszat.mj
 import { reconcileHandoffs, storageRoute } from "../shared/transport.mjs";
 import { chunkSize } from "../client/space-download.mjs";
 import { available, createCatalog } from "./catalog.mjs";
+import { createCaretaker } from "./caretaker.mjs";
 import { createBackup } from "./backup.mjs";
 import { createAssistant } from "./assistant.mjs";
 import { createDynamicHelpers } from "./dynamic-helpers.mjs";
@@ -84,7 +85,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     changed();
     return quietHours;
   }
-  let watches, assistant, updates, notifier, presence;
+  let watches, assistant, updates, notifier, presence, caretaker;
   const changed = () => {
     notifier?.sync();
     presence?.sync();
@@ -218,7 +219,10 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     undefined,
     {
       readers, db, observeHandoffs,
-      jobSettled: (space, ref) => assistant.background.jobSettled(space, ref),
+      jobSettled(space, ref) {
+        assistant.background.jobSettled(space, ref);
+        void caretaker?.check();
+      },
       onStatus: status => updates?.observe(status),
       notifications: {
         register(device, key) {
@@ -482,6 +486,14 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       { space: s, threadId: p.ref.threadId, text, files, runId, commandId, lookup, report }, signal));
   }
 
+  caretaker = assistant.kata && createCaretaker(db, {
+    kata: assistant.kata, readers, projectsIn, changed, result: (s, job, signal) => assistant.jobResult(s, job, signal, { inputsOnly: true }), taskHost: () => work.taskHost(), now: config.now,
+    spaces: () => granted(home) ? lib.spaces().filter(row => !row.archived && !row.kataProject) : [],
+    start: (s, { environmentId, text, commandId }, signal) =>
+      call("startWork", s, { targetEnvironmentId: environmentId, text, files: [], commandId }, signal),
+    write: (s, p, signal) => control(s, "write", p, signal),
+  });
+
   // The Space of the calling conversation, or of its parent for a subagent. Archiving it changes nothing here.
   function agentSpace(environmentId, threadId, parentThreadId) {
     const assigned = id => typeof environmentId === "string" && environmentId && typeof id === "string" && id
@@ -540,7 +552,8 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
 
   // A project names the Space that holds it.
   const describeSpace = ({ id, name, description, kataProject, archived, parentId }) =>
-    ({ id, name, description, archived, ...(kataProject && { project: kataProject }), ...(parentId && { space: lib.space(parentId).name }) });
+    ({ id, name, description, archived, ...(kataProject && { project: kataProject }), ...(parentId && { space: lib.space(parentId).name }),
+      ...(caretaker && !kataProject && !parentId && !archived && { caretaker: caretaker.read({ id }).mode }) });
 
   async function listAgentSpaces(caller, { includeArchived = false }, signal) {
     const rows = lib.spaces().filter(row => (includeArchived || !row.archived || row.id === caller.id) && agentSees(caller)(row));
@@ -551,7 +564,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       spaces: rows.map(row => ({ ...describeSpace(row), ...overview?.get(row.id) })) };
   }
 
-  async function editAgentSpace(caller, { space: query, name, description, archived, moveTo }, signal) {
+  async function editAgentSpace(caller, { space: query, name, description, archived, moveTo, caretaker: mode }, signal) {
     if (name !== undefined && (typeof name !== "string" || !name.trim())) fail(400, "Enter a Space name.");
     if (description !== undefined && (typeof description !== "string" || description.trim().length > MAX_DESCRIPTION)) {
       fail(400, `Keep the description under ${MAX_DESCRIPTION} characters.`);
@@ -568,10 +581,14 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       fail(409, "A Space with this name already exists. It may be archived.");
     }
     if (!row) {
-      if (!name || archived) fail(400, "A new Space needs a name and starts active.");
+      if (!name || archived || mode) fail(400, "A new Space needs a name and starts active, without a caretaker.");
       return describeSpace(await createSpace({ name, description }));
     }
-    if ([name, description, archived, moveTo].every(value => value === undefined)) fail(400, "Nothing to change.");
+    if ([name, description, archived, moveTo, mode].every(value => value === undefined)) fail(400, "Nothing to change.");
+    if (mode !== undefined) {
+      if (!caretaker || isProject || archived || (row.archived && archived !== false)) fail(400, "Only an active Space with projects has a caretaker.");
+      caretaker.set(row, { mode });
+    }
     if (row.id === "personal" && archived) fail(400, "Personal always stays available.");
     const renamed = name !== undefined && name !== row.name;
     if (renamed && row.kataProject) {
@@ -1008,12 +1025,21 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         signal.throwIfAborted();
         available(granted(home) && lib.spaces().some(row => row.id === s));
         // Your turn shows what waits, so an answer has to leave it at once.
-        if (method !== "taskBoard") void discoverProjects();
+        if (method !== "taskBoard") {
+          void discoverProjects();
+          void caretaker.check();
+        }
         if (method === "answerTask") return result;
         // A project may have moved to another Space meanwhile.
         const current = new Set(reach().map(row => row.id));
         return { ...result, ...(result.projects && { projects: result.projects.filter(row => current.has(row.id)) }),
           tasks: result.tasks.filter(row => current.has(row.project)) };
+      }
+      // Who sees to the tasks of a Space when nobody asks: nobody, or the caretaker, which can also choose what comes next.
+      case "caretaker": {
+        available(caretaker && !space.kataProject && !space.archived);
+        if (p.mode !== undefined) caretaker.set(space, p);
+        return caretaker.read(space);
       }
       case "projectTasks":
       case "resolveTaskProposal": {
@@ -1130,6 +1156,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           waitingJobs, taskLinks: links?.flatMap(projectTask), decisions: waiting.flatMap(projectTask),
           // Tells a client that taskBoard, changeTasks and answerTask are here, without reading a whole board to find out.
           taskBoard: !!assistant.kata,
+          caretaker: !!caretaker,
           decisionsPartial: decisions?.partial, integrationActions: assistant.integrationActions(visibleMatter),
           integrationSignIns: ownerRequest ? assistant.integrationSignIns(visibleMatter) : undefined,
           contact, contactLastMessageAt, contactWaiting,
@@ -1380,6 +1407,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       notifier.start();
       presence.sync();
       if (assistant.kata) void discoverProjects();
+      void caretaker?.check();
       // A home on the same computer as the work sees the repositories itself.
       if (assistant.kata && !home.tetOnly) void watchRepositories(home, (threadId, repositories) =>
         placeThread({ environmentId: homeEnvironmentId, threadId, repositories }, projectSync.signal), { signal: projectSync.signal }).catch(() => {});
@@ -1392,6 +1420,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       await embeddings.close();
       projectSync.abort();
       clearTimeout(projectTimer);
+      caretaker?.close();
       work.close();
       await updates.close();
       await watches.close();

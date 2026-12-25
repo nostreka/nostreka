@@ -397,7 +397,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     if (!v.pagesOnly && method === "stopListedThread") return app.stopListedThread(params);
     if (!v.pagesOnly && method === "peekThreads") return app.peekThreads(params, signal);
     if (mode === "space") {
-      if (!spaceFileMethods.includes(method) && !["spaceTasks", "spaceDocuments", "projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask", "taskBoard", "changeTasks", "answerTask", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder"].includes(method))
+      if (!spaceFileMethods.includes(method) && !["spaceTasks", "spaceDocuments", "projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask", "taskBoard", "changeTasks", "answerTask", "caretaker", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder"].includes(method))
         fail(403, "Unavailable in Space view.");
       const result = await call(method, params);
       check(v);

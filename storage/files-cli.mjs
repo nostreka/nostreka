@@ -379,6 +379,9 @@ async function runStdioMcp(env = process.env) {
           .describe("One or two sentences on what it is about. An empty string clears it."),
         archived: z.boolean().optional().describe("True archives, false restores."),
         moveTo: z.string().min(1).optional().describe("ID or name of the Space that should hold this project."),
+        caretaker: z.enum(["off", "care", "act"]).optional().describe("Who sees to the tasks in a Space with projects. Only when the person asks. " +
+          "off: nobody. care: the caretaker finishes started work, checks what looks done and releases changes. " +
+          "act: it also picks the next tasks by itself, for when they say to get on with a topic without naming a task."),
       }),
       annotations: { readOnlyHint: false },
     },

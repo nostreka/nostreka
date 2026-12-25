@@ -1623,7 +1623,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     }
   }
   return {
-    kata, taskReviews, inspectModelRouting, modelPolicy, updateModelRouting, integrations,
+    kata, taskReviews, jobResult, inspectModelRouting, modelPolicy, updateModelRouting, integrations,
     memoryRevision: skills.revision,
     // Pending integration actions and recent receipts for clients. One from a Space not visible here shows only
     // that something waits.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { buildPendingUserInputAnswers, togglePendingUserInputOptionSelection } from "../t3/pendingUserInput";
 import { submitOnEnter } from "./composer.jsx";
+import { caretaker } from "./caretaker.js";
 import { heldSpaces, pageLost, pageNeed, pageSite } from "./integration.js";
 import { details } from "./project.js";
 import { spaceFiles } from "./space-files.js";
@@ -160,13 +161,14 @@ export function spacePage(main) {
   const work = section(t("Agents at work", "Agenci pracują"));
   const status = el("p", "muted");
   status.role = "status";
+  const care = caretaker();
   const taskSection = section(t("Tasks", "Zadania"));
   const recent = section(t("Recent documents", "Ostatnie dokumenty"));
   const projects = section(t("Projects", "Projekty"));
   const update = el("p", "muted");
   const allFiles = button(t("All files", "Wszystkie pliki"), () => browse("files"), "space-more", "folder");
   const pair = el("div", "space-pair", el("div", "", recent.node, allFiles), projects.node);
-  const overview = el("div", "", compose, fieldNote, turn.node, work.node, status, taskSection.node, update, pair);
+  const overview = el("div", "", compose, fieldNote, turn.node, work.node, status, care.node, taskSection.node, update, pair);
   const fileArea = el("div", "project-documents");
   const boardArea = el("div", "");
   const page = el("div", "space-page", crumb, el("header", "row", title, refresh, manage), lead, storage.bar, overview, fileArea, boardArea);
@@ -340,7 +342,7 @@ export function spacePage(main) {
     const id = ++selection;
     const current = () => id === selection && page.isConnected && (!task.project || held().has(task.project));
     try {
-      const box = await details(task, current, () => Promise.all([load(), showing === "tasks" && board.load()]), canStart() ? handOver : undefined);
+      const box = await details(task, current, () => Promise.all([load(), showing === "tasks" && board.load()]), canStart() ? handOver : undefined, care.on);
       if (!box) return;
       opened = { box, project: task.project };
       box.addEventListener("close", () => {
@@ -390,6 +392,7 @@ export function spacePage(main) {
     board?.keep(inside);
     const all = rows.some(row => tabs.some(([key]) => row[key].length));
     const any = isProject ? !space.archived : state.spaces.some(s => s.parentId === space.id && !s.archived);
+    care.show(any && !isProject);
     taskSection.node.hidden = !any || taskError === "update" || (!!tasks && !all && !tasks.partial && !rows.some(row => row.open));
     if (filter && tasks && !rows.some(row => row.id === filter)) filter = "";
     const chosen = filter ? rows.filter(row => row.id === filter) : rows;
@@ -501,6 +504,7 @@ export function spacePage(main) {
           t("Couldn’t load the tasks.", "Nie udało się wczytać zadań.");
         drawTasks();
       }),
+      !isProject && !space.archived && care.load(),
       settle(readDocuments, value => { if (value) { documents = value; drawDocuments(); } }),
     ]);
     if (current === generation) refreshing = false;
@@ -580,7 +584,7 @@ export function spacePage(main) {
       clearTimeout(saving);
       window.removeEventListener("pagehide", flushDraft, true);
       const known = lines.stop();
-      if (space) places.set(space.id, { access: revision, tab, filter, limit, tasks, taskError, documents, known,
+      if (space) places.set(space.id, { access: revision, tab, filter, limit, tasks, taskError, documents, known, care: care.place(),
         board: showing === "tasks" ? { ...board.place(), scroll: scroller.scrollTop } : undefined, back: showing ? back : left && { scroll: scroller.scrollTop, left } });
       timers.forEach(clearInterval);
       storage.dispose();
@@ -615,6 +619,7 @@ export function spacePage(main) {
         selection++;
         refreshing = false;
         tasks = taskError = documents = files = board = undefined;
+        care.reset();
         lines.restart();
         fileArea.replaceChildren();
         boardArea.replaceChildren();
@@ -630,6 +635,7 @@ export function spacePage(main) {
           else {
             ({ limit, tasks, taskError, documents, back, board: boardPlace } = place);
             if (boardPlace) showing = "tasks";
+            care.reset(place.care);
             lines.restart(place.known);
           }
         }

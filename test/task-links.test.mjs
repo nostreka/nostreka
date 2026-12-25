@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 import { portalNavigation } from "../build/seszat/web/page/exchange.js";
 
 const source = path => readFileSync(new URL("../" + path, import.meta.url), "utf8");
-const markdown = source("client/view/markdown.jsx").match(/^export (function taskLink\([\s\S]*?^function target\([\s\S]*?^})/m)[1];
+const markdown = source("client/view/markdown.jsx").replace("export function taskLink", "function taskLink").match(/^(function taskUid\([\s\S]*?^function target\([\s\S]*?^})/m)[1];
 const uid = "01H00000000000000000000999";
 const legacy = "https://work.nostreka.dev/kata?issue=" + uid;
 
@@ -57,6 +57,36 @@ test("task links resolve and open the task in its Space on desktop and web", asy
   assert.deepEqual(calls, [["host", "open", undefined], ...lookup, ...lookup]);
   hosts.delete("tet");
   await assert.rejects(web(portal.post, thread.id)("openTask", { uid }), { status: 503 });
+});
+
+// Catches a request for every link to the same task, an old answer over a newer choice, and a failed pause that stays on the screen.
+test("links to one task share its state", async () => {
+  const code = source("client/view/markdown.jsx").match(/^const tasks = new Map\(\)[\s\S]*?^async function readTask[\s\S]*?^}/m)[0];
+  const answers = [];
+  let asked = [];
+  const { readTask, tasks } = runInNewContext(code + "\n({ readTask, tasks })", { Date, request: (method, params) => {
+    asked.push({ ...params });
+    const answer = Promise.withResolvers();
+    answers.push(answer);
+    return answer.promise;
+  } });
+  const first = readTask(uid);
+  await readTask(uid);
+  assert.deepEqual(asked, [{ uid }]);
+  await new Promise(resolve => setTimeout(resolve, 2));
+  const pause = readTask(uid, { paused: true });
+  answers[1].resolve({ stage: "paused" });
+  await pause;
+  answers[0].resolve({ stage: "working" });
+  await first;
+  assert.equal(tasks.get(uid).task.stage, "paused");
+  asked = [];
+  const resume = readTask(uid, { paused: false });
+  answers[2].reject(new Error("Offline"));
+  await assert.rejects(resume, /Offline/);
+  answers[3].resolve({ stage: "paused" });
+  await new Promise(resolve => setTimeout(resolve, 2));
+  assert.deepEqual([asked, tasks.get(uid).task.stage], [[{ uid, paused: false }, { uid }], "paused"]);
 });
 
 // Catches unrelated or credential-bearing URLs being mistaken for internal task links.

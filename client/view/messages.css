@@ -116,6 +116,9 @@
 .chat-markdown .md-link:hover:enabled { text-decoration-color: currentColor; background: transparent; }
 .md-link svg { width: .87em; height: .87em; margin-inline-start: .16em; vertical-align: -.09em; }
 .md-link code { color: inherit; }
+.md-task:not(:empty) { display: inline-flex; align-items: center; gap: 6px; margin-inline-start: 7px; vertical-align: middle; }
+.md-task .task-stage { font-size: 12px; }
+.user .md-task .task-stage { --tone: currentColor; }
 .md-screenshot { display: block; max-width: 100%; padding: 0; border-radius: 10px; overflow: hidden; cursor: zoom-in; }
 .md-screenshot img { display: block; max-width: 100%; max-height: 420px; }
 .md-table { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }

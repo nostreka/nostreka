@@ -170,6 +170,19 @@ test("the status of a Space says what waits, goes on and is missing", { timeout:
   assert.deepEqual([working.tasks.map(row => row.threadAtWork), threads.total], [[true, false], 2]);
 });
 
+// Catches a link in a message that shows an old state, or a pause from there that does not reach the ledger.
+test("a linked task tells its state and can be put on hold", { timeout: 30000 }, async t => {
+  const { id, issues, refs, ledger, ask } = await openHome(t, ["Drag with the mouse"]);
+  const { uid } = (await ask("taskBoard")).tasks[0];
+  await ledger("POST", `${issues}/${refs[0]}/metadata`, { patch: { "nostreka.now": { state: "working", text: "Started." }, "nostreka.go": true } });
+  const about = { spaceId: id, issue: refs[0], title: "Drag with the mouse", go: true };
+  assert.deepEqual(await ask("resolveTask", { uid }), { ...about, stage: "working" });
+  assert.deepEqual(await ask("resolveTask", { uid, paused: true }), { ...about, stage: "paused", paused: true });
+  assert.equal((await ask("taskBoard")).tasks[0].stage, "paused");
+  assert.deepEqual(await ask("resolveTask", { uid, paused: false }), { ...about, stage: "working" });
+  await assert.rejects(ask("resolveTask", { uid, paused: "yes" }), { status: 400 });
+});
+
 // Catches search that misses Polish letters or closed work, and a mixed setting shown as one value.
 test("the list finds, orders and compares tasks", () => {
   const task = (ref, more) => ({ project: "p", ref, title: ref, stage: "ready", updatedAt: "2026-12-24T10:00:00Z", ...more });

@@ -2375,7 +2375,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         await transfer.write(bytes);
         return metadata;
       }
-      if (method === "resolveTask") return library(method, v.spaceId, { uid: params.uid }, v.cancel.signal);
+      if (method === "resolveTask") return library(method, v.spaceId, { uid: params.uid, paused: params.paused }, v.cancel.signal);
       if (method === "spaceStorageBindings") return library(method, v.spaceId, {}, v.cancel.signal);
       if (method === "spaceStorageStatus" || method === "recreateSpaceFolder") return storageCall(v, method, {});
       if (method === "taskBoard") return library(method, v.spaceId, {}, v.cancel.signal);
@@ -2549,7 +2549,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       case "searchSettings":
         if (v.mode !== "tet" || readOnly(v) || memoryRevision(v) === undefined) fail(403, "Use your own Tet conversation.");
         return action(method, { provider: params.provider, apiKey: params.apiKey });
-      case "resolveTask": return action(method, { uid: params.uid });
+      case "resolveTask": return action(method, { uid: params.uid, paused: params.paused });
       case "spaceStorageBindings": return action(method, {});
       case "spaceStorageStatus": return storageCall(v, method, {});
       case "recreateSpaceFolder":

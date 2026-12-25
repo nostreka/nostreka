@@ -1024,16 +1024,32 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         });
       }
       case "resolveTask": {
-        available(assistant.kata);
-        const resolved = await assistant.kata.resolveIssue(p.uid, signal);
-        signal.throwIfAborted();
-        if (!granted(home)) fail(403, "Access to your home ended.");
-        const project = lib.spaces().find(row => row.id === resolved.spaceId && row.kataProject && !row.archived);
-        if (!project) fail(404, "Task unavailable.");
+        const kata = available(assistant.kata);
+        const find = async () => {
+          const resolved = await kata.resolveIssue(p.uid, signal);
+          signal.throwIfAborted();
+          if (!granted(home)) fail(403, "Access to your home ended.");
+          const project = lib.spaces().find(row => row.id === resolved.spaceId && row.kataProject && !row.archived);
+          if (!project) fail(404, "Task unavailable.");
+          return { resolved, project };
+        };
+        let { resolved, project } = await find();
+        const visible = sees(space, project) || project.visibleToOthers;
+        // From a link in a message the person can put a task on hold and take it up again.
+        if (p.paused !== undefined) {
+          available(visible);
+          const { failed } = await kata.change([project], [{ project: project.id, ref: resolved.issue, set: { paused: p.paused } }], signal);
+          if (failed.length) fail(502, "Unconfirmed task change.");
+          ({ resolved, project } = await find());
+          void discoverProjects();
+          void caretaker.check();
+        }
+        const { stage, paused, go } = resolved.state;
         return {
           spaceId: project.id,
           issue: resolved.issue,
-          title: sees(space, project) || project.visibleToOthers ? resolved.title : undefined,
+          title: visible ? resolved.title : undefined,
+          ...(visible && { stage, ...(paused && { paused }), ...(go && { go }) }),
         };
       }
       // What goes on in a whole Space. A project answers with projectTasks and projectDocuments.

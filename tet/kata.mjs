@@ -29,6 +29,8 @@ function boardRow(issue, project) {
 
 const byAttention = (a, b) => (b.priority === 0) - (a.priority === 0) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
 
+const blockedBy = (issue, links) => links.some(link => link.type === "blocks" && link.to?.uid === issue.uid && link.from?.status === "open");
+
 function normalizeLink(issueUid, link) {
   const outgoing = link?.from?.uid === issueUid;
   const peer = outgoing ? link?.to : link?.from;
@@ -111,7 +113,7 @@ export function createKata(tasks) {
       labels,
       child_counts: { open: children.filter(child => child.status === "open").length, total: children.length },
       parent: links.find(link => link.type === "parent" && link.from?.uid === issue.uid)?.to,
-      blocked: links.some(link => link.type === "blocks" && link.to?.uid === issue.uid && link.from?.status === "open"),
+      blocked: blockedBy(issue, links),
       comments: comments.slice(-5),
       links: links.map(link => normalizeLink(issue.uid, link)).filter(Boolean),
     };
@@ -272,7 +274,9 @@ export function createKata(tasks) {
         projectUid = match?.uid ?? null;
       }
       if (!projectUid) fail(404, "Task unavailable.");
-      return { spaceId: spaceId(projectUid), issue: ref, title: issue.title, uid: issue.uid ?? uid };
+      const [labels, links] = ["labels", "links"].map(key => Array.isArray(res.data[key]) ? res.data[key] : []);
+      return { spaceId: spaceId(projectUid), issue: ref, title: issue.title, uid: issue.uid ?? uid,
+        state: taskState({ ...issue, labels, blocked: blockedBy(issue, links) }) };
     },
 
     async projects(signal) {

@@ -34,7 +34,7 @@ function time(iso, className) {
   return node;
 }
 
-function stageMark(task) {
+export function stageMark(task) {
   const [label, symbol, tone] = stages[stageOf(task)];
   return el("span", "task-stage " + (tone ?? ""), icon(symbol), label);
 }

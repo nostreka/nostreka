@@ -1125,12 +1125,12 @@ async function guidancePortal(t, { trusted = true, directHome = true, expires } 
     viewState.guidanceAccess = portal.guidanceAccess(viewState);
     return viewState;
   }
-  return { portal, client, routes, state, entries, openSpace };
+  return { portal, client, routes, state, entries, openSpace, document };
 }
 
 test("web portal edits Rules & Skills across two Spaces in both remembered and Don't remember modes without a 30-minute limit", { timeout: 10_000 }, async t => {
   for (const trusted of [true, false]) {
-    const { portal, state, entries, openSpace } = await guidancePortal(t, { trusted });
+    const { portal, state, entries, openSpace, document } = await guidancePortal(t, { trusted });
     assert.equal(portal.trusted(), trusted);
     // Edit in two Spaces directly without any per-Space permission or passphrase.
     for (const spaceId of ["personal", "work"]) {
@@ -1140,6 +1140,10 @@ test("web portal edits Rules & Skills across two Spaces in both remembered and D
       assert.equal(access?.grant, "tet-1");
       assert.equal(access?.ready, true);
       assert.equal(access?.offline, false);
+      // Switching to another browser tab keeps direct editing open (no lost form draft or false save error).
+      document.hidden = true;
+      assert.equal(portal.guidanceAccess(viewState)?.direct, true);
+      document.hidden = false;
       // Attempting legacy allow/revoke flow is refused when direct access is active.
       await assert.rejects(portal.changeGuidance(state.view, viewState, "pass"), { status: 410 });
       assert.equal(state.allowTabCalled, 0);

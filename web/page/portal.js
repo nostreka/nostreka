@@ -1588,12 +1588,13 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const nav = navigation();
     const [contact] = grants("tet");
     const work = state.mode === "thread" && !state.parentThreadId && !state.recordKind;
-    if (!client?.unlocked || document.hidden || !contact || !view ||
+    if (!client?.unlocked || !contact || !view ||
         view.route.originRef || view.route.environmentId !== state.environmentId || state.readOnly ||
         contact.route.expires <= Date.now()) return;
     if (!contact.request || !contact.nav) {
       const cached = state.guidanceAccess;
       if (cached?.contactId !== contact.route.id) return;
+      if (!cached.direct && document.hidden) return;
       if (work ? cached.workEnvironmentId !== state.environmentId || cached.workThreadId !== state.threadId :
           state.mode !== "tet" || state.spaceId !== cached.spaceId || !selected(contact)) return;
       if (!cached.grant || cached.direct || hosts.get(cached.grant)?.route.expires > Date.now()) return { ...cached, offline: true };
@@ -1606,6 +1607,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (!space) return;
     // Tet access is enough for a current home. An older one needs a separate 30-minute grant per Space.
     const direct = contact.nav.guidance === true;
+    if (!direct && document.hidden) return;
     const editor = direct ? contact : grants("guidance").find(({ route: r }) => r.host === contact.route.host &&
       r.device === contact.route.device && r.tetRouteId === contact.route.id &&
       r.expires <= (contact.route.expires ?? Infinity) && r.expires > Date.now() &&

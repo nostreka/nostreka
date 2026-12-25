@@ -497,11 +497,13 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "watches": case "changeReminder": case "quietHours": case "backgroundSettings": case "tetModel":
       case "spaceFilesList": case "spaceFilesStat": case "spaceFilesRead":
       case "spaceFilesWrite": case "spaceFilesMkdir": case "spaceFilesMove": case "spaceFilesRemove":
+      case "spaceFilesTrash": case "spaceFilesDeletePreview": case "spaceFilesDeletePermanently":
+      case "spaceFilesDeletionStatus": case "spaceFilesDeletedTexts":
       case "spaceFilesUploadStart": case "spaceFilesUploadStatus":
       case "spaceFilesUploadCommit": case "spaceFilesUploadAbort":
       case "spaceFilesUndoList": case "spaceFilesUndoRead": case "spaceFilesUndoRestore":
       case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
-      case "helper": case "readNotification": case "createSpace": case "editSpace": case "deleteSpace":
+      case "helper": case "readNotification": case "createSpace": case "editSpace": case "spaceDeletePreview": case "deleteSpace":
       case "previewMove": case "move": case "moveSaved": case "saveFile": case "saveNote": case "undoSave":
         return call(method, params);
       default: fail(400, "Unknown conversation action.");

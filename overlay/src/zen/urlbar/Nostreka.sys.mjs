@@ -1905,7 +1905,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "backgroundCommand": case "threadCommand": case "retryMessage": case "rewindMessage": case "limitRecovery": case "skills": case "dictate":
     case "stop": case "cancelQueued": case "retryTet": case "focusMessage": case "react": case "older": case "watch": case "pause":
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
-    case "steerWork": case "stopWork": case "editSpace": case "deleteSpace": case "createSpace":
+    case "steerWork": case "stopWork": case "editSpace": case "spaceDeletePreview": case "deleteSpace": case "createSpace":
     case "previewMove": case "move": case "search": case "library": case "saveFile":
     case "saveNote": case "undoSave": case "moveSaved": case "askMemory":
       return call(method, params);

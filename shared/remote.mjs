@@ -199,7 +199,7 @@ const homeMethods = new Set([
   "identity", "changes", "catalog", "panel", "projectTasks", "projectDocuments", "spaceTasks", "spaceDocuments", "resolveTaskProposal", "resolveTask",
   "taskBoard", "changeTasks", "answerTask", "caretaker",
   "history", "search", "similarThreads", "reference", "library", "openFile", "openSaved",
-  "createSpace", "editSpace", "deleteSpace", "previewMove", "move", "moveSaved", "saveFile", "saveNote", "undoSave",
+  "createSpace", "editSpace", "spaceDeletePreview", "deleteSpace", "previewMove", "move", "moveSaved", "saveFile", "saveNote", "undoSave",
   "spaceStorageBindings", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder",
   "contact", "contactReference", "contactSearch", "contactFile", "searchSettings", "memoryPages", "contactMemory", "resolveGuidanceProposal", "contactWork", "writeMatter",
   "integrations", "resolveIntegrationAction",

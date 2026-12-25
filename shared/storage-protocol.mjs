@@ -545,6 +545,69 @@ export function serveStorage(channel, store, {
         await sendJson({ id, ok: true, value });
         return;
       }
+      if (action === "trash") {
+        const sp = resolveRef(msg.space);
+        ensureTracked(sp);
+        const value = await spaceFiles.trash(sp, msg.path, {
+          baseRevisionId: msg.baseRevisionId,
+          expectedKind: msg.expectedKind,
+          operationId: msg.operationId ?? null,
+        });
+        store?.notifyChange?.();
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      if (action === "deletePreview") {
+        const sp = resolveRef(msg.space);
+        ensureTracked(sp);
+        const value = spaceFiles.deletePreview(sp, msg.path, {
+          expectedKind: msg.expectedKind,
+        });
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      if (action === "deletePermanently") {
+        const sp = resolveRef(msg.space);
+        ensureTracked(sp);
+        const value = await spaceFiles.deletePermanently(sp, msg.path, {
+          confirmToken: msg.confirmToken,
+          operationId: msg.operationId ?? null,
+        });
+        store?.notifyChange?.();
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      if (action === "deletionStatus") {
+        const sp = resolveRef(msg.space);
+        const value = spaceFiles.deletionStatus(sp, {
+          operationId: msg.operationId ?? null,
+          path: msg.path,
+        });
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      if (action === "deletedTexts") {
+        const sp = resolveRef(msg.space);
+        const value = spaceFiles.listDeletedTexts(sp, {
+          cursor: msg.cursor ?? null,
+          limit: msg.limit,
+        });
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      if (action === "spaceStats") {
+        const sp = resolveRef(msg.space);
+        const value = spaceFiles.spaceStats(sp);
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      if (action === "cleanupSpace") {
+        const sp = resolveRef(msg.space);
+        spaceFiles.cleanupSpaceBlobs(sp.id, { deleteRows: true });
+        store?.notifyChange?.();
+        await sendJson({ id, ok: true, value: true });
+        return;
+      }
       if (action === "undoList") {
         const sp = resolveRef(msg.space);
         const value = spaceFiles.listUndo(sp, msg.path);
@@ -562,6 +625,7 @@ export function serveStorage(channel, store, {
         ensureTracked(sp);
         const value = await spaceFiles.restoreUndo(sp, msg.path, msg.revisionId, {
           baseRevisionId: msg.baseRevisionId ?? null,
+          ...(msg.toPath !== undefined ? { toPath: msg.toPath } : {}),
         });
         store?.notifyChange?.();
         await sendJson({ id, ok: true, value });
@@ -971,6 +1035,13 @@ export function storageClient(channel, {
     mkdir: (space, path, signal) => call("mkdir", { space, path }, signal),
     move: (space, from, to, opts = {}, signal) => call("move", { space, from, to, ...opts }, signal),
     remove: (space, path, opts = {}, signal) => call("remove", { space, path, ...opts }, signal),
+    trash: (space, path, opts = {}, signal) => call("trash", { space, path, ...opts }, signal),
+    deletePreview: (space, path, opts = {}, signal) => call("deletePreview", { space, path, ...opts }, signal),
+    deletePermanently: (space, path, opts = {}, signal) => call("deletePermanently", { space, path, ...opts }, signal),
+    deletionStatus: (space, opts = {}, signal) => call("deletionStatus", { space, ...opts }, signal),
+    deletedTexts: (space, opts = {}, signal) => call("deletedTexts", { space, ...opts }, signal),
+    spaceStats: (space, signal) => call("spaceStats", { space }, signal),
+    cleanupSpace: (space, signal) => call("cleanupSpace", { space }, signal),
     undoList: (space, path, signal) => call("undoList", { space, path }, signal),
     undoRead: (space, path, revisionId, signal) => call("undoRead", { space, path, revisionId }, signal),
     undoRestore: (space, path, revisionId, opts = {}, signal) => call("undoRestore", { space, path, revisionId, ...opts }, signal),

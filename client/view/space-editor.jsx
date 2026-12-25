@@ -13,7 +13,7 @@ const latestLabel = t("Latest on disk", "Na dysku");
 const yours = t("Your edits", "Twoje zmiany");
 const versionTime = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "medium" });
 const versionDate = iso => versionTime.format(new Date(iso));
-const versionsLabel = t("Versions", "Wersje");
+const versionsLabel = t("Text history", "Historia tekstu");
 
 export function editable(file) {
   return typeof file.text === "string" && !file.text.includes("\0") && !file.readOnly && !file.dataless && file.size <= limit &&

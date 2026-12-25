@@ -3,8 +3,10 @@ import { isUtf8 } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import defaultFs from "node:fs";
+import { hostname } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { moveToSystemTrash } from "./system-trash.mjs";
 
 export const MAX_TEXT_BYTES = 10 * 1024 * 1024;
 export const MAX_INLINE_READ_BYTES = 20 * 1024 * 1024;
@@ -334,12 +336,15 @@ export function createSpaceFiles(db, options = {}) {
   const fs = options.fs ?? defaultFs;
   const tetDir = options.tetDir ? resolve(options.tetDir) : null;
   const localHostId = options.localHostId ?? null;
+  const localHostName = options.localHostName || hostname();
+  const trashItem = options.trashItem ?? moveToSystemTrash;
   const isDataless = options.isDataless ?? defaultIsDataless;
   const onChange = options.onChange ?? (() => {});
   const extraForbidden = (options.forbiddenPaths ?? []).map(p => resolve(p));
   const nostrekaHome = options.nostrekaHome ?? process.env.NOSTREKA_HOME ?? null;
   const seszatHome = options.seszatHome ?? process.env.SESZAT_HOME ?? null;
   const now = options.now ?? (() => Date.now());
+  const computerInfo = () => ({ id: localHostId, name: localHostName });
 
   const sql = db.createTagStore();
   db.exec(`
@@ -388,7 +393,8 @@ export function createSpaceFiles(db, options = {}) {
       createdAt TEXT NOT NULL,
       blobFile TEXT NOT NULL,
       preserved INTEGER NOT NULL DEFAULT 0,
-      created INTEGER NOT NULL DEFAULT 0
+      created INTEGER NOT NULL DEFAULT 0,
+      deleted INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS lib_space_undo_path ON lib_space_undo(spaceId, relPath, seq DESC);
     CREATE INDEX IF NOT EXISTS lib_space_undo_item ON lib_space_undo(itemId, seq DESC);
@@ -436,8 +442,11 @@ export function createSpaceFiles(db, options = {}) {
   const undoCols = new Set(db.prepare("PRAGMA table_info(lib_space_undo)").all().map(c => c.name));
   if (!undoCols.has("preserved")) db.exec("ALTER TABLE lib_space_undo ADD COLUMN preserved INTEGER NOT NULL DEFAULT 0");
   if (!undoCols.has("created")) db.exec("ALTER TABLE lib_space_undo ADD COLUMN created INTEGER NOT NULL DEFAULT 0");
+  if (!undoCols.has("deleted")) db.exec("ALTER TABLE lib_space_undo ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0");
+  db.exec("CREATE INDEX IF NOT EXISTS lib_space_undo_deleted ON lib_space_undo(spaceId, deleted, seq DESC)");
 
   const defaultSpacesPath = tetDir ? resolve(join(tetDir, "spaces")) : null;
+
   const undoDir = tetDir ? join(tetDir, "space-undo") : null;
   const archiveDir = tetDir ? join(tetDir, "space-archive") : null;
   const defaultStagingDir = tetDir ? join(tetDir, "space-staging") : null;
@@ -1412,6 +1421,7 @@ export function createSpaceFiles(db, options = {}) {
     createdAt = new Date(now()).toISOString(),
     preserved = false,
     created = false,
+    deleted = false,
   } = {}) {
     if (!undoDir || !isTextMime(mime) || bytes.length > MAX_TEXT_BYTES) return;
     safeRevisionToken(revisionId);
@@ -1424,8 +1434,8 @@ export function createSpaceFiles(db, options = {}) {
     const temp = `${blobPath}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
     fs.writeFileSync(temp, bytes, { mode: 0o600 });
     fs.renameSync(temp, blobPath);
-    sql.run`INSERT INTO lib_space_undo(spaceId, relPath, itemId, revisionId, sha256, size, mime, createdAt, blobFile, preserved, created)
-      VALUES (${spaceId}, ${relPath}, ${itemId}, ${revisionId}, ${sha256}, ${bytes.length}, ${mime}, ${createdAt}, ${blobFile}, ${Number(preserved)}, ${Number(created)})`;
+    sql.run`INSERT INTO lib_space_undo(spaceId, relPath, itemId, revisionId, sha256, size, mime, createdAt, blobFile, preserved, created, deleted)
+      VALUES (${spaceId}, ${relPath}, ${itemId}, ${revisionId}, ${sha256}, ${bytes.length}, ${mime}, ${createdAt}, ${blobFile}, ${Number(preserved)}, ${Number(created)}, ${Number(deleted)})`;
     if (!preserved) pruneUndoForPath(spaceId, relPath);
   }
 
@@ -1742,6 +1752,8 @@ export function createSpaceFiles(db, options = {}) {
       folderName: space.folderName,
       storageHostId: binding.storageHostId,
       storageRootId: binding.storageRootId,
+      trash: true,
+      computer: computerInfo(),
       entries,
       conflicts,
     };
@@ -1842,14 +1854,16 @@ export function createSpaceFiles(db, options = {}) {
   }
 
   // External writers bypass recordUndo. Capture their bytes under the same item before replacement.
-  function preserveDiskText(space, relPath, fullPath, st, existing, itemId) {
+  function preserveDiskText(space, relPath, fullPath, st, existing, itemId, { forDelete = false } = {}) {
     if (!st || !canPreserveText(relPath, st.size, isDataless(fullPath, st))) return;
-    if (existing?.diskMtimeNs === diskStamp(st) && existing.diskSize === Number(st.size) &&
+    if (!forDelete && existing?.diskMtimeNs === diskStamp(st) && existing.diskSize === Number(st.size) &&
         sql.get`SELECT 1 FROM lib_space_undo WHERE revisionId=${existing.revisionId}`) return existing.revisionId;
     const { bytes, stat } = readFileNoFollow(fs, fullPath, { maxBytes: MAX_TEXT_BYTES });
     check(diskStamp(stat) === diskStamp(st), 409, "File changed on disk.");
-    const revisionId = existing?.sha256 === sha256Buffer(bytes) ? existing.revisionId : randomUUID();
-    recordUndo(space.id, relPath, itemId, revisionId, bytes, mimeForPath(relPath));
+    const revisionId = forDelete
+      ? randomUUID()
+      : (existing?.sha256 === sha256Buffer(bytes) ? existing.revisionId : randomUUID());
+    recordUndo(space.id, relPath, itemId, revisionId, bytes, mimeForPath(relPath), { deleted: forDelete });
     return revisionId;
   }
 
@@ -2038,6 +2052,496 @@ export function createSpaceFiles(db, options = {}) {
     return true;
   }
 
+  const deleteConfirmTokens = new Map();
+  const deletionOps = new Map();
+  const DELETE_TOKEN_TTL_MS = 30 * 60 * 1000;
+  const MAX_DELETE_TOKENS = 256;
+  const MAX_DELETION_OPS = 512;
+
+  function pruneDeleteState() {
+    const cutoff = now() - DELETE_TOKEN_TTL_MS;
+    for (const [k, v] of deleteConfirmTokens) {
+      if (v.createdAt < cutoff) deleteConfirmTokens.delete(k);
+    }
+    while (deleteConfirmTokens.size > MAX_DELETE_TOKENS) {
+      const oldest = deleteConfirmTokens.keys().next().value;
+      deleteConfirmTokens.delete(oldest);
+    }
+    for (const [k, v] of deletionOps) {
+      if (v.updatedAt < cutoff) deletionOps.delete(k);
+    }
+    while (deletionOps.size > MAX_DELETION_OPS) {
+      const oldest = deletionOps.keys().next().value;
+      deletionOps.delete(oldest);
+    }
+  }
+
+  function capPaths(paths, limit = 5) {
+    return { count: paths.length, paths: paths.slice(0, limit) };
+  }
+
+  function walkTargetTree(relPath, fullPath, st) {
+    const entries = new Map();
+    let files = 0;
+    let folders = 0;
+    let bytes = 0;
+    let textsKept = 0;
+
+    if (!st.isDirectory()) {
+      const ignored = isIgnoredName(basename(relPath));
+      const size = Number(st.size);
+      const kind = st.isSymbolicLink() ? "symlink" : "file";
+      entries.set(relPath, { kind, size, mtimeNs: String(st.mtimeNs), ino: String(st.ino), ignored, fullPath });
+      files = 1;
+      bytes = size;
+      if (kind === "file" && canPreserveText(relPath, st.size, isDataless(fullPath, st))) textsKept = 1;
+      return { entries, summary: { files, folders, bytes, textsKept } };
+    }
+
+    entries.set(relPath, { kind: "directory", size: 0, mtimeNs: String(st.mtimeNs), ino: String(st.ino), ignored: false, fullPath });
+    function walk(dirFull, dirRel) {
+      let names;
+      try { names = fs.readdirSync(dirFull).sort((a, b) => a.normalize("NFC").localeCompare(b.normalize("NFC"))); }
+      catch { return; }
+      for (const rawName of names) {
+        const name = rawName.normalize("NFC");
+        const childFull = join(dirFull, rawName);
+        const childRel = `${dirRel}/${name}`;
+        let childSt;
+        try { childSt = fs.lstatSync(childFull, { bigint: true }); } catch { continue; }
+        const ignored = isIgnoredName(name);
+        if (childSt.isSymbolicLink()) {
+          entries.set(childRel, { kind: "symlink", size: 0, mtimeNs: String(childSt.mtimeNs), ino: String(childSt.ino), ignored, fullPath: childFull });
+          if (!ignored) files++;
+        } else if (childSt.isDirectory()) {
+          entries.set(childRel, { kind: "directory", size: 0, mtimeNs: String(childSt.mtimeNs), ino: String(childSt.ino), ignored, fullPath: childFull });
+          if (!ignored) folders++;
+          walk(childFull, childRel);
+        } else if (childSt.isFile()) {
+          const size = Number(childSt.size);
+          entries.set(childRel, { kind: "file", size, mtimeNs: String(childSt.mtimeNs), ino: String(childSt.ino), ignored, fullPath: childFull });
+          if (!ignored) {
+            files++;
+            bytes += size;
+            if (canPreserveText(childRel, childSt.size, isDataless(childFull, childSt))) textsKept++;
+          }
+        }
+      }
+    }
+    walk(fullPath, relPath);
+    return { entries, summary: { files, folders, bytes, textsKept } };
+  }
+
+  function issueConfirmToken(spaceId, relPath, kind, tree) {
+    pruneDeleteState();
+    const token = randomUUID();
+    deleteConfirmTokens.set(token, {
+      token,
+      spaceId,
+      relPath,
+      kind,
+      entries: tree.entries,
+      summary: tree.summary,
+      createdAt: now(),
+    });
+    return token;
+  }
+
+  function diffManifests(confirmedEntries, liveEntries, rootRelPath) {
+    const added = [];
+    const modified = [];
+    const removed = [];
+    for (const [p, live] of liveEntries) {
+      if (live.ignored) continue;
+      const prev = confirmedEntries.get(p);
+      if (!prev) {
+        added.push(p);
+      } else if (p !== rootRelPath || live.kind !== "directory") {
+        if (prev.kind !== live.kind || (live.kind !== "directory" && (prev.size !== live.size || prev.mtimeNs !== live.mtimeNs || prev.ino !== live.ino))) {
+          modified.push(p);
+        }
+      }
+    }
+    for (const [p, prev] of confirmedEntries) {
+      if (prev.ignored) continue;
+      if (!liveEntries.has(p)) removed.push(p);
+    }
+    return {
+      added: capPaths(added),
+      modified: capPaths(modified),
+      removed: capPaths(removed),
+    };
+  }
+
+  function collectTextSnapshotsForDelete(space, relPath, fullPath, st) {
+    const snapshots = [];
+    function captureFile(fileRel, fileFull, fileSt) {
+      if (!fileSt || !fileSt.isFile() || !canPreserveText(fileRel, fileSt.size, isDataless(fileFull, fileSt))) return;
+      try {
+        const { bytes, stat: readSt } = readFileNoFollow(fs, fileFull, { maxBytes: MAX_TEXT_BYTES });
+        if (diskStamp(readSt) !== diskStamp(fileSt)) return;
+        const existing = sql.get`SELECT itemId FROM lib_space_files WHERE spaceId=${space.id} AND relPath=${fileRel}`;
+        snapshots.push({
+          relPath: fileRel,
+          itemId: existing?.itemId ?? randomUUID(),
+          bytes,
+          mime: mimeForPath(fileRel),
+        });
+      } catch {
+        // Best-effort text capture inside a folder; primary file revision was already checked.
+      }
+    }
+    if (!st.isDirectory()) {
+      captureFile(relPath, fullPath, st);
+      return snapshots;
+    }
+    function walk(dirFull, dirRel) {
+      let names;
+      try { names = fs.readdirSync(dirFull); } catch { return; }
+      for (const rawName of names) {
+        const name = rawName.normalize("NFC");
+        if (isIgnoredName(name)) continue;
+        const childFull = join(dirFull, rawName);
+        const childRel = `${dirRel}/${name}`;
+        let childSt;
+        try { childSt = fs.lstatSync(childFull, { bigint: true }); } catch { continue; }
+        if (childSt.isSymbolicLink()) continue;
+        if (childSt.isDirectory()) walk(childFull, childRel);
+        else if (childSt.isFile()) captureFile(childRel, childFull, childSt);
+      }
+    }
+    walk(fullPath, relPath);
+    return snapshots;
+  }
+
+  function commitDeletedTextSnapshots(spaceId, snapshots, timestamp) {
+    let singleRevisionId;
+    for (const snap of snapshots) {
+      const revisionId = randomUUID();
+      recordUndo(spaceId, snap.relPath, snap.itemId, revisionId, snap.bytes, snap.mime, {
+        createdAt: timestamp,
+        deleted: true,
+      });
+      singleRevisionId ??= revisionId;
+    }
+    return singleRevisionId;
+  }
+
+  function markDeletedInIndex(spaceId, relPath, isDirectory, timestamp) {
+    if (isDirectory) {
+      const prefix = `${relPath}/`;
+      for (const row of sql.all`SELECT relPath, itemId FROM lib_space_files WHERE spaceId=${spaceId} AND deleted=0`) {
+        if (row.relPath === relPath || row.relPath.startsWith(prefix)) {
+          sql.run`UPDATE lib_space_files SET deleted=1, words='', updatedAt=${timestamp}, changeSeq=${bumpSeq()}
+            WHERE spaceId=${spaceId} AND relPath=${row.relPath}`;
+          invalidateVectors(row.itemId);
+        }
+      }
+    } else {
+      const existing = sql.get`SELECT itemId FROM lib_space_files WHERE spaceId=${spaceId} AND relPath=${relPath}`;
+      if (existing) {
+        sql.run`UPDATE lib_space_files SET deleted=1, words='', updatedAt=${timestamp}, changeSeq=${bumpSeq()}
+          WHERE spaceId=${spaceId} AND relPath=${relPath}`;
+        invalidateVectors(existing.itemId);
+      }
+    }
+  }
+
+  async function trash(space, rawPath, { baseRevisionId, expectedKind, operationId = null } = {}) {
+    const relPath = normalizeRelPath(rawPath, { forWrite: false });
+    return withPathLock(space.id, relPath, async () => {
+      pruneDeleteState();
+      if (operationId) {
+        const existingOp = deletionOps.get(operationId);
+        if (existingOp && existingOp.spaceId === space.id && existingOp.relPath === relPath && existingOp.state === "done") {
+          return existingOp.result;
+        }
+        deletionOps.set(operationId, { state: "running", spaceId: space.id, relPath, result: null, updatedAt: now() });
+      }
+      try {
+        const { spaceDir } = resolveSpaceDir(space, { requireWritable: true });
+        const { fullPath, stat: st } = resolveTargetPath(spaceDir, relPath, { mustExist: true, allowDirectory: true });
+        checkItemRevision(space, spaceDir, relPath, fullPath, st, baseRevisionId, expectedKind);
+        const isDir = st.isDirectory();
+        check(isDir || st.isFile(), 404, "File not found.");
+        const snapshots = collectTextSnapshotsForDelete(space, relPath, fullPath, st);
+        let trashResult;
+        try {
+          trashResult = await trashItem(fullPath, { fs, now });
+        } catch (err) {
+          if (err?.code === "TRASH_UNAVAILABLE" || err?.code === "TRASH_FAILED") {
+            const tree = walkTargetTree(relPath, fullPath, st);
+            const confirmToken = issueConfirmToken(space.id, relPath, isDir ? "folder" : "file", tree);
+            const result = {
+              outcome: "not-trashed",
+              path: relPath,
+              reason: err.reason || "failed",
+              detail: err.message,
+              computer: computerInfo(),
+              summary: tree.summary,
+              confirmToken,
+            };
+            if (operationId) {
+              deletionOps.set(operationId, { state: "done", spaceId: space.id, relPath, result, updatedAt: now() });
+            }
+            return result;
+          }
+          throw err;
+        }
+        const timestamp = new Date(now()).toISOString();
+        const undoRevisionId = isDir ? undefined : commitDeletedTextSnapshots(space.id, snapshots, timestamp);
+        if (isDir) commitDeletedTextSnapshots(space.id, snapshots, timestamp);
+        markDeletedInIndex(space.id, relPath, isDir, timestamp);
+        const result = {
+          outcome: "trashed",
+          path: relPath,
+          computer: computerInfo(),
+          location: trashResult?.location || trashResult?.trashDir || trashResult?.trashPath || "Trash",
+          ...(trashResult?.trashKind ? { trashKind: trashResult.trashKind } : {}),
+          ...(undoRevisionId ? { undoRevisionId } : {}),
+        };
+        if (operationId) {
+          deletionOps.set(operationId, { state: "done", spaceId: space.id, relPath, result, updatedAt: now() });
+        }
+        return result;
+      } catch (err) {
+        if (operationId) deletionOps.delete(operationId);
+        throw err;
+      }
+    });
+  }
+
+  function deletePreview(space, rawPath, { expectedKind } = {}) {
+    const relPath = normalizeRelPath(rawPath, { forWrite: false });
+    const { spaceDir } = resolveSpaceDir(space, { requireWritable: true });
+    const { fullPath, stat: st } = resolveTargetPath(spaceDir, relPath, { mustExist: true, allowDirectory: true });
+    if (expectedKind !== undefined) {
+      check(expectedKind === "folder" || expectedKind === "file", 400, "Invalid item kind.");
+      check(expectedKind === "folder" ? st.isDirectory() : st.isFile(), 409, "Item type changed on disk.");
+    }
+    const isDir = st.isDirectory();
+    check(isDir || st.isFile(), 404, "File not found.");
+    const tree = walkTargetTree(relPath, fullPath, st);
+    const confirmToken = issueConfirmToken(space.id, relPath, isDir ? "folder" : "file", tree);
+    return {
+      path: relPath,
+      computer: computerInfo(),
+      summary: tree.summary,
+      confirmToken,
+    };
+  }
+
+  async function deletePermanently(space, rawPath, { confirmToken, operationId = null } = {}) {
+    const relPath = normalizeRelPath(rawPath, { forWrite: false });
+    return withPathLock(space.id, relPath, async () => {
+      pruneDeleteState();
+      if (operationId) {
+        const existingOp = deletionOps.get(operationId);
+        if (existingOp && existingOp.spaceId === space.id && existingOp.relPath === relPath && existingOp.state === "done") {
+          return existingOp.result;
+        }
+        deletionOps.set(operationId, { state: "running", spaceId: space.id, relPath, result: null, updatedAt: now() });
+      }
+      try {
+        const { spaceDir } = resolveSpaceDir(space, { requireWritable: true });
+        const { fullPath, stat: st } = resolveTargetPath(spaceDir, relPath, { mustExist: true, allowDirectory: true });
+        const isDir = st.isDirectory();
+        check(isDir || st.isFile(), 404, "File not found.");
+        const liveTree = walkTargetTree(relPath, fullPath, st);
+        const confirmed = typeof confirmToken === "string" ? deleteConfirmTokens.get(confirmToken) : null;
+        if (!confirmed || confirmed.spaceId !== space.id || confirmed.relPath !== relPath || confirmed.kind !== (isDir ? "folder" : "file")) {
+          const freshToken = issueConfirmToken(space.id, relPath, isDir ? "folder" : "file", liveTree);
+          const result = {
+            outcome: "changed",
+            path: relPath,
+            added: capPaths([]),
+            modified: capPaths([]),
+            removed: capPaths([]),
+            summary: liveTree.summary,
+            confirmToken: freshToken,
+          };
+          if (operationId) deletionOps.delete(operationId);
+          return result;
+        }
+
+        const diff = diffManifests(confirmed.entries, liveTree.entries, relPath);
+        if (diff.added.count > 0 || diff.modified.count > 0) {
+          deleteConfirmTokens.delete(confirmToken);
+          const freshToken = issueConfirmToken(space.id, relPath, isDir ? "folder" : "file", liveTree);
+          const result = {
+            outcome: "changed",
+            path: relPath,
+            added: diff.added,
+            modified: diff.modified,
+            removed: diff.removed,
+            summary: liveTree.summary,
+            confirmToken: freshToken,
+          };
+          if (operationId) deletionOps.delete(operationId);
+          return result;
+        }
+
+        const timestamp = new Date(now()).toISOString();
+        if (!isDir) {
+          const currentSt = fs.lstatSync(fullPath, { bigint: true });
+          const expectedEntry = liveTree.entries.get(relPath);
+          if (!currentSt.isFile() || String(currentSt.ino) !== expectedEntry.ino || Number(currentSt.size) !== expectedEntry.size || String(currentSt.mtimeNs) !== expectedEntry.mtimeNs) {
+            deleteConfirmTokens.delete(confirmToken);
+            const againTree = walkTargetTree(relPath, fullPath, currentSt);
+            const freshToken = issueConfirmToken(space.id, relPath, "file", againTree);
+            const result = {
+              outcome: "changed",
+              path: relPath,
+              added: capPaths([]),
+              modified: capPaths([relPath]),
+              removed: capPaths([]),
+              summary: againTree.summary,
+              confirmToken: freshToken,
+            };
+            if (operationId) deletionOps.delete(operationId);
+            return result;
+          }
+          const snapshots = collectTextSnapshotsForDelete(space, relPath, fullPath, currentSt);
+          fs.unlinkSync(fullPath);
+          const undoRevisionId = commitDeletedTextSnapshots(space.id, snapshots, timestamp);
+          markDeletedInIndex(space.id, relPath, false, timestamp);
+          deleteConfirmTokens.delete(confirmToken);
+          const result = {
+            outcome: "deleted",
+            path: relPath,
+            ...(undoRevisionId ? { undoRevisionId } : {}),
+          };
+          if (operationId) {
+            deletionOps.set(operationId, { state: "done", spaceId: space.id, relPath, result, updatedAt: now() });
+          }
+          return result;
+        }
+
+        // Folder: bottom-up verified unlink + rmdir so any concurrent new/modified file survives.
+        const filesToDelete = [];
+        const dirsToDelete = [];
+        for (const [p, entry] of liveTree.entries) {
+          if (entry.kind === "directory") dirsToDelete.push([p, entry]);
+          else filesToDelete.push([p, entry]);
+        }
+        const deletedFiles = [];
+        for (const [p, entry] of filesToDelete) {
+          let curSt;
+          try { curSt = fs.lstatSync(entry.fullPath, { bigint: true }); }
+          catch (err) {
+            if (err?.code === "ENOENT") { deletedFiles.push(p); continue; }
+            continue;
+          }
+          if (!entry.ignored) {
+            if (String(curSt.ino) !== entry.ino || Number(curSt.size) !== entry.size || String(curSt.mtimeNs) !== entry.mtimeNs) {
+              continue;
+            }
+          }
+          const snaps = (!entry.ignored && curSt.isFile()) ? collectTextSnapshotsForDelete(space, p, entry.fullPath, curSt) : [];
+          try {
+            fs.unlinkSync(entry.fullPath);
+            if (snaps.length) commitDeletedTextSnapshots(space.id, snaps, timestamp);
+            deletedFiles.push(p);
+          } catch { /* leave intact if busy/denied */ }
+        }
+        dirsToDelete.sort((a, b) => b[0].split("/").length - a[0].split("/").length);
+        for (const [, entry] of dirsToDelete) {
+          try { fs.rmdirSync(entry.fullPath); } catch { /* leave non-empty dirs intact */ }
+        }
+
+        for (const p of deletedFiles) {
+          markDeletedInIndex(space.id, p, false, timestamp);
+        }
+        deleteConfirmTokens.delete(confirmToken);
+        if (fs.existsSync(fullPath)) {
+          let remaining = 0;
+          try {
+            const remSt = fs.lstatSync(fullPath, { bigint: true });
+            remaining = walkTargetTree(relPath, fullPath, remSt).summary.files;
+          } catch { remaining = 0; }
+          const result = { outcome: "partial", path: relPath, remaining };
+          if (operationId) {
+            deletionOps.set(operationId, { state: "done", spaceId: space.id, relPath, result, updatedAt: now() });
+          }
+          return result;
+        }
+        markDeletedInIndex(space.id, relPath, true, timestamp);
+        const result = { outcome: "deleted", path: relPath };
+        if (operationId) {
+          deletionOps.set(operationId, { state: "done", spaceId: space.id, relPath, result, updatedAt: now() });
+        }
+        return result;
+      } catch (err) {
+        if (operationId) deletionOps.delete(operationId);
+        throw err;
+      }
+    });
+  }
+
+  function deletionStatus(space, { operationId = null, path: rawPath } = {}) {
+    pruneDeleteState();
+    const relPath = normalizeRelPath(rawPath, { forWrite: false });
+    const { spaceDir } = resolveSpaceDir(space, { requireWritable: false });
+    let exists = false;
+    try {
+      resolveTargetPath(spaceDir, relPath, { mustExist: true, allowDirectory: true });
+      exists = true;
+    } catch (err) {
+      if (err?.status !== 404) throw err;
+    }
+    if (operationId) {
+      const op = deletionOps.get(operationId);
+      if (op && op.spaceId === space.id && op.relPath === relPath) {
+        return {
+          state: op.state,
+          exists,
+          ...(op.result ? { result: op.result } : {}),
+        };
+      }
+    }
+    return {
+      state: exists ? "not-done" : "unknown",
+      exists,
+    };
+  }
+
+  function listDeletedTexts(space, { cursor = null, limit = 100 } = {}) {
+    const capped = Math.max(1, Math.min(200, Number(limit) || 100));
+    const cursorSeq = cursor !== null && cursor !== undefined ? Number(cursor) : null;
+    const rows = cursorSeq !== null && Number.isSafeInteger(cursorSeq)
+      ? sql.all`SELECT seq, relPath, revisionId, createdAt, size, mime FROM lib_space_undo
+          WHERE spaceId=${space.id} AND deleted=1 AND seq < ${cursorSeq} ORDER BY seq DESC LIMIT ${capped + 1}`
+      : sql.all`SELECT seq, relPath, revisionId, createdAt, size, mime FROM lib_space_undo
+          WHERE spaceId=${space.id} AND deleted=1 ORDER BY seq DESC LIMIT ${capped + 1}`;
+    const hasMore = rows.length > capped;
+    const page = hasMore ? rows.slice(0, capped) : rows;
+    return {
+      rows: page.map(row => ({
+        path: row.relPath,
+        revisionId: row.revisionId,
+        deletedAt: row.createdAt,
+        size: row.size,
+        mime: row.mime,
+      })),
+      next: hasMore ? page[page.length - 1].seq : null,
+      computer: computerInfo(),
+    };
+  }
+
+  function suggestFreeName(parentDir, fileName) {
+    const ext = extname(fileName);
+    const stem = ext ? fileName.slice(0, -ext.length) : fileName;
+    let existing = new Set();
+    try {
+      existing = new Set(fs.readdirSync(parentDir).map(n => n.normalize("NFC").toLowerCase()));
+    } catch { /* parent doesn't exist yet */ }
+    for (let i = 2; i <= 1000; i++) {
+      const candidate = `${stem}-${i}${ext}`;
+      if (!existing.has(candidate.normalize("NFC").toLowerCase())) return candidate;
+    }
+    return `${stem}-${randomBytes(2).toString("hex")}${ext}`;
+  }
+
   function remove(space, rawPath, { baseRevisionId, expectedKind, recursive = false } = {}) {
     const relPath = normalizeRelPath(rawPath, { forWrite: false });
     const { spaceDir } = resolveSpaceDir(space, { requireWritable: true });
@@ -2047,20 +2551,15 @@ export function createSpaceFiles(db, options = {}) {
     if (st.isDirectory()) {
       const children = fs.readdirSync(fullPath).filter(name => !isIgnoredName(name));
       check(recursive || children.length === 0, 409, "Directory is not empty.");
+      const snapshots = collectTextSnapshotsForDelete(space, relPath, fullPath, st);
       fs.rmSync(fullPath, { recursive: true, force: false });
-      const prefix = `${relPath}/`;
-      for (const row of sql.all`SELECT relPath, itemId FROM lib_space_files WHERE spaceId=${space.id} AND deleted=0`) {
-        if (row.relPath === relPath || row.relPath.startsWith(prefix)) {
-          sql.run`UPDATE lib_space_files SET deleted=1, words='', updatedAt=${timestamp}, changeSeq=${bumpSeq()}
-            WHERE spaceId=${space.id} AND relPath=${row.relPath}`;
-          invalidateVectors(row.itemId);
-        }
-      }
+      commitDeletedTextSnapshots(space.id, snapshots, timestamp);
+      markDeletedInIndex(space.id, relPath, true, timestamp);
       return { path: relPath, removed: true };
     }
     check(st.isFile(), 404, "File not found.");
     const existing = sql.get`SELECT itemId, revisionId, sha256 FROM lib_space_files WHERE spaceId=${space.id} AND relPath=${relPath}`;
-    const undoRevisionId = preserveDiskText(space, relPath, fullPath, st, existing, existing?.itemId ?? randomUUID());
+    const undoRevisionId = preserveDiskText(space, relPath, fullPath, st, existing, existing?.itemId ?? randomUUID(), { forDelete: true });
     fs.unlinkSync(fullPath);
     if (existing) {
       sql.run`UPDATE lib_space_files SET deleted=1, words='', updatedAt=${timestamp}, changeSeq=${bumpSeq()}
@@ -2070,19 +2569,71 @@ export function createSpaceFiles(db, options = {}) {
     return { path: relPath, removed: true, undoRevisionId };
   }
 
-  function restoreUndoSync(space, rawPath, revisionId, { baseRevisionId = null } = {}) {
-    const relPath = normalizeRelPath(rawPath, { forWrite: true });
-    const snapshot = readUndoByRevision(space.id, revisionId, relPath);
+  function restoreUndoSync(space, rawPath, revisionId, { baseRevisionId = null, toPath = undefined } = {}) {
+    const origRelPath = normalizeRelPath(rawPath, { forWrite: false });
+    const snapshot = readUndoByRevision(space.id, revisionId, origRelPath);
     check(snapshot, 404, "Undo version not found.");
+    if (toPath !== undefined) {
+      const destRelPath = normalizeRelPath(toPath, { forWrite: true });
+      const { spaceDir } = resolveSpaceDir(space, { requireWritable: true });
+      const { fullPath, stat: existingStat } = resolveTargetPath(spaceDir, destRelPath, { mustExist: false, allowDirectory: true });
+      const parentDir = dirname(fullPath);
+      const fileName = basename(destRelPath);
+      let collided = Boolean(existingStat);
+      if (!collided && fs.existsSync(parentDir)) {
+        const key = fileName.normalize("NFC").toLowerCase();
+        for (const name of fs.readdirSync(parentDir)) {
+          if (name.normalize("NFC").toLowerCase() === key) { collided = true; break; }
+        }
+      }
+      if (collided) {
+        return {
+          outcome: "exists",
+          path: destRelPath,
+          suggestedName: suggestFreeName(parentDir, fileName),
+        };
+      }
+      const written = writeSync(space, destRelPath, {
+        bytes: snapshot.bytes,
+        baseRevisionId: null,
+        preserveItemId: destRelPath === origRelPath ? snapshot.itemId : null,
+      });
+      return { outcome: "restored", ...written };
+    }
+    const relPath = normalizeRelPath(rawPath, { forWrite: true });
     return writeSync(space, relPath, { bytes: snapshot.bytes, baseRevisionId, preserveItemId: snapshot.itemId });
   }
 
-  async function restoreUndo(space, rawPath, revisionId, { baseRevisionId = null } = {}) {
-    const relPath = normalizeRelPath(rawPath, { forWrite: true });
-    return withPathLock(space.id, relPath, () => restoreUndoSync(space, relPath, revisionId, { baseRevisionId }));
+  async function restoreUndo(space, rawPath, revisionId, { baseRevisionId = null, toPath = undefined } = {}) {
+    const lockPath = normalizeRelPath(toPath !== undefined ? toPath : rawPath, { forWrite: true });
+    return withPathLock(space.id, lockPath, () => restoreUndoSync(space, rawPath, revisionId, { baseRevisionId, toPath }));
   }
 
-  function cleanupSpaceBlobs(spaceId) {
+  function countRetainedVersions(spaceId) {
+    const undoCount = sql.get`SELECT count(*) AS n FROM lib_space_undo WHERE spaceId=${spaceId}`?.n ?? 0;
+    const archiveCount = sql.get`SELECT count(*) AS n FROM lib_space_archive WHERE spaceId=${spaceId}`?.n ?? 0;
+    return Number(undoCount) + Number(archiveCount);
+  }
+
+  function spaceStats(space) {
+    const { spaceDir } = resolveSpaceDir(space, { requireWritable: false });
+    let fileCount = 0;
+    try {
+      for (const name of fs.readdirSync(spaceDir)) {
+        if (!isIgnoredName(name)) fileCount++;
+      }
+    } catch (err) {
+      if (err?.code !== "ENOENT") throw err;
+    }
+    return {
+      fileCount,
+      versions: countRetainedVersions(space.id),
+      computer: computerInfo(),
+      folder: spaceDir,
+    };
+  }
+
+  function cleanupSpaceBlobs(spaceId, { deleteRows = false } = {}) {
     if (undoDir) {
       for (const row of sql.all`SELECT blobFile FROM lib_space_undo WHERE spaceId=${spaceId}`) {
         fs.rmSync(join(undoDir, row.blobFile), { force: true });
@@ -2092,6 +2643,11 @@ export function createSpaceFiles(db, options = {}) {
       for (const row of sql.all`SELECT blobFile FROM lib_space_archive WHERE spaceId=${spaceId}`) {
         fs.rmSync(join(archiveDir, row.blobFile), { force: true });
       }
+    }
+    if (deleteRows) {
+      sql.run`DELETE FROM lib_space_undo WHERE spaceId=${spaceId}`;
+      sql.run`DELETE FROM lib_space_archive WHERE spaceId=${spaceId}`;
+      sql.run`DELETE FROM lib_space_files WHERE spaceId=${spaceId}`;
     }
   }
 
@@ -2870,6 +3426,14 @@ export function createSpaceFiles(db, options = {}) {
     move,
     moveAcrossSpaces,
     remove,
+    trash,
+    deletePreview,
+    deletePermanently,
+    deletionStatus,
+    listDeletedTexts,
+    countRetainedVersions,
+    spaceStats,
+    computerInfo,
     listUndo,
     readUndo,
     readUndoByRevision,

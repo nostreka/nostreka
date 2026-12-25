@@ -130,6 +130,8 @@ Before replacing an image, check `nostreka-ai maintenance status` and acquire `n
 
 ## 3. Releasing the browser
 
+Public browser releases on the `nostreka` channel run on a daily nightly cadence when browser changes have landed on `main` since the previous `v0.*` tag, and can also be run on demand whenever an off-schedule public release is needed.
+
 From a clean checkout of the `main` commit to release, run:
 
 ```bash
@@ -169,6 +171,10 @@ or Firefox version compiles everything once.
 Run the whole Zen browser suite daily with `./release.sh --test` instead of during a release. It uses
 the Linux build machine and publishes nothing. Check a rejected signature by hand after changing the updater, its certificate or
 `updates/sign-release.py`: a MAR signed with an unrelated key must fail with error 19.
+
+### Fast update channels (`dev` / custom)
+
+For everyday testing without full release ceremony or Apple notarization, publish browser builds to a dedicated channel (for example `dev`) with `./updates/publish-channel.sh`. Each custom channel builds incrementally in its own `~/.cache/nostreka-<channel>-release` directory (never contending with `./release.sh`), reuses `nostreka-client` when client inputs have not changed, updates browsers purely by `MOZ_BUILD_DATE` without bumping versions or creating tags, and serves signed MAR archives from any HTTPS directory. See [updates/README.md](updates/README.md#custom-and-fast-update-channels) for setup, signing options, and one-time machine bootstrap.
 
 ### Set up the build machines
 

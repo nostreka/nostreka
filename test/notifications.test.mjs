@@ -1028,7 +1028,7 @@ test("a subagent's page request stays announced while a question for its parent 
   assert.equal(client.reads, reads);
 });
 
-test("computers show the same words, and a hidden Space shows neither the site nor the step", async t => {
+test("computers show the same words, and only a system notification hides the site and the step of a hidden Space", async t => {
   const controller = new AbortController();
   t.after(() => controller.abort());
   const old = new Date(Date.now() - 3_600_000).toISOString();
@@ -1048,14 +1048,15 @@ test("computers show the same words, and a hidden Space shows neither the site n
     spaces: [{ id: "s", name: "S", visibleToOthers }] }, true).threads;
   const [open] = listed(true), [hidden] = listed(false);
   assert.deepEqual(open.notices[0].page, notice.page);
-  assert.equal(hidden.title, undefined);
-  assert.equal(hidden.notices[0].body, "Waiting for your answer.");
-  assert.doesNotMatch(JSON.stringify(hidden), /shop|field|Fill/);
-  const activity = rows => spaceActivity("s", [{ id: "s", visibleToOthers: rows !== hidden }], [rows]).threads[0];
-  assert.deepEqual(activity(open).page, notice.page);
-  assert.equal(activity(hidden).page, undefined);
-  // Even a private row can say whether its request still waits.
-  assert.deepEqual([activity(open).requestId, activity(hidden).requestId], ["r1", "r1"]);
+  // The owner's list says what a thread of a hidden Space waits for. What feeds a system notification does not.
+  assert.deepEqual([hidden.title, hidden.page], ["Secret thread", notice.page]);
+  assert.deepEqual([hidden.notices[0].title, hidden.notices[0].body], ["Nostreka", "Waiting for your answer."]);
+  assert.doesNotMatch(JSON.stringify(hidden.notices), /Secret|shop|field|Fill/);
+  const activity = row => spaceActivity("s", [{ id: "s", visibleToOthers: row !== hidden }], [row]).threads[0];
+  for (const row of [open, hidden]) {
+    const { title, page, requestId } = activity(row);
+    assert.deepEqual([title, page, requestId], ["Secret thread", notice.page, "r1"]);
+  }
 });
 
 test("Tet's card for a page request names the site only where its Space is visible", () => {

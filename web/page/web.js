@@ -1204,13 +1204,12 @@ function appendThreads(list, rows, { grouped = false, inlineSpace = false, space
       const { environmentId, threadId, originRef, spaceId } = row;
       const space = spaceOfRow ? spaceOfRow.get(row) ?? row.space : row.space;
       if (row.action) {
-        const link = button(row.title || t("Open thread", "Otwórz wątek"), () =>
+        const link = button("", () =>
           open(row.tet ? { mode: "tet", focusId: "integration/" + row.action.id } :
             { environmentId, threadId, spaceId, parentThreadId: row.parentThreadId }), "accent");
-        if (!environmentId && !row.tet) {
-          link.disabled = true;
-          link.textContent = t("Thread unavailable", "Wątek niedostępny");
-        }
+        link.disabled = !environmentId && !row.tet;
+        link.append(el("span", "truncate grow", link.disabled ? t("Thread unavailable", "Wątek niedostępny") :
+          row.title || t("Open thread", "Otwórz wątek"), space && el("small", "truncate", space.name)));
         list.append(waitingAction(row.action, link, el, t, async params => {
           const { value } = await post("call", { id: view.id, method: "resolveIntegrationAction", params }, view.controller.signal);
           return value;
@@ -1231,18 +1230,6 @@ function appendThreads(list, rows, { grouped = false, inlineSpace = false, space
         row.outcome === "failed" ? t("Failed", "Nieudane") :
         row.outcome === "limit" ? t("Limit reached", "Limit osiągnięty") :
         row.background ? t("In the background", "W tle") : t("Finished", "Zakończone");
-      if (space?.visibleToOthers === false) {
-        b.append(el("span", "truncate", status));
-        b.title = row.integration ? t("Open integrations", "Otwórz integracje") : t("Open private thread", "Otwórz prywatny wątek");
-        const line = el("div", "row private-thread", b);
-        const target = threadId || row.liveThreadId;
-        if ((row.stoppable ?? row.running) && target && host?.ready && !space.archived) {
-          line.append(button(t("Stop", "Zatrzymaj"), () => post("call", { id: view.id, method: "stopListedThread",
-            params: { environmentId, threadId: target, spaceId } }, view.controller.signal)));
-        }
-        list.append(line);
-        continue;
-      }
       const title = el("span", "truncate grow", row.title || t("Untitled", "Bez tytułu"));
       b.title = title.textContent + (space ? " · " + space.name : "") + (row.date ? " · " + new Date(row.timestamp).toLocaleString(locale) : "");
       const source = row.tet && space ? "Tet" : row.issue ? "Kata" : row.integration ? t("Sign in required", "Wymagane logowanie") : originRef?.source === "backup" ? "Nostreka" : originRef ? "ChatGPT" : nav.environments.length > 1 && host?.name;
@@ -1264,7 +1251,7 @@ function appendThreads(list, rows, { grouped = false, inlineSpace = false, space
       else if (row.outcome) b.append(el("span", "outcome " + row.outcome, icon(row.outcome)));
       else if (row.background) b.append(el("span", "clock", icon("background"), row.unread && el("span", "dot")));
       else if (row.date && !inlineSpace) b.append(el("time", "", age(row.timestamp)));
-      if (inlineSpace && space && space.visibleToOthers !== false) b.append(el("span", "space-name", space.name));
+      if (inlineSpace && space) b.append(el("span", "space-name", space.name));
       const info = [(row.waiting || row.running || row.background || row.outcome) && status,
         row.background && space?.open && row.backgroundDescription,
         row.background && !!row.lastRunEnded && t("Last run ended ", "Ostatni przebieg zakończony ") +
@@ -1362,15 +1349,13 @@ function showSearch(query) {
   const shown = new Set();
   const untitled = t("Untitled", "Bez tytułu");
   const terms = searchTerms(query);
-  const seesOthers = nav.spaces.find(s => s.id === spaceId)?.seesOthers !== false;
   for (const row of nav.threads) {
     const key = resultKey(row.originRef || row);
     if (rows.has(key)) continue;
     rows.set(key, row);
     const live = row.liveThreadId || (row.originRef && row.threadId);
     if (live) rows.set(resultKey({ environmentId: row.environmentId, threadId: live }), row);
-    if (included(row) && (row.spaceId === spaceId || seesOthers) &&
-        row.space?.visibleToOthers !== false && terms.every(term => row.searchTitle.includes(term))) {
+    if (included(row) && terms.every(term => row.searchTitle.includes(term))) {
       titles.push(row);
       shown.add(row);
     }
@@ -1420,7 +1405,7 @@ function showSearch(query) {
   // A repeat with `wait` also reaches computers that were asleep, and replaces the first results.
   async function messages(wait = false) {
     try {
-      const { value } = await post("search", { id, spaceId, query, wait }, signal);
+      const { value } = await post("search", { id, query, wait }, signal);
       if (signal.aborted) return;
       const seen = new Set();
       found.replaceChildren();
@@ -1428,10 +1413,10 @@ function showSearch(query) {
         const key = resultKey(hit.ref);
         if (seen.has(key)) continue;
         const row = rows.get(resultKey({ ...hit.ref, messageId: undefined }));
-        if ((!row && !hit.contact) || row?.space?.visibleToOthers === false || !included(row ?? { spaceId })) continue;
+        if ((!row && !hit.contact) || !included(row ?? { spaceId })) continue;
         seen.add(key);
         shown.add(row);
-        const b = result(hit.ref, hit.title, () => resolve(hit), row, hit.contact);
+        const b = result(hit.ref, hit.title, () => resolve(hit, row), row, hit.contact);
         b.append(excerpt(hit.text, query));
         found.append(b);
       }
@@ -1458,26 +1443,27 @@ function showSearch(query) {
     try {
       await pause(500);
       if (signal.aborted) return;
-      const { value } = await post("search", { id, spaceId, query, similar: true }, signal);
+      const { value } = await post("search", { id, query, similar: true }, signal);
       await first;
       if (signal.aborted) return;
       const group = el("div", "", el("h3", "", t("Similar in meaning", "Podobne tematycznie")));
       for (const ref of value.refs ?? []) {
         const row = rows.get(resultKey({ ...ref, messageId: undefined }));
-        if (!row || row.hiddenHelper || shown.has(row) || row.space?.visibleToOthers === false || !included(row)) continue;
+        if (!row || row.hiddenHelper || shown.has(row) || !included(row)) continue;
         shown.add(row);
-        group.append(result(ref, row.title || untitled, () => resolve({ ref }), row));
+        group.append(result(ref, row.title || untitled, () => resolve({ ref }, row), row));
         if (group.childElementCount > 5) break;
       }
       if (group.childElementCount > 1) list.append(group);
     } catch { /* Tet is offline, older or still indexing. */ }
   }
   let selected;
-  async function resolve(hit) {
+  // A message opens from its own Space. The one of the open conversation may not see it.
+  async function resolve(hit, row) {
     selected = hit;
     const choice = generation;
     try {
-      const { value } = await post("resolve", { id, ref: hit.ref, spaceId, contact: !!hit.contact }, signal);
+      const { value } = await post("resolve", { id, ref: hit.ref, spaceId: !hit.contact && row?.spaceId || spaceId, contact: !!hit.contact }, signal);
       if (!signal.aborted && selected === hit && choice === generation) return openReference(value, signal);
     } catch {
       if (!signal.aborted && selected === hit && choice === generation) {

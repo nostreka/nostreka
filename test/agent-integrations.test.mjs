@@ -167,7 +167,7 @@ test("a turn without the owner bridge environment is refused integrations and ke
 // Catches a thread that loses the person's integrations when it leaves Personal, or keeps them in a Space that must
 // not see Personal.
 test("a thread in another Space keeps the integrations connected in Personal while its Space sees Personal", { timeout: 20000 }, async t => {
-  const { home, descriptor, connect } = await setup(t);
+  const { home, fake, descriptor, connect } = await setup(t);
   const space = await home.call("createSpace", "personal", { name: "Infrastructure" }, t.signal, true);
   home.db.prepare("INSERT INTO lib_threads(key,spaceId) VALUES (?,?)")
     .run(JSON.stringify({ source: "seszat", environmentId: "paired-env", threadId: "thread-owner" }), space.id);
@@ -176,13 +176,28 @@ test("a thread in another Space keeps the integrations connected in Personal whi
   assert.deepEqual(await names(), ["forecast", "open_gate"]);
   const forecast = { integration: "house", tool: "forecast", args: { city: "Jasionna" } };
   assert.equal(parsed(await call("call_integration", forecast)).sky, "clear");
-  // What it does there belongs to the thread's own Space, so a hidden one does not show through Personal.
+  // What it does there belongs to the thread's own Space. The owner's list names it although Personal cannot see it, and
+  // only the owner's: any other reader learns that something waits.
   await home.call("editSpace", "personal", { id: space.id, visibleToOthers: false }, t.signal, true);
   const { actionId } = parsed(await call("call_integration", { integration: "house", tool: "open_gate", args: { gate: "front" } }));
-  const action = async from => (await home.call("catalog", from, {}, t.signal, true)).integrationActions.find(row => row.id === actionId);
-  assert.deepEqual([(await action("personal")).spaceId, (await action("personal")).summary], [space.id, undefined]);
-  assert.match((await action(space.id)).summary, /front/);
+  const action = async (from, owner = true) => (await home.call("catalog", from, {}, t.signal, owner)).integrationActions.find(row => row.id === actionId);
+  assert.deepEqual([(await action("personal", false)).spaceId, (await action("personal", false)).summary], [space.id, undefined]);
+  for (const from of ["personal", space.id]) {
+    const { summary, args, origin } = await action(from);
+    assert.match(summary, /front/);
+    assert.deepEqual([args, origin.threadId], [{ gate: "front" }, "thread-owner"]);
+  }
+  // The owner answers from Personal without showing the Space to it. Two devices at once open the gate once.
+  const approve = (id, owner = true) => home.call("resolveIntegrationAction", "personal", { id, approve: true }, t.signal, owner);
+  await assert.rejects(approve(actionId, false), { status: 403 });
+  await Promise.all([approve(actionId), approve(actionId)]);
+  assert.equal((await approve(actionId)).status, "done");
+  assert.deepEqual([fake.gates, (await action("personal")).status, home.getSpace(space.id).visibleToOthers], [["front"], "done", false]);
+  // The Space loses the integration while the next request is on screen.
+  const late = parsed(await call("call_integration", { integration: "house", tool: "open_gate", args: { gate: "back" } }));
   await home.call("editSpace", "personal", { id: space.id, seesOthers: false }, t.signal, true);
+  await assert.rejects(approve(late.actionId));
+  assert.deepEqual(fake.gates, ["front"]);
   assert.deepEqual(await names(), []);
   assert.equal((await call("call_integration", forecast)).isError, true);
 });

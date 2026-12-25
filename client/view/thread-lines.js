@@ -37,7 +37,7 @@ export function threadLines(read, changed, hidden) {
   return {
     get: entryOf,
     sync(next) {
-      rows = next.filter(row => !row.hidden);
+      rows = next;
       const listed = new Set(rows.map(threadKey));
       for (const key of known.keys()) if (!listed.has(key)) known.delete(key);
       for (const row of rows) {

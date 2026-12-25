@@ -17,7 +17,7 @@ import { createConversations, memoryContext } from "./conversations.mjs";
 import { watchRepositories } from "../connect/thread-repositories.mjs";
 import { parallel } from "../shared/parallel.mjs";
 import { isOpen } from "../shared/spaces.mjs";
-import { createLibrary, documentType, MAX_DESCRIPTION, projectDocument, sees } from "./library.mjs";
+import { createLibrary, documentType, MAX_DESCRIPTION, OWNER, projectDocument, sees } from "./library.mjs";
 import { listed, listThreads, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
 import { createEmbeddings } from "./embeddings.mjs";
 import { createMemory } from "./memory.mjs";
@@ -1174,7 +1174,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         }
         assistant.background.labelHelpers(assignments, visibleMatter);
         caretaker?.hide(assignments);
-        const history = lib.threads(s);
+        const history = lib.threads(ownerRequest ? OWNER : s);
         const files = lib.items(s).map(({ id, spaceId, name, createdAt, kind, revisionId }) =>
           ({ id, spaceId, name, createdAt, kind, revisionId }));
         const contact = conversation.contact();
@@ -1189,9 +1189,14 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         const memoryRevisions = ownerRequest
           ? Object.fromEntries(spaces.map(row => [row.id, assistant.memoryRevision(row.id)]))
           : undefined;
+        // The owner's own lists name what waits in every Space that still exists.
+        const named = id => {
+          const source = spaces.find(row => row.id === id);
+          return !!source && (ownerRequest || source.visibleToOthers);
+        };
         const waitingJobs = assistant.background.waitingJobs();
         for (const job of waitingJobs) {
-          if (spaces.find(space => space.id === job.spaceId)?.visibleToOthers) continue;
+          if (named(job.spaceId)) continue;
           delete job.title;
           delete job.page;
           delete job.requestId;
@@ -1200,10 +1205,10 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         for (const task of assistant.taskReviews?.waiting() ?? []) {
           if (!waiting.some(row => row.spaceId === task.spaceId && row.ref === task.ref)) waiting.push(task);
         }
-        const projectTask = ({ spaceId, title, ref, threadIds, closed, accept }) => {
+        const projectTask = shown => ({ spaceId, title, ref, threadIds, closed, accept }) => {
           const project = spaces.find(row => row.id === spaceId && row.kataProject && !row.archived);
           if (!project) return [];
-          return [{ spaceId, issue: ref, title: project.visibleToOthers ? title : undefined, ...(threadIds && { threadIds }),
+          return [{ spaceId, issue: ref, title: shown(spaceId) ? title : undefined, ...(threadIds && { threadIds }),
             ...(closed && { closed }), ...(accept && { accept }) }];
         };
         return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, spaces, handoffs, assignments, history, files,
@@ -1211,12 +1216,13 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           canManageStorage: ownerRequest, guidanceSync: ownerRequest && work.syncOptions()
             ? { ...work.syncOptions(), synced: assistant.hostSyncs() } : undefined,
           routingHostVersion: ownerRequest ? work.routingHostVersion : undefined,
-          waitingJobs, taskLinks: links?.flatMap(projectTask), decisions: waiting.flatMap(projectTask),
+          waitingJobs, taskLinks: links?.flatMap(projectTask(id => spaces.find(row => row.id === id).visibleToOthers)),
+          decisions: waiting.flatMap(projectTask(named)),
           // Tells a client that taskBoard, changeTasks and answerTask are here, without reading a whole board to find out.
           taskBoard: !!assistant.kata,
           caretaker: !!caretaker,
-          decisionsPartial: decisions?.partial, integrationActions: assistant.integrationActions(visibleMatter),
-          integrationSignIns: ownerRequest ? assistant.integrationSignIns(visibleMatter) : undefined,
+          decisionsPartial: decisions?.partial, integrationActions: assistant.integrationActions(ownerRequest ? named : visibleMatter),
+          integrationSignIns: ownerRequest ? assistant.integrationSignIns(named) : undefined,
           contact, contactLastMessageAt, contactWaiting,
           notices: p.notices === true ? notifier.notices() : undefined,
           contactPresence: { ...presence.value, job: assistant.background.workingTopic(visibleMatter) },
@@ -1264,9 +1270,10 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         catalog.requireAccess(s, ref);
         return { spaceId: lib.spaceOf(ref), ref, contact: ref.source === "tet" };
       }
-      case "search": return memory.search(s, p.query, { thread: p.thread, visibleThreads: p.visibleThreads,
+      // A search that the owner starts in the app covers every Space. Its results go to the list, never to a model.
+      case "search": return memory.search(ownerRequest && p.everywhere === true ? OWNER : s, p.query, { thread: p.thread, visibleThreads: p.visibleThreads,
         meaning: p.meaning === true, signal });
-      case "similarThreads": return { refs: await memory.similar(s, p.query, signal) };
+      case "similarThreads": return { refs: await memory.similar(ownerRequest && p.everywhere === true ? OWNER : s, p.query, signal) };
       case "askMemory": return memoryContext(await memory.ask(s, p.question, { thread: p.thread, visibleThreads: p.visibleThreads, signal }));
       case "library": return catalog.library(s);
       case "openFile": return catalog.file(s, p.ref);

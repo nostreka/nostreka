@@ -561,7 +561,6 @@ function tabSpaceId(tab, group = groupCatalog()) {
       return remembered?.account === catalog.account ? remembered.spaceId : undefined;
     }
     const resolved = resolveGroupSpace(placement || view.spaceId || "personal", group);
-    if (resolved?.visibleToOthers === false) return null;
     if (resolved) lastTabSpace.set(tab, { account: catalog.account, spaceId: resolved.id });
     return resolved?.id;
   }
@@ -591,7 +590,7 @@ function sidebarState(tab, view, owner, thread, item) {
   const placement = sidebarPlacement(view, owner);
   const space = catalog?.spaces.find(s => s.id === (placement || view.spaceId || "personal"));
   if (view.mode || view.attachmentId || !(view.threadId || view.parentThreadId)) {
-    return { space, hidden: !view.mode && (catalogPending || space?.visibleToOthers === false),
+    return { space, hidden: !view.mode && catalogPending,
       offline: !owner?.ready && !owner?.denied };
   }
   const routeId = owner ? owner.routeId : saved?.routeId;
@@ -602,13 +601,13 @@ function sidebarState(tab, view, owner, thread, item) {
   // A reconnect can beat Tet’s lookup. Mask until it arrives without losing
   // the previous placement if the host drops again before the refresh.
   const unlisted = catalog?.threadSpaces && placement === undefined;
-  const privateSpace = placement === null || (!unlisted && (space?.visibleToOthers === false || (placement && !space)));
-  const hidden = denied || catalogPending || unlisted || privateSpace || (!catalog && (bound || needsHome(view)));
+  const unverified = placement === null || (!unlisted && placement && !space);
+  const hidden = denied || catalogPending || unlisted || unverified || (!catalog && (bound || needsHome(view)));
   const live = owner?.ready && thread && (!view.threadTab || item);
   const offline = !owner?.ready && !denied && saved && !differentAccount && saved.home === catalog?.account &&
     (owner ? owner.routeId === saved.routeId : hostRoutes?.has(saved.routeId));
 
-  // Persist only confirmed public placement and layout, never a title. A
+  // Persist only confirmed placement and layout, never a title. A
   // restored label may arrive before the grant and the matching Tet home.
   if (live && !hidden) {
     if (!saved || saved.account !== view.account || saved.home !== catalog?.account ||
@@ -616,7 +615,7 @@ function sidebarState(tab, view, owner, thread, item) {
       view.lastPlacement = { account: view.account, home: catalog?.account, spaceId: placement, routeId: owner.routeId };
     }
     delete view.offlineLabel;
-  } else if (denied || (!catalogPending && (privateSpace || differentAccount || (catalog === null && bound)))) {
+  } else if (denied || (!catalogPending && (unverified || differentAccount || (catalog === null && bound)))) {
     delete view.lastPlacement;
     delete view.offlineLabel;
   } else if (view.threadTab?.kind !== "tasks" && view.lastPlacement && tab.label && !placeholderLabels.has(tab.label.trim())) {
@@ -731,7 +730,7 @@ function mark(tab) {
     ? resolveGroupSpace(space?.id || tabSpaceId(tab, group) || "personal", group)
     : null;
   let marker = content?.querySelector(".nostreka-space");
-  if (hidden || view.mode || !content || !groupSpace || groupSpace.visibleToOthers === false) {
+  if (hidden || view.mode || !content || !groupSpace) {
     marker?.remove();
     tab.removeAttribute("nostreka-space-name");
     tab.removeAttribute("nostreka-space-id");
@@ -1477,7 +1476,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     if (method === "startThread" && view.mode === "space") return startThread(win, tab, view, params.text);
     if (method === "peekThreads" && view.mode === "space") {
       const { environmentId, threadIds } = params;
-      const shown = new Set(activity(entry).threads.filter(row => row.environmentId === environmentId && !row.hidden).map(row => row.threadId));
+      const shown = new Set(activity(entry).threads.filter(row => row.environmentId === environmentId).map(row => row.threadId));
       return broker("peekThreads", { environmentId, threadIds: threadIds.filter(id => shown.has(id)) });
     }
     if (method === "openWaiting" && view.mode === "space") {
@@ -3208,11 +3207,10 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
         closedId: saved?.closedId,
         status: away(owner) ? "offline" : shownStatus(thread), unread: thread.unread,
         prAttention: thread.pullRequests?.some(pr => pr.attention),
-        stoppable: !away(owner) && !!(busy(thread) || thread.runningSubagentCount),
         background: thread.workState === "background" &&
           backgroundLabel(thread, !homes || listedSpace(spaceId)?.open, pl),
         async open(hit) {
-          if (hit?.source === "seszat") await broker("resolve", { ref: hit, spaceId: contactSpace });
+          if (hit?.source === "seszat") await broker("resolve", { ref: hit, spaceId });
           if (hostFor(owner.environmentId) !== owner || owner.denied || !owner.threads.has(thread.id)) return;
           if (hit && (spaceOf(ref) !== spaceId || isContactThread(owner, thread.id))) return;
           if (saved && !hit) return saved.open();
@@ -3302,7 +3300,7 @@ function visibleThread(owner, thread) {
   const space = catalog?.spaces.find(s => s.id === (placement || "personal"));
   return !catalogPending && (catalog || !(selectedHome || sync.tetRouteId || sync.hasHomePin)) &&
     placement !== null && (!catalog?.threadSpaces || placement !== undefined) &&
-    space?.visibleToOthers !== false && !space?.archived && (!placement || !!space);
+    !space?.archived && (!placement || !!space);
 }
 
 // A work host can identify the conversation but is never needed to see the page.
@@ -5105,7 +5103,6 @@ export function initWindow(win) {
       },
       sources: threadSources,
       selected: () => viewFor(win.gBrowser.selectedTab) || {},
-      stop: (ref, spaceId) => broker("stopListedThread", { ...ref, spaceId }),
       wake: () => broker("wakeHosts"),
       search: (spaceId, query, wait) => broker("searchConversations", { spaceId, query, wait }),
       similar: (spaceId, query) => broker("similarThreads", { spaceId, query }),
@@ -5308,7 +5305,7 @@ function localMatches(query, win) {
       const key = JSON.stringify([owner.environmentId, thread.id]);
       const hidden = catalog?.hiddenHelpers?.[key];
       if (hidden === undefined ? thread.createdBy === "system" : hidden && !text) continue;
-      if (hidden !== undefined && !catalog.spaces.some(s => s.id === catalog.threadSpaces[key] && s.visibleToOthers !== false)) continue;
+      if (hidden !== undefined && !listedSpace(catalog.threadSpaces[key])) continue;
       if (!thread.nested && thread.title.toLowerCase().includes(text) &&
           owner.environmentId + "/" + thread.id !== contactKey) {
         const group = threadGroup(thread, cutoff);

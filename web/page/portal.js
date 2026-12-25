@@ -249,13 +249,14 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
 
   // The host and the home can live on different computers. Ask each
   // current grant directly and discard replies from any replaced channel.
-  async function search({ query, spaceId, similar, wait }, signal) {
+  // The person searches every Space, whichever conversation is open.
+  async function search({ query, similar, wait }, signal) {
     const nav = navigation();
     if (similar) {
       const home = nav.home && grants("tet").find(h => h.route.host === nav.split);
       if (!home?.request) return { refs: [] };
       // An older home ignores `similar` and answers with word matches, which carry no refs.
-      const { value } = await limited(() => home.request("search", { query, spaceId, similar }, signal));
+      const { value } = await limited(() => home.request("search", { query, similar }, signal));
       return { refs: value.refs ?? [] };
     }
     const sources = [...grants("host"), ...(nav.home ? grants("tet") : [])];
@@ -263,8 +264,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const request = host.request;
       if (!request || !host.nav) throw offline();
       try {
-        const scope = host.route.service === "tet" ? { query, spaceId } : { query };
-        const { session, value } = await limited(() => request("search", scope, deadline));
+        const { session, value } = await limited(() => request("search", { query }, deadline));
         return { host, request, session, value };
       } catch (error) {
         if (error.status === 401 && host.request === request) revoke(host);
@@ -273,7 +273,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }, signal, 9000, wait ? 9000 : 1500);
     signal?.throwIfAborted();
     const current = navigation();
-    return searchResults(results, current, !!grants("tet").length, spaceId);
+    return searchResults(results, current, !!grants("tet").length);
   }
 
   const keepSpace = () => failure(503, t("Tet must be online to keep this thread in its Space.",
@@ -839,8 +839,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (action === "call" && ["resolveTask", "resolveIntegrationAction"].includes(body.method) && view?.host.route.service === "host") {
       const [home, other] = grants("tet");
       if (other || !home?.request || !home.nav?.homeId) throw offline();
-      const { id, approve, choice, uid, paused } = body.params;
-      const params = body.method === "resolveTask" ? { uid, ...(paused !== undefined && { paused }) } : { id, approve, ...(choice !== undefined && { choice }) };
+      const { id, approve, choice, always, uid, paused } = body.params;
+      const params = body.method === "resolveTask" ? { uid, ...(paused !== undefined && { paused }) } :
+        { id, approve, ...(choice !== undefined && { choice }), ...(always !== undefined && { always }) };
       const value = await callHome(home, view, "personal", body.method, params, signal);
       if (views.get(data.id) !== view) throw ended();
       return { value };
@@ -877,20 +878,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       }));
       return { value: results.flat() };
     }
-    if (action === "call" && body.method === "stopListedThread") {
-      const { environmentId, threadId, spaceId } = body.params;
-      const nav = navigation();
-      if (!view || !nav.spaces.some(s => s.id === spaceId && !s.archived && s.visibleToOthers === false) ||
-          !nav.threads.some(t => t.environmentId === environmentId && t.threadId === threadId && t.spaceId === spaceId && t.running)) throw ended();
-      const host = executor(environmentId);
-      await host.request("stopListedThread", { threadId }, signal);
-      readNavigation(host);
-      return {};
-    }
     if (action === "call" && body.method === "peekThreads") {
       const { environmentId, threadIds } = body.params;
       const { threads, spaces } = navigation();
-      const shown = new Set(spaces.filter(s => s.visibleToOthers !== false).map(s => s.id));
+      const shown = new Set(spaces.map(s => s.id));
       if (!view || !threadIds.every(id => threads.some(t => t.environmentId === environmentId && t.threadId === id && !t.unplaced && shown.has(t.spaceId)))) throw ended();
       return { value: await executor(environmentId).request("peekThreads", { threadIds }, signal) };
     }

@@ -326,7 +326,6 @@ async function command(method, args, transfer) {
       const { environmentId, ...params } = args;
       return scheduledTasks(online(pool.hosts, environmentId), params);
     }
-    case "stopListedThread": return app.stopListedThread(args);
     case "peekThreads": return app.peekThreads(args);
     case "wakeHosts": return updateRoutes.wakeHosts();
     case "searchConversations": return app.searchConversations(args, undefined, updateRoutes.searchHost);

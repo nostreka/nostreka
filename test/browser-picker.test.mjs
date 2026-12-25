@@ -36,12 +36,13 @@ function picker(history = []) {
   const other = { environmentId: "other", name: "Other",
     threads: new Map([["old", { id: "old", title: "Łódź", lastMessageAt: "2026-01-02" }]]) };
   const threadSpaces = { '["remote","idle"]': "work", '["remote","child"]': "work", '["other","old"]': "personal" };
-  const open = [], picked = [], errors = [];
+  const open = [], picked = [], errors = [], asked = [], went = [], found = [];
   const code = chrome("").match(/^function (?:conversationRows|needOf|installBrowserAccess|threadView|sharedReference|browserThread)\([\s\S]*?^}/gm).join("\n");
   const api = runInNewContext(code + "\n({ conversationRows, installBrowserAccess })", {
     pl: true, windows: new Set([win]), catalogPending: false, catalog: { spaces, threadSpaces, history }, allHosts: () => [owner, other], away: host => !host.ready,
     tabs: () => [], SessionStore: { getClosedTabDataForWindow: () => [] }, homeHost: () => null, shownStatus: () => "", busy: () => false,
-    hostFor: id => id === owner.environmentId && owner, spaceOf: () => "work", isContactThread: () => false,
+    hostFor: id => id === owner.environmentId && owner, spaceOf: ref => threadSpaces[JSON.stringify([ref.environmentId, ref.threadId])] ?? "work",
+    broker: async (...args) => { asked.push(args); }, openWaitingThread: (_, owner, thread, messageId) => { went.push([thread.id, messageId]); }, isContactThread: () => false,
     openTabFor: () => open[0], viewFor: tab => tab, ownerOf: view => view.account === owner.account && owner,
     openView(window, view, background) { assert.equal(window, win); assert.equal(background, true); view.account = owner.account; open.push(view); return view; },
     browserNotice(_, message) { errors.push(message); return { remove() {} }; },
@@ -50,7 +51,8 @@ function picker(history = []) {
   const install = runInNewContext(chrome("Conversations") + "\ninstallConversations", { pl: true, t: (en, pl) => pl, waitingCount: () => pending, matchesShortcut: () => false, shortcutTooltip() {} });
   const { pickThread, nextWaiting } = install(win, { locale: "pl", space: () => "work", spaces: () => spaces, hasHome: () => true, wake: async () => {}, waitingRows: () => ({ rows: [...waitingList] }), selected: () => ({}),
     sources: () => ({ loading: false, offline: ["Hlidskjalf"] }),
-    entries: scope => api.conversationRows(win, scope), onError: assert.fail });
+    entries: scope => api.conversationRows(win, scope), onError: assert.fail,
+    search: async (...args) => { asked.push(args); return { hits: found }; } });
   const access = api.installBrowserAccess(win, pickThread);
   const input = nodes.find(n => n.className === "sheet-query").children.find(n => n.type === "search");
   const list = nodes.find(n => n.className === "sheet-rows");
@@ -58,7 +60,7 @@ function picker(history = []) {
   draft.isConnected = true;
   draft.focus();
   const waiting = nodes.find(n => n.className === "sheet-header").children.find(n => n.className === "waiting-filter");
-  return { nodes, spaces, nextWaiting, waitingList, owner, open, picked, errors, waiting, pending, threads: nodes.find(n => n.className === "threads"),
+  return { win, threadSpaces, asked, went, found, nodes, spaces, nextWaiting, waitingList, owner, open, picked, errors, waiting, pending, threads: nodes.find(n => n.className === "threads"),
     draftFocused: () => win.document.activeElement === draft,
     show: () => access(source, tab => picked.push(tab)),
     results: () => list.querySelectorAll(".sheet-row"), key: key => input.keydown({ key, preventDefault() {} }),
@@ -95,6 +97,40 @@ test("a conversation continued from an imported chat takes a shared tab", async 
   await p.key("Enter");
   assert.deepEqual(p.errors, []);
   assert.deepEqual(p.picked.map(view => [view.threadId, view.originRef]), [["idle", ref]]);
+});
+
+// Catches the owner's list losing a thread of a hidden Space, a search that narrows to what the open conversation may
+// read, and a passage that is opened from that conversation's Space instead of its own.
+test("the owner tells same-named threads of two hidden Spaces apart and opens a passage at its source", async () => {
+  const p = picker(), timers = [];
+  p.win.setTimeout = run => { timers.push(run); };
+  p.spaces[1].seesOthers = false;
+  for (const [id, name] of [["a", "Klient A"], ["b", "Klient B"]]) {
+    p.spaces.push({ id, name, seesOthers: false, visibleToOthers: false });
+    p.owner.threads.set("offer-" + id, { id: "offer-" + id, title: "Oferta" });
+    p.threadSpaces[JSON.stringify(["remote", "offer-" + id])] = id;
+    p.found.push({ ref: { source: "seszat", environmentId: "remote", threadId: "offer-" + id, messageId: "m-" + id }, text: "Rabat " + id });
+  }
+  const text = node => typeof node === "string" ? node : [node.textContent, ...node.children.map(text)].filter(Boolean).join(" ");
+  const rows = title => p.results().map(text).filter(row => row.includes(title));
+  p.threads.click();
+  assert.deepEqual(["Klient A", "Klient B"].map(name => rows("Oferta").filter(row => row.includes(name)).length), [1, 1]);
+  p.search("oferta");
+  assert.equal(rows("Klient").length, 2);
+  p.search("rabat");
+  timers.splice(0);
+  p.search("rabat");
+  await timers[0]();
+  assert.deepEqual(p.asked, [[undefined, "rabat", false]]);
+  const passage = p.results().find(row => text(row).includes("Klient B"));
+  await passage.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(p.asked[1])), ["resolve", { ref: p.found[1].ref, spaceId: "b" }]);
+  assert.deepEqual(p.went, [["offer-b", "m-b"]]);
+  // Tet no longer knows one of the Spaces, so its thread leaves the list.
+  p.spaces.pop();
+  p.threads.click();
+  p.search("oferta");
+  assert.deepEqual(rows("Oferta").map(row => row.includes("Klient A")), [true]);
 });
 
 // Sharing a background tab must let the user keep typing in the current draft.

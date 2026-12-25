@@ -330,13 +330,14 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   }
 
   // A first search shows what is ready. With `wait`, a repeat gives sleeping computers time to wake up.
-  async function searchConversations({ spaceId = "personal", query, wait }, cancel, useHost = (host, run) => run(host)) {
+  // Without a Space the owner searches all of them, whichever conversation is open.
+  async function searchConversations({ spaceId, query, wait }, cancel, useHost = (host, run) => run(host)) {
     query = searchQuery(query);
     const signal = AbortSignal.any([access.signal, AbortSignal.timeout(12000), ...(cancel ? [cancel] : [])]);
     const currentHome = homeConfig;
     const connected = home && catalog && !homeOffline;
     async function searchHome(stop) {
-      const { hits, gaps = [], partial: incomplete, missed = [] } = await library("search", spaceId, { query }, stop);
+      const { hits, gaps = [], partial: incomplete, missed = [] } = await library("search", spaceId ?? "personal", { query, ...(!spaceId && { everywhere: true }) }, stop);
       if (currentHome !== homeConfig || homeOffline) fail(409, "Access changed.");
       return { partial: incomplete ?? !!gaps.length, missed, hits: hits.flatMap(({ ref, text, title }) => {
         if (!ref.messageId || ref.source === "library" ||
@@ -363,7 +364,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const groups = await readHosts(sources, async (source, stop) => {
       if (currentHome !== homeConfig) fail(409, "Access changed.");
       if (source === contact) {
-        const [history, live] = await Promise.all([searchHome(stop), contact.call("contactSearch", spaceId, { query }, stop)]);
+        const [history, live] = await Promise.all([searchHome(stop), contact.call("contactSearch", spaceId ?? "personal", { query }, stop)]);
         answered.add(source);
         const livePartial = !!(live.partial && !live.truncated);
         const sourceMissed = [...history.missed, ...(livePartial ? ["Tet"] : [])];
@@ -382,10 +383,12 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
           host.catalogSynced !== synced || !host.ready || !granted(host)) fail(503, "Computer unavailable.");
       const threadIds = [...host.threads.values()].filter(row => {
         const ref = liveRef(environmentId, row.id);
-        const source = placement.get(threadKey(ref)) || "personal";
-        // Only a home that answers now can say which other Spaces are visible.
-        return !row.nested && !contactRef(ref) && (source === spaceId || (home && catalog && !homeOffline &&
-          knownSpaces.has(spaceId) && knownSpaces.has(source) && sees(knownSpaces.get(spaceId), knownSpaces.get(source))));
+        const key = threadKey(ref);
+        // An explicit null means the home could not verify this thread.
+        const source = placement.has(key) ? placement.get(key) : "personal";
+        // Only a home that answers now can say where the threads of other Spaces are.
+        return !row.nested && !contactRef(ref) && (source === (spaceId ?? "personal") || (home && catalog && !homeOffline &&
+          knownSpaces.has(source) && (!spaceId || (knownSpaces.has(spaceId) && sees(knownSpaces.get(spaceId), knownSpaces.get(source))))));
       }).map(row => row.id);
       const matches = await searchThreads(host, threadIds, query);
       return { host, generation, synced, hits: matches };
@@ -413,10 +416,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       hits: threadsFirst(hits.filter(hit => hit.contact ? hit.ref.source === "tet" || contactRef(hit.ref) : visible(hit))) };
   }
   // Tet names the threads closest in meaning only by ID. The list shows those it can already open.
-  async function similarThreads({ spaceId = "personal", query }, cancel) {
+  async function similarThreads({ spaceId, query }, cancel) {
     query = searchQuery(query);
     if (!home || !catalog || homeOffline) return { refs: [] };
-    return home.call("similarThreads", spaceId, { query },
+    return home.call("similarThreads", spaceId ?? "personal", { query, ...(!spaceId && { everywhere: true }) },
       AbortSignal.any([access.signal, AbortSignal.timeout(12000), ...(cancel ? [cancel] : [])]));
   }
   async function resolveConversation({ ref, spaceId = "personal", contact }) {
@@ -435,17 +438,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     }
     return resolve(ref, spaceId);
   }
-  function stopListedThread({ environmentId, threadId, spaceId }) {
+  // Only a hosted page from before hidden Spaces were listed like the others still calls this.
+  function stopListedThread({ environmentId, threadId }) {
     const host = online(hosts, environmentId);
     const row = host.threads.get(threadId);
     if (!row || row.nested || (!busy(row) && !row.runningSubagentCount)) fail(409, "This thread changed.");
-    // A standalone host grant only knows its own live threads. The portal checks placement.
-    if (homeConfig || spaceId !== undefined) {
-      const ref = liveRef(environmentId, threadId);
-      const space = catalog?.spaces.find(s => s.id === spaceId);
-      if (!space || space.archived || space.visibleToOthers !== false || homeOffline ||
-          listed[threadKey(ref)] !== spaceId || contactRef(ref)) fail(409, "This thread changed.");
-    }
     return host.client.threads.stop(threadId);
   }
   // For rows of a Space's page. One read for each thread, on its own computer, instead of opening them all as views.

@@ -205,7 +205,7 @@ export function showUndo(win, undo) {
 }
 
 
-export function installConversations(win, { locale, remoteTabs, parentOf, expand, canClearThread, clearThread, hasHome, openSpaces, openSpace, space, shortcutSpace, spaces, groupSpaces, spaceOfTab, moveTabToSpace, selectedSpaceMode, syncTooltip, entries, sources, selected: selectedView, waitingRows, decide, wake, search, similar, create, stop, onError }) {
+export function installConversations(win, { locale, remoteTabs, parentOf, expand, canClearThread, clearThread, hasHome, openSpaces, openSpace, space, shortcutSpace, spaces, groupSpaces, spaceOfTab, moveTabToSpace, selectedSpaceMode, syncTooltip, entries, sources, selected: selectedView, waitingRows, decide, wake, search, similar, create, onError }) {
   const doc = win.document;
   const workspaces = win.gZenWorkspaces;
   const area = doc.getElementById("zen-tabbox-wrapper");
@@ -1043,7 +1043,7 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
     if (sharing) {
       const scope = select.value || undefined;
       index = entries(scope, scope).filter(row => !row.tet && row.refs[0]?.source === "seszat" &&
-        (!all.length || byId.has(row.spaceId) && (scope || byId.get(row.spaceId).visibleToOthers !== false)));
+        (!all.length || byId.has(row.spaceId)));
     } else if (picking) index = entries(select.value, select.value).filter(row =>
       row.status !== "offline" && (row.tet || row.refs[0]?.source === "seszat"));
     else if (waiting) index = pending;
@@ -1056,8 +1056,6 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
     const current = new Map();
     for (const row of index) {
       row.space = byId.get(row.spaceId);
-      row.private = !picking && row.space?.visibleToOthers === false;
-      if (row.private) continue;
       row.searchTitle = normalized(row.title || compose);
       if (sharing) row.searchSource = normalized([row.source, row.space?.name].join(" "));
       row.searchDraft = normalized(row.draft || "");
@@ -1087,10 +1085,12 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
     list.scrollTop = 0;
     draw();
     if (query.length < 2) return;
+    // The person searches every Space, unless the picker shows just one.
+    const scope = picking && select.value || undefined;
     timer = win.setTimeout(async () => {
       for (const wait of [false, true]) {
         try {
-          const { hits, partial, truncated, missed } = await search(select.value || "personal", query, wait);
+          const { hits, partial, truncated, missed } = await search(scope, query, wait);
           if (generation !== current) return;
           results = { hits, partial, truncated, missed, waiting: !wait && partial };
         } catch {
@@ -1104,7 +1104,7 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
     if (query.length < 3) return;
     meaningTimer = win.setTimeout(async () => {
       try {
-        const { refs } = await similar(select.value || "personal", query);
+        const { refs } = await similar(scope, query);
         if (generation !== current) return;
         alike = refs;
         draw();
@@ -1136,14 +1136,8 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
       matched.add(row);
       messages.push({ row, hit, key });
     }
-    const seesOthers = spaces().find(s => s.id === select.value)?.seesOthers !== false;
     for (const row of index) {
       if (!query && !picking && !waiting && row.hiddenHelper) continue;
-      if (query && !sharing && row.spaceId !== select.value && !seesOthers) continue;
-      if (row.private) {
-        if (!query) yield { row };
-        continue;
-      }
       const byTitle = query && terms.every(term => row.searchTitle.includes(term) || row.searchSource?.includes(term));
       const draft = (!query || byTitle || row.searchDraft.includes(query)) && row.draft;
       if (query && !byTitle && !draft && (matched.has(row) || !row.searchPreview.includes(query))) continue;
@@ -1195,25 +1189,10 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
         ref ? [pl ? "Podobne tematycznie" : "Similar in meaning", when(row.time)[1]] :
         query ? [title, when(row.time)[1]] : !row.time && !row.draft ? [pl ? "Pozostałe" : "Other", ""] : when(row.time);
       if (!(picking && row.tet) && day !== group) items.append(element("h2", "", day = group));
-      if (row.private) {
-        const status = labels[row.status] || (pl ? "Zakończone" : "Finished");
-        const b = element("button", "sheet-row", element("span", "glyph", icon("lock")), status);
-        b.setAttribute("aria-label", status);
-        b.setAttribute("tooltiptext", row.integration ? (pl ? "Otwórz integracje" : "Open integrations") :
-          pl ? "Otwórz prywatny wątek" : "Open private thread");
-        b.onclick = () => { hide(false); Promise.resolve(row.open()).catch(onError); };
-        const line = element("div", "private-thread", b);
-        if (!row.space.archived && row.stoppable && !row.tet && row.refs.length) {
-          const cancel = element("button", "", pl ? "Zatrzymaj" : "Stop");
-          cancel.onclick = () => stop(row.refs[0], row.spaceId).catch(onError);
-          line.append(cancel);
-        }
-        items.append(line);
-        continue;
-      }
       if (row.action) {
         const link = element("button", "sheet-row", row.open ? row.title || (pl ? "Otwórz wątek" : "Open thread") :
           pl ? "Wątek niedostępny" : "Thread unavailable");
+        if (row.space) link.append(marker(row.space));
         link.dataset.key = row.action.id;
         link.disabled = !row.open;
         link.onclick = async () => {

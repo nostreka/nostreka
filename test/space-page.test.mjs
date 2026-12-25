@@ -114,7 +114,7 @@ const spaces = [{ id: "home" }, { id: "p", parentId: "home", name: "plan" }, { i
 const row = (threadId, more) => ({ environmentId: "pc", threadId, title: threadId, spaceId: "home", date: "2026-12-23T10:00:00Z", ...more });
 
 // Catches a thread shown in the wrong Space or twice, one that the home no longer finds there, a closed failure that
-// returns after a reload, a hidden Space that leaks what was said, a close button on a
+// returns after a reload, a hidden Space whose own page keeps its titles from the owner, a close button on a
 // thread that still runs something, and a second question that the page never reads.
 test("the page of a Space lists its threads by whose turn it is", () => {
   const { threads, decisions, waiting } = spaceActivity("home", spaces, [
@@ -141,7 +141,7 @@ test("the page of a Space lists its threads by whose turn it is", () => {
   assert.deepEqual(spaceActivity("home", spaces, [row("a", { hiddenHelper: "caretaker", running: true }), row("b", { hiddenHelper: "caretaker", unread: true }),
     row("c", { hiddenHelper: "caretaker", outcome: "failed" }), row("d", { hiddenHelper: true, running: true })]).threads.map(t => t.threadId), ["a"]);
   const [hidden] = spaceActivity("case", spaces, [row("secret", { spaceId: "case", background: true, backgroundDescription: "secret" })]).threads;
-  assert.deepEqual([hidden.hidden, hidden.title, hidden.line], [true, undefined, undefined]);
+  assert.deepEqual([hidden.title, hidden.line], ["secret", "secret"]);
 });
 
 // Catches an open page that keeps an answered question, because the hosted page refreshes its list between view updates.

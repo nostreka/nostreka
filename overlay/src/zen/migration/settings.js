@@ -274,10 +274,11 @@ export function start(mark) {
     }
   }
 
-  function openTab(kind) {
+  function openTab(kind, ids) {
     if (controller.signal.aborted) return;
-    Nostreka.openSettingsLink(win(), kind);
+    Nostreka.openSettingsLink(win(), kind, ids);
   }
+  for (const id of ["manageDevices", "blockAccount"]) get(id).addEventListener("click", () => openTab("devices"));
 
   const origin = Services.prefs.getStringPref("nostreka.connect.origin", "").trim() || "https://ai.nos.re";
   const system = Services.appinfo.OS === "Darwin" ? "macOS" : "Linux";
@@ -321,7 +322,10 @@ export function start(mark) {
     if (!joining) step = "sign-in";
     get("signIn").hidden = get("openSignIn").hidden = step !== "sign-in";
     get("first").hidden = get("start").hidden = step !== "first";
-    message("address", sync.origin ? new URL(sync.origin).host : "Connect");
+    const server = sync.origin ? new URL(sync.origin).host : "Connect";
+    message("address", server);
+    message("blockAccount", server);
+    get("manageDevices").hidden = !sync.connected;
     message("sidebarHint", sync.fleet && sync.pendingSidebar && !sync.protectedSidebar
       ? t("Access granted. Open Sync to merge tabs.", "Masz dostęp. Karty scalisz w sekcji Ten komputer i Sync.") : "");
     const owner = sync.fleet?.owner || (sync.canSetupFleet && sync.identity.id);
@@ -1596,6 +1600,55 @@ export function start(mark) {
     return remove;
   }
 
+  // Blocking a lost device never waits for the passphrase, key rotation or another computer.
+  // The account page sends the block. It gets only IDs, so the names stay here.
+  function blockButton(label, name, devices, key) {
+    const targets = devices.filter(d => !d.blocked && !d.unlisted && !d.here);
+    if (!targets.length || devices.some(d => d.here)) return "";
+    const ids = targets.map(d => d.id);
+    const kindOf = d => deviceKinds[d.kind ?? pairFleet.devices[d.id]?.kind ?? (d.operator ? "host" : "browser")];
+    const others = sync.devices.filter(d => !ids.includes(d.id) && !d.blocked);
+    // After the conversion the owner's key is only in the vault, so no computer in the list is the owner.
+    const vaulted = !sync.devices.some(d => d.id === pairFleet.owner);
+    const issuer = ids.includes(pairFleet.owner);
+    const lastManager = !vaulted && targets.some(d => d.manager) && !others.some(d => d.manager);
+    const block = button(label, () => {
+      const lines = [t(`Block ${name}?`, `Zablokować ${name}?`),
+        targets.map(d => `• ${kindOf(d)} · ${d.id.slice(0, 12)}…`).join("\n")];
+      if (issuer) lines.push(t(
+        "Fleet was set up on this computer and it granted access to the others. Blocking it withdraws that access and can leave this Fleet without anyone to manage it. If you lost the computer, block it anyway.",
+        "Na tym komputerze skonfigurowano Flotę i to on nadał dostęp pozostałym. Blokada cofnie ten dostęp i może zostawić Flotę bez możliwości zarządzania. Jeśli komputer zginął, i tak go zablokuj."));
+      else if (lastManager) lines.push(t(
+        "This is the last device that can manage the Fleet. After the block nobody will be able to change access. If you lost it, block it anyway.",
+        "To ostatnie urządzenie, które może zarządzać Flotą. Po blokadzie nikt nie zmieni dostępu. Jeśli zginęło, i tak je zablokuj."));
+      lines.push(t(
+        "Hosts that are offline learn about the block when they reconnect. It doesn’t delete downloaded files or end connections set up without Connect.",
+        "Hosty offline dowiedzą się o blokadzie, gdy znów się połączą. Blokada nie usunie pobranych plików ani nie zakończy połączeń ustawionych bez Connect."),
+      t(`Next, confirm these IDs in your account at ${new URL(sync.origin).host}. You don’t need the Fleet passphrase.`,
+        `Teraz potwierdź te identyfikatory na swoim koncie w ${new URL(sync.origin).host}. Fraza Floty nie jest potrzebna.`));
+      if (window.confirm(lines.join("\n\n"))) openTab("devices", ids);
+    });
+    block.dataset.focus = key;
+    block.className = "danger";
+    return block;
+  }
+
+  // What the block has reached so far: the directory, each host, and the key for shared tabs.
+  function blockProgress(devices, routes, names) {
+    const blocked = devices.filter(d => d.blocked);
+    if (!blocked.length) return "";
+    const ids = blocked.map(d => d.id);
+    const waiting = new Set(routes.filter(r => r.pending && ids.includes(r.device) && !ids.includes(r.host))
+      .map(r => names.get(r.host) ?? deviceName(r.host, true)));
+    const parts = [t("Blocked in Connect.", "Zablokowano w Connect.")];
+    if (offline() || sync.routeError) parts.push(t("Can’t check which hosts confirmed it.", "Nie można sprawdzić, które hosty to potwierdziły."));
+    else if (waiting.size) parts.push(t("Waiting for confirmation from: ", "Czeka na potwierdzenie od: ") + [...waiting].join(", ") + ".");
+    else parts.push(t("No host is left to confirm it.", "Żaden host nie musi już tego potwierdzić."));
+    if (blocked.some(d => d.sidebar)) parts.push(t("Shared tabs still use the old key. Removing the device changes it.",
+      "Wspólne karty nadal używają starego klucza. Zmieni go usunięcie urządzenia."));
+    return element("p", parts.join(" "));
+  }
+
   function deviceDetails(device, routes, editors, renamed) {
     const { id, operator, blocked, here, manager, sidebar } = device;
     const kind = device.kind ?? pairFleet.devices[id]?.kind ?? (operator ? "host" : "browser");
@@ -1618,6 +1671,9 @@ export function start(mark) {
           : element("small", t("Granted", "Dostęp nadany"))));
       }
     }
+    const block = blockButton(device.session ? t("Block session", "Zablokuj sesję") : t("Block only this device", "Zablokuj tylko to urządzenie"),
+      name || deviceKinds[kind], [device], "block:" + id);
+    if (block) box.append(block);
     if (sync.canApprove && !here && !device.session) {
       const target = deviceName(id);
       box.append(removeButton(t("Remove device", "Usuń urządzenie"),
@@ -1627,7 +1683,7 @@ export function start(mark) {
     return box;
   }
 
-  function computerRow(id, group, routes, names, editors) {
+  function computerRow(id, group, routes, names, editors, alike) {
     const fleet = pairFleet;
     const hosts = group.map(d => fleetHost(d.id)).filter(Boolean);
     const services = new Set(hosts.flatMap(h => h.services));
@@ -1645,6 +1701,7 @@ export function start(mark) {
       services.has("browser") && serviceNames.browser,
       services.has("storage") && t("Stores Space files", "Przechowuje pliki Spaces"),
       meta?.household && sharedLabel,
+      alike.has(name) && id.slice(0, 12) + "…",
     ].filter(Boolean);
     const title = info(name, roles.join(" · "));
     if (here) {
@@ -1664,6 +1721,7 @@ export function start(mark) {
       "Connect zna tylko identyfikator tej przeglądarki. Nadaj jej nazwę tutaj albo odblokuj na niej Flotę frazą.")));
     if (!main.blocked && !main.unlisted) body.append(editors.get(main.id) ??
       deviceEditor(main.id, unnamed ? "" : name, main.kind ?? fleet.devices[main.id]?.kind ?? (main.operator ? "host" : "browser"), main.session));
+    body.append(blockProgress(group, routes, names));
     const peerNotes = new Map();
     accessRows(body, details, group, routes, names, peerNotes);
     if ((meta || browser) && !group.every(d => d.blocked)) {
@@ -1689,18 +1747,19 @@ export function start(mark) {
       tech.append(status);
       readings.push({ routes: load, status, meters, peerNotes });
     }
+    const block = blockButton(t("Block lost computer", "Zablokuj zgubiony komputer"), name, group, "block-computer:" + id);
     if (sync.canApprove) {
       const remove = removeButton(t("Remove computer", "Usuń komputer"),
         t(`Remove ${name} and all its devices, including any operators they approved? Downloaded data stays on the computer.`,
           `Usunąć komputer ${name} wraz ze wszystkimi urządzeniami i zatwierdzonymi przez nie operatorami? Pobrane dane pozostaną na komputerze.`), group, "computer:" + id);
-      const actions = line(remove);
+      const actions = line(block, remove);
       actions.classList.add("end");
       if (remove.disabled) actions.prepend(element("small", group.some(d => d.manager)
         ? t("Fleet was set up here. Update Nostreka on this computer and unlock Fleet with the passphrase before removing it.",
           "Tu skonfigurowano Flotę. Zanim usuniesz ten komputer, zaktualizuj na nim Nostrekę i odblokuj Flotę frazą.")
         : t("Remove it from a computer without a protected space.", "Usuń go z komputera bez chronionej przestrzeni.")));
       body.append(actions);
-    }
+    } else if (block) body.append(block);
     details.append(body);
     const item = element("li");
     item.append(details);
@@ -1810,6 +1869,52 @@ export function start(mark) {
     }
   }
 
+  let contacts, contactsFleet;
+  function renderContacts() {
+    if (contactsFleet !== pairFleet) {
+      contactsFleet = pairFleet;
+      showContacts(null);
+    }
+    get("contacts").hidden = !pairFleet || !pairFleet.hosts.some(h => h.services.includes("tet")) && !contacts;
+  }
+  function showContacts(list) {
+    contacts = list;
+    message("showContacts", list ? t("Refresh", "Odśwież") : t("Show contacts", "Pokaż kontakty"));
+    message("contactsHint", !list ? t("People whose Tets can ask yours, and the ones you’re waiting for.", "Osoby, których Tety mogą pytać Twojego, i te, na których zgodę czekasz.")
+      : list.length ? "" : t("No contacts", "Brak kontaktów"));
+    get("contactList").replaceChildren(...(list ?? []).map(contact => {
+      const name = contact.name || contact.peer.slice(0, 12) + "…";
+      const title = info(name, contact.mutual ? t("Connected", "Połączono")
+        : t("Waiting for the other person’s approval", "Czeka na zgodę drugiej osoby"));
+      const tech = element("details");
+      tech.append(element("summary", technical), element("code", contact.peer));
+      title.append(tech);
+      const withdraw = button(t("Withdraw", "Wycofaj"), () => {
+        if (!window.confirm(t(`Withdraw the contact with ${name}? Your Tets won’t be able to ask each other anything. Answers already received stay. Connecting again needs new approval from both of you.`,
+          `Wycofać kontakt z ${name}? Wasze Tety nie będą mogły się o nic pytać. Otrzymane odpowiedzi zostaną. Ponowne połączenie wymaga nowej zgody Was obojga.`))) return;
+        const fleet = pairFleet;
+        run(async () => {
+          if (sync.fleet !== fleet) return;
+          const left = await sync.withdrawContact(contact.id);
+          if (sync.fleet === fleet) showContacts(left);
+        });
+      });
+      withdraw.className = "danger";
+      const item = element("li");
+      item.append(line(title, withdraw));
+      return item;
+    }));
+  }
+  get("showContacts").addEventListener("click", () => {
+    const fleet = pairFleet;
+    run(async () => {
+      if (!fleet || sync.fleet !== fleet) return;
+      const list = await sync.contacts();
+      if (sync.fleet === fleet) showContacts(list);
+    }, t("Loading contacts…", "Wczytuję kontakty…"), e => [401, 403, 426, 429].includes(e.status) ? "" :
+      t("Couldn’t load contacts. Check your connection and try again.", "Nie udało się wczytać kontaktów. Sprawdź połączenie i spróbuj ponownie."));
+  });
+
   let devicesKey, editorScope, renderedFleet;
   function renderDevices() {
     renderRoleReview();
@@ -1860,7 +1965,8 @@ export function start(mark) {
     message("computerName", "");
     const reviewing = !!fleet?.roles?.proposal && fleet.hosts.some(h => !h.roles);
     get("thisComputer").hidden = get("sessions").hidden = !fleet || reviewing;
-    get("hardware").hidden = reviewing || !fleet && !devices.length;
+    get("hardware").hidden = !fleet && !devices.length;
+    if (reviewing) get("addComputer").hidden = true;
     message("devicesTitle", fleet ? t("Computers", "Komputery") : t("Devices", "Urządzenia"));
     if (!fleet) {
       for (const device of devices) {
@@ -1869,7 +1975,7 @@ export function start(mark) {
         item.append(element("code", device.id), deviceState([device]));
         list.append(item);
       }
-    } else if (!reviewing) {
+    } else {
       const sessions = devices.filter(d => d.session);
       const groups = Map.groupBy(devices.filter(d => !d.session), d => d.computer);
       const names = new Map(sessions.map(d => [d.id, privateName(d) || t("Session", "Sesja")]));
@@ -1878,12 +1984,29 @@ export function start(mark) {
           (group.some(d => d.operator) ? t("Computer", "Komputer") : browserLabel + " · " + id.slice(0, 6));
         for (const d of group) names.set(d.id, name);
       }
+      // Two computers can share a name. Show their IDs, so nobody blocks the wrong one.
+      const alike = new Set([...groups.values(), ...sessions.map(d => [d])].map(g => names.get(g[0].id)).filter((name, i, all) => all.indexOf(name) !== i));
       const routes = sync.services
         .filter(r => !fleet.unlistedHosts.some(h => h.id === r.host || h.id === r.device));
-      renderStatus(names, devices, channels);
-      for (const [id, group] of groups) list.append(computerRow(id, group, routes, names, editors));
-      showRollout();
-      renderSessions(sessions, routes, editors);
+      if (reviewing) {
+        // A lost computer can't wait for the choice of roles.
+        for (const group of [...groups.values(), ...sessions.map(d => [d])]) {
+          const [{ id }] = group;
+          const caption = [group.some(d => d.here) && thisComputer, alike.has(names.get(id)) && id.slice(0, 12) + "…"];
+          const label = group[0].session ? t("Block session", "Zablokuj sesję") : t("Block lost computer", "Zablokuj zgubiony komputer");
+          const title = info(names.get(id), caption.filter(Boolean).join(" · "));
+          title.append(blockProgress(group, routes, names));
+          const row = line(title, deviceState(group), blockButton(label, names.get(id), group, "block-computer:" + id));
+          const item = element("li");
+          item.append(row);
+          list.append(item);
+        }
+      } else {
+        renderStatus(names, devices, channels);
+        for (const [id, group] of groups) list.append(computerRow(id, group, routes, names, editors, alike));
+        showRollout();
+        renderSessions(sessions, routes, editors);
+      }
     }
     if (fleet) renderMissing();
     for (const item of roster.querySelectorAll("details[data-key]")) item.open = open.has(item.dataset.key);
@@ -3128,6 +3251,7 @@ export function start(mark) {
     renderFleet();
     renderRequests();
     renderDevices();
+    renderContacts();
     renderAssignments();
     renderSync();
     renderLocalHost();

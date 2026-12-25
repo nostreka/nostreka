@@ -63,11 +63,11 @@ Both owners need a verified Tet home in Fleet on the same Connect installation, 
 
 1. Open the printed link, verify the terminal ID, sign in and unlock Fleet in the terminal. Leave the temporary terminal pending. The command cancels it on exit.
 2. Exchange the full public IDs of your **Tet homes** directly with each other. Verify both IDs. Keep your passphrase and device credentials private.
-3. Select your own home, paste the other home’s ID, type `allow`, choose a unique private name and confirm. The connection starts after both owners have confirmed.
+3. If you already have contacts, type `allow`. Select your own home, paste the other home’s ID, choose a unique private name and confirm. The connection starts after both owners have confirmed.
 
 Ask Tet to send a question to that name. Your home saves it locally before sending. If either home is offline, both must come online again for delivery. Tet retries with the same message ID and brings the answer to the original conversation. The receiving Tet answers from Personal memory without giving the sender history, tools or browser access. Any request to act goes to the receiving owner’s Personal conversation for a decision. Saying what to reply and authorizing an action are separate choices.
 
-To withdraw, run the command again with the same IDs and type `revoke`. Either owner can end access. Reconnecting requires two new approvals. Outstanding questions stay bound to the old connection.
+To withdraw, open **Fleet → Contacts with other people’s Tets** in the browser and choose the contact. In a terminal, run the command again, type `revoke` and pick the contact by its number. Neither way needs the other home’s ID, and a contact still waiting for the other owner is listed too. Either owner can end access alone. Reconnecting requires two new approvals. Outstanding questions stay bound to the old connection.
 
 ## Add a shared Seszat host
 

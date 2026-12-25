@@ -424,6 +424,12 @@ export class Connect {
     return open(key, purpose, box);
   }
 
+  // Reopen an envelope this device sealed for someone else.
+  async #sent(recipient, purpose, box) {
+    requireValid(recipient.id === await fingerprint(recipient.publicKey));
+    return open(await this.#wrappingKey(recipient.publicKey, this.id, recipient.id), "extension/" + purpose, box);
+  }
+
   async #unlock({ key, epoch, revision }) {
     requireValid(Number.isSafeInteger(epoch) && epoch > 0 && epoch >= this.#epoch && key);
     requireValid(Number.isSafeInteger(revision) && revision >= (this.#credentials.revision ?? 0) &&
@@ -1545,17 +1551,39 @@ export class Connect {
     return roles;
   }
 
-  async personConsent({ home, peer, name, revoke = false }) {
+  // The owner's own consents, including those still waiting for the other owner.
+  // Connect sees only IDs. The name comes from the envelope this owner sealed,
+  // which an older Connect server doesn't return.
+  async personContacts() {
+    const fleet = this.#fleet, manager = this.#manager;
+    const { devices, people } = await manager.status();
+    requireValid(Array.isArray(people), 426);
+    const contacts = await Promise.all(people.map(async ({ id, home, peer, other, issuer, box }) => {
+      requireValid([id, home, peer].every(validId));
+      const operator = devices.find(d => d.id === home);
+      const name = box && operator && issuer === manager.id
+        ? await manager.#sent(operator, `person/${id}/${home}/${peer}`, box).then(sealed => sealed.name, () => null) : null;
+      return { id, home, peer, name, mutual: !!other };
+    }));
+    requireValid(fleet === this.#fleet, 403);
+    return contacts;
+  }
+
+  // Either owner ends the contact alone. The other one may have been first.
+  async withdrawPerson(id) {
+    requireValid(validId(id));
+    await this.#manager.#request("revoke", { service: "person", id }).catch(error => {
+      if (error.status !== 404) throw error;
+    });
+  }
+
+  async personConsent({ home, peer, name }) {
     const fleet = this.#fleet, manager = this.#manager;
     requireValid(validId(peer) && home !== peer &&
       fleet.hosts.some(h => h.id === home && h.services.includes("tet")), 403);
     const { devices, people } = await manager.status();
     requireValid(Array.isArray(people), 426);
     const previous = people.find(p => p.home === home && p.peer === peer);
-    if (revoke) {
-      requireValid(fleet === this.#fleet && validId(previous?.id), 409);
-      return manager.#request("revoke", { service: "person", id: previous.id });
-    }
     const local = devices.find(d => d.id === home && d.approvedBy === manager.id && d.operator &&
       !d.pending && !d.blocked && d.services.includes("tet"));
     requireValid(local && !previous && name?.trim() && name.length <= 60, 409);

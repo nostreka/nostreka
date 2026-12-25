@@ -1274,6 +1274,18 @@ class SidebarSync {
     });
   }
 
+  // Contacts between two people's Tets. Reading them needs the owner's key.
+  contacts() {
+    return this.#run(() => this.#client.personContacts());
+  }
+
+  withdrawContact(id) {
+    return this.#run(async () => {
+      await this.#client.withdrawPerson(id);
+      return this.#client.personContacts();
+    });
+  }
+
   remove(id) {
     return this.#change(async () => {
       if (!this.devices.some(d => !d.here && d.id === id && d.canRemove)) throw new Error("Choose another device.");

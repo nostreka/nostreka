@@ -55,7 +55,7 @@ Select a page under the conversation to watch it. **Take over** and **Hand back*
 
 ## Connect two people’s Tets
 
-Both owners need a verified Tet home in Fleet on the same Connect installation, under separate accounts. Choose someone you trust with answers based on your Personal memory. Each owner runs the following command on their own trusted computer.
+Both owners need a verified Tet home in Fleet on the same Connect installation, under separate accounts. Choose someone you trust with answers from your context: your Tet may answer their Tet automatically, using what is visible from Personal, including visible projects. A Space hidden from other Spaces stays out of those answers. The other person gets no direct access to your history, and actions on your side still need your approval. You can [withdraw](#withdraw-a-contact) at any time. Each owner runs the following command on their own trusted computer.
 
 ```sh
 ./nostreka-ai connect manage --origin https://connect.example.org --person
@@ -65,9 +65,11 @@ Both owners need a verified Tet home in Fleet on the same Connect installation, 
 2. Exchange the full public IDs of your **Tet homes** directly with each other. Verify both IDs. Keep your passphrase and device credentials private.
 3. If you already have contacts, type `allow`. Select your own home, paste the other home’s ID, choose a unique private name and confirm. The connection starts after both owners have confirmed.
 
-Ask Tet to send a question to that name. Your home saves it locally before sending. If either home is offline, both must come online again for delivery. Tet retries with the same message ID and brings the answer to the original conversation. The receiving Tet answers from Personal memory without giving the sender history, tools or browser access. Any request to act goes to the receiving owner’s Personal conversation for a decision. Saying what to reply and authorizing an action are separate choices.
+Ask Tet to send a question to that name. Your home saves it locally before sending. If either home is offline, both must come online again for delivery. Tet retries with the same message ID and brings the answer to the original conversation. The receiving Tet answers from what Personal can see, without giving the sender history, tools or browser access. Any request to act goes to the receiving owner’s Personal conversation for a decision. Saying what to reply and authorizing an action are separate choices.
 
-To withdraw, open **Fleet → Contacts with other people’s Tets** in the browser and choose the contact. In a terminal, run the command again, type `revoke` and pick the contact by its number. Neither way needs the other home’s ID, and a contact still waiting for the other owner is listed too. Either owner can end access alone. Reconnecting requires two new approvals. Outstanding questions stay bound to the old connection.
+### Withdraw a contact
+
+Open **Fleet → Contacts with other people’s Tets** in the browser and choose the contact. In a terminal, run the command again, type `revoke` and pick the contact by its number. Neither way needs the other home’s ID, and a contact still waiting for the other owner is listed too. Either owner can end access alone. Reconnecting requires two new approvals. Outstanding questions stay bound to the old connection.
 
 ## Add a shared Seszat host
 

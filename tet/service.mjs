@@ -16,7 +16,6 @@ import { createContactReader } from "./contact.mjs";
 import { createConversations, memoryContext } from "./conversations.mjs";
 import { watchRepositories } from "../connect/thread-repositories.mjs";
 import { parallel } from "../shared/parallel.mjs";
-import { isOpen } from "../shared/spaces.mjs";
 import { createLibrary, documentType, MAX_DESCRIPTION, OWNER, projectDocument, sees } from "./library.mjs";
 import { listed, listThreads, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
 import { createEmbeddings } from "./embeddings.mjs";
@@ -59,8 +58,8 @@ function openHomeDatabase(path, { owner, homeEnvironmentId }) {
 }
 
 // The contact authenticates the reader. A work preview additionally needs a saved
-// assignment for the exact machine and thread, even in Personal. A thread in an
-// open Space follows the Rules & Skills of Personal.
+// assignment for the exact machine and thread, even in Personal. A thread in any
+// active Space follows the Rules & Skills of Personal.
 export function checkedGuidanceContext(lib, spaceId, contact, work) {
   if (!work) {
     if (!contact) fail(403, "Conversation unavailable.");
@@ -68,7 +67,7 @@ export function checkedGuidanceContext(lib, spaceId, contact, work) {
   }
   const { environmentId, threadId } = work;
   const assigned = environmentId && threadId && lib.spaceOf(liveRef(environmentId, threadId), { requireAssignment: true });
-  if (!assigned || (assigned !== spaceId && !(spaceId === "personal" && isOpen(lib.space(assigned)))))
+  if (!assigned || (assigned !== spaceId && !(spaceId === "personal" && !lib.space(assigned).archived)))
     fail(403, "Work unavailable here.");
   return { environmentId, threadId };
 }
@@ -246,12 +245,13 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       onChange: changed,
     },
   } : undefined);
-  // The local host checks this view on demand. A move or Space visibility edit changes access in the same transaction.
+  // The local host checks this view on demand, so a move or an archived Space counts at once. The switches between
+  // Spaces limit what agents find. The owner's Rules & Skills reach their work in every Space.
   const personalThreadsView = `CREATE VIEW seszat_personal_threads AS
       SELECT home AS environment_id, key->>'threadId' AS thread_id
       FROM tet_owner, lib_threads JOIN lib_spaces ON lib_spaces.id=lib_threads.spaceId
       WHERE owner='local:' || home AND key->>'source'='seszat' AND key->>'environmentId'=home
-        AND (spaceId='personal' OR lib_spaces.seesOthers=1) AND archived=0 AND NOT EXISTS (SELECT 1 FROM lib_removed r WHERE r.key=lib_threads.key)`;
+        AND archived=0 AND NOT EXISTS (SELECT 1 FROM lib_removed r WHERE r.key=lib_threads.key)`;
   const currentView = db.prepare("SELECT sql FROM sqlite_master WHERE type='view' AND name='seszat_personal_threads'").get()?.sql;
   if (currentView !== personalThreadsView) {
     db.exec("BEGIN IMMEDIATE");
@@ -266,7 +266,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
   const catalog = createCatalog(lib, hosts, readers);
   embeddings = createEmbeddings(db, { lib, hosts: readers, home, config, directory: dirname(path),
     contact: () => conversation.contact() });
-  const memory = createMemory({ lib, hosts: readers, home, embeddings });
+  const memory = createMemory({ db, contact: () => conversation.contact(), lib, hosts: readers, home, embeddings });
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed });
   const helpers = createDynamicHelpers(db, { home, lib, projectDocumentOp, changed });
   assistant = createAssistant(db, { home, hosts, readers, lib, helpers, catalog, conversation, memory, work, config, quietHours, setQuietHours, changed, call, control, tasks, homeDir: config.homeDir ?? dirname(path) });
@@ -1455,7 +1455,6 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     spaceFiles: lib.spaceFiles,
     workHosts: work,
     homeEnvironmentId,
-    resolveAgentSpaces,
     syncStorageHost: scheduleStorageSync,
     isGranted: () => granted(home),
     getSpace(id) {

@@ -10,6 +10,7 @@ import { memoryContext } from "./conversations.mjs";
 import { fileText } from "./file-text.mjs";
 import { createIntegrations } from "./integrations.mjs";
 import { createKata } from "./kata.mjs";
+import { readablePost } from "./memory.mjs";
 import { searchTerms } from "../client/search.mjs";
 import { readAttachment } from "../client/transcript.mjs";
 import { answerWork, workFile, workResult } from "./jobs.mjs";
@@ -578,10 +579,6 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       recent: history.messages.slice(-6).map(({ role, text }) => ({ role, text: text.slice(-600) })) };
   }
 
-  // Whether Space s may read a post of the Tet conversation, by the Space it was made in.
-  const readablePost = (s, threadId) => id => !!sql.get`SELECT 1 FROM tet_posts p JOIN lib_access a ON a.source=p.spaceId
-    WHERE a.reader=${s} AND p.threadId=${threadId} AND p.kind='tet' AND p.messageId=${id}`;
-
   // What a private check finds by meaning and words in everything Tet may read from Space s: the Tet
   // conversation, the person's other threads and imported history.
   async function lookup(s, query, signal) {
@@ -589,8 +586,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     if (!thread || !lib.spaces().some(space => space.id === s && !space.archived)) return [];
     const terms = searchTerms(query).filter(term => term.length > 1).slice(0, 8);
     if (!terms.length) return [];
-    const { passages } = await memory.history(s, terms, { signal, question: query, visibleThreads: [thread], workHosts: true,
-      contact: thread, canReadPost: readablePost(s, thread.threadId) });
+    const { passages } = await memory.history(s, terms, { signal, question: query, visibleThreads: [thread], workHosts: true });
     const found = [];
     for (const { ref, role: from, author, text, title, createdAt } of passages.filter(row => row.match && row.ref.messageId && row.ref.source !== "library")) {
       // Another agent or a guest can write into the person's threads. Only their own words are theirs.
@@ -656,7 +652,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   // posted in, other messages with the same switches as search, and integrations by their current grant.
   function ideaReadable(s, evidence) {
     const thread = conversation.contact()?.threadId;
-    return evidence.every(({ source, id }) => source === "conversation" ? !!thread && readablePost(s, thread)(id)
+    return evidence.every(({ source, id }) => source === "conversation" ? !!thread && readablePost(sql, s, thread)(id)
       : source === historySource ? readableHistory(s, JSON.parse(id))
       : integrations.list(s).some(row => row.id === source));
   }
@@ -1563,8 +1559,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       }
       case "person_request": return people.request(s, threadId, args.messageId);
       case "search_history": {
-        const result = await memory.history(s, args.terms, { signal, question: args.question, visibleThreads, workHosts: true,
-          contact: ref, canReadPost: readablePost(s, threadId) });
+        const result = await memory.history(s, args.terms, { signal, question: args.question, visibleThreads, workHosts: true });
         recordReadThreads(result.passages.map(row => row.ref));
         return result;
       }

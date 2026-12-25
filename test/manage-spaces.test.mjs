@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import test from "node:test";
 
+// The page reads its language once, when it loads. A second copy of it loads for Polish.
+registerHooks({ resolve(name, context, next) {
+  const found = next(name, context);
+  return context.parentURL?.endsWith("?pl") ? { ...found, url: found.url + "?pl" } : found;
+} });
+
 // The bridge listens on the window it was first loaded in.
-let bridge;
-async function renderSpaces(t) {
+const bridges = {};
+async function renderSpaces(t, language = "", spaces = [{ id: "personal", name: "Personal" }]) {
   function node(tag) {
-    return { tag, children: [], dataset: {}, isConnected: true, setAttribute() {}, addEventListener(type, fn) { this["on" + type] = fn; },
+    return { tag, children: [], dataset: {}, isConnected: true, setAttribute(name, value) { this[name] = value; }, addEventListener(type, fn) { this["on" + type] = fn; },
       get firstElementChild() { return this.children[0]; },
       focus() { document.activeElement = this; },
       append(...items) {
@@ -20,17 +27,31 @@ async function renderSpaces(t) {
       querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; } };
   }
   globalThis.window = new EventTarget();
-  bridge ??= window;
-  globalThis.document = Object.assign(new EventTarget(), { hidden: true, documentElement: { dataset: {} },
+  bridges[language] ??= window;
+  globalThis.document = Object.assign(new EventTarget(), { hidden: true, documentElement: { dataset: { locale: language || "en" } },
     createElement: node, createElementNS: (_, tag) => node(tag) });
-  const { spacesView } = await import("../client/view/spaces.js");
+  const { spacesView } = await import("../client/view/spaces.js" + (language && "?" + language));
   const main = node("main");
-  const state = { section: "spaces", libraryAvailable: true, spaceId: "personal", libraryRevision: 1,
-    spaces: [{ id: "personal", name: "Personal" }] };
+  const state = { section: "spaces", libraryAvailable: true, spaceId: "personal", libraryRevision: 1, spaces };
   const view = spacesView(main, state);
   t.after(() => { view.dispose(); delete globalThis.window; delete globalThis.document; });
   view.update(state);
   return { main, state, view };
+}
+
+// Opens dialogs on the fake page and answers every request the page sends.
+function dialogs(t, language = "") {
+  const boxes = [], sent = [];
+  document.querySelector = selector => selector === "dialog" ? boxes.at(-1) ?? null : null;
+  document.body = { append(box) { Object.assign(box, { remove() {}, showModal() { box.open = true; }, close() { box.open = false; } }); boxes.push(box); } };
+  globalThis.Option = class { constructor(text, value) { Object.assign(this, { text, value }); } };
+  t.after(() => { delete globalThis.Option; });
+  window.addEventListener("WebChannelMessageToChrome", ({ detail }) => {
+    const { requestId, method, params } = JSON.parse(detail).message;
+    sent.push([method, params]);
+    bridges[language].dispatchEvent(new CustomEvent("WebChannelMessageToContent", { detail: { id: "nostreka", message: { requestId } } }));
+  });
+  return { boxes, sent, press: (node, label) => node.querySelectorAll("button").find(button => button.children.includes(label)).onclick() };
 }
 
 // A library refresh must not replace the expanded disclosure and drop keyboard focus.
@@ -72,7 +93,7 @@ test("Manage Spaces keeps projects inside their Space and unfolds one an agent t
     row.tag === "details" ? names(row.children.slice(1).map(line => line.children[0])) : names([row.children[0]])[0]));
   view.update({ ...state, spaces, activeProjects: ["app"] });
   // An older project that no Space holds yet is still listed like one.
-  assert.deepEqual(names(main.querySelectorAll("h3")), ["Personal", "Work", "old"]);
+  assert.deepEqual(names(names(main.querySelectorAll("h3"))), ["Personal", "Work", "old"]);
   assert.deepEqual(shown(), [["app", ["site"]]]);
   view.update({ ...state, spaces, activeProjects: ["app", "site"] });
   assert.deepEqual(shown(), [["app", "site"]]);
@@ -81,22 +102,88 @@ test("Manage Spaces keeps projects inside their Space and unfolds one an agent t
 // Catches a dialog that stays open over the restored project and still says it is archived.
 test("restoring a project closes its form", async t => {
   const { main, state, view } = await renderSpaces(t);
-  const boxes = [];
-  document.querySelector = selector => selector === "dialog" ? boxes.at(-1) ?? null : null;
-  document.body = { append(box) { Object.assign(box, { remove() {}, showModal() { box.open = true; }, close() { box.open = false; } }); boxes.push(box); } };
-  globalThis.Option = class { constructor(text, value) { Object.assign(this, { text, value }); } };
-  t.after(() => { delete globalThis.Option; });
-  const edits = [];
-  window.addEventListener("WebChannelMessageToChrome", ({ detail }) => {
-    const { requestId, method, params } = JSON.parse(detail).message;
-    edits.push([method, params]);
-    bridge.dispatchEvent(new CustomEvent("WebChannelMessageToContent", { detail: { id: "nostreka", message: { requestId } } }));
-  });
+  const { boxes, sent, press } = dialogs(t);
   view.update({ ...state, spaces: [...state.spaces, { id: "app", name: "app", parentId: "personal", kataProject: "app", archived: true }] });
-  const press = (node, label) => node.querySelectorAll("button").find(button => button.children.includes(label)).onclick();
   press(main.querySelectorAll("details").at(-1), "Edit");
   assert.equal(boxes.at(-1).open, true);
   await press(boxes.at(-1), "Restore");
-  assert.deepEqual(edits.at(-1), ["editSpace", { id: "app", archived: false }]);
+  assert.deepEqual(sent.at(-1), ["editSpace", { id: "app", archived: false }]);
   assert.equal(boxes.at(-1).open, false);
+});
+
+// Catches switches that speak only of searching, a list of Spaces that disagrees with what agents can reach, and a form
+// that lists the saved access instead of the chosen one.
+for (const [language, words] of Object.entries({
+  "": { edit: "Edit", create: "Create a Space", save: "Create", all: "Sees all other Spaces", mixed: "Sees 2 Spaces · Visible to 2", none: "Sees only itself · Hidden",
+    explains: [/search/i, /context/, /change (their|its) files/, /Spaces you add later/], keeps: /use only this Space, even after you add others/, closed: /can’t search.*\. This includes Spaces you add later/ },
+  pl: { edit: "Edytuj", create: "Utwórz Space", save: "Utwórz", all: "Widzi wszystkie inne Spaces", mixed: "Widzi 2 Spaces · Widoczny dla 2", none: "Widzi tylko siebie · Niewidoczny",
+    explains: [/przeszukiwać/, /kontekst/, /zmieniać w (nich|nim) pliki/, /Spaces dodanych później/], keeps: /tylko z tego Space, także gdy dodasz nowe/, closed: /nie mogą przeszukiwać.*\. Dotyczy to też Spaces dodanych później/ },
+})) test(`the switches of a Space say and list what agents can reach${language && ", in Polish"}`, async t => {
+  const text = node => typeof node === "string" ? node : node.children.map(text).join("");
+  const space = (name, seesOthers, visibleToOthers) => ({ id: name.toLowerCase(), name, seesOthers, visibleToOthers });
+  const { main } = await renderSpaces(t, language, [space("Personal", true, true), space("Work", true, true), space("Hidden", true, false),
+    space("Apart", false, true), { ...space("App", true, true), parentId: "work", kataProject: "app" }]);
+  const { boxes, sent, press } = dialogs(t, language);
+  const access = node => {
+    const [summary, from, to] = node.querySelectorAll("details")[0].children.map(text);
+    const found = part => ["Personal", "Work", "Hidden", "Apart", "App"].filter(name => part.split(": ")[1]?.split(".")[0].split(", ").includes(name));
+    return { summary, from, to, sources: found(from), readers: found(to) };
+  };
+  const rows = main.querySelectorAll("h3").map(name => name.parentElement.parentElement.parentElement);
+  const personal = access(rows[0]);
+  assert.deepEqual([personal.summary, personal.sources, personal.readers], [words.mixed, ["Work", "Apart"], ["Work", "Hidden"]]);
+  assert.deepEqual([access(rows[2]).readers, access(rows[3]).sources], [[], []]);
+  assert.match(access(rows[2]).to, words.closed);
+  assert.match(access(rows[3]).from, words.keeps);
+
+  await press(rows[0], words.edit);
+  const [sees, visible] = boxes.at(-1).querySelectorAll("input").filter(input => input.type === "checkbox");
+  for (const input of [sees, visible]) {
+    // A screen reader reads the explanation along with the name of the switch.
+    const [hint] = input.parentElement.querySelectorAll("small");
+    assert.equal(input["aria-describedby"], hint.id);
+    for (const part of words.explains) assert.match(text(hint), part);
+  }
+  assert.equal(boxes.at(-1).querySelector("details").open, undefined);
+  assert.deepEqual(access(boxes.at(-1)), personal);
+  sees.checked = false;
+  sees.onchange();
+  assert.deepEqual([access(boxes.at(-1)).sources, access(boxes.at(-1)).readers], [[], ["Work", "Hidden"]]);
+  visible.checked = false;
+  visible.onchange();
+  assert.equal(access(boxes.at(-1)).summary, words.none);
+  sees.checked = visible.checked = true;
+  sees.onchange();
+  assert.deepEqual(access(boxes.at(-1)), personal);
+
+  await press(main, words.create);
+  const created = boxes.at(-1);
+  assert.deepEqual([access(created).sources, access(created).readers], [["Personal", "Work", "Apart"], ["Personal", "Work", "Hidden"]]);
+  created.querySelector("input").value = "Next";
+  await press(created, words.save);
+  assert.deepEqual(sent.at(-1), ["createSpace", { name: "Next", description: "", seesOthers: true, visibleToOthers: true }]);
+});
+
+// Catches switches that contradict the Space a project is about to join, or a choice lost when it stays on its own.
+test("a project shows the switches of the Space it moves into and keeps its own choice", async t => {
+  const space = (id, seesOthers, visibleToOthers, more) => ({ id, name: id, seesOthers, visibleToOthers, ...more });
+  const { main } = await renderSpaces(t, "", [space("personal", true, true), space("closed", false, false), space("app", true, true, { kataProject: "app" })]);
+  const { boxes, sent, press } = dialogs(t);
+  await press(main.querySelectorAll("h3").at(-1).parentElement.parentElement.parentElement, "Edit");
+  const box = boxes.at(-1), holder = box.querySelector("select");
+  const switches = box.querySelectorAll("input").filter(input => input.type === "checkbox");
+  const shown = () => [...switches.map(input => input.checked), switches.every(input => input.disabled), box.querySelector("summary").children[0]];
+  switches[1].checked = false;
+  switches[1].onchange();
+  const own = [true, false, false, "Sees 1 Space · Hidden"];
+  assert.deepEqual(shown(), own);
+  for (const [value, expected] of [["closed", [false, false, true, "Sees 1 Space · Visible to 1"]], ["personal", [true, true, true, "Sees 1 Space · Visible to 1"]], ["", own]]) {
+    holder.value = value;
+    holder.onchange();
+    assert.deepEqual(shown(), expected);
+  }
+  holder.value = "closed";
+  holder.onchange();
+  await press(box, "Save changes");
+  assert.deepEqual(sent.at(-1), ["editSpace", { id: "app", description: "", parentId: "closed" }]);
 });

@@ -108,9 +108,9 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
           </select>
         </label> : null}
         {(!chooseHost || lost) && <span className="truncate" title={subtitle} role={lost ? "status" : undefined}>{subtitle}</span>}
-        {!lost && space && <button title={space.name + (state.threadId ? t(" · Move to…", " · Przenieś do…") : t(" · Choose Space", " · Wybierz Space"))}
-          disabled={offline || !!state.parentThreadId || state.readOnly || (!!state.threadId && busy)}
-          onClick={e => run(e.currentTarget, () => chooseSpace(state))}>
+        {!lost && space && <button title={state.threadId ? t("Open ", "Otwórz ") + space.name : space.name + t(" · Choose Space", " · Wybierz Space")}
+          disabled={offline || (!state.threadId && state.readOnly)}
+          onClick={e => run(e.currentTarget, () => state.threadId ? request("openSpace", { spaceId: space.id }) : chooseSpace(state))}>
           <Layers /><span className="truncate">{space.name}</span>
         </button>}
         {!lost && !tet && details && !recordKind && (!web || state.threadId || state.projectId) && (!state.readOnly || state.projectId) &&
@@ -173,7 +173,7 @@ function Status({ state, isDocument, focus, live }) {
     waiting: t("Waiting…", "Czekam…") }[activity] || activity || t("Working…", "Pracuję…");
   return <div className="status" role="status">
     {error && <p className="warning">{hostError(error)}</p>}
-    {lost ? !readOnly && <p className="warning">{sendLater}{state.localHost && <>{" "}
+    {lost ? !readOnly && (!state.canWait || state.localHost) && <p className="warning">{!state.canWait && sendLater}{state.localHost && <>{" "}
       <button className="accent" onClick={e => run(e.currentTarget, () => request("openLocalSettings"))}>{t("Check local AI", "Sprawdź lokalne AI")}</button></>}</p> :
       state.handoff ? <HandoffNotice state={state} /> :
       readOnly ? !error && !state.loading && <p className="muted">{state.providerNative ?
@@ -402,7 +402,7 @@ function Conversation({ ref, state }) {
   const working = helpers.filter(m => m.state === "working").length +
     (jobs ? state.jobs?.filter(job => job.running).length ?? 0 : 0);
   const updates = libraryAvailable && !!(remaining.length || (!tet && jobs));
-  const empty = !rows.length && !requests.length && !state.running && !updates && !offline && !state.error;
+  const empty = !rows.length && !requests.length && !state.running && !updates && (!offline || state.loading) && !state.error;
   const flags = { offline, readOnly, libraryAvailable, spaceId, feeds, isDocument,
     tet, threadId: state.threadId, canFork: state.canFork, canRetry: state.canFork && !state.running && !state.limit };
   const signature = JSON.stringify(flags);
@@ -637,6 +637,27 @@ function Conversation({ ref, state }) {
     return () => clearTimeout(timer);
   }, [wanted, state]);
 
+  // The person chose this exact page from the web's list of remote tabs. The thread can list it a moment after it opens.
+  const [chosen, setChosen] = useState(null);
+  useEffect(() => {
+    if (state.showTab) setChosen({ key: keyOf({ remoteBrowser: state.showTab }), until: Date.now() + 8000 });
+  }, [state.showTab]);
+  useEffect(() => {
+    if (!chosen || offline || state.loading) return;
+    const tab = state.threadTabs?.find(tab => tab.kind === "preview" && tab.remoteBrowserState !== "expired" &&
+      tab.tabId === tab.remoteBrowser?.tab && keyOf(tab) === chosen.key);
+    if (tab) {
+      setChosen(null);
+      openTab(tab);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setChosen(null);
+      flash(t("This tab can’t be opened here. It may be closed.", "Nie można tu otworzyć tej karty. Mogła zostać zamknięta."));
+    }, Math.max(0, chosen.until - Date.now()));
+    return () => clearTimeout(timer);
+  }, [chosen, state]);
+
   const drop = makeWorkspaceFileDropHandlers({
     setDragActive: active => setDrag(active && !readOnly && !offline),
     addFiles: files => composer.current?.add(files),
@@ -775,9 +796,8 @@ function Conversation({ ref, state }) {
 
 function ConversationView({ state, ref, page }) {
   const quiet = useGrace(!!state.loading);
-  const dropped = !!(state.away || state.reconnecting);
-  const brief = useGrace(dropped, 3000);
-  const lost = state.offline || (dropped && !brief);
+  const dropped = !!(state.offline || state.away || state.reconnecting);
+  const lost = !useGrace(dropped, 3000, state.nativeTabs) && dropped;
   if (quiet || lost) state = { ...state, quiet, lost };
   return state.nativeTabs === true && state.threadTab ?
     <NativeThreadTab state={state} ref={page} /> : <Conversation state={state} ref={ref} />;
@@ -809,7 +829,7 @@ export function conversation(main) {
       if (prepend) ref.current?.capture();
       if (!previous || prepend || state.focusId || state.requests.length || previous.requests.length ||
           (previous.messages.at(-1)?.streaming && !state.messages.at(-1)?.streaming) ||
-          ["threadId", "accessRevision", "readRevision", "readOnly", "loading", "offline", "away", "reconnecting", "running", "steerRunId", "error"]
+          ["threadId", "accessRevision", "readRevision", "readOnly", "loading", "offline", "away", "reconnecting", "waiting", "running", "steerRunId", "error"]
             .some(key => previous[key] !== state[key])) return flush();
       frame ??= requestAnimationFrame(render);
     },

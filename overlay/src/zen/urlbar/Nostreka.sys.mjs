@@ -35,6 +35,7 @@ import { installConversations, keepSectionOrder, showUndo } from "./NostrekaConv
 import { isWorkingMoveError, moveReviewLines, tetOfflineMoveNote, workingMoveNote } from "./NostrekaIntegration.sys.mjs";
 export { sortSidebarRows, sidebarInsertionPoint } from "./NostrekaConversations.sys.mjs";
 import { remoteSignIn } from "./NostrekaRemoteSignIn.sys.mjs";
+import { hideScreen, installScreens, isScreen, isSettings, settingsURL, wantsTab } from "./NostrekaScreens.sys.mjs";
 import { installScreenshots } from "./NostrekaScreenshots.sys.mjs";
 import { locale, polish as pl, t } from "./NostrekaLanguage.sys.mjs";
 import { installShortcuts } from "./NostrekaShortcuts.sys.mjs";
@@ -63,13 +64,14 @@ const icon = "chrome://branding/content/icon32.png";
 const sessionKey = "nostreka-view";
 const placeholder = "about:blank#nostreka-conversation";
 const windows = new Set();
+const screens = new WeakMap();
 const views = new WeakMap();
 const mirrored = new Map();
 const identities = new WeakMap();
 const closing = new WeakMap();
 const allowClose = new WeakSet();
 const reopening = new WeakSet();
-let bridge;
+let bridge, bridgeOrigin;
 const sessions = new Map();
 const panels = new WeakMap();
 const panelViews = new WeakMap();
@@ -77,6 +79,8 @@ const uuid = () => Services.uuid.generateUUID().toString().slice(1, -1);
 
 function ownerOf(view) {
   if (!view || view.shared) return;
+  if (view.mode === "browser") return browserRoutes().find(route =>
+    route.id === view.routeId && route.host === view.threadTab.remoteBrowser.browser);
   if (view.mode === "tet") {
     const owner = homeHost();
     return owner && view.environmentId === owner.environmentId && view.account === owner.account ? owner : undefined;
@@ -126,6 +130,7 @@ function remember(tab, view) {
   views.set(tab, view);
   tab.setAttribute("nostreka-view", "true");
   tab.toggleAttribute("nostreka-tet", view.mode === "tet");
+  if (view.screen) hideScreen(tab);
   if (tab.selected) panels.get(tab.ownerDocument.defaultView)?.selected();
   if (tab.hasAttribute("zen-developer-mode")) {
     tab.removeAttribute("zen-developer-mode");
@@ -177,6 +182,8 @@ function saveView(tab, view) {
       sealedDraft: view.mode === "tet" || view.mode === "space" ? undefined : view.sealedDraft,
       sealedPending: view.mode === "tet" ? undefined : view.sealedPending,
       mode: view.mode,
+      screen: view.screen,
+      routeId: view.routeId,
       spaceId: view.spaceId,
       originRef: view.originRef,
       item: view.item,
@@ -366,7 +373,9 @@ function notice(tab, owner, offline) {
   const title = element("h2");
   title.textContent = heading;
   const text = element("p");
-  if (owner?.setup) {
+  if (view.mode === "browser") {
+    text.textContent = t("Check remote tab access for this computer in Fleet.", "Sprawdź dostęp tego komputera do zdalnych kart we Flocie.");
+  } else if (owner?.setup) {
     text.textContent = t(owner.setup, "Ten komputer jest już połączony zdalnie.") +
       (view.sealedDraft ? t("\nYour draft stays here.", "\nSzkic pozostanie tutaj.") : "");
   } else if (hasDraft) {
@@ -395,8 +404,10 @@ function notice(tab, owner, offline) {
   }
   const button = element("button");
   button.textContent = reconnect && owner !== host ? t("Reconnect now", "Połącz ponownie") : t("This computer & Sync", "Ten komputer i Sync");
+  if (view.mode === "browser") button.textContent = t("Open Fleet", "Otwórz Flotę");
   button.addEventListener("click", () => {
-    if (reconnect && owner !== host) connect(owner);
+    if (view.mode === "browser") openSettings(win, "fleet-browser");
+    else if (reconnect && owner !== host) connect(owner);
     else openSettings(win, "computer");
   });
   panel.append(title, text);
@@ -432,6 +443,7 @@ function computerName(view) {
 }
 
 function threadFor(view) {
+  if (view?.mode === "browser") return;
   return ownerOf(view)?.threads.get(view.parentThreadId || view.threadId);
 }
 
@@ -549,7 +561,6 @@ function tabSpaceId(tab, group = groupCatalog()) {
       return remembered?.account === catalog.account ? remembered.spaceId : undefined;
     }
     const resolved = resolveGroupSpace(placement || view.spaceId || "personal", group);
-    if (resolved?.visibleToOthers === false) return null;
     if (resolved) lastTabSpace.set(tab, { account: catalog.account, spaceId: resolved.id });
     return resolved?.id;
   }
@@ -579,7 +590,7 @@ function sidebarState(tab, view, owner, thread, item) {
   const placement = sidebarPlacement(view, owner);
   const space = catalog?.spaces.find(s => s.id === (placement || view.spaceId || "personal"));
   if (view.mode || view.attachmentId || !(view.threadId || view.parentThreadId)) {
-    return { space, hidden: !view.mode && (catalogPending || space?.visibleToOthers === false),
+    return { space, hidden: !view.mode && catalogPending,
       offline: !owner?.ready && !owner?.denied };
   }
   const routeId = owner ? owner.routeId : saved?.routeId;
@@ -590,13 +601,13 @@ function sidebarState(tab, view, owner, thread, item) {
   // A reconnect can beat Tet’s lookup. Mask until it arrives without losing
   // the previous placement if the host drops again before the refresh.
   const unlisted = catalog?.threadSpaces && placement === undefined;
-  const privateSpace = placement === null || (!unlisted && (space?.visibleToOthers === false || (placement && !space)));
-  const hidden = denied || catalogPending || unlisted || privateSpace || (!catalog && (bound || needsHome(view)));
+  const unverified = placement === null || (!unlisted && placement && !space);
+  const hidden = denied || catalogPending || unlisted || unverified || (!catalog && (bound || needsHome(view)));
   const live = owner?.ready && thread && (!view.threadTab || item);
   const offline = !owner?.ready && !denied && saved && !differentAccount && saved.home === catalog?.account &&
     (owner ? owner.routeId === saved.routeId : hostRoutes?.has(saved.routeId));
 
-  // Persist only confirmed public placement and layout, never a title. A
+  // Persist only confirmed placement and layout, never a title. A
   // restored label may arrive before the grant and the matching Tet home.
   if (live && !hidden) {
     if (!saved || saved.account !== view.account || saved.home !== catalog?.account ||
@@ -604,7 +615,7 @@ function sidebarState(tab, view, owner, thread, item) {
       view.lastPlacement = { account: view.account, home: catalog?.account, spaceId: placement, routeId: owner.routeId };
     }
     delete view.offlineLabel;
-  } else if (denied || (!catalogPending && (privateSpace || differentAccount || (catalog === null && bound)))) {
+  } else if (denied || (!catalogPending && (unverified || differentAccount || (catalog === null && bound)))) {
     delete view.lastPlacement;
     delete view.offlineLabel;
   } else if (view.threadTab?.kind !== "tasks" && view.lastPlacement && tab.label && !placeholderLabels.has(tab.label.trim())) {
@@ -634,6 +645,7 @@ function mark(tab) {
     !view.mode && !view.threadId && !view.threadTab && !view.sending && !view.sealedPending &&
     !view.attachmentId && !view.item && !view.fileRef && !view.originRef);
   const item = view.threadTab && threadTabDescriptor(view);
+  if (view.mode === "browser") return markThreadTab(tab, view, owner, item, false);
   const { space, hidden, offline } = sidebarState(tab, view, owner, thread, item);
   const hostName = owner?.name || computerName(view);
   if (offline && !owner?.offlineTimer && !owner?.setup && !view.attachmentId && !view.mode) {
@@ -659,8 +671,9 @@ function mark(tab) {
   }
   const unread = !!(owner?.ready && !view.attachmentId && thread?.unread);
   tab.toggleAttribute("nostreka-thread", !view.attachmentId && !view.mode);
+  // A thread of the caretaker is an ordinary tab once the person opens it.
   tab.toggleAttribute("nostreka-helper", !!(view.threadId && !view.mode && !view.attachmentId &&
-    catalog?.hiddenHelpers?.[JSON.stringify([view.environmentId, view.threadId])]));
+    catalog?.hiddenHelpers?.[JSON.stringify([view.environmentId, view.threadId])] === true));
   tab.toggleAttribute("nostreka-pr-attention", !view.mode && !view.attachmentId && !!thread?.pullRequests?.some(pr => pr.attention));
   tab.toggleAttribute("nostreka-unread", unread);
   tab.toggleAttribute("nostreka-pinned", !!thread?.pinned && !view.attachmentId);
@@ -717,7 +730,7 @@ function mark(tab) {
     ? resolveGroupSpace(space?.id || tabSpaceId(tab, group) || "personal", group)
     : null;
   let marker = content?.querySelector(".nostreka-space");
-  if (hidden || view.mode || !content || !groupSpace || groupSpace.visibleToOthers === false) {
+  if (hidden || view.mode || !content || !groupSpace) {
     marker?.remove();
     tab.removeAttribute("nostreka-space-name");
     tab.removeAttribute("nostreka-space-id");
@@ -736,7 +749,7 @@ function mark(tab) {
     const source = view.originRef;
     const archive = source && catalog?.history.find(row => row.ref.source === source.source &&
       row.ref.threadId === source.threadId && row.ref.environmentId === source.environmentId);
-    let title = thread?.title || (view.mode === "space" ? view.title || listedSpace(view.spaceId)?.name || "Space" : view.mode === "spaces" ? "Spaces" :
+    let title = thread?.title || (view.mode === "space" ? view.pathTitle || view.title || listedSpace(view.spaceId)?.name || "Space" : view.mode === "spaces" ? view.pathTitle || "Spaces" :
       source ? archive?.title || t("History", "Historia") : t("New thread", "Nowy wątek"));
     if (view.mode === "tet") title = "Tet";
     else if (view.threadId && !thread?.title && view.offlineLabel) title = view.offlineLabel;
@@ -775,6 +788,7 @@ function authorized(context, principal, owner) {
 }
 
 export function hostLabel(browser, uri) {
+  if (uri?.specIgnoringRef === settingsURL) return browser.contentTitle || null;
   const item = bound(browser);
   if (!item) return null;
   const { view } = item;
@@ -784,7 +798,9 @@ export function hostLabel(browser, uri) {
   if (!current || !uri?.equals(current.documentURI) ||
       !authorized(browser.browsingContext, current.documentPrincipal, owner)) return null;
   if (view.threadTab?.kind === "tasks") return spaceAddress(view.threadTab.spaceId);
-  if (view.mode === "space") return spaceAddress(view.spaceId);
+  if (view.mode === "browser") return remoteTabLabel(view);
+  if (view.path?.length) return view.path.join(" › ");
+  if (view.mode === "space") return listedSpace(view.spaceId)?.name ?? "Space";
   return view.attachmentId ? t("Files · ", "Pliki · ") + owner.name : view.mode === "spaces" ? "Spaces" : owner?.name;
 }
 
@@ -845,6 +861,16 @@ const localDocument = /\.(?:pdf|docx?|xlsx?|pptx?|od[pts]|png|jpe?g|gif|webp|avi
 
 function decorateState(entry, state) {
   const { view } = entry;
+  if (view.mode === "browser") {
+    const descriptor = threadTabDescriptor(view);
+    state.threadTab = descriptor && { ...descriptor, title: t("Remote tab", "Zdalna karta") };
+    state.threadTabs = [state.threadTab];
+    const target = remotePageTarget(pageOf(view));
+    state.relatedThread = !!target.thread && !target.hidden;
+    state.host = target.personal ? t("Personal tab", "Karta osobista") : t("Remote tab", "Zdalna karta");
+    entry.browserState = state;
+    return;
+  }
   if (view.threadTab?.kind === "tasks") return;
   if (view.mode === "space") {
     Object.assign(state, fieldState(view));
@@ -922,7 +948,15 @@ function updateGuidanceAccess(_subject, topic, grant) {
 Services.obs.addObserver(updateGuidanceAccess, statusTopic);
 // An empty thread list says whether Connect is still connecting or unreachable.
 Services.obs.addObserver(() => {
-  for (const win of windows) win.dispatchEvent(new win.CustomEvent("NostrekaFilesChanged"));
+  for (const win of windows) {
+    for (const tab of tabs(win)) {
+      const view = viewFor(tab);
+      if (view?.mode !== "browser") continue;
+      if (!ownerOf(view) && view.id) clearView(view, tab);
+      else restore(tab);
+    }
+    win.dispatchEvent(new win.CustomEvent("NostrekaFilesChanged"));
+  }
 }, statusTopic);
 Services.obs.addObserver(updateGuidanceAccess, guidanceRevokedTopic);
 
@@ -1186,6 +1220,17 @@ async function native(frame) {
 }
 
 function event(frame) {
+  if (frame.event === "browserChanged") {
+    for (const win of windows) win.dispatchEvent(new win.CustomEvent("NostrekaBrowserChanged"));
+    return;
+  }
+  if (frame.event === "unsent") {
+    // The message comes back to the message box of its thread, so the thread needs a tab. Tet always has a place of its own.
+    const owner = frame.mode === "thread" && hostFor(frame.environmentId), thread = owner?.threads.get(frame.threadId);
+    const win = [...windows].find(w => !w.closed);
+    if (win && thread && ![...windows].some(w => openTabFor(w, owner, thread.id))) openView(win, threadView(owner, thread), true);
+    return;
+  }
   if (frame.event === "view" && frame.update.state && !frame.update.state.loading) offScreenViews.get(frame.id)?.loaded();
   const entry = sessions.get(frame.id);
   if (!entry) return;
@@ -1200,7 +1245,8 @@ function event(frame) {
 }
 
 function load(browser, view) {
-  if (!viewOrigin || !browser?.isConnected) return;
+  // Saved threads arrive before the bridge listens. Loading then would lose the page's first request.
+  if (!viewOrigin || bridgeOrigin !== viewOrigin || !browser?.isConnected) return;
   if (view.helperBrowser) load(view.helperBrowser, panelViews.get(view.helperBrowser));
   const url = page(view);
   if (browser.currentURI?.specIgnoringRef === url) return setBrowserSurface(browser, view);
@@ -1240,6 +1286,13 @@ function ready(entry) {
   const owner = ownerOf(view);
   if (!owner || owner.denied) throw new Error("Host unavailable");
   const { id, threadId, mode, projectId, originRef, focusId, section, query, item } = view;
+  if (mode === "browser") {
+    return broker("open", { id, mode, routeId: owner.id, page: pageOf(view) }).then(state => {
+      if (!valid(entry)) throw new Error("This view changed");
+      decorateState(entry, state);
+      return state;
+    });
+  }
   const environmentId = view.environmentId = owner.environmentId;
   const spaceId = spaceOf(view);
   const threadTab = view.threadTab && threadTabDescriptor(view);
@@ -1312,23 +1365,46 @@ async function attach(entry) {
   saveDraft(entry, next, true);
 }
 
+const occupied = next => next.text || next.files?.length || next.quote || next.reply || next.source || next.point;
+
+async function storeFile({ name, mime, base64 }, id = uuid()) {
+  await IOUtils.makeDirectory(storage, { permissions: 0o700 });
+  await IOUtils.writeUTF8(storedPath(id), protectLocal(base64), { mode: "create" });
+  const size = base64.length * 3 / 4 - (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0);
+  return { id, name, mime, size, stored: true };
+}
+
+// A message that waits for a connection, or came back, returns to the empty draft. The client drops it only then.
+async function takeWaiting(entry, id) {
+  const { view } = entry;
+  const call = method => broker("call", { id: view.id, method, params: { id } });
+  if (view.sending || occupied(draft(view))) return false;
+  const { files, tried, ...message } = await call("takeWaiting");
+  const added = [];
+  for (const file of files) added.push(file.base64 === undefined ? { id: uuid(), ...file } : await storeFile(file));
+  const { choice, runtimeMode, ...next } = draft(view);
+  if (!valid(entry) || view.sending || occupied(next)) {
+    discardFiles(added);
+    return false;
+  }
+  saveDraft(entry, { ...message, text: String(message.text ?? ""), files: added, choice, runtimeMode }, true);
+  await call("dropWaiting");
+  return true;
+}
+
 async function attachFiles(entry, files, restore, current = () => valid(entry)) {
   const added = [];
   try {
     if (entry.view.sending || files.length > 100) throw new Error();
-    if (files.length) await IOUtils.makeDirectory(storage, { permissions: 0o700 });
     for (const { name, mime, base64 } of files) {
       if (typeof name !== "string" || !name || /[\\/\p{Cc}]/u.test(name) || typeof mime !== "string" ||
           typeof base64 !== "string" || base64.length > 69905068 || !current()) throw new Error();
-      const size = base64.length * 3 / 4 - (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0);
-      const id = uuid();
-      added.push({ id, name, mime, size, stored: true });
-      await IOUtils.writeUTF8(storedPath(id), protectLocal(base64), { mode: "create" });
+      added.push(await storeFile({ name, mime, base64 }));
     }
     if (!current() || entry.view.sending) throw new Error();
     const next = draft(entry.view);
     if (restore) {
-      if (next.text || next.files?.length || next.quote || next.reply || next.source || next.point) {
+      if (occupied(next)) {
         discardFiles(added);
         return false;
       }
@@ -1370,10 +1446,19 @@ async function handle(entry, method, params, current = () => valid(entry)) {
   const { id } = view;
   const call = (action, data) => broker("call", { id, method: action, params: data });
   if (method === "ready") return ready(entry);
+  const separate = params?.separate === true;
+  if (method === "place" && ["space", "spaces"].includes(view.mode)) {
+    // Where the person is on the page, for the address and the name of its tab. Kept in memory only.
+    view.path = params.path.map(String);
+    view.pathTitle = params.title && String(params.title);
+    view.inner = params.inner === true;
+    if (tab) { mark(tab); if (tab.selected) updateAddress(win); }
+    return;
+  }
   if (view.mode === "space" || view.threadTab?.kind === "tasks") {
     const spaceId = view.threadTab?.spaceId ?? view.spaceId;
     if (view.threadTab && !threadTabDescriptor(view)) throw new Error("Task unavailable");
-    if (method === "openSpaces") return openSpaces(win, spaceId, params.section);
+    if (method === "openSpaces") return openSpaces(win, spaceId, params.section, undefined, separate);
     if (method === "spaceStorageStatus" || method === "recreateSpaceFolder") return call(method, params);
     if (method === "taskThreads") return taskThreads(spaceId, params.ids);
     if (method === "openTaskThread") {
@@ -1412,10 +1497,10 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       // Only the native picker supplies a filesystem destination to the broker.
       return broker(method, { id, file, destination: picker.file.path, replace: result === Ci.nsIFilePicker.returnReplace });
     }
-    if (method.startsWith("spaceFiles") || ["spaceTasks", "spaceDocuments", "projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method))
+    if (method.startsWith("spaceFiles") || ["spaceTasks", "spaceDocuments", "projectTasks", "projectDocuments", "resolveTaskProposal", "taskBoard", "changeTasks", "answerTask", "caretaker"].includes(method))
       return call(method, params);
     // The page of a Space links to its projects.
-    if (method === "openSpace") return openSpace(win, view.threadTab ? spaceId : params.spaceId, params.document);
+    if (method === "openSpace") return openSpace(win, view.threadTab ? spaceId : params.spaceId, params.document, separate);
     if (method === "draft" && view.mode === "space") {
       saveDraft(entry, { text: String(params.text || "") });
       return showField(view);
@@ -1423,7 +1508,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     if (method === "startThread" && view.mode === "space") return startThread(win, tab, view, params.text);
     if (method === "peekThreads" && view.mode === "space") {
       const { environmentId, threadIds } = params;
-      const shown = new Set(activity(entry).threads.filter(row => row.environmentId === environmentId && !row.hidden).map(row => row.threadId));
+      const shown = new Set(activity(entry).threads.filter(row => row.environmentId === environmentId).map(row => row.threadId));
       return broker("peekThreads", { environmentId, threadIds: threadIds.filter(id => shown.has(id)) });
     }
     if (method === "openWaiting" && view.mode === "space") {
@@ -1449,11 +1534,13 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return;
     }
     if (!threadTabDescriptor(view)) throw new Error("This item is unavailable");
+    if (view.mode === "browser" && method === "openIntegrationSettings") return openSettings(win, "integrations-signins");
   }
   if (view.threadTab && view.threadTab.kind !== "agent") {
     // Only conversations have a composer.
     switch (method) {
       case "visit": return;
+      case "inviteRemoteTab": return inviteRemoteTab(entry, params);
       case "separateThreadTab": {
         if (view.threadTab.kind !== "preview" || typeof params.separate !== "boolean" ||
             await call(method, params) !== true || !current() || !threadTabDescriptor(view)) {
@@ -1471,7 +1558,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
         break;
       case "threadMediaOpen": case "threadMediaSend": case "threadMediaRead":
       case "threadMediaControl": case "threadMediaClose": case "threadSessionClose": case "threadSessionReopen": case "remoteSignIn":
-      case "threadTabOpened":
+      case "threadTabOpened": case "openIntegrationSettings":
         if (!["preview", "device"].includes(view.threadTab.kind)) throw new Error("Inactive media");
         break;
       default: throw new Error("Read-only thread tab");
@@ -1493,15 +1580,35 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     }
     case "threadMediaOpen": {
       const page = view.threadTab && threadTabDescriptor(view);
-      const attachment = page?.remoteBrowser && page.tabId === params.tab?.tabId &&
+      const attachment = view.mode !== "browser" && page?.remoteBrowser && page.tabId === params.tab?.tabId &&
         { owner, routeId: owner.routeId, threadId: threadFor(view).id, page };
       const result = await call(method, params);
+      if (current()) entry.viewerId = result.id;
       // Only a live, verified viewer can outlast the work-host connection.
       // This stays on the document session and never enters SessionStore.
       if (attachment && current()) entry.browserTab = attachment;
       return result;
     }
-    case "threadMediaSend": case "threadMediaRead": case "threadMediaControl": case "threadMediaClose": case "threadSessionClose":
+    case "threadMediaRead": {
+      const result = await call(method, params);
+      if (view.mode === "browser" && current() && result?.message?.type === "control") {
+        const { generation, private: signingIn } = result.message;
+        if (typeof generation === "number" && (typeof view.generation !== "number" || generation >= view.generation)) {
+          view.generation = generation;
+        }
+        if (typeof signingIn === "boolean" && Boolean(view.remotePage?.private) !== signingIn) {
+          view.remotePage = signingIn
+            ? { title: "", origin: "", private: true }
+            : remotePageMeta({ ...view.remotePage, private: false });
+          if (tab) {
+            mark(tab);
+            if (win.gBrowser.selectedTab === tab) updateAddress(win);
+          }
+        }
+      }
+      return result;
+    }
+    case "threadMediaSend": case "threadMediaControl": case "threadMediaClose": case "threadSessionClose":
     case "threadSessionReopen": case "threadTabOpened":
       return call(method, params);
     case "visit":
@@ -1630,6 +1737,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       const files = params.files?.map(({ name, mime, base64 }) => ({ name, mime, base64 }));
       return call(method, { ...params, files });
     }
+    case "takeWaiting": return takeWaiting(entry, params.id);
     case "attach": return attach(entry);
     case "attachFiles": return attachFiles(entry, params.files, params.restore);
     case "previewDraft": {
@@ -1710,15 +1818,15 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       }
       return;
     case "dismiss": if (!tab) tet.dismiss(); return;
-    case "openSpaces": return openSpaces(win, spaceOf(view), params.section);
-    case "openSpace": return openSpace(win, params.spaceId);
+    case "openSpaces": return openSpaces(win, spaceOf(view), params.section, undefined, separate);
+    case "openSpace": return openSpace(win, params.spaceId, undefined, separate);
     case "newThread": await openDraft(win, "", {}, params.spaceId); return;
     case "openTet":
       if (view.tetParent) return closeHelper(rootEntry(entry).view, true);
       return openTet(win, spaceOf(view));
     case "openTask": {
       const { spaceId, issue } = await call("resolveTask", { uid: params.uid });
-      if (current()) return openSpace(win, spaceId, { issue });
+      if (current()) return openSpace(win, spaceId, { issue }, separate);
       return;
     }
     case "openLink": {
@@ -1759,10 +1867,10 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       }
       if (view.mode === "tet" && ref.source === "seszat" && !target.contact && !target.document &&
           (catalog?.hiddenHelpers?.[JSON.stringify([ref.environmentId, ref.threadId])] ??
-            view.helpers?.some(h => h.environmentId === ref.environmentId && h.threadId === ref.threadId))) {
+            view.helpers?.some(h => h.environmentId === ref.environmentId && h.threadId === ref.threadId)) === true) {
         return openHelper(entry, ref);
       }
-      return openReference(win, target);
+      return openReference(win, target, separate);
     }
     case "openSaved":
       return viewFile(win, owner, { item: { id: params.id, versionId: params.versionId },
@@ -1865,6 +1973,7 @@ function listening() {
   bridge?.stopListening();
   bridge = new WebChannel("nostreka", Services.io.newURI(viewOrigin));
   bridge.listen(receive);
+  bridgeOrigin = viewOrigin;
   for (const win of windows) {
     for (const tab of tabs(win)) if (viewFor(tab)) restore(tab);
     const browser = panels.get(win)?.browser;
@@ -1909,6 +2018,11 @@ function catalogChanged() {
   }
   updateNotifications(notices(), { onScreen, open: row => openNotice(row).catch(unavailable) });
   for (const entry of sessions.values()) {
+    if (entry.ready && entry.browserState && valid(entry)) {
+      const target = remotePageTarget(pageOf(entry.view));
+      if (entry.browserState.relatedThread !== (!!target.thread && !target.hidden))
+        push(entry, { type: "state", state: entry.browserState });
+    }
     if (entry.ready && entry.view.mode === "space" && entry.view.sealedPending) void recoverField(entry.win, entry.view);
     if (!entry.ready || !entry.activity) continue;
     const next = activity(entry);
@@ -2487,10 +2601,24 @@ function openView(win, view, background = false) {
   return tab;
 }
 
-function openSpaces(win, spaceId = "personal", section = "history", query) {
+// Nostreka's own screens stay out of the list of tabs, unless the person asks for a separate tab.
+function openScreen(win, view, separate) {
+  if (separate) return openView(win, view);
+  ensureClient();
+  const tab = win.gBrowser.addTrustedTab(placeholder, { skipAnimation: true, inBackground: true });
+  remember(tab, { ...view, screen: true });
+  screens.get(win).enter(tab);
+  win.gBrowser.selectedTab = tab;
+  restore(tab);
+  return tab;
+}
+
+function openSpaces(win, spaceId = "personal", section = "history", query, separate = false) {
   const owner = homeHost();
   if (!owner) return openSettings(win, "computer");
-  openView(win, { environmentId: owner.environmentId, account: owner.account, mode: "spaces", spaceId, section, query });
+  const old = !separate && tabs(win).filter(tab => isScreen(tab) && viewFor(tab)?.mode === "spaces");
+  openScreen(win, { environmentId: owner.environmentId, account: owner.account, mode: "spaces", spaceId, section, query }, separate);
+  for (const tab of old || []) win.gBrowser.removeTab(tab, { animate: false, skipSessionStore: true });
 }
 
 const spaceAddress = id => "nostreka://space/" + id;
@@ -2566,17 +2694,22 @@ async function moveTabToSpace(win, tab, targetSpaceId, notify) {
   }
 }
 
-function openSpace(win, spaceId, position) {
+function openSpace(win, spaceId, position, separate = false) {
   const owner = homeHost();
   if (!owner || !listedSpace(spaceId)) throw new Error("Space unavailable");
-  // Back to the page the person left, with its place in it.
-  const tab = !position && tabs(win).find(other => {
+  const place = position ? JSON.stringify(position) : undefined;
+  // Back to the page the person left, with its place in it. A task opens over its page, so it needs a fresh one.
+  const tab = !separate && !position?.issue && tabs(win).find(other => {
     const view = viewFor(other);
-    return view?.mode === "space" && view.spaceId === spaceId && !view.sealedDocument && ownerOf(view) === owner;
+    return view?.mode === "space" && view.screen && view.spaceId === spaceId && view.place === place &&
+      !!view.sealedDocument === !!position && ownerOf(view) === owner;
   });
-  if (tab) return void focusTab(win, tab);
-  openView(win, { environmentId: owner.environmentId, account: owner.account, mode: "space", spaceId,
-    title: position?.name, sealedDocument: position && protectLocal(position) });
+  if (tab) {
+    screens.get(win).enter(tab);
+    return void focusTab(win, tab);
+  }
+  openScreen(win, { environmentId: owner.environmentId, account: owner.account, mode: "space", spaceId, place,
+    title: position?.name, sealedDocument: position && protectLocal(position) }, separate);
 }
 
 function viewFile(win, owner, values) {
@@ -2584,9 +2717,9 @@ function viewFile(win, owner, values) {
   openView(win, { environmentId: owner.environmentId, account: owner.account, ...values });
 }
 
-async function openReference(win, { ref, spaceId, contact, document }) {
+async function openReference(win, { ref, spaceId, contact, document }, separate) {
   if (contact || ref.source === "tet") return openTet(win, spaceId, ref);
-  if (document) return openSpace(win, spaceId, document);
+  if (document) return openSpace(win, spaceId, document, separate);
   if (ref.source === "library") {
     return viewFile(win, homeHost(), { spaceId, attachmentId: "saved-" + ref.messageId,
       item: { id: ref.threadId, versionId: ref.messageId } });
@@ -2676,6 +2809,10 @@ function taskTabs(view, thread, space) {
 }
 
 function threadTabDescriptor(view, ref = view.threadTab) {
+  if (view.mode === "browser") {
+    if (ref === view.threadTab && ownerOf(view)) return { ...ref, title: remoteTabLabel(view) };
+    return;
+  }
   const thread = threadFor(view);
   const owner = ownerOf(view);
   if (!thread || thread.nested || owner.denied || (!catalog && needsHome(view))) return;
@@ -2916,6 +3053,13 @@ function helpOnPage(tab, { asked, taken, private: hidden, note }) {
 
 async function openThreadTab(entry, { tab: requested, beside, pinned, focusId, help }) {
   const { win, view } = entry;
+  if (view.mode === "browser") {
+    if (requested === null) return showRemoteThread(win, pageOf(view), beside && entry.tab);
+    const pages = await sync.browserAdmin(sync.fleet, ownerOf(view).host, "catalog");
+    const next = pages.find(row => row.remote.tab === requested?.tabId);
+    if (next && valid(entry) && inFront(entry)) await showRemotePage(win, next);
+    return;
+  }
   if (view.tetParent) {
     if (requested === null && view.parentThreadId) return closeHelper(view.tetParent.view, true);
     if (requested?.kind !== "agent" || view.parentThreadId || !threadTabDescriptor(view, requested))
@@ -3116,11 +3260,10 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
         closedId: saved?.closedId,
         status: away(owner) ? "offline" : shownStatus(thread), unread: thread.unread,
         prAttention: thread.pullRequests?.some(pr => pr.attention),
-        stoppable: !away(owner) && !!(busy(thread) || thread.runningSubagentCount),
         background: thread.workState === "background" &&
           backgroundLabel(thread, !homes || listedSpace(spaceId)?.open, pl),
         async open(hit) {
-          if (hit?.source === "seszat") await broker("resolve", { ref: hit, spaceId: contactSpace });
+          if (hit?.source === "seszat") await broker("resolve", { ref: hit, spaceId });
           if (hostFor(owner.environmentId) !== owner || owner.denied || !owner.threads.has(thread.id)) return;
           if (hit && (spaceOf(ref) !== spaceId || isContactThread(owner, thread.id))) return;
           if (saved && !hit) return saved.open();
@@ -3186,11 +3329,301 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
     time: Date.parse(thread?.lastMessageAt || catalog.contactLastMessageAt || earlier[0]?.createdAt) || 0,
     status: (!catalog.available && !catalog.offlineTimer) || away(home) ? "offline" : thread ? status(thread) : catalog.contactWaiting ? "waiting" : "",
     async open(ref) {
-      if (ref) await broker("resolve", { ref, spaceId, contact: true });
+      const targetSpace = ref?.source === "tet" ? "personal" : spaceId;
+      if (ref) await broker("resolve", { ref, spaceId: targetSpace, contact: true });
       if (home !== homeHost() || home.denied) return;
-      return openTet(win, spaceId, ref);
+      return openTet(win, targetSpace, ref);
     } });
   return rows;
+}
+
+function browserRoutes() {
+  const device = sync.fleet?.recipient;
+  return !device || sync.routeError ? [] : sync.services.filter(r =>
+    !r.pending && r.service === "browser" && r.device === device);
+}
+
+function browserPeer(owner) {
+  const routeId = owner?.routeId ?? owner?.browserRouteId;
+  return routeId && sync.services.find(route => route.id === routeId && route.service === "host" &&
+    route.device === sync.fleet?.recipient && !route.pending)?.host;
+}
+
+function visibleThread(owner, thread) {
+  const placement = sidebarPlacement({ environmentId: owner.environmentId, threadId: thread.id }, owner);
+  const space = catalog?.spaces.find(s => s.id === (placement || "personal"));
+  return !catalogPending && (catalog || !(selectedHome || sync.tetRouteId || sync.hasHomePin)) &&
+    placement !== null && (!catalog?.threadSpaces || placement !== undefined) &&
+    !space?.archived && (!placement || !!space);
+}
+
+function remotePageMeta(page) {
+  if (!page || (!page.title && !page.origin && !page.private)) return undefined;
+  return { title: page.title || "", origin: page.origin || "", private: !!page.private };
+}
+
+function remotePageHidden({ remote, environmentId }, owner, threadId = remote.thread) {
+  if (remote.peer === "@personal") return false;
+  const usesHome = !!(catalog || catalogPending || selectedHome || sync.tetRouteId || sync.hasHomePin);
+  if (!usesHome) return false;
+  if (catalogPending || !catalog) return true;
+  const raw = sidebarPlacement({ environmentId, threadId }, owner);
+  const placement = raw !== undefined ? raw :
+    catalog.assignments?.find(({ ref }) => ref.environmentId === environmentId && ref.threadId === threadId)?.spaceId;
+  const space = placement && catalog.spaces.find(s => s.id === placement);
+  if (space && !space.archived) return false;
+  return catalog.spaces.some(s => s.visibleToOthers === false);
+}
+
+function remoteTabLabel(view) {
+  const page = view.remotePage;
+  if (!page) return t("Remote tab", "Zdalna karta");
+  if (page.private) return t("Private tab", "Karta prywatna");
+  const { concealed } = remotePageTarget({ environmentId: view.environmentId, remote: view.threadTab.remoteBrowser });
+  if (concealed) return t("Remote tab", "Zdalna karta");
+  const site = page.origin ? page.origin.replace(/^https?:\/\//i, "").replace(/\/.*$/, "") : "";
+  return page.title || site || page.origin || t("Remote tab", "Zdalna karta");
+}
+
+// A work host can identify the conversation but is never needed to see the page.
+function remotePageTarget({ remote, environmentId }) {
+  if (remote.peer === "@personal") return { personal: true, concealed: false };
+  const owner = hostFor(environmentId);
+  const source = owner?.threads.get(remote.thread);
+  const parentId = source?.parentId ?? remote.thread;
+  if (!owner?.ready || owner.denied || (hostRoutes && owner.routeId && !hostRoutes.has(owner.routeId))) {
+    const concealed = remotePageHidden({ remote, environmentId }, owner, parentId);
+    return { offline: true, hidden: concealed, concealed };
+  }
+  const thread = source?.parentId ? owner.threads.get(source.parentId) : source;
+  if (!thread || thread.nested || thread.archivedAt || thread.settledAt) {
+    const concealed = remotePageHidden({ remote, environmentId }, owner, thread?.id ?? parentId);
+    return { hidden: concealed, concealed };
+  }
+  const item = thread.tabs?.find(tab => tab.kind === "preview" && tab.tabId === remote.tab && tab.remoteBrowserState !== "expired" &&
+    sameBrowserTab(tab.remoteBrowser, remote));
+  const peer = browserPeer(owner);
+  if ((peer || !item) && peer !== remote.peer) {
+    const concealed = remotePageHidden({ remote, environmentId }, owner, thread.id);
+    return { hidden: concealed, concealed };
+  }
+  return { owner, thread, item, hidden: !visibleThread(owner, thread),
+    concealed: remotePageHidden({ remote, environmentId }, owner, thread.id) };
+}
+
+function sameBrowserTab(a, b) {
+  return a && a.tab === b.tab && a.worker === b.worker && a.browser === b.browser &&
+    a.peer === b.peer && a.thread === b.thread;
+}
+
+function pageOf(view) {
+  return { environmentId: view.environmentId, remote: threadTabDescriptor(view).remoteBrowser };
+}
+
+function showRemoteThread(win, page, beside) {
+  const { owner, thread, hidden } = remotePageTarget(page);
+  if (!thread || hidden) throw new Error("Thread unavailable.");
+  if (!beside) return openThread(win, owner, thread.id);
+  const parent = openTabFor(win, owner, thread.id) ?? openView(win, threadView(owner, thread), true);
+  splitBeside(win, parent, beside);
+}
+
+function showRemotePage(win, page, replace) {
+  const { remote, environmentId, generation } = page;
+  const route = browserRoutes().find(r => r.host === remote.browser);
+  if (!route || !windows.has(win)) throw new Error("Browser unavailable.");
+  const remotePage = remotePageMeta(page);
+  const existing = tabs(win).find(tab => {
+    const view = viewFor(tab);
+    return view?.mode === "browser" && view.routeId === route.id && view.environmentId === environmentId &&
+      sameBrowserTab(view.threadTab.remoteBrowser, remote);
+  });
+  if (existing && !replace) {
+    const current = viewFor(existing);
+    if (JSON.stringify(current.remotePage) !== JSON.stringify(remotePage)) {
+      current.remotePage = remotePage;
+      mark(existing);
+      if (win.gBrowser.selectedTab === existing) updateAddress(win);
+    }
+    return focusTab(win, existing);
+  }
+  const view = { mode: "browser", environmentId, routeId: route.id, generation, account: null, separateThreadTab: true,
+    remotePage, threadTab: { kind: "preview", tabId: remote.tab, remoteBrowser: remote } };
+  if (!replace) { openView(win, view); return; }
+  release(viewFor(replace));
+  remember(replace, view);
+  restore(replace);
+}
+
+async function currentRemotePage({ environmentId, remote }) {
+  const rows = await sync.browserAdmin(sync.fleet, remote.browser, "catalog");
+  const page = rows.find(row => row.environmentId === environmentId && sameBrowserTab(row.remote, remote));
+  if (!page) throw new Error("Remote tab unavailable.");
+  return page;
+}
+
+function remoteTabsFor(win) {
+  return {
+    routes: browserRoutes,
+    connected: () => !!sync.fleet,
+    configured: () => sync.fleet?.hosts?.some(h => h.services.includes("browser")),
+    setup: () => openSettings(win, "fleet-browser"),
+    create: () => newRemoteTab(win),
+    load: route => sync.browserAdmin(sync.fleet, route.host, "catalog"),
+    // Another device can change a personal tab’s invitation. Follow only the same live document.
+    reconcile(pages) {
+      for (const tab of tabs(win)) {
+        const view = viewFor(tab);
+        if (view?.mode !== "browser" || !ownerOf(view)) continue;
+        const old = view.threadTab.remoteBrowser;
+        const next = pages.find(({ personal, environmentId, remote }) =>
+          remote.browser === old.browser && remote.worker === old.worker && remote.tab === old.tab &&
+          (personal || (environmentId === view.environmentId && sameBrowserTab(old, remote))));
+        if (!next) continue;
+        if (typeof next.generation === "number" && typeof view.generation === "number" && next.generation < view.generation) continue;
+        if (next.personal && (next.environmentId !== view.environmentId || !sameBrowserTab(old, next.remote))) {
+          showRemotePage(win, next, tab);
+        } else {
+          const meta = remotePageMeta(next);
+          if (JSON.stringify(view.remotePage) !== JSON.stringify(meta)) {
+            view.remotePage = meta;
+            mark(tab);
+            if (win.gBrowser.selectedTab === tab) updateAddress(win);
+          }
+        }
+        if (typeof next.generation === "number") viewFor(tab).generation = next.generation;
+      }
+    },
+    describe(page) {
+      const { thread, hidden, concealed, offline, personal } = remotePageTarget(page);
+      const masked = page.private || concealed;
+      const title = page.private ? t("Private tab", "Karta prywatna") :
+        (!masked && (page.title || page.origin)) || t("Remote tab", "Zdalna karta");
+      const controller = page.controller === "you" ? t("You", "Ty") :
+        page.controller === "another-viewer" ? t("Another device", "Inne urządzenie") : "Agent";
+      const reason = personal ? t("Personal", "Osobista") : offline ? t("Computer offline", "Komputer offline") :
+        !thread ? t("Thread unavailable", "Wątek niedostępny") : "";
+      const tag = JSON.stringify(["page", page.environmentId, page.remote.tab]);
+      const waiting = !!thread?.notices?.some(notice => notice.tag === tag);
+      return { title, waiting, detail: [waiting && t("Waiting for you", "Czeka na Ciebie"), reason, controller,
+        !masked && !hidden && thread?.title].filter(Boolean).join(" · "), site: !masked && page.origin, locked: !!(page.private || concealed) };
+    },
+    async open(page) {
+      const route = browserRoutes().find(r => r.host === page.remote.browser);
+      if (!route) throw new Error("Browser unavailable");
+      const live = await currentRemotePage(page);
+      if (!browserRoutes().some(r => r.id === route.id)) throw new Error("Browser unavailable");
+      return showRemotePage(win, live);
+    },
+  };
+}
+
+function publicAddress(value) {
+  if (typeof value !== "string" || !/^https:\/\//i.test(value) || /[\s\\]/.test(value)) return;
+  const url = URL.parse(value);
+  if (!url || url.port || url.username || url.password || url.href.length > 4096) return;
+  const name = url.hostname.replace(/\.$/, "");
+  if (!name.includes(".") || /\.(localhost|local|internal)$/.test(name) ||
+      /^(?:0|10|127|169\.254|172\.(?:1[6-9]|2\d|3[01])|192\.168|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.[\d.]+$/.test(name)) return;
+  return url.href;
+}
+
+function pickInvite(win, from) {
+  const choices = [];
+  if (from) choices.push({ label: t("Personal · Only you", "Osobista · Tylko Ty"), target: null });
+  for (const owner of allHosts()) {
+    const peer = browserPeer(owner);
+    const device = peer && sync.fleet.devices[peer];
+    if (!canDraft(owner) || !owner.threadMenu?.operate || !device || device.browserAccess === false ||
+        (device.household && !device.browserAccess)) continue;
+    const { environmentId } = owner;
+    const routeId = owner.routeId ?? owner.browserRouteId;
+    const title = t("New thread", "Nowy wątek");
+    choices.push({ label: title + " · " + owner.name, target: { environmentId, routeId, peer, create: true, title } });
+    for (const thread of owner.threads.values()) {
+      if (thread.nested || thread.archivedAt || thread.settledAt || thread.readOnly || thread.recipient || thread.fenced ||
+          catalog?.hiddenHelpers?.[JSON.stringify([environmentId, thread.id])] ||
+          isContactThread(owner, thread.id) || !visibleThread(owner, thread)) continue;
+      const target = { environmentId, routeId, peer, threadId: thread.id };
+      const row = { label: (thread.title || title) + " · " + owner.name, target };
+      if (from?.threadId === thread.id && from.environmentId === environmentId) choices.splice(1, 0, row);
+      else choices.push(row);
+    }
+  }
+  const title = t("Invite agent", "Zaproś agenta");
+  if (!choices.length) {
+    if (Services.prompt.confirm(win, title, t("No computer with browser access is online. Open Fleet?",
+      "Żaden komputer z dostępem do przeglądarki nie jest online. Otworzyć Flotę?"))) openSettings(win, "fleet");
+    return;
+  }
+  const index = {};
+  if (Services.prompt.select(win, from ? t("New remote tab", "Nowa zdalna karta") : title,
+    t("The agent in the selected thread can see this page. You keep control until you hand it over. No turn starts.",
+      "Agent w wybranym wątku zobaczy tę stronę. Sterujesz nią, dopóki jej nie oddasz. Zaproszenie nie uruchamia tury."),
+    choices.map(row => row.label), index)) return choices[index.value].target;
+}
+
+function invitePage(win, page, target) {
+  return sync.browserAdmin(sync.fleet, page.remote.browser, "invite", { page, target, ref: win.crypto.randomUUID() });
+}
+
+async function inviteRemoteTab(entry, { id, epoch, detach }) {
+  const { view, win, tab } = entry;
+  const current = () => valid(entry) && inFront(entry) && id && id === entry.viewerId;
+  if (!current()) throw new Error("Viewer unavailable.");
+  const page = await currentRemotePage(pageOf(view));
+  if (!current() || !page.personal || page.generation !== epoch || detach !== (page.remote.peer !== "@personal"))
+    throw new Error("Tab changed.");
+  const target = detach ? null : pickInvite(win);
+  if (target === undefined || !current()) return;
+  const next = await invitePage(win, page, target);
+  if (valid(entry)) showRemotePage(win, next, view.mode === "browser" ? tab : undefined);
+}
+
+export async function newRemoteTab(win, address, from) {
+  const title = t("New remote tab", "Nowa zdalna karta");
+  const fleet = sync.fleet;
+  const primary = fleet?.hosts.find(h => h.placement === "open" && h.services.includes("browser"));
+  if (!primary || !browserRoutes().some(r => r.host === primary.id)) {
+    if (Services.prompt.confirm(win, title, t("Set up a remote browser or enable access for this computer in Fleet.",
+      "Skonfiguruj zdalną przeglądarkę lub włącz dostęp dla tego komputera we Flocie."))) await openSettings(win, "fleet-browser");
+    return;
+  }
+  const input = { value: address ?? "https://" };
+  let url = publicAddress(address);
+  const prompt = Services.prompt;
+  const help = t("Enter a public HTTPS address. This tab is yours until you invite an agent.",
+    "Wpisz publiczny adres HTTPS. Tylko Ty widzisz kartę, dopóki nie zaprosisz agenta.");
+  while (!url) {
+    if (!prompt.prompt(win, title, help, input, null, {})) return;
+    url = publicAddress(input.value.trim());
+    if (!url) prompt.alert(win, title, t("Use a public HTTPS address without credentials.", "Użyj publicznego adresu HTTPS bez danych logowania."));
+  }
+  const target = from ? pickInvite(win, from) : null;
+  if (target === undefined) return;
+  const ref = win.crypto.randomUUID();
+  while (fleet === sync.fleet && windows.has(win)) {
+    let page;
+    try { page = await sync.browserAdmin(fleet, primary.id, "personal", { url, ref }); }
+    catch (error) {
+      if (error.status === 426) {
+        if (prompt.confirm(win, title, t("Update the remote browser in Fleet to open personal tabs.",
+          "Zaktualizuj zdalną przeglądarkę we Flocie, aby otwierać karty osobiste."))) await openSettings(win);
+        return;
+      }
+      if (!win.closed && prompt.confirm(win, title, t("Couldn’t open the remote tab. Try again?", "Nie udało się otworzyć zdalnej karty. Spróbować ponownie?"))) continue;
+      return;
+    }
+    if (target) {
+      try { page = await invitePage(win, page, target); }
+      catch {
+        if (!win.closed) prompt.alert(win, title, t("Check who can see this tab. The invitation couldn’t be confirmed.",
+          "Sprawdź, kto widzi kartę. Nie udało się potwierdzić zaproszenia."));
+      }
+    }
+    if (fleet === sync.fleet && windows.has(win)) showRemotePage(win, page);
+    return;
+  }
 }
 
 function openLinkedThread(win, host, threadId, parentThreadId) {
@@ -4013,7 +4446,6 @@ const importAction = {
   extraPayload: { prettyName: t("From Chrome, Firefox or Zen", "Z Chrome, Firefoksa lub Zena") },
 };
 
-const settingsURL = "about:preferences";
 const settingsContexts = new WeakMap();
 export function settingsContext(browser) {
   return settingsContexts.get(browser?.permanentKey);
@@ -4026,8 +4458,11 @@ async function openSettings(win, section = "fleet", context) {
   if (win.gURLBar.hasAttribute("zen-newtab")) closeBar(win);
   const url = settingsURL + "#" + section;
   const browser = win.gBrowser;
-  const existing = Array.from(browser.tabs).find(tab => !tab.closing && tab.linkedBrowser.currentURI.specIgnoringRef === settingsURL);
-  const tab = existing ?? browser.addTrustedTab(url, { skipAnimation: true, inBackground: false });
+  const separate = wantsTab(win.event);
+  const from = browser.selectedTab;
+  const existing = !separate && Array.from(browser.tabs).find(tab => !tab.closing && isSettings(tab));
+  const tab = existing || browser.addTrustedTab(url, { skipAnimation: true, inBackground: true });
+  if (!separate && (!existing || isScreen(tab))) screens.get(win).showSettings(tab, from);
   if (["guidance", "providers", "integrations", "dictation"].includes(section.split("-")[0])) {
     settingsContexts.set(tab.linkedBrowser.permanentKey, context);
   }
@@ -4056,17 +4491,21 @@ export async function openProviderSignIn(win, address) {
   return tab;
 }
 
-export async function openSettingsLink(win, kind) {
+export async function openSettingsLink(win, kind, ids = []) {
   if (win.closed || !windows.has(win)) return;
   const install = kind === "install";
+  // The account page of the Connect server this browser is paired with, not the default one.
+  const account = kind === "devices" && sync.origin
+    ? sync.origin + "/login" + (ids.length ? "#block=" + ids.join(".") : "") : null;
   const link = kind === "signIn" ? sync.signIn : kind === "localPair" ? sync.localPair : null;
-  if (!install && (!link || link.url !== sync.origin + "/sign-in#" + link.id)) return;
-  const url = install ? "https://github.com/nostreka/nostreka/blob/main/HOST.md#install-nostreka-ai" : link.url;
+  if (!install && !account && (!link || link.url !== sync.origin + "/sign-in#" + link.id)) return;
+  const url = install ? "https://github.com/nostreka/nostreka/blob/main/HOST.md#install-nostreka-ai" : account ?? link.url;
   const tab = win.gBrowser.addTab(url, {
     triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}),
     inBackground: false, skipAnimation: true,
   });
   if (!install) {
+    // Keep sign-in and device IDs out of history and synced tabs.
     tab.setAttribute("nostreka-sign-in", "true");
     setBrowserHistory(tab, false);
   }
@@ -4201,6 +4640,67 @@ function copyThread(environmentId, { id: threadId, title }) {
   Services.clipboard.setData(transfer, null, Ci.nsIClipboard.kGlobalClipboard);
 }
 
+
+function installRemoteMenus(win) {
+  const doc = win.document;
+  const create = t("New remote tab…", "Nowa zdalna karta…");
+  const remote = t("Open in remote tab", "Otwórz w zdalnej karcie");
+  const local = t("Open a local copy", "Otwórz kopię lokalnie");
+  function add(menu, label, action, before) {
+    const item = doc.createXULElement("menuitem");
+    item.label = label;
+    item.addEventListener("command", () => Promise.try(action).catch(() => {
+      if (!win.closed) Services.prompt.alert(win, label,
+        t("This tab is unavailable. Refresh Remote tabs and try again.", "Karta jest niedostępna. Odśwież zdalne karty i spróbuj ponownie."));
+    }));
+    menu.insertBefore(item, before ?? null);
+    return item;
+  }
+  add(doc.getElementById("zenCreateNewPopup"), create, () => newRemoteTab(win));
+  const links = doc.getElementById("contentAreaContextMenu");
+  const link = add(links, remote, () => {
+    const url = publicAddress(win.gContextMenu?.linkURL);
+    if (url) return newRemoteTab(win, url);
+  }, doc.getElementById("context-openlinkintab")?.nextSibling);
+  links.addEventListener("popupshowing", event => {
+    if (event.target === links) link.hidden = !win.gContextMenu?.onLink || !publicAddress(win.gContextMenu.linkURL);
+  });
+  const menu = doc.getElementById("tabContextMenu");
+  menu.addEventListener("popupshowing", event => {
+    if (event.target !== menu) return;
+    for (const item of menu.querySelectorAll(".nostreka-remote-action")) item.remove();
+    const tab = win.TabContextMenu.contextTab;
+    if (!tab) return;
+    const view = viewFor(tab);
+    const action = (label, run) => add(menu, label, run, menu.firstChild).classList.add("nostreka-remote-action");
+    if (!view) {
+      const url = publicAddress(tab.linkedBrowser.currentURI?.spec);
+      if (url) action(remote, () => newRemoteTab(win, url));
+    } else if (view.threadId && !view.mode && !view.attachmentId && !view.threadTab) {
+      action(create, () => newRemoteTab(win, undefined, view));
+    } else if (view.threadTab?.kind === "preview" && threadTabDescriptor(view)?.remoteBrowser) {
+      const source = pageOf(view);
+      action(local, async () => {
+        const page = await currentRemotePage(source);
+        const url = publicAddress(await sync.browserAdmin(sync.fleet, page.remote.browser, "address", { page }));
+        if (!url || viewFor(tab) !== view || tab.closing) throw new Error("Address unavailable.");
+        await focusTab(win, win.gBrowser.addTab(url, { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) }));
+      });
+      const target = remotePageTarget(source);
+      if (target.thread && !target.hidden) {
+        if (tab.splitView) action(t("Show tab alone", "Pokaż samą kartę"), () => {
+          win.gZenViewSplitter.removeTabFromGroup(tab, undefined, { forUnsplit: true, changeTab: false });
+          return focusTab(win, tab);
+        });
+        else action(t("Show beside thread", "Pokaż obok wątku"), async () => {
+          await focusTab(win, tab);
+          showRemoteThread(win, source, tab);
+        });
+        action(t("Open thread", "Otwórz wątek"), () => showRemoteThread(win, source));
+      }
+    }
+  });
+}
 
 function installThreadMenu(win) {
   const doc = win.document;
@@ -4556,6 +5056,13 @@ export function initWindow(win) {
     if (win.closed) {
       return;
     }
+    screens.set(win, installScreens(win, {
+      inner(tab) {
+        const view = viewFor(tab);
+        return !!view?.inner && valid(sessions.get(view.id));
+      },
+      back(tab) { push(sessions.get(viewFor(tab).id), { type: "back" }); },
+    }));
     addFleetButton(win);
     // Dim the landscape exactly as far as the panel reaches, also while it is being resized.
     const panel = win.document.getElementById("navigator-toolbox");
@@ -4576,6 +5083,7 @@ export function initWindow(win) {
     windows.add(win);
     startHost({
       initialRoutes: () => sync.initialRoutes(),
+      signedOut: () => ["off", "denied"].includes(sync.status),
       directory: lost => sync.directoryChanged(lost),
       connected,
       disconnected,
@@ -4584,10 +5092,13 @@ export function initWindow(win) {
       event,
       native,
       catalog(previous) {
-        for (const window of windows) for (const tab of tabs(window)) {
-          if (!tab.hasAttribute("nostreka-thread") && !tab.hasAttribute("nostreka-thread-tab")) continue;
-          mark(tab);
-          if (viewFor(tab)?.threadId && !catalogPending) scheduleThreadTabs(tab);
+        for (const window of windows) {
+          for (const tab of tabs(window)) {
+            if (!tab.hasAttribute("nostreka-thread") && !tab.hasAttribute("nostreka-thread-tab")) continue;
+            mark(tab);
+            if (viewFor(tab)?.threadId && !catalogPending) scheduleThreadTabs(tab);
+          }
+          updateAddress(window);
         }
         catalogChanged();
         refreshWork(previous);
@@ -4672,6 +5183,7 @@ export function initWindow(win) {
     }
     const conversations = installConversations(win, {
       locale,
+      remoteTabs: managed ? null : remoteTabsFor(win),
       parentOf(tab) {
         const view = viewFor(tab);
         if (view?.separateThreadTab) return null;
@@ -4681,8 +5193,8 @@ export function initWindow(win) {
       canClearThread,
       clearThread: tab => clearThread(win, tab),
       hasHome: () => !!homeHost(),
-      openSpaces: () => openSpaces(win, "personal", "spaces"),
-      openSpace: id => openSpace(win, id),
+      openSpaces: separate => openSpaces(win, "personal", "spaces", undefined, separate),
+      openSpace: (id, separate) => openSpace(win, id, undefined, separate),
       space: () => holder(spaceOf(viewFor(win.gBrowser.selectedTab) || {})),
       shortcutSpace(browser) {
         if (browser !== win.gBrowser.selectedBrowser && browser !== panels.get(win)?.browser) return;
@@ -4695,7 +5207,8 @@ export function initWindow(win) {
       moveTabToSpace: (tab, spaceId, notify) => moveTabToSpace(win, tab, spaceId, notify),
       selectedSpaceMode: () => {
         const view = viewFor(win.gBrowser.selectedTab);
-        return view?.mode === "space" ? view.spaceId : null;
+        // An empty name is the list of all Spaces.
+        return view?.mode === "space" ? holder(view.spaceId) : view?.mode === "spaces" ? "" : null;
       },
       syncTooltip: syncTabTooltip,
       decide: params => broker("resolveIntegrationAction", params),
@@ -4707,7 +5220,6 @@ export function initWindow(win) {
       },
       sources: threadSources,
       selected: () => viewFor(win.gBrowser.selectedTab) || {},
-      stop: (ref, spaceId) => broker("stopListedThread", { ...ref, spaceId }),
       wake: () => broker("wakeHosts"),
       search: (spaceId, query, wait) => broker("searchConversations", { spaceId, query, wait }),
       similar: (spaceId, query) => broker("similarThreads", { spaceId, query }),
@@ -4720,6 +5232,7 @@ export function initWindow(win) {
     }
     initBrowser(win, installBrowserAccess(win, conversations?.pickThread));
     installThreadMenu(win);
+    if (!managed) installRemoteMenus(win);
     keepSectionOrder(win);
     // A document title change must respect both offline labels and private Spaces.
     win.addEventListener("TabAttrModified", tabLabelChanged);
@@ -4746,8 +5259,9 @@ export function initWindow(win) {
 }
 
 function tabLabelChanged({ target, detail }) {
+  if (detail.changed.includes("label") && target.selected && isSettings(target)) updateAddress(target.ownerDocument.defaultView);
   const view = viewFor(target);
-  if (detail.changed.includes("label") && (view?.threadId || view?.threadTab || view?.attachmentId)) mark(target);
+  if (detail.changed.includes("label") && (view?.threadId || view?.threadTab || view?.attachmentId || view?.path)) mark(target);
 }
 
 const threadsFilter = t("Threads ·", "Wątki ·");
@@ -4897,12 +5411,18 @@ function localMatches(query, win) {
       }
     }
   }
+  if (!filter && text) {
+    for (const { id, name, parentId, archived } of catalog?.spaces ?? []) {
+      if (parentId || archived || !name.toLowerCase().includes(text)) continue;
+      matches.push({ label: name, icon, space: true, command: window => openSpace(window, id), extraPayload: { prettyName: "Space" } });
+    }
+  }
   for (const owner of owners)
     for (const thread of owner.threads.values()) {
       const key = JSON.stringify([owner.environmentId, thread.id]);
       const hidden = catalog?.hiddenHelpers?.[key];
       if (hidden === undefined ? thread.createdBy === "system" : hidden && !text) continue;
-      if (hidden !== undefined && !catalog.spaces.some(s => s.id === catalog.threadSpaces[key] && s.visibleToOthers !== false)) continue;
+      if (hidden !== undefined && !listedSpace(catalog.threadSpaces[key])) continue;
       if (!thread.nested && thread.title.toLowerCase().includes(text) &&
           owner.environmentId + "/" + thread.id !== contactKey) {
         const group = threadGroup(thread, cutoff);
@@ -4989,6 +5509,7 @@ function localMatches(query, win) {
   return matches.sort(
     (a, b) =>
       Number(!!b.exact) - Number(!!a.exact) ||
+      Number(!!b.space) - Number(!!a.space) ||
       Number(!!b.current) - Number(!!a.current) ||
       Number(!!a.archived) - Number(!!b.archived) ||
       (a.thread && b.thread ? b.recent - a.recent : 0)

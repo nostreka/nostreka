@@ -53,6 +53,9 @@ for package in packages:
     manifest = json.loads((folder / 'package.json').read_text())
     if manifest['name'] != f'@seszat/{package}' or manifest['version'] != release:
         raise SystemExit(f'Expected @seszat/{package} {release}')
+    entry = folder / 'dist' / ('bin.mjs' if package == 'server' else 'index.js')
+    if not entry.is_file() or not entry.stat().st_size:
+        raise SystemExit(f'Missing entry point for @seszat/{package}')
     for name, version in manifest['dependencies'].items():
         if name.startswith(('@anthropic-ai/', '@cursor/')):
             raise SystemExit(f'Unexpected dependency {name}. Build with seszat/standalone.patch.')

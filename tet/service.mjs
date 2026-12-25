@@ -2,10 +2,13 @@
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { connectHost, fail, granted, liveRef, online } from "../shared/seszat.mjs";
+import { busy, connectHost, fail, granted, liveRef, online } from "../shared/seszat.mjs";
 import { reconcileHandoffs, storageRoute } from "../shared/transport.mjs";
 import { chunkSize } from "../client/space-download.mjs";
 import { available, createCatalog } from "./catalog.mjs";
+import { awaitsPerson } from "./task-board.mjs";
+import { spaceStatus } from "./space-status.mjs";
+import { createCaretaker } from "./caretaker.mjs";
 import { createBackup } from "./backup.mjs";
 import { createAssistant } from "./assistant.mjs";
 import { createDynamicHelpers } from "./dynamic-helpers.mjs";
@@ -13,8 +16,7 @@ import { createContactReader } from "./contact.mjs";
 import { createConversations, memoryContext } from "./conversations.mjs";
 import { watchRepositories } from "../connect/thread-repositories.mjs";
 import { parallel } from "../shared/parallel.mjs";
-import { isOpen } from "../shared/spaces.mjs";
-import { createLibrary, documentType, MAX_DESCRIPTION, projectDocument, sees } from "./library.mjs";
+import { createLibrary, documentType, MAX_DESCRIPTION, OWNER, projectDocument, sees } from "./library.mjs";
 import { listed, listThreads, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
 import { createEmbeddings } from "./embeddings.mjs";
 import { createMemory } from "./memory.mjs";
@@ -56,8 +58,8 @@ function openHomeDatabase(path, { owner, homeEnvironmentId }) {
 }
 
 // The contact authenticates the reader. A work preview additionally needs a saved
-// assignment for the exact machine and thread, even in Personal. A thread in an
-// open Space follows the Rules & Skills of Personal.
+// assignment for the exact machine and thread, even in Personal. A thread in any
+// active Space follows the Rules & Skills of Personal.
 export function checkedGuidanceContext(lib, spaceId, contact, work) {
   if (!work) {
     if (!contact) fail(403, "Conversation unavailable.");
@@ -65,7 +67,7 @@ export function checkedGuidanceContext(lib, spaceId, contact, work) {
   }
   const { environmentId, threadId } = work;
   const assigned = environmentId && threadId && lib.spaceOf(liveRef(environmentId, threadId), { requireAssignment: true });
-  if (!assigned || (assigned !== spaceId && !(spaceId === "personal" && isOpen(lib.space(assigned)))))
+  if (!assigned || (assigned !== spaceId && !(spaceId === "personal" && !lib.space(assigned).archived)))
     fail(403, "Work unavailable here.");
   return { environmentId, threadId };
 }
@@ -84,7 +86,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     changed();
     return quietHours;
   }
-  let watches, assistant, updates, notifier, presence;
+  let watches, assistant, updates, notifier, presence, caretaker;
   const changed = () => {
     notifier?.sync();
     presence?.sync();
@@ -218,7 +220,10 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     undefined,
     {
       readers, db, observeHandoffs,
-      jobSettled: (space, ref) => assistant.background.jobSettled(space, ref),
+      jobSettled(space, ref) {
+        assistant.background.jobSettled(space, ref);
+        void caretaker?.check();
+      },
       onStatus: status => updates?.observe(status),
       notifications: {
         register(device, key) {
@@ -240,12 +245,13 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       onChange: changed,
     },
   } : undefined);
-  // The local host checks this view on demand. A move or Space visibility edit changes access in the same transaction.
+  // The local host checks this view on demand, so a move or an archived Space counts at once. The switches between
+  // Spaces limit what agents find. The owner's Rules & Skills reach their work in every Space.
   const personalThreadsView = `CREATE VIEW seszat_personal_threads AS
       SELECT home AS environment_id, key->>'threadId' AS thread_id
       FROM tet_owner, lib_threads JOIN lib_spaces ON lib_spaces.id=lib_threads.spaceId
       WHERE owner='local:' || home AND key->>'source'='seszat' AND key->>'environmentId'=home
-        AND (spaceId='personal' OR lib_spaces.seesOthers=1) AND archived=0 AND NOT EXISTS (SELECT 1 FROM lib_removed r WHERE r.key=lib_threads.key)`;
+        AND archived=0 AND NOT EXISTS (SELECT 1 FROM lib_removed r WHERE r.key=lib_threads.key)`;
   const currentView = db.prepare("SELECT sql FROM sqlite_master WHERE type='view' AND name='seszat_personal_threads'").get()?.sql;
   if (currentView !== personalThreadsView) {
     db.exec("BEGIN IMMEDIATE");
@@ -260,7 +266,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
   const catalog = createCatalog(lib, hosts, readers);
   embeddings = createEmbeddings(db, { lib, hosts: readers, home, config, directory: dirname(path),
     contact: () => conversation.contact() });
-  const memory = createMemory({ lib, hosts: readers, home, embeddings });
+  const memory = createMemory({ db, contact: () => conversation.contact(), lib, hosts: readers, home, embeddings });
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed });
   const helpers = createDynamicHelpers(db, { home, lib, projectDocumentOp, changed });
   assistant = createAssistant(db, { home, hosts, readers, lib, helpers, catalog, conversation, memory, work, config, quietHours, setQuietHours, changed, call, control, tasks, homeDir: config.homeDir ?? dirname(path) });
@@ -305,7 +311,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     ...(config.now && { now: config.now }),
   });
   backup = config.backup && createBackup(dirname(path), config.backup, { hosts, work, lib, conversation, changed });
-  let projectTimer, projectDiscovery, projectRefreshQueued = false, projectRenames = 0, decisions, links;
+  let projectTimer, projectDiscovery, projectRefreshQueued = false, projectEdits = 0, decisions, links;
   const projectSync = new AbortController();
   // A new project joins the Space of its neighbours: the projects with repositories from the same owner.
   async function withNeighbours(rows, signal) {
@@ -329,12 +335,12 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     projectTimer = null;
     projectDiscovery = (async () => {
       const { signal } = projectSync;
-      const renames = projectRenames;
+      const edits = projectEdits;
       const result = await assistant.kata.projects(signal).catch(() => ({ rows: [], decisions: { tasks: [], partial: true } }));
       const rows = await withNeighbours(result.rows, signal);
       if (signal.aborted) return;
-      // These rows may predate a rename that finished meanwhile. Read them again.
-      if (renames !== projectRenames) {
+      // These rows may predate a rename or an answer that finished meanwhile. Read them again.
+      if (edits !== projectEdits) {
         projectRefreshQueued = true;
         return;
       }
@@ -482,12 +488,31 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       { space: s, threadId: p.ref.threadId, text, files, runId, commandId, lookup, report }, signal));
   }
 
+  caretaker = assistant.kata && createCaretaker(db, {
+    kata: assistant.kata, readers, projectsIn, changed, result: (s, job, signal) => assistant.jobResult(s, job, signal, { inputsOnly: true }), taskHost: () => work.taskHost(), now: config.now,
+    spaces: () => granted(home) ? lib.spaces().filter(row => !row.archived && !row.kataProject) : [],
+    start: (s, { environmentId, title, text, commandId, onReserved }, signal) =>
+      call("startWork", s, { targetEnvironmentId: environmentId, title, text, files: [], commandId, onReserved }, signal),
+    write: (s, p, signal) => control(s, "write", p, signal),
+    async adopt(s, { ref, commandId }, signal) {
+      if (lib.spaceOf(ref) !== s) fail(403, "Work unavailable in this Space.");
+      await (ref.environmentId === homeEnvironmentId ? conversation.adopt(s, ref, commandId, signal) :
+        work.call(ref.environmentId, "adopt", { space: s, threadId: ref.threadId, commandId }, signal));
+    },
+  });
+
   // The Space of the calling conversation, or of its parent for a subagent. Archiving it changes nothing here.
   function agentSpace(environmentId, threadId, parentThreadId) {
     const assigned = id => typeof environmentId === "string" && environmentId && typeof id === "string" && id
       ? lib.spaceOf(liveRef(environmentId, id), { requireAssignment: true }) : null;
     const id = assigned(threadId) ?? (threadId ? assigned(parentThreadId) : null) ?? "personal";
     return lib.spaces().find(row => row.id === id) ?? { id, seesOthers: false, visibleToOthers: false };
+  }
+  // A subagent asks within seconds of its start. Until its parent is known it would pass for a conversation in Personal.
+  async function meetThread({ environmentId, threadId }) {
+    if (typeof environmentId !== "string" || !environmentId || typeof threadId !== "string" || !threadId) return;
+    const ref = liveRef(environmentId, threadId);
+    if (!lib.spaceOf(ref, { requireAssignment: true })) await loadThreads(readers, [ref]).catch(() => {});
   }
   const agentSees = caller => row => sees(caller, row);
 
@@ -540,7 +565,8 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
 
   // A project names the Space that holds it.
   const describeSpace = ({ id, name, description, kataProject, archived, parentId }) =>
-    ({ id, name, description, archived, ...(kataProject && { project: kataProject }), ...(parentId && { space: lib.space(parentId).name }) });
+    ({ id, name, description, archived, ...(kataProject && { project: kataProject }), ...(parentId && { space: lib.space(parentId).name }),
+      ...(caretaker && !kataProject && !parentId && !archived && (({ mode, threads }) => ({ caretaker: mode, caretakerThreads: threads }))(caretaker.read({ id }))) });
 
   async function listAgentSpaces(caller, { includeArchived = false }, signal) {
     const rows = lib.spaces().filter(row => (includeArchived || !row.archived || row.id === caller.id) && agentSees(caller)(row));
@@ -551,7 +577,35 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       spaces: rows.map(row => ({ ...describeSpace(row), ...overview?.get(row.id) })) };
   }
 
-  async function editAgentSpace(caller, { space: query, name, description, archived, moveTo }, signal) {
+  // Without a name it is the Space of the conversation that asks. A project answers for itself.
+  async function agentSpaceStatus(caller, { space: query }, signal) {
+    const row = query === undefined ? caller : findAgentSpace(caller, query);
+    const holder = row.parentId ?? row.id;
+    const projects = row.kataProject ? [row] : projectsIn(row.id).filter(agentSees(caller));
+    const hosts = [...readers.values()], away = [];
+    const [board, rows] = await Promise.all([
+      projects.length && assistant.kata ? assistant.kata.board(projects, signal) : { tasks: [], partial: false },
+      Promise.all(hosts.map(async host => {
+        const found = host.ready && await listThreads(host).catch(() => null);
+        if (!found) away.push(host.name ?? host.environmentId);
+        return (found || []).map(thread => ({ ref: liveRef(host.environmentId, thread.id), thread }));
+      })),
+    ]);
+    signal.throwIfAborted();
+    const assignments = rows.flat().filter(({ ref, thread }) => !thread.settledAt && !thread.archivedAt && sourceThread(readers, ref) === ref && lib.spaceOf(ref) === holder);
+    assistant.background.labelHelpers(assignments, id => id === holder);
+    caretaker?.hide(assignments);
+    // Tet's helpers are its own business, and what the caretaker's threads achieved is on the tasks.
+    const threads = assignments.filter(row => !row.hiddenHelper || (row.hiddenHelper === "caretaker" && busy(row.thread)))
+      .sort((a, b) => Date.parse(b.thread.updatedAt) - Date.parse(a.thread.updatedAt)).map(({ thread, hiddenHelper }) => ({ threadId: thread.id, title: thread.title,
+      status: thread.pendingRuntimeRequest ? "asks the person" : busy(thread) ? "running" : "ended its turn", ...(hiddenHelper && { caretaker: true }) }));
+    const setting = caretaker && !row.kataProject && projects.length ? caretaker.read(row) : undefined;
+    return { space: row.name, ...spaceStatus({ projects, board, threads, away, now: (config.now ?? Date.now)(),
+      caretaker: setting && { mode: setting.mode, threads: setting.threads, rest: setting.rest, ...(setting.host === false && { cannotStart: true }),
+        work: setting.work.map(({ reason, tasks }) => ({ reason, tasks: tasks.map(task => task.title) })) } }) };
+  }
+
+  async function editAgentSpace(caller, { space: query, name, description, archived, moveTo, caretaker: mode, caretakerThreads: threads }, signal) {
     if (name !== undefined && (typeof name !== "string" || !name.trim())) fail(400, "Enter a Space name.");
     if (description !== undefined && (typeof description !== "string" || description.trim().length > MAX_DESCRIPTION)) {
       fail(400, `Keep the description under ${MAX_DESCRIPTION} characters.`);
@@ -568,16 +622,20 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       fail(409, "A Space with this name already exists. It may be archived.");
     }
     if (!row) {
-      if (!name || archived) fail(400, "A new Space needs a name and starts active.");
+      if (!name || archived || mode || threads) fail(400, "A new Space needs a name and starts active, without a caretaker.");
       return describeSpace(await createSpace({ name, description }));
     }
-    if ([name, description, archived, moveTo].every(value => value === undefined)) fail(400, "Nothing to change.");
+    if ([name, description, archived, moveTo, mode, threads].every(value => value === undefined)) fail(400, "Nothing to change.");
+    if (mode !== undefined || threads !== undefined) {
+      if (!caretaker || isProject || archived || (row.archived && archived !== false)) fail(400, "Only an active Space with projects has a caretaker.");
+      caretaker.set(row, { mode, threads });
+    }
     if (row.id === "personal" && archived) fail(400, "Personal always stays available.");
     const renamed = name !== undefined && name !== row.name;
     if (renamed && row.kataProject) {
       await assistant.kata.rename(row, name, signal);
       lib.renameProject(row.id, name);
-      projectRenames++;
+      projectEdits++;
       void discoverProjects();
     }
     return describeSpace(lib.updateSpace(row.id, { description, archived, parentId, ...(renamed && { name }) }));
@@ -702,10 +760,14 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     }
     if ([
       "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp",
-      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentListSpaces", "agentEditSpace", "agentReadModelPolicy", "agentEditModelPolicy", "placeThread", "undoGuidance", "resolveGuidanceProposal",
+      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentListSpaces", "agentSpaceStatus", "agentEditSpace", "agentReadModelPolicy", "agentEditModelPolicy", "placeThread", "undoGuidance", "resolveGuidanceProposal",
       "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
     ].includes(method)) {
       if (!ownerRequest) fail(403, "Guidance access unavailable.");
+      if (/^(integrations|spaceFiles|agent\w+Space)/.test(method)) {
+        await meetThread(p);
+        signal.throwIfAborted();
+      }
       if (space.archived) fail(403, "Open an active Space to manage guidance.");
       if (p?.work && lib.spaceOf(p.work, { requireAssignment: true }) !== s) fail(403, "Work unavailable here.");
       if (method === "syncSnapshot") return assistant.syncSnapshot(s, p);
@@ -737,12 +799,13 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         return method === "agentReadModelPolicy" ? assistant.modelPolicy(signal) : assistant.updateModelRouting(p, signal);
       }
       // Tet asks from its own Space. A host's request names the calling conversation, resolved as for its files.
-      if (method === "agentListSpaces" || method === "agentEditSpace") {
+      if (["agentListSpaces", "agentSpaceStatus", "agentEditSpace"].includes(method)) {
         if (p.environmentId !== undefined) {
           if (s !== "personal") fail(403, "Spaces bridge requires the Personal sync scope.");
           if (typeof p.threadId !== "string" || !p.threadId) fail(400, "Spaces need the calling conversation.");
         }
         const caller = p.environmentId === undefined ? space : agentSpace(p.environmentId, p.threadId, p.parentThreadId);
+        if (method === "agentSpaceStatus") return agentSpaceStatus(caller, p, signal);
         return method === "agentListSpaces" ? listAgentSpaces(caller, p, signal) : modified(await editAgentSpace(caller, p, signal));
       }
       // An owner conversation on a host uses the integrations enabled in its own Space, resolved as for its files.
@@ -971,16 +1034,32 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         });
       }
       case "resolveTask": {
-        available(assistant.kata);
-        const resolved = await assistant.kata.resolveIssue(p.uid, signal);
-        signal.throwIfAborted();
-        if (!granted(home)) fail(403, "Access to your home ended.");
-        const project = lib.spaces().find(row => row.id === resolved.spaceId && row.kataProject && !row.archived);
-        if (!project) fail(404, "Task unavailable.");
+        const kata = available(assistant.kata);
+        const find = async () => {
+          const resolved = await kata.resolveIssue(p.uid, signal);
+          signal.throwIfAborted();
+          if (!granted(home)) fail(403, "Access to your home ended.");
+          const project = lib.spaces().find(row => row.id === resolved.spaceId && row.kataProject && !row.archived);
+          if (!project) fail(404, "Task unavailable.");
+          return { resolved, project };
+        };
+        let { resolved, project } = await find();
+        const visible = sees(space, project) || project.visibleToOthers;
+        // From a link in a message the person can put a task on hold and take it up again.
+        if (p.paused !== undefined) {
+          available(visible);
+          const { failed } = await kata.change([project], [{ project: project.id, ref: resolved.issue, set: { paused: p.paused } }], signal);
+          if (failed.length) fail(502, "Unconfirmed task change.");
+          ({ resolved, project } = await find());
+          void discoverProjects();
+          void caretaker.check();
+        }
+        const { stage, paused, go } = resolved.state;
         return {
           spaceId: project.id,
           issue: resolved.issue,
-          title: sees(space, project) || project.visibleToOthers ? resolved.title : undefined,
+          title: visible ? resolved.title : undefined,
+          ...(visible && { stage, ...(paused && { paused }), ...(go && { go }) }),
         };
       }
       // What goes on in a whole Space. A project answers with projectTasks and projectDocuments.
@@ -995,6 +1074,39 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         const current = new Set([s, ...projectsIn(s).map(row => row.id)]);
         return method === "spaceDocuments" ? { ...result, documents: result.documents.filter(row => current.has(row.spaceId)) } :
           { ...result, projects: result.projects.filter(row => current.has(row.id)) };
+      }
+      // The board of a Space or of one project. The person's changes and answers go to the ledger as theirs.
+      case "taskBoard": case "changeTasks": case "answerTask": {
+        const kata = available(assistant.kata);
+        const reach = () => space.kataProject ? lib.spaces().filter(row => row.id === s && row.kataProject && !row.archived) : projectsIn(s);
+        const inside = reach();
+        let result;
+        if (method === "taskBoard") result = inside.length ? await kata.board(inside, signal) : { projects: [], tasks: [], partial: false };
+        else if (method === "changeTasks") result = await kata.change(inside, p.changes, signal);
+        else result = await kata.answer(available(inside.find(row => row.id === p.project)), p, signal);
+        signal.throwIfAborted();
+        available(granted(home) && lib.spaces().some(row => row.id === s));
+        // Your turn shows what waits, so an answer has to leave it at once. Reading every project again takes a while.
+        if (method !== "taskBoard") {
+          const settled = [result.tasks ?? result].flat().filter(row => !awaitsPerson(row.stage));
+          if (decisions) decisions = { ...decisions,
+            tasks: decisions.tasks.filter(task => !settled.some(row => row.project === task.spaceId && row.ref === task.ref)) };
+          projectEdits++;
+          changed();
+          void discoverProjects();
+          void caretaker.check();
+        }
+        if (method === "answerTask") return result;
+        // A project may have moved to another Space meanwhile.
+        const current = new Set(reach().map(row => row.id));
+        return { ...result, ...(result.projects && { projects: result.projects.filter(row => current.has(row.id)) }),
+          tasks: result.tasks.filter(row => current.has(row.project)) };
+      }
+      // Who sees to the tasks of a Space when nobody asks: nobody, or the caretaker, which can also choose what comes next.
+      case "caretaker": {
+        available(caretaker && !space.kataProject && !space.archived);
+        if (p.mode !== undefined || p.threads !== undefined) caretaker.set(space, p);
+        return caretaker.read(space);
       }
       case "projectTasks":
       case "resolveTaskProposal": {
@@ -1071,8 +1183,9 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
             assignments.push({ ref, spaceId });
         }
         assistant.background.labelHelpers(assignments, visibleMatter);
-        const history = lib.threads(s);
-        const files = lib.items(s).map(({ id, spaceId, name, createdAt, kind, revisionId }) =>
+        caretaker?.hide(assignments);
+        const history = lib.threads(ownerRequest ? OWNER : s);
+        const files = lib.items(ownerRequest ? OWNER : s).map(({ id, spaceId, name, createdAt, kind, revisionId }) =>
           ({ id, spaceId, name, createdAt, kind, revisionId }));
         const contact = conversation.contact();
         let contactLastMessageAt, contactWaiting;
@@ -1086,9 +1199,14 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         const memoryRevisions = ownerRequest
           ? Object.fromEntries(spaces.map(row => [row.id, assistant.memoryRevision(row.id)]))
           : undefined;
+        // The owner's own lists name what waits in every Space that still exists.
+        const named = id => {
+          const source = spaces.find(row => row.id === id);
+          return !!source && (ownerRequest || source.visibleToOthers);
+        };
         const waitingJobs = assistant.background.waitingJobs();
         for (const job of waitingJobs) {
-          if (spaces.find(space => space.id === job.spaceId)?.visibleToOthers) continue;
+          if (named(job.spaceId)) continue;
           delete job.title;
           delete job.page;
           delete job.requestId;
@@ -1097,20 +1215,24 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         for (const task of assistant.taskReviews?.waiting() ?? []) {
           if (!waiting.some(row => row.spaceId === task.spaceId && row.ref === task.ref)) waiting.push(task);
         }
-        const projectTask = ({ spaceId, title, ref, threadIds, closed }) => {
+        const projectTask = shown => ({ spaceId, title, ref, threadIds, closed, accept }) => {
           const project = spaces.find(row => row.id === spaceId && row.kataProject && !row.archived);
           if (!project) return [];
-          return [{ spaceId, issue: ref, title: project.visibleToOthers ? title : undefined, ...(threadIds && { threadIds }),
-            ...(closed && { closed }) }];
+          return [{ spaceId, issue: ref, title: shown(spaceId) ? title : undefined, ...(threadIds && { threadIds }),
+            ...(closed && { closed }), ...(accept && { accept }) }];
         };
         return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, spaces, handoffs, assignments, history, files,
           defaultStorageHostId: lib.spaceFiles?.getDefaultBinding().storageHostId,
           canManageStorage: ownerRequest, guidanceSync: ownerRequest && work.syncOptions()
             ? { ...work.syncOptions(), synced: assistant.hostSyncs() } : undefined,
           routingHostVersion: ownerRequest ? work.routingHostVersion : undefined,
-          waitingJobs, taskLinks: links?.flatMap(projectTask), decisions: waiting.flatMap(projectTask),
-          decisionsPartial: decisions?.partial, integrationActions: assistant.integrationActions(visibleMatter),
-          integrationSignIns: ownerRequest ? assistant.integrationSignIns(visibleMatter) : undefined,
+          waitingJobs, taskLinks: links?.flatMap(projectTask(id => spaces.find(row => row.id === id).visibleToOthers)),
+          decisions: waiting.flatMap(projectTask(named)),
+          // Tells a client that taskBoard, changeTasks and answerTask are here, without reading a whole board to find out.
+          taskBoard: !!assistant.kata,
+          caretaker: !!caretaker,
+          decisionsPartial: decisions?.partial, integrationActions: assistant.integrationActions(ownerRequest ? named : visibleMatter),
+          integrationSignIns: ownerRequest ? assistant.integrationSignIns(named) : undefined,
           contact, contactLastMessageAt, contactWaiting,
           notices: p.notices === true ? notifier.notices() : undefined,
           contactPresence: { ...presence.value, job: assistant.background.workingTopic(visibleMatter) },
@@ -1158,9 +1280,10 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         catalog.requireAccess(s, ref);
         return { spaceId: lib.spaceOf(ref), ref, contact: ref.source === "tet" };
       }
-      case "search": return memory.search(s, p.query, { thread: p.thread, visibleThreads: p.visibleThreads,
+      // A search that the owner starts in the app covers every Space. Its results go to the list, never to a model.
+      case "search": return memory.search(ownerRequest && p.everywhere === true ? OWNER : s, p.query, { thread: p.thread, visibleThreads: p.visibleThreads,
         meaning: p.meaning === true, signal });
-      case "similarThreads": return { refs: await memory.similar(s, p.query, signal) };
+      case "similarThreads": return { refs: await memory.similar(ownerRequest && p.everywhere === true ? OWNER : s, p.query, signal) };
       case "askMemory": return memoryContext(await memory.ask(s, p.question, { thread: p.thread, visibleThreads: p.visibleThreads, signal }));
       case "library": return catalog.library(s);
       case "openFile": return catalog.file(s, p.ref);
@@ -1317,7 +1440,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         p.onReserved?.(reserved.ref);
         const result = await work.call(p.targetEnvironmentId, "start", {
           space: s, text: p.text, files: p.files, commandId: p.commandId, requireResult: p.requireResult === true,
-          ...(p.consultation && { consultation: true }),
+          ...(p.consultation && { consultation: true }), ...(p.title && { title: p.title }),
         });
         if (result.ref.threadId !== reserved.ref.threadId || result.messageId !== reserved.messageId) fail(409, "Work changed.");
         return modified(result);
@@ -1332,7 +1455,6 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     spaceFiles: lib.spaceFiles,
     workHosts: work,
     homeEnvironmentId,
-    resolveAgentSpaces,
     syncStorageHost: scheduleStorageSync,
     isGranted: () => granted(home),
     getSpace(id) {
@@ -1359,6 +1481,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       notifier.start();
       presence.sync();
       if (assistant.kata) void discoverProjects();
+      void caretaker?.check();
       // A home on the same computer as the work sees the repositories itself.
       if (assistant.kata && !home.tetOnly) void watchRepositories(home, (threadId, repositories) =>
         placeThread({ environmentId: homeEnvironmentId, threadId, repositories }, projectSync.signal), { signal: projectSync.signal }).catch(() => {});
@@ -1371,6 +1494,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       await embeddings.close();
       projectSync.abort();
       clearTimeout(projectTimer);
+      caretaker?.close();
       work.close();
       await updates.close();
       await watches.close();

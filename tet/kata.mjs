@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 import { parallel } from "../shared/parallel.mjs";
 import { fail } from "../shared/seszat.mjs";
+import { awaitsPerson, labelsOf, taskChange, taskState } from "./task-board.mjs";
 
 const validRef = ref => typeof ref === "string" && /^[a-z0-9]+$/i.test(ref);
 const spaceId = uid => "kata-" + uid.toLowerCase();
 const LIST_LIMIT = 100;
+const CLOSED_LIMIT = 300;
+const week = 7 * 86400_000;
 
 function task(issue) {
   const ref = issue?.short_id ?? issue?.ref;
@@ -16,6 +19,17 @@ function task(issue) {
   if (Array.isArray(ids)) row.threadIds = [...new Set(ids.filter(id => typeof id === "string" && id && id.length <= 512))];
   return row;
 }
+
+function boardRow(issue, project) {
+  const { ref, title, threadIds } = task(issue);
+  const { open, total } = issue.child_counts ?? {};
+  return { project, ref, uid: issue.uid, title, ...taskState(issue), parent: issue.parent?.uid, children: total ? { open, total } : undefined,
+    threadIds, createdAt: issue.created_at, updatedAt: issue.updated_at, closedAt: issue.closed_at ?? undefined };
+}
+
+const byAttention = (a, b) => (b.priority === 0) - (a.priority === 0) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+
+const blockedBy = (issue, links) => links.some(link => link.type === "blocks" && link.to?.uid === issue.uid && link.from?.status === "open");
 
 function normalizeLink(issueUid, link) {
   const outgoing = link?.from?.uid === issueUid;
@@ -83,7 +97,10 @@ export function createKata(tasks) {
       { signal },
     );
     if (res.status === 404 || !res.data?.issue) return null;
-    const { issue, comments = [], links = [] } = res.data;
+    const { issue } = res.data;
+    // The ledger sends null for an empty list.
+    const [comments, links, labels, children] = ["comments", "links", "labels", "children"]
+      .map(key => Array.isArray(res.data[key]) ? res.data[key] : []);
     if ((issue.project_uid && spaceId(issue.project_uid) !== spaceId(project.uid)) ||
         (issue.project_id != null && issue.project_id !== project.id)) {
       fail(404, "Tasks project unavailable.");
@@ -92,8 +109,13 @@ export function createKata(tasks) {
       ...issue,
       ref: issue.short_id ?? issue.ref,
       body: typeof issue.body === "string" ? issue.body : "",
-      comments: Array.isArray(comments) ? comments.slice(-5) : [],
-      links: Array.isArray(links) ? links.map(link => normalizeLink(issue.uid, link)).filter(Boolean) : [],
+      // The same fields as in a list.
+      labels,
+      child_counts: { open: children.filter(child => child.status === "open").length, total: children.length },
+      parent: links.find(link => link.type === "parent" && link.from?.uid === issue.uid)?.to,
+      blocked: blockedBy(issue, links),
+      comments: comments.slice(-5),
+      links: links.map(link => normalizeLink(issue.uid, link)).filter(Boolean),
     };
   }
 
@@ -121,23 +143,54 @@ export function createKata(tasks) {
     };
   }
 
+  // Tasks that wait for the person: for a decision, or for a look at the result.
   async function decisions(active, signal) {
     const byId = new Map(active.map(p => [p.id, spaceId(p.uid)]));
     const byName = new Map(active.map(p => [p.name, spaceId(p.uid)]));
-    const { data } = await tasks.request(
-      "GET",
-      `/api/v1/issues?status=open&label=needs-decision&limit=${LIST_LIMIT + 1}`,
-      { signal },
-    );
-    const raw = Array.isArray(data?.issues) ? data.issues : [];
+    const [labelled, said] = await Promise.all([
+      tasks.request("GET", `/api/v1/issues?status=open&label=needs-decision&limit=${LIST_LIMIT + 1}`, { signal }),
+      tasks.request("GET", "/api/v1/issues?status=open&meta=nostreka.now", { signal }),
+    ]);
+    const raw = Array.isArray(labelled.data?.issues) ? labelled.data.issues : [];
+    const found = new Map(raw.slice(0, LIST_LIMIT).map(issue => [issue.uid, { ...issue, labels: ["needs-decision"] }]));
+    for (const issue of Array.isArray(said.data?.issues) ? said.data.issues : []) if (!found.has(issue.uid)) found.set(issue.uid, issue);
     return {
       partial: raw.length > LIST_LIMIT,
-      tasks: raw.slice(0, LIST_LIMIT).map(issue => {
+      tasks: [...found.values()].map(issue => {
+        const { stage } = taskState(issue);
         const { ref, title } = task(issue);
         const sid = byId.get(issue.project_id) ?? byName.get(issue.project_name);
-        return sid ? { spaceId: sid, ref, title } : null;
+        return sid && awaitsPerson(stage) ? { spaceId: sid, ref, title, ...(stage === "accept" && { accept: true }) } : null;
       }).filter(Boolean),
     };
+  }
+
+  // Every open task of a project and what was closed lately.
+  async function board(space, project, signal) {
+    const path = `/api/v1/projects/${project.id}/issues?status=`;
+    const [open, closed] = await Promise.all([tasks.request("GET", path + "open", { signal }),
+      tasks.request("GET", `${path}closed&limit=${CLOSED_LIMIT}`, { signal })]);
+    if (!Array.isArray(open.data?.issues) || !Array.isArray(closed.data?.issues)) fail(502, "Invalid Tasks list.");
+    return [...open.data.issues, ...closed.data.issues.filter(issue => Date.parse(issue.closed_at) > Date.now() - week)]
+      .map(issue => boardRow(issue, space.id));
+  }
+
+  // Runs `read` for each project. One that cannot be read is left out and makes the answer partial.
+  async function eachProject(spaces, signal, read) {
+    const active = new Map((await activeProjects(signal, "?include=stats")).map(p => [spaceId(p.uid), p]));
+    const rows = [];
+    let partial = false;
+    await parallel(spaces, 4, async (space, index) => {
+      try {
+        const project = active.get(space.id);
+        if (project?.name !== space.kataProject) fail(404, "Tasks project unavailable.");
+        rows[index] = await read(space, project);
+      } catch {
+        signal.throwIfAborted();
+        partial = true;
+      }
+    });
+    return { rows: rows.filter(Boolean), partial };
   }
 
   async function links(active, signal) {
@@ -221,7 +274,9 @@ export function createKata(tasks) {
         projectUid = match?.uid ?? null;
       }
       if (!projectUid) fail(404, "Task unavailable.");
-      return { spaceId: spaceId(projectUid), issue: ref, title: issue.title, uid: issue.uid ?? uid };
+      const [labels, links] = ["labels", "links"].map(key => Array.isArray(res.data[key]) ? res.data[key] : []);
+      return { spaceId: spaceId(projectUid), issue: ref, title: issue.title, uid: issue.uid ?? uid,
+        state: taskState({ ...issue, labels, blocked: blockedBy(issue, links) }) };
     },
 
     async projects(signal) {
@@ -241,34 +296,102 @@ export function createKata(tasks) {
         const result = await show(issue);
         const pending = proposal(result);
         if (!result) fail(404, "Task unavailable.");
-        return { ...task(result), body: result.body, proposal: pending };
+        return { ...boardRow(result, space.id), ...task(result), body: result.body, proposal: pending,
+          comments: result.comments.map(({ author, body, created_at }) => ({ author, body, createdAt: created_at })) };
       }
       return { open: project.stats?.open, ...await lists(space, project, signal) };
     },
 
-    // The tasks of several projects at once. A project that cannot be read is left out and makes the answer partial.
     async spaceTasks(spaces, signal) {
-      const active = new Map((await activeProjects(signal, "?include=stats")).map(p => [spaceId(p.uid), p]));
-      const projects = [];
-      let partial = false;
-      await parallel(spaces, 4, async (space, index) => {
+      const { rows, partial } = await eachProject(spaces, signal, async (space, project) =>
+        ({ id: space.id, name: space.name, open: project.stats?.open ?? 0, ...await lists(space, project, signal) }));
+      return { projects: rows, partial };
+    },
+
+    async board(spaces, signal) {
+      const { rows, partial } = await eachProject(spaces, signal, async (space, project) =>
+        ({ id: space.id, name: space.name, tasks: await board(space, project, signal) }));
+      return { projects: rows.map(({ id, name }) => ({ id, name })), partial, tasks: rows.flatMap(row => row.tasks).sort(byAttention) };
+    },
+
+    // Applies what the person set. A task that could not be changed is named, the others keep their change.
+    async change(spaces, changes, signal) {
+      if (!Array.isArray(changes) || !changes.length || changes.length > 500) fail(400, "Invalid task changes.");
+      const planned = changes.map(({ project, ref, set } = {}) => {
+        if (!validRef(ref)) fail(400, "Invalid task reference.");
+        const space = spaces.find(space => space.id === project);
+        if (!space) fail(404, "Project unavailable.");
+        return { space, ref, ...taskChange(set) };
+      });
+      const touched = [...new Set(planned.map(row => row.space))];
+      const projects = new Map(), failed = [];
+      await Promise.all(touched.map(async space => {
+        try { projects.set(space.id, await resolveProject(space, signal)); } catch { signal.throwIfAborted(); }
+      }));
+      await parallel(planned, 8, async ({ space, ref, patch, priority }) => {
+        const path = `/api/v1/projects/${projects.get(space.id)?.id}/issues/${ref}`;
+        const post = async (action, body) => {
+          if (!(await tasks.request("POST", path + action, { signal, body: { actor: "owner", ...body } })).data?.issue) fail(404, "Task unavailable.");
+        };
         try {
-          const project = active.get(space.id);
-          if (project?.name !== space.kataProject) fail(404, "Tasks project unavailable.");
-          projects[index] = { id: space.id, name: space.name, open: project.stats?.open ?? 0, ...await lists(space, project, signal) };
+          if (!projects.has(space.id)) fail(404, "Tasks project unavailable.");
+          if (Object.keys(patch).length) await post("/metadata", { patch });
+          if (priority !== undefined) await post("/actions/priority", { priority });
         } catch {
           signal.throwIfAborted();
-          partial = true;
+          failed.push({ project: space.id, ref });
         }
       });
-      return { projects: projects.filter(Boolean), partial };
+      const wanted = new Set(planned.map(({ space, ref }) => space.id + "#" + ref));
+      const rows = await Promise.all(touched.filter(space => projects.has(space.id)).map(space => board(space, projects.get(space.id), signal)));
+      return { tasks: rows.flat().filter(row => wanted.has(row.project + "#" + row.ref)), failed };
+    },
+
+    // The person accepts the result, or says what they decided. The words stay on the task for whoever takes it up.
+    async answer(space, { ref, action, text }, signal) {
+      if (!validRef(ref) || !["accept", "answer"].includes(action) || (text !== undefined && typeof text !== "string"))
+        fail(400, "Invalid task answer.");
+      const said = text?.trim() ?? "";
+      if ((action === "answer" && !said) || said.length > 10_000) fail(400, "Invalid task answer.");
+      const project = await resolveProject(space, signal);
+      const issue = await showIssue(project, ref, signal);
+      if (!issue) fail(404, "Task unavailable.");
+      if (issue.status !== "open") fail(409, "The task is already closed.");
+      const path = `/api/v1/projects/${project.id}/issues/${ref}`;
+      const actor = "owner";
+      const state = taskState(issue);
+      if (action === "accept") {
+        // Another device may have sent the result back while this one still offered to accept it.
+        if (state.stage !== "accept") fail(409, "The task has changed. Open it again.");
+        if (issue.child_counts.open) fail(409, "The task has open subtasks.");
+        // The ledger refuses a closing message under 40 characters, whatever the person or the agent wrote.
+        const message = "The person accepted the result in Nostreka. " + (said || state.text || issue.title);
+        await tasks.request("POST", path + "/actions/close", { signal, body: { actor, reason: "done", message,
+          evidence: [{ type: "external", account: message }] } });
+      // A repeat after a lost reply. The words are already on the task.
+      } else if (state.stage !== "answered" || state.text !== said.slice(0, 2000).trim()) {
+        await tasks.request("POST", path + "/comments", { signal, body: { actor, body: said } });
+        if (labelsOf(issue).includes("needs-decision")) await tasks.request("DELETE", `${path}/labels/needs-decision?actor=${actor}`, { signal });
+        await tasks.request("POST", path + "/metadata", { signal, body: { actor,
+          patch: { "nostreka.now": { state: "answered", text: said.slice(0, 2000), at: new Date().toISOString() } } } });
+      }
+      const row = (await board(space, project, signal)).find(row => row.uid === issue.uid);
+      if (!row || (action === "accept" && row.stage !== "done")) fail(502, "Unconfirmed task answer.");
+      return row;
+    },
+
+    // The caretaker's own note on how a task stands.
+    async say(space, ref, now, signal) {
+      const project = await resolveProject(space, signal);
+      await tasks.request("POST", `/api/v1/projects/${project.id}/issues/${ref}/metadata`,
+        { signal, body: { actor: "caretaker", patch: { "nostreka.now": now } } });
     },
 
     async candidates(space, select, signal) {
       const project = await resolveProject(space, signal);
       const { data } = await tasks.request(
         "GET",
-        `/api/v1/projects/${project.id}/issues?status=open&limit=${LIST_LIMIT}`,
+        `/api/v1/projects/${project.id}/issues?status=open`,
         { signal },
       );
       const issues = (Array.isArray(data?.issues) ? data.issues : []).map(row => ({

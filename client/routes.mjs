@@ -138,7 +138,8 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     // service channel on demand to fetch the actual contact or library state.
     let revision = 1, wake;
     service.changed = () => { revision++; wake?.(); };
-    return { owner, homeEnvironmentId, remote: true,
+    return { owner, homeEnvironmentId, remote: true, routeId: service.id, operator: service.operator,
+      interrupted: () => !!control?.waiting,
       // Each new channel says again whether its home accepts edits. Locking Fleet ends them at once.
       get guidance() { return service.tet.guidance && fleet.has(service.id); },
       transport: () => routeTransport(service),
@@ -329,17 +330,18 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       home = route.id;
       entry.environmentId = tet.homeEnvironmentId;
       entry.tet = tet;
+      entry.operator = route.host;
       entry.hostLoad = tet.hostLoad;
       if (entry.lazy) {
         entry.contact ??= contact(entry);
         app.setHome(entry.contact);
         idle(entry);
-      } else app.setHome({ ...tet, transport: () => routeTransport(entry) });
+      } else app.setHome({ ...tet, routeId: route.id, operator: route.host, interrupted: () => !!control?.waiting, transport: () => routeTransport(entry) });
     } else if (route.service === "host" && host) {
       const { environmentId } = host;
       const existing = pool.hosts.get(environmentId);
       // A local host or an independent assignment always wins.
-      if (existing && existing.routeId !== route.id) { update.park(route.id); return; }
+      if (existing && !existing.restored && existing.routeId !== route.id) { update.park(route.id); return; }
       owners.set(route.id, environmentId);
       entry.environmentId = environmentId;
       entry.hostLoad = host.hostLoad;
@@ -349,6 +351,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       pool.register({ ...host, browserOperator: route.host, name: pin?.name ?? host.name, routeId: route.id, draftAccount: pin?.account,
         readAllowed: () => current() && control?.active && fleet.has(route.id),
         browserAllowed: () => current() && control?.active && route.expires === undefined && fleet.has(route.id),
+        interrupted: () => !!control?.waiting,
         onReady: ready.resolve,
         onSnapshot: () => synced.resolve(true) });
       if (entry.lazy) {
@@ -448,7 +451,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
         await verify({ host: { ...grant, fetch } }, AbortSignal.any([stop.signal, AbortSignal.timeout(12000)]));
       }
       const existing = pool.hosts.get(environmentId);
-      if (local !== entry || !entry.authorized() || !entry.online() || (existing && (existing.routeId !== id ||
+      if (local !== entry || !entry.authorized() || !entry.online() || (existing && !existing.restored && (existing.routeId !== id ||
           existing.person?.subject !== grant.person?.subject))) return;
       entry.preferred = true;
       updateNetwork();
@@ -495,7 +498,8 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     } else {
       const candidate = await localRoute(root, profile).catch(() => null);
       if (version !== generation) return;
-      const other = candidate && pool.hosts.get(candidate.environmentId);
+      const known = candidate && pool.hosts.get(candidate.environmentId);
+      const other = known?.restored ? undefined : known;
       // A paired personal service already has a shell, a local home and drafts.
       // Use its verified Fleet opening for tabs without replacing that session.
       if (candidate?.stale) {
@@ -546,6 +550,12 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       if (route.fleetUnlocked === true && ["host", "tet", "storage", "browser"].includes(route.service) &&
           route.mode === "control" && route.device === directory?.device) fleet.add(route.id);
     }
+    // A restored computer or Tet stays only while its grant does. An offline unlock knows nothing about the others.
+    if (directory || !profile) {
+      const granted = new Set(list.map(r => r.id));
+      pool.forgetRestored?.(granted);
+      app.forgetRestored?.(granted);
+    }
     for (const host of pool.hosts.values()) {
       host.tabs?.refresh();
       const previous = host.threadReadSignal;
@@ -573,6 +583,12 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
           update.pause();
           notify(true);
         },
+        // The channels wait for the connection. Views only say so.
+        onwaiting(_waiting, source) {
+          if (control !== source) return;
+          for (const id of owners.values()) if (pool.hosts.has(id)) app.changed(pool.hosts.get(id), []);
+          app.homeInterrupted();
+        },
         onhint(id, source) {
           if (control !== source) return;
           const service = services.get(id);
@@ -585,9 +601,12 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       control = endpoint ?? null;
     }
     updateNetwork();
-    if (control && directory.version !== control.version) notify(false);
+    if (control && !control.waiting && directory.version !== control.version) notify(false);
     return !!control?.active;
   }
+
+  // The computer woke up or its network changed. Nothing else reports a connection that died meanwhile.
+  apply.networkChanged = () => control?.probe(3000);
 
   // A parked work host misses preview events while a Tet view is open. Each view holds its own subscription.
   apply.watchJobs = (id, threads, signal) => {
@@ -682,6 +701,13 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     const requested = [...services.values()].filter(s => !s.tet && !s.storage && s.lazy && s.environmentId === environment);
     try {
       if (!requested.length || !["open", "warm", "resolve", "dispatch", "file", "call", "modelRouting"].includes(method)) return await run();
+      // Neither a thread that can already be read nor a message that can wait is held back by a computer that doesn't answer.
+      const host = pool.hosts.get(environment);
+      if (!host?.ready && (method === "open" ? args.mode === "tet" || host?.threads.has(args.threadId) :
+        method === "call" && ["send", "takeWaiting", "dropWaiting"].includes(args.method))) {
+        void use(requested[0], () => requested[0].synced, () => reach(requested[0])).catch(() => {});
+        return await run();
+      }
       return await use(requested[0], async () => {
         // A close or replacement can overtake an open while a lazy host wakes up.
         if (opening && views.get(args.id) !== opening) fail(409, "View closed.");

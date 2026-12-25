@@ -105,6 +105,10 @@ test("Tasks projects open as read-only Spaces through the Tet grant", { timeout:
   const hidden = await home.call("catalog", "personal", {}, t.signal);
   assert.equal(hidden.decisions.length, 1);
   assert.equal(hidden.decisions[0].title, undefined);
+  // The owner's own list says what to decide. The switches stay as they are.
+  const owned = await home.call("catalog", "personal", {}, t.signal, true);
+  assert.deepEqual(owned.decisions.map(row => [row.spaceId, row.title]), [[space.id, working.title]]);
+  assert.equal(owned.taskLinks?.find(row => row.spaceId === space.id)?.title, undefined);
   activeToken = "";
   await assert.rejects(call("projectTasks"), { status: 502 });
 });
@@ -224,7 +228,7 @@ test("pending threads and Kata decisions share one list across Spaces", () => {
     decisions: [{ spaceId: "work", issue: "abcd", title: "Choose" }],
     waitingJobs: [{ ...ref("a"), spaceId: "work", title: "Also relayed by Tet" }] };
   const rows = () => waitingRows(portalNavigation([host], [{ nav, route: {} }], new Map()));
-  assert.deepEqual(rows().map(row => row.title), ["Question", undefined, "Choose"]);
+  assert.deepEqual(rows().map(row => row.title), ["Question", "Private approval", "Choose"]);
   a.waiting = false;
   assert.deepEqual(rows().map(row => row.threadId ?? row.issue), ["b", "abcd"]);
   assert.equal(rows()[0].environmentId, "host");
@@ -284,4 +288,35 @@ test("project document passages respect Space access, including during generatio
   lib.updateSpace(hidden.id, { visibleToOthers: true });
   lib.updateSpace("personal", { seesOthers: false });
   assert.deepEqual((await search("personal")).hits, []);
+});
+
+// Catches a decided task that stays in the browser's list because word from the home got lost, or because one read failed.
+test("the person's answer shows without word from the home", { timeout: 10000 }, async t => {
+  let waiting = [{ spaceId: "p", issue: "ab", title: "Choose" }], failing = 0, reads = 0;
+  const spaces = [{ id: "personal", name: "Personal", seesOthers: true, visibleToOthers: true }, { id: "home", name: "Home", seesOthers: true, visibleToOthers: true },
+    { id: "p", name: "plan", parentId: "home", kataProject: "plan", seesOthers: true, visibleToOthers: true }];
+  const tet = { owner: "owner", homeEnvironmentId: "home", remote: true, async request({ method }) {
+    if (method === "changes") return new Promise(() => {});
+    if (method === "catalog") {
+      reads++;
+      if (failing-- > 0) return { status: 503, data: { error: "Reconnect." } };
+      return { status: 200, data: { value: { owner: "owner", homeEnvironmentId: "home", available: true, spaces, assignments: [], history: [], files: [], decisions: waiting } } };
+    }
+    waiting = [];
+    return { status: 200, data: { value: { project: "p", ref: "ab", stage: "answered" } } };
+  } };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const web = connect({ hosts: [], tet }, () => true);
+  t.after(() => web.dispose());
+  const client = { id: "browser" };
+  const { id } = await web.open(client, { mode: "space", spaceId: "home" });
+  assert.equal(web.navigation().decisions.length, 1);
+  failing = 1;
+  const before = reads;
+  await web.request(client, "call", { id, method: "answerTask", params: { project: "p", ref: "ab", action: "answer", text: "Blue." } }, t.signal);
+  const pass = async ms => { t.mock.timers.tick(ms); for (let i = 0; i < 20; i++) await Promise.resolve(); await new Promise(resolve => setImmediate(resolve)); };
+  await pass(200);
+  assert.deepEqual([reads - before, web.navigation().decisions.length], [1, 1]);
+  await pass(4100);
+  assert.deepEqual([reads - before, web.navigation().decisions], [2, []]);
 });

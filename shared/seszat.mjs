@@ -28,11 +28,11 @@ export function endpoint(value, local = false) {
 }
 
 export async function requirePersonal(client) {
-  const { people, environmentOwnerSubject, selfSubject } = await client.rpc("people.get", {});
-  // A formerly shared home can still contain another person’s archived threads.
-  if (environmentOwnerSubject !== null || selfSubject != null || people.length !== 0 || (await client.threads.list({
-    includeArchived: true, includeOlderSettled: true, includeSubagents: true,
-  })).some(thread => thread.ownerSubject != null)) {
+  const [{ people, environmentOwnerSubject, selfSubject }, threads] = await Promise.all([client.rpc("people.get", {}),
+    // A formerly shared home can still contain another person’s archived threads.
+    client.threads.list({ includeArchived: true, includeOlderSettled: true, includeSubagents: true })]);
+  if (environmentOwnerSubject !== null || selfSubject != null || people.length !== 0 ||
+      threads.some(thread => thread.ownerSubject != null)) {
     fail(403, "A shared host requires a grant for this person.");
   }
 }
@@ -419,6 +419,8 @@ async function automaticModel(host, projectId, signal) {
 export async function send(host, ref, message, {
   create = false, projectId = null, modelSelection, routedComplexity, automatic = false, title, commandId, messageId, delivery = "auto", targetRunId, signal,
   applicationAgentId, freshContext = false, runtimeMode: shownMode,
+  // What the caller knows about the thread right now. Without it the whole thread is read again first.
+  projection,
   // Called right before the message itself leaves. An earlier error means that nothing was sent.
   posting,
 } = {}) {
@@ -457,7 +459,7 @@ export async function send(host, ref, message, {
       initialMessage: { ...message, messageId },
     });
   }
-  const { thread, runs } = await threads.get(threadId);
+  const { thread, runs } = projection ?? await threads.get(threadId);
   const active = runs.findLast(r => r.threadId === threadId && (r.status === "running" || r.status === "waiting"));
   if (delivery === "steer" && (!active || active.id !== targetRunId || thread.archivedAt || thread.settledAt)) {
     fail(409, "This run ended. Your draft is still here.");

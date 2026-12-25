@@ -65,6 +65,52 @@ export async function browserRequest({ client, signal }, body) {
   return meta;
 }
 
+// The switcher needs the identity of a page, never its address, owner or control credentials.
+export async function remoteTabCatalog(service) {
+  if (service.info.scope !== "owner") fail(403, "Browser access unavailable.");
+  const { tabs } = await browserRequest(service, { op: "catalog" });
+  if (!Array.isArray(tabs)) fail(503, "Remote browser unavailable.");
+  return tabs.map(row => catalogPage(service, row)).filter(Boolean);
+}
+
+function catalogPage(service, row) {
+  const { browser, worker, peer, thread, tab, environment: environmentId } = row;
+  if (browser !== service.info.browser || worker !== service.info.worker ||
+      ![peer, thread, tab, environmentId].every(value => typeof value === "string" && value)) return;
+  const hidden = !!row.private;
+  const title = !hidden && typeof row.title === "string" ? row.title.trim() : "";
+  let origin = "";
+  if (!hidden && /^https?:\/\//i.test(row.origin)) {
+    try { origin = new URL(row.origin).origin; } catch { /* No usable origin. */ }
+  }
+  return { remote: { browser, worker, peer, thread, tab }, environmentId,
+    personal: row.personal === true, generation: row.generation,
+    title: /^\w[\w+.-]*:\/\//.test(title) ? "" : title, origin, private: hidden,
+    controller: pageHolder(service, row).controller,
+    edited: !hidden && !!row.edited, idle: row.idle ?? 0 };
+}
+
+async function personalRequest({ client, info, signal, route }, body, ref) {
+  if (info.scope !== "owner") fail(403, "Browser access unavailable.");
+  if (!info.personalTabs) fail(426, "Update Browser.");
+  signal.throwIfAborted();
+  const { meta } = await client.call(body, ref);
+  signal.throwIfAborted();
+  const page = meta.record && catalogPage({ info, route }, meta.record);
+  if (!page?.personal) fail(meta.refused === "expired" ? 410 : 409, "Remote tab unavailable.");
+  return page;
+}
+
+export function personalTab(service, url, ref) {
+  return personalRequest(service, { op: "personal", url }, ref);
+}
+
+export async function inviteTab(service, { remote, generation }, target, ref) {
+  const { browser, worker, tab } = remote;
+  if (browser !== service.info.browser || worker !== service.info.worker) fail(410, "Remote tab expired.");
+  return personalRequest(service, { op: "invite", tab, worker, generation, target }, ref);
+}
+
 // The sites a Browser stays signed in to, for sign-ins.js. `keep` lets new tabs share them.
 export async function keptSignIns(service, action, { site, keep } = {}) {
   const request = body => browserRequest(service, body);
@@ -84,6 +130,14 @@ export async function keptSignIns(service, action, { site, keep } = {}) {
     { op: action === "signOutAll" ? "signoutall" : "signins" });
   const { settings } = await request({ op: "catalog" });
   return { available: true, sites, kept: settings.scope === "shared" };
+}
+
+// The logins from 1Password that a Browser may use, for sign-ins.js. The key goes out once, and no reply has it.
+export async function onePassword(service, { action = "status", key } = {}) {
+  if (service.info.onePassword !== true) return { available: false };
+  const { onePassword: state } = await browserRequest(service, { op: "onepassword", action, ...(key && { key }) });
+  if (!state) fail(503, "Browser unavailable.");
+  return { ...state, available: true };
 }
 
 // Who has a tab, as shared/remote-pages.mjs wants it. `returned` names the last request that a hand-back answered. An older
@@ -122,6 +176,7 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
   function publish(always = true) {
     const next = { type: "control", renderer: "gecko-v1", remoteBrowser: true,
       epoch: record.generation, generation: record.generation, private: record.private,
+      ...(record.personal && { personal: true, invited: record.peer !== "@personal" }),
       ...(service.info.describe && mine() && !record.private && { describe: true }),
       ...(service.info.signIn && { signIn: true }),
       ...(service.info.keptFields && mine() && { keptFields: true }),
@@ -129,7 +184,7 @@ export async function remoteViewer(service, descriptor, environment, signal, lan
       ...(service.info.returns && { returned: record.returned ?? null }),
       controller: mine() ? "you" : record.controller === "owner" ? "another-viewer" : "agent",
       interactive: mine(), canOperate: mine(), uploads: service.info.uploads === true, loginScope: record.partition === "shared" ? "shared" : "thread",
-      newTabScope: settings.scope, canStay: service.info.keptSignIns === true, transport: service.channel.path };
+      newTabScope: settings.scope, canStay: !record.personal && service.info.keptSignIns === true, transport: service.channel.path };
     // Every click also announces a catalog change. Do not render it again.
     const text = JSON.stringify(next);
     if (!always && text === shown) return;

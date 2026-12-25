@@ -15,7 +15,7 @@ export async function serveContact(channel, route, home, tet, active, notificati
   if (route.service === "guidance") return serveGuidance(channel, route, tet, current);
   if (route.service !== "tet") return channel.close();
   const permanent = !route.web && route.expires === undefined;
-  const guidance = permanent ? await guidanceEditor(tet, route.device, current) : undefined;
+  const guidance = permanent || route.web ? await guidanceEditor(tet, route.device, current, { permanent }) : undefined;
   serveDevice(channel, route.device, { tet, client: home.client, current, web: route.web, guidance,
     ...(notifications && permanent && { notifications: key => notifications(route.device, key) }) }, current);
 }
@@ -29,7 +29,7 @@ export function serveDevice(channel, device, service, current, onHostHello) {
     if (!service.web && message?.hello === true && Number.isSafeInteger(message.id)) {
       serveRemote(channel, service);
     } else if (Number.isSafeInteger(message?.request) && typeof message.action === "string") {
-      servePage(channel, device, service.host, service.tet, current, service.client);
+      servePage(channel, device, service.host, service.tet, current, service.client, service.guidance);
     } else return channel.close();
     const close = channel.onclose, receive = channel.onmessage;
     channel.onclose = code => { try { close(code); } finally { finish?.(code); } };
@@ -39,8 +39,19 @@ export function serveDevice(channel, device, service, current, onHostHello) {
   };
 }
 
+// Track in-flight moves per (Tet home, device) across channel reconnects so a reconnected
+// page cannot read a pre-move catalog while an earlier move from the same device is still settling.
+const deviceMoves = new WeakMap();
+function movesFor(tet, device) {
+  let byDevice = deviceMoves.get(tet);
+  if (!byDevice) { byDevice = new Map(); deviceMoves.set(tet, byDevice); }
+  let state = byDevice.get(device);
+  if (!state) { state = { moving: new Set(), ended: 0 }; byDevice.set(device, state); }
+  return state;
+}
+
 // Each grant owns a separate workspace, even when both services run on one computer.
-function servePage(channel, device, host, tet, current, hostClient) {
+function servePage(channel, device, host, tet, current, hostClient, guidance) {
   if (Boolean(host) === Boolean(tet)) throw new Error("Serve exactly one host or Tet home.");
   const client = { id: device };
   const lifetime = new AbortController();
@@ -49,12 +60,22 @@ function servePage(channel, device, host, tet, current, hostClient) {
   const app = connect({ hosts: host ? [host] : [], tet: home, remote: true }, authorized, channel.close);
   // The page trusts a list it asks for after a move. One read before the move ended, in either way, must not answer it.
   // A refused preview counts too: it can be the first sign that another device moved the thread.
-  const moving = new Set();
-  let ended = 0, read = 0;
-  async function readMoves() {
-    await Promise.allSettled(moving);
-    if (read === ended) return;
-    const seen = ended;
+  const moves = tet ? movesFor(tet, device) : null;
+  let read = moves ? moves.ended : 0;
+  async function readMoves(signal) {
+    while (moves.moving.size) {
+      let stop;
+      const aborted = new Promise((_, reject) => {
+        stop = () => reject(signal.reason);
+        if (signal.aborted) stop();
+        else signal.addEventListener("abort", stop, { once: true });
+      });
+      try { await Promise.race([Promise.allSettled(moves.moving), aborted]); }
+      finally { signal.removeEventListener("abort", stop); }
+      signal.throwIfAborted();
+    }
+    if (read === moves.ended) return;
+    const seen = moves.ended;
     await app.refreshHome();
     read = seen;
   }
@@ -66,7 +87,7 @@ function servePage(channel, device, host, tet, current, hostClient) {
       signal.throwIfAborted();
       if (!ready) fail(503, "This computer is offline.");
     }
-    if (tet && action === "navigation") await readMoves();
+    if (tet && action === "navigation") await readMoves(signal);
     if (tet && ["navigation", "open", "search", "resolve"].includes(action)) await app.ensureHome();
     if (!authorized(client)) return channel.close();
     if (action === "finishHandoff" && home) {
@@ -76,11 +97,14 @@ function servePage(channel, device, host, tet, current, hostClient) {
     }
     if ((action === "previewMove" || action === "move") && home) {
       const { spaceId, ref, to, preview } = data;
-      const answer = home.request({ method: action, spaceId, params: { ref, to, preview } }, signal);
+      // Keep an in-flight move attached to the home until it settles so a reconnected channel waits for its outcome.
+      const answer = home.request({ method: action, spaceId, params: { ref, to, preview } },
+        action === "move" ? AbortSignal.timeout(190_000) : signal);
       const done = answer.then(({ status }) => action === "move" || status !== 200, () => true)
-        .then(changed => { if (changed) ended++; moving.delete(done); });
-      if (action === "move") moving.add(done);
+        .then(changed => { if (changed) moves.ended++; moves.moving.delete(done); });
+      if (action === "move") moves.moving.add(done);
       await done;
+      signal.throwIfAborted();
       const { status, data: reply } = await answer;
       if (status !== 200) fail(status, reply.error);
       return reply.value;
@@ -110,7 +134,18 @@ function servePage(channel, device, host, tet, current, hostClient) {
     if (action === "scheduledTasks" && host) return app.scheduledTasks(client, { ...data, environmentId: host.environmentId }, signal);
     if (action === "stopListedThread" && host) return app.stopListedThread({ environmentId: host.environmentId, threadId: data.threadId });
     if (action === "peekThreads" && host) return app.peekThreads({ environmentId: host.environmentId, threadIds: data.threadIds }, signal);
-    if (action === "navigation") return app.navigation();
+    if (action === "guidance") {
+      if (!guidance) fail(403, "Guidance access unavailable.");
+      if (!data || typeof data !== "object" || Array.isArray(data)) fail(400, "Invalid request.");
+      const { status, data: reply } = await guidance(data, signal);
+      if (!authorized(client)) return channel.close();
+      if (status !== 200) fail(status, reply?.error || "Guidance access unavailable.");
+      return reply.value;
+    }
+    if (action === "navigation") {
+      const nav = app.navigation();
+      return guidance ? { ...nav, guidance: true } : nav;
+    }
     if (action === "open") return app.open(client, data, signal);
     if (action === "resolve" && host) return app.resolve(data.ref);
     return app.request(client, action, data, signal, transfer);
@@ -147,6 +182,7 @@ function servePage(channel, device, host, tet, current, hostClient) {
       } } : undefined;
       let value = await run(action, data, signal, transfer);
       if (!authorized(client)) return channel.close();
+      if (guidance && value?.navigation) value = { ...value, navigation: { ...value.navigation, guidance: true } };
       if (binary && action === "open") value.binary = true;
       if (download && value.base64 !== undefined) value = await sendFile(channel, request, value, signal);
       signal.throwIfAborted();

@@ -32,3 +32,33 @@
 #providerList .auth .actions { margin-top: 10px; }
 #providerList .auth code { font-size: 16px; }
 #providerList p { margin: 2px 0 0; font-size: 13px; }
+
+.fleet-root { gap: 14px; }
+.fleet-banner { padding: 12px 14px; border-radius: 8px; background: var(--hover); gap: 10px; }
+.fleet-notice { padding: 10px 12px; border-radius: 8px; background: var(--hover); font-size: 13px; }
+.fleet-section-head { align-items: center; gap: 8px; margin-top: 6px; }
+.fleet-section-head h3 { margin: 0; }
+.fleet-row, .fleet-sessions { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.fleet-row-plain { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; align-items: center; gap: 10px; }
+.fleet-summary { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; cursor: pointer; list-style: none; }
+.fleet-summary::-webkit-details-marker { display: none; }
+.fleet-summary-main { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+.fleet-summary-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex: none; text-align: right; }
+.fleet-state { font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px; }
+.fleet-state.online::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--green, #2ea043); }
+.fleet-state.offline { color: var(--muted); }
+.fleet-state.blocked { color: var(--red, #d73a49); }
+.fleet-reading { display: flex; flex-direction: column; align-items: flex-end; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.fleet-body { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); gap: 10px; }
+.fleet-tech { font-size: 13px; }
+.fleet-tech-item { padding: 8px 0; border-top: 1px solid var(--line); }
+.fleet-tech-item code, .fleet-id-list code { font-size: 12px; word-break: break-all; }
+.fleet-session-row { padding: 8px 0; border-top: 1px solid var(--line); align-items: center; gap: 10px; }
+.fleet-sessions-footer { padding-top: 10px; border-top: 1px solid var(--line); align-items: center; gap: 10px; }
+.fleet-code { padding: 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--hover); overflow-x: auto; user-select: all; }
+.fleet-target { font-weight: 600; font-size: 13px; }
+.fleet-modal { max-width: 440px; width: calc(100% - 24px); }
+@media (max-width: 560px) {
+  .fleet-summary { flex-direction: column; gap: 6px; }
+  .fleet-summary-meta, .fleet-reading { align-items: flex-start; text-align: left; }
+}

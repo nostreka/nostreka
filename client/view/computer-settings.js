@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
+// Browser sign-ins by computer, still followed after leaving Providers and coming back.
+const signIns = new Map();
+
 export function computerSettings({
   get, element, button, option, message, t, locale, show, selection, select, otherComputers,
   openPanel, refreshLimits, openSignIn, copy, authorize, openIntegrations, microphone,
@@ -7,7 +10,7 @@ export function computerSettings({
   const providerDetails = get("providerDetails");
   const providerList = get("providerList");
   const refreshManagement = get("refreshManagement");
-  let managementKey, chipsKey, channelKey, page, panel, auth;
+  let managementKey, chipsKey, channelKey, computer, page, panel, auth;
   let latestReadId = 0, reading = false;
   let mcpSession, mcpView;
   let storageSession, storageView, dictationSession, dictationView;
@@ -142,6 +145,7 @@ export function computerSettings({
     }
     if (managementKey === key) return;
     managementKey = key;
+    computer = selectedComputer;
     const channel = JSON.stringify([selectedComputer, route?.id]);
     const keep = holding && channel === channelKey;
     if (!keep) closeManagement();
@@ -198,6 +202,16 @@ export function computerSettings({
     if (panel === current && !saved) autoUpdate.checked = !checked;
   });
 
+  function waitingForSignIn(rows) {
+    const signIn = signIns.get(computer);
+    if (!signIn || Date.now() >= signIn.until) return false;
+    const row = rows.find(row => row.instanceId === signIn.instanceId);
+    if (!row?.enabled || row.applicationOnly || row.driver !== "acpRegistry") return false;
+    const { action, status, canAuthenticate, canLogout } = row.auth;
+    if (status === "authenticated" || canLogout) return false;
+    return action ? action.elicitationId === signIn.elicitationId : !canAuthenticate;
+  }
+
   async function readProviders(refresh, current = panel, capabilities, background = false) {
     if (capabilities?.methods.includes("createProviderInstance")) {
       setup = { pending: new Map(), errors: new Map(), items: new Map() };
@@ -208,6 +222,13 @@ export function computerSettings({
     }
     const readId = ++latestReadId;
     if (progressTimer) clearTimeout(progressTimer);
+    const signIn = setup && signIns.get(computer);
+    // After a timed-out probe, cached snapshots alone may never offer another link.
+    const probe = !!signIn && Date.now() >= signIn.refreshAt;
+    if (probe) {
+      signIn.refreshAt = Infinity;
+      signIn.until = Math.max(signIn.until, Date.now() + 30_000);
+    }
     if (!background) {
       reading = true;
       configureActions(true);
@@ -220,7 +241,7 @@ export function computerSettings({
         providerUsage = { accessSwitch, windowName };
       }
       const [rows, settings] = await Promise.all([
-        current.request("listProviders", { refresh }),
+        current.request("listProviders", { refresh: refresh || probe }),
         setup && !background && current.request("getHostSettings"),
       ]);
       if (panel !== current || readId !== latestReadId) return;
@@ -241,8 +262,14 @@ export function computerSettings({
       }
       if (setup) {
         setup.rows = rows;
-        if (rows.some(row => updating(row) || installing(row.install))) {
-          progressTimer = setTimeout(() => readProviders(false, current, null, true), 2000);
+        const waiting = waitingForSignIn(rows);
+        if (!waiting) signIns.delete(computer);
+        const maintaining = rows.some(row => updating(row) || installing(row.install));
+        if (maintaining || waiting) {
+          progressTimer = setTimeout(() => {
+            if (panel !== current || !setup || (!maintaining && Date.now() >= signIns.get(computer)?.until)) return;
+            readProviders(false, current, null, true);
+          }, maintaining ? 2000 : 4000);
         }
       }
       if (auth) {
@@ -283,7 +310,8 @@ export function computerSettings({
   }
 
   function maintenanceState(row) {
-    return JSON.stringify([row.updateState, row.install, row.installed, row.version, row.versionAdvisory,
+    return JSON.stringify([row.status, row.auth.status, row.auth.canAuthenticate, row.auth.canLogout,
+      row.auth.action?.elicitationId, row.updateState, row.install, row.installed, row.version, row.versionAdvisory,
       setup.pending.get(row.driver), setup.errors.get(row.instanceId)]);
   }
 
@@ -315,14 +343,15 @@ export function computerSettings({
   function maintenance(row, item, actions) {
     const { instanceId, driver, updateState, install, versionAdvisory: advisory } = row;
     const pending = setup.pending.get(driver);
-    const running = updating(row) || pending === "update";
+    const checking = pending === "update" && !updating(row); // The computer hasn't said yet whether it waits or runs.
+    const running = updating(row) || checking;
     const active = installing(install);
     const failed = install?.phase === "failed" || updateState?.status === "failed";
     if (running || active || pending) {
       const progress = element("div");
       progress.className = "provider-progress";
       progress.setAttribute("role", "status");
-      const label = running ? updateState?.status === "queued" ? t("Queued", "W kolejce") : t("Updating…", "Aktualizuję…")
+      const label = checking ? t("Checking…", "Sprawdzam…") : running ? updateState?.status === "queued" ? t("Queued", "W kolejce") : t("Updating…", "Aktualizuję…")
         : install?.phase === "verifying" ? t("Verifying…", "Sprawdzam…")
         : install?.phase === "extracting" ? t("Extracting…", "Rozpakowuję…") : t("Installing…", "Instaluję…");
       const bar = element("progress");
@@ -560,7 +589,7 @@ export function computerSettings({
     box.scrollIntoView?.({ block: "nearest" });
   }
 
-  async function readMcp(refresh, current) {
+  async function readMcp(refresh, current, capabilities) {
     refreshManagement.disabled = true;
     message("managementStatus", t("Checking…", "Sprawdzam…"));
     try {
@@ -568,7 +597,7 @@ export function computerSettings({
         const { signal } = mcpSession = new AbortController();
         const { mcpServers } = await import("./mcp-servers.js");
         if (panel !== current) return;
-        mcpView = mcpServers(get("mcpDetails"), { signal, openIntegrations,
+        mcpView = mcpServers(get("mcpDetails"), { signal, openIntegrations, methods: capabilities.methods,
           call: (method, input) => current.request(method, input),
           authorize });
       }
@@ -751,9 +780,18 @@ export function computerSettings({
     configureActions(true);
     message("managementStatus", "");
     try {
-      await current.request(method, input);
+      const result = await current.request(method, input);
       if (current !== panel) return false;
-      if (refresh) await readProviders(true);
+      if (method === "server.acceptAcpRegistryUrlAuth" && result?.accepted && setup) {
+        const now = Date.now();
+        const deadline = Date.parse(result.openUntil ?? "");
+        const tracked = Number.isFinite(deadline);
+        // Allow one cached read after the host closes the link and offers a retry.
+        const until = tracked ? deadline + 4000 : now + 90_000;
+        signIns.set(computer, { ...input, refreshAt: tracked ? Infinity : now + 60_000,
+          until: Math.min(until, current.criticalUntil ?? Infinity) });
+        await readProviders(false);
+      } else if (refresh) await readProviders(true);
       return true;
     } catch (error) {
       if (current === panel) {

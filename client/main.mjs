@@ -15,6 +15,7 @@ import { scheduledTasks } from "./scheduled-tasks.mjs";
 import { checkRoutes, connectedServices } from "./routes.mjs";
 import { localOperator, localOperators } from "./local-route.mjs";
 import { modelRouting, publishRouting, routingCatalog, routingDocument, validateRouting } from "./model-routing.mjs";
+import { savedCopies } from "./saved.mjs";
 import { fail, online } from "../shared/seszat.mjs";
 import { threadReadSocket } from "./thread-read.mjs";
 import { pathToFileURL } from "node:url";
@@ -86,7 +87,8 @@ function native(action, data = {}) {
   });
 }
 
-const pool = connections({ native, emit,
+const saved = savedCopies(native);
+const pool = connections({ native, emit, saved,
   changed: (...args) => app.changed(...args),
 });
 function localOwner(host, tet = false) {
@@ -94,7 +96,7 @@ function localOwner(host, tet = false) {
     host.personal && !host.person && !host.routeId &&
     (!tet || (!selectedHome && host.environmentId === localHome));
 }
-const app = workspace({ native, emit, hosts: pool.hosts, localOwner, answerLink,
+const app = workspace({ native, emit, saved, hosts: pool.hosts, localOwner, answerLink,
   watchJobs: (...args) => updateRoutes.watchJobs(...args), useHost: (...args) => updateRoutes.searchHost(...args) });
 const updateRoutes = connectedServices(pool, app, () => managed || !!localHome,
   lost => emit("directory", { lost }));
@@ -192,6 +194,14 @@ async function command(method, args, transfer) {
     for (const entry of panels.values()) if (!entry.routeId) entry.stop.abort();
   }
   switch (method) {
+    case "restoreSaved": {
+      const { computers, home, outbox } = await saved.restore(args.connect);
+      app.restoreMessages(outbox);
+      if (args.signedOut) app.endAccess([]);
+      for (const computer of computers) pool.restore(computer);
+      if (home) app.restoreHome(home);
+      return;
+    }
     case "configure": return configure(args.path);
     case "prepareBrowserTabs":
     case "startBrowserTabs": {
@@ -205,6 +215,10 @@ async function command(method, args, transfer) {
       return (args.browserId ? host?.tabs?.resume(args) : host?.resumeBrowserTabs?.(args)) ?? false;
     }
     case "closeDevServer": return closeDevServer(args.id);
+    case "browserCatalog":
+    case "browserPersonal":
+    case "browserAddress":
+    case "browserInvite":
     case "browserStatus":
     case "browserUpdate":
     case "browserRestart":
@@ -213,6 +227,7 @@ async function command(method, args, transfer) {
     case "browserSignOut":
     case "browserSignOutAll":
     case "browserKeepSignIns":
+    case "browserOnePassword":
       if (managed) fail(403, "Fleet unavailable.");
       return app.browserAdmin(method, args);
     case "hostLoad": return updateRoutes.hostLoad(args.routeId);
@@ -231,7 +246,9 @@ async function command(method, args, transfer) {
       // The privileged client only moves a pin to this computer's new route.
       verified = args.verified ?? verified;
       selectedHome = verified?.tet?.routeId ?? args.tetRouteId;
+      if (args.signedOut || args.directory) app.endAccess(args.routes);
       return updateRoutes(args.routes, verified, selectedHome, args.directory, args.local, args.root, args.personalHome, args.languages);
+    case "networkChanged": return updateRoutes.networkChanged();
     case "computerNames": return pool.setNames(args.names);
     case "usageLimits": return readLimits(pool.hosts);
     case "modelRouting": {
@@ -306,6 +323,7 @@ async function command(method, args, transfer) {
       if (args.environmentId === localHome && !selectedHome) app.suspendHome();
       return pool.suspend(args.environmentId);
     case "detach":
+      if (args.forget) app.forgetMessages(args.environmentId);
       if (args.environmentId === localService?.host.environmentId) {
         localService = undefined;
         app.setStandalone(null);
@@ -321,7 +339,6 @@ async function command(method, args, transfer) {
       const { environmentId, ...params } = args;
       return scheduledTasks(online(pool.hosts, environmentId), params);
     }
-    case "stopListedThread": return app.stopListedThread(args);
     case "peekThreads": return app.peekThreads(args);
     case "wakeHosts": return updateRoutes.wakeHosts();
     case "searchConversations": return app.searchConversations(args, undefined, updateRoutes.searchHost);

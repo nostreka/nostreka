@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { AuthOrchestrationOperateScope, sessionGrantsScope, WS_METHODS } from "@seszat/contracts";
+import { AuthFilesystemWriteScope, AuthOrchestrationOperateScope, sessionGrantsScope, WS_METHODS } from "@seszat/contracts";
 import { controls, fail } from "../shared/seszat.mjs";
 import { offeredModes } from "./models.mjs";
 
@@ -75,21 +75,72 @@ function agents(host, projection, children) {
   return [...result.values()];
 }
 
+function sameRepository(a, b) {
+  return a.location.id === b.location.id ||
+    (a.location.gitCommonDirectoryIdentity &&
+      a.location.gitCommonDirectoryIdentity === b.location.gitCommonDirectoryIdentity) ||
+    (a.repository?.canonicalKey && b.repository?.canonicalKey &&
+      a.repository.canonicalKey.toLowerCase() === b.repository.canonicalKey.toLowerCase());
+}
+
+export function preferredPrepareSource(expired, active) {
+  const reference = active.find(entry => entry.attachment.role === "reference" &&
+    entry.location.gitDirectory !== null && sameRepository(entry, expired));
+  return reference?.location.id ?? expired.location.id;
+}
+
 export async function inspect(host, projection, writable, signal) {
   const { thread } = projection;
   const { client } = host;
-  const [family, resources, attached, modes] = await Promise.all([
+  const [family, resources, attached, modes, session] = await Promise.all([
     client.threads.getFamily(thread.id).catch(() => null),
     client.rpc(WS_METHODS.serverGetHostResources, {}, signal).catch(() => null),
     client.locations.read(thread.id).catch(() => null),
     writable ? allowedModes(host, thread, signal).catch(() => []) : [],
+    writable ? client.getSessionState().catch(() => null) : null,
   ]);
   signal.throwIfAborted();
   const children = new Map(family?.threads.filter(row => childOf(row, thread.id)).map(row => [row.id, row]));
-  const locations = attached?.threadId === thread.id ? attached.attachments
-    .filter(({ attachment }) => !attachment.detachedAt && attachment.threadId === thread.id)
-    .map(({ attachment, location, branch }) => ({ path: location.cwd, role: attachment.role, branch })) : null;
+  const matching = attached?.threadId === thread.id ? attached.attachments
+    .filter(({ attachment }) => attachment.threadId === thread.id) : null;
+  const active = matching ? matching.filter(({ attachment }) => !attachment.detachedAt) : null;
+  const locations = active
+    ? active.map(({ attachment, location, repository, branch }) => ({
+      id: attachment.id,
+      locationId: location.id,
+      path: location.cwd,
+      repository: repository?.displayName ?? null,
+      role: attachment.role,
+      branch,
+    }))
+    : null;
+  const expiredLocations = matching
+    ? matching
+      .filter(({ attachment }) => Boolean(attachment.detachedAt) && attachment.role === "working")
+      .map(entry => ({
+        id: entry.attachment.id,
+        locationId: entry.location.id,
+        sourceLocationId: preferredPrepareSource(entry, active),
+        path: entry.location.cwd,
+        repository: entry.repository?.displayName ?? null,
+        branch: entry.branch,
+        detachedAt: entry.attachment.detachedAt,
+      }))
+    : [];
+  const locationOperations = attached?.threadId === thread.id
+    ? (attached.operations ?? [])
+      .filter(op => op.status !== "ready")
+      .map(op => ({
+        commandId: op.commandId,
+        status: op.status,
+        error: op.error,
+        sourceLocationId: op.change && "sourceLocationId" in op.change ? op.change.sourceLocationId : null,
+      }))
+    : [];
+  const canPrepareLocations = Boolean(writable && attached?.threadId === thread.id &&
+    session && sessionGrantsScope(session, AuthFilesystemWriteScope));
   const { cpuUtilization, cpuCount, availableMemoryBytes, totalMemoryBytes, diskFreeBytes } = resources ?? {};
-  return { agents: agents(host, projection, children), locations, modes, partial: !family,
+  return { agents: agents(host, projection, children), locations, expiredLocations, locationOperations,
+    canPrepareLocations, modes, partial: !family,
     cpuUtilization, cpuCount, availableMemoryBytes, totalMemoryBytes, diskFreeBytes };
 }

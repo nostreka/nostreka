@@ -266,7 +266,7 @@ test("a Tet channel opens Spaces, history and saved revisions but cannot dispatc
   ] } };
   const joined = portalNavigation([host], [{ nav, route: {} }], new Map());
   assert.deepEqual(joined.threads.map(row => [row.spaceId, row.title, row.running]),
-    [[space.id, undefined, true], ["personal", "Visible", undefined], ["personal", "Archive", undefined]]);
+    [[space.id, "Hidden", true], ["personal", "Visible", undefined], ["personal", "Archive", undefined]]);
   assert.deepEqual(joined.spaces, nav.spaces);
   assert.deepEqual(portalNavigation([], [{ nav, route: {} }], new Map()).threads.map(t => t.originRef), [archive]);
   await assert.rejects(request("stopListedThread", { threadId: ref.threadId }));
@@ -409,16 +409,17 @@ test("Tet forwards browser input only through the current job's work-host view",
 // Tet's own request is one row that opens Tet, once and apart from Tet's other questions. A Connect view routes only the bound ID and decision to the home.
 test("integration confirmations follow their origin and use the home grant", async t => {
   const ref = { source: "seszat", environmentId: "home", threadId: "tet" };
-  const action = { id: "gate", spaceId: "personal", status: "pending", origin: { threadId: "tet" },
+  // Tet was asked from a Space that Personal cannot see. Its request still waits in Tet and in the list.
+  const action = { id: "gate", spaceId: "case", status: "pending", origin: { threadId: "tet" },
     summary: "Home Assistant · Open gate {…", args: { entity_id: "cover.gate" }, integration: "ha", tool: "open_cover",
     expiresAt: "2000-01-01T00:00:00Z" };
-  const other = { ...action, id: "job", expiresAt: new Date(Date.now() + 60_000).toISOString(), origin: { threadId: "child" } };
+  const other = { ...action, id: "job", spaceId: "personal", expiresAt: new Date(Date.now() + 60_000).toISOString(), origin: { threadId: "child" } };
   const hidden = { id: "hidden", spaceId: "private", status: "pending" };
   const calls = [];
   const ok = value => ({ status: 200, data: { value } });
   const request = webContact(t, { homeEnvironmentId: "home", async request({ method, params }) {
     if (method === "catalog") return ok({ assignments: [], homeEnvironmentId: "home", available: true,
-      spaces: [{ id: "personal" }], contact: ref, integrationActions: [action, other, hidden],
+      spaces: [{ id: "personal", seesOthers: false }, { id: "case", visibleToOthers: false }], contact: ref, integrationActions: [action, other, hidden],
       integrationSignIns: [{ id: "i-mail", spaceId: "personal", name: "Mail" }] });
     if (method === "history") return ok({ messages: [], live: ref });
     if (method === "panel") return ok({ notifications: [] });
@@ -603,8 +604,8 @@ test("web contact can review memory and manage reminders in the open conversatio
     await assert.rejects(call(method, { tab: { kind: "preview", tabId: "gone" }, tabId: "next" }), error => error.status !== 400);
 });
 
-// A mixed list must keep host-qualified assignments and never send a private title to the sidebar.
-test("web navigation lists all Spaces and redacts private live and imported threads", { timeout: 5000 }, async t => {
+// A mixed list must keep host-qualified assignments, name the threads of a hidden Space and leave out an unverified one.
+test("web navigation lists the threads of every Space and only those with a verified place", { timeout: 5000 }, async t => {
   const hosts = new Map(["home", "other"].map(environmentId => [environmentId, { environmentId, projects: [],
     threads: new Map([["same", { id: "same", title: environmentId, activeRunId: "run" }]]) }]));
   const spaces = [{ id: "personal", name: "Personal" }, { id: "work", name: "Work", visibleToOthers: false }];
@@ -628,13 +629,11 @@ test("web navigation lists all Spaces and redacts private live and imported thre
   const nav = threadNavigation(hosts, "home", result, true);
   assert.deepEqual(nav.spaces.map(space => space.name), ["Personal", "Work"]);
   assert.deepEqual(nav.threads.map(row => [row.spaceId, row.title, row.running]),
-    [["personal", "home", true], ["work", undefined, true], ["work", undefined, undefined]]);
+    [["personal", "home", true], ["work", "other", true], ["work", "private archive", undefined]]);
   assert.deepEqual(threadNavigation(hosts, "home", null, true).threads, []);
   const stopped = [];
   Object.assign(hosts.get("other"), { ready: true, client: { threads: { stop: id => stopped.push(id) } } });
-  const target = { environmentId: "other", threadId: "same", spaceId: "work" };
-  await app.stopListedThread(target);
-  assert.throws(() => app.stopListedThread({ ...target, spaceId: "personal" }), { status: 409 });
+  await app.stopListedThread({ environmentId: "other", threadId: "same" });
   assert.deepEqual(stopped, ["same"]);
 });
 
@@ -674,8 +673,8 @@ test("Tet keeps helper replies and the original thread through Add to chats", { 
   const nav = await navigation();
   assert.deepEqual(nav.threads.map(row => row.hiddenHelper), [true, true, false]);
   const hit = { ref: { ...ref, messageId: "answer" }, text: "found" };
-  const outside = { ref: { ...hit.ref, threadId: "private" } };
-  assert.deepEqual(searchResults({ values: [{ host, value: { hits: [hit, outside] } }] }, nav, true).hits, [hit]);
+  const inHidden = { ref: { ...hit.ref, threadId: "private" } }, unlisted = { ref: { ...hit.ref, threadId: "gone" } };
+  assert.deepEqual(searchResults({ values: [{ host, value: { hits: [hit, inHidden, unlisted] } }] }, nav, true).hits, [hit, inHidden]);
   const { id } = await request("open", { mode: "tet" });
   await setImmediate();
   const { state } = await request("poll", { id });
@@ -785,6 +784,52 @@ test("the owner sees only current memory and a per-Space record of visited IDs",
   assert.deepEqual(next.previous, [{ id: claim.id, page: "about" }]);
   assert.deepEqual((await visit()).previous, []);
   assert.deepEqual((await home.call("memoryPages", space.id, {}, t.signal, true)).claims, []);
+});
+
+// Catches the owner's list or search losing a conversation of a hidden Space, two with one title that cannot be told
+// apart, a result that does not open from its own Space, and an agent's reader that starts seeing them.
+test("the owner finds same-named conversations of two hidden Spaces, and other Spaces still cannot", async t => {
+  const { home, tet } = guidanceHome(t);
+  const lib = createLibrary(home.db);
+  const spaces = ["Klient A", "Klient B"].map(name => lib.createSpace({ name, seesOthers: false, visibleToOthers: false }).id);
+  for (const [i, spaceId] of spaces.entries()) {
+    lib.importConversation({ source: "chatgpt", environmentId: "home", threadId: "offer-" + i, title: "Oferta",
+      messages: [{ role: "user", author: "You", id: "m" + i, text: "Rabat jesienny " + i, createdAt: "2026-04-04T11:00:00Z" }] }, { spaceId });
+  }
+  const methods = [];
+  const request = webContact(t, { ...tet, request(call, signal) { methods.push(call.method); return tet.request(call, signal); } });
+  const nav = portalNavigation([], [{ nav: await request("navigation", {}), route: { host: "home" } }], new Map());
+  const listed = () => nav.threads.map(row => [row.title, nav.spaces.find(s => s.id === row.spaceId).name]).sort();
+  assert.deepEqual(listed(), [["Oferta", "Klient A"], ["Oferta", "Klient B"]]);
+  methods.length = 0;
+  const { hits } = await request("search", { query: "rabat jesienny" });
+  assert.deepEqual(hits.map(hit => hit.ref.threadId).sort(), ["offer-0", "offer-1"]);
+  // Nothing but the search itself reaches Tet, so no model sees the results.
+  assert.deepEqual(new Set(methods), new Set(["search", "contactSearch"]));
+  for (const { ref } of hits) {
+    const { spaceId } = nav.threads.find(row => row.originRef.threadId === ref.threadId);
+    assert.equal((await request("resolve", { ref, spaceId })).spaceId, spaceId);
+    await assert.rejects(request("resolve", { ref, spaceId: "personal" }), { status: 404 });
+  }
+  const agent = async (reader, params) => (await home.call("search", reader, { query: "rabat jesienny", ...params }, t.signal)).hits.map(hit => hit.ref.threadId);
+  assert.deepEqual(await agent("personal"), []);
+  // Only the owner's own app may ask for everything.
+  assert.deepEqual(await agent("personal", { everywhere: true }), []);
+  assert.deepEqual(await agent(spaces[0]), ["offer-0"]);
+  await assert.rejects(home.call("search", "*", { query: "rabat jesienny" }, t.signal));
+  assert.deepEqual((await home.call("catalog", "personal", {}, t.signal)).history, []);
+  // An archived Tet message found while standing in a restricted Space resolves in personal, not the restricted Space.
+  lib.importConversation({ source: "tet", environmentId: "home", threadId: "tet-archive", title: "Tet",
+    messages: [{ role: "user", author: "You", id: "tm1", text: "Haslo archiwalne", createdAt: "2026-04-04T11:05:00Z" }] }, { spaceId: "personal" });
+  const tetHits = (await home.call("search", spaces[0], { query: "haslo archiwalne", everywhere: true }, t.signal, true)).hits;
+  assert.equal(tetHits.length, 1);
+  assert.equal(tetHits[0].ref.source, "tet");
+  await assert.rejects(home.call("reference", spaces[0], { ref: tetHits[0].ref }, t.signal, true), { status: 404 });
+  assert.equal((await home.call("reference", "personal", { ref: tetHits[0].ref }, t.signal, true)).spaceId, "personal");
+  // Saved files in a hidden Space appear in the owner's catalog, but not in a non-owner catalog.
+  const saved = lib.note(spaces[0], { name: "secret-note.md", text: "Tajna notatka" });
+  assert.ok((await home.call("catalog", "personal", {}, t.signal, true)).files.some(f => f.id === saved.id && f.spaceId === spaces[0]));
+  assert.ok(!(await home.call("catalog", "personal", {}, t.signal)).files.some(f => f.id === saved.id));
 });
 
 // Turning memory back on must not read what the person wrote while it was off, and Tet must not see the pages meanwhile.
@@ -973,8 +1018,8 @@ async function guidanceDesktop(t) {
   return { app, attach, connect, gate, rule, call, open, saved, spaces: ["personal", other.id] };
 }
 
-// Catches editing on a paired computer needing a grant per Space again, or reaching web and temporary access.
-test("a paired computer edits every Space over its Tet connection while a web tab cannot", { timeout: 5000 }, async t => {
+// Catches editing on a paired computer or unlocked web session needing a grant per Space again, or reaching non-web temporary access.
+test("a paired computer and web session edit every Space over their Tet connection while non-web temporary access cannot", { timeout: 5000 }, async t => {
   const { attach, connect, rule, call, open, saved, spaces } = await guidanceDesktop(t);
   await attach();
   for (const space of spaces) {
@@ -986,12 +1031,30 @@ test("a paired computer edits every Space over its Tet connection while a web ta
   const edit = spaceId => ({ method: "editGuidance", spaceId, params: { ...rule, name: "other" } });
   const temporary = (await remote((await connect({ expires: Date.now() + 60_000 })).device)).tet;
   assert.equal(temporary.guidance, false);
-  const web = binaryExchange((await connect({ web: true })).device);
-  const { id } = await web("open", { mode: "tet", spaceId: "personal" });
+  const webChannel = await connect({ web: true });
+  const web = binaryExchange(webChannel.device);
+  const nav = await web("navigation", {});
+  assert.equal(nav.guidance, true);
+  const { id, navigation: openNav } = await web("open", { mode: "tet", spaceId: "personal" });
+  assert.equal(openNav.guidance, true);
+  // Conversation `call` never carries guidance writes.
   await assert.rejects(web("call", { id, method: "editGuidance", params: { ...rule, name: "other" } }), { status: 403 });
+  // Direct web `guidance` edits every Space without a separate grant or 30-minute limit.
+  for (const space of spaces) {
+    const current = await web("guidance", { method: "getGuidance", spaceId: space, params: { sharing: true } });
+    assert.equal(current.sharing, undefined, "web session never receives desktop sharing metadata");
+    await web("guidance", { method: "editGuidance", spaceId: space,
+      params: { ...rule, name: "web-rule", baseRevision: current.revision } });
+    assert.deepEqual(await saved(space), ["language", "web-rule"]);
+  }
+  // Web sessions keep the same Space, revision, Git-source and agent-edit boundaries.
+  await assert.rejects(web("guidance", { method: "editGuidance", spaceId: "missing", params: { ...rule, baseRevision: 0 } }));
+  await assert.rejects(web("guidance", { method: "editGuidance", spaceId: "personal", params: { ...rule, baseRevision: undefined } }), { status: 409 });
+  await assert.rejects(web("guidance", { method: "listGitSources", spaceId: spaces[1], params: {} }), { status: 403 });
+  await assert.rejects(web("guidance", { method: "agentEditGuidance", spaceId: "personal", params: rule }), { status: 403 });
   for (const space of spaces) {
     assert.equal((await temporary.request(edit(space), t.signal)).status, 403);
-    assert.deepEqual(await saved(space), ["language"]);
+    assert.deepEqual(await saved(space), ["language", "web-rule"]);
   }
   // The home still refuses a Space it does not have, a missing revision and Git sources outside Personal.
   const { tet } = await remote((await connect()).device);
@@ -1000,6 +1063,25 @@ test("a paired computer edits every Space over its Tet connection while a web ta
   assert.equal(await status({ method: "editGuidance", spaceId: "personal", params: { ...rule, baseRevision: undefined } }), 409);
   assert.equal(await status({ method: "listGitSources", spaceId: spaces[1], params: {} }), 403);
   assert.equal(await status({ method: "agentEditGuidance", spaceId: "personal", params: rule }), 403);
+});
+
+// Catches an in-flight web guidance save completing after the web Tet channel closes or is revoked.
+test("a closed web Tet channel aborts an in-flight guidance edit", { timeout: 5000 }, async t => {
+  const { connect, gate, rule, saved } = await guidanceDesktop(t);
+  const { server, device } = await connect({ web: true });
+  const web = binaryExchange(device);
+  const { revision } = await web("guidance", { method: "getGuidance", spaceId: "personal", params: {} });
+  const reached = Promise.withResolvers(), release = Promise.withResolvers();
+  gate.wait = () => { reached.resolve(); return release.promise; };
+  const pending = assert.rejects(
+    web("guidance", { method: "editGuidance", spaceId: "personal", params: { ...rule, baseRevision: revision } }),
+    { status: 503 },
+  );
+  await reached.promise;
+  server.close();
+  release.resolve();
+  await pending;
+  assert.deepEqual(await saved("personal"), []);
 });
 
 // Catches an in-flight or stale editor saving after its connection was lost or Fleet was locked.
@@ -1064,7 +1146,7 @@ test("another client confirms a moved thread in its original Space", async t => 
   app.dispose();
   const [move] = lib.handoffs();
   assert.deepEqual(calls.at(-1), { method: "threadHandoff.start", input: { threadId: "main", environmentId: "office",
-    handoffId: move.handoffId, excludePersonalGuidance: true, addProject } });
+    handoffId: move.handoffId, addProject } });
   assert.equal(lib.finishHandoff({ ...move, environmentId: "other", arrived: false }), false);
   home.db.exec("UPDATE lib_handoffs SET expires=0");
   const target = { ...host, environmentId: "office", threads: new Map([[move.threadId, { id: move.threadId, arrived: true }]]) };

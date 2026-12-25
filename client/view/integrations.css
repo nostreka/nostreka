@@ -32,3 +32,11 @@ dialog.integration-dialog {
 .integration-review { padding: 14px; background: var(--tint); border-radius: 10px; }
 .integration-review .integration-row { margin-top: 12px; }
 .integration-review + [inert] { opacity: .45; }
+.integrations .one-password { margin-top: 12px; }
+.integrations .one-password + h2 { margin-top: 20px; }
+.integrations .one-password p { margin: 0; }
+.integrations .one-password :is(ol, ul) { margin: 0; padding: 0; border: 0; background: none; }
+.integrations .one-password ol { padding-inline-start: 1.5em; }
+.integrations .one-password ol li { padding: 0 0 4px; border: 0; }
+.integrations .one-password ul li { display: flex; flex-wrap: wrap; gap: 0 12px; justify-content: space-between; align-items: baseline; padding: 6px 0; border: 0; }
+.integrations .one-password ul li + li { border-top: 1px solid var(--line); }

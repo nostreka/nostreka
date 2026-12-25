@@ -7,7 +7,7 @@ import { runInNewContext } from "node:vm";
 
 const settings = readFileSync(new URL("../overlay/src/zen/migration/settings.js", import.meta.url), "utf8");
 const source = readFileSync(new URL("../client/view/computer-settings.js", import.meta.url), "utf8");
-const desktop = settings.slice(settings.indexOf("  function managementRevocationHint()"), settings.indexOf("  const { managedPages, renderManagement"));
+const desktop = settings.slice(settings.indexOf("  let selectedComputer = \"\", requestedComputer;"), settings.indexOf("  const { managedPages, renderManagement"));
 
 function element(tag, textContent) {
   return {
@@ -27,7 +27,7 @@ function element(tag, textContent) {
   };
 }
 
-async function providers(legacy = false, request, authorize) {
+async function providers(legacy = false, request, authorize, criticalUntil) {
   const elements = {};
   const get = id => elements[id] ??= element(id);
   get("panel-usage").hidden = true;
@@ -39,7 +39,7 @@ async function providers(legacy = false, request, authorize) {
   const refresh = Promise.withResolvers(), keys = [];
   let notify, closes = 0;
   const panel = {
-    authorize,
+    authorize, criticalUntil,
     close() { closes++; },
     async request(method, input) {
       if (method === "capabilities") {
@@ -61,9 +61,10 @@ async function providers(legacy = false, request, authorize) {
   } };
   const { renderManagement: render, managedPages: pages } = runInNewContext(desktop + source.replace("export ", "") + `
     selectedComputer = "a";
-    computerSettings({ get, element, message, button, selection, t,
+    computerSettings({ get, element, message, button, selection, t, openSignIn,
       select(id) { selectedComputer = id; }, openPanel: (...args) => Hosts.providerPanel(...args) })`, {
-    get, element, pairFleet, sync, Hosts, URL, setTimeout, clearTimeout, signedIn: () => true, offline: () => false, t: en => en,
+    get, element, pairFleet, sync, Hosts, URL, Date, setTimeout, clearTimeout,
+    window: { confirm: () => true }, openSignIn: () => {}, signedIn: () => true, offline: () => false, t: en => en,
     thisComputer: "This computer",
     message: (id, value) => { get(id).textContent = value; },
     button: (label, click) => Object.assign(element("button", label), { click }),
@@ -120,6 +121,82 @@ test("registry sign-in waits for a direct click after web authorization", async 
   assert.deepEqual(accepted, []);
   link.click();
   assert.deepEqual(accepted, ["prompt"]);
+});
+
+// A browser can close before the agent responds. Only the computer knows when the account can sign in again.
+test("registry sign-in follows the accepted prompt until a retry, sign-out or leaving Providers", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  for (const end of ["retry", "finished", "leave", "return", "late", "window", "limit", "slow", "expired"]) {
+    const action = { url: "https://example.org/sign-in", elicitationId: "first" };
+    const row = { enabled: true, instanceId: "test", displayName: "Agent", installed: true, driver: "acpRegistry",
+      auth: { status: "unknown", action } };
+    let reads = 0, probes = 0;
+    const tracked = end === "slow" || end === "expired";
+    const deadline = Date.now() + 600_000;
+    const leaves = end === "leave" || end === "return" || end === "late";
+    const web = end === "retry" || leaves || end === "window";
+    const ui = await providers(false, async (method, input) => {
+      if (method === "getHostSettings") return {};
+      if (method === "server.acceptAcpRegistryUrlAuth") {
+        delete row.auth.action;
+        return tracked ? { accepted: true, openUntil: new Date(deadline).toISOString() } : { accepted: true };
+      }
+      assert.equal(method, "listProviders");
+      reads++;
+      if (input.refresh) {
+        probes++;
+        if (end !== "limit") row.auth.action = { ...action, elicitationId: "next" };
+      }
+      return [structuredClone(row)];
+    }, web ? async () => true : undefined, end === "window" ? Date.now() + 3000 : undefined);
+    await ui.button("Sign in").click();
+    if (web) ui.list.querySelectorAll("a")[0].click();
+    await setImmediate();
+    assert.equal(ui.button("Sign in"), undefined);
+    if (end === "finished") row.auth.canLogout = true;
+    if (leaves) {
+      for (const page of ["providers", "storage", "dictation"]) ui.get("panel-" + page).hidden = true;
+      ui.render();
+    }
+    const initial = reads;
+    if (end === "return" || end === "late") {
+      t.mock.timers.tick(end === "late" ? 300_000 : 8000);
+      await setImmediate();
+      assert.equal(reads, initial);
+      ui.get("panel-providers").hidden = false;
+      ui.render();
+      await setImmediate();
+      assert.equal(probes, end === "late" ? 1 : 0);
+    }
+    if (tracked) {
+      t.mock.timers.tick(180_000);
+      await setImmediate();
+      assert.equal(reads, initial + 1);
+      assert.equal(probes, 0);
+      if (end === "slow") row.auth.canLogout = true;
+      else {
+        row.auth.action = { ...action, elicitationId: "replacement" };
+        t.mock.timers.tick(420_000);
+        await setImmediate();
+      }
+    }
+    for (let i = 0; i < 25; i++) {
+      t.mock.timers.tick(4000);
+      await setImmediate();
+    }
+    if (["retry", "return", "late", "expired"].includes(end)) assert.ok(ui.button("Sign in"), end);
+    if (end === "slow") assert.ok(ui.button("Sign out"));
+    if (end === "finished") {
+      assert.ok(ui.button("Sign out"));
+      assert.equal(reads, initial + 1);
+    }
+    if (end === "leave" || end === "window") assert.equal(reads, initial);
+    assert.equal(probes, ["retry", "return", "late", "limit"].includes(end) ? 1 : 0, end);
+    const stopped = reads;
+    t.mock.timers.tick(30_000);
+    await setImmediate();
+    assert.equal(reads, stopped);
+  }
 });
 
 // A slow refresh must disable sign-in and cannot detach a form opened by an already queued click.
@@ -217,11 +294,11 @@ test("per-computer sections share selection, handle old hosts and drop stale pan
     render();
     assert.match(get("managementStatus").textContent, /offline/);
     get("managementHosts").children.at(-1).click();
-    assert.equal(get("managementAccess").children[0].textContent, "Allow management");
+    assert.equal(get("managementAccess").children[0].textContent, "Refresh access");
     get("panel-storage").hidden = true;
     get("panel-providers").hidden = false;
     render();
-    assert.equal(get("managementAccess").children[0].textContent, "Allow management");
+    assert.equal(get("managementAccess").children[0].textContent, "Refresh access");
     assert.equal(get("providerDetails").hidden, true);
   }
 });
@@ -244,14 +321,15 @@ test("provider updates survive panel changes and only offer a retry after failur
   });
   assert.equal(ui.get("autoUpdateProviders").checked, true);
   assert.equal(ui.list.children[1].querySelectorAll("button, input").length, 0);
+  const status = text => ui.list.querySelectorAll("small").some(node => node.textContent === text);
   const pending = ui.button("Update 2").click();
   assert.ok(!ui.button("Update 2"));
+  assert.ok(status("Checking…") && !status("Updating…"));
   ui.get("panel-providers").hidden = true;
   ui.render();
   ui.get("panel-providers").hidden = false;
   ui.render();
   await setImmediate();
-  const status = text => ui.list.querySelectorAll("small").some(node => node.textContent === text);
   assert.ok(status("Queued"));
   row.updateState = { status: "running" };
   t.mock.timers.tick(2000);

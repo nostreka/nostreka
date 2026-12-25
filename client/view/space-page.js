@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 import { buildPendingUserInputAnswers, togglePendingUserInputOptionSelection } from "../t3/pendingUserInput";
 import { submitOnEnter } from "./composer.jsx";
+import { place as tellPlace } from "./bridge.js";
+import { caretaker } from "./caretaker.js";
 import { heldSpaces, pageLost, pageNeed, pageSite } from "./integration.js";
 import { details } from "./project.js";
 import { spaceFiles } from "./space-files.js";
 import { currentSpace } from "./spaces.js";
 import { storageView } from "./storage.js";
+import { taskBoard } from "./task-board.js";
 import { threadKey, threadLines } from "./thread-lines.js";
 import { button, el, icon, locale, noConfirmation, notice, report, request, reset, run, t, tool } from "./ui.js";
 
@@ -40,7 +43,8 @@ function keyed(build) {
   return { list, sync(items) {
     const active = document.activeElement;
     const place = list.contains(active) && active.closest("[data-key]");
-    const part = place && buttonsOf(place).indexOf(active);
+    const controls = row => [...buttonsOf(row), ...row.querySelectorAll("input")];
+    const part = place && controls(place).indexOf(active);
     const next = new Map();
     for (const item of items) {
       const signature = JSON.stringify(item);
@@ -58,7 +62,7 @@ function keyed(build) {
     rows = next;
     if (!place || document.activeElement === active) return;
     const node = next.get(place.dataset.key)?.node;
-    if (node) (buttonsOf(node)[part] ?? buttonsOf(node)[0])?.focus({ preventScroll: true });
+    if (node) (controls(node)[part] ?? buttonsOf(node)[0])?.focus({ preventScroll: true });
   } };
 }
 
@@ -84,7 +88,8 @@ function mark({ status, unread }) {
 export function spacePage(main) {
   // `isProject` has a ledger of its own. Usually a Space holds it and `parentId` names that Space.
   let state, space, revision, isProject, selection = 0, generation = 0, refreshing = false;
-  let tab = "inProgress", filter = "", limit = 5, tasks, taskError, documents, files, showing = false;
+  // `showing` is what stands in for the overview: the files, the task board or nothing.
+  let tab = "inProgress", filter = "", limit = 5, tasks, taskError, documents, files, board, boardPlace, showing = "", entered = "";
   // `left` is the row the person used last, `back` the place to return to, `closed` the thread whose Undo is on offer.
   let left, back, opened, closed, awaited;
   const done = new Set(), closing = new Set();
@@ -95,7 +100,7 @@ export function spacePage(main) {
   // Starting a thread. The text stays until the shell shows the new thread.
   const input = el("textarea");
   input.rows = 1;
-  input.placeholder = input.ariaLabel = t("Start a thread in this Space", "Zacznij wątek w tym Space");
+  input.placeholder = input.ariaLabel = t("Ask, decide or hand something over", "Zapytaj, zdecyduj albo zleć coś");
   const send = tool(t("Start thread", "Zacznij wątek"), "send", start);
   send.classList.add("primary");
   const compose = el("form", "space-compose", input, send);
@@ -111,8 +116,17 @@ export function spacePage(main) {
   let starting = false, sending = false;
   const fieldNote = el("p", "muted space-note");
   fieldNote.role = "status";
+  // The question asked most, for a Space with work to tell about. It goes the way of a typed text.
+  const ask = button(t("How do things stand?", "Jak stoimy?"), () => {
+    // An agent that starts with nothing else has to know what this is about.
+    input.value = t(`How do things stand in the Space ${space.name}?`, `Jak stoimy w Space ${space.name}?`);
+    input.oninput();
+    return start();
+  }, "secondary space-ask");
+  let tellable = false;
   function drawField() {
     const busy = starting || sending;
+    ask.hidden = !tellable || busy || !!input.value;
     input.readOnly = busy;
     send.disabled = busy || !input.value.trim();
     fieldNote.textContent = busy ? t("Sending…", "Wysyłam…") : state?.unconfirmed && input.value ? noConfirmation(false) : "";
@@ -126,7 +140,7 @@ export function spacePage(main) {
     clearTimeout(saving);
     saving = setTimeout(flushDraft, 250);
   };
-  send.disabled = true;
+  send.disabled = ask.hidden = true;
   input.onkeydown = event => {
     if (!submitOnEnter(event)) return;
     event.preventDefault();
@@ -147,7 +161,8 @@ export function spacePage(main) {
     }
   }
 
-  const crumb = button("", () => showing ? browse(false) : request("openSpace", { spaceId: space.parentId }), "space-crumb", "back");
+  const crumbs = el("nav", "row space-crumbs");
+  crumbs.ariaLabel = t("Path", "Ścieżka");
   const title = el("h1", "grow");
   const manage = tool(t("Edit in Spaces", "Edytuj w Spaces"), "more", () => request("openSpaces", { spaceId: space.parentId ?? space.id, section: "spaces" }));
   const lead = el("p", "muted");
@@ -157,15 +172,17 @@ export function spacePage(main) {
   const work = section(t("Agents at work", "Agenci pracują"));
   const status = el("p", "muted");
   status.role = "status";
+  const care = caretaker();
   const taskSection = section(t("Tasks", "Zadania"));
   const recent = section(t("Recent documents", "Ostatnie dokumenty"));
   const projects = section(t("Projects", "Projekty"));
   const update = el("p", "muted");
-  const allFiles = button(t("All files", "Wszystkie pliki"), () => browse(true), "space-more", "folder");
+  const allFiles = button(t("All files", "Wszystkie pliki"), () => browse("files"), "space-more", "folder");
   const pair = el("div", "space-pair", el("div", "", recent.node, allFiles), projects.node);
-  const overview = el("div", "", compose, fieldNote, turn.node, work.node, status, taskSection.node, update, pair);
+  const overview = el("div", "", compose, ask, fieldNote, turn.node, work.node, status, care.node, taskSection.node, update, pair);
   const fileArea = el("div", "project-documents");
-  const page = el("div", "space-page", crumb, el("header", "row", title, refresh, manage), lead, storage.bar, overview, fileArea);
+  const boardArea = el("div", "");
+  const page = el("div", "space-page", crumbs, el("header", "row", title, refresh, manage), lead, storage.bar, overview, fileArea, boardArea);
   const scroller = el("div", "scroll", page);
   main.append(scroller);
   page.addEventListener("click", event => {
@@ -194,9 +211,9 @@ export function spacePage(main) {
 
   // Threads
   function threadRow({ thread, line, question, busy }) {
-    const { environmentId, threadId, hidden, status } = thread;
+    const { environmentId, threadId, status } = thread;
     const ref = { environmentId, threadId };
-    const name = hidden ? t("Private thread", "Prywatny wątek") : thread.title || t("Untitled", "Bez tytułu");
+    const name = thread.title || t("Untitled", "Bez tytułu");
     const first = question?.questions?.[0];
     // A subagent's question is not in what was read, but the list knows what it is about.
     const page = question?.page ? { step: question.page.step, site: pageSite(question.page.origin) } : thread.page;
@@ -217,7 +234,7 @@ export function spacePage(main) {
       options.ariaLabel = first.question;
       body.append(options);
     }
-    const close = thread.closable && tool(t("Done, close thread", "Gotowe, zamknij wątek") + (hidden ? "" : " · " + name), "done", () => closeThread(ref, name));
+    const close = thread.closable && tool(t("Done, close thread", "Gotowe, zamknij wątek") + " · " + name, "done", () => closeThread(ref, name));
     return el("div", "space-item" + (thread.unread ? " unread" : ""), mark(thread), body, close);
   }
 
@@ -227,10 +244,11 @@ export function spacePage(main) {
       el("p", "muted", page ? pageNeed(page, t) : statuses.waiting)));
   }
 
-  function decisionRow({ issue, project, name, title }) {
+  function decisionRow({ issue, project, name, title, accept }) {
     const entry = button(title || t("Task", "Zadanie") + " #" + issue, () => openTask({ ref: issue, project }), "space-link");
     return el("div", "space-item", mark({ status: "waiting" }), el("div", "grow", entry,
-      el("p", "muted", t(`A task in the project ${name} is waiting for your decision.`, `Zadanie w projekcie ${name} czeka na Twoją decyzję.`))));
+      el("p", "muted", accept ? t(`A task in the project ${name} is ready for you to try.`, `Zadanie w projekcie ${name} jest gotowe do wypróbowania.`) :
+        t(`A task in the project ${name} is waiting for your decision.`, `Zadanie w projekcie ${name} czeka na Twoją decyzję.`))));
   }
 
   async function answer(ref, question, first, option) {
@@ -329,21 +347,28 @@ export function spacePage(main) {
 
   // Tasks
   const held = () => heldSpaces(state.spaces, space);
-  async function openTask(task) {
+  async function openTask(task, direct = false) {
     // An older home shows a project's task only on the page of that project.
     if (task.project && taskError === "update") return request("openSpace", { spaceId: task.project, document: { issue: task.ref } });
     const id = ++selection;
     const current = () => id === selection && page.isConnected && (!task.project || held().has(task.project));
     try {
-      const box = await details(task, current, load);
+      const box = await details(task, current, () => Promise.all([load(), showing === "tasks" && board.load()]), canStart() ? handOver : undefined, care.on);
       if (!box) return;
-      opened = { box, project: task.project };
+      opened = { box, project: task.project, title: box.ariaLabel, direct };
+      drawPath();
       box.addEventListener("close", () => {
         opened = undefined;
+        if (page.isConnected) drawPath();
         focusLeft();
       });
     } catch (error) { if (current()) throw error; }
   }
+
+  // An unconfirmed text in the field keeps the thread it is meant for, so nothing else may start from here.
+  const canStart = () => !space.parentId && !space.archived && !starting && !sending && !state.unconfirmed;
+  const handOver = ({ project, ref, title }) => request("startThread", { spaceId: space.id,
+    text: t("Take on the task ", "Zajmij się zadaniem ") + `${state.spaces.find(s => s.id === project)?.kataProject}#${ref}: ${title}` });
 
   const segments = tabs.map(([key, label]) => {
     const choice = el("button", "", label);
@@ -370,15 +395,20 @@ export function spacePage(main) {
     taskRows.list.children[next]?.focus();
   }, "space-more");
   const retry = button(t("Retry", "Spróbuj ponownie"), load, "accent");
-  taskSection.node.append(el("div", "space-pick", segment, select), taskRows.list, taskNote, more, retry);
+  const allTasks = button(t("All tasks", "Wszystkie zadania"), () => browse("tasks"), "space-more", "inProgress");
+  taskSection.node.append(el("div", "space-pick", segment, select), taskRows.list, taskNote, more, retry, allTasks);
 
   function drawTasks() {
     const inside = held();
     const rows = (tasks?.projects ?? []).filter(row => inside.has(row.id));
     if (opened?.project && !inside.has(opened.project)) opened.box.close();
+    board?.keep(inside);
     const all = rows.some(row => tabs.some(([key]) => row[key].length));
     const any = isProject ? !space.archived : state.spaces.some(s => s.parentId === space.id && !s.archived);
-    taskSection.node.hidden = !any || taskError === "update" || (!!tasks && !all && !tasks.partial);
+    care.show(any && !isProject);
+    tellable = any && !isProject;
+    drawField();
+    taskSection.node.hidden = !any || taskError === "update" || (!!tasks && !all && !tasks.partial && !rows.some(row => row.open));
     if (filter && tasks && !rows.some(row => row.id === filter)) filter = "";
     const chosen = filter ? rows.filter(row => row.id === filter) : rows;
     const open = chosen.map(row => row.open).filter(Number.isSafeInteger);
@@ -489,6 +519,7 @@ export function spacePage(main) {
           t("Couldn’t load the tasks.", "Nie udało się wczytać zadań.");
         drawTasks();
       }),
+      !isProject && !space.archived && care.load(),
       settle(readDocuments, value => { if (value) { documents = value; drawDocuments(); } }),
     ]);
     if (current === generation) refreshing = false;
@@ -503,26 +534,52 @@ export function spacePage(main) {
     return found;
   }
 
-  // Files
-  function browse(on, focus = true) {
-    showing = on;
-    const created = on && !files;
+  const placeName = () => showing === "files" ? t("Files", "Pliki") : showing === "tasks" ? t("Tasks", "Zadania") : "";
+  // The way to this place: the Space, its project and the part of the page. A task opens on top of it.
+  function drawPath() {
+    const holder = space.parentId && state.spaces.find(s => s.id === space.parentId);
+    const steps = [holder && [holder.name, () => request("openSpace", { spaceId: holder.id })], showing && [space.name, () => browse("")]].filter(Boolean);
+    if (JSON.stringify(steps.map(([name]) => name)) !== JSON.stringify([...crumbs.children].map(step => step.textContent)))
+      crumbs.replaceChildren(...steps.map(([name, go]) => button(name, go, "space-crumb")));
+    crumbs.hidden = !steps.length;
+    const task = opened?.title;
+    tellPlace([holder?.name, space.name, placeName(), task].filter(Boolean),
+      task ?? [placeName(), space.name, holder?.name].filter(Boolean).join(" · "), showing !== entered || !!opened && !opened.direct);
+  }
+
+  // The files or the board take the place of the overview.
+  function browse(place, focus = true) {
+    const from = showing;
+    showing = place;
+    const isFiles = place === "files", isBoard = place === "tasks";
+    const created = isFiles && !files;
     if (created) files = spaceFiles(fileArea, space, state.folder, state.fileList, storage.refresh);
-    fileArea.hidden = !on;
-    overview.hidden = lead.hidden = on;
+    const newBoard = isBoard && !board;
+    if (newBoard) {
+      board = taskBoard({ keyed, openTask: task => openTask(isProject ? { ref: task.ref } : task), place: boardPlace });
+      boardPlace = undefined;
+      boardArea.replaceChildren(board.node);
+    }
+    fileArea.hidden = !isFiles;
+    boardArea.hidden = !isBoard;
+    overview.hidden = lead.hidden = !!place;
     lead.hidden ||= !lead.textContent;
-    refresh.hidden = !on;
-    manage.hidden = on;
-    page.classList.toggle("files", on);
-    crumb.hidden = !on && !space.parentId;
-    crumb.lastChild.data = on ? space.name : state.spaces.find(s => s.id === space.parentId)?.name ?? "";
-    title.textContent = on ? t("Files", "Pliki") : space.name;
-    if (focus && on) {
+    refresh.hidden = !isFiles;
+    manage.hidden = !!place;
+    page.classList.toggle("files", isFiles);
+    page.classList.toggle("board", isBoard);
+    title.textContent = placeName() || space.name;
+    drawPath();
+    if (focus && place) {
       back = { scroll: scroller.scrollTop };
       scroller.scrollTop = 0;
-      crumb.focus();
-    } else if (focus && !goBack()) allFiles.focus({ preventScroll: true });
-    if (created || (on && focus)) void files();
+      crumbs.lastElementChild.focus();
+    } else if (focus) {
+      if (!goBack()) (from === "tasks" ? allTasks : allFiles).focus({ preventScroll: true });
+      if (from === "tasks") void load();
+    }
+    if (created || (isFiles && focus)) void files();
+    if (newBoard || (isBoard && focus)) void board.load();
   }
 
   const resume = () => {
@@ -531,17 +588,22 @@ export function spacePage(main) {
     if (document.activeElement === document.body) focusLeft();
     lines.refresh();
     void load();
+    if (showing === "tasks") void board.load();
   };
   document.addEventListener("visibilitychange", resume);
   window.addEventListener("pagehide", flushDraft, true);
   const timers = [
-    setInterval(() => { if (!document.hidden && !document.querySelector("dialog[open]")) void load(); }, 60_000),
+    setInterval(() => { if (!document.hidden && !document.querySelector("dialog[open]")) { void load(); if (showing === "tasks") void board.load(); } }, 60_000),
     setInterval(() => { lines.refresh(); }, 15_000),
   ];
-  crumb.append("");
 
   return {
     flushDraft,
+    // The browser's Back, before it leaves the page. A task the page was opened for goes with it.
+    back() {
+      if (opened && !opened.direct) opened.box.close();
+      else browse(entered);
+    },
     // Another tab of this Space changed the text.
     draft(next) {
       if (saving) return;
@@ -553,8 +615,8 @@ export function spacePage(main) {
       clearTimeout(saving);
       window.removeEventListener("pagehide", flushDraft, true);
       const known = lines.stop();
-      if (space) places.set(space.id, { access: revision, tab, filter, limit, tasks, taskError, documents, known,
-        back: showing ? back : left && { scroll: scroller.scrollTop, left } });
+      if (space) places.set(space.id, { access: revision, tab, filter, limit, tasks, taskError, documents, known, care: care.place(),
+        board: showing === "tasks" ? { ...board.place(), scroll: scroller.scrollTop } : undefined, back: showing ? back : left && { scroll: scroller.scrollTop, left } });
       timers.forEach(clearInterval);
       storage.dispose();
       document.removeEventListener("visibilitychange", resume);
@@ -574,7 +636,7 @@ export function spacePage(main) {
           refreshing = false;
           reset();
           title.textContent = space?.name || "Space";
-          overview.hidden = fileArea.hidden = crumb.hidden = manage.hidden = refresh.hidden = true;
+          overview.hidden = fileArea.hidden = boardArea.hidden = crumbs.hidden = manage.hidden = refresh.hidden = true;
           lead.hidden = false;
           lead.textContent = t("Space unavailable.", "Space jest niedostępny.");
         }
@@ -587,12 +649,14 @@ export function spacePage(main) {
         generation++;
         selection++;
         refreshing = false;
-        tasks = taskError = documents = files = undefined;
+        tasks = taskError = documents = files = board = undefined;
+        care.reset();
         lines.restart();
         fileArea.replaceChildren();
+        boardArea.replaceChildren();
         reset();
         compose.hidden = !!space.parentId || space.archived;
-        if (state.folder !== undefined) showing = first || showing;
+        if (state.folder !== undefined && first) showing = "files";
         if (first) {
           if (state.draft?.text) write(state.draft.text);
           place = places.get(space.id);
@@ -600,12 +664,15 @@ export function spacePage(main) {
           // With other access it may name what the person can no longer see.
           if (place?.access !== access) place = undefined;
           else {
-            ({ limit, tasks, taskError, documents, back } = place);
+            ({ limit, tasks, taskError, documents, back, board: boardPlace } = place);
+            if (boardPlace) showing = "tasks";
+            care.reset(place.care);
             lines.restart(place.known);
           }
+          entered = showing;
         }
         void load();
-        if (isProject && !space.archived && state.issue) openTask({ ref: state.issue }).catch(report);
+        if (isProject && !space.archived && state.issue) openTask({ ref: state.issue }, true).catch(report);
       }
       lead.textContent = [space.archived && t("Archived.", "W archiwum."), space.description || (space.parentId &&
         t("A project where agents keep the tasks and documents of this repository.", "Projekt, w którym agenci trzymają zadania i dokumenty tego repo."))].filter(Boolean).join(" ");
@@ -616,7 +683,8 @@ export function spacePage(main) {
       drawTasks();
       drawDocuments();
       storage.update(state);
-      if (place?.back && !showing) goBack();
+      if (showing === "tasks" && place?.board) scroller.scrollTop = place.board.scroll;
+      else if (place?.back && !showing) goBack();
     },
   };
 }

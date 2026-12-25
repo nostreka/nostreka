@@ -75,7 +75,7 @@ async function main(path) {
   async function call(method, spaceId, params, signal, ownerRequest = false) {
     if ([
       "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp",
-      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentListSpaces", "agentEditSpace", "agentReadModelPolicy", "agentEditModelPolicy", "placeThread", "undoGuidance", "resolveGuidanceProposal",
+      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentListSpaces", "agentSpaceStatus", "agentEditSpace", "agentReadModelPolicy", "agentEditModelPolicy", "placeThread", "undoGuidance", "resolveGuidanceProposal",
       "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
     ].includes(method) && !ownerRequest) {
       fail(403, "Manage guidance on the local home.");
@@ -132,7 +132,7 @@ async function main(path) {
         operatorHome: socket && config.tetOnly ? resolve(tetDir, "../../..") : undefined,
         // The native contact also manages Fleet routing. Web contacts cannot forward these calls.
         request: (input, signal) => request(input, signal, ["catalog", "reserve", "finishHandoff", "sendTet", "respondTet", "searchSettings", "memoryPages", "contactMemory",
-          "backgroundSettings", "tetModel", "integrations", "resolveIntegrationAction", "panel", "helper",
+          "backgroundSettings", "tetModel", "integrations", "resolveIntegrationAction", "panel", "helper", "search", "similarThreads",
           "routingSettings", "updateModelRouting", "resetModelRouting", "resolveGuidanceProposal", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder"].includes(input.method)),
         guidance: (input, signal) => request(input, signal, true),
       };
@@ -308,12 +308,12 @@ async function main(path) {
     if (socket && config.tetOnly !== true) {
       localTasksToken = randomBytes(32).toString("base64url");
       const localTasksGrant = grantDigest(config, "Bearer " + localTasksToken);
+      const callHome = (method, params, signal = new AbortController().signal) =>
+        call(method, "personal", { ...params, environmentId: home.homeEnvironmentId }, signal, true);
+      const resolveSpace = ({ signal, ...params }) => callHome("spaceFilesResolve", params, signal);
       const localFilesBackend = createAgentFilesBackend({
-        resolveSpace: ({ space, threadId, parentThreadId }) => {
-          const res = home.resolveAgentSpaces(home.homeEnvironmentId, threadId, space, { parentThreadId });
-          return { callerSpaceId: res.callerSpaceId, space: res.space };
-        },
-        listSpaces: ({ threadId, parentThreadId }) => home.resolveAgentSpaces(home.homeEnvironmentId, threadId, null, { parentThreadId }),
+        resolveSpace,
+        listSpaces: resolveSpace,
         getRemoteStorage(hostId) {
           const storage = home.workHosts?.storage;
           if (!storage) return null;
@@ -327,8 +327,7 @@ async function main(path) {
         },
         localSpaceFiles: home.spaceFiles,
         onLocalMutate: changed,
-        callHome: (method, params, signal) =>
-          call(method, "personal", { ...params, environmentId: home.homeEnvironmentId }, signal, true),
+        callHome,
       });
       localTasksServer = createServer(
         { maxHeaderSize: 4096, requestTimeout: 0 },

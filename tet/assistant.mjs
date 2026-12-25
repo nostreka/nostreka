@@ -10,6 +10,7 @@ import { memoryContext } from "./conversations.mjs";
 import { fileText } from "./file-text.mjs";
 import { createIntegrations } from "./integrations.mjs";
 import { createKata } from "./kata.mjs";
+import { readablePost } from "./memory.mjs";
 import { searchTerms } from "../client/search.mjs";
 import { readAttachment } from "../client/transcript.mjs";
 import { answerWork, workFile, workResult } from "./jobs.mjs";
@@ -578,10 +579,6 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       recent: history.messages.slice(-6).map(({ role, text }) => ({ role, text: text.slice(-600) })) };
   }
 
-  // Whether Space s may read a post of the Tet conversation, by the Space it was made in.
-  const readablePost = (s, threadId) => id => !!sql.get`SELECT 1 FROM tet_posts p JOIN lib_access a ON a.source=p.spaceId
-    WHERE a.reader=${s} AND p.threadId=${threadId} AND p.kind='tet' AND p.messageId=${id}`;
-
   // What a private check finds by meaning and words in everything Tet may read from Space s: the Tet
   // conversation, the person's other threads and imported history.
   async function lookup(s, query, signal) {
@@ -589,8 +586,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     if (!thread || !lib.spaces().some(space => space.id === s && !space.archived)) return [];
     const terms = searchTerms(query).filter(term => term.length > 1).slice(0, 8);
     if (!terms.length) return [];
-    const { passages } = await memory.history(s, terms, { signal, question: query, visibleThreads: [thread], workHosts: true,
-      contact: thread, canReadPost: readablePost(s, thread.threadId) });
+    const { passages } = await memory.history(s, terms, { signal, question: query, visibleThreads: [thread], workHosts: true });
     const found = [];
     for (const { ref, role: from, author, text, title, createdAt } of passages.filter(row => row.match && row.ref.messageId && row.ref.source !== "library")) {
       // Another agent or a guest can write into the person's threads. Only their own words are theirs.
@@ -656,7 +652,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   // posted in, other messages with the same switches as search, and integrations by their current grant.
   function ideaReadable(s, evidence) {
     const thread = conversation.contact()?.threadId;
-    return evidence.every(({ source, id }) => source === "conversation" ? !!thread && readablePost(s, thread)(id)
+    return evidence.every(({ source, id }) => source === "conversation" ? !!thread && readablePost(sql, s, thread)(id)
       : source === historySource ? readableHistory(s, JSON.parse(id))
       : integrations.list(s).some(row => row.id === source));
   }
@@ -767,13 +763,6 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     fail(503, "The original job has not been confirmed.");
   }
 
-  // A task runs on the work host it names, or on any that is ready.
-  function taskHost(environmentId) {
-    const host = work.list().find(row => row.ready && row.result !== false && (!environmentId || row.environmentId === environmentId));
-    if (!host) fail(503, "No work host is ready for this task.");
-    return host.environmentId;
-  }
-
   // A helper sees neither the conversation nor its own earlier runs, so each run gets what it needs from both.
   async function taskBrief(s, { brief, due, onlyNews, lookups = [] }, earlier, signal) {
     const found = new Map();
@@ -816,7 +805,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         ? answerWork(home, target, response, signal)
         : work.call(ref.environmentId, "answer", { ...target, space: s, response }, signal);
     },
-    recoverJob, taskHost, taskBrief, control,
+    recoverJob, taskHost: id => work.taskHost(id), taskBrief, control,
     startTask: (s, { environmentId, text, commandId }, signal, onReserved) =>
       call("startWork", s, { targetEnvironmentId: environmentId, text, files: [], commandId, requireResult: true, onReserved }, signal),
     // A work host known to predate matters cannot take a write. One not seen yet may still be current.
@@ -1297,7 +1286,12 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
           { event: sending.event, ask: !!event || !args.send || !sending.standing, ...((event || args.send) && sending), check() { check(s, ref, signal); checkLatest(ref); } });
         if (result.actionId) changed?.();
         const saved = args.tool === "draft_mail" && result.structuredContent?.id;
-        if (saved && turns.has(ref.messageId)) (turns.get(ref.messageId).drafts ??= new Set()).add(saved);
+        if (saved && turns.has(ref.messageId)) {
+          const turn = turns.get(ref.messageId), key = `${args.integration}\0${saved}`;
+          const prior = args.args?.id ? `${args.integration}\0${args.args.id}` : null;
+          if (!prior || turn.drafts?.has(prior)) (turn.drafts ??= new Set()).add(key);
+          else (turn.replaced ??= new Set()).add(key);
+        }
         return result;
       }
       case "standing_rules": {
@@ -1311,12 +1305,16 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
 
   // Whether the person's own message in this turn asks to send this exact draft to everyone it goes to. Returns when
   // they asked. shownAt is when the draft's card appeared here, if it is the only mail card waiting. A draft without
-  // one has to be older than the message, and the message has to name its recipients.
-  async function askedToSend(s, ref, { words, at }, draft, shownAt, signal) {
+  // one has to be either newly written by Tet in this turn (when the message asks to write and send) or older than the
+  // message, and the message has to name its recipients. Replacing a pre-existing draft always waits on a card.
+  async function askedToSend(s, ref, { words, at }, integration, draft, shownAt, signal) {
     // A card from a Space closed to Personal has no text in the conversation.
     const shown = !!shownAt && shownAt < at && spaceOpen("personal", s);
-    if (!shown && (turns.get(ref.messageId)?.drafts?.has(draft.id) || !(Date.parse(draft.receivedAt) <= at))) return;
-    if (await sendCheck(home, words, draft, shown, signal)) return at;
+    const key = `${integration}\0${draft.id}`;
+    if (turns.get(ref.messageId)?.replaced?.has(key)) return;
+    const written = !shown && !!turns.get(ref.messageId)?.drafts?.has(key);
+    if (!shown && !written && !(Date.parse(draft.receivedAt) <= at)) return;
+    if (await sendCheck(home, words, draft, shown, written, signal)) return at;
   }
 
   // A fresh session gets the whole state and a bounded replay of the conversation; a warm one only what
@@ -1471,7 +1469,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     if ((name === "edit_helper" || (name === "call_helper" && change) || (name === "run_skill" && change)) && !ownerTurn && !consented)
       fail(403, "Only the owner’s current request can use custom helpers.");
     if (name === "standing_rules" && !ownerTurn) fail(403, "Only the owner’s current request can use their rules.");
-    if ((name === "list_spaces" || name === "edit_space") && !ownerTurn) fail(403, "Only the owner’s current request can list or change Spaces.");
+    if (["list_spaces", "space_status", "edit_space"].includes(name) && !ownerTurn) fail(403, "Only the owner’s current request can list or change Spaces.");
     if (name === "connect_integration" && (target.context?.guest || !thisTurn || !turn.ownerRequest)) {
       fail(403, "Only the owner can start connecting an integration.");
     }
@@ -1500,7 +1498,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       const at = Date.parse(target?.createdAt?.toJSON?.() ?? target?.createdAt);
       const sending = { event: !!event, messageId: firstEvent ?? ref.messageId, standing: !!event || ownerTurn,
         ...(ownerTurn && post.kind === "person" && post.digest !== null &&
-          { asked: (draft, shownAt, signal) => askedToSend(s, ref, { words, at }, draft, shownAt, signal) }) };
+          { written: draft => !!turns.get(ref.messageId)?.drafts?.has(`${args.integration}\0${draft.id}`),
+            asked: (draft, shownAt, signal) => askedToSend(s, ref, { words, at }, args.integration, draft, shownAt, signal) }) };
       const action = perform(s, ref, words, name, args, id, signal, target?.attachments, event, adopted?.space, sending).then(result => {
         sql.run`INSERT INTO tet_receipts VALUES (${id},${JSON.stringify(result)})`;
         return result;
@@ -1521,6 +1520,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         const helperSpaces = ownerTurn ? helpers.visible(s).map(({ id, name, kataProject }) => ({ id, name, kataProject })) : undefined;
         return { ...data, helpers: panel.helpers, helperSpaces, watches: watchesVisible, jobs };
       }
+      case "space_status": return call("agentSpaceStatus", s, args, signal, ownerTurn);
       case "list_spaces": return call("agentListSpaces", s, args, signal, ownerTurn);
       case "threads": {
         const result = await (args.threadId ? threads.read(s, args, signal) : threads.list(s, args, signal));
@@ -1569,8 +1569,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       }
       case "person_request": return people.request(s, threadId, args.messageId);
       case "search_history": {
-        const result = await memory.history(s, args.terms, { signal, question: args.question, visibleThreads, workHosts: true,
-          contact: ref, canReadPost: readablePost(s, threadId) });
+        const result = await memory.history(s, args.terms, { signal, question: args.question, visibleThreads, workHosts: true });
         recordReadThreads(result.passages.map(row => row.ref));
         return result;
       }
@@ -1630,15 +1629,16 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     }
   }
   return {
-    kata, taskReviews, inspectModelRouting, modelPolicy, updateModelRouting, integrations,
+    kata, taskReviews, jobResult, inspectModelRouting, modelPolicy, updateModelRouting, integrations,
     memoryRevision: skills.revision,
-    // Pending integration actions and recent receipts for clients. One from a Space not visible here shows only
-    // that something waits.
+    // Pending integration actions and recent receipts for clients. One from a Space that this client may not see shows
+    // only that something waits.
     integrationActions(visible) {
       return integrations.actions(visible).map(row => visible(row.spaceId) ? row
         : { id: row.id, spaceId: row.spaceId, status: row.status, createdAt: row.createdAt, expiresAt: row.expiresAt });
     },
-    // Integrations waiting for a new sign-in. One used only in Spaces not visible here keeps its name to itself.
+    // Integrations waiting for a new sign-in. One used only in Spaces that this client may not see keeps
+    // its name to itself.
     integrationSignIns(visible) {
       const active = new Set(lib.spaces().filter(space => !space.archived).map(space => space.id));
       return integrations.signIns().flatMap(({ id, name, spaces }) => {
@@ -1647,8 +1647,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         return used.length ? [{ id, spaceId: spaceId ?? used[0], ...(spaceId && { name }) }] : [];
       });
     },
-    // The person's approval or decline from a card, asked from Space s. The home grant must hold, both Spaces must
-    // exist and the action's Space be visible from s, checked again just before anything changes. The integration
+    // The owner's approval or decline from a card, asked from Space s. The switches between Spaces limit agents, not
+    // the owner. The home grant must hold and both Spaces exist, checked again just before anything changes. The integration
     // rechecks its own grant, the tool's class and the digest. An aborted request changes nothing. choice answers the
     // integration's own question on the card, and always is the recipient its button offered a rule for.
     async resolveIntegrationAction(s, id, approve, signal, choice, always) {
@@ -1657,7 +1657,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         const spaces = lib.spaces();
         const reader = spaces.find(space => space.id === s && !space.archived);
         const source = spaces.find(space => space.id === action.spaceId);
-        return granted(home) && !!reader && !!source && sees(reader, source);
+        return granted(home) && !!reader && !!source;
       };
       if (!action || !allowed()) fail(404, "This action is unavailable here.");
       try {

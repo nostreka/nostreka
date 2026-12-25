@@ -31,16 +31,28 @@ function reading(host, { thread, runs }, messages, cursor, page) {
   return { at: new Date(through).toISOString(), since: visited, earlier: earlier ? page + 1 : undefined };
 }
 
+const threadScope = (host, threadId) => JSON.stringify([host.environmentId, host.url, host.routeId, host.person?.subject, threadId]);
+
+// A copy from the disk, before its computer answers. Whatever it does not hold in full stays as it was saved.
+export async function savedThread(host, { base, details }) {
+  const offline = { threads: { getTurnItem() { throw new Error("Offline."); } } };
+  const projection = await expandTranscript(offline, base.projection, undefined, new Map(details)).catch(() => base.projection);
+  const mapped = transcript(projection, host.environmentId, host.person?.subject);
+  for (const message of mapped.messages) message.canReact = false;
+  return { ...mapped, ...threadStatus(projection, personalState(host, projection.thread)), hasOlder: !!base.historyCursor, reconnecting: true };
+}
+
+// `resume` is a checkpoint, or the promise of a saved one, which shows at once.
 export function follow(host, threadId, focusId, update, resume, parentThreadId) {
   const controller = new AbortController();
   const { signal } = controller;
   const { client, environmentId, generation } = host;
-  // Only an open view carries a checkpoint across a verified connection change.
-  const scope = JSON.stringify([environmentId, host.url, host.routeId, host.person?.subject, threadId]);
+  const scope = threadScope(host, threadId);
+  const copy = resume instanceof Promise ? resume : undefined;
   if (resume?.scope !== scope) resume = undefined;
   const pages = resume?.pages ?? new Map();
   let base = resume?.base ?? initialThreadStreamState;
-  let details = new Map();
+  let details = new Map(resume?.details);
   let timer;
   let current;
   let latest;
@@ -195,6 +207,15 @@ export function follow(host, threadId, focusId, update, resume, parentThreadId) 
 
   async function stream() {
     let mismatches = 0, backoff = 500;
+    const saved = copy && await copy;
+    const value = saved?.scope === scope && await savedThread(host, saved).catch(() => null);
+    if (signal.aborted) return;
+    if (value) {
+      ({ base } = saved);
+      details = new Map(saved.details);
+      shown = true;
+      update(value);
+    }
     reconnect: while (!signal.aborted) {
       // The SDK's cursor-only subscription starts with no projection. Apply the
       // replay to the exact unpaged state that committed this cursor instead.
@@ -255,6 +276,6 @@ export function follow(host, threadId, focusId, update, resume, parentThreadId) 
   const enabled = host.config?.settings.promptSuggestionsEnabled === true;
   if (enabled) suggestions().catch(() => {});
   return { threadId, older, workDetail, promptSuggestion, projection: () => current?.projection,
-    checkpoint: () => !signal.aborted && base.projection ? { scope, base, pages: new Map(pages) } : undefined,
+    checkpoint: () => !signal.aborted && base.projection ? { scope, base, details, pages: new Map(pages) } : undefined,
     stop: () => controller.abort(), focus(id) { focus = id; render(); } };
 }

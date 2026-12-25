@@ -33,11 +33,13 @@ const paths = {
   down: "M12 5v14m-6-6 6 6 6-6",
   refresh: "M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 15 3M4 13a8 8 0 0 0 15 3",
   stop: "M6 6h12v12H6z",
+  pause: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M10 9v6m4-6v6",
   panel: "M3 4h18v16H3zM14 4v16",
   split: "M3 4h18v16H3zM12 4v16",
   preview: "M2 12q5-7 10-7t10 7q-5 7-10 7T2 12M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
   threads: "M11 5h8a2 2 0 0 1 2 2v13l-4-4H9a2 2 0 0 1-2-2v-2M3 3h12v8H7l-4 4z",
   attach: "M20 11 11 20a6 6 0 0 1-8-8l9-9a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l8-8",
+  globe: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2c-6 6-6 14 0 20 6-6 6-14 0-20Z",
   tab: "M3 5h18v14H3zM3 9h18M6 7h3",
   inProgress: "M21 12a9 9 0 1 1-9-9M16 4l1 .5M20 7l.5 1",
   ready: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0",
@@ -51,6 +53,7 @@ const paths = {
   search: "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6",
   watch: "M5 10a7 7 0 1 1 14 0c0 3 1 5 2 7H3c1-2 2-4 2-7M10 20q2 2 4 0",
   bookmark: "M5 3h14v18l-7-5-7 5z",
+  fleet: "M4 6h16v10H4zM2 19h20M8 10h2m4 0h2",
 };
 
 export function icon(name) {
@@ -65,7 +68,7 @@ export function icon(name) {
 }
 
 export function openSpaceButton(space, action) {
-  const label = space.kataProject && !space.archived ? t("Tasks and files", "Zadania i pliki") : t("Files", "Pliki");
+  const label = t("Open", "Otwórz");
   const open = button(label, action, "accent", "open");
   open.ariaLabel = label + " · " + space.name;
   return open;
@@ -168,6 +171,9 @@ const hostErrors = {
   "This reply is unavailable.": "Ta odpowiedź jest niedostępna.",
   "This message can’t be sent again.": "Tej wiadomości nie można wysłać ponownie.",
   "This message is no longer queued.": "Tej wiadomości nie ma już w kolejce.",
+  "This message is being sent.": "Ta wiadomość jest właśnie wysyłana.",
+  "Choose an available model before sending.": "Przed wysłaniem wybierz dostępny model.",
+  "These files are too large to wait for a connection. Your draft is still here.": "Te pliki są za duże, żeby czekać na połączenie. Szkic zostaje tutaj.",
   "This message changed. Review the queue.": "Ta wiadomość się zmieniła. Sprawdź kolejkę.",
   "This view cannot send now.": "Teraz nie można stąd wysłać wiadomości.",
   "This turn cannot be retried now.": "Teraz nie można powtórzyć tej odpowiedzi.",
@@ -189,6 +195,12 @@ const hostErrors = {
   "Space storage is unavailable.": "Pliki tego Space są niedostępne.",
   "Space unavailable.": "Ten Space jest niedostępny.",
   "Space not found.": "Nie znaleziono tego Space.",
+  "The task has open subtasks.": "To zadanie ma otwarte podzadania. Najpierw zamknij je.",
+  "The task has changed. Open it again.": "Zadanie zmieniło się w międzyczasie. Otwórz je ponownie.",
+  "The task is already closed.": "To zadanie jest już zamknięte.",
+  "Task unavailable.": "To zadanie jest niedostępne.",
+  "Tasks project unavailable.": "Projekt jest niedostępny.",
+  "Tasks ledger is unavailable.": "Zadania są chwilowo niedostępne.",
   "Read-only Space.": "Ten Space jest tylko do odczytu.",
   "Project unavailable.": "Projekt jest niedostępny.",
   "Cannot change the folder in this thread.": "W tym wątku nie można teraz zmienić folderu.",

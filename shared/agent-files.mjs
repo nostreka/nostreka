@@ -123,7 +123,8 @@ const HOME_ROUTES = new Map([
   ["/integrations/call", ["integrationsCall", ["integration", "tool", "args"]]],
   ["/integrations/transfer", ["integrationsTransfer", ["integration", "tool", "args"]]],
   ["/spaces/list", ["agentListSpaces", ["includeArchived"]]],
-  ["/spaces/edit", ["agentEditSpace", ["space", "name", "description", "archived", "moveTo"]]],
+  ["/spaces/status", ["agentSpaceStatus", ["space"]]],
+  ["/spaces/edit", ["agentEditSpace", ["space", "name", "description", "archived", "moveTo", "caretaker", "caretakerThreads"]]],
   ["/models/read", ["agentReadModelPolicy", []]],
   ["/models/edit", ["agentEditModelPolicy", ["expectedRevision", "policy"]]],
 ]);
@@ -293,6 +294,8 @@ export function createAgentFilesBackend({
     };
   }
 
+  // The Space can be hidden while the bytes arrive, so its access is checked again by ID before the file
+  // appears. Its name can belong to another Space by then.
   async function uploadStream({ space, path, baseRevisionId = null, size = null, stream, ctx, signal }) {
     const { space: binding } = await resolveTarget(space, ctx, signal);
     const target = requireLocalOrRemote(binding);
@@ -308,6 +311,7 @@ export function createAgentFilesBackend({
           },
           signal,
         );
+        await resolveTarget(binding.id, ctx, signal);
         const committed = await localSpaceFiles.commitUpload(target.space, started.uploadId, { sha256, baseRevisionId });
         onLocalMutate?.();
         return committed;
@@ -329,6 +333,7 @@ export function createAgentFilesBackend({
             },
             signal,
           );
+          await resolveTarget(binding.id, ctx, signal);
           return await client.uploadCommit(target.space, started.uploadId, sha256, signal);
         } catch (err) {
           await client.uploadAbort(target.space, started.uploadId).catch(() => {});

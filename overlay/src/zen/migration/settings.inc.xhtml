@@ -5,7 +5,7 @@
   <h1></h1>
   <!-- A part is a place links and old addresses lead to. The old names of both sections still find it. -->
   <section class="part" data-subcategory="tet">
-    <h2 searchkeywords="Integrations Integracje" data-pl="Dla Teta">For Tet</h2>
+    <h2 searchkeywords="Integrations Integracje 1Password" data-pl="Dla Teta">For Tet</h2>
     <p data-pl="Tet korzysta z tych integracji dla Ciebie, na wszystkich Twoich komputerach.">Tet uses these integrations for you, on all your computers.</p>
     <div id="integrationList"></div>
     <section id="signInList" data-subcategory="signins"></section>
@@ -33,6 +33,7 @@
             <output id="ownPhrase" class="phrase" dir="ltr"></output>
             <code id="ownId" dir="ltr"></code>
           </details>
+          <button id="manageDevices" data-pl="Urządzenia na koncie Connect">Devices on the Connect account</button>
           <button class="danger" id="disconnect" data-pl="Odłącz ten komputer">Disconnect this computer</button>
         </div>
       </details>
@@ -73,18 +74,20 @@
       <h2 data-pl="Prośba o zaufanie operatorowi">Incoming operator request</h2>
       <label for="request" data-pl="Komputer proszący o dostęp">Computer requesting access</label>
       <select id="request"></select>
-      <p data-pl="Porównaj frazę i wpisz pełny Host ID z tamtego komputera. Zaufanie operatorowi nie daje mu dostępu do danych.">Compare the phrase and enter the full Host ID shown on that computer. Trusting it grants no access to your data.</p>
       <p id="localMatch" dir="ltr"></p>
-      <output class="phrase" id="matchPhrase" dir="ltr"></output>
-      <label class="choice"><input type="checkbox" id="matches" aria-describedby="matchPhrase"/><span data-pl="Widzę te same słowa i cyfry na tamtym komputerze">I see the same words and digits on that computer</span></label>
-      <label for="operatorId" data-pl="Pełny Host ID z tamtego komputera">Full Host ID from that computer itself</label>
-      <input type="text" id="operatorId" dir="ltr" autocomplete="off" spellcheck="false"/>
+      <div id="manualVerify">
+        <p data-pl="Porównaj frazę i wpisz pełny Host ID z tamtego komputera. Zaufanie operatorowi nie daje mu dostępu do danych.">Compare the phrase and enter the full Host ID shown on that computer. Trusting it grants no access to your data.</p>
+        <output class="phrase" id="matchPhrase" dir="ltr"></output>
+        <label class="choice"><input type="checkbox" id="matches" aria-describedby="matchPhrase"/><span data-pl="Widzę te same słowa i cyfry na tamtym komputerze">I see the same words and digits on that computer</span></label>
+        <label for="operatorId" data-pl="Pełny Host ID z tamtego komputera">Full Host ID from that computer itself</label>
+        <input type="text" id="operatorId" dir="ltr" autocomplete="off" spellcheck="false"/>
+      </div>
       <button id="approve" class="primary" disabled="disabled" data-pl="Zaufaj operatorowi">Trust operator</button>
     </section>
     <section id="fleetSetup" class="note" hidden="hidden">
       <h2 data-pl="Skonfiguruj Flotę">Set up Fleet</h2>
       <p data-pl="Nie możemy odzyskać, zresetować ani zmienić frazy. Jeśli ją zgubisz, nie odzyskamy zaszyfrowanych danych.">We cannot retrieve, reset or change your passphrase or recover encrypted data if you lose it.</p>
-      <p data-pl="Zweryfikuj co najmniej jeden komputer. Wpisz jego pełny Host ID i prywatną nazwę. Kolejne komputery dodasz później.">Verify at least one computer. Enter its full Host ID, read on that computer, and a private name. You can add more computers later.</p>
+      <p data-pl="Sprawdź komputery, które dodajesz do Floty, ich role i prywatne nazwy. Kolejne komputery dodasz później.">Review the computers you want in Fleet, their roles and private names. You can add more computers later.</p>
       <div id="fleetHosts"></div>
       <button data-go="computer" id="setupHost" data-pl="Połącz ten komputer">Link this computer</button>
     </section>
@@ -99,10 +102,10 @@
           <input type="password" id="repeatPhrase" autocomplete="off" spellcheck="false"/>
         </div>
         <label class="choice"><input type="checkbox" id="rememberFleet" checked="checked" aria-describedby="rememberHint"/><span data-pl="Odblokowuj Flotę automatycznie na tym komputerze">Unlock Fleet automatically on this computer</span></label>
-        <p id="rememberHint" data-pl="Każdy, kto używa tego profilu, otworzy Teta, wątki i pliki. O frazę zapytamy ponownie przy zmianie dostępu.">Anyone using this profile can open Tet, threads and files. We’ll ask for the passphrase again when access changes.</p>
+        <p id="rememberHint" data-pl="Każdy, kto używa tego profilu, otworzy Teta, wątki i pliki. O frazę zapytamy ponownie przy zmianie dostępu. „Zablokuj Flotę” czyści zapisane odblokowanie, a Synchronizacja wstrzymuje się osobno.">Anyone using this profile can open Tet, threads and files. We’ll ask for the passphrase again when access changes. Lock Fleet clears the saved unlock; Browser Sync pauses separately.</p>
         <button class="primary" id="unlock"></button>
       </div>
-      <p id="blockHint" data-pl="Jeśli urządzenie trafiło w niepowołane ręce, zablokuj je na swoim koncie w ai.nos.re.">If a device falls into the wrong hands, block it in your account at ai.nos.re.</p>
+      <p id="blockHint"><span data-pl="Jeśli urządzenie trafiło w niepowołane ręce, zablokuj je na swoim koncie. Nie potrzebujesz do tego frazy.">If a device falls into the wrong hands, block it in your account. You don’t need the passphrase for that.</span> <button class="plain" id="blockAccount" dir="ltr"></button></p>
     </section>
     <p id="sidebarHint"></p>
     <section id="assignments" class="box" hidden="hidden">
@@ -116,6 +119,10 @@
     <section id="thisComputer" hidden="hidden">
       <h2><span data-pl="Ten komputer">This computer</span> <span class="muted" id="computerName"></span></h2>
       <div id="serviceStatus"></div>
+      <div id="autoUnlockChoice">
+        <label class="choice role-switch"><span data-pl="Odblokowuj Flotę automatycznie na tym komputerze">Unlock Fleet automatically on this computer</span><input type="checkbox" id="autoUnlock" role="switch" aria-describedby="autoUnlockHint"/></label>
+        <p id="autoUnlockHint" data-pl="Każdy, kto używa tego profilu, otworzy Teta, wątki i pliki. O frazę zapytamy ponownie przy zmianie dostępu. „Zablokuj Flotę” czyści zapisane odblokowanie, a Synchronizacja wstrzymuje się osobno.">Anyone using this profile can open Tet, threads and files. We’ll ask for the passphrase again when access changes. Lock Fleet clears the saved unlock; Browser Sync pauses separately.</p>
+      </div>
     </section>
     <section id="hardware" hidden="hidden">
       <div class="row">
@@ -137,12 +144,25 @@
       <div id="sessionList"></div>
     </section>
     <div id="missingHosts"></div>
-    <section id="homeChoice" class="row" hidden="hidden">
-      <h2><label for="home" data-pl="Dom Teta">Tet home</label></h2>
-      <div class="actions">
-        <select id="home"></select>
-        <button id="chooseHome" data-pl="Użyj tego domu Teta">Use this Tet home</button>
+    <section id="contacts" hidden="hidden">
+      <div class="row">
+        <h2 data-pl="Kontakty z Tetami innych osób">Contacts with other people’s Tets</h2>
+        <button id="showContacts"></button>
       </div>
+      <p data-pl="Twój Tet może automatycznie odpowiadać Tetowi połączonej osoby na podstawie Twojego kontekstu widocznego z Personal, w tym widocznych projektów. Ta osoba nie dostaje bezpośredniego dostępu do Twojej historii. Działania po Twojej stronie nadal wymagają Twojej zgody.">Your Tet may answer a connected person’s Tet automatically, using your context visible from Personal, including visible projects. That person gets no direct access to your history. Anything done on your side still needs your approval.</p>
+      <p id="contactsHint" role="status"></p>
+      <ul id="contactList"></ul>
+    </section>
+    <section id="homeChoice" hidden="hidden">
+      <div class="row">
+        <h2><label for="home" data-pl="Dom Teta">Tet home</label></h2>
+        <div class="actions">
+          <select id="home"></select>
+          <button id="chooseHome" data-pl="Użyj tego domu Teta">Use this Tet home</button>
+        </div>
+      </div>
+      <p id="homeHint"></p>
+      <div id="homeReview" class="note" hidden="hidden"></div>
     </section>
   </div>
 </article>
@@ -176,7 +196,6 @@
       <button id="refreshManagement"></button>
       <p id="managementStatus" role="status"></p>
     </div>
-    <div id="managementRevoke" class="actions"></div>
   </div>
 </article>
 <article xmlns="http://www.w3.org/1999/xhtml" class="nostreka" id="panel-usage" data-category="paneUsage" hidden="hidden">

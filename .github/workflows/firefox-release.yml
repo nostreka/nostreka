@@ -34,7 +34,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends bubblewrap libarchive-tools gnupg gpgv fonts-dejavu-core \
             gcc libc6-dev make libdeflate-dev liblz4-1 python3-pil \
-            libasound2t64 libatomic1 libdbus-1-3 libgbm1 libgtk-3-0t64 libnss3 libx11-xcb1 libxt6t64 libxtst6
+            libasound2t64 libatomic1 libdbus-1-3 libegl1 libgbm1 libgles2 libgtk-3-0t64 libnss3 libx11-xcb1 libxt6t64 libxtst6
           # Ubuntu otherwise denies the worker's sandbox its user and network namespaces.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Try the latest Firefox and prepare its pin or a report

@@ -64,7 +64,9 @@ async function qualify(version, work) {
   const results = [];
   // The checks never see the workflow's token.
   const env = { PATH: process.env.PATH, HOME: work, LANG: "C.UTF-8", MOZILLA_RELEASE_KEYRING: join(keys, "mozilla.gpg"),
-    FIREFOX: join(runtime, "firefox/firefox") };
+    FIREFOX: join(runtime, "firefox/firefox"),
+    // The runner's kernel is too old for the lock around WebGL. This machine is thrown away.
+    WEBGL_WITHOUT_LOCK: "1" };
   function passes(name, minutes, cwd, ...args) {
     const file = join(work, "log");
     const log = openSync(file, "w");

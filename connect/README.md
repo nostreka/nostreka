@@ -9,9 +9,9 @@ Use the same HTTPS origin and account on each device. Signing in at `/login` let
 3. [Link your hosts](#use-a-host-or-tet-from-another-machine). Use an independently verified terminal on each host to check its full ID and the original owner's ID. Check the offered services and give each host a private name.
 4. Choose **Set up Fleet**. Use a long, unique encryption passphrase of at least 15 characters. Keep it separate from sign-in. **We cannot retrieve, reset or change the passphrase or recover encrypted data after its loss.** Keep private backups. You can add hosts later without changing the passphrase.
 
-**Unlock Fleet automatically on this computer** is selected by default during setup and unlock. On the first unlock after upgrading, leave it checked to have Nostreka protect a derived key in this profile. Anyone using the profile can then open Tet, conversations and files. **Lock Fleet** clears the saved key and ends access to conversations on this computer. Your existing pairings stay in place. On a shared computer, clear the checkbox before unlocking.
+**Unlock Fleet automatically on this computer** is selected by default during setup and unlock. Leave it checked to have Nostreka protect a derived key in this profile so anyone using the profile can open Tet, conversations and files. On a shared computer, clear the checkbox before unlocking — Nostreka remembers this choice across visits and restarts, and you can change it later in Fleet without unpairing. **Lock Fleet** clears the saved unlock key and ends access to conversations on this computer; **Browser Sync** pauses separately. Your existing pairings stay in place.
 
-While Fleet is unlocked, you can edit your own Rules & Skills in every Space from the installed browser. Locking Fleet, disconnecting or removing the device ends this. If Tet home runs an older version, the browser asks you to allow editing for each Space.
+While Fleet is unlocked, you can edit your own Rules & Skills in every Space from the installed browser and the web app, including in a temporary tab. Locking Fleet, disconnecting or removing the device ends this. If Tet home runs an older version, the client asks you to allow editing for each Space.
 
 A [private terminal](OWNER.md#start-without-the-desktop-app) can initialize service access without sidebar sync.
 
@@ -41,9 +41,11 @@ If this profile contains a space protected by the operating system, Sync pauses 
 
 ## Add a computer to an existing Fleet
 
-Unlock in the installed application, then choose **Add computer**. On the machine running the service, choose **This computer**. The private local broker exchanges both IDs. Complete sign-in for that service and verify its name and offered services before confirming.
+Unlock in the installed application, then choose **Add computer**. On the machine running the service, choose **This computer**. The private local broker exchanges and verifies both IDs once. Complete sign-in for that service and review its roles, whether Tet may run agents there, Space files access and private name before confirming.
 
-For a headless server, run the [pair command](OWNER.md#grant-access-to-an-existing-browser) there. Paste the entire **Host ID** from that trusted terminal into Fleet. Confirm the services and private name, then paste the full **Owner ID** from Fleet back into the terminal. If the list changed elsewhere, check it and try again. Keep the existing bindings. Your other computers can connect to the new host right away. On the web and phone, sign in and unlock Fleet again. Sync stays optional.
+For a headless server, run the [pair command](OWNER.md#grant-access-to-an-existing-browser) there. Paste the entire **Host ID** from that trusted terminal into Fleet once. Review the roles and private name, then paste the full **Owner ID** from Fleet back into the terminal. If the list changed elsewhere, Fleet refreshes the affected part so you can check your choices and try again without locking and unlocking. This computer and your other computers connect to the new host right away, keeping existing route IDs. On existing web and phone sessions, open **Fleet** and unlock it to reach the new host. Sync stays optional.
+
+To choose or change **Tet home** among verified online computers after setup, use the **Tet home** section in Fleet. Before moving Tet home, Fleet shows what stays on the previous home (memory, conversations, tasks, reminders, files, backups and host identity — nothing is copied automatically) and which connections and personal contacts are affected. Contacts with other people's Tets are never moved silently and must be withdrawn before moving Tet home. A sleeping or unlisted home keeps its saved role; after manually removing the active home, Fleet offers the remaining eligible computers.
 
 ### Link your agent computers
 
@@ -69,16 +71,16 @@ Choose **Use Connect after restart**, then restart Nostreka yourself. The profil
 
 Open the trusted Connect address and sign in. The website returns to the same tab. Enter the Fleet passphrase there. This browser gets access to all current Fleet content.
 
-- **Remember this browser** saves an encrypted credential for new tabs and later visits. Anyone using this profile can open conversations and read or change Space files. Choose **Account → Lock this browser** to end access across tabs.
-- **Don’t remember** keeps access in the current tab across reloads. Close or lock the tab to end access.
+- **Remember this browser** saves an encrypted credential for new tabs and later visits. Anyone using this profile can open conversations, change computer settings, edit Space files and edit Rules & Skills. Choose **Account → Lock this browser** to end access across tabs.
+- **Don’t remember** keeps the same access only in the current tab across reloads (duplicating the tab, restoring a closed tab or restarting the browser does not keep access). Close or lock the tab to end access.
 
 Without Tet, the web client opens a new thread on the computer you chose last. To change it, pick another computer above an empty new thread. The choice is forgotten when access on this browser or tab ends.
 
-Connect ends sessions after 30 days without use. Resuming a session keeps its existing access. To reach a host added later, lock the browser or tab, sign in and unlock Fleet again.
+Connect ends sessions after 30 days without use. Active use keeps the session alive; background status polling does not extend the 30-day timer. Resuming a session keeps its existing access. To reach a host added later or manage Fleet, open **Account → Fleet** and unlock it with your passphrase (no sign-out needed).
 
-The website keeps the Fleet passphrase, management keys, unsent drafts and conversation data out of the saved credential. Each tab checks access again when it resumes. Reloading or closing a tab discards its drafts. On the web, editing instructions requires the passphrase again and applies to one Space in that tab only, for up to 30 minutes.
+The website keeps the Fleet passphrase, management keys and conversation data out of the saved credential. Each tab checks access again when it resumes. Ordinary conversation drafts stay in memory and are cleared when you reload or close the tab; in a remembered browser, unsaved Space file edits and sealed reply drafts are encrypted in browser storage so they survive reload and are cleared when locked or access ends. On the web, changing who has access asks for your passphrase again after 30 minutes.
 
-Locking leaves your account signed in. To sign out as well, choose **Account → Manage devices → Sign out**. If the browser loses its site data or cannot reach Connect during removal, remove the old device in Fleet on a computer.
+Locking ends local access immediately, even offline, and leaves your account signed in. To sign out of your account as well, choose **Account → Sign out of your account…** (which also locks this browser). If the browser loses its site data or cannot reach Connect during removal, log out the old session in Fleet on another device.
 
 Only use a computer and site you trust. The browser runs the client delivered by this origin. Code that replaces the client could capture the passphrase or content. The service carrying encrypted data and someone controlling sign-in cannot use those alone to decrypt content or authorize a new recipient. A weak passphrase can be guessed offline. A compromised service can interrupt access or withhold a block. Hosts and models see the work they process.
 
@@ -98,7 +100,7 @@ If Connect is down, the browser can reopen local conversations with the saved un
 
 ## Remove access
 
-Use **Revoke** for a service or **Remove device** in Fleet. If a device is missing, sign in at `/login` and request a block by its full ID. Blocking does not need the passphrase. The directory can deny access immediately. Treat the block as pending on each host until it has received and enforced it. A disconnected operator checks grants again before resuming remote service. Direct local access checks the last grant and withdrawals recorded on this computer, so a change made elsewhere takes effect once it arrives here.
+Use **Remove computer**, **Log out** for sessions, or **Remove device** under **Technical details** in Fleet (and role switches for host roles). You can also remove computers, log out sessions and block lost devices while reviewing roles. If a device is missing, choose **Block lost computer** in Fleet or sign in at `/login` and request a block by its full ID. Blocking does not need the passphrase. The directory can deny access immediately. Treat the block as pending on each host until it has received and enforced it. A disconnected operator checks grants again before resuming remote service. Direct local access checks the last grant and withdrawals recorded on this computer, so a change made elsewhere takes effect once it arrives here.
 
 Remove blocked sidebar readers in Fleet to rotate keys before sharing new data. A block cannot erase downloads, old keys, computer names the device already knew or independent pairings. Check the [one-time upgrade steps](OWNER.md#upgrade-from-01a5) for older direct invitations.
 

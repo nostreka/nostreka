@@ -1,6 +1,6 @@
 ---
 name: nostreka-work
-description: "Use for Nostreka Tasks tickets and projects, or for reading and maintaining project and Space documents."
+description: "Use for Nostreka Tasks tickets and projects, when the person asks how the work in a Space stands or hands work over to it, or for reading and maintaining project and Space documents."
 for: work
 ---
 
@@ -17,7 +17,8 @@ tickets, documents and decisions. A conversation's Space alone cannot
 identify which project owns the work.
 
 - Read [Tasks](tasks.md) to select a project, coordinate work across
-  projects, claim tickets, link dependencies or close work with evidence.
+  projects, claim tickets, link dependencies or close work with evidence,
+  and to tell the person how the work in a Space stands.
 - Read [Documents](documents.md) to find or update plans, research, specs
   and durable decisions.
 

@@ -765,7 +765,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
   // Sends a saved draft without a card when every recipient has a rule or the person's own message asked for exactly
   // this. Otherwise returns nothing. The conditions are checked again right before sending, so a removed rule, a changed
   // class, a newer message or a refusal still wins. A card the draft already has becomes the receipt in the same step.
-  async function sendDraft(bank, spaceId, json, origin, draft, { standing, event, asked, check } = {}, signal) {
+  async function sendDraft(bank, spaceId, json, origin, draft, { standing, event, asked, written, check } = {}, signal) {
     const { recipients, card } = draft;
     if (!recipients || alwaysAsks(bank)) return;
     const digest = actionDigest(bank, SEND, json);
@@ -773,10 +773,16 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     const repeated = () => event && sql.get`SELECT 1 FROM tet_integration_actions, json_each(input,'$.to') recipient
       WHERE integration=${bank.id} AND messageId=${origin.messageId} AND tool=${SEND} AND status IN ('running','unknown','done')
         AND recipient.value IN (SELECT value FROM json_each(${JSON.stringify(recipients)}))`;
+    // A message that asks to write and send without a card covers at most one mail per recipient.
+    const writtenRepeated = () => sql.get`SELECT 1 FROM tet_integration_actions, json_each(input,'$.to') recipient
+      WHERE messageId=${origin.messageId} AND tool=${SEND}
+        AND status IN ('running','unknown','done','declined')
+        AND recipient.value IN (SELECT value FROM json_each(${JSON.stringify(recipients)}))`;
     const ruled = () => standing && !repeated() && recipients.every(recipient => store.rules.has(bank.id, SEND, recipient));
+    let isWritten = false;
     // requested is when the person asked for it in their own words, or 0 when only rules can allow it.
-    const allowed = requested => (requested || ruled()) && !spent(digest) && !sql.get`SELECT 1 FROM tet_integration_actions
-      WHERE digest=${digest} AND status='declined' AND resolvedAt>=${requested}`;
+    const allowed = requested => ((requested && !(isWritten && writtenRepeated())) || ruled()) && !spent(digest) &&
+      !sql.get`SELECT 1 FROM tet_integration_actions WHERE digest=${digest} AND status='declined' AND resolvedAt>=${requested}`;
     let requested = 0;
     if (!allowed(0)) {
       expire();
@@ -784,7 +790,10 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
       const cards = sql.all`SELECT * FROM tet_integration_actions WHERE status='pending'
         AND environmentId=${origin?.environmentId ?? null} AND threadId=${origin?.threadId ?? null}`;
       const shown = cards.length === 1 && cards[0].digest === digest && cards[0].spaceId === spaceId;
-      requested = await asked?.(draft, shown && cards[0].createdAt, signal);
+      isWritten = !!written?.(draft);
+      if (!isWritten || !writtenRepeated()) {
+        requested = await asked?.(draft, shown && cards[0].createdAt, signal);
+      }
       if (!requested) return;
     }
     const sent = await execute({ integration: bank.id, spaceId, tool: SEND, args: json, digest }, signal, "act", (latest, found, hide) => {

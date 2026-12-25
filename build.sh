@@ -22,8 +22,13 @@ if [[ -n ${NOSTREKA_UPDATE_BASE_URL-} || -n ${NOSTREKA_UPDATE_CERT-} ]]; then
     echo "Set NOSTREKA_UPDATE_BASE_URL and an absolute NOSTREKA_UPDATE_CERT file together." >&2
     exit 1
   }
-  update_args=(-e NOSTREKA_UPDATE_BASE_URL -e NOSTREKA_UPDATE_CERT=/update.der
+  update_args=(-e "NOSTREKA_UPDATE_BASE_URL=$NOSTREKA_UPDATE_BASE_URL"
+    -e NOSTREKA_UPDATE_CERT=/update.der
+    -e "NOSTREKA_UPDATE_CHANNEL=${NOSTREKA_UPDATE_CHANNEL-}"
     -v "$NOSTREKA_UPDATE_CERT:/update.der:ro")
+elif [[ -n ${NOSTREKA_UPDATE_CHANNEL-} && $NOSTREKA_UPDATE_CHANNEL != nostreka ]]; then
+  echo "Set NOSTREKA_UPDATE_BASE_URL and NOSTREKA_UPDATE_CERT when using a custom NOSTREKA_UPDATE_CHANNEL." >&2
+  exit 1
 fi
 
 python3 test/patch-counts.py
@@ -65,7 +70,11 @@ else
     git init -q "$zen"
   fi
   if ! git -C "$zen" rev-parse --verify --quiet HEAD >/dev/null; then
-    git -C "$zen" fetch --no-tags --depth=1 https://github.com/zen-browser/desktop.git "$revision"
+    if [[ -n ${NOSTREKA_BUILD_CACHE:-} ]]; then
+      python3 seszat/cache.py zen "$zen" "$revision"
+    else
+      git -C "$zen" fetch --no-tags --depth=1 https://github.com/zen-browser/desktop.git "$revision"
+    fi
     git -C "$zen" checkout --quiet --detach "$revision"
   fi
 fi
@@ -142,8 +151,8 @@ docker run --rm --init --user "$(id -u):$(id -g)" \
   "${update_args[@]}" \
   -e MOZ_BUILD_DATE \
   -e NOSTREKA_JOBS \
-  -e NOSTREKA_DISABLE_LTO \
-  -e ZEN_DISABLE_LTO \
+  -e "NOSTREKA_DISABLE_LTO=${NOSTREKA_DISABLE_LTO-}" \
+  -e "ZEN_DISABLE_LTO=${ZEN_DISABLE_LTO-}" \
   -e NOSTREKA_REVISION="$browser_revision" \
   -e MOZBUILD_STATE_PATH="/home/dev/.mozbuild-$revision" \
   -v "$zen:/src" -v "$PWD/build/home:/home/dev" \

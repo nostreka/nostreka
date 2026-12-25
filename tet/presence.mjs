@@ -12,7 +12,7 @@ const tools = [
   [/^(start_matter|write_to_matter|read_matter|stop_matter|threads)$/, "💻"],
   [/^read_file$/, "📄"],
   [/^(ask_person|answer_person|person_request)$/, "💬"],
-  [/^(list_spaces|edit_space)$/, "🗂️"],
+  [/^(list_spaces|space_status|edit_space)$/, "🗂️"],
 ];
 const sources = [
   [/calend|event/i, "📅"],

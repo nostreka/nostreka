@@ -72,6 +72,17 @@ export function describeAction(action, t, locale = t("en", "pl")) {
 }
 
 // A quiet catalog can outlive the deadline. Redraw once when the next decision expires.
+// The Spaces a person can open, each with what waits for them there.
+export function spaceChoices(spaces, waiting) {
+  const holders = new Map(spaces.map(s => [s.id, s.parentId ?? s.id])), counts = new Map();
+  for (const { spaceId, action } of waiting) {
+    if (action && (action.status !== "pending" || Date.parse(action.expiresAt) <= Date.now())) continue;
+    const id = holders.get(spaceId);
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return spaces.filter(s => !s.parentId && !s.archived).map(({ id, name }) => ({ id, name, waiting: counts.get(id) ?? 0 }));
+}
+
 export function waitingCount(rows, win, refresh) {
   const now = Date.now();
   let count = 0, next = Infinity;
@@ -206,7 +217,8 @@ export function waitingAction(action, link, el, t, decide, selected, report, loc
 }
 
 // Variant 2a: Spaces with at least two unpinned open threads get headings in catalog order;
-// single-thread Spaces follow below a separator with inline names. Hidden Spaces stay unlabelled.
+// single-thread Spaces follow below a separator with inline names. A thread without a verified Space stays unlabelled.
+// When every thread is in one Space, a heading names it once, except for Personal, the default.
 export function groupOpenThreads(rows, spaces = [], {
   spaceOf = row => row.spaceId,
   waitingOf = row => !!row.waiting,
@@ -225,7 +237,7 @@ export function groupOpenThreads(rows, spaces = [], {
       if (rawId !== null) {
         const raw = allById.get(rawId);
         const target = topById.get(raw?.parentId || rawId) || (fallback && topById.get(fallback)) || null;
-        if (target && target.visibleToOthers !== false) space = target;
+        if (target) space = target;
       }
     }
     spaceOfRow.set(row, space);
@@ -237,26 +249,25 @@ export function groupOpenThreads(rows, spaces = [], {
     const space = spaceOfRow.get(row);
     return !!space && (multiSpace || (topSpaces.length > 1 && space.id !== "personal"));
   };
-  if (!topSpaces.length || activeSpaceIds.size <= 1) {
-    return {
-      topSpaces, pinned, groups: [], singles: waitingFirst(unpinned), spaceOfRow, showPinnedSpace, multiSpace,
-      showSingleSpace: topSpaces.length > 1 && activeSpaceIds.size === 1 && !activeSpaceIds.has("personal"),
-    };
+  const onlySpace = topSpaces.length > 1 && activeSpaceIds.size === 1 && !activeSpaceIds.has("personal");
+  if (!topSpaces.length || (activeSpaceIds.size <= 1 && !onlySpace)) {
+    return { topSpaces, pinned, groups: [], singles: waitingFirst(unpinned), spaceOfRow, showPinnedSpace, multiSpace, showSingleSpace: false };
   }
-  const buckets = new Map(), hidden = [];
+  const buckets = new Map(), unplaced = [];
   for (const row of unpinned) {
     const space = spaceOfRow.get(row);
-    if (!space) { hidden.push(row); continue; }
+    if (!space) { unplaced.push(row); continue; }
     const list = buckets.get(space.id);
     if (list) list.push(row);
     else buckets.set(space.id, [row]);
   }
   const openSpaces = topSpaces.filter(s => (buckets.get(s.id)?.length ?? 0) > 0);
-  const groups = openSpaces.filter(s => buckets.get(s.id).length >= 2)
+  const grouped = s => onlySpace || buckets.get(s.id).length >= 2;
+  const groups = openSpaces.filter(grouped)
     .map(space => ({ space, rows: waitingFirst(buckets.get(space.id)) }));
   const singles = waitingFirst([
-    ...openSpaces.filter(s => buckets.get(s.id).length === 1).flatMap(s => buckets.get(s.id)),
-    ...hidden,
+    ...openSpaces.filter(s => !grouped(s)).flatMap(s => buckets.get(s.id)),
+    ...unplaced,
   ]);
   return { topSpaces, pinned, groups, singles, spaceOfRow, showPinnedSpace, showSingleSpace: true, multiSpace };
 }
@@ -286,8 +297,7 @@ export const pageRequestOf = row => row.notices?.find(notice => notice.tag)?.req
 export const jobKey = ({ environmentId, threadId, requestId }) => "tet/" + JSON.stringify([environmentId, threadId, requestId]);
 export const jobRequest = key => JSON.parse(key.slice(4))[2] ?? undefined;
 
-// What goes on in one Space, for its page. `rows` describe threads the way the web list does. The page follows the
-// rule of that list: a Space hidden from others shows neither titles nor what was said.
+// What goes on in one Space, for its page. `rows` describe threads the way the web list does.
 export function spaceActivity(spaceId, spaces, rows, { decisions = [], waiting = [], loading = false } = {}) {
   const inside = new Map(spaces.filter(s => (s.parentId ?? s.id) === spaceId).map(s => [s.id, s]));
   const order = ["waiting", "failed", "limit", "", "background", "running"];
@@ -297,20 +307,21 @@ export function spaceActivity(spaceId, spaces, rows, { decisions = [], waiting =
     // A settled thread is done, however its last run ended and whether or not anybody read the result.
     const over = row.settled && !row.waiting && !row.running && !row.background;
     // An unplaced one has left its Space, and the home has yet to say where it went.
-    if (!threadId || !inside.has(row.spaceId) || row.unplaced || row.hiddenHelper || row.archived || over) return [];
-    const hidden = inside.get(row.spaceId).visibleToOthers === false;
+    // What the caretaker does shows while it goes on. The result is on the task.
+    const helper = row.hiddenHelper && !(row.hiddenHelper === "caretaker" && ["waiting", "running", "background"].includes(status));
+    if (!threadId || !inside.has(row.spaceId) || row.unplaced || helper || row.archived || over) return [];
     // A second question on a thread that already waited has its own notice.
-    const page = status === "waiting" ? row.notices?.find(notice => notice.page)?.page : undefined;
+    const page = status === "waiting" ? row.page ?? row.notices?.find(notice => notice.page)?.page : undefined;
     const requestId = status === "waiting" ? pageRequestOf(row) : undefined;
     const ask = status === "waiting" ? row.notices?.find(notice => ["question", "approval"].includes(notice.kind))?.id : undefined;
-    return [{ environmentId, threadId, status, unread: !!unread, hidden, time: Date.parse(row.date) || 0,
-      ...(!hidden && { title, ...(page && { page }), ...(status === "background" && { line: row.backgroundDescription }) }), ...(ask && { ask }), ...(requestId && { requestId }),
+    return [{ environmentId, threadId, status, unread: !!unread, time: Date.parse(row.date) || 0,
+      title, ...(page && { page }), ...(status === "background" && { line: row.backgroundDescription }), ...(ask && { ask }), ...(requestId && { requestId }),
       closable: ["", "failed", "limit"].includes(status) && !row.stoppable }];
   }).sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || (!a.status && b.unread - a.unread) || b.time - a.time);
   return { loading, threads, waiting: waiting.filter(row => inside.has(row.spaceId)).map(({ key, title, page }) => ({ key, title, ...(page && { page }) })),
-    decisions: decisions.flatMap(({ spaceId: project, issue, title }) => {
+    decisions: decisions.flatMap(({ spaceId: project, issue, title, accept }) => {
       const space = inside.get(project);
-      return space?.parentId ? [{ project, issue, title, name: space.name }] : [];
+      return space?.parentId ? [{ project, issue, title, name: space.name, ...(accept && { accept }) }] : [];
     }) };
 }
 

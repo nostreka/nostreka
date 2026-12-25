@@ -111,7 +111,7 @@ impl Peer {
             events_tx,
         );
         out.send(json!({ "op": "connected", "nonce": channel.nonce() })).unwrap();
-        channel.connected(1, first["nonce"].as_str().unwrap().into());
+        channel.connected(1, first["nonce"].as_str().unwrap().into(), false);
         let (peer_tx, peer) = mpsc::unbounded_channel::<Value>();
         let reader = channel.clone();
         tokio::spawn(async move {
@@ -316,6 +316,71 @@ async fn worker_sends_phone_notifications_through_the_listener() {
     assert_eq!(first["conversation"], "http://127.0.0.1:1");
     assert_eq!(first["recipients"], json!([{ "device": "phone", "box": { "v": 1 } }]));
     assert_eq!(next().await["conversation"], "true");
+    worker.set_local_host(None);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Catches the owner's Rules & Skills staying away from the engine after it drops
+/// the connection or cannot be reached, which stops every new thread.
+#[tokio::test]
+async fn worker_registers_the_owner_library_again_after_losing_the_engine() {
+    let root = stage(&[
+        ("connect/listener.mjs", "export async function serveHost() {}\n"),
+        ("shared/guidance.mjs", "export function guidanceReceiver() { return { setGuidance() {} }; }\n"),
+        ("shared/library-store.mjs", "export function createLibraryStore() { return {}; }\n"),
+        ("shared/git-sources.mjs", "export function createGitSourceManager() { return { start() {} }; }\n"),
+        ("shared/seszat.mjs", "export async function requirePersonal() {}\nexport async function requirePerson() {}\n"),
+        (
+            "shared/owner-library.mjs",
+            r#"export function createOwnerLibraryController() {
+  return { shouldRegister: () => true, attach: client => client.register(), async detach() {} };
+}
+"#,
+        ),
+    ]);
+    // The first connection drops once registered. The second fails, which leaves the SDK's
+    // connect() pending without reconnection. The third stays.
+    let sdk = root.join("node_modules/@seszat/sdk");
+    std::fs::create_dir_all(&sdk).unwrap();
+    std::fs::write(sdk.join("package.json"), r#"{ "type": "module", "exports": "./index.mjs" }"#).unwrap();
+    std::fs::write(
+        sdk.join("index.mjs"),
+        r#"import { appendFileSync } from "node:fs";
+let count = 0;
+export function createSeszatClient({ url }) {
+  const id = ++count, log = event => appendFileSync(new URL(url), `${event} ${id}\n`);
+  const closed = Promise.withResolvers(), dropped = Promise.withResolvers();
+  return {
+    connect: () => id === 2 ? new Promise(() => {}) : Promise.resolve(),
+    async register() {
+      log("registered");
+      if (id === 1) dropped.resolve();
+    },
+    async *subscribeState() {
+      yield { phase: "connected" };
+      yield await Promise.race([dropped.promise.then(() => ({ phase: "disconnected" })), closed.promise]);
+    },
+    async close() { log("closed"); closed.resolve({ phase: "closed" }); },
+  };
+}
+"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("userdata/secrets")).unwrap();
+    std::fs::write(root.join("userdata/secrets/synced-library-cache.sqlite"), "").unwrap();
+    let log = root.join("log");
+    let worker = Worker::new(&root, &root, &json!({ "environmentId": "test" }), false, None);
+    worker.set_local_host(Some(json!({ "url": format!("file://{}", log.display()) })));
+    let expected = "registered 1\nclosed 1\nclosed 2\nregistered 3\n";
+    let mut seen = String::new();
+    for _ in 0..400 {
+        seen = std::fs::read_to_string(&log).unwrap_or_default();
+        if seen == expected {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(seen, expected);
     worker.set_local_host(None);
     let _ = std::fs::remove_dir_all(root);
 }

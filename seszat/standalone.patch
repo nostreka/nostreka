@@ -21,7 +21,7 @@ index 152b410dcc..0ce285ab8b 100644
      method === "getSessionMessages"
        ? await getSessionMessages(sessionId, options)
 diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
-index 6275c7b08b..8c684a5e61 100644
+index d202845502..7d3fb3d76d 100644
 --- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
 +++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
 @@ -64,35 +64,36 @@ import {
@@ -85,7 +85,7 @@ index 6275c7b08b..8c684a5e61 100644
  } from "@anthropic-ai/claude-agent-sdk";
  import type {
    AskUserQuestionInput,
-@@ -1639,9 +1640,12 @@ export interface ClaudeAgentSdkBindings {
+@@ -1642,9 +1643,12 @@ export interface ClaudeAgentSdkBindings {
  export const makeClaudeQueryRunner = (
    sdk: ClaudeAgentSdkBindings = {},
  ): Effect.Effect<ClaudeAgentSdkQueryRunnerShape, never, ClaudeQueryRunnerLayerEnv> => {
@@ -101,7 +101,7 @@ index 6275c7b08b..8c684a5e61 100644
    return Effect.gen(function* () {
      const random = yield* SecureRandom.SecureRandom;
      const fileSystem = yield* FileSystem.FileSystem;
-@@ -2393,7 +2397,7 @@ export const makeClaudeQueryRunner = (
+@@ -2400,7 +2404,7 @@ export const makeClaudeQueryRunner = (
        };
        if (yield* sharesServerClaudeHome(path, input.environment)) {
          return yield* Effect.tryPromise({
@@ -110,7 +110,7 @@ index 6275c7b08b..8c684a5e61 100644
            catch: (cause) => queryRunnerError(cause, "getSubagentMessages"),
          });
        }
-@@ -6709,7 +6713,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
+@@ -6818,7 +6822,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
    // Sessions Claude Code reported gone on resume; resumeThread fails them into a fresh session.
    // Adapter-wide because an idle provider session closes before the user resends.
    const missingNativeThreads = new Set<string>();
@@ -150,24 +150,13 @@ index c25ec1369f..16d40f517a 100644
        fileSystem.readFileString(filePath).pipe(
          Effect.flatMap(decodeClaudeBypassSettings),
 diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
-index 544fc0bba8..9795d68c92 100644
+index 06dd1f3e2f..1098561787 100644
 --- a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
 +++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
-@@ -2006,7 +2006,9 @@ function codexThreadRuntimeParams(input: {
-   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
-   readonly mcpServerNames: CodexMcpServerNames;
-   readonly modelSelection?: { readonly model: string };
--  readonly runtimePolicy?: ProviderAdapter.ProviderAdapterRuntimePolicy;
-+  readonly runtimePolicy?: Partial<
-+    Pick<ProviderAdapter.ProviderAdapterRuntimePolicy, "cwd" | "environment">
-+  >;
-   readonly reasoningEffort?: string | undefined;
-   readonly backgroundCompaction: boolean;
-   readonly lateBackgroundCompaction: boolean;
-@@ -2025,13 +2027,16 @@ function codexThreadRuntimeParams(input: {
-           http_headers: { Authorization: mcpSession.authorizationHeader },
-         };
+@@ -2016,13 +2016,19 @@ function codexThreadRuntimeParams(input: {
    const tools = mcpSession?.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+   const tempDir = input.runtimePolicy?.tempDir;
+   const tempEnvironment = tempDir === undefined ? {} : tempDirectoryEnvironment(tempDir);
 +  // Codex starts stdio MCP servers outside the shell policy. Claude's inherit its process environment,
 +  // so an owner turn's own variables reach them the same way here, and nothing else does.
 +  const ownerEnvironment = ProviderAdapter.ownerTurnEnvironment(input.runtimePolicy);
@@ -177,15 +166,18 @@ index 544fc0bba8..9795d68c92 100644
        : {
            // Override only Seszat's servers so launch-argument MCP servers survive;
            // the user's servers go in the same way, one key each.
--          ...codexUserMcpServers(tools.servers, input.threadId),
-+          ...codexUserMcpServers(tools.servers, input.threadId, ownerEnvironment),
+-          ...codexUserMcpServers(tools.servers, input.threadId, tempEnvironment),
++          ...codexUserMcpServers(tools.servers, input.threadId, {
++            ...tempEnvironment,
++            ...ownerEnvironment,
++          }),
            [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
              ...t3Server,
              disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
-@@ -2088,6 +2093,10 @@ function codexThreadRuntimeParams(input: {
-                   [`mcp_servers.${name}.env.${PortScanner.AGENT_THREAD_ENV}`, input.threadId],
-                   // Codex gives each one a process group of its own; this tells its ports apart.
-                   [`mcp_servers.${name}.env.${PortScanner.AGENT_MCP_SERVER_ENV}`, "1"],
+@@ -2082,6 +2088,10 @@ function codexThreadRuntimeParams(input: {
+                   ...(names.ownTempDir.includes(name) ? [] : Object.entries(tempEnvironment)).map(
+                     ([variable, value]) => [`mcp_servers.${name}.env.${variable}`, value],
+                   ),
 +                  ...Object.entries(ownerEnvironment).map(([variable, value]) => [
 +                    `mcp_servers.${name}.env.${variable}`,
 +                    value,
@@ -193,7 +185,7 @@ index 544fc0bba8..9795d68c92 100644
                  ]),
              ),
            }),
-@@ -2122,10 +2131,20 @@ function codexThreadRuntimeParams(input: {
+@@ -2116,6 +2126,15 @@ function codexThreadRuntimeParams(input: {
    };
  }
  
@@ -209,74 +201,40 @@ index 544fc0bba8..9795d68c92 100644
  /** The user's MCP servers as `mcp_servers.<name>` keys, which leave other servers alone. */
  function codexUserMcpServers(
    servers: ReadonlyArray<ResolvedMcpServer>,
-   threadId: ThreadId | null,
-+  ownerEnvironment: Readonly<Record<string, string>> = {},
- ): Record<string, Schema.Json> {
-   return Object.fromEntries(
-     servers.map((server) => [
-@@ -2135,6 +2154,7 @@ function codexUserMcpServers(
-             command: server.transport.command,
-             args: [...server.transport.args],
-             env: {
-+              ...ownerEnvironment,
-               ...mcpServerVariableRecord(server.transport.env),
-               ...(threadId === null
-                 ? {}
-@@ -3033,7 +3053,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
-         // fails every turn once one names a stdio MCP server the config no longer defines.
-         const loadedConfig = new Map<
-           string,
--          { servers: ReadonlySet<string>; backgroundCompaction: boolean; hasT3Mcp: boolean }
-+          {
-+            servers: ReadonlySet<string>;
-+            backgroundCompaction: boolean;
-+            hasT3Mcp: boolean;
+@@ -3061,6 +3080,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+             backgroundCompaction: boolean;
+             hasT3Mcp: boolean;
+             hasTempDir: boolean;
 +            ownerEnvironment: string;
-+          }
+           }
          >();
          // Codex answers thread/archive for an archived thread with "no rollout found".
-         const archivedThreads = new Set<string>();
-@@ -3042,6 +3067,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
-           names: CodexMcpServerNames,
+@@ -3071,6 +3091,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
            backgroundCompaction: boolean,
            hasT3Mcp: boolean,
+           hasTempDir: boolean,
 +          config: Readonly<Record<string, unknown>>,
          ) => {
            const previous = loadedConfig.get(id);
            loadedConfig.set(id, {
-@@ -3049,6 +3075,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
-             // An in-place resume cannot change async compaction.
+@@ -3079,6 +3100,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
              backgroundCompaction: previous?.backgroundCompaction ?? backgroundCompaction,
              hasT3Mcp: previous?.hasT3Mcp ?? hasT3Mcp,
+             hasTempDir: previous?.hasTempDir ?? hasTempDir,
 +            // Nor the environment of the stdio MCP servers it keeps running.
 +            ownerEnvironment: previous?.ownerEnvironment ?? loadedOwnerEnvironment(config),
            });
          };
          /** Codex acceptForSession covers only the exact command or patch, not future commands. */
-@@ -9390,6 +9418,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
-                   mcpServerNames,
+@@ -9456,6 +9479,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                    Object.hasOwn(params.config, "features.async_compaction"),
                    Object.hasOwn(params.config, `mcp_servers.${CODEX_T3_MCP_SERVER}`),
+                   Object.hasOwn(params.config, "shell_environment_policy.set.TMPDIR"),
 +                  params.config,
                  );
                }),
              ),
-@@ -9716,6 +9745,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
-                   mcpSession,
-                   mcpServerNames,
-                   reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
-+                  // The restarted stdio MCP servers keep this turn's owner-turn variables.
-+                  runtimePolicy: {
-+                    environment: Object.fromEntries(
-+                      Object.entries(turnInput.runtimePolicy.environment ?? {}).filter(([name]) =>
-+                        ProviderAdapter.ownerTurnEnvironmentNames.includes(name),
-+                      ),
-+                    ),
-+                  },
-                 }),
-               }).pipe(withAppServerDeadline("thread/resume"));
-             }
-@@ -10367,19 +10404,20 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+@@ -10433,19 +10457,20 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                        backgroundCompactionEnabled,
                      ]),
                    ),
@@ -309,10 +267,10 @@ index 544fc0bba8..9795d68c92 100644
                          threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
                            ? "subagent"
                            : "user",
-@@ -10392,11 +10430,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
-                               mcpServerNames,
+@@ -10459,11 +10484,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                                backgroundCompaction,
                                mcpSession !== undefined,
+                               threadInput.runtimePolicy.tempDir !== undefined,
 +                              runtime.config,
                              );
                            }),
@@ -324,7 +282,7 @@ index 544fc0bba8..9795d68c92 100644
                    Effect.tap((response) => {
                      appThreadByNativeThread.set(response.thread.id, threadInput.threadId);
                      return reportStartupPhase().pipe(
-@@ -10435,7 +10474,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+@@ -10502,7 +10528,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                  threadInput.runtimePolicy?.cwd,
                );
                const asyncCompaction = yield* backgroundCompactionEnabled;
@@ -333,7 +291,7 @@ index 544fc0bba8..9795d68c92 100644
                  excludeTurns: true,
                  ...codexThreadRuntimeParams({
                    backgroundCompaction: asyncCompaction,
-@@ -10461,7 +10500,21 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+@@ -10528,7 +10554,21 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                  threadInput.runtimePolicy === undefined
                    ? {}
                    : yield* codexLoadPermissions(threadInput.runtimePolicy)),
@@ -356,7 +314,7 @@ index 544fc0bba8..9795d68c92 100644
                // Codex resumes an active goal's turns right after the response; own them before it.
                const previousRoot = rootProviderThreads.get(nativeThreadId);
                rootProviderThreads.set(nativeThreadId, threadInput.providerThread);
-@@ -11842,29 +11895,30 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+@@ -11981,29 +12021,30 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                  threadInput.runtimePolicy?.cwd,
                );
                const forkBackgroundCompaction = yield* backgroundCompactionEnabled;
@@ -406,16 +364,16 @@ index 544fc0bba8..9795d68c92 100644
                });
                const response = yield* ensureInitialized.pipe(
                  Effect.andThen(
-@@ -11894,6 +11948,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
-                 mcpServerNames,
+@@ -12034,6 +12075,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                  forkBackgroundCompaction,
                  mcpSession !== undefined,
+                 threadInput.runtimePolicy?.tempDir !== undefined,
 +                forkRuntime.config,
                );
                let forkedThread = response.thread;
                if (boundary.rollbackTurnCount > 0) {
 diff --git a/apps/server/src/orchestration-v2/LocalGuidance.ts b/apps/server/src/orchestration-v2/LocalGuidance.ts
-index 15410a55e6..358cbf7632 100644
+index 4e5524369f..583714ee6d 100644
 --- a/apps/server/src/orchestration-v2/LocalGuidance.ts
 +++ b/apps/server/src/orchestration-v2/LocalGuidance.ts
 @@ -1,5 +1,6 @@
@@ -442,7 +400,7 @@ index 15410a55e6..358cbf7632 100644
  export const requiresThread = personalThreadsDb !== undefined;
  
  export function personalThread(environmentId: string, threadId: string, path = personalThreadsDb) {
-@@ -174,6 +178,128 @@ export const eligibleSenderThread = Effect.fnUntraced(function* (input: {
+@@ -179,6 +183,128 @@ export const eligibleSenderThread = Effect.fnUntraced(function* (input: {
    return eligibleOwnerThread(sender, input.environmentId, senderParent, input.path);
  });
  
@@ -572,7 +530,7 @@ index 15410a55e6..358cbf7632 100644
  export function messageExcludesOwnerLibrary(
    thread: Pick<OrchestrationV2AppThread, "ownerSubject" | "linkOrigin">,
 diff --git a/apps/server/src/orchestration-v2/ProviderSessionManager.ts b/apps/server/src/orchestration-v2/ProviderSessionManager.ts
-index d6c94615f0..9c13404f3b 100644
+index f07a26f76a..61cf1a5c2a 100644
 --- a/apps/server/src/orchestration-v2/ProviderSessionManager.ts
 +++ b/apps/server/src/orchestration-v2/ProviderSessionManager.ts
 @@ -73,6 +73,7 @@ import * as HostProcess from "@seszat/shared/HostProcess";
@@ -643,7 +601,7 @@ index d6c94615f0..9c13404f3b 100644
        /** Serialize prepares per thread so concurrent rotations cannot revoke each other's credentials. */
        const prepareMcpSession = (
          threadId: ThreadId,
-@@ -3121,7 +3150,11 @@ export const layerWithOptions = (
+@@ -3145,7 +3174,11 @@ export const layerWithOptions = (
                  isProviderThreadLoaded({ providerSessionId, threadId, providerThreadKey }),
                ),
                Effect.flatMap((loaded) =>
@@ -657,7 +615,7 @@ index d6c94615f0..9c13404f3b 100644
                Effect.tap((providerThread) =>
                  markProviderThreadLoaded({
 diff --git a/apps/server/src/orchestration-v2/ProviderTurnStartService.ts b/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
-index ed797d1b1d..1cf0bd847c 100644
+index 5962835f3f..910a2069d7 100644
 --- a/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
 +++ b/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
 @@ -44,6 +44,7 @@ import * as FileSystem from "effect/FileSystem";
@@ -668,7 +626,7 @@ index ed797d1b1d..1cf0bd847c 100644
  import * as Predicate from "effect/Predicate";
  import * as Schema from "effect/Schema";
  import * as Semaphore from "effect/Semaphore";
-@@ -1709,6 +1710,41 @@ export const layer: Layer.Layer<
+@@ -1747,6 +1748,41 @@ export const layer: Layer.Layer<
          return;
        }
        let baseRuntimePolicy = resolvedPolicy.success;
@@ -863,7 +821,7 @@ index 7bfbbd14c4..b017965410 100644
  ];
 diff --git a/apps/server/src/provider/claudeSdk.ts b/apps/server/src/provider/claudeSdk.ts
 new file mode 100644
-index 0000000000..c2a00ba790
+index 0000000000..191e9d8811
 --- /dev/null
 +++ b/apps/server/src/provider/claudeSdk.ts
 @@ -0,0 +1,25 @@
@@ -893,10 +851,10 @@ index 0000000000..c2a00ba790
 +  return localRequire(claudeSdkPath()) as typeof import("@anthropic-ai/claude-agent-sdk");
 +}
 diff --git a/apps/server/src/ws.ts b/apps/server/src/ws.ts
-index 6217c4f5bf..e87bac4790 100644
+index 3e200ab3f1..f42a5ebc2d 100644
 --- a/apps/server/src/ws.ts
 +++ b/apps/server/src/ws.ts
-@@ -4115,7 +4115,14 @@ export const layerWsRpc = (
+@@ -4216,7 +4216,14 @@ export const layerWsRpc = (
              );
            }
            return listAgentTools({
@@ -981,11 +939,11 @@ index 268a69a629..49caebe243 100644
            );
            const sessionEnvironment = options.environmentForSession?.(request.sessionId);
 diff --git a/packages/provider-core/src/server/ProviderAdapter.ts b/packages/provider-core/src/server/ProviderAdapter.ts
-index 0801c0f882..83820020bf 100644
+index 4704f7ec6a..4292bc25bb 100644
 --- a/packages/provider-core/src/server/ProviderAdapter.ts
 +++ b/packages/provider-core/src/server/ProviderAdapter.ts
-@@ -145,6 +145,42 @@ export function runtimePolicyEnvironment(
-   );
+@@ -160,6 +160,42 @@ export function runtimePolicyEnvironment(
+   };
  }
  
 +/**

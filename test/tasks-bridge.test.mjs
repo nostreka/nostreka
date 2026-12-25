@@ -284,6 +284,7 @@ test("resolveTask maps task UIDs to active project Spaces and masks hidden Space
     spaceId: "kata-" + visibleProject.uid.toLowerCase(),
     issue: "r1sb",
     title: "Visible task",
+    stage: "ready",
   });
   assert.deepEqual(await call("resolveTask", { uid: hiddenIssue.uid }), {
     spaceId: hiddenSpaceId,

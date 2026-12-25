@@ -32,6 +32,7 @@ function sidebar(restored = new Promise(() => {})) {
   const context = { host: { environmentId: "" }, catalog, catalogPending: false, homeOffline: false, sees, tetOfflineMoveNote, hostFor: id => remotes.get(id), hostRoutes: new Set(["route"]),
     viewOrigin: "local", sync: { computerNames: {} }, updateNotifications() {}, browserStopped() {}, browserParent() {}, detachBrowserTabs() {}, locale: "en", pl: false, t: en => en,
     Services: { locale: { acceptLanguages: "en-US, en" }, obs: { addObserver() {}, notifyObservers() {} }, prefs: { deleteBranch() {} } }, PathUtils: { join() {} },
+    settingsURL: "about:preferences", isSettings: () => false, isScreen: () => false, wantsTab: () => false, hideScreen() {},
     catalogTopic: "", hostsTopic: "", statusTopic: "", guidanceRevokedTopic: "", SessionStore: { promiseAllWindowsRestored: restored,
       setCustomTabValue(tab, key, value) { tab.saved = value; }, getCustomTabValue: tab => tab.saved,
       deleteCustomTabValue(tab) { delete tab.saved; } } };
@@ -39,10 +40,10 @@ function sidebar(restored = new Promise(() => {})) {
   context.createTetBrowser = runInNewContext(chrome("Tet") + "\ncreateTetBrowser", { pl: false });
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, forget, viewFor, mark, tabSpaceId, topLevelSpaces, moveTabToSpace, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
     " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, canStopOnSettle, canClearThread, clearThread, closeSettled, showWork, refreshWork, tetView, persist, sessions," +
-    " handle, bound, page, release, threadTabDescriptor, decorateState, receive, openNotice, openWaitingThread, listen(next) { bridge = next; }," +
-    " sharedReference, sharedDestination, bindReference, canAutoOpenThread })", context);
+    " handle, bound, page, release, hostLabel, threadTabDescriptor, decorateState, receive, openNotice, openWaitingThread, listen(next) { bridge = next; }," +
+    " sharedReference, sharedDestination, bindReference, canAutoOpenThread, remoteTabsFor, publicAddress, pickInvite, newRemoteTab })", context);
   const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
-    callbacks: { ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
+    callbacks: { signedOut: () => false, ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
     loaded: true, usingConnect: false, verified: null, selectedHome: null, broker() {} };
   const { receive, connectRoutes } = runInNewContext(chrome("Host").match(/^async function connectRoutes\([\s\S]*?^function receive\([\s\S]*?^}/m)[0] +
     "\n({ receive, connectRoutes })", host);
@@ -93,6 +94,373 @@ function sidebar(restored = new Promise(() => {})) {
     projects: [...owner.projects.values()], threads: [...owner.threads.values()] });
   return { api, owner, catalog, context, key, ref, parent, child, add, layout, parentOf, toggle, restart, event, connectRoutes, node };
 }
+
+test("the sidebar opens just the named subagent page and rejects an old worker or missing route", async () => {
+  const { api, context, owner, parent, catalog, key, add } = sidebar();
+  const tabs = api.remoteTabsFor(parent.ownerDocument.defaultView);
+  const remote = { browser: "firefox", worker: "boot", peer: "computer", thread: "child", tab: "page" };
+  const page = { remote, environmentId: "host", title: "Timetable", controller: "agent" };
+  const item = { kind: "preview", tabId: "page", remoteBrowser: remote };
+  const thread = owner.threads.get("parent");
+  thread.tabs = [{ kind: "preview", tabId: "local" }, item];
+  const route = { id: "owner", service: "browser", device: "me", host: "firefox" };
+  let live = page;
+  Object.assign(context.sync, { services: [route, { ...route, device: "other" }, { ...route, pending: true }],
+    fleet: { recipient: "me" }, async browserAdmin(fleet, host, action) {
+      assert.equal(host, "firefox");
+      assert.equal(action, "catalog");
+      return [live];
+    } });
+  assert.equal(tabs.routes().length, 1);
+  assert.equal(tabs.describe(page).title, "Timetable");
+  assert.match(tabs.describe(page).detail, /Work/);
+  catalog.spaces[0].visibleToOthers = false;
+  assert.equal(tabs.describe(page).title, "Timetable");
+  // Tet can no longer say where the thread is.
+  catalog.threadSpaces[key] = null;
+  assert.equal(tabs.describe(page).locked, true);
+  assert.doesNotMatch(JSON.stringify(tabs.describe(page)), /Timetable|Work/);
+  catalog.threadSpaces[key] = "personal";
+  catalog.spaces[0].visibleToOthers = true;
+  assert.doesNotMatch(JSON.stringify(tabs.describe({ ...page, private: true })), /Timetable|Work/);
+  const opened = [];
+  const win = parent.ownerDocument.defaultView;
+  context.ensureClient = () => {};
+  win.gBrowser.addTrustedTab = () => {
+    const tab = add();
+    tab.linkedBrowser.focus = () => {};
+    opened.push(tab);
+    return tab;
+  };
+  await tabs.open(page);
+  const shown = api.viewFor(opened[0]);
+  assert.equal(shown.mode, "browser");
+  assert.equal(shown.routeId, route.id);
+  assert.equal(shown.threadTab.remoteBrowser, remote);
+  assert.equal(api.threadTabDescriptor(shown).title, "Timetable");
+  assert.equal(opened[0].label, "Timetable");
+  assert.doesNotMatch(opened[0].saved, /Timetable|Work/);
+  thread.notices = [{ tag: JSON.stringify(["page", "host", "page"]) }];
+  assert.equal(tabs.describe(page).waiting, true);
+  live = { ...page, remote: { ...remote, worker: "replacement" } };
+  await assert.rejects(tabs.open(page), /unavailable/);
+  live = page;
+  item.remoteBrowserState = "expired";
+  await tabs.open(page); // The Browser still has the page.
+  owner.ready = false;
+  await tabs.open(page);
+  assert.equal(api.threadTabDescriptor(shown).remoteBrowser, remote);
+  // With no hidden Space, an offline computer still shows the page name (matching web).
+  assert.equal(tabs.describe(page).title, "Timetable");
+  assert.equal(tabs.describe(page).locked, false);
+  assert.doesNotMatch(tabs.describe(page).detail, /Work/);
+  assert.match(tabs.describe(page).detail, /offline/);
+  // With a hidden Space, an offline subagent whose parent Space is known in Tet still shows its name,
+  // while an unknown offline thread stays masked.
+  catalog.spaces.push({ id: "secret", name: "Secret", visibleToOthers: false });
+  assert.equal(tabs.describe(page).title, "Timetable");
+  assert.equal(tabs.describe(page).locked, false);
+  const unknownOffline = { ...page, remote: { ...remote, thread: "other-subagent" } };
+  assert.equal(tabs.describe(unknownOffline).title, "Remote tab");
+  assert.equal(tabs.describe(unknownOffline).locked, true);
+  assert.doesNotMatch(JSON.stringify(tabs.describe(unknownOffline)), /Timetable|Work/);
+  // When placement is null and a hidden Space exists, the page is masked both online and offline.
+  catalog.threadSpaces[key] = null;
+  assert.equal(tabs.describe(page).title, "Remote tab");
+  assert.equal(tabs.describe(page).locked, true);
+  assert.equal(api.threadTabDescriptor(shown).title, "Remote tab");
+  // When placement is null and no hidden Space exists, the page name is shown (matching web).
+  catalog.spaces.pop();
+  assert.equal(tabs.describe(page).title, "Timetable");
+  assert.equal(tabs.describe(page).locked, false);
+  catalog.threadSpaces[key] = "personal";
+  // Reconcile updates open remote tab titles in the Tabs section, respects generation order, and masks private sign-in.
+  tabs.reconcile([{ ...page, title: "Departures", generation: 2 }]);
+  assert.equal(api.threadTabDescriptor(shown).title, "Departures");
+  assert.equal(opened[0].label, "Departures");
+  tabs.reconcile([{ ...page, title: "Bank", private: true, generation: 3 }]);
+  assert.equal(api.threadTabDescriptor(shown).title, "Private tab");
+  assert.equal(opened[0].label, "Private tab");
+  // An older-generation catalog row must not undo the private mask.
+  tabs.reconcile([{ ...page, title: "Departures", private: false, generation: 2 }]);
+  assert.equal(api.threadTabDescriptor(shown).title, "Private tab");
+  assert.equal(opened[0].label, "Private tab");
+  assert.doesNotMatch(opened[0].saved, /Departures|Bank/);
+  context.sync.services = [];
+  assert.equal(api.threadTabDescriptor(shown), undefined);
+  await assert.rejects(tabs.open(page), /unavailable/);
+  assert.equal(opened.length, 1);
+});
+
+test("new remote tabs use only the default Browser, retry once with the same ID and stay personal", async () => {
+  const { api, context, parent, add } = sidebar();
+  const win = parent.ownerDocument.defaultView;
+  context.URL = URL;
+  for (const address of ["https://localhost/", "https://127.1/", "https://10.1.1.1/", "https://[::1]/",
+    "https://site.test:8443/", "https://a@site.test", "file:///sample", "http://site.test", "javascript:void(0)"])
+    assert.equal(api.publicAddress(address), undefined);
+  const url = "https://site.test/path?example=yes";
+  const remote = { browser: "main", worker: "one", peer: "@personal", thread: "mine", tab: "p" };
+  const page = { remote, environmentId: "personal", title: "Timetable", personal: true, controller: "you", generation: 1 };
+  const routes = ["secondary", "main"].map(host => ({ id: host + "-owner", host, service: "browser", device: "me" }));
+  const refs = [];
+  Object.assign(context.sync, { services: routes, fleet: { recipient: "me", hosts: [
+    { id: "secondary", services: ["browser"], placement: "existing-only" },
+    { id: "main", services: ["browser"], placement: "open" },
+  ] }, async browserAdmin(fleet, id, action, params) {
+    assert.equal(id, "main");
+    assert.equal(action, "personal");
+    assert.equal(params.url, url);
+    refs.push(params.ref);
+    if (refs.length === 1) throw new Error("Lost reply");
+    return page;
+  } });
+  context.ensureClient = () => {};
+  context.Services.prompt = { confirm: () => refs.length === 1 };
+  win.crypto = crypto;
+  win.gBrowser.addTrustedTab = () => add();
+  await api.newRemoteTab(win, url);
+  assert.equal(refs.length, 2);
+  assert.equal(refs[0], refs[1]);
+  assert.equal(api.viewFor(win.gBrowser.selectedTab).threadTab.remoteBrowser, remote);
+  assert.doesNotMatch(win.gBrowser.selectedTab.saved, /site.test|example|Timetable/);
+  const tabs = api.remoteTabsFor(win);
+  assert.equal(tabs.describe(page).title, "Timetable");
+  const invited = { ...page, generation: 2, environmentId: "work", remote: { ...remote, peer: "agent", thread: "work" } };
+  tabs.reconcile([invited]);
+  tabs.reconcile([page]); // A catalog read begun before the invitation arrived later.
+  tabs.reconcile([{ ...page, generation: 3, remote: { ...remote, worker: "other" } }]);
+  assert.equal(api.viewFor(win.gBrowser.selectedTab).threadTab.remoteBrowser, invited.remote);
+  tabs.reconcile([{ ...page, generation: 3 }]);
+  assert.equal(api.viewFor(win.gBrowser.selectedTab).threadTab.remoteBrowser, remote);
+});
+
+test("opened remote tabs keep distinct labels in the Tabs section and address bar without saving them", async () => {
+  const { api, context, parent, add } = sidebar();
+  const win = parent.ownerDocument.defaultView;
+  const route = { id: "owner", service: "browser", device: "me", host: "firefox" };
+  const first = { remote: { browser: "firefox", worker: "boot", peer: "@personal", thread: "mine", tab: "a" },
+    environmentId: "personal", title: "Timetable", origin: "https://rail.example", personal: true, controller: "you", generation: 1 };
+  const second = { remote: { browser: "firefox", worker: "boot", peer: "@personal", thread: "mine", tab: "b" },
+    environmentId: "personal", title: "", origin: "https://billing.example/invoices", personal: true, controller: "you", generation: 1 };
+  const pages = [first, second];
+  Object.assign(context.sync, { services: [route], fleet: { recipient: "me" },
+    browserAdmin: async () => pages });
+  context.ensureClient = () => {};
+  const opened = [];
+  win.gBrowser.addTrustedTab = () => {
+    const tab = add();
+    tab.linkedBrowser.focus = () => {};
+    opened.push(tab);
+    return tab;
+  };
+  const tabs = api.remoteTabsFor(win);
+  await tabs.open(first);
+  await tabs.open(second);
+  assert.deepEqual(opened.map(tab => tab.label), ["Timetable", "billing.example"]);
+  assert.deepEqual(opened.map(tab => api.threadTabDescriptor(api.viewFor(tab)).title), ["Timetable", "billing.example"]);
+  win.gBrowser.getTabForBrowser = browser => opened.find(tab => tab.linkedBrowser === browser);
+  for (const [tab, expected] of [[opened[0], "Timetable"], [opened[1], "billing.example"]]) {
+    const view = api.viewFor(tab);
+    view.id = "view-" + expected;
+    const spec = api.page(view);
+    const uri = { spec, specIgnoringRef: spec, equals: other => other.spec === spec };
+    const principal = { originNoSuffix: "local", originAttributes: { privateBrowsingId: 0 }, equals: other => other === principal };
+    const browsingContext = { embedderElement: tab.linkedBrowser, currentWindowGlobal: { documentURI: uri, documentPrincipal: principal } };
+    browsingContext.top = browsingContext;
+    tab.linkedBrowser.ownerDocument = { defaultView: win };
+    tab.linkedBrowser.browsingContext = browsingContext;
+    assert.equal(api.hostLabel(tab.linkedBrowser, uri), expected);
+    assert.doesNotMatch(tab.saved, /Timetable|billing\.example|rail\.example/);
+    // Client state keeps generic labels so document.title never leaks into Firefox session history.
+    const state = {};
+    api.decorateState({ view }, state);
+    assert.equal(state.threadTab.title, "Remote tab");
+    assert.equal(state.host, "Personal tab");
+  }
+  // Catalog pending masks both tab label and address bar for non-personal tabs, and threadMediaRead
+  // private control updates the mask and advances generation immediately.
+  const agentPage = { remote: { browser: "firefox", worker: "boot", peer: "computer", thread: "parent", tab: "c" },
+    environmentId: "host", title: "Portal", origin: "https://portal.example", controller: "agent", generation: 1 };
+  pages.push(agentPage);
+  await tabs.open(agentPage);
+  const agentTab = opened[2];
+  const agentView = api.viewFor(agentTab);
+  agentView.id = "view-agent";
+  const agentSpec = api.page(agentView);
+  const agentUri = { spec: agentSpec, specIgnoringRef: agentSpec, equals: other => other.spec === agentSpec };
+  const agentPrincipal = { originNoSuffix: "local", originAttributes: { privateBrowsingId: 0 }, equals: other => other === agentPrincipal };
+  const agentContext = { embedderElement: agentTab.linkedBrowser, currentWindowGlobal: { documentURI: agentUri, documentPrincipal: agentPrincipal } };
+  agentContext.top = agentContext;
+  agentTab.linkedBrowser.ownerDocument = { defaultView: win };
+  agentTab.linkedBrowser.browsingContext = agentContext;
+  agentTab.linkedBrowser.currentURI = agentUri;
+  win.gBrowser.selectedTab = agentTab;
+  win.gBrowser.selectedBrowser = agentTab.linkedBrowser;
+  assert.equal(agentTab.label, "Portal");
+  assert.equal(api.hostLabel(agentTab.linkedBrowser, agentUri), "Portal");
+  const agentState = {};
+  api.decorateState({ view: agentView }, agentState);
+  assert.equal(agentState.threadTab.title, "Remote tab");
+  assert.equal(agentState.host, "Remote tab");
+  // Catalog pending masks label and address bar.
+  context.catalogPending = true;
+  api.mark(agentTab);
+  assert.equal(agentTab.label, "Remote tab");
+  assert.equal(api.hostLabel(agentTab.linkedBrowser, agentUri), "Remote tab");
+  context.catalogPending = false;
+  api.mark(agentTab);
+  assert.equal(agentTab.label, "Portal");
+  // Private control message via threadMediaRead masks immediately and advances generation.
+  context.broker = async () => ({ message: { type: "control", private: true, generation: 2 } });
+  await api.handle({ win, tab: agentTab, view: agentView }, "threadMediaRead", {}, () => true);
+  assert.equal(agentTab.label, "Private tab");
+  assert.equal(win.gURLBar.inputField.parentElement.getAttribute("nostreka-address"), "Private tab");
+  assert.equal(agentView.generation, 2);
+  // Stale generation-1 catalog row must not unmask it.
+  tabs.reconcile([agentPage]);
+  assert.equal(agentTab.label, "Private tab");
+});
+
+test("remote tab setup distinguishes locked Fleet, missing Browser, revoked access and ready routes", () => {
+  const { api, context, parent } = sidebar();
+  const tabs = api.remoteTabsFor(parent.ownerDocument.defaultView);
+  Object.assign(context.sync, { connected: false, fleet: null, services: [] });
+  assert.deepEqual([tabs.connected(), !!tabs.configured(), tabs.routes().length], [false, false, 0]);
+  // Signed in to Connect with Fleet still locked must ask to unlock Fleet rather than to add a Browser.
+  context.sync.connected = true;
+  assert.deepEqual([tabs.connected(), !!tabs.configured(), tabs.routes().length], [false, false, 0]);
+  context.sync.fleet = { recipient: "me", hosts: [{ id: "work", services: ["host"] }] };
+  assert.deepEqual([tabs.connected(), !!tabs.configured(), tabs.routes().length], [true, false, 0]);
+  context.sync.fleet = { recipient: "me", hosts: [{ id: "firefox", services: ["browser"] }] };
+  assert.deepEqual([tabs.connected(), !!tabs.configured(), tabs.routes().length], [true, true, 0]);
+  context.sync.services = [{ id: "route", service: "browser", device: "me", host: "firefox" }];
+  assert.deepEqual([tabs.connected(), !!tabs.configured(), tabs.routes().length], [true, true, 1]);
+});
+
+test("the invite picker filters unverified threads and unauthorized peers and offers a personal tab first", () => {
+  const { api, context, parent, owner, ref, catalog, key } = sidebar();
+  const win = parent.ownerDocument.defaultView;
+  owner.threadMenu = { operate: true };
+  Object.assign(context.sync, { services: [{ id: "route", device: "me", host: "computer", service: "host" }],
+    fleet: { recipient: "me", devices: { computer: {} } } });
+  let choices, pick = 0;
+  context.Services.prompt = { select(win, title, help, labels, index) {
+    choices = Array.from(labels);
+    index.value = pick;
+    return true;
+  } };
+  assert.equal(api.pickInvite(win, ref), null);
+  assert.deepEqual(choices, ["Personal · Only you", "Work · Hephaistos", "New thread · Hephaistos"]);
+  pick = 1;
+  assert.deepEqual({ ...api.pickInvite(win, ref) }, { ...ref, routeId: "route", peer: "computer" });
+  pick = 0;
+  catalog.spaces[0].visibleToOthers = false;
+  assert.equal(api.pickInvite(win).create, true);
+  assert.deepEqual(choices, ["New thread · Hephaistos", "Work · Hephaistos"]);
+  catalog.threadSpaces[key] = null;
+  assert.equal(api.pickInvite(win).create, true);
+  assert.deepEqual(choices, ["New thread · Hephaistos"]);
+  context.sync.fleet.devices.computer.household = true;
+  assert.equal(api.pickInvite(win, ref), null);
+  assert.equal(choices.length, 1);
+  context.sync.fleet.devices.computer.browserAccess = true;
+  assert.equal(api.pickInvite(win, ref), null);
+  assert.equal(choices.length, 2);
+  context.sync.services[0].pending = true;
+  assert.equal(api.pickInvite(win, ref), null);
+  assert.equal(choices.length, 1);
+});
+
+test("a standalone native view needs only the matching Browser grant and exact page, never a conversation", async t => {
+  const app = workspace({ hosts: new Map(), native: true, emit() {} });
+  t.after(() => app.dispose());
+  const remote = { browser: "browser", worker: "boot", peer: "peer", thread: "child", tab: "t" };
+  const spec = { mode: "browser", id: "view", page: { environmentId: "offline", remote }, routeId: "grant" };
+  const calls = [];
+  const record = { ...remote, environment: "offline", generation: 1, controller: "executor", private: false };
+  const service = { route: { id: "grant", device: "me", browser: {} }, channel: { path: "direct" },
+    info: { browser: "browser", worker: "boot", scope: "owner" }, client: { subscribe() { return () => {}; }, async call(body) {
+      calls.push(body);
+      if (body.op === "catalog") return { meta: { settings: {}, tabs: [record, { ...record, tab: "popup", opener: "t" }] } };
+      if (body.op === "reopen") return { meta: { record: { tab: "fresh" } } };
+      if (body.op === "close") return { meta: { closed: true } };
+      throw new Error(body.op);
+    } } };
+  app.setBrowserHost("browser", service);
+  const call = (method, params) => app.call(spec.id, method, params);
+  const state = await app.open(spec);
+  const media = { tab: state.threadTab, threadId: state.threadId };
+  assert.ok(state.inspectable && state.nativeTabs && state.directBrowser);
+  await assert.rejects(call("send", { text: "hello" }), { status: 403 });
+  await assert.rejects(call("threadMediaOpen", { ...media, tab: { ...state.threadTab, remoteBrowser: { ...remote, peer: "other" } } }), { status: 409 });
+  const session = await call("threadMediaOpen", media);
+  assert.equal((await call("threadMediaRead", session)).message.controller, "agent");
+  assert.equal((await call("threadTabOpened", { ...session, tabId: "popup" })).tab.tabId, "popup");
+  assert.deepEqual(await call("threadTabOpened", { ...session, tabId: "t" }), {});
+  app.close("view");
+  assert.ok(calls.every(call => call.op === "catalog"));
+  await app.open({ ...spec, routeId: "other" });
+  await assert.rejects(call("threadMediaOpen", media), { status: 403 });
+  await app.open(spec);
+  const live = await call("threadMediaOpen", media);
+  app.setBrowserHost("browser", null, "grant", true);
+  assert.equal((await call("threadMediaRead", live)).message.code, 4003);
+  service.info.worker = "restarted";
+  app.setBrowserHost("browser", service);
+  await assert.rejects(call("threadMediaOpen", media), { status: 410 });
+  assert.equal((await call("threadSessionReopen", media)).tab.tabId, "fresh");
+  service.info.worker = "boot";
+  await call("threadSessionClose", media);
+  assert.deepEqual(calls.at(-1), { op: "close", tab: "t", worker: "boot", generation: 1 });
+  await assert.rejects(workspace({ hosts: new Map() }).open(spec), { status: 403 });
+});
+
+test("an invite checks both routes, never starts a turn, and can be detached after the executor goes offline", async t => {
+  const created = [], changes = [];
+  const executor = { environmentId: "work", routeId: "host", ready: true, operate: true, browserOperator: "agent",
+    threads: new Map([["one", { id: "one" }], ["two", { id: "two", readOnly: true }]]),
+    client: { threads: { async create(body) { created.push(body); return body; } }, rpc() {} } };
+  const app = workspace({ hosts: new Map([["work", executor]]), native: true, emit() {} });
+  t.after(() => app.dispose());
+  const record = { browser: "browser", worker: "boot", peer: "@personal", thread: "own", tab: "page",
+    environment: "personal", generation: 1, controller: "owner", owner: "me", personal: true };
+  const info = { browser: "browser", worker: "boot", scope: "owner", personalTabs: true };
+  app.setBrowserHost("browser", { info, route: { id: "route", device: "me" }, client: { async call(body, ref) {
+    if (body.op === "catalog") return { meta: { tabs: [record] } };
+    if (body.op === "command") return { meta: { url: "https://example.test/draft" } };
+    if (body.op === "invite") {
+      changes.push({ ...body, ref });
+      Object.assign(record, body.target ?? { peer: "@personal", environment: "personal", thread: "own" });
+      record.generation++;
+    }
+    return { meta: { record } };
+  } } });
+  const route = { host: "browser", routeId: "route", ref: crypto.randomUUID() };
+  const page = await app.browserAdmin("browserPersonal", { ...route, url: "https://example.test/" });
+  assert.equal(await app.browserAdmin("browserAddress", { ...route, page }), "https://example.test/draft");
+  const target = { environmentId: "work", routeId: "host", peer: "agent", threadId: "one" };
+  const invite = (page, target) => app.browserAdmin("browserInvite", { ...route, page, target, ref: crypto.randomUUID() });
+  await assert.rejects(invite(page, { ...target, routeId: "other" }), { status: 403 });
+  await assert.rejects(invite(page, { ...target, peer: "other" }), { status: 403 });
+  await assert.rejects(invite(page, { ...target, threadId: "two" }), { status: 403 });
+  record.private = true;
+  await assert.rejects(invite(page, target), { status: 409 });
+  record.private = false;
+  const joined = await invite(page, target);
+  assert.deepEqual(changes[0].target, { peer: "agent", environment: "work", thread: "one" });
+  await assert.rejects(invite(page, null), { status: 409 });
+  executor.ready = false;
+  const detached = await invite(joined, null);
+  assert.equal(detached.remote.peer, "@personal");
+  executor.ready = true;
+  await invite(detached, { ...target, create: true, title: "New thread" });
+  assert.equal(created.length, 1);
+  assert.equal(created[0].initialMessage, undefined);
+  assert.equal(changes.at(-1).target.thread, created[0].threadId);
+  info.personalTabs = false;
+  await assert.rejects(app.browserAdmin("browserPersonal", { ...route, url: "https://example.test/" }), { status: 426 });
+});
 
 // A work-host reconnect must not cover an attached Browser page or grant its descriptor to a restored tab.
 test("native Browser page remains usable while the work host reconnects", async () => {
@@ -669,16 +1037,23 @@ test("offline SessionStore restore waits for the matching host grant and home", 
 });
 
 // Losing Tet must not reveal private titles from an online host or revive an explicitly unverified thread.
-test("private and unverified placements clear both labels and the saved placement", () => {
+test("a hidden Space keeps its titles for the owner, while an unverified placement clears labels and the saved placement", () => {
   const { context, catalog, ref, key, api, parent, child, layout } = sidebar();
   catalog.assignments = [{ ref, spaceId: "private" }];
-  catalog.spaces.push({ id: "private", visibleToOthers: false });
-  for (const id of [null, "private"]) {
+  catalog.spaces = [...catalog.spaces, { id: "private", name: "Case", visibleToOthers: false }];
+  // The home could not verify the thread, or its Space is gone.
+  for (const id of [null, "removed"]) {
+    catalog.threadSpaces[key] = "private";
+    layout();
+    assert.deepEqual([parent.label, child.label, parent.marker.textContent], ["Work", "Review", "Case"]);
+    assert.equal(JSON.parse(parent.saved).lastPlacement.spaceId, "private");
     catalog.threadSpaces[key] = id;
     layout();
     assert.deepEqual([parent.label, child.label, parent.marker], ["Finished", "Unavailable", undefined]);
     assert.equal(JSON.parse(parent.saved).lastPlacement, undefined);
   }
+  catalog.threadSpaces[key] = "private";
+  layout();
   context.catalog = null;
   api.homeRemoved(catalog);
   layout();
@@ -754,7 +1129,7 @@ test("a missing lookup masks briefly without invalidating the last verified offl
 test("Connect retries transient attachment failures without discarding the approved routes", async () => {
   const method = chrome("Sync").match(/^  async #endpoint\([\s\S]*?^  }/m)[0];
   const client = { id: "device", origin: "https://example.com", attach: async () => ({ instance: "test" }) };
-  const sync = runInNewContext("new class { #client = client; #lostAt; fleet = true; " + method.replace("#endpoint", "endpoint") + " }", { client });
+  const sync = runInNewContext("new class { #client = client; #ticket; fleet = true; " + method.replace("#endpoint", "endpoint") + " }", { client });
   let lost;
   const changes = [];
   const connect = runInNewContext("(" + connectedServices + ")", {
@@ -1434,6 +1809,24 @@ test("closeThreadTab removes only the local child", async () => {
     assert.equal(removed.pop(), tab);
   }
   assert.equal(removed.length, 0);
+});
+
+// A page in its own tab has a list of allowed actions. A button missing there fails on the desktop only, as Kept sign-ins did.
+test("every button of a page works in its own tab", async () => {
+  const read = path => readFileSync(new URL("../" + path, import.meta.url), "utf8");
+  const opened = [], win = {}, view = { threadTab: { kind: "preview" } };
+  const handle = runInNewContext("(" + read("overlay/src/zen/urlbar/Nostreka.sys.mjs").match(/^async function handle\([\s\S]*?^}/m)[0] + ")", {
+    ownerOf: () => ({}), panels: new WeakMap(), threadTabDescriptor: view => view.threadTab, broker: async () => {},
+    openSettings: (_, section) => opened.push(section),
+  });
+  const methods = new Set(Array.from(read("client/view/thread-media.jsx").matchAll(/\brequest\("(\w+)"/g), match => match[1]));
+  assert.ok(methods.has("openIntegrationSettings"));
+  for (const method of methods) {
+    // Most of them need the browser. Only a refusal by the list counts here.
+    const error = await handle({ win, view }, method, {}, () => true).then(() => null, error => error);
+    assert.notEqual(error?.message, "Read-only thread tab", method);
+  }
+  assert.deepEqual(opened, ["integrations-signins"]);
 });
 
 // A link to a child message must retain its target after the parent settles and has no visible tabs.

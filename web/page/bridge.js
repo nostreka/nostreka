@@ -4,6 +4,8 @@ let handle;
 let receive;
 
 export function bind(handler, storage) { handle = handler; guidanceDrafts = storage; }
+// The web page has neither an address nor a tab to name for each screen.
+export function place() {}
 export function call(method, params = {}) { return handle(method, params); }
 export function subscribe(observer) { receive = observer; }
 export function publish(update) { receive?.(update); }

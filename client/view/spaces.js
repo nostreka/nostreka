@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, confirm, date, dialog, el, field, icon, locale, openSpaceButton, report, request, reset, t, tool } from "./ui.js";
+import { place } from "./bridge.js";
 import { storageTitle, storageView } from "./storage.js";
 import { note, result } from "./content.js";
 import { showMemory } from "./memory.js";
@@ -13,8 +14,37 @@ function names(spaces) {
 // People choose from Spaces. A project shows inside the Space that holds it.
 export const onlySpaces = spaces => spaces.filter(s => !s.parentId);
 
-function searchable(state, space) {
-  return onlySpaces(state.spaces).filter(s => s.id !== space.id && sees(space, s));
+const others = (state, space) => onlySpaces(state.spaces).filter(s => s.id !== space.id);
+const sources = (state, space) => others(state, space).filter(s => sees(space, s));
+
+// Which other Spaces the switches reach now, both ways, folded under a line that sums it up. An edited form shows its
+// unsaved choice through show().
+function accessDetails(state, space) {
+  const summary = el("summary"), from = el("p"), to = el("p");
+  const details = el("details", "muted space-access", summary, from, to);
+  details.show = space => {
+    const used = sources(state, space), users = others(state, space).filter(s => sees(s, space));
+    const all = others(state, space).length;
+    summary.replaceChildren((!used.length ? t("Sees only itself", "Widzi tylko siebie") :
+      used.length === all ? t("Sees all other Spaces", "Widzi wszystkie inne Spaces") :
+      t("Sees ", "Widzi ") + used.length + (used.length === 1 ? " Space" : " Spaces")) + " · " +
+      (!users.length ? t("Hidden", "Niewidoczny") :
+      users.length === all ? t("Visible to all", "Widoczny dla wszystkich") :
+      t("Visible to ", "Widoczny dla ") + users.length));
+    from.replaceChildren(!space.seesOthers && !used.length ?
+      t("Agents here use only this Space, even after you add others.", "Agenci stąd korzystają tylko z tego Space, także gdy dodasz nowe.") :
+      (used.length ? t("Agents here can search, read context and change files in: ", "Agenci stąd mogą przeszukiwać, czytać kontekst i zmieniać pliki w: ") + names(used) + "." :
+        t("Agents here can’t use any other Space yet.", "Agenci stąd nie mogą jeszcze korzystać z innych Spaces.")) +
+      (space.seesOthers ? t(" This includes visible Spaces you add later.", " Dotyczy to też widocznych Spaces dodanych później.") : ""));
+    to.replaceChildren(!space.visibleToOthers && !users.length ?
+      t("Agents in other Spaces can’t search this one, read its context or change its files. This includes Spaces you add later.",
+        "Agenci z innych Spaces nie mogą przeszukiwać tego Space, czytać jego kontekstu ani zmieniać w nim plików. Dotyczy to też Spaces dodanych później.") :
+      (users.length ? t("Agents from these Spaces can search this one, read its context and change its files: ", "Agenci z tych Spaces mogą przeszukiwać ten Space, czytać jego kontekst i zmieniać w nim pliki: ") + names(users) + "." :
+        t("No other Space uses this one yet.", "Żaden inny Space jeszcze z niego nie korzysta.")) +
+      (space.visibleToOthers ? t(" This includes Spaces you add later.", " Dotyczy to też Spaces dodanych później.") : ""));
+  };
+  details.show(space);
+  return details;
 }
 
 function archive(space) {
@@ -86,21 +116,38 @@ function edit(state, space, afterCreate) {
   const fields = [name, description];
   const holder = space?.kataProject && holderChoice(state, space);
   if (holder) fields.push(el("label", "stack", "Space", holder));
-  function toggle(label, detail, checked) {
+  function toggle(id, label, detail, checked) {
     const input = Object.assign(el("input"), { type: "checkbox", role: "switch", checked, ariaLabel: label });
-    fields.push(el("label", "row", el("span", "grow", label, el("small", "", detail)), input));
+    const hint = Object.assign(el("small", "", detail), { id });
+    input.setAttribute("aria-describedby", id);
+    fields.push(el("label", "row", el("span", "grow", label, hint), input));
     return input;
   }
-  const seesOthers = toggle(t("Sees other Spaces", "Widzi inne Spaces"),
-    t("Searches here include other visible Spaces.", "Tutaj przeszukasz też inne widoczne Spaces."),
+  const seesOthers = toggle("sees-others-hint", t("Sees other Spaces", "Widzi inne Spaces"),
+    t("Agents here can search other visible Spaces, read their context and change their files. This includes Spaces you add later.",
+      "Agenci stąd mogą przeszukiwać inne widoczne Spaces, czytać ich kontekst i zmieniać w nich pliki. Dotyczy to też Spaces dodanych później."),
     space?.seesOthers ?? true);
-  const visibleToOthers = toggle(t("Visible to other Spaces", "Widoczny dla innych Spaces"),
-    t("Other Spaces can find content saved here.", "Inne Spaces mogą znaleźć zapisane tu treści."),
+  const visibleToOthers = toggle("visible-to-others-hint", t("Visible to other Spaces", "Widoczny dla innych Spaces"),
+    t("Agents in other Spaces can search this one, read its context and change its files. This includes Spaces you add later.",
+      "Agenci z innych Spaces mogą przeszukiwać ten Space, czytać jego kontekst i zmieniać w nim pliki. Dotyczy to też Spaces dodanych później."),
     space?.visibleToOthers ?? true);
-  if (holder) holder.onchange = () => { seesOthers.disabled = visibleToOthers.disabled = !!holder.value; };
+  const switches = () => ({ seesOthers: seesOthers.checked, visibleToOthers: visibleToOthers.checked });
+  const chosen = () => ({ ...space, ...switches(), ...(holder?.value && { parentId: holder.value }) });
+  const access = accessDetails(state, chosen());
+  fields.push(access);
+  seesOthers.onchange = visibleToOthers.onchange = () => access.show(chosen());
+  // A project moved into a Space follows its switches. Its own choice comes back when it stays a Space of its own.
+  let own;
+  if (holder) holder.onchange = () => {
+    if (!seesOthers.disabled) own = switches();
+    const shown = state.spaces.find(s => s.id === holder.value) ?? own;
+    seesOthers.checked = shown.seesOthers;
+    visibleToOthers.checked = shown.visibleToOthers;
+    seesOthers.disabled = visibleToOthers.disabled = !!holder.value;
+    access.show(chosen());
+  };
   confirm(space ? t("Edit Space", "Edytuj Space") : t("Create a Space", "Utwórz Space"), fields, space ? t("Save changes", "Zapisz zmiany") : t("Create", "Utwórz"), async () => {
-    const params = { name: name.value.trim(), description: description.value.trim(),
-      seesOthers: seesOthers.checked, visibleToOthers: visibleToOthers.checked };
+    const params = { name: name.value.trim(), description: description.value.trim(), ...switches() };
     if (!params.name) throw new Error(t("Enter a Space name.", "Podaj nazwę Space."));
     // A project in a Space follows its switches and refuses its own.
     if (holder?.value) await request("editSpace", { id: space.id, description: params.description, parentId: holder.value });
@@ -163,8 +210,6 @@ function settings(state, disclosures) {
   const archived = el("details", "archived-spaces");
   const spaces = onlySpaces(state.spaces);
   for (const space of spaces) {
-    const sources = searchable(state, space);
-    const readers = spaces.filter(s => s.id !== space.id && sees(s, space));
     const actions = el("div", "row wrap",
       openSpaceButton(space, () => request("openSpace", { spaceId: space.id })),
       button(t("Edit", "Edytuj"), () => edit(state, space)));
@@ -180,20 +225,11 @@ function settings(state, disclosures) {
     }
     const location = el("small");
     location.dataset.spaceLocation = space.id;
-    const others = spaces.length - 1;
-    const searches = !sources.length ? t("Searches only here", "Szuka tylko tutaj") :
-      sources.length === others ? t("Searches all other Spaces", "Szuka we wszystkich") :
-      t("Searches ", "Przeszukuje ") + sources.length + (sources.length === 1 ? " Space" : " Spaces");
-    const visible = !readers.length ? t("Hidden", "Niewidoczny") :
-      readers.length === others ? t("Visible to all", "Widoczny dla wszystkich") :
-      t("Visible to ", "Widoczny dla ") + readers.length;
-    const details = el("details", "", el("summary", "", searches + " · " + visible),
-      el("p", "", sources.length ? t("Also searches ", "Przeszukuje też ") + names(sources) : t("Searches only this Space", "Przeszukuje tylko ten Space")),
-      el("p", "", readers.length ? t("Also searchable from ", "Można też przeszukiwać z ") + names(readers) : t("Hidden from other Spaces", "Niewidoczny z innych Spaces")));
+    const details = accessDetails(state, space);
     disclosures.set(space.id, details);
     (space.archived ? archived : list).append(el("section", "item space-row",
       el("div", "row wrap", el("div", "grow",
-        el("h3", "", space.name),
+        el("h3", "", button(space.name, () => request("openSpace", { spaceId: space.id }), "accent")),
         space.description ? el("p", "truncate", space.description) : null, location), actions),
       details, projectList(state, space, true, disclosures)));
   }
@@ -498,8 +534,8 @@ function visibleSpaces(state) {
 
 function searchScope(state) {
   const space = currentSpace(state);
-  const sources = names(searchable(state, space));
-  return t("Search ", "Przeszukaj ") + space.name + (sources ? t(" and ", " i ") + sources : "") +
+  const more = names(sources(state, space));
+  return t("Search ", "Przeszukaj ") + space.name + (more ? t(" and ", " i ") + more : "") +
     t(" on connected computers.", " na połączonych komputerach.");
 }
 
@@ -586,6 +622,8 @@ export function spacesView(main, initial) {
       nav.append(b);
     }
     disclosures = section === "spaces" ? new Map() : undefined;
+    const label = sections[section][0];
+    place(["Spaces", ...(label === "Spaces" ? [] : [label])], label === "Spaces" ? label : label + " · Spaces");
     // Every change at Tet's home draws Watches again. The person may be in the middle of Tet's settings.
     const focused = tetPanel?.contains(document.activeElement) && document.activeElement;
     content.replaceChildren(sections[section][1](state));

@@ -16,6 +16,9 @@
 .mcp-servers .mcp-name code { margin: 2px 0 0; color: var(--sub); }
 .mcp-servers .mcp-problem { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .mcp-servers .mcp-problem p { flex: 1 1 260px; margin: 0; font-size: 13px; }
+.mcp-servers .mcp-message { flex: 1 0 100%; min-width: 0; font-size: 13px; }
+.mcp-servers .mcp-message pre { max-height: 260px; margin: 6px 0 0; padding: 10px 12px; overflow: auto; border-radius: 8px; background: var(--hover); font: 13px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.mcp-servers .mcp-problem > .mcp-link { font-size: 13px; font-weight: 400; }
 .mcp-servers .mcp-sign-in { flex: 1 0 100%; padding: 14px; border-radius: 8px; background: var(--hover); }
 .mcp-servers .mcp-sign-in form { margin: 0; }
 .mcp-variable { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) auto auto; align-items: center; gap: 8px; margin-top: 8px; }

@@ -60,11 +60,11 @@ reference toolchain and the specified Remote Tabs revision.
 node browser/assemble-worker.mjs BUILD.json inputs
 ```
 
-The assembler compiles `libpixels.so` from the pinned source, walks ELF
-dependencies including Python extensions, adds dynamically loaded LZ4 and
-checks the glibc baseline. It creates `inputs/worker/` only on success.
-`worker/NOTICES` records the revision, input hashes, licenses and attribution.
-Use a fresh worker directory each time.
+The assembler compiles `libpixels.so` and `libconfine.so` from the pinned
+source, walks ELF dependencies including Python extensions, adds dynamically
+loaded LZ4 and checks the glibc baseline. It creates `inputs/worker/` only on
+success. `worker/NOTICES` records the revision, input hashes, licenses and
+attribution. Use a fresh worker directory each time.
 
 ## Qualify with Mozilla Firefox
 

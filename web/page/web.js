@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
-import { freshNotices, groupOpenThreads, isWorkingMoveError, jobKey, jobRequest, moveReviewLines, noticeDefault, noticeKinds, noticeText, pageNeed, pageRequestOf, sees, spaceActivity, spaceFoldSummary, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
-import { jobPages, normalize, searchTerms, waitingRows } from "./exchange.js";
-import { button, confirm, dialog, el, icon, locale, noConfirmation, notSent, openSpaceButton, report, reset, t, tool } from "./ui.js";
+import { freshNotices, groupOpenThreads, isWorkingMoveError, jobKey, jobRequest, moveReviewLines, noticeDefault, noticeKinds, noticeText, pageNeed, pageRequestOf, sees, spaceActivity, spaceChoices, spaceFoldSummary, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
+import { jobPages, normalize, remoteAddress, searchTerms, waitingRows, waitingTabs } from "./exchange.js";
+import { button, confirm, dialog, el, field, flash, icon, locale, noBrowserAccess, noConfirmation, notice, notSent, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
 const query = new URLSearchParams(location.search);
 const callback = query.has("state") && (query.has("code") || query.has("error"));
@@ -17,6 +17,24 @@ if (callback) {
 }
 
 const get = id => document.getElementById(id);
+const remoteTabsLabel = t("Remote tabs", "Zdalne karty");
+const tabsPage = el("section");
+tabsPage.id = "remote-tabs";
+tabsPage.ariaLabel = remoteTabsLabel;
+tabsPage.tabIndex = -1;
+tabsPage.hidden = true;
+document.querySelector("main").after(tabsPage);
+// What each Browser last said, only while the list is open.
+const tabLists = new Map();
+let tabsRead = 0, tabChoice = 0, tabsSignature, tabsTimer, tabsReading = 0;
+// The page on screen here, instead of the list. `alone` means that no conversation is open behind it.
+let shownTab = null, alone = false;
+// Viewers opened here. The bridge sends their calls to Browser and not to a conversation.
+const tabViewers = new Set(), tabThread = "remote-tab";
+// A tab whose opening nobody confirmed. Asking again with the same ID returns it and never opens a second one.
+let unconfirmedTab;
+let app;
+const loadApp = () => app ??= import("./app.js").catch(error => { app = null; throw error; });
 const narrow = matchMedia("(width < 670px)");
 const threads = t("Threads", "Wątki");
 const compose = t("New thread", "Nowy wątek");
@@ -105,7 +123,9 @@ function gate(title, detail, ...controls) {
   get("gate").hidden = false;
   get("heading").textContent = title;
   get("description").textContent = detail;
-  get("actions").replaceChildren(...controls);
+  // Remote tabs work while every computer sleeps.
+  const remote = portal?.remoteTabs()?.browsers.length && button(remoteTabsLabel, showTabs, "secondary", "globe");
+  get("actions").replaceChildren(...controls, ...(remote ? [remote] : []));
 }
 
 function resetView() {
@@ -117,6 +137,7 @@ function resetView() {
   if (portal && view && drafts.has(view.draft)) publish({ type: "flushDraft" });
   view?.controller.abort();
   view = nav = current = null;
+  closeTabs();
   selectedSpaces.clear();
   selectedActions.clear();
   clearTimeout(expiryTimer);
@@ -158,9 +179,9 @@ function clear(message = "") {
   }
   key = null;
   drafts.clear();
-  const start = button("Request access", () => signIn(true), "primary");
-  gate(message || "Open this computer",
-    "Approve this browser on the computer to read threads and run agents.", start);
+  const start = button(t("Request access", "Poproś o dostęp"), () => signIn(true), "primary");
+  gate(message || t("Open this computer", "Otwórz ten komputer"),
+    t("Approve this browser on the computer to read threads and run agents.", "Zatwierdź tę przeglądarkę na komputerze, żeby czytać wątki i uruchamiać agentów."), start);
 }
 
 async function post(action, data = {}, signal, keepalive = false) {
@@ -175,7 +196,7 @@ async function post(action, data = {}, signal, keepalive = false) {
     body: JSON.stringify(data), referrerPolicy: "same-origin",
   });
   if (response.status === 401) {
-    if (credential === key) clear("Access ended");
+    if (credential === key) clear(t("Access ended", "Dostęp zakończony"));
     throw new DOMException("Access ended", "AbortError");
   }
   let result;
@@ -196,7 +217,7 @@ async function post(action, data = {}, signal, keepalive = false) {
 async function leave() {
   if (portal) return portal.leave();
   await post("logout");
-  clear("Disconnected");
+  clear(t("Disconnected", "Rozłączono"));
 }
 
 // Keep project names and the authenticated route out of the URL.
@@ -222,7 +243,7 @@ async function signIn(begin) {
       login = session.id;
       sessionStorage.setItem(slot + ".login", login);
       sessionExpires = session.expires;
-      loginTimer = setTimeout(() => clear("Access ended"), sessionExpires - Date.now());
+      loginTimer = setTimeout(() => clear(t("Access ended", "Dostęp zakończony")), sessionExpires - Date.now());
       const route = savedRoute();
       try { return await open(route); }
       catch (error) {
@@ -232,23 +253,27 @@ async function signIn(begin) {
     }
     if (get("actions").dataset.request !== session.id) {
       const command = "./nostreka-ai web approve " + session.id;
-      const copy = button("Copy", async () => {
+      const copy = button(t("Copy", "Kopiuj"), async () => {
         await navigator.clipboard.writeText(command);
-        copy.textContent = "Copied";
+        copy.textContent = t("Copied", "Skopiowano");
       }, "secondary");
-      gate("Approve this browser", "On the computer, run this command to allow threads and agent work for 24 hours.",
+      gate(t("Approve this browser", "Zatwierdź tę przeglądarkę"),
+        t("On the computer, run this command to allow threads and agent work for 24 hours.",
+          "Uruchom to polecenie na komputerze, żeby zezwolić na wątki i pracę agentów przez 24 godziny."),
         el("div", "command row", el("code", "grow", command), copy),
-        el("small", "", "Waiting for approval until " + new Date(session.expires).toLocaleTimeString([], {
+        el("small", "", t("Waiting for approval until ", "Oczekiwanie na zatwierdzenie do ") + new Date(session.expires).toLocaleTimeString(locale, {
           hour: "2-digit", minute: "2-digit",
-        }) + "."), button("Cancel", leave));
+        }) + "."), button(t("Cancel", "Anuluj"), leave));
       get("actions").dataset.request = session.id;
     }
     loginTimer = setTimeout(() => signIn(false), 2000);
   } catch (error) {
     if (error.name === "AbortError") return;
     delete get("actions").dataset.request;
-    gate("Couldn’t open this computer", error.status ? error.message : "Check the connection to your private network.",
-      button("Try again", () => signIn(false), "primary"), button("Start over", () => clear()));
+    gate(t("Couldn’t open this computer", "Nie udało się otworzyć tego komputera"),
+      error.status ? error.message : t("Check the connection to your private network.", "Sprawdź połączenie z prywatną siecią."),
+      button(t("Try again", "Spróbuj ponownie"), () => signIn(false), "primary"),
+      button(t("Start over", "Zacznij od nowa"), () => clear()));
   }
 }
 
@@ -339,7 +364,7 @@ function browse(show) {
     clearSearch();
     if (nav && current) recent();
   }
-  document.querySelector("main").inert = drawer;
+  document.querySelector("main").inert = tabsPage.inert = drawer;
   get("shortcuts").inert = drawer && narrow.matches;
   if (show) {
     compact(false);
@@ -413,12 +438,12 @@ function taskThreads(ids) {
   });
 }
 
-function chevronIcon() {
+function drawing(line) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
   const path = document.createElementNS(svg.namespaceURI, "path");
-  path.setAttribute("d", "m9 6 6 6-6 6");
+  path.setAttribute("d", line);
   svg.append(path);
   return svg;
 }
@@ -561,7 +586,7 @@ function recent() {
     }
     groups.forEach(({ space, rows }, idx) => {
       const shut = foldedSpaces.has(space.id);
-      const fold = el("button", "fold", chevronIcon());
+      const fold = el("button", "fold", drawing("m9 6 6 6-6 6"));
       fold.type = "button";
       fold.dataset.fold = space.id;
       fold.ariaExpanded = String(!shut);
@@ -600,6 +625,570 @@ function recent() {
   }
 }
 
+// A link to a remote tab carries its random ID and nothing else. Only the person's own devices can open it.
+const tabLink = () => /^#tab\/([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})$/.exec(location.hash)?.[1];
+function setHash(hash) {
+  if (location.hash !== hash) history.replaceState(history.state, "", location.pathname + location.search + hash);
+}
+const forgetTabLink = () => tabLink() && setHash(view?.route.mode === "space" ? "#space/" + view.route.spaceId : "");
+
+function showTabs() {
+  browse(false);
+  leaveTab();
+  alone = !view;
+  // A conversation that is still opening would close this page. The portal opens it again afterwards.
+  if (alone) ++generation;
+  tabsPage.hidden = false;
+  get("gate").hidden = true;
+  get("desk").hidden = false;
+  get("desk").classList.add("remote-tabs");
+  get("desk").classList.toggle("alone", alone);
+  clearInterval(tabsTimer);
+  tabsTimer = setInterval(() => { if (!document.hidden && !tabsReading) void readTabs(false); }, 10_000);
+  if (current) refreshSelection();
+  tabsPage.focus();
+  return readTabs();
+}
+
+function closeTabs() {
+  if (tabsPage.hidden) return;
+  leaveTab();
+  forgetTabLink();
+  clearInterval(tabsTimer);
+  if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+  tabsPage.hidden = true;
+  get("desk").classList.remove("remote-tabs", "alone");
+  ++tabChoice;
+  ++tabsRead;
+  tabsReading = 0;
+  tabsFilter.value = "";
+  tabLists.clear();
+  tabsSignature = undefined;
+  tabsPage.replaceChildren();
+  if (alone) {
+    alone = false;
+    if (!view) {
+      get("desk").hidden = true;
+      get("gate").hidden = false;
+      // Whoever closed it can have a conversation to open first.
+      queueMicrotask(() => { if (!view) portal.resume(); });
+    }
+  }
+  if (nav && current) refreshSelection();
+}
+
+async function listTabs(source, id, background = false) {
+  try {
+    const [tabs, { personalTabs }] = await Promise.all([source.list(id, background), source.capabilities(id, background)]);
+    return { tabs, personal: personalTabs };
+  } catch (error) {
+    return { problem: error.code === "browser-access" ? noBrowserAccess :
+      error.status === 426 ? t("Update Browser in Fleet in Nostreka on a computer.", "Zaktualizuj Browser we Flocie w Nostrece na komputerze.") :
+        t("Browser is unavailable.", "Usługa Browser jest niedostępna.") };
+  }
+}
+
+// `fresh` means that the person asked. A regular look never cancels what they just chose.
+async function readTabs(fresh = true) {
+  const source = portal?.remoteTabs();
+  if (tabsPage.hidden) return;
+  if (fresh) ++tabChoice;
+  const read = tabsReading = ++tabsRead;
+  renderTabs();
+  await Promise.all(source?.browsers.map(async ({ id }) => {
+    const list = await listTabs(source, id, !fresh);
+    if (read !== tabsRead) return;
+    tabLists.set(id, list);
+    renderTabs();
+  }) ?? []);
+  if (read !== tabsRead) return;
+  tabsReading = 0;
+  if (shownTab) return followTab(shownTab);
+  const linked = tabLink();
+  if (!linked) return;
+  for (const [id, { tabs }] of tabLists) {
+    const tab = tabs?.find(row => row.remote.tab === linked);
+    if (tab) return showTab(id, tab);
+  }
+  // A Browser that is away can still have it.
+  if (!tabLists.size || [...tabLists.values()].some(list => list.problem)) return;
+  forgetTabLink();
+  flash(tabGone);
+}
+
+const tabGone = t("This tab is no longer open.", "Ta karta nie jest już otwarta.");
+// The page itself. Inviting an agent changes the thread it belongs to and nothing else.
+const remoteTabKey = ({ remote: { browser, worker, tab } }) => JSON.stringify([browser, worker, tab]);
+const liveTab = (tabs, tab) => tabs?.find(row => remoteTabKey(row) === remoteTabKey(tab));
+
+// Browser confirms that the tab is still there before it shows. Another tab never stands in for it.
+async function openRemoteTab(id, tab) {
+  const choice = ++tabChoice, source = portal.remoteTabs(), started = generation;
+  const list = source && await listTabs(source, id);
+  if (!list || tabsPage.hidden || choice !== tabChoice || started !== generation) return;
+  tabLists.set(id, list);
+  renderTabs();
+  if (list.problem) return;
+  const live = liveTab(list.tabs, tab);
+  if (!live) return flash(tabGone);
+  const { row, reason } = source.places([live])[0], follow = waitingTabs(portal.navigation())(live);
+  // Only the thread knows what the agent asks for on this page.
+  if (follow && row && !reason) return open({ ...rowRoute(row), follow });
+  return showTab(id, live);
+}
+
+function showTab(browser, tab) {
+  leaveTab();
+  shownTab = { browser, tab, controller: new AbortController() };
+  setHash("#tab/" + tab.remote.tab);
+  renderTabs();
+  tabsPage.focus();
+  return mountTab(shownTab);
+}
+
+// Closing the view leaves the page, and whoever controls it, as they are.
+function leaveTab() {
+  const shown = shownTab;
+  if (!shown) return;
+  shownTab = null;
+  unmountTab(shown);
+  shown.controller.abort();
+}
+
+function unmountTab(shown) {
+  shown.viewer?.close();
+  shown.viewer = null;
+}
+
+async function mountTab(shown) {
+  let load;
+  try { load = await loadApp(); }
+  catch (error) { if (shownTab === shown) backToTabs(); throw error; }
+  if (shownTab !== shown || shown.viewer) return;
+  const node = el("div", "remote-view");
+  tabsPage.querySelector(".remote-view").replaceWith(node);
+  shown.viewer = load.remoteTab(node);
+  shown.viewer.show(tabProps(shown));
+}
+
+function viewerTab({ remote, title, origin }) {
+  return { kind: "preview", tabId: remote.tab, title: title || remoteTabsLabel, origin: origin || undefined, remoteBrowser: remote };
+}
+
+function tabProps(shown) {
+  const tab = viewerTab(shown.tab);
+  return { tab, state: { threadId: tabThread, platform: "web", threadTabs: [tab], directBrowser: true, browserAccess: portal.browserAccess() },
+    // The page opened another one, or a window it opened has finished.
+    open: ({ next }) => shownTab === shown && openNext(shown, next),
+    close: () => { if (shownTab === shown) backToTabs(); } };
+}
+
+async function openNext(shown, id) {
+  const list = await listTabs(portal.remoteTabs(), shown.browser);
+  if (shownTab !== shown) return;
+  tabLists.set(shown.browser, list);
+  const next = list.tabs?.find(row => row.remote.tab === id);
+  if (next) return showTab(shown.browser, next);
+  backToTabs();
+}
+
+function backToTabs() {
+  const from = shownTab && remoteTabKey(shownTab.tab);
+  leaveTab();
+  forgetTabLink();
+  renderTabs();
+  (tabsPage.querySelector(`button[data-tab="${CSS.escape(from ?? "")}"]`) ?? tabsPage).focus({ preventScroll: true });
+  void readTabs(false);
+}
+
+// Another device can invite an agent to this page or detach it. Its viewer then opens again under the new thread.
+function followTab(shown) {
+  const live = liveTab(tabLists.get(shown.browser)?.tabs, shown.tab);
+  if (!live || shown.binding) return;
+  const { peer, thread } = shown.tab.remote, moved = live.remote.peer !== peer || live.remote.thread !== thread ||
+    live.environmentId !== shown.tab.environmentId;
+  shown.tab = live;
+  renderTabs();
+  if (!moved) return;
+  unmountTab(shown);
+  return mountTab(shown);
+}
+
+// What the viewer asks for. Its own Browser connection answers, whatever happens to the computers with threads.
+async function tabCall(method, params) {
+  const source = portal?.remoteTabs(), shown = shownTab;
+  if (method === "threadMediaClose") tabViewers.delete(params.id);
+  if (!source) throw Object.assign(new Error(noBrowserAccess), { status: 403, code: "browser-access" });
+  if (method === "threadTabOpened") return { tab: { tabId: params.tabId } };
+  if (params.id) {
+    const value = await source.media(method, params);
+    // The page may only have moved to another thread.
+    if (method === "threadMediaRead" && value.message?.type === "closed" && value.message.code === 4404) void readTabs(false);
+    return value;
+  }
+  if (!shown) throw new DOMException("View changed", "AbortError");
+  const { browser, tab } = shown;
+  if (method === "threadMediaOpen") {
+    const value = await source.open(browser, tab, shown.controller.signal);
+    tabViewers.add(value.id);
+    return value;
+  }
+  if (method === "threadSessionClose") return source.end(browser, tab);
+  const again = await source.reopen(browser, tab);
+  const opened = (await source.list(browser)).find(row => row.remote.tab === again);
+  return opened ? { tab: viewerTab(opened) } : {};
+}
+
+const tabReasons = {
+  tet: t("The thread is available when Tet is online.", "Wątek będzie dostępny, gdy Tet będzie online."),
+  access: t("This device has no access to the computer with its thread.", "To urządzenie nie ma dostępu do komputera z jej wątkiem."),
+  offline: t("The computer hosting this thread is offline.", "Komputer obsługujący wątek jest offline."),
+  loading: t("Connecting to the computer with its thread…", "Łączenie z komputerem z jej wątkiem…"),
+  thread: t("Its thread isn’t available here.", "Jej wątek nie jest tu dostępny."),
+  closed: t("The thread is finished or archived.", "Wątek jest zakończony lub w archiwum."),
+};
+const tabControllers = {
+  agent: t("Agent has control", "Steruje agent"),
+  you: t("You have control", "Ty sterujesz"),
+  "another-viewer": t("Another device has control", "Steruje inne urządzenie"),
+};
+const untitled = t("Untitled", "Bez tytułu");
+
+// What the list and the header may say about a tab. One from a hidden Space keeps its name to itself.
+function tabNames({ title, origin, private: signingIn }, { own, row, space, agent, concealed }) {
+  const secret = concealed || signingIn, site = !secret && origin && new URL(origin).host;
+  const name = secret ? t("Private tab", "Prywatna karta") : title || site || untitled;
+  const thread = own ? t("Only you", "Tylko Ty") : concealed ? row && t("Private thread", "Prywatny wątek") :
+    row && [row.title || untitled, agent?.title].filter(Boolean).join(" › ");
+  return { name, secret, where: [site !== name && site, thread,
+    !concealed && portal.navigation().spaces.length > 1 && space?.name].filter(Boolean).join(" · ") };
+}
+
+function remoteTabRow(browser, tab, place, asks) {
+  const { controller, edited, idle } = tab, { name, secret, where } = tabNames(tab, place);
+  const state = [tabControllers[controller], !secret && edited && t("Unsaved changes", "Niezapisane zmiany"),
+    idle >= 60 && age(Date.now() - idle * 1000)].filter(Boolean).join(" · ");
+  const node = button(el("span", "remote-tab", el("strong", "truncate", el("bdi", "", name)), where && el("small", "truncate", where),
+    asks && el("small", "warning", t("Waiting for you", "Czeka na Ciebie")), el("small", "", state)), () => openRemoteTab(browser, tab));
+  node.dataset.tab = remoteTabKey(tab);
+  return el("li", "", node);
+}
+
+const tabsFilter = field(t("Search remote tabs", "Szukaj w zdalnych kartach"));
+tabsFilter.type = "search";
+tabsFilter.oninput = () => renderTabs();
+
+const status = text => Object.assign(el("p", "muted", text), { role: "status" });
+const link = (label, href) => Object.assign(el("a", "", label), { href, target: "_blank", rel: "noopener noreferrer" });
+const introduction = t("Open a page here and go on with the same one on another device, also while your other computers sleep. You can invite an agent to it.",
+  "Otwórz tu stronę i wróć do tej samej na innym urządzeniu, także gdy pozostałe komputery śpią. Możesz zaprosić do niej agenta.");
+
+// Connect does not say whether the person has no Browser or this device only has no access to it.
+const tabsSetup = () => el("section", "tabs-setup", el("h2", "", t("Browse on one device, go on from another", "Zacznij na jednym urządzeniu, wróć na innym")),
+  el("p", "", introduction),
+  el("p", "muted", t("Remote tabs run in your own Browser on a server. They don’t get the sign-ins of this browser. A page can close after a long break or a restart.",
+    "Zdalne karty działają w Twojej usłudze Browser na serwerze. Nie dostają logowań z tej przeglądarki. Strona może się zamknąć po dłuższej przerwie lub restarcie.")),
+  el("h3", "", t("You already have Browser", "Masz już usługę Browser")), el("p", "", noBrowserAccess),
+  portal && button(t("Open Fleet", "Otwórz Flotę"), () => fleetSettings(), "secondary"),
+  el("h3", "", t("You don’t have it yet", "Jeszcze jej nie masz")),
+  el("p", "", t("Install it on a Linux computer that stays on, then pair it in Fleet.",
+    "Zainstaluj ją na stale włączonym komputerze z Linuksem, a potem sparuj we Flocie.")),
+  portal && button(t("Add remote browser", "Dodaj zdalną przeglądarkę"), () => fleetSettings("add-browser"), "primary"),
+  link(t("Installation guide", "Instrukcja instalacji"), "https://github.com/nostreka/nostreka/blob/main/HOST.md#browse-with-an-agent"));
+
+function renderTabs() {
+  if (tabsPage.hidden) return;
+  const source = portal?.remoteTabs();
+  if (!source) return closeTabs();
+  const { browsers } = source;
+  // A withdrawn Browser takes its tabs along.
+  for (const id of tabLists.keys()) if (!browsers.some(browser => browser.id === id)) tabLists.delete(id);
+  if (!tabsPage.firstChild) tabsPage.append(el("header", "row top"), el("div", "scroll", el("div", "column")), el("div", "remote-view"));
+  tabsPage.querySelector(".scroll").hidden = !!shownTab;
+  tabsPage.querySelector(".remote-view").hidden = !shownTab;
+  if (shownTab) return renderTabHeader(source);
+  const waits = waitingTabs(portal.navigation()), words = searchTerms(tabsFilter.value);
+  const groups = browsers.map(({ id, name }) => {
+    const { tabs, problem, personal } = tabLists.get(id) ?? {}, places = tabs && source.places(tabs);
+    const rows = tabs?.map((tab, i) => ({ tab: { ...tab, idle: Math.floor(tab.idle / 60) * 60 }, place: places[i], asks: waits(tab) }))
+      .filter(({ tab, place }) => {
+        const { name, where } = tabNames(tab, place), text = normalize(name + " " + where);
+        return words.every(word => text.includes(word));
+      }).sort((a, b) => !!b.asks - !!a.asks || a.tab.idle - b.tab.idle);
+    return { id, name, problem, personal, count: tabs?.length, rows };
+  });
+  // Threads change all the time. Draw again only for what the list shows, so a click never loses its button.
+  const signature = JSON.stringify([browsers, words, portal.navigation().spaces.length, groups.map(({ rows, ...group }) =>
+    [group, rows?.map(({ tab: { generation, ...tab }, asks, place: { own, row, space, agent, concealed } }) =>
+      [tab, asks, own, !!row, row?.title, space?.name, agent?.title, concealed])])]);
+  if (signature === tabsSignature) return;
+  tabsSignature = signature;
+  const focused = tabsPage.contains(document.activeElement) && (document.activeElement.dataset.tab || document.activeElement === tabsFilter);
+  const { scrollTop } = tabsPage.querySelector(".scroll");
+  const count = groups.reduce((sum, group) => sum + (group.count ?? 0), 0);
+  // Every Browser that answered is from before a person could open a tab.
+  const outdated = groups.some(({ personal }) => personal === false) && !groups.some(({ personal }) => personal);
+  const opener = Object.assign(button(t("New remote tab", "Nowa zdalna karta"), () => newRemoteTab(), "primary", "add"), { disabled: outdated });
+  opener.dataset.tab = "new";
+  const content = !browsers.length ? [tabsSetup()] : [
+    el("div", "row wrap tabs-tools", count > 0 && el("label", "grow", tabsFilter), opener),
+    outdated && el("p", "muted", t("To open your own tabs, update Browser in Fleet in Nostreka on a computer.",
+      "Żeby otwierać własne karty, zaktualizuj Browser we Flocie w Nostrece na komputerze.")),
+    ...groups.every(group => group.count === 0) ? [status(t("No remote tabs are open.", "Nie ma otwartych zdalnych kart.")), el("p", "muted", introduction)] :
+      groups.map(({ id, name, problem, count, rows }) => el("section", "", browsers.length > 1 && el("h2", "", name),
+        problem ? el("div", "row wrap", status(problem), button(t("Try again", "Spróbuj ponownie"), readTabs, "secondary")) :
+          !rows ? status(t("Loading…", "Wczytywanie…")) : !count ? status(t("No open tabs.", "Brak otwartych kart.")) :
+            !rows.length ? status(t("No matching tabs.", "Brak pasujących kart.")) :
+              el("ul", "", ...rows.map(({ tab, place, asks }) => remoteTabRow(id, tab, place, asks)))))];
+  tabsPage.querySelector("header").replaceChildren(el("h1", "grow", remoteTabsLabel, count > 0 && el("small", "muted", " " + count)),
+    tool(t("Refresh", "Odśwież"), "refresh", readTabs), tool(t("Close", "Zamknij"), "close", closeTabs));
+  tabsPage.querySelector(".column").replaceChildren(...content.filter(Boolean));
+  tabsPage.querySelector(".scroll").scrollTop = scrollTop;
+  if (focused === true) tabsFilter.focus({ preventScroll: true });
+  else if (focused) (tabsPage.querySelector(`button[data-tab="${CSS.escape(focused)}"]`) ?? tabsPage).focus({ preventScroll: true });
+}
+
+function renderTabHeader(source) {
+  const { tab, binding } = shownTab, [place] = source.places([tab]), { name, where } = tabNames(tab, place);
+  const { row, reason, own } = place;
+  const signature = JSON.stringify(["tab", remoteTabKey(tab), name, where, reason, own, tab.personal, binding, !!document.fullscreenElement]);
+  if (signature === tabsSignature) return;
+  tabsSignature = signature;
+  const focused = tabsPage.contains(document.activeElement) && document.activeElement.dataset.tab;
+  const named = (node, label, id, line) => {
+    node.title = node.ariaLabel = label;
+    node.dataset.tab = id;
+    if (line) node.replaceChildren(drawing(line));
+    return node;
+  };
+  const wide = (label, action, symbol, id) => named(button(el("span", "", label), action, "secondary", symbol), label, id);
+  const full = document.fullscreenElement ? t("Exit full screen", "Zamknij pełny ekran") : t("Full screen", "Pełny ekran");
+  tabsPage.querySelector("header").replaceChildren(...[
+    named(tool("", "back", backToTabs), t("All remote tabs", "Wszystkie zdalne karty"), "back"),
+    el("div", "grow tab-name", el("h1", "truncate", el("bdi", "", name)), el("small", "truncate", reason ? tabReasons[reason] : where)),
+    row && !reason && wide(t("Open with thread", "Otwórz z wątkiem"), () => open(rowRoute(row), { showTab: tab.remote }), "split", "thread"),
+    tab.personal && Object.assign(own ? wide(t("Invite agent", "Zaproś agenta"), inviteAgent, "add", "invite") :
+      wide(t("Detach agent", "Odłącz agenta"), detachAgent, "close", "invite"), { disabled: !!binding }),
+    named(tool("", "attach", copyTabLink), t("Copy link for your devices", "Kopiuj link dla swoich urządzeń"), "link",
+      "M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"),
+    document.fullscreenEnabled && named(tool("", "open", () => document.fullscreenElement ? document.exitFullscreen() :
+      document.documentElement.requestFullscreen()), full, "full",
+      document.fullscreenElement ? "M9 3v6H3M15 3v6h6M9 21v-6H3M15 21v-6h6" : "M3 9V3h6M21 9V3h-6M3 15v6h6M21 15v6h-6"),
+    named(tool("", "close", closeTabs), t("Close", "Zamknij"), "close"),
+  ].filter(Boolean));
+  if (focused) (tabsPage.querySelector(`header button[data-tab="${CSS.escape(focused)}"]`) ?? tabsPage).focus({ preventScroll: true });
+}
+
+async function copyTabLink() {
+  await navigator.clipboard.writeText(location.origin + location.pathname + "#tab/" + shownTab.tab.remote.tab);
+  flash(t("Link copied. It opens only on your devices.", "Skopiowano link. Otworzysz go tylko na swoich urządzeniach."));
+}
+
+// The page and everything typed in it stay as they are. Only the thread that may see it changes, so its viewer has to
+// open again. Browser refuses when the page or its controller changed since the list was read.
+async function bindTab(browser, tab, target) {
+  const source = portal.remoteTabs(), live = liveTab(await source.list(browser), tab);
+  if (!live) throw Object.assign(new Error(tabGone), { status: 410 });
+  const there = ({ remote, environmentId }) => target ? remote.peer === target.peer && remote.thread === target.thread &&
+    environmentId === target.environment : remote.peer === "@personal";
+  if (there(live)) return live;
+  if (target && live.private) throw new Error(t("End private sign-in first.", "Najpierw zakończ prywatne logowanie."));
+  try { return await source.invite(browser, live, target, crypto.randomUUID()); }
+  catch {
+    // The reply can get lost after the change.
+    const after = liveTab(await source.list(browser), tab);
+    if (after && there(after)) return after;
+    throw new Error(target ? t("The agent couldn’t join this page. Take control of it and try again.", "Nie udało się zaprosić agenta. Przejmij sterowanie stroną i spróbuj ponownie.") :
+      t("The agent is still attached. Take control of the page and try again.", "Agent jest nadal podłączony. Przejmij sterowanie stroną i spróbuj ponownie."));
+  }
+}
+
+async function bindShown(shown, target) {
+  if (shownTab !== shown || shown.binding) throw new DOMException("View changed", "AbortError");
+  shown.binding = true;
+  // Otherwise the old viewer would call the page expired.
+  unmountTab(shown);
+  renderTabs();
+  try { shown.tab = await bindTab(shown.browser, shown.tab, target); }
+  finally {
+    shown.binding = false;
+    if (shownTab === shown) {
+      renderTabs();
+      void mountTab(shown).catch(report);
+    }
+  }
+  void readTabs(false);
+}
+
+async function detachAgent() {
+  await bindShown(shownTab, null);
+  flash(t("Only you can see this page now.", "Teraz tylko Ty widzisz tę stronę."));
+}
+
+function inviteAgent() {
+  const shown = shownTab, rows = portal.remoteTabs().threads(), { spaces, environments } = portal.navigation();
+  const here = row => !!current && row.threadId === (current.parentThreadId || current.threadId) && row.environmentId === current.environmentId;
+  rows.sort((a, b) => here(b) - here(a) || (Date.parse(b.date) || 0) - (Date.parse(a.date) || 0));
+  const list = el("div", "choices"), search = field(t("Search threads", "Szukaj wątków"));
+  search.type = "search";
+  function show() {
+    const words = searchTerms(search.value);
+    const found = rows.filter(({ title, space }) => words.every(word => normalize(title + " " + (space?.name ?? "")).includes(word)));
+    list.replaceChildren(...found.slice(0, 40).map(({ environmentId, threadId, title, space, computer }) => {
+      const where = [spaces.length > 1 && space?.name, environments.length > 1 && computer].filter(Boolean).join(" · ");
+      return button(el("span", "remote-tab", el("strong", "truncate", title), where && el("small", "truncate", where)), async () => {
+        await bindShown(shown, portal.remoteTabs().threadTarget(environmentId, threadId));
+        box.close();
+        flash(t("The thread can see this page. Hand it over when the agent should use it.",
+          "Wątek widzi tę stronę. Oddaj ją, gdy agent ma jej użyć."));
+      }, "choice");
+    }));
+    if (!found.length) list.append(el("p", "muted", rows.length ? t("No matching threads.", "Brak pasujących wątków.") :
+      t("No thread is available now.", "Żaden wątek nie jest teraz dostępny.")));
+  }
+  search.oninput = show;
+  show();
+  const box = dialog(t("Invite agent", "Zaproś agenta"),
+    el("p", "", t("Agents in the thread will see this page, with your sign-in on it. They can use it after you hand it over. They don’t get your other tabs.",
+      "Agenci z wątku zobaczą tę stronę razem z Twoim logowaniem na niej. Użyją jej, gdy oddasz im sterowanie. Nie dostaną Twoich innych kart.")),
+    el("p", "muted", t("Nothing starts until you write in the thread.", "Nic się nie zacznie, dopóki nie napiszesz w wątku.")),
+    environments.some(host => host.ready) && button(compose, () => {
+      box.close();
+      nav ??= portal.navigation();
+      const { browser, tab } = shown;
+      return newConversation(undefined, environmentId => open({ environmentId }, { invite: { browser, tab } }));
+    }, "secondary", "add"), rows.length > 0 && search, list);
+  box.classList.add("invite");
+  if (rows.length) search.focus();
+}
+
+// A new thread has no ID before its first message. The page joins right after that.
+function joinInvited(active, { threadId, environmentId } = {}) {
+  const { invite } = active;
+  if (!invite || !threadId) return;
+  active.invite = null;
+  Promise.try(() => bindTab(invite.browser, invite.tab, portal.remoteTabs().threadTarget(environmentId ?? active.route.environmentId, threadId)))
+    .then(() => flash(t("The remote tab joined this thread.", "Zdalna karta dołączyła do tego wątku.")),
+      () => notice(t("The remote tab didn’t join the thread. Invite the agent from the tab.", "Zdalna karta nie dołączyła do wątku. Zaproś agenta z poziomu karty."),
+        button(remoteTabsLabel, () => { notice(); return showTabs(); }, "accent")));
+}
+
+async function openPersonal(url) {
+  const source = portal.remoteTabs(), browser = source?.browsers.find(row => row.opens);
+  if (!browser) throw new Error(source?.browsers.length ? t("Choose a default Browser in Fleet in Nostreka on a computer.",
+    "Wybierz domyślną usługę Browser we Flocie w Nostrece na komputerze.") : noBrowserAccess);
+  if (unconfirmedTab?.url !== url || unconfirmedTab.browser !== browser.id) unconfirmedTab = { url, browser: browser.id, ref: crypto.randomUUID() };
+  try {
+    const tab = await source.personal(browser.id, url, unconfirmedTab.ref);
+    unconfirmedTab = null;
+    return { browser: browser.id, tab };
+  } catch (error) {
+    if (error.status) unconfirmedTab = null;
+    throw new Error(error.code === "browser-access" ? noBrowserAccess : error.status === 426 ?
+      t("Update Browser in Fleet in Nostreka on a computer to open your own tabs.", "Żeby otwierać własne karty, zaktualizuj Browser we Flocie w Nostrece na komputerze.") :
+      error.status === 503 ? t("Browser is unavailable. Try again.", "Usługa Browser jest niedostępna. Spróbuj ponownie.") :
+        error.status ? t("Browser didn’t open this page. Try again in a moment.", "Browser nie otworzył tej strony. Spróbuj ponownie za chwilę.") :
+          t("Couldn’t confirm that the page opened. Try again. It won’t open twice.", "Nie udało się potwierdzić otwarcia strony. Spróbuj ponownie. Nie otworzy się dwa razy."));
+  }
+}
+
+function presentTab({ browser, tab }) {
+  // Access can have ended since Browser answered.
+  if (!portal.remoteTabs()?.browsers.some(({ id }) => id === browser)) return;
+  if (tabsPage.hidden) void showTabs();
+  return showTab(browser, tab);
+}
+
+function newRemoteTab() {
+  const label = t("Web address", "Adres strony"), address = field("https://");
+  address.ariaLabel = label;
+  address.inputMode = "url";
+  address.autocapitalize = "none";
+  address.spellcheck = false;
+  const box = confirm(t("New remote tab", "Nowa zdalna karta"), [address,
+    el("p", "muted", t("Only you see it and control it. You can invite an agent later.", "Tylko Ty ją widzisz i nią sterujesz. Agenta możesz zaprosić później."))],
+  t("Open", "Otwórz"), async () => {
+    const url = remoteAddress(address.value);
+    if (!url) {
+      address.focus();
+      throw new Error(t("Enter a public address that starts with https.", "Wpisz publiczny adres zaczynający się od https."));
+    }
+    const made = await openPersonal(url);
+    // The page is open. A viewer that fails to load says so by itself, and asking again would open a second page.
+    void presentTab(made)?.catch(report);
+  });
+  address.onkeydown = event => { if (event.key === "Enter" && !event.isComposing) box.querySelector(".primary").click(); };
+}
+
+// The link stays where it is. Only its address goes to Browser, without this browser's cookies.
+async function openRemotely(url, thread) {
+  const from = view?.draft;
+  notice(t("Opening the remote tab…", "Otwieranie zdalnej karty…"));
+  let made;
+  try { made = await openPersonal(url); }
+  catch (error) { notice(); throw error; }
+  let problem;
+  if (thread) {
+    try { made.tab = await bindTab(made.browser, made.tab, portal.remoteTabs().threadTarget(thread.environmentId, thread.threadId)); }
+    catch (error) { problem = error; }
+  }
+  notice();
+  // The person went on to another conversation. The tab waits on the list.
+  if (view?.draft !== from) return;
+  void presentTab(made)?.catch(report);
+  if (problem) report(problem);
+}
+
+// A menu by `anchor`, where there is room, or at the pointer. An item is [label, symbol, action, note].
+function openMenu(anchor, items, { clientX, clientY } = {}, className = "") {
+  document.querySelector(".link-menu")?.remove();
+  const menu = el("div", "link-menu " + className, ...items.filter(Boolean).map(([label, symbol, action, note]) => {
+    const node = button(label, () => { menu.hidePopover(); return action(); }, "", symbol);
+    node.role = "menuitem";
+    if (note) node.append(el("small", "", note));
+    return node;
+  }));
+  menu.role = "menu";
+  menu.popover = "auto";
+  menu.addEventListener("toggle", event => { if (event.newState === "closed") menu.remove(); });
+  menu.onkeydown = event => {
+    if (!["ArrowDown", "ArrowUp"].includes(event.key)) return;
+    event.preventDefault();
+    const nodes = [...menu.children];
+    nodes.at((nodes.indexOf(document.activeElement) + (event.key === "ArrowDown" ? 1 : -1)) % nodes.length).focus();
+  };
+  document.body.append(menu);
+  menu.showPopover();
+  // The keyboard opens it without a pointer.
+  const { left, top, bottom } = anchor.getBoundingClientRect(), pointer = clientX || clientY;
+  const below = bottom + menu.offsetHeight + 8 <= innerHeight ? bottom : top - menu.offsetHeight;
+  menu.style.left = Math.max(8, Math.min(pointer ? clientX : left, innerWidth - menu.offsetWidth - 8)) + "px";
+  menu.style.top = Math.max(8, Math.min(pointer ? clientY : below, innerHeight - menu.offsetHeight - 8)) + "px";
+  menu.firstChild.focus();
+}
+
+function spacesMenu(anchor) {
+  openMenu(anchor, [
+    ...spaceChoices(nav.spaces, nav.waiting).map(({ id, name, waiting: count }) =>
+      [name, "", () => open({ mode: "space", spaceId: id }), count && t(count + " waiting", "czeka " + count)]),
+    [t("Manage Spaces", "Zarządzaj Spaces"), "", () => open({ mode: "spaces", section: "spaces" })],
+  ], undefined, "spaces-menu");
+}
+
+function linkMenu(link, url, event) {
+  const { mode, threadId, parentThreadId, environmentId } = current;
+  const thread = mode === "thread" && threadId && !current.readOnly && !current.archived && { environmentId, threadId: parentThreadId || threadId };
+  openMenu(link, [
+    [t("Open in a new tab", "Otwórz w nowej karcie"), "open", () => window.open(url, "_blank", "noopener,noreferrer")],
+    [t("Open in a remote tab", "Otwórz w zdalnej karcie"), "globe", () => openRemotely(url)],
+    thread && [t("Open remotely with this thread", "Otwórz zdalnie z tym wątkiem"), "threads", () => openRemotely(url, thread)],
+    [t("Copy address", "Kopiuj adres"), "file", async () => {
+      await navigator.clipboard.writeText(url);
+      flash(t("Copied", "Skopiowano"));
+    }],
+  ], event);
+}
+
 function rowRoute({ environmentId, threadId, originRef, spaceId }) {
   return threadId ? { environmentId, threadId, archive: originRef, spaceId } : { environmentId, originRef, spaceId };
 }
@@ -620,13 +1209,12 @@ function appendThreads(list, rows, { grouped = false, inlineSpace = false, space
       const { environmentId, threadId, originRef, spaceId } = row;
       const space = spaceOfRow ? spaceOfRow.get(row) ?? row.space : row.space;
       if (row.action) {
-        const link = button(row.title || t("Open thread", "Otwórz wątek"), () =>
+        const link = button("", () =>
           open(row.tet ? { mode: "tet", focusId: "integration/" + row.action.id } :
             { environmentId, threadId, spaceId, parentThreadId: row.parentThreadId }), "accent");
-        if (!environmentId && !row.tet) {
-          link.disabled = true;
-          link.textContent = t("Thread unavailable", "Wątek niedostępny");
-        }
+        link.disabled = !environmentId && !row.tet;
+        link.append(el("span", "truncate grow", link.disabled ? t("Thread unavailable", "Wątek niedostępny") :
+          row.title || t("Open thread", "Otwórz wątek"), space && el("small", "truncate", space.name)));
         list.append(waitingAction(row.action, link, el, t, async params => {
           const { value } = await post("call", { id: view.id, method: "resolveIntegrationAction", params }, view.controller.signal);
           return value;
@@ -647,18 +1235,6 @@ function appendThreads(list, rows, { grouped = false, inlineSpace = false, space
         row.outcome === "failed" ? t("Failed", "Nieudane") :
         row.outcome === "limit" ? t("Limit reached", "Limit osiągnięty") :
         row.background ? t("In the background", "W tle") : t("Finished", "Zakończone");
-      if (space?.visibleToOthers === false) {
-        b.append(el("span", "truncate", status));
-        b.title = row.integration ? t("Open integrations", "Otwórz integracje") : t("Open private thread", "Otwórz prywatny wątek");
-        const line = el("div", "row private-thread", b);
-        const target = threadId || row.liveThreadId;
-        if ((row.stoppable ?? row.running) && target && host?.ready && !space.archived) {
-          line.append(button(t("Stop", "Zatrzymaj"), () => post("call", { id: view.id, method: "stopListedThread",
-            params: { environmentId, threadId: target, spaceId } }, view.controller.signal)));
-        }
-        list.append(line);
-        continue;
-      }
       const title = el("span", "truncate grow", row.title || t("Untitled", "Bez tytułu"));
       b.title = title.textContent + (space ? " · " + space.name : "") + (row.date ? " · " + new Date(row.timestamp).toLocaleString(locale) : "");
       const source = row.tet && space ? "Tet" : row.issue ? "Kata" : row.integration ? t("Sign in required", "Wymagane logowanie") : originRef?.source === "backup" ? "Nostreka" : originRef ? "ChatGPT" : nav.environments.length > 1 && host?.name;
@@ -680,7 +1256,7 @@ function appendThreads(list, rows, { grouped = false, inlineSpace = false, space
       else if (row.outcome) b.append(el("span", "outcome " + row.outcome, icon(row.outcome)));
       else if (row.background) b.append(el("span", "clock", icon("background"), row.unread && el("span", "dot")));
       else if (row.date && !inlineSpace) b.append(el("time", "", age(row.timestamp)));
-      if (inlineSpace && space && space.visibleToOthers !== false) b.append(el("span", "space-name", space.name));
+      if (inlineSpace && space) b.append(el("span", "space-name", space.name));
       const info = [(row.waiting || row.running || row.background || row.outcome) && status,
         row.background && space?.open && row.backgroundDescription,
         row.background && !!row.lastRunEnded && t("Last run ended ", "Ostatni przebieg zakończony ") +
@@ -778,15 +1354,13 @@ function showSearch(query) {
   const shown = new Set();
   const untitled = t("Untitled", "Bez tytułu");
   const terms = searchTerms(query);
-  const seesOthers = nav.spaces.find(s => s.id === spaceId)?.seesOthers !== false;
   for (const row of nav.threads) {
     const key = resultKey(row.originRef || row);
     if (rows.has(key)) continue;
     rows.set(key, row);
     const live = row.liveThreadId || (row.originRef && row.threadId);
     if (live) rows.set(resultKey({ environmentId: row.environmentId, threadId: live }), row);
-    if (included(row) && (row.spaceId === spaceId || seesOthers) &&
-        row.space?.visibleToOthers !== false && terms.every(term => row.searchTitle.includes(term))) {
+    if (included(row) && terms.every(term => row.searchTitle.includes(term))) {
       titles.push(row);
       shown.add(row);
     }
@@ -836,7 +1410,7 @@ function showSearch(query) {
   // A repeat with `wait` also reaches computers that were asleep, and replaces the first results.
   async function messages(wait = false) {
     try {
-      const { value } = await post("search", { id, spaceId, query, wait }, signal);
+      const { value } = await post("search", { id, query, wait }, signal);
       if (signal.aborted) return;
       const seen = new Set();
       found.replaceChildren();
@@ -844,10 +1418,10 @@ function showSearch(query) {
         const key = resultKey(hit.ref);
         if (seen.has(key)) continue;
         const row = rows.get(resultKey({ ...hit.ref, messageId: undefined }));
-        if ((!row && !hit.contact) || row?.space?.visibleToOthers === false || !included(row ?? { spaceId })) continue;
+        if ((!row && !hit.contact) || !included(row ?? { spaceId })) continue;
         seen.add(key);
         shown.add(row);
-        const b = result(hit.ref, hit.title, () => resolve(hit), row, hit.contact);
+        const b = result(hit.ref, hit.title, () => resolve(hit, row), row, hit.contact);
         b.append(excerpt(hit.text, query));
         found.append(b);
       }
@@ -874,26 +1448,29 @@ function showSearch(query) {
     try {
       await pause(500);
       if (signal.aborted) return;
-      const { value } = await post("search", { id, spaceId, query, similar: true }, signal);
+      const { value } = await post("search", { id, query, similar: true }, signal);
       await first;
       if (signal.aborted) return;
       const group = el("div", "", el("h3", "", t("Similar in meaning", "Podobne tematycznie")));
       for (const ref of value.refs ?? []) {
         const row = rows.get(resultKey({ ...ref, messageId: undefined }));
-        if (!row || row.hiddenHelper || shown.has(row) || row.space?.visibleToOthers === false || !included(row)) continue;
+        if (!row || row.hiddenHelper || shown.has(row) || !included(row)) continue;
         shown.add(row);
-        group.append(result(ref, row.title || untitled, () => resolve({ ref }), row));
+        group.append(result(ref, row.title || untitled, () => resolve({ ref }, row), row));
         if (group.childElementCount > 5) break;
       }
       if (group.childElementCount > 1) list.append(group);
     } catch { /* Tet is offline, older or still indexing. */ }
   }
   let selected;
-  async function resolve(hit) {
+  // A message opens from its own Space. The one of the open conversation may not see it.
+  async function resolve(hit, row) {
     selected = hit;
     const choice = generation;
     try {
-      const { value } = await post("resolve", { id, ref: hit.ref, spaceId, contact: !!hit.contact }, signal);
+      const { value } = await post("resolve", { id, ref: hit.ref,
+        spaceId: hit.ref?.source === "tet" ? "personal" : !hit.contact && row?.spaceId || spaceId,
+        contact: !!hit.contact }, signal);
       if (!signal.aborted && selected === hit && choice === generation) return openReference(value, signal);
     } catch {
       if (!signal.aborted && selected === hit && choice === generation) {
@@ -905,8 +1482,8 @@ function showSearch(query) {
 
 function executorHelp() {
   if (!portal) return t("No computer is available.", "Żaden komputer nie jest dostępny.");
-  return t("To open agent threads, choose Account → " + portal.lockLabel() + ". Sign in and unlock Fleet again to reach newly added computers.",
-    "Aby otworzyć wątki agentów, wybierz Konto → " + portal.lockLabel() + ". Zaloguj się i odblokuj Fleet ponownie, żeby uzyskać dostęp do nowych komputerów.");
+  return t("To reach a newly added computer, open Account → Fleet and unlock it.",
+    "Żeby uzyskać dostęp do nowo dodanego komputera, otwórz Konto → Flota i ją odblokuj.");
 }
 
 // The portal's own storage is private to this document. Its choice of computer has to survive a reload.
@@ -1137,7 +1714,7 @@ function announce(data) {
   }
   const choices = noticeChoices();
   for (const { id, kind, route } of freshNotices(rows, seenNotices, pageOpened)) {
-    if (document.hasFocus() && (route.mode ? current.mode === "tet" :
+    if (document.hasFocus() && tabsPage.hidden && (route.mode ? current.mode === "tet" :
         current.threadId === route.threadId && current.environmentId === route.environmentId)) {
       noticeTabs.postMessage(id);
       continue;
@@ -1167,6 +1744,7 @@ function showNotice({ id, kind, tag, title, body, route }, silent = false) {
       resetView();
       portal.lead(route);
     });
+    if (alone) closeTabs();
     // A Space in the address would win over it.
     if (location.hash.startsWith("#space/")) history.replaceState(null, "", location.pathname + location.search);
     // Nothing is open yet. It comes first after signing in or connecting.
@@ -1250,7 +1828,7 @@ function renderNav(data) {
 
 function connectionStatus() {
   const unavailable = nav.environments.filter(host => !host.ready).map(host => host.name);
-  get("account").querySelector("small").textContent = view.disconnected || view.reopening ? t("Reconnecting…", "Ponowne łączenie…") :
+  get("account").querySelector("small").textContent = view.disconnected || view.reopening || portal?.interrupted() ? t("Reconnecting…", "Ponowne łączenie…") :
     unavailable.length ? unavailable.join(", ") + " offline" : "";
 }
 
@@ -1265,10 +1843,12 @@ function expressTet() {
 
 function refreshSelection() {
   recent();
+  renderTabs();
   expressTet();
   const working = nav.threads.filter(t => t.running && !t.waiting).length;
   const actions = get("shortcuts");
-  const shortcuts = JSON.stringify([current.mode, nav.home, nav.unread, working]);
+  const remote = !!portal?.remoteTabs(), mode = tabsPage.hidden && current.mode;
+  const shortcuts = JSON.stringify([current.mode, mode, remote, nav.home, nav.unread, working]);
   if (shortcutSignature === shortcuts && actions.childElementCount) return;
   shortcutSignature = shortcuts;
   actions.replaceChildren();
@@ -1277,10 +1857,11 @@ function refreshSelection() {
     contact.title = "Tet";
     contact.prepend(tetFace);
     if (nav.unread) contact.append(el("span", "badge", nav.unread));
-    if (current.mode === "tet") contact.ariaCurrent = "page";
+    if (mode === "tet") contact.ariaCurrent = "page";
     actions.append(contact);
   }
   const list = button(threads, () => {
+    if (!narrow.matches && !tabsPage.hidden && current.mode === "thread") return closeTabs();
     if (!narrow.matches && current.mode === "tet" && lastThread && nav.threads.some(row =>
       row.environmentId === lastThread.environmentId && row.threadId === lastThread.threadId)) {
       return open({ ...lastThread });
@@ -1289,12 +1870,19 @@ function refreshSelection() {
   }, "", "terminal");
   list.title = threads;
   if (working) list.append(el("span", "badge", working));
-  if (current.mode === "thread") list.ariaCurrent = "page";
+  if (mode === "thread") list.ariaCurrent = "page";
   actions.append(list);
+  if (remote) {
+    const tabs = button(remoteTabsLabel, showTabs, "", "globe");
+    tabs.title = remoteTabsLabel;
+    if (!tabsPage.hidden) tabs.ariaCurrent = "page";
+    actions.append(tabs);
+  }
   if (nav.home) {
-    const library = button("Spaces", () => open({ mode: "spaces", section: "spaces" }), "", "spaces");
+    const library = button("Spaces", () => spacesMenu(library), "", "spaces");
     library.title = "Spaces";
-    if (current.mode === "spaces" || current.mode === "space") library.ariaCurrent = "page";
+    library.ariaHasPopup = "menu";
+    if (mode === "spaces" || mode === "space") library.ariaCurrent = "page";
     actions.append(library);
   }
 }
@@ -1316,6 +1904,7 @@ function rememberThread({ threadId, environmentId }) {
   const content = draft();
   clearDraft(view.draft);
   Object.assign(view.route, { threadId, environmentId });
+  joinInvited(view, view.route);
   sessionStorage.setItem(slot + ".route", JSON.stringify(view.route));
   view.draft = draftKey(view.route);
   view.runtimeMode = undefined;
@@ -1406,7 +1995,9 @@ async function submit(active, method, params, call) {
       ...(active.repeats && { repeat: previous?.checkpoint }), ...(continuing(active) && { bytes: params.files.reduce((sum, { file }) => sum + file.size, 0) }) });
     if (checkpoint.operationId !== operationId || !opening.hidden) throw new DOMException("View changed", "AbortError");
     prepared = true;
-    saveSend(active, { ...active.pending, operationId, checkpoint });
+    // A task handed over from the page of a Space leaves the text in its field alone, also when its reply is lost.
+    const apart = active.route.mode === "space" && method === "send" && draft(active.draft).text?.trim() !== params.text;
+    saveSend(active, { ...active.pending, operationId, checkpoint, ...(apart && { edited: true }) });
     const sent = await call(method, params, operationId);
     saveSend(active, null);
     return sent;
@@ -1513,7 +2104,7 @@ function guidanceChanged() {
 function manageGuidance(active, grant) {
   const state = current;
   const access = state.guidanceAccess;
-  if (!portal || !access || grant !== access.grant) throw new Error(t("Access changed.", "Dostęp się zmienił."));
+  if (!portal || !access || access.direct || grant !== access.grant) throw new Error(t("Access changed.", "Dostęp się zmienił."));
   const label = t("Encryption passphrase", "Fraza szyfrująca");
   const input = !grant && Object.assign(el("input"), { type: "password", autocomplete: "off", placeholder: label, ariaLabel: label });
   const title = grant ? t("End editing access?", "Cofnąć dostęp do edycji?") :
@@ -1547,6 +2138,7 @@ function manageGuidance(active, grant) {
 }
 
 function update(data, opening) {
+  if (opening) closeTabs();
   view.after = data.version;
   view.seen = data.revision;
   if (data.state) {
@@ -1555,15 +2147,18 @@ function update(data, opening) {
     current = guidanceState({ ...data.state, ...withArchive(view.archive?.state, data.state), platform: "web", unconfirmed: view.pending?.unconfirmed, multipleHosts: environments?.length > 1,
       backToTet: view.fromTet && !data.state.parentThreadId,
       ...(portal && data.state.mode === "tet" && { dictation: portal.dictates() }),
-      ...(portal && { computerSettings: true, browserAccess: portal.browserAccess(), helper: threadHelper(data.navigation || nav, data.state),
+      ...(portal && { computerSettings: true, browserAccess: portal.browserAccess(), showTab: view.showTab, helper: threadHelper(data.navigation || nav, data.state),
         spaceMove: threadSpaceMove(data.navigation || nav, data.state),
         guidanceAccess: opening ? undefined : current?.guidanceAccess }),
       draftHosts: data.state.mode === "thread" && !data.state.threadId && !view.route.originRef && !view.pending ? environments : undefined });
     rememberThread(current);
     current.draftScope = view.draft;
     if (current.mode === "thread") {
-      const chosen = current.threadId ? localStorage.getItem(view.draft + ".timelineDetails") : null;
-      current.timelineDetails = (chosen ?? localStorage.getItem(slot + ".timelineDetails")) === "true";
+      if (portal) current.timelineDetails = portal.threadView(current.threadId);
+      else {
+        const chosen = current.threadId ? localStorage.getItem(view.draft + ".timelineDetails") : null;
+        current.timelineDetails = (chosen ?? localStorage.getItem(slot + ".timelineDetails")) === "true";
+      }
     }
     current.fileDraftGrant = view.route.grant;
     current.answerDrafts = view.answers;
@@ -1598,7 +2193,7 @@ function modes(environmentId) {
     autoTiers: JSON.parse(localStorage.getItem(autoTiersKey(environmentId)) || "{}") };
 }
 
-async function open({ follow, show, ...route }, { reconnect = false, background = reconnect, runtimeMode } = {}) {
+async function open({ follow, show, ...route }, { reconnect = false, background = reconnect, runtimeMode, showTab, invite } = {}) {
   const choice = ++generation;
   opening.hidden = true;
   if (portal && !route.mode && !route.environmentId && !route.threadId && !route.originRef) {
@@ -1699,6 +2294,7 @@ async function open({ follow, show, ...route }, { reconnect = false, background 
     !m.added && !m.adopted && m.thread?.environmentId === route.environmentId && m.thread?.threadId === rootThreadId) :
     last?.fromTet && current.environmentId === route.environmentId && (current.parentThreadId || current.threadId) === rootThreadId);
   view = { route, id: value.id, controller: new AbortController(), draft: draftKey(route), choice: saved.choice, runtimeMode,
+    showTab: reconnect ? last?.showTab : showTab, invite: reconnect ? last?.invite : invite,
     fromTet, sealed, repeats: imported || route.mode === "space",
     binary: value.binary === true, checkpoint: value.checkpoint === true || route.mode === "space", archive };
   if (view.checkpoint) view.pending = JSON.parse(sessionStorage.getItem(sendKey(view)) || "null");
@@ -1725,8 +2321,11 @@ async function open({ follow, show, ...route }, { reconnect = false, background 
   update(value, !reconnect);
   if (current.mode === "tet") portal?.findVoices();
   if (!opened) {
-    const { Tet } = await import("./app.js");
+    // With a remote tab on screen it loaded before any conversation, and waits for the first one.
+    const early = !!app;
+    const { Tet } = await loadApp();
     opened = true;
+    if (early) publish({ type: "open", state: current });
     tetFace.replaceChildren();
     tetAvatar = new Tet(tetFace, { small: true });
     expressTet();
@@ -1734,6 +2333,9 @@ async function open({ follow, show, ...route }, { reconnect = false, background 
   if (choice !== generation) return;
   // Only this once. A reload shows the conversation without taking control of the page again.
   if (follow) publish({ type: "followRequest", requestId: follow, show });
+  if (invite) notice(t("The remote tab joins this thread when you send the first message.",
+    "Zdalna karta dołączy do tego wątku, gdy wyślesz pierwszą wiadomość."),
+    button(t("Don’t add it", "Nie dołączaj"), () => { if (view) view.invite = null; notice(); }, "accent"));
   recover(view);
   void observe(view);
   if (route.archive) void observeArchive(view);
@@ -1937,6 +2539,7 @@ bind(async (method, params) => {
     for (const until = Date.now() + 30_000; (view?.reopening || view?.disconnected) && Date.now() < until;) await pause(200);
   }
   const active = view;
+  if (tabViewers.has(params.id) || params.threadId === tabThread) return tabCall(method, params);
   if (active?.pages && /^thread(Media|Session|TabOpened)/.test(method))
     return active.pages.call(method, params);
   const call = async (method, params, operationId) => {
@@ -1949,7 +2552,8 @@ bind(async (method, params) => {
     return value;
   };
   switch (method) {
-    case "ready": return current;
+    // Without a conversation there is nothing to show yet. The first one opens by itself.
+    case "ready": return current ?? new Promise(() => {});
     // Browser's reply counts also when the person has left this conversation meanwhile.
     case "threadMediaControl": return (await post("call", { id: active.id, method, params })).value;
     case "dictation": {
@@ -2054,6 +2658,7 @@ bind(async (method, params) => {
     case "newOnComputer": return chooseComputer(environmentId => open({ environmentId }));
     case "draft": if (active) edit(params); return;
     case "timelineDetails":
+      if (portal) return portal.saveThreadView(current.threadId, params.details, params.threadOnly);
       if (!params.threadOnly) localStorage.setItem(slot + ".timelineDetails", params.details);
       if (current.threadId) localStorage.setItem(active.draft + ".timelineDetails", params.details);
       return;
@@ -2127,6 +2732,7 @@ bind(async (method, params) => {
       if (view === active && archive && !portal.replyHost(active.route.originRef)) await chooseReplyHost();
       if (view !== active) throw new DOMException("View changed", "AbortError");
       const sent = await submit(active, method, { text, point, reply, quote, source, files, targetRunId, queue, freshContext }, call);
+      joinInvited(active, sent);
       if (view !== active) return;
       if (archive) return openContinuation(active, sent);
       rememberThread(sent);
@@ -2188,7 +2794,7 @@ bind(async (method, params) => {
       publish({ type: "flushDraft" });
       const content = draft();
       const move = async options => {
-        const switched = await open(route, options);
+        const switched = await open(route, { ...options, invite: active.invite });
         // The last computer chosen for a new thread is the default next time.
         if (switched) saveDefaultHost(environmentId);
         return switched;
@@ -2212,7 +2818,7 @@ bind(async (method, params) => {
       publish({ type: "flushDraft" });
       const content = draft();
       const switched = await open({ ...view.route, spaceId: params.spaceId, focusId: undefined },
-        { runtimeMode: view.runtimeMode ?? null });
+        { runtimeMode: view.runtimeMode ?? null, invite: view.invite });
       if (switched && current.mode === "thread") {
         edit(content);
         publish({ type: "draft", draft: content });
@@ -2263,14 +2869,22 @@ function openScheduledTasks() {
     } });
 }
 
-function computerSettings(section) {
+function computerSettings(section, operator = view?.route?.operator) {
   browse(false);
   publish({ type: "computerSettings", section, computers: portal.computers,
-    operator: view?.route?.operator, openIntegrations: nav.home && (() => openIntegrations()),
+    operator, openIntegrations: nav.home && (() => openIntegrations()),
     closed: () => { if (current.mode === "tet") portal.findVoices(); } });
 }
 
+function fleetSettings(initialStep) {
+  browse(false);
+  publish({ type: "fleetSettings", fleet: portal.fleet, initialStep,
+    openComputerSettings: id => computerSettings("providers", id),
+    closed: () => { if (current?.mode === "tet") portal.findVoices(); } });
+}
+
 const profile = button("", () => dialog(account,
+  portal && button(t("Fleet", "Flota"), () => fleetSettings(), "secondary", "fleet"),
   portal && button(t("Computer settings", "Ustawienia komputerów"), () => computerSettings("providers"), "secondary", "terminal"),
   (nav.home || portal?.signIns()?.browsers.length) && button(t("Integrations", "Integracje"), () => openIntegrations(), "secondary", "spaces"),
   nav.environments.length > 0 && button(t("Limits & usage", "Limity i zużycie"), () => {
@@ -2289,10 +2903,11 @@ const profile = button("", () => dialog(account,
   window.Notification && !/Android/.test(navigator.userAgent) &&
     button(t("Notifications", "Powiadomienia"), openNotifications, "secondary", "watch"),
   nav.home && button(t("Storage", "Dysk"), () => open({ mode: "spaces", section: "storage" }), "secondary", "folder"),
-  ...nav.environments.map(host => el("p", "", host.name + (host.ready ? " · Online" : " · Offline"))),
-  portal && Object.assign(el("a", "devices", t("Manage devices", "Zarządzaj urządzeniami")),
+  button(portal ? portal.lockLabel() : t("Sign out", "Wyloguj się"), leave, "secondary"),
+  portal && Object.assign(el("a", "devices", t("Sign out of your account…", "Wyloguj z konta…")),
     { href: "/login", target: "_blank", rel: "noopener noreferrer" }),
-  button(portal ? portal.lockLabel() : t("Sign out", "Wyloguj się"), leave, "secondary")), "grow", "account");
+  portal && el("small", "muted", t("Signing out also locks Nostreka in this browser.",
+    "Wylogowanie z konta blokuje też Nostrekę w tej przeglądarce."))), "grow", "account");
 profile.id = "account";
 profile.title = account;
 profile.append(el("span", "truncate", account, el("small", "truncate")));
@@ -2346,7 +2961,7 @@ get("side").addEventListener("drop", event => {
 window.addEventListener("dragend", endRowDrag);
 narrow.addEventListener("change", () => { browse(false); if (nav && current) recent(); });
 window.addEventListener("keydown", event => {
-  if (!nav || event.isComposing || event.defaultPrevented || document.querySelector("dialog[open], .previewing") || get("desk").hidden) return;
+  if (!nav || alone || event.isComposing || event.defaultPrevented || document.querySelector("dialog[open], .previewing") || get("desk").hidden) return;
   if (event.metaKey !== event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k") {
     event.preventDefault();
     browse(true);
@@ -2364,7 +2979,24 @@ window.addEventListener("keydown", event => {
     }
   }
 });
+tabsPage.addEventListener("keydown", event => {
+  if (event.key !== "Escape" || event.isComposing) return;
+  // The conversation behind the list has its own Escape.
+  event.preventDefault();
+  if (shownTab) backToTabs();
+  else closeTabs();
+});
+document.addEventListener("fullscreenchange", () => renderTabs());
+document.addEventListener("contextmenu", event => {
+  const link = !event.shiftKey && event.target.closest?.("main .md-link");
+  const url = link && /^https:\/\//i.test(link.title) && remoteAddress(link.title);
+  if (!url || !portal?.remoteTabs()?.browsers.length) return;
+  event.preventDefault();
+  linkMenu(link, url, event);
+});
+document.addEventListener("visibilitychange", () => { if (!document.hidden) void readTabs(false); });
 window.addEventListener("hashchange", () => {
+  if (tabLink() && portal?.remoteTabs()) return void showTabs();
   if (!view) return;
   const route = spaceRoute();
   if (route) open(route).catch(report);
@@ -2385,10 +3017,18 @@ if (callback) {
 } else if (isPortal) {
   const { connectPortal } = await import("./portal.js");
   portal = connectPortal({ gate, resetView, renderNav: showNavigation, open, active: () => view, guidanceChanged, modes, notifying,
+    aside() {
+      if (!alone && !view && tabLink() && portal.remoteTabs()) void showTabs();
+      renderTabs();
+      return alone;
+    },
     browsersChanged() {
+      shownTab?.viewer?.show(tabProps(shownTab));
+      void readTabs();
       if (!current) return;
       current = { ...current, browserAccess: portal.browserAccess() };
       if (opened) publish({ type: "state", state: current });
+      refreshSelection();
     },
     pause() { sessionStorage.removeItem(slot + ".route"); },
     forget(grant) {

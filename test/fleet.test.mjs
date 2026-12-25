@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
 
@@ -71,6 +74,180 @@ test("web keeps the remembered session until its own Connect instance confirms r
   deny(401, "test");
   await assert.rejects(resume(), { code: "revoked" });
   assert.equal(saved, null);
+});
+
+// CONNECT_SRC=/path/to/connect node --test --test-name-pattern="terminal-created" test/fleet.test.mjs
+test("a terminal-created Fleet keeps its owner and host when the terminal is offline", {
+  skip: !process.env.CONNECT_SRC || process.platform !== "linux",
+}, async t => {
+  const { start } = await import(pathToFileURL(join(process.env.CONNECT_SRC, "test/server.mjs")));
+  const srv = await start(t);
+  const identify = async id => {
+    const response = await fetch(srv.origin + "/v1/identify", { method: "POST", body: JSON.stringify({ id }),
+      headers: { Origin: srv.origin, Authorization: "Bearer " + srv.token(), "Content-Type": "application/json" } });
+    assert.ok(response.ok, "identify " + response.status);
+  };
+  const home = mkdtempSync(join(tmpdir(), "fleet-terminal-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  // The manager needs a private TTY. Never include its transcript in failure output.
+  const terminal = spawn("script", ["-qec", '"$NODE" "$MANAGE" --origin "$ORIGIN"', "/dev/null"], {
+    cwd: home, signal: AbortSignal.timeout(30_000),
+    env: { HOME: home, NOSTREKA_HOME: join(home, "host"), PATH: process.env.PATH, NODE: process.execPath,
+      MANAGE: fileURLToPath(new URL("../connect/manage.mjs", import.meta.url)), ORIGIN: srv.origin },
+  });
+  const done = once(terminal, "exit").then(([code]) => code, () => null);
+  t.after(async () => {
+    if (terminal.exitCode === null && terminal.signalCode === null) terminal.kill();
+    await done;
+  });
+  const output = terminal.stdout.setEncoding("utf8")[Symbol.asyncIterator]();
+  let buffer = "";
+  async function expect(pattern, answer) {
+    while (!pattern.test(buffer)) {
+      const chunk = await output.next();
+      assert.ok(!chunk.done, "Terminal exited before " + pattern);
+      buffer += chunk.value;
+    }
+    const match = buffer.match(pattern);
+    buffer = buffer.slice(match.index + match[0].length);
+    if (answer !== undefined) terminal.stdin.write(answer + "\n");
+    return match[1];
+  }
+  const owner = await expect(/sign-in\?manage#([\w-]{43})/);
+  await identify(owner);
+  await expect(/first manager without sync.*yes\/no/, "yes");
+  const managerPassword = randomBytes(32).toString("base64url");
+  await expect(/New manager passphrase.*: /, managerPassword);
+  await expect(/Repeat passphrase: /, managerPassword);
+  const host = await Connect.begin(srv.origin, "Host", undefined, { operator: true, services: ["host", "tools"] });
+  await identify(host.id);
+  await expect(/Host ID: /, host.id);
+  await expect(/Private host name: /, "Studio");
+  await expect(/Trust this host.*yes\/no/, "yes");
+  await expect(/Host ID: /, "");
+  await expect(/Seal this list.*yes\/no/, "yes");
+  const phrase = randomBytes(32).toString("base64url");
+  await expect(/Fleet passphrase.*: /, phrase);
+  await expect(/Repeat passphrase: /, phrase);
+  assert.equal(await done, 0);
+
+  const desktop = await Connect.begin(srv.origin, "Laptop");
+  await identify(desktop.id);
+  const fleet = await desktop.unlockFleet(phrase, undefined, { installed: true });
+  assert.equal(fleet.owner, owner);
+  assert.deepEqual(fleet.hosts.map(h => [h.id, h.name]), [[host.id, "Studio"]]);
+  const routes = await desktop.routes(await desktop.allowFleet({ recipient: desktop.id }));
+  const manage = routes.find(r => r.service === "manage");
+  assert.ok(manage && manage.host === host.id && manage.device === desktop.id);
+  desktop.lock();
+
+  const web = await Connect.begin(srv.origin, "Web");
+  await identify(web.id);
+  await web.unlockFleet(phrase);
+  const session = await web.approvedWebRoutes(await web.allowFleet({ recipient: web.id, web: true }));
+  const admin = session.find(r => r.service === "manage");
+  assert.ok(admin?.sessionManage === 1 && admin.device === web.id && admin.id !== manage.id);
+  const accepted = await host.routes(await host.status(undefined, { sessionManage: 1 }), owner);
+  for (const grant of [manage, admin]) {
+    assert.ok(accepted.some(r => r.id === grant.id && r.device === grant.device && r.secret === grant.secret));
+  }
+  web.lock();
+});
+
+// Withdrawing must need neither the other home's ID nor the other owner, and must not survive as a one-sided consent.
+// CONNECT_SRC=/path/to/connect node --test --test-name-pattern="contact between" test/fleet.test.mjs
+test("either owner withdraws a contact between two accounts by name, in the browser or the terminal", {
+  skip: !process.env.CONNECT_SRC || process.platform !== "linux",
+}, async t => {
+  const { start } = await import(pathToFileURL(join(process.env.CONNECT_SRC, "test/server.mjs")));
+  const srv = await start(t);
+  const session = (action, body, claims) => fetch(srv.origin + "/v1/" + action, { method: "POST", body: JSON.stringify(body),
+    headers: { Origin: srv.origin, Authorization: "Bearer " + srv.token(claims), "Content-Type": "application/json" } });
+  async function account(claims) {
+    const identify = async id => assert.equal((await session("identify", { id }, claims)).status, 204);
+    const first = await Connect.begin(srv.origin, "First");
+    await identify(first.id);
+    await first.start(null);
+    const owner = await Connect.restore(first.credentials(), { originalOwner: true });
+    const home = await Connect.begin(srv.origin, "Home", undefined, { operator: true, services: ["tet"] });
+    await identify(home.id);
+    await owner.status();
+    await owner.trustOperator(home.id);
+    const phrase = randomBytes(32).toString("base64url");
+    await owner.createFleetVault(phrase, [{ id: home.id, name: "Home", services: ["tet"] }]);
+    const desktop = await Connect.begin(srv.origin, "Laptop");
+    await identify(desktop.id);
+    await desktop.unlockFleet(phrase, undefined, { installed: true });
+    return { identify, home, phrase, desktop, owner, claims };
+  }
+  const a = await account({}), b = await account({ sub: "second", sid: "elsewhere" });
+  const allow = (from, to, name) => from.desktop.personConsent({ home: from.home.id, peer: to.home.id, name });
+  const seen = async side => (await side.desktop.personContacts()).map(c => [c.name, c.peer, c.mutual]);
+  const linked = async side => (await side.home.people(await side.home.status(), side.owner.id)).length;
+
+  await allow(a, b, "Alex");
+  assert.deepEqual(await seen(a), [["Alex", b.home.id, false]]);
+  assert.deepEqual(await seen(b), []);
+  await a.desktop.withdrawPerson((await a.desktop.personContacts())[0].id);
+  await allow(b, a, "Kim");
+  assert.deepEqual([await linked(a), await linked(b)], [0, 0], "a withdrawn request must not complete later");
+  await allow(a, b, "Alex");
+  assert.deepEqual(await seen(b), [["Kim", a.home.id, true]]);
+  assert.deepEqual([await linked(a), await linked(b)], [1, 1]);
+
+  // The terminal lists the same contact and never asks for an ID.
+  const home = mkdtempSync(join(tmpdir(), "fleet-contact-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const terminal = spawn("script", ["-qec", '"$NODE" "$MANAGE" --origin "$ORIGIN" --person', "/dev/null"], {
+    cwd: home, signal: AbortSignal.timeout(30_000),
+    env: { HOME: home, NOSTREKA_HOME: join(home, "host"), PATH: process.env.PATH, NODE: process.execPath,
+      MANAGE: fileURLToPath(new URL("../connect/manage.mjs", import.meta.url)), ORIGIN: srv.origin },
+  });
+  const done = once(terminal, "exit").then(([code]) => code, () => null);
+  t.after(async () => { terminal.kill(); await done; });
+  const output = terminal.stdout.setEncoding("utf8")[Symbol.asyncIterator]();
+  let buffer = "";
+  async function expect(pattern, answer) {
+    while (!pattern.test(buffer)) {
+      const chunk = await output.next();
+      assert.ok(!chunk.done, "Terminal exited before " + pattern);
+      buffer += chunk.value;
+    }
+    const match = buffer.match(pattern);
+    buffer = buffer.slice(match.index + match[0].length);
+    if (answer !== undefined) terminal.stdin.write(answer + "\n");
+    return match[1];
+  }
+  await b.identify(await expect(/sign-in\?manage#([\w-]{43})/));
+  await expect(/Fleet passphrase: /, b.phrase);
+  await expect(/1\. Kim · connected/);
+  await expect(/allow or revoke: /, "revoke");
+  await expect(/Contact number: /, "1");
+  await expect(/contact with Kim\?.*yes\/no/, "yes");
+  await expect(/Access withdrawn/);
+  assert.equal(await done, 0);
+  assert.deepEqual([await seen(a), await seen(b), await linked(a), await linked(b)], [[], [], 0, 0]);
+
+  // One new approval is not enough.
+  await allow(a, b, "Alex");
+  assert.deepEqual([await linked(a), await linked(b)], [0, 0]);
+  await allow(b, a, "Kim");
+  assert.deepEqual([await linked(a), await linked(b)], [1, 1]);
+
+  // A blocked desktop is refused at once. A host that was offline still has the withdrawal waiting.
+  await a.desktop.allowFleet({ recipient: a.desktop.id });
+  assert.equal((await session("block", { id: a.desktop.id }, a.claims)).status, 204);
+  await assert.rejects(a.desktop.status(), { status: 401 });
+  const { devices, routes } = await a.owner.status();
+  assert.ok(devices.find(d => d.id === a.desktop.id).blocked);
+  const waiting = routes.filter(r => r.device === a.desktop.id);
+  assert.ok(waiting.length && waiting.every(r => r.pending));
+  for (const { id } of waiting) await a.home.retire(id);
+  assert.ok(!(await a.owner.status()).routes.some(r => r.device === a.desktop.id));
+
+  // Before the conversion the first computer owns the consent, so blocking it ends the contact too.
+  assert.equal((await session("block", { id: a.owner.id }, a.claims)).status, 204);
+  assert.deepEqual([await seen(b), await linked(b)], [[], 0]);
 });
 
 async function fleet(t, services = ["host"], peers = []) {
@@ -685,17 +862,20 @@ test("a mobile recipient retains all native content services, while web rejects 
   const profile = phone.mobileProfile();
   assert.deepEqual(profile.credentials, { ...own, owner: owner.id, sealed: true, mobile: true, vaultRevision: 2 });
   assert.deepEqual(profile.hosts, [{ id: host.id, name: "One", services: ["host", "tet"] }]);
-  await assert.rejects(phone.inspectFleetHost(host.id), denied);
+  assert.equal(phone.canManageFleet, true);
+  assert.deepEqual(await phone.inspectFleetHost(host.id), { id: host.id, services: ["host", "tet"], pending: false });
   assert.throws(() => phone.webProfile(), denied);
   phone.lock();
   const reopened = await Connect.restore(profile.credentials);
   await assert.rejects(reopened.resumeWeb(profile.hosts), denied);
-  await assert.rejects(reopened.unlockFleet(phrase), denied);
+  await assert.rejects(reopened.unlockFleet(phrase, undefined, { installed: true }), denied);
+  await assert.rejects(reopened.unlockFleet(phrase, undefined, { remember() {} }), denied);
   const deny = instance => fetch.mock.mockImplementationOnce(async () =>
     Response.json({ code: "revoked", instance }, { status: 401 }));
   deny("other");
   await assert.rejects(reopened.resumeMobile(profile.hosts), { status: 401, code: "unauthorized" });
   const state = await reopened.resumeMobile(profile.hosts);
+  await assert.rejects(reopened.inspectFleetHost(host.id), denied);
   await assert.rejects(reopened.allowFleet({ recipient: phone.id, sidebar: true }), denied);
   const [received] = await reopened.routes({ ...state, routes: [grant("device")] });
   const served = async () => (await host.routes({ ...await host.status(), routes: [grant("host")] }, owner.id))[0];
@@ -901,7 +1081,15 @@ test("web and phone sessions get their own sealed Browser route and one switch e
   assert.deepEqual([owner.fleetDevices[web.id].kind, owner.fleetDevices[web.id].browserAccess], ["browser", false]);
   await owner.saveBrowserAccess({ peer: web.id, enabled: true });
   assert.notEqual((await tabs(web))[0].id, tab.id);
-  await assert.rejects(web.saveBrowserAccess({ peer: web.id, enabled: true }), { status: 403 });
+  // A stale web session rejects with 409; a resumed (locked) web session rejects with 403.
+  await assert.rejects(web.saveBrowserAccess({ peer: web.id, enabled: true }), { status: 409 });
+  const lockedWeb = await Connect.restore(web.webProfile().credentials);
+  await lockedWeb.resumeWeb(web.webProfile().hosts);
+  await assert.rejects(lockedWeb.saveBrowserAccess({ peer: web.id, enabled: true }), { status: 403 });
+  // After confirming with the passphrase, the web session can toggle Browser access itself.
+  await lockedWeb.confirmWeb(phrase, new AbortController().signal);
+  await lockedWeb.saveBrowserAccess({ peer: web.id, enabled: false });
+  assert.deepEqual(await tabs(lockedWeb), []);
 });
 
 // Connect says which device is a session. Only the passphrase entered in one, or the owner's switch, may give it Browser.
@@ -1322,4 +1510,161 @@ test("Fleet vault encrypts device names and kinds, decodes legacy blobs without 
   assert.equal(legacyStatus.devices.find(d => d.id === storageHost.id).kind, "storage");
   assert.equal(legacyStatus.devices.find(d => d.id === browser.id).name, browser.id.slice(0, 12));
   assert.equal(legacyStatus.devices.find(d => d.id === browser.id).kind, undefined);
+});
+
+test("web and mobile sessions manage Fleet, switch Tet home, and never remove synced browsers", async t => {
+  const { owner, host, phrase, origin, routes, devices, info } = await fleet(t, ["host", "tet", "tools"]);
+  info.sessionManage = 1;
+  info.peer = 1;
+  await owner.unlockFleet(phrase, undefined, { installed: true });
+  await owner.allowFleet({ recipient: owner.id });
+  await owner.saveFleetRoles({ home: host.id, agents: [host.id] });
+
+  // Add a second Tet-capable host with both switches off and verify they are honored.
+  const second = await Connect.begin(origin, "Demeter", undefined, { operator: true, services: ["host", "tet", "tools"] });
+  const addedHosts = await owner.addFleetHost({ id: second.id, services: ["host", "tet", "tools"], name: "Demeter", agents: false, peer: false });
+  const addedSecond = addedHosts.find(h => h.id === second.id);
+  assert.equal(addedSecond.roles.agents, false);
+  assert.equal(addedSecond.roles.peer, false);
+
+  // Pair a web session and a mobile session before switching Tet home.
+  const web = await Connect.begin(origin, "Web");
+  await web.unlockFleet(phrase);
+  await web.allowFleet({ recipient: web.id, web: true });
+  assert.ok(web.canManageFleet && web.authorized);
+
+  const mobile = await Connect.begin(origin, "Phone");
+  await mobile.unlockFleet(phrase);
+  await mobile.allowFleet({ recipient: mobile.id, mobile: true });
+  const resumed = await Connect.restore(mobile.mobileProfile().credentials);
+  await resumed.resumeMobile(mobile.mobileProfile().hosts);
+
+  // Web can rename a device and switch Tet home to the online second host.
+  await web.refreshFleet();
+  await web.setFleetDevice(second.id, { name: "Demeter Prime", kind: "host" });
+  await web.saveFleetRoles({ home: second.id });
+  const switched = await web.reconcileFleetRoles();
+  assert.equal(switched.error, undefined);
+  const afterSwitch = await web.refreshFleet();
+  assert.equal(afterSwitch.hosts.find(h => h.roles?.home)?.id, second.id);
+  const liveTet = routes.filter(r => !r.pending && r.service === "tet");
+  assert.ok(liveTet.some(r => r.host === second.id && r.device === web.id));
+  assert.ok(!liveTet.some(r => r.host === host.id && r.device === web.id));
+
+  // Paired phone is NOT broken by the Tet home switch: routes() still succeeds without 403.
+  const phoneRoutesBeforeUnlock = await resumed.routes(await resumed.status());
+  assert.ok(phoneRoutesBeforeUnlock.some(r => r.host === host.id && r.service === "host"));
+  assert.ok(!phoneRoutesBeforeUnlock.some(r => r.host === second.id && r.service === "tet"));
+
+  // Web cannot remove a synced browser (sidebar: true), but can remove a non-sidebar device.
+  const desktop = await Connect.begin(origin, "Desktop");
+  await desktop.unlockFleet(phrase, undefined, { installed: true });
+  await desktop.allowFleet({ recipient: desktop.id });
+  devices.find(d => d.id === desktop.id).sidebar = true;
+  await assert.rejects(web.removeComputer(desktop.id), { status: 403 });
+
+  // Switching Tet home to an offline host is rejected.
+  devices.find(d => d.id === host.id).online = false;
+  await assert.rejects(web.saveFleetRoles({ home: host.id }), { status: 409 });
+
+  // Mobile session picks up the new Tet home and retains Fleet vault after confirmMobile.
+  assert.equal(resumed.canManageFleet, false);
+  await assert.rejects(resumed.setFleetDevice(second.id, { name: "Nope", kind: "host" }), { status: 403 });
+  const phoneRoutesAfterUnlock = await resumed.confirmMobile(phrase, new AbortController().signal);
+  assert.ok(phoneRoutesAfterUnlock.some(r => r.host === second.id && r.service === "tet"));
+  assert.ok(resumed.canManageFleet && resumed.authorized);
+  await resumed.setFleetDevice(second.id, { name: "Demeter Mobile", kind: "host" });
+  const st = await resumed.status();
+  assert.equal(st.devices.find(d => d.id === second.id).name, "Demeter Mobile");
+});
+
+test("setup with confirmed roles, deferred Tet home, removal, sleeping home and in-place remember key", async t => {
+  const { owner, host, phrase, origin, routes, devices, info } = await fleet(t, ["host", "tet", "tools", "storage"]);
+  await owner.unlockFleet(phrase, undefined, { installed: true });
+  await owner.allowFleet({ recipient: owner.id });
+
+  // Add a second Tet candidate before role review.
+  const second = await Connect.begin(origin, "Athena", undefined, { operator: true, services: ["host", "tet", "tools"] });
+  await owner.addFleetHost({ id: second.id, services: ["host", "tet", "tools"], name: "Athena", agents: true });
+
+  // Owner can defer choosing Tet home during role review; only Home-dependent routes wait.
+  await owner.saveFleetRoles({ home: null, agents: [host.id, second.id], reviewed: [host.id, second.id] });
+  const deferred = await owner.reconcileFleetRoles();
+  assert.equal(deferred.proposal, undefined);
+  assert.equal(routes.filter(r => !r.pending && r.service === "tools").length, 0);
+
+  // Choosing a Tet home later applies immediately without lock/unlock and grants the current desktop.
+  await owner.saveFleetRoles({ home: host.id });
+  await owner.reconcileFleetRoles();
+  await owner.grantComputers(host.id);
+  const firstTet = routes.find(r => !r.pending && r.service === "tet" && r.host === host.id && r.device === owner.id);
+  assert.ok(firstTet);
+  assert.ok(routes.some(r => !r.pending && r.service === "tools" && r.host === second.id && r.device === host.id));
+
+  // Existing route IDs are preserved when granting a newly added computer.
+  const third = await Connect.begin(origin, "Hephaistos", undefined, { operator: true, services: ["host", "tools"] });
+  await owner.addFleetHost({ id: third.id, services: ["host", "tools"], name: "Hephaistos", agents: true });
+  await owner.grantComputers(third.id);
+  assert.equal(routes.find(r => !r.pending && r.service === "tet" && r.host === host.id && r.device === owner.id)?.id, firstTet.id);
+  assert.ok(routes.some(r => !r.pending && r.service === "host" && r.host === third.id && r.device === owner.id));
+
+  // A sleeping Tet home keeps its saved role during reconciliation.
+  devices.find(d => d.id === host.id).online = false;
+  await owner.reconcileFleetRoles();
+  assert.equal((await owner.refreshFleet()).hosts.find(h => h.roles?.home)?.id, host.id);
+  devices.find(d => d.id === host.id).online = true;
+
+  // Contacts on the old home block moving Tet home until withdrawn.
+  const peerHome = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  info.people = [{ id: "ccccccccccccccccccccccccccccccccccccccccccc", home: host.id, peer: peerHome, issuer: owner.id }];
+  await assert.rejects(owner.saveFleetRoles({ home: second.id }), { status: 409, code: "tet-contacts" });
+  delete info.people;
+
+  // Manual removal of the active Tet home leaves the remaining eligible candidate selectable.
+  await owner.removeComputer(host.id);
+  await owner.removeFleetDevice(host.id);
+  const afterRemove = await owner.refreshFleet();
+  assert.equal(afterRemove.hosts.find(h => h.roles?.home), undefined);
+  await owner.saveFleetRoles({ home: second.id });
+  await owner.reconcileFleetRoles();
+  await owner.grantComputers(second.id);
+  assert.ok(routes.some(r => !r.pending && r.service === "tet" && r.host === second.id && r.device === owner.id));
+
+  // confirmFleet can export a remember key later without locking or unpairing.
+  let remembered;
+  await owner.confirmFleet(phrase, undefined, { remember: key => { remembered = key; } });
+  assert.ok(remembered && remembered.owner === owner.id && remembered.recipient === owner.id);
+  const reopened = await Connect.restore(owner.credentials());
+  const auto = await reopened.unlockFleet(undefined, undefined, { remembered, installed: true });
+  assert.equal(auto.hosts.find(h => h.roles?.home)?.id, second.id);
+});
+
+test("createFleetVault accepts confirmed roles, rejects two Tet homes, and settings.js removes legacy grant/revoke UI", async t => {
+  const { owner, host, phrase, origin, setBox } = await fleet(t, ["host", "tet", "tools"]);
+  setBox(null);
+  const second = await Connect.begin(origin, "Athena", undefined, { operator: true, services: ["host", "tet", "tools"] });
+  const unsealed = await Connect.restore({ ...owner.credentials(), sealed: false }, { originalOwner: true });
+  await unsealed.trustOperator(second.id);
+  await assert.rejects(unsealed.createFleetVault(phrase, [
+    { id: host.id, name: "One", services: ["host", "tet", "tools"], roles: { home: true, agents: true } },
+    { id: second.id, name: "Two", services: ["host", "tet", "tools"], roles: { home: true, agents: true } },
+  ]), { status: 409 });
+  await unsealed.createFleetVault(phrase, [
+    { id: host.id, name: "One", services: ["host", "tet", "tools"], roles: { home: true, agents: false } },
+    { id: second.id, name: "Two", services: ["host", "tet", "tools"], roles: { home: false, agents: true } },
+  ]);
+  const opened = await unsealed.unlockFleet(phrase, undefined, { installed: true });
+  assert.deepEqual(opened.hosts.find(h => h.id === host.id).roles, { home: true, agents: false });
+  assert.deepEqual(opened.hosts.find(h => h.id === second.id).roles, { home: false, agents: true });
+
+  const settings = readFileSync(new URL("../overlay/src/zen/migration/settings.js", import.meta.url), "utf8");
+  const xhtml = readFileSync(new URL("../overlay/src/zen/migration/settings.inc.xhtml", import.meta.url), "utf8");
+  assert.ok(!settings.includes("function revokeButton("));
+  assert.ok(!settings.includes("Allow management"));
+  assert.ok(!settings.includes("Revoke management access"));
+  assert.ok(!settings.includes("managementRevocationHint"));
+  assert.ok(!xhtml.includes('id="managementRevoke"'));
+  assert.ok(xhtml.includes('id="autoUnlock"'));
+  assert.ok(xhtml.includes('id="homeReview"'));
+  assert.ok(xhtml.includes('id="manualVerify"'));
 });

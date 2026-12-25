@@ -114,7 +114,7 @@ const spaces = [{ id: "home" }, { id: "p", parentId: "home", name: "plan" }, { i
 const row = (threadId, more) => ({ environmentId: "pc", threadId, title: threadId, spaceId: "home", date: "2026-12-23T10:00:00Z", ...more });
 
 // Catches a thread shown in the wrong Space or twice, one that the home no longer finds there, a closed failure that
-// returns after a reload, a hidden Space that leaks what was said, a close button on a
+// returns after a reload, a hidden Space whose own page keeps its titles from the owner, a close button on a
 // thread that still runs something, and a second question that the page never reads.
 test("the page of a Space lists its threads by whose turn it is", () => {
   const { threads, decisions, waiting } = spaceActivity("home", spaces, [
@@ -125,20 +125,23 @@ test("the page of a Space lists its threads by whose turn it is", () => {
     row("settled", { settled: true, unread: true }), row("settled failure", { settled: true, outcome: "failed" }),
     row("settled limit", { settled: true, outcome: "limit" }), row("unplaced", { unplaced: true, waiting: true }), row("old", { archived: true }), row("helper", { hiddenHelper: true }),
     row("elsewhere", { spaceId: "case" }),
-  ], { decisions: [{ spaceId: "p", issue: "ab", title: "Choose" }, { spaceId: "case", issue: "cd" }],
+  ], { decisions: [{ spaceId: "p", issue: "ab", title: "Choose", accept: true }, { spaceId: "case", issue: "cd" }],
     waiting: [{ spaceId: "home", key: "action/1", title: "Mail" }, { spaceId: "case", key: "action/2" }] });
   assert.deepEqual(threads.slice(0, 4).map(t => t.threadId), ["asks", "broken", "limit", "new"]);
   assert.deepEqual(threads.slice(4).map(t => t.threadId).sort(), ["command", "later", "read", "works"]);
   assert.deepEqual(threads.filter(t => t.closable).map(t => t.threadId), ["limit", "new", "read"]);
   assert.equal(threads[0].ask, "asks:question:2");
   assert.equal(threads.find(t => t.threadId === "later").line, "CI");
-  assert.deepEqual(decisions, [{ project: "p", issue: "ab", title: "Choose", name: "plan" }]);
+  assert.deepEqual(decisions, [{ project: "p", issue: "ab", title: "Choose", name: "plan", accept: true }]);
   assert.deepEqual(waiting, [{ key: "action/1", title: "Mail" }]);
   // Settled or not, a thread that still does something or asks is on the page.
   assert.deepEqual(spaceActivity("home", spaces, [row("a", { settled: true, background: true, outcome: "failed", stoppable: true }),
     row("b", { settled: true, waiting: true }), row("c", { settled: true, running: true })]).threads.map(t => t.threadId).sort(), ["a", "b", "c"]);
+  // The caretaker's threads are here only while they do something.
+  assert.deepEqual(spaceActivity("home", spaces, [row("a", { hiddenHelper: "caretaker", running: true }), row("b", { hiddenHelper: "caretaker", unread: true }),
+    row("c", { hiddenHelper: "caretaker", outcome: "failed" }), row("d", { hiddenHelper: true, running: true })]).threads.map(t => t.threadId), ["a"]);
   const [hidden] = spaceActivity("case", spaces, [row("secret", { spaceId: "case", background: true, backgroundDescription: "secret" })]).threads;
-  assert.deepEqual([hidden.hidden, hidden.title, hidden.line], [true, undefined, undefined]);
+  assert.deepEqual([hidden.title, hidden.line], ["secret", "secret"]);
 });
 
 // Catches an open page that keeps an answered question, because the hosted page refreshes its list between view updates.

@@ -1,16 +1,44 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { createAssistant } from "../build/seszat/tet/assistant.mjs";
 import { createCatalog } from "../build/seszat/tet/catalog.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
-import { listThreads, sourceThread } from "../build/seszat/tet/lineage.mjs";
+import { listThreads, loadThreads, sourceThread } from "../build/seszat/tet/lineage.mjs";
+import { liveRef } from "../build/seszat/shared/seszat.mjs";
 import { createMemory } from "../build/seszat/tet/memory.mjs";
 import { createEmbeddings } from "../build/seszat/tet/embeddings.mjs";
 import { serveWork } from "../build/seszat/connect/work.mjs";
 import { agentThreads } from "../build/seszat/tet/threads.mjs";
 import { workHosts } from "../build/seszat/tet/work-hosts.mjs";
+
+// Catches a subagent that asks right after its start and gets Personal instead of the Space of its parent.
+test("a new subagent belongs to its parent's Space from its first question", async () => {
+  using db = new DatabaseSync(":memory:");
+  const rows = [{ id: "talk" }];
+  let lists = 0;
+  const readers = new Map([["pc", { environmentId: "pc", ready: true, config: {}, client: { threads: { async list() { lists++; return [...rows]; } } } }]]);
+  const lib = createLibrary(db, sourceThread.bind(null, readers));
+  const work = lib.createSpace({ name: "Work" });
+  await listThreads(readers.get("pc"));
+  lib.assign(liveRef("pc", "talk"), work.id);
+  const source = readFileSync(new URL("../tet/service.mjs", import.meta.url), "utf8");
+  const take = name => source.match(new RegExp(`^  (?:async )?function ${name}\\([\\s\\S]*?^  }`, "m"))[0];
+  const { agentSpace, meetThread } = runInNewContext(take("agentSpace") + take("meetThread") + "\n({ agentSpace, meetThread })", { lib, liveRef, loadThreads, readers });
+  const ask = async threadId => {
+    await meetThread({ environmentId: "pc", threadId });
+    return agentSpace("pc", threadId).id;
+  };
+  rows.push({ id: "helper", lineage: { relationshipToParent: "subagent", parentThreadId: "talk" } }, { id: "other" });
+  assert.equal(agentSpace("pc", "helper").id, "personal");
+  assert.equal(await ask("helper"), work.id);
+  assert.equal(await ask("other"), "personal");
+  assert.equal(await ask("talk"), work.id);
+  assert.equal(lists, 2);
+});
 
 // Operator visibility, explicit sharing and a stale Personal binding must not put another person's job into a prompt.
 test("Tet lists, quotes and searches only the current person's threads", async () => {
@@ -226,7 +254,7 @@ test("search_history applies the request Space and turn allowlist without genera
   const post = db.prepare("INSERT INTO tet_posts VALUES (?, 'tet', 'tet', ?, 1)");
   post.run(id, "work");
   post.run("personal", "private");
-  const agent = createAssistant(db, { home, hosts, lib, memory: createMemory({ lib, hosts, home }),
+  const agent = createAssistant(db, { home, hosts, lib, memory: createMemory({ db, contact: () => ref, lib, hosts, home }),
     config: {}, changed() {}, work: { list: () => [] }, conversation: { contact: () => ref } });
   agent.attach({ feeds: [], list: async () => [], updateWake: async () => new Date(Date.now() + 60_000).toISOString() });
   t.after(async () => { await agent.close(); db.close(); });
@@ -462,10 +490,12 @@ function pairedWorkHost(t, readers, db, { sent = [], snapshots = [] } = {}) {
       ...(id === "child" && { delegatedFrom: { environmentId: "home", threadId: "plan" } }),
       messages: texts.map((text, i) => ({ messageId: id + (i + 1), text, role: "user", turnItemId: id + i, createdAt })) }));
   const messages = threads.flatMap(row => row.messages.map(message => ({ row, message })));
-  const item = (threadId, { messageId, text }) => ({ sourceThreadId: threadId,
-    item: { type: "user_message", messageId, runId: messageId, inputIntent: "turn_start", text, streaming: false } });
+  const item = (threadId, { messageId, text, createdBy = "user", senderThreadId, scheduledTaskId }) => ({ sourceThreadId: threadId,
+    item: { type: "user_message", messageId, runId: messageId, inputIntent: "turn_start", text, streaming: false,
+      createdBy, ...(senderThreadId && { senderThreadId }), ...(scheduledTaskId && { scheduledTaskId }) } });
   const thread = id => threads.find(row => row.id === id);
   const client = {
+    getConfig: async () => ({ environment: {} }),
     getState: async () => ({ phase: "connected", environmentId: "work", generation: 1 }),
     getDescriptor: async () => ({ environmentId: "work" }),
     getSessionState: async () => ({ authenticated: true, scopes: ["orchestration:read"] }),
@@ -494,8 +524,9 @@ function pairedWorkHost(t, readers, db, { sent = [], snapshots = [] } = {}) {
       async getHistoryPage(threadId, { cursor }) {
         assert.equal(cursor, "older");
         const own = thread(threadId).messages[0];
-        return { items: [item(threadId, own)], messages: [{ ...own, threadId, id: own.messageId, createdBy: "user" }],
-          nextCursor: null, hasMoreHistory: false };
+        const system = { messageId: threadId + "-older-system", createdBy: "system", text: "system prompt" };
+        // Real Seszat conversation history pages omit `messages` for user_message items and carry creation fields on the item.
+        return { items: [item(threadId, own), item(threadId, system)], nextCursor: null, hasMoreHistory: false };
       },
     },
   };
@@ -525,6 +556,29 @@ function pairedWorkHost(t, readers, db, { sent = [], snapshots = [] } = {}) {
     } }, () => true),
   };
 }
+
+// A daily task must not land on a computer that sleeps while one that stays on is ready, whatever order they connected in.
+// A host of an older version does not say what it is.
+test("a recurring task prefers a computer that stays on", async t => {
+  const connected = {}, home = { environmentId: "home", ready: true, tetOnly: true };
+  let disconnect;
+  const work = workHosts(null, home, () => {}, null, null, null, null, (open, down) => { connected.open = open; disconnect = down; }, {});
+  t.after(() => work.close());
+  const connect = (environmentId, machine) => connected.open({ id: environmentId, host: environmentId, side: "device", service: "tools" }, { close() {}, send({ id, action }) {
+    this.onmessage(action === "hello" ? { id, value: { environmentId, name: environmentId, result: 3, machine } } : { id, status: 400 });
+  } }, () => true);
+  assert.throws(() => work.taskHost(), { status: 503 });
+  const picked = [];
+  for (const [id, machine] of [["laptop", "laptop"], ["desk", "desktop"], ["old"], ["rack", "cloud"]]) {
+    await connect(id, machine);
+    picked.push(work.taskHost());
+  }
+  assert.deepEqual(picked, ["laptop", "desk", "old", "rack"]);
+  assert.equal(work.taskHost("desk"), "desk");
+  disconnect({ id: "rack", service: "tools" }, false);
+  assert.equal(work.taskHost(), "old");
+  assert.throws(() => work.taskHost("rack"), { status: 503 });
+});
 
 // A shared host must check ownership before issuing a job receipt, even for an ID supplied directly.
 test("agent history and adoption share ownership and Space limits", async t => {

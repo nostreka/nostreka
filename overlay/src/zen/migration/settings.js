@@ -194,8 +194,9 @@ export function start(mark) {
   // then finish the same choice.
   const confirming = get("confirmAccess");
   const confirmPhrase = get("confirmPhrase");
-  let confirmation;
-  function askPassphrase() {
+  let confirmation, confirmRemember = false;
+  function askPassphrase(remember = false) {
+    confirmRemember = remember;
     confirmPhrase.value = "";
     message("confirmStatus", "");
     confirmation = Promise.withResolvers();
@@ -204,6 +205,7 @@ export function start(mark) {
     return confirmation.promise;
   }
   confirming.addEventListener("close", () => {
+    confirmRemember = false;
     confirmPhrase.value = "";
     confirmation?.resolve(confirming.returnValue);
     confirming.returnValue = "";
@@ -217,7 +219,7 @@ export function start(mark) {
     confirm.disabled = true;
     message("confirmStatus", t("Checking…", "Sprawdzam…"));
     try {
-      await sync.confirmFleet(passphrase);
+      await sync.confirmFleet(passphrase, { remember: confirmRemember });
       confirming.close("confirmed");
     } catch (e) {
       if (e.code === "fleet-changed") return confirming.close("changed");
@@ -237,7 +239,7 @@ export function start(mark) {
       return await action();
     } catch (e) {
       if (e.code !== "passphrase" || controller.signal.aborted) throw e;
-      const answer = await askPassphrase();
+      const answer = await askPassphrase(!!e.remember);
       // Another computer changed what this choice was about. Show that before applying anything.
       if (answer === "changed") throw Object.assign(new Error(), { status: 409 });
       return answer === "confirmed" ? action() : false;
@@ -274,10 +276,11 @@ export function start(mark) {
     }
   }
 
-  function openTab(kind) {
+  function openTab(kind, ids) {
     if (controller.signal.aborted) return;
-    Nostreka.openSettingsLink(win(), kind);
+    Nostreka.openSettingsLink(win(), kind, ids);
   }
+  for (const id of ["manageDevices", "blockAccount"]) get(id).addEventListener("click", () => openTab("devices"));
 
   const origin = Services.prefs.getStringPref("nostreka.connect.origin", "").trim() || "https://ai.nos.re";
   const system = Services.appinfo.OS === "Darwin" ? "macOS" : "Linux";
@@ -321,7 +324,10 @@ export function start(mark) {
     if (!joining) step = "sign-in";
     get("signIn").hidden = get("openSignIn").hidden = step !== "sign-in";
     get("first").hidden = get("start").hidden = step !== "first";
-    message("address", sync.origin ? new URL(sync.origin).host : "Connect");
+    const server = sync.origin ? new URL(sync.origin).host : "Connect";
+    message("address", server);
+    message("blockAccount", server);
+    get("manageDevices").hidden = !sync.connected;
     message("sidebarHint", sync.fleet && sync.pendingSidebar && !sync.protectedSidebar
       ? t("Access granted. Open Sync to merge tabs.", "Masz dostęp. Karty scalisz w sekcji Ten komputer i Sync.") : "");
     const owner = sync.fleet?.owner || (sync.canSetupFleet && sync.identity.id);
@@ -456,8 +462,19 @@ export function start(mark) {
       "Bez kopii offline zasady i umiejętności są dostępne, gdy Tet jest online."));
   }
 
-  let fleetKey;
+  function hostRoleSummary(services, { isHome = false, hasHome = false } = {}) {
+    return [
+      services.includes("tet") && (isHome ? tetHome : hasHome ? t("Tet home candidate", "Kandydat na dom Teta") : tetHome),
+      services.includes("host") && t("Runs agents", "Uruchamia agentów"),
+      services.includes("tools") && !services.includes("host") && serviceNames.tools,
+      services.includes("browser") && serviceNames.browser,
+      services.includes("storage") && t("Stores Space files", "Przechowuje pliki Spaces"),
+    ].filter(Boolean).join(" · ");
+  }
+
+  let fleetKey, rememberIdentity;
   const pins = [];
+  let setupHome = null;
   function renderFleet() {
     const pending = step === "pending" && !!sync.signIn;
     const id = pending ? sync.signIn.id : signedIn() ? sync.identity.id : null;
@@ -466,9 +483,13 @@ export function start(mark) {
     renderGuidance(!pending && shown === "guidance" ? fleet : null);
     const setup = !!id && !pending && !fleet && sync.needsFleetSetup;
     const operators = setup ? sync.devices.filter(d => d.operator && !d.blocked && d.approvedBy === id && d.services?.length)
-      .map(({ id, services }) => ({ id, services })) : [];
+      .map(({ id, services }) => ({ id, services, verified: sync.verifiedOperator(id, services) })) : [];
     // Polling must preserve edits, but never carry consent to a changed recipient or offer.
     const key = JSON.stringify([id, pending, setup, operators, fleet]);
+    if (rememberIdentity !== id) {
+      rememberIdentity = id;
+      get("rememberFleet").checked = sync.autoUnlock;
+    }
     if (key !== fleetKey) {
       fleetKey = key;
       clearPassphrase();
@@ -481,22 +502,49 @@ export function start(mark) {
       message("unlock", setup ? t("Set up Fleet", "Skonfiguruj Flotę") : t("Unlock Fleet", "Odblokuj Flotę"));
       get("fleetHosts").replaceChildren();
       pins.length = 0;
-      for (const { id, services } of operators) {
-        const check = element("input");
+      setupHome = null;
+      const tetCandidates = operators.filter(o => o.services.includes("tet"));
+      for (const { id, services, verified } of operators) {
+        const box = element("div");
+        let check = null;
+        if (verified) {
+          const code = element("code", id);
+          code.dir = "ltr";
+          box.append(element("p", t("Verified computer", "Zweryfikowany komputer")), code);
+        } else {
+          check = element("input");
+          check.type = "text";
+          check.autocomplete = "off";
+          check.spellcheck = false;
+          const label = element("label", t(`Full Host ID · ${id.slice(0, 12)}…`,
+              `Pełny Host ID · ${id.slice(0, 12)}…`));
+          label.append(check);
+          box.append(label);
+        }
         const name = element("input");
-        check.type = name.type = "text";
-        check.autocomplete = name.autocomplete = "off";
-        check.spellcheck = false;
+        name.type = "text";
+        name.autocomplete = "off";
         name.maxLength = 60;
-        const label = element("label", t(`Full Host ID · ${id.slice(0, 12)}…`,
-            `Pełny Host ID · ${id.slice(0, 12)}…`));
-        label.append(check);
         const title = element("label", t("Private computer name", "Prywatna nazwa komputera"));
         title.append(name);
-        get("fleetHosts").append(label, element("p", services.map(s => serviceNames[s]).join(" · ")), title);
-        pins.push({ id, services, check, name });
+        box.append(element("p", hostRoleSummary(services, { isHome: tetCandidates.length === 1 && services.includes("tet"), hasHome: tetCandidates.length > 1 })), title);
+        const agents = services.includes("tools") ? roleSwitch(box, true, agentsHere) : null;
+        get("fleetHosts").append(box);
+        pins.push({ id, services, verified, check, name, agents });
+      }
+      if (tetCandidates.length > 1) {
+        setupHome = element("select");
+        setupHome.ariaLabel = tetHome;
+        setupHome.append(option(t("Choose later", "Wybierz później"), ""));
+        for (const candidate of tetCandidates) setupHome.append(option(candidate.id.slice(0, 12) + "…", candidate.id));
+        setupHome.value = tetCandidates[0].id;
+        get("fleetHosts").append(line(tetHome, setupHome));
+      }
+      if (operators.some(o => o.services.some(s => ["tet", "host", "tools", "storage"].includes(s)))) {
+        get("fleetHosts").append(element("p", storageAccess));
       }
     }
+    if (fleet) get("autoUnlock").checked = sync.autoUnlock;
     get("unlock").disabled = !id || (!!pollError && !sync.canUnlockLocal) || (setup && !pins.length);
   }
 
@@ -511,14 +559,23 @@ export function start(mark) {
       if (passphrase.trim().length < 15 || passphrase !== repeat) {
         return message("status", t("Use matching passphrases of at least 15 characters.", "Wpisz dwukrotnie tę samą frazę o długości co najmniej 15 znaków."), true);
       }
-      for (const { id, services, check, name } of pins) {
-        if (!check.value && !name.value.trim()) continue;
-        if (check.value.trim() !== id || !name.value.trim()) {
+      for (const { id, services, verified, check, name, agents } of pins) {
+        if (!name.value.trim() && (verified || !check.value)) continue;
+        if ((!verified && check.value.trim() !== id) || !name.value.trim()) {
           return message("status", t("Check the full Host ID and enter a private name.", "Sprawdź pełny Host ID i wpisz prywatną nazwę."), true);
         }
-        hosts.push({ id, name: name.value.trim(), services });
+        hosts.push({
+          id, name: name.value.trim(), services,
+          roles: { home: false, agents: services.includes("tools") && !!agents?.checked },
+        });
       }
       if (!hosts.length) return message("status", t("Verify at least one computer first.", "Najpierw zweryfikuj co najmniej jeden komputer."), true);
+      const addedTet = hosts.filter(h => h.services.includes("tet"));
+      const selectedHome = setupHome ? setupHome.value : null;
+      const chosenHome = selectedHome === "" ? null
+        : addedTet.some(h => h.id === selectedHome) ? selectedHome
+        : addedTet.length === 1 ? addedTet[0].id : null;
+      for (const host of hosts) host.roles.home = host.id === chosenHome;
     }
     const key = fleetKey;
     await run(async () => {
@@ -536,6 +593,11 @@ export function start(mark) {
         : t("Couldn’t unlock Fleet. Check your passphrase and connection.", "Nie udało się odblokować Floty. Sprawdź frazę i połączenie.");
     });
     if (get("passphrase").value) get("passphrase").select();
+  });
+  get("autoUnlock").addEventListener("change", () => {
+    const enabled = get("autoUnlock").checked;
+    get("autoUnlock").checked = sync.autoUnlock;
+    run(() => sync.setAutoUnlock(enabled));
   });
   get("lock").addEventListener("click", () => {
     const locking = sync.lockFleet();
@@ -618,8 +680,8 @@ export function start(mark) {
       return t("Pairing expired. Cancel and start again.", "Parowanie wygasło. Anuluj je i zacznij ponownie.");
     }
     if (e.status === 409) {
-      return t("The list of computers changed. Lock Fleet and unlock it again.",
-        "Lista komputerów się zmieniła. Zablokuj Flotę i odblokuj ją ponownie.");
+      return t("The list of computers changed and was refreshed. Check your choices and try again.",
+        "Lista komputerów się zmieniła i została odświeżona. Sprawdź wybór i spróbuj ponownie.");
     }
     if (e.status === 403) {
       return t("Access denied or the computer’s key changed. Verify the computer before trying again.",
@@ -643,8 +705,8 @@ export function start(mark) {
     }
     destination(t("Another computer", "Inny komputer"), t("Use Nostreka there or pair through a terminal.",
       "Użyj zainstalowanej tam Nostreki albo połącz przez terminal."), pairElsewhere);
-    destination(serviceNames.browser, t("Keep tabs open for you and your agents on a Linux x86-64 computer.",
-      "Wspólne karty dla Ciebie i agentów pozostaną otwarte na komputerze z Linuksem x86-64."), () => terminal(true));
+    destination(serviceNames.browser, t("Start on your computer and continue on your phone in the same live tab. Requires Linux x86-64.",
+      "Zacznij na komputerze i kontynuuj na telefonie w tej samej otwartej karcie. Wymaga Linuksa x86-64."), () => terminal(true));
     pairPanel.append(button(t("Cancel", "Anuluj"), () => pairPage()));
   });
 
@@ -763,8 +825,9 @@ export function start(mark) {
   }
 
   function reviewHost({ id, services, local }, fleet) {
+    const hasAnyTet = fleet.hosts.some(h => h.services.includes("tet")) || fleet.unlistedHosts.some(h => h.services.includes("tet"));
     pairPage(local ? t("Add this computer", "Dodaj ten komputer") : t("2 of 3 · Check computer", "2 z 3 · Sprawdź komputer"),
-      t("Available services", "Dostępne usługi") + " · " + services.map(s => serviceNames[s]).join(" · "));
+      hostRoleSummary(services, { isHome: !hasAnyTet && services.includes("tet"), hasHome: hasAnyTet }));
     const name = element("input");
     name.type = "text";
     name.autocomplete = "off";
@@ -774,10 +837,12 @@ export function start(mark) {
     const code = element("code", id);
     code.dir = "ltr";
     code.setAttribute("aria-label", "Host ID");
-    pairPanel.append(code, label, element("p", t("Your other computers get access right away. On the web and phone, sign in again.",
-      "Twoje pozostałe komputery od razu dostaną dostęp. W przeglądarce internetowej i na telefonie zaloguj się ponownie.")));
+    pairPanel.append(code, label, element("p", t("This computer and your other computers get access right away. On other web and phone sessions, unlock Fleet to reach it.",
+      "Ten komputer i Twoje pozostałe komputery od razu dostaną dostęp. Na innych sesjach webowych i telefonach odblokuj Flotę, żeby z niego korzystać.")));
     const browserHosts = new Map();
     if (services.includes("browser")) {
+      pairPanel.append(element("p", t("Remote tabs have their own sign-ins. Personal tabs stay yours until you invite an agent.",
+        "Zdalne karty mają osobne logowania. Karty osobiste widzisz tylko Ty, dopóki nie zaprosisz agenta.")));
       pairPanel.append(element("p", t("Your installed Nostreka clients can view and control remote tabs. Choose which of your computers’ agents can use them.",
         "W zainstalowanej Nostrece możesz oglądać i przejmować zdalne karty. Wybierz, z których komputerów agenci mogą ich używać.")));
       if (!fleet.hosts.some(h => h.services.includes("browser"))) {
@@ -808,6 +873,11 @@ export function start(mark) {
               "Wklej cały Owner ID do terminala i tam potwierdź połączenie. Nie wpisuj tam swojej frazy."));
         pairPanel.querySelector("h2").append(" · ", element("bdi", privateName));
         if (!local) ownerFields(pairPanel);
+        if (services.includes("browser")) {
+          pairPanel.append(element("p", t("After confirming, open your first HTTPS page here or use + next to Remote tabs.",
+            "Po potwierdzeniu otwórz pierwszą stronę HTTPS tutaj lub użyj przycisku + obok zdalnych kart.")),
+            button(t("New remote tab", "Nowa zdalna karta"), () => Nostreka.newRemoteTab(win())));
+        }
         if (services.includes("tools")) pairPanel.append(element("p",
           t("After connecting tools to Tet, you can sync Rules, Skills and Tasks with Tet home on supported computers.",
             "Po połączeniu narzędzi z Tetem możesz synchronizować Zasady, Umiejętności i Zadania z domem Teta na obsługiwanych komputerach.")));
@@ -839,9 +909,13 @@ export function start(mark) {
     }
     if (!next) return;
     const local = sync.localPair?.id === next.id ? sync.localPair : null;
-    message("localMatch", local ? t("Local pairing phrase · ", "Lokalna fraza parowania · ") + local.phrase : "");
-    get("approve").disabled = !!pollError || !next.phrase || !get("matches").checked ||
-      get("operatorId").value.trim() !== next.id || (!!local && local.phrase !== next.phrase);
+    const localVerified = !!local && local.phrase === next.phrase;
+    get("manualVerify").hidden = localVerified;
+    message("localMatch", localVerified
+      ? t("Verified locally on this computer · ", "Zweryfikowano lokalnie na tym komputerze · ") + next.id
+      : local ? t("Local pairing phrase · ", "Lokalna fraza parowania · ") + local.phrase : "");
+    get("approve").disabled = !!pollError || !next.phrase ||
+      (!localVerified && (!get("matches").checked || get("operatorId").value.trim() !== next.id || !!local));
   }
   get("add").addEventListener("change", renderRequests);
   get("operatorId").addEventListener("input", renderRequests);
@@ -904,8 +978,11 @@ export function start(mark) {
   }
 
   function saveRoles(fleet, selection) {
-    run(() => sync.saveFleetRoles(fleet, selection), undefined, e => e.status === 409
-      ? t("Roles changed on another computer. Check them and try again.", "Role zmieniły się na innym komputerze. Sprawdź je i spróbuj ponownie.") : "");
+    return run(() => sync.saveFleetRoles(fleet, selection), undefined, e => e.code === "tet-contacts"
+      ? t("Withdraw contacts with other people’s Tets before moving Tet home.",
+        "Wycofaj kontakty z Tetami innych osób przed przeniesieniem domu Teta.")
+      : e.status === 409
+        ? t("Roles changed on another computer. Check them and try again.", "Role zmieniły się na innym komputerze. Sprawdź je i spróbuj ponownie.") : "");
   }
 
   let reviewedFleet, reviewedHosts;
@@ -932,8 +1009,9 @@ export function start(mark) {
       panel.append(list, line(accept, button(t("Keep separate", "Nie łącz"), () => decide(false))));
     }
     if (fleet?.roles?.error) {
-      panel.append(element("p", t("Couldn’t apply access to computers. Lock Fleet and unlock it again.",
-        "Nie udało się zastosować uprawnień komputerów. Zablokuj Flotę i odblokuj ją ponownie.")));
+      panel.append(line(
+        element("p", t("Couldn’t apply access to computers.", "Nie udało się zastosować uprawnień komputerów.")),
+        button(t("Try again", "Spróbuj ponownie"), () => run(() => sync.reconcileRoles()))));
     }
     if (!proposal || !fleet.hosts.some(h => !h.roles)) return;
     panel.append(element("h2", t("Confirm computer roles", "Potwierdź role komputerów")),
@@ -950,11 +1028,9 @@ export function start(mark) {
     confirm.className = "primary";
     if (homes.length) {
       home.ariaLabel = tetHome;
-      if (!homes.some(h => h.id === proposal.home)) home.append(option(t("Choose a Tet home…", "Wybierz dom Teta…"), ""));
+      home.append(option(t("Choose later", "Wybierz później"), ""));
       for (const host of homes) home.append(option(host.name, host.id));
       home.value = proposal.home || "";
-      confirm.disabled = !home.value;
-      home.addEventListener("change", () => { confirm.disabled = !home.value; });
       panel.append(line(tetHome, home));
     }
     const workers = fleet.hosts.filter(h => h.services.includes("tools"));
@@ -1014,10 +1090,7 @@ export function start(mark) {
   }
 
   function setAgents(fleet, worker, enabled) {
-    if (enabled || window.confirm(t(`Stop Tet from running agents on ${worker.name}? You can still start agents yourself.`,
-      `Zabronić Tetowi uruchamiania agentów na komputerze ${worker.name}? Nadal możesz samodzielnie uruchamiać agentów.`))) {
-      saveRoles(fleet, { host: worker.id, enabled });
-    }
+    saveRoles(fleet, { host: worker.id, enabled });
   }
 
   function peerHint(status) {
@@ -1111,9 +1184,6 @@ export function start(mark) {
       } else if (route.service === "storage" && fleetHost(route.device)) {
         if (has(route.host)) readers.add(peer);
         if (has(route.device)) stores.add(host);
-      } else if (route.service === "manage") {
-        const label = t(`${peer} can manage ${host}.`, `${peer} może zarządzać komputerem ${host}.`);
-        body.append(line(info(label, managementRevocationHint()), revokeButton(route, label, group[0].computer)));
       }
     }
     const list = new Intl.ListFormat(locale);
@@ -1121,14 +1191,6 @@ export function start(mark) {
       `Ten komputer może odczytywać i zapisywać pliki Spaces na ${list.format(stores)}.`)));
     if (readers.size) body.append(line(t(`${list.format(readers)} can read and write Space files here.`,
       `${list.format(readers)} mogą tu odczytywać i zapisywać pliki Spaces.`)));
-  }
-
-  function revokeButton(route, label, id) {
-    const revoke = button(revokeLabel, () => {
-      if (window.confirm(t(`Revoke access? ${label}`, `Cofnąć dostęp? ${label}`))) run(() => sync.revoke(route.id));
-    });
-    revoke.dataset.focus = `revoke:${id}:${route.id}`;
-    return revoke;
   }
 
   // Only computers with one of these roles measure their load.
@@ -1589,6 +1651,55 @@ export function start(mark) {
     return remove;
   }
 
+  // Blocking a lost device never waits for the passphrase, key rotation or another computer.
+  // The account page sends the block. It gets only IDs, so the names stay here.
+  function blockButton(label, name, devices, key) {
+    const targets = devices.filter(d => !d.blocked && !d.unlisted && !d.here);
+    if (!targets.length || devices.some(d => d.here)) return "";
+    const ids = targets.map(d => d.id);
+    const kindOf = d => deviceKinds[d.kind ?? pairFleet.devices[d.id]?.kind ?? (d.operator ? "host" : "browser")];
+    const others = sync.devices.filter(d => !ids.includes(d.id) && !d.blocked);
+    // After the conversion the owner's key is only in the vault, so no computer in the list is the owner.
+    const vaulted = !sync.devices.some(d => d.id === pairFleet.owner);
+    const issuer = ids.includes(pairFleet.owner);
+    const lastManager = !vaulted && targets.some(d => d.manager) && !others.some(d => d.manager);
+    const block = button(label, () => {
+      const lines = [t(`Block ${name}?`, `Zablokować ${name}?`),
+        targets.map(d => `• ${kindOf(d)} · ${d.id.slice(0, 12)}…`).join("\n")];
+      if (issuer) lines.push(t(
+        "Fleet was set up on this computer and it granted access to the others. Blocking it withdraws that access and can leave this Fleet without anyone to manage it. If you lost the computer, block it anyway.",
+        "Na tym komputerze skonfigurowano Flotę i to on nadał dostęp pozostałym. Blokada cofnie ten dostęp i może zostawić Flotę bez możliwości zarządzania. Jeśli komputer zginął, i tak go zablokuj."));
+      else if (lastManager) lines.push(t(
+        "This is the last device that can manage the Fleet. After the block nobody will be able to change access. If you lost it, block it anyway.",
+        "To ostatnie urządzenie, które może zarządzać Flotą. Po blokadzie nikt nie zmieni dostępu. Jeśli zginęło, i tak je zablokuj."));
+      lines.push(t(
+        "Hosts that are offline learn about the block when they reconnect. It doesn’t delete downloaded files or end connections set up without Connect.",
+        "Hosty offline dowiedzą się o blokadzie, gdy znów się połączą. Blokada nie usunie pobranych plików ani nie zakończy połączeń ustawionych bez Connect."),
+      t(`Next, confirm these IDs in your account at ${new URL(sync.origin).host}. You don’t need the Fleet passphrase.`,
+        `Teraz potwierdź te identyfikatory na swoim koncie w ${new URL(sync.origin).host}. Fraza Floty nie jest potrzebna.`));
+      if (window.confirm(lines.join("\n\n"))) openTab("devices", ids);
+    });
+    block.dataset.focus = key;
+    block.className = "danger";
+    return block;
+  }
+
+  // What the block has reached so far: the directory, each host, and the key for shared tabs.
+  function blockProgress(devices, routes, names) {
+    const blocked = devices.filter(d => d.blocked);
+    if (!blocked.length) return "";
+    const ids = blocked.map(d => d.id);
+    const waiting = new Set(routes.filter(r => r.pending && ids.includes(r.device) && !ids.includes(r.host))
+      .map(r => names.get(r.host) ?? deviceName(r.host, true)));
+    const parts = [t("Blocked in Connect.", "Zablokowano w Connect.")];
+    if (offline() || sync.routeError) parts.push(t("Can’t check which hosts confirmed it.", "Nie można sprawdzić, które hosty to potwierdziły."));
+    else if (waiting.size) parts.push(t("Waiting for confirmation from: ", "Czeka na potwierdzenie od: ") + [...waiting].join(", ") + ".");
+    else parts.push(t("No host is left to confirm it.", "Żaden host nie musi już tego potwierdzić."));
+    if (blocked.some(d => d.sidebar)) parts.push(t("Shared tabs still use the old key. Removing the device changes it.",
+      "Wspólne karty nadal używają starego klucza. Zmieni go usunięcie urządzenia."));
+    return element("p", parts.join(" "));
+  }
+
   function deviceDetails(device, routes, editors, renamed) {
     const { id, operator, blocked, here, manager, sidebar } = device;
     const kind = device.kind ?? pairFleet.devices[id]?.kind ?? (operator ? "host" : "browser");
@@ -1607,10 +1718,12 @@ export function start(mark) {
         box.append(line(element("bdi", label), element("small", t("Revocation pending", "Trwa cofanie dostępu"))));
       } else if (route.service !== "manage" && route.service !== "tools" && route.service !== "peer" &&
           route.service !== "browser" && !(route.service === "storage" && fleetHost(route.device))) {
-        box.append(line(element("bdi", label), sync.canApprove ? revokeButton(route, label, id)
-          : element("small", t("Granted", "Dostęp nadany"))));
+        box.append(line(element("bdi", label), element("small", t("Granted", "Dostęp nadany"))));
       }
     }
+    const block = blockButton(device.session ? t("Block session", "Zablokuj sesję") : t("Block only this device", "Zablokuj tylko to urządzenie"),
+      name || deviceKinds[kind], [device], "block:" + id);
+    if (block) box.append(block);
     if (sync.canApprove && !here && !device.session) {
       const target = deviceName(id);
       box.append(removeButton(t("Remove device", "Usuń urządzenie"),
@@ -1620,7 +1733,7 @@ export function start(mark) {
     return box;
   }
 
-  function computerRow(id, group, routes, names, editors) {
+  function computerRow(id, group, routes, names, editors, alike) {
     const fleet = pairFleet;
     const hosts = group.map(d => fleetHost(d.id)).filter(Boolean);
     const services = new Set(hosts.flatMap(h => h.services));
@@ -1638,6 +1751,7 @@ export function start(mark) {
       services.has("browser") && serviceNames.browser,
       services.has("storage") && t("Stores Space files", "Przechowuje pliki Spaces"),
       meta?.household && sharedLabel,
+      alike.has(name) && id.slice(0, 12) + "…",
     ].filter(Boolean);
     const title = info(name, roles.join(" · "));
     if (here) {
@@ -1657,6 +1771,7 @@ export function start(mark) {
       "Connect zna tylko identyfikator tej przeglądarki. Nadaj jej nazwę tutaj albo odblokuj na niej Flotę frazą.")));
     if (!main.blocked && !main.unlisted) body.append(editors.get(main.id) ??
       deviceEditor(main.id, unnamed ? "" : name, main.kind ?? fleet.devices[main.id]?.kind ?? (main.operator ? "host" : "browser"), main.session));
+    body.append(blockProgress(group, routes, names));
     const peerNotes = new Map();
     accessRows(body, details, group, routes, names, peerNotes);
     if ((meta || browser) && !group.every(d => d.blocked)) {
@@ -1682,18 +1797,19 @@ export function start(mark) {
       tech.append(status);
       readings.push({ routes: load, status, meters, peerNotes });
     }
+    const block = blockButton(t("Block lost computer", "Zablokuj zgubiony komputer"), name, group, "block-computer:" + id);
     if (sync.canApprove) {
       const remove = removeButton(t("Remove computer", "Usuń komputer"),
         t(`Remove ${name} and all its devices, including any operators they approved? Downloaded data stays on the computer.`,
           `Usunąć komputer ${name} wraz ze wszystkimi urządzeniami i zatwierdzonymi przez nie operatorami? Pobrane dane pozostaną na komputerze.`), group, "computer:" + id);
-      const actions = line(remove);
+      const actions = line(block, remove);
       actions.classList.add("end");
       if (remove.disabled) actions.prepend(element("small", group.some(d => d.manager)
         ? t("Fleet was set up here. Update Nostreka on this computer and unlock Fleet with the passphrase before removing it.",
           "Tu skonfigurowano Flotę. Zanim usuniesz ten komputer, zaktualizuj na nim Nostrekę i odblokuj Flotę frazą.")
         : t("Remove it from a computer without a protected space.", "Usuń go z komputera bez chronionej przestrzeni.")));
       body.append(actions);
-    }
+    } else if (block) body.append(block);
     details.append(body);
     const item = element("li");
     item.append(details);
@@ -1803,6 +1919,52 @@ export function start(mark) {
     }
   }
 
+  let contacts, contactsFleet;
+  function renderContacts() {
+    if (contactsFleet !== pairFleet) {
+      contactsFleet = pairFleet;
+      showContacts(null);
+    }
+    get("contacts").hidden = !pairFleet || !pairFleet.hosts.some(h => h.services.includes("tet")) && !contacts;
+  }
+  function showContacts(list) {
+    contacts = list;
+    message("showContacts", list ? t("Refresh", "Odśwież") : t("Show contacts", "Pokaż kontakty"));
+    message("contactsHint", !list ? t("People whose Tets can ask yours, and the ones you’re waiting for.", "Osoby, których Tety mogą pytać Twojego, i te, na których zgodę czekasz.")
+      : list.length ? "" : t("No contacts", "Brak kontaktów"));
+    get("contactList").replaceChildren(...(list ?? []).map(contact => {
+      const name = contact.name || contact.peer.slice(0, 12) + "…";
+      const title = info(name, contact.mutual ? t("Connected", "Połączono")
+        : t("Waiting for the other person’s approval", "Czeka na zgodę drugiej osoby"));
+      const tech = element("details");
+      tech.append(element("summary", technical), element("code", contact.peer));
+      title.append(tech);
+      const withdraw = button(t("Withdraw", "Wycofaj"), () => {
+        if (!window.confirm(t(`Withdraw the contact with ${name}? Your Tets won’t be able to ask each other anything. Answers already received stay. Connecting again needs new approval from both of you.`,
+          `Wycofać kontakt z ${name}? Wasze Tety nie będą mogły się o nic pytać. Otrzymane odpowiedzi zostaną. Ponowne połączenie wymaga nowej zgody Was obojga.`))) return;
+        const fleet = pairFleet;
+        run(async () => {
+          if (sync.fleet !== fleet) return;
+          const left = await sync.withdrawContact(contact.id);
+          if (sync.fleet === fleet) showContacts(left);
+        });
+      });
+      withdraw.className = "danger";
+      const item = element("li");
+      item.append(line(title, withdraw));
+      return item;
+    }));
+  }
+  get("showContacts").addEventListener("click", () => {
+    const fleet = pairFleet;
+    run(async () => {
+      if (!fleet || sync.fleet !== fleet) return;
+      const list = await sync.contacts();
+      if (sync.fleet === fleet) showContacts(list);
+    }, t("Loading contacts…", "Wczytuję kontakty…"), e => [401, 403, 426, 429].includes(e.status) ? "" :
+      t("Couldn’t load contacts. Check your connection and try again.", "Nie udało się wczytać kontaktów. Sprawdź połączenie i spróbuj ponownie."));
+  });
+
   let devicesKey, editorScope, renderedFleet;
   function renderDevices() {
     renderRoleReview();
@@ -1852,8 +2014,10 @@ export function start(mark) {
     get("missingHosts").replaceChildren();
     message("computerName", "");
     const reviewing = !!fleet?.roles?.proposal && fleet.hosts.some(h => !h.roles);
-    get("thisComputer").hidden = get("sessions").hidden = !fleet || reviewing;
-    get("hardware").hidden = reviewing || !fleet && !devices.length;
+    get("thisComputer").hidden = !fleet || reviewing;
+    get("sessions").hidden = !fleet;
+    get("hardware").hidden = !fleet && !devices.length;
+    if (reviewing) get("addComputer").hidden = true;
     message("devicesTitle", fleet ? t("Computers", "Komputery") : t("Devices", "Urządzenia"));
     if (!fleet) {
       for (const device of devices) {
@@ -1862,7 +2026,7 @@ export function start(mark) {
         item.append(element("code", device.id), deviceState([device]));
         list.append(item);
       }
-    } else if (!reviewing) {
+    } else {
       const sessions = devices.filter(d => d.session);
       const groups = Map.groupBy(devices.filter(d => !d.session), d => d.computer);
       const names = new Map(sessions.map(d => [d.id, privateName(d) || t("Session", "Sesja")]));
@@ -1871,12 +2035,38 @@ export function start(mark) {
           (group.some(d => d.operator) ? t("Computer", "Komputer") : browserLabel + " · " + id.slice(0, 6));
         for (const d of group) names.set(d.id, name);
       }
+      // Two computers can share a name. Show their IDs, so nobody blocks the wrong one.
+      const alike = new Set([...groups.values(), ...sessions.map(d => [d])].map(g => names.get(g[0].id)).filter((name, i, all) => all.indexOf(name) !== i));
       const routes = sync.services
         .filter(r => !fleet.unlistedHosts.some(h => h.id === r.host || h.id === r.device));
-      renderStatus(names, devices, channels);
-      for (const [id, group] of groups) list.append(computerRow(id, group, routes, names, editors));
-      showRollout();
-      renderSessions(sessions, routes, editors);
+      if (reviewing) {
+        // Removing, blocking and logging out can't wait for the choice of roles.
+        for (const [id, group] of groups) {
+          const name = names.get(group[0].id);
+          const caption = [group.some(d => d.here) && thisComputer, alike.has(name) && id.slice(0, 12) + "…"];
+          const title = info(name, caption.filter(Boolean).join(" · "));
+          title.append(blockProgress(group, routes, names));
+          const actions = element("div");
+          actions.className = "actions";
+          const block = blockButton(t("Block lost computer", "Zablokuj zgubiony komputer"), name, group, "block-computer:" + id);
+          if (block) actions.append(block);
+          if (sync.canApprove) {
+            actions.append(removeButton(t("Remove computer", "Usuń komputer"),
+              t(`Remove ${name} and all its devices, including any operators they approved? Downloaded data stays on the computer.`,
+                `Usunąć komputer ${name} wraz ze wszystkimi urządzeniami i zatwierdzonymi przez nie operatorami? Pobrane dane pozostaną na komputerze.`), group, "computer:" + id));
+          }
+          const row = line(title, deviceState(group), actions);
+          const item = element("li");
+          item.append(row);
+          list.append(item);
+        }
+        renderSessions(sessions, routes, editors);
+      } else {
+        renderStatus(names, devices, channels);
+        for (const [id, group] of groups) list.append(computerRow(id, group, routes, names, editors, alike));
+        showRollout();
+        renderSessions(sessions, routes, editors);
+      }
     }
     if (fleet) renderMissing();
     for (const item of roster.querySelectorAll("details[data-key]")) item.open = open.has(item.dataset.key);
@@ -2097,11 +2287,6 @@ export function start(mark) {
     return others;
   }
 
-  function managementRevocationHint() {
-    return t("The next Fleet unlock with the passphrase restores access. Remove the device from Fleet to end access permanently.",
-      "Kolejne odblokowanie Floty frazą przywróci dostęp. Aby odebrać go na stałe, usuń urządzenie z Floty.");
-  }
-
   let selectedComputer = "", requestedComputer;
   function selection(section) {
     const hosts = pairFleet?.hosts.filter(h => h.services.some(s => s === "host" || s === "tet")) ?? [];
@@ -2124,7 +2309,6 @@ export function start(mark) {
     return { hosts: choices, selectedComputer, key, route, allow };
 
     function allow(access, page, managementUnavailable) {
-      get("managementRevoke").replaceChildren();
       get("managementSetup").hidden = fleetOnly || !!selectedComputer || available || Hosts.managed;
       get("managementFooter").hidden = true;
       if (locked) {
@@ -2155,25 +2339,20 @@ export function start(mark) {
         return;
       }
       if (selectedComputer && !route) {
-        message("managementHint", t("Management lets this browser read usage, change settings, install providers and run MCP servers on this computer.",
-          "Ta przeglądarka będzie mogła odczytywać zużycie, zmieniać ustawienia, instalować dostawców i uruchamiać serwery MCP na tym komputerze."));
-        const host = selectedComputer, fleet = pairFleet;
-        const grant = button(t("Allow management", "Zezwól na zarządzanie"), () => run(() => {
-          if (sync.fleet !== fleet || selectedComputer !== host) return;
-          return sync.allowFleet({ recipient: fleet.recipient, manage: host });
+        message("managementHint", t("Management access isn’t ready on this computer yet. Confirm your Fleet passphrase to refresh access.",
+          "Dostęp do zarządzania tym komputerem nie jest jeszcze gotowy. Potwierdź frazę Floty, żeby odświeżyć dostęp."));
+        const fleet = pairFleet;
+        const refresh = button(t("Refresh access", "Odśwież dostęp"), () => run(() => {
+          if (sync.fleet !== fleet) return;
+          return sync.allowFleet({ recipient: fleet.recipient });
         }));
-        grant.className = "primary";
-        grant.disabled = offline();
-        access.append(grant);
+        refresh.className = "primary";
+        refresh.disabled = offline();
+        access.append(refresh);
         return;
       }
       message("managementHint", page.hint ?? "");
       get("managementFooter").hidden = false;
-      if (route) {
-        const revoke = button(t("Revoke management access", "Cofnij dostęp do zarządzania"), () => run(() => sync.revoke(route.id)));
-        revoke.className = "plain";
-        get("managementRevoke").append(revoke, element("small", managementRevocationHint()));
-      }
       if (route && (online === false || offline())) {
         message("managementStatus", t("Computer offline. Start Nostreka AI on it and check again.",
           "Komputer jest offline. Uruchom na nim Nostreka AI i sprawdź ponownie."));
@@ -2294,26 +2473,145 @@ export function start(mark) {
   });
   get("cancelLocal").addEventListener("click", () => run(() => sync.cancelLocalPair()));
 
-  let homesKey;
+  let homesKey, pendingHome, homeReviewFleet, homeReviewKey;
+  function clearHomeReview() {
+    pendingHome = null;
+    homeReviewFleet = null;
+    homeReviewKey = undefined;
+    get("homeReview").replaceChildren();
+    get("homeReview").hidden = true;
+  }
+  function currentHomeReviewKey(fleet, currentHome) {
+    return JSON.stringify([
+      currentHome?.id ?? null,
+      fleet.hosts.filter(h => h.services.includes("tools") && h.roles?.agents).map(h => h.id),
+      sync.services.filter(r => !r.pending && ["tet", "guidance"].includes(r.service) && r.host === currentHome?.id).map(r => [r.id, r.device, r.service]),
+    ]);
+  }
   function renderHomes() {
-    const homes = !pairFleet?.roles?.proposal && !Hosts.managed && signedIn() && !sync.hasHomePin
-      ? sync.services.filter(r => r.device === sync.identity.id && r.service === "tet" && !r.pending &&
-          fleetHost(r.host)?.services.includes("tet")) : [];
-    get("homeChoice").hidden = !homes.length;
-
-    const key = JSON.stringify([homes, sync.tetRouteId, homes.map(r => deviceName(r.host))]);
+    const fleet = pairFleet;
+    const tetHosts = fleet && !fleet.roles?.proposal && !Hosts.managed && signedIn() && !sync.hasHomePin
+      ? fleet.hosts.filter(h => h.services.includes("tet") && !sync.devices.some(d => d.id === h.id && d.blocked)) : [];
+    const unlistedHome = fleet && !fleet.roles?.proposal && !Hosts.managed && signedIn() && !sync.hasHomePin
+      ? fleet.unlistedHosts.find(h => h.roles?.home) : null;
+    const currentHome = tetHosts.find(h => h.roles?.home) ?? unlistedHome ?? null;
+    const showChoice = !!fleet && (tetHosts.length > 1 || (tetHosts.length === 1 && !currentHome) || !!unlistedHome);
+    get("homeChoice").hidden = !showChoice;
+    if (!showChoice) {
+      homesKey = undefined;
+      clearHomeReview();
+      return;
+    }
+    const onlineOf = id => sync.devices.find(d => d.id === id)?.online !== false;
+    if (pendingHome && (homeReviewFleet !== fleet || !tetHosts.some(h => h.id === pendingHome && onlineOf(h.id)) ||
+        homeReviewKey !== currentHomeReviewKey(fleet, currentHome))) {
+      clearHomeReview();
+    }
+    const key = JSON.stringify([fleet.owner, fleet.recipient, currentHome?.id, unlistedHome?.id,
+      tetHosts.map(h => [h.id, h.name, onlineOf(h.id)])]);
     if (key !== homesKey) {
       homesKey = key;
       const pick = get("home");
-      pick.replaceChildren(option(t("Choose a Tet home…", "Wybierz dom Teta…"), ""), ...homes.map(r => option(deviceName(r.host, true), r.id)));
-      pick.value = sync.tetRouteId || "";
+      pick.replaceChildren();
+      if (!currentHome) pick.append(option(t("Choose a Tet home…", "Wybierz dom Teta…"), ""));
+      if (unlistedHome) {
+        const item = option(unlistedHome.name + " · " + t("Missing from Connect", "Brak w Connect"), unlistedHome.id);
+        item.disabled = true;
+        pick.append(item);
+      }
+      for (const host of tetHosts) {
+        const online = onlineOf(host.id);
+        const item = option(online ? host.name : host.name + " · Offline", host.id);
+        item.disabled = !online && host.id !== currentHome?.id;
+        pick.append(item);
+      }
+      pick.value = currentHome?.id || "";
     }
-    get("chooseHome").disabled = !get("home").value || get("home").value === sync.tetRouteId;
+    const sleeping = !!currentHome && !unlistedHome && !onlineOf(currentHome.id);
+    message("homeHint", unlistedHome
+      ? t(`${unlistedHome.name} is saved as Tet home, though it’s missing from Connect. The saved choice stays until you pick another computer.`,
+        `Komputer ${unlistedHome.name} jest zapisany jako dom Teta, choć brakuje go w Connect. Zapisany wybór pozostaje bez zmian, dopóki nie wybierzesz innego komputera.`)
+      : sleeping
+        ? t(`${currentHome.name} is saved as Tet home and is currently offline. Sleeping computers keep their role.`,
+          `Komputer ${currentHome.name} jest zapisany jako dom Teta i jest teraz offline. Uśpione komputery zachowują swoją rolę.`)
+      : !currentHome
+        ? t("No Tet home is selected. Choose one of your verified computers below.",
+          "Nie wybrano domu Teta. Wybierz jeden ze zweryfikowanych komputerów poniżej.")
+      : t(`Current Tet home: ${currentHome.name}.`, `Obecny dom Teta: ${currentHome.name}.`));
+    const selected = get("home").value;
+    get("chooseHome").disabled = offline() || !selected || selected === currentHome?.id ||
+      !tetHosts.some(h => h.id === selected && onlineOf(h.id));
   }
-  get("home").addEventListener("change", renderHomes);
+  get("home").addEventListener("change", () => {
+    clearHomeReview();
+    renderHomes();
+  });
   get("chooseHome").addEventListener("click", () => {
+    const fleet = pairFleet;
     const id = get("home").value;
-    run(() => sync.chooseHome(id));
+    if (!fleet || !id) return;
+    const target = fleet.hosts.find(h => h.id === id && h.services.includes("tet"));
+    if (!target) return;
+    const previous = fleet.hosts.find(h => h.roles?.home) ?? fleet.unlistedHosts.find(h => h.roles?.home);
+    if (!previous || previous.id === id) {
+      clearHomeReview();
+      saveRoles(fleet, { home: id });
+      return;
+    }
+    run(async () => {
+      if (sync.fleet !== fleet) return;
+      const list = await sync.contacts().catch(e => {
+        if (e.status === 426) return [];
+        throw e;
+      });
+      if (controller.signal.aborted || sync.fleet !== fleet) return;
+      const affected = list.filter(c => c.home !== id);
+      const workers = fleet.hosts.filter(h => h.services.includes("tools") && h.roles?.agents);
+      const clients = [...new Set(sync.services.filter(r => !r.pending && r.service === "tet" && r.host === previous.id)
+        .map(r => deviceName(r.device, true)))];
+      const guidance = [...new Set(sync.services.filter(r => !r.pending && r.service === "guidance" && r.host === previous.id)
+        .map(r => deviceName(r.device, true)))];
+      const box = get("homeReview");
+      box.replaceChildren(
+        element("strong", t(`Move Tet home from ${previous.name} to ${target.name}?`,
+          `Przenieść dom Teta z ${previous.name} na ${target.name}?`)),
+        element("p", t(`Memory, conversations, tasks, reminders, files, backups and host identity stay on ${previous.name} and are not copied automatically.`,
+          `Pamięć, rozmowy, zadania, przypomnienia, pliki, kopie i tożsamość hosta pozostają na komputerze ${previous.name} i nie są kopiowane automatycznie.`)),
+      );
+      const details = element("ul");
+      if (workers.length) details.append(element("li", t(`Tet will run agents from ${target.name} on: `,
+        `Tet będzie uruchamiać agentów z ${target.name} na: `) + workers.map(h => h.name).join(", ")));
+      if (clients.length) details.append(element("li", t(`Clients switching to ${target.name}: `,
+        `Klienci przełączający się na ${target.name}: `) + clients.join(", ")));
+      if (guidance.length) details.append(element("li", t(`Rules & Skills sync on ${previous.name} will stop for: `,
+        `Synchronizacja Zasad i Umiejętności z ${previous.name} zatrzyma się dla: `) + guidance.join(", ")));
+      if (details.childElementCount) box.append(details);
+      if (affected.length) {
+        box.append(element("p", t("Contacts with other people’s Tets depend on each person’s independent consent and host identity and are never moved silently. Withdraw them before moving Tet home:",
+          "Kontakty z Tetami innych osób zależą od niezależnej zgody każdej osoby i tożsamości hosta i nigdy nie są przenoszone po cichu. Wycofaj je przed przeniesieniem domu Teta:")));
+        const contactList = element("ul");
+        for (const c of affected) {
+          const label = (c.name || c.peer.slice(0, 12) + "…") + " · " +
+            (c.mutual ? t("Connected", "Połączono") : t("Waiting for approval", "Czeka na zgodę"));
+          contactList.append(element("li", label));
+        }
+        box.append(contactList);
+      } else {
+        box.append(element("p", t("No personal contacts with other people’s Tets are affected.",
+          "Zmiana nie wpłynie na żadne kontakty osobiste z Tetami innych osób.")));
+      }
+      const confirm = button(t("Move Tet home", "Przenieś dom Teta"), () => {
+        clearHomeReview();
+        saveRoles(fleet, { home: id });
+      });
+      confirm.className = "primary";
+      confirm.disabled = affected.length > 0;
+      box.append(line(button(t("Cancel", "Anuluj"), clearHomeReview), confirm));
+      pendingHome = id;
+      homeReviewFleet = fleet;
+      homeReviewKey = currentHomeReviewKey(fleet, previous);
+      box.hidden = false;
+    }, t("Checking connections and contacts…", "Sprawdzam połączenia i kontakty…"));
   });
 
   function hostRoute(owner) {
@@ -3121,6 +3419,7 @@ export function start(mark) {
     renderFleet();
     renderRequests();
     renderDevices();
+    renderContacts();
     renderAssignments();
     renderSync();
     renderLocalHost();
@@ -3180,6 +3479,16 @@ export function start(mark) {
   for (const type of ["wheel", "pointerdown", "keydown"]) window.addEventListener(type, leave, { capture: true, passive: true });
   function goTo(part, panel) {
     leave();
+    if (panel === "fleet" && part === "browser" && pairFleet && pairPanel.hidden && !Hosts.managed) {
+      if (!pairFleet.hosts.some(h => h.services.includes("browser"))) return terminal(true);
+      const access = get("roster").querySelector(`[data-focus="browser:${CSS.escape(pairFleet.recipient)}"]`);
+      if (access) {
+        access.closest("details").open = true;
+        access.focus();
+        access.scrollIntoView({ block: "center" });
+      }
+      return;
+    }
     place = part && get("panel-" + panel)?.querySelector(`[data-subcategory="${part}"]`);
     if (!place) return;
     settled.observe(get("panel-" + panel));
@@ -3189,6 +3498,8 @@ export function start(mark) {
   }
   document.addEventListener("paneshown", ({ detail: { category, subcategory } }) => {
     searching = category === "paneSearchResults";
+    const name = document.querySelector(`#categories > [view="${CSS.escape(category)}"]`)?.textContent.trim();
+    document.title = [t("Settings", "Ustawienia"), name].filter(Boolean).join(" › ");
     if (searching) return renderTet();
     const panel = Object.keys(sections).find(id => viewOf(id) === category);
     if (panel === "tet" && subcategory === "usage") {

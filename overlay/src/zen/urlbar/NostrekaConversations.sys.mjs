@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { groupOpenThreads, spaceFoldSummary, waitingAction, waitingCount } from "./NostrekaIntegration.sys.mjs";
+import { groupOpenThreads, spaceChoices, spaceFoldSummary, waitingAction, waitingCount } from "./NostrekaIntegration.sys.mjs";
 import { matchesShortcut, shortcutTooltip } from "./NostrekaShortcuts.sys.mjs";
 import { polish as pl, t } from "./NostrekaLanguage.sys.mjs";
 
 const icons = {
+  globe: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2c-6 6-6 14 0 20 6-6 6-14 0-20Z",
+  refresh: "M20 5v6h-6m6 0a8 8 0 1 0-1.6 6",
   clear: "M4 20h16M7 16l9-12 4 3-9 12c-2 1-5 1-7-1 1-1 2-1 3-2Z",
   disclosure: "m9 6 6 6-6 6",
   finished: "m5 12 4 4L19 6",
@@ -203,7 +205,7 @@ export function showUndo(win, undo) {
 }
 
 
-export function installConversations(win, { locale, parentOf, expand, canClearThread, clearThread, hasHome, openSpaces, openSpace, space, shortcutSpace, spaces, groupSpaces, spaceOfTab, moveTabToSpace, selectedSpaceMode, syncTooltip, entries, sources, selected: selectedView, waitingRows, decide, wake, search, similar, create, stop, onError }) {
+export function installConversations(win, { locale, remoteTabs, parentOf, expand, canClearThread, clearThread, hasHome, openSpaces, openSpace, space, shortcutSpace, spaces, groupSpaces, spaceOfTab, moveTabToSpace, selectedSpaceMode, syncTooltip, entries, sources, selected: selectedView, waitingRows, decide, wake, search, similar, create, onError }) {
   const doc = win.document;
   const workspaces = win.gZenWorkspaces;
   const area = doc.getElementById("zen-tabbox-wrapper");
@@ -275,7 +277,29 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
       input.focus({ preventScroll: true });
     }
   });
-  const spacesButton = button("spaces", "spaces", "Spaces", openSpaces, true);
+  const spacesButton = button("spaces", "spaces", "Spaces", event => {
+    const popup = doc.createXULElement("menupopup");
+    const add = (label, action) => {
+      const item = doc.createXULElement("menuitem");
+      item.setAttribute("label", label);
+      item.addEventListener("command", event => { try { action(event); } catch { onError(); } });
+      popup.append(item);
+      return item;
+    };
+    // Tet's own question belongs to the conversation with Tet, not to a Space.
+    const pending = waitingRows(new Set()).rows.filter(row => !row.tet || row.action);
+    const separate = event => event.metaKey || event.ctrlKey;
+    for (const { id, name, waiting: count } of spaceChoices(spaces(), pending)) {
+      const item = add(name, event => openSpace(id, separate(event)));
+      if (count) item.setAttribute("acceltext", t(count + " waiting", "czeka " + count));
+    }
+    if (popup.childElementCount) popup.append(doc.createXULElement("menuseparator"));
+    add(t("Manage Spaces", "Zarządzaj Spaces"), event => openSpaces(separate(event)));
+    doc.getElementById("mainPopupSet").append(popup);
+    popup.addEventListener("popuphidden", () => popup.remove(), { once: true });
+    popup.openPopup(spacesButton, { position: "after_start", triggerEvent: event });
+  }, true);
+  spacesButton.setAttribute("aria-haspopup", "menu");
   spacesButton.hidden = !hasHome();
   const tetButton = element("button", "tet", element("span", "avatar"), element("span", "say"));
   tetButton.addEventListener("click", () => hide());
@@ -316,6 +340,111 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
   });
   const tabbar = element("div", "nostreka-tabbar", element("span", "", pl ? "Karty" : "Tabs"), clearPages, newTab);
   for (const type of ["mousedown", "click", "dblclick"]) tabbar.addEventListener(type, e => e.stopPropagation());
+
+  const remoteToggle = button("remote-toggle", "globe", t("Remote tabs", "Zdalne karty"), () => {
+    remotePanel.hidden = !remotePanel.hidden;
+    remoteToggle.setAttribute("aria-expanded", String(!remotePanel.hidden));
+    remoteReload.hidden = remotePanel.hidden;
+    if (!remotePanel.hidden) reloadRemote();
+  }, true);
+  remoteToggle.setAttribute("aria-expanded", "false");
+  const remoteCount = element("span", "remote-count");
+  remoteToggle.append(remoteCount, icon("disclosure"));
+  const remoteReload = button("remote-reload", "refresh", t("Refresh remote tabs", "Odśwież zdalne karty"), () => reloadRemote());
+  const remoteNew = button("remote-new", "plus", t("New remote tab", "Nowa zdalna karta"), () => remoteTabs.create().catch(onError));
+  const remoteSearch = element("input");
+  remoteSearch.type = "search";
+  remoteSearch.placeholder = t("Search remote tabs", "Szukaj zdalnych kart");
+  remoteSearch.setAttribute("aria-label", remoteSearch.placeholder);
+  remoteSearch.addEventListener("input", renderRemote);
+  remoteSearch.addEventListener("keydown", event => {
+    if (event.key === "Enter") remoteList.querySelector("button.remote-page")?.click();
+    event.stopPropagation();
+  });
+  const remoteList = element("div", "remote-list");
+  const remotePanel = element("div", "remote-panel", remoteSearch, remoteList);
+  remotePanel.hidden = remoteReload.hidden = true;
+  const remoteBox = element("div", "", element("div", "remote-bar", remoteToggle, remoteReload, remoteNew), remotePanel);
+  remoteBox.id = "nostreka-remote-tabs";
+  for (const type of ["mousedown", "click", "dblclick"]) remoteBox.addEventListener(type, e => e.stopPropagation());
+  let routeIds, request = 0, remotePages = [], notice = "", rendered, setup = false;
+  function updateRemote() {
+    remoteBox.hidden = !remoteTabs;
+    if (!remoteTabs) return;
+    const key = JSON.stringify([remoteTabs.routes().map(route => route.id), remoteTabs.connected(), remoteTabs.configured()]);
+    if (key !== routeIds) {
+      routeIds = key;
+      remotePages = [];
+      remoteSearch.value = remoteCount.textContent = "";
+      return reloadRemote();
+    }
+    renderRemote();
+  }
+  async function reloadRemote() {
+    if (!remoteTabs) return;
+    const current = ++request;
+    const routes = remoteTabs.routes();
+    setup = !routes.length;
+    if (setup) {
+      notice = !remoteTabs.connected() ? t("Sign in and unlock Fleet to use remote tabs.", "Zaloguj się i odblokuj Flotę, żeby korzystać ze zdalnych kart.") :
+        remoteTabs.configured() ? t("Enable remote tab access for this computer in Fleet.", "Włącz dostęp tego komputera do zdalnych kart we Flocie.") :
+        t("Start on your computer and continue on your phone in the same live tab. Add a remote browser in Fleet.",
+          "Zacznij na komputerze i kontynuuj na telefonie w tej samej otwartej karcie. Dodaj zdalną przeglądarkę we Flocie.");
+      return renderRemote();
+    }
+    if (!remotePages.length) {
+      notice = t("Loading…", "Wczytywanie…");
+      renderRemote();
+    }
+    const results = await Promise.allSettled(routes.map(remoteTabs.load));
+    if (current !== request || win.closed) return;
+    remotePages = results.flatMap(result => result.status === "fulfilled" ? result.value : []);
+    remoteTabs.reconcile(remotePages);
+    const failed = results.some(result => result.status === "rejected");
+    setup = failed;
+    notice = failed ? (remotePages.length ? t("Some browsers unavailable", "Część przeglądarek jest niedostępna") :
+      t("Browser unavailable", "Przeglądarka niedostępna")) :
+      remotePages.length ? "" : t("No open remote tabs", "Brak otwartych zdalnych kart");
+    remoteCount.textContent = failed ? "" : String(remotePages.length);
+    renderRemote();
+  }
+  function renderRemote() {
+    const query = normalized(remoteSearch.value.trim());
+    remoteSearch.hidden = !remotePages.length && !query;
+    const rows = remotePages.map(page => ({ page, ...remoteTabs.describe(page) }))
+      .filter(row => !query || normalized([row.title, row.detail, row.site].filter(Boolean).join(" ")).includes(query))
+      .sort((a, b) => Number(b.waiting) - Number(a.waiting) || a.page.idle - b.page.idle);
+    const key = JSON.stringify([rows.map(({ page, ...row }) => [page.remote, page.environmentId, row]), notice, setup]);
+    if (rendered === key) return;
+    rendered = key;
+    const nodes = rows.map(({ page, title, detail, locked, waiting }) => {
+      const row = button("remote-page", locked ? "lock" : "globe", title + " · " + detail, async () => {
+        if (row.disabled) return;
+        row.disabled = true;
+        try { await remoteTabs.open(page); }
+        catch {
+          if (!row.isConnected) return;
+          notice = t("Tab unavailable. Refresh the list.", "Karta niedostępna. Odśwież listę.");
+          renderRemote();
+        } finally { row.disabled = false; }
+      });
+      row.toggleAttribute("data-waiting", waiting);
+      row.append(element("span", "", element("span", "", title), element("small", "", detail)));
+      return row;
+    });
+    if (notice || !rows.length) {
+      const message = element("div", "remote-notice", notice || t("No matching tabs", "Brak pasujących kart"));
+      message.setAttribute("role", "status");
+      nodes.push(message);
+    }
+    if (setup) nodes.push(button("remote-action", "globe", t("Open Fleet", "Otwórz Flotę"), remoteTabs.setup, true));
+    else if (!remotePages.length && remoteCount.textContent === "0") nodes.push(button("remote-action", "plus",
+      t("New remote tab", "Nowa zdalna karta"), () => remoteNew.click(), true));
+    remoteList.replaceChildren(...nodes);
+  }
+  updateRemote();
+  win.addEventListener("NostrekaFilesChanged", updateRemote);
+  win.addEventListener("NostrekaBrowserChanged", reloadRemote);
 
   const jumpNote = element("div");
   jumpNote.id = "nostreka-jump-note";
@@ -407,7 +536,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
       });
       const name = element("button", "name");
       name.type = "button";
-      name.addEventListener("click", () => { try { openSpace?.(spaceItem.id); } catch { onError(); } });
+      name.addEventListener("click", event => { try { openSpace?.(spaceItem.id, event.metaKey || event.ctrlKey); } catch { onError(); } });
       const sum = element("span", "sum");
       const plus = button("plus", "plus", "", () => start(spaceItem.id));
       const node = element("div", "nostreka-space-head", fold, name, sum, plus);
@@ -425,7 +554,10 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     if (next === activeSpace) return;
     activeSpace = next;
     for (const [id, entry] of headNodes) entry.node.classList.toggle("active", id === activeSpace);
+    markSpaces();
   }
+  // A Space without a heading here is found under Spaces.
+  const markSpaces = () => spacesButton.classList.toggle("active", activeSpace !== null && !headNodes.get(activeSpace)?.node.isConnected);
   function layout() {
     updateOffline(toggle, strip, title);
     const availableSpaces = groupSpaces?.() ?? [];
@@ -459,7 +591,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
       slots.push({ kind: "row", row: r });
       rowMeta.set(r, { hidden: false });
     }
-    let order = -2 - slots.length; // Leave room for Tabs and the optional top New Tab button.
+    let order = -3 - slots.length; // Leave room for Remote tabs, Tabs and New Tab.
     let changed = false;
     const desiredBoxChildren = [];
     for (const slot of slots) {
@@ -512,6 +644,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     if (currentChildren.length !== desiredBoxChildren.length || desiredBoxChildren.some((n, i) => currentChildren[i] !== n)) {
       groupsBox.replaceChildren(...desiredBoxChildren);
     }
+    markSpaces();
     for (const row of ordered) {
       if (rows.has(row)) continue;
       row.style.removeProperty("--nostreka-thread-order");
@@ -693,6 +826,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     if (strip) {
       strip.before(door);
       strip.after(groupsBox);
+      groupsBox.after(remoteBox);
       observer.observe(doc.documentElement, { attributeFilter: ["zen-sidebar-expanded"] });
       folders.observe(workspaces.pinnedTabsContainer, { subtree: true, childList: true });
       countFolders();
@@ -707,6 +841,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     } else {
       door.remove();
       groupsBox.remove();
+      remoteBox.remove();
     }
     layout();
     for (const tab of strip?.querySelectorAll(".tabbrowser-tab[nostreka-thread]") || []) expand(tab);
@@ -908,7 +1043,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     if (sharing) {
       const scope = select.value || undefined;
       index = entries(scope, scope).filter(row => !row.tet && row.refs[0]?.source === "seszat" &&
-        (!all.length || byId.has(row.spaceId) && (scope || byId.get(row.spaceId).visibleToOthers !== false)));
+        (!all.length || byId.has(row.spaceId)));
     } else if (picking) index = entries(select.value, select.value).filter(row =>
       row.status !== "offline" && (row.tet || row.refs[0]?.source === "seszat"));
     else if (waiting) index = pending;
@@ -921,8 +1056,6 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     const current = new Map();
     for (const row of index) {
       row.space = byId.get(row.spaceId);
-      row.private = !picking && row.space?.visibleToOthers === false;
-      if (row.private) continue;
       row.searchTitle = normalized(row.title || compose);
       if (sharing) row.searchSource = normalized([row.source, row.space?.name].join(" "));
       row.searchDraft = normalized(row.draft || "");
@@ -952,10 +1085,12 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     list.scrollTop = 0;
     draw();
     if (query.length < 2) return;
+    // The person searches every Space, unless the picker shows just one.
+    const scope = picking && select.value || undefined;
     timer = win.setTimeout(async () => {
       for (const wait of [false, true]) {
         try {
-          const { hits, partial, truncated, missed } = await search(select.value || "personal", query, wait);
+          const { hits, partial, truncated, missed } = await search(scope, query, wait);
           if (generation !== current) return;
           results = { hits, partial, truncated, missed, waiting: !wait && partial };
         } catch {
@@ -969,7 +1104,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
     if (query.length < 3) return;
     meaningTimer = win.setTimeout(async () => {
       try {
-        const { refs } = await similar(select.value || "personal", query);
+        const { refs } = await similar(scope, query);
         if (generation !== current) return;
         alike = refs;
         draw();
@@ -1001,14 +1136,8 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
       matched.add(row);
       messages.push({ row, hit, key });
     }
-    const seesOthers = spaces().find(s => s.id === select.value)?.seesOthers !== false;
     for (const row of index) {
       if (!query && !picking && !waiting && row.hiddenHelper) continue;
-      if (query && !sharing && row.spaceId !== select.value && !seesOthers) continue;
-      if (row.private) {
-        if (!query) yield { row };
-        continue;
-      }
       const byTitle = query && terms.every(term => row.searchTitle.includes(term) || row.searchSource?.includes(term));
       const draft = (!query || byTitle || row.searchDraft.includes(query)) && row.draft;
       if (query && !byTitle && !draft && (matched.has(row) || !row.searchPreview.includes(query))) continue;
@@ -1060,25 +1189,10 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
         ref ? [pl ? "Podobne tematycznie" : "Similar in meaning", when(row.time)[1]] :
         query ? [title, when(row.time)[1]] : !row.time && !row.draft ? [pl ? "Pozostałe" : "Other", ""] : when(row.time);
       if (!(picking && row.tet) && day !== group) items.append(element("h2", "", day = group));
-      if (row.private) {
-        const status = labels[row.status] || (pl ? "Zakończone" : "Finished");
-        const b = element("button", "sheet-row", element("span", "glyph", icon("lock")), status);
-        b.setAttribute("aria-label", status);
-        b.setAttribute("tooltiptext", row.integration ? (pl ? "Otwórz integracje" : "Open integrations") :
-          pl ? "Otwórz prywatny wątek" : "Open private thread");
-        b.onclick = () => { hide(false); Promise.resolve(row.open()).catch(onError); };
-        const line = element("div", "private-thread", b);
-        if (!row.space.archived && row.stoppable && !row.tet && row.refs.length) {
-          const cancel = element("button", "", pl ? "Zatrzymaj" : "Stop");
-          cancel.onclick = () => stop(row.refs[0], row.spaceId).catch(onError);
-          line.append(cancel);
-        }
-        items.append(line);
-        continue;
-      }
       if (row.action) {
         const link = element("button", "sheet-row", row.open ? row.title || (pl ? "Otwórz wątek" : "Open thread") :
           pl ? "Wątek niedostępny" : "Thread unavailable");
+        if (row.space) link.append(marker(row.space));
         link.dataset.key = row.action.id;
         link.disabled = !row.open;
         link.onclick = async () => {
@@ -1201,6 +1315,7 @@ export function installConversations(win, { locale, parentOf, expand, canClearTh
   }, true);
   win.addEventListener("TabSelect", () => hide(false));
   win.addEventListener("unload", () => {
+    request++;
     endDrag();
     observer.disconnect();
     folders.disconnect();

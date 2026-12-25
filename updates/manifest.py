@@ -15,6 +15,13 @@ import xml.etree.ElementTree as ET
 from urllib.parse import urlsplit
 
 
+def update_channel():
+    channel = os.getenv("NOSTREKA_UPDATE_CHANNEL") or "nostreka"
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", channel) or channel == "default":
+        raise SystemExit("Invalid NOSTREKA_UPDATE_CHANNEL")
+    return channel
+
+
 def update_settings(resources, target):
     config = configparser.ConfigParser(interpolation=None)
     config.read(resources / "application.ini")
@@ -28,12 +35,13 @@ def update_settings(resources, target):
     if os.getenv("NOSTREKA_REVISION") and config["App"]["SourceStamp"] != os.environ["NOSTREKA_REVISION"]:
         raise SystemExit("Browser source stamp differs from NOSTREKA_REVISION")
 
+    channel = update_channel()
     url = config["AppUpdate"]["URL"]
     suffix = "/updates/browser/%BUILD_TARGET%/%CHANNEL%/update.xml"
     feed = os.getenv("NOSTREKA_UPDATE_BASE_URL", url.removesuffix(suffix))
     if url != feed.removesuffix("/") + suffix:
         raise SystemExit("Rebuild the browser with the intended update base URL")
-    directory = f"{feed.removesuffix('/')}/updates/browser/{target}/nostreka"
+    directory = f"{feed.removesuffix('/')}/updates/browser/{target}/{channel}"
     base = os.getenv("NOSTREKA_MAR_BASE_URL", directory)
     for origin in (feed, base):
         location = urlsplit(origin)
@@ -44,7 +52,7 @@ def update_settings(resources, target):
             or any(part in (".", "..") for part in location.path.split("/"))
         ):
             raise SystemExit("Expected an HTTPS directory without credentials, query or fragment")
-    return version, build, config["Gecko"]["MaxVersion"], base
+    return version, build, config["Gecko"]["MaxVersion"], base, channel
 
 
 def verify_contents(image, archive):
@@ -80,9 +88,9 @@ def verify_contents(image, archive):
 
 
 def write_update(image, resources, target, archive, out):
-    version, build, gecko, base = update_settings(resources, target)
+    version, build, gecko, base, channel = update_settings(resources, target)
     platform = {"Linux_x86_64-gcc3": "linux-x64", "Darwin_aarch64-gcc3": "darwin-arm64"}[target]
-    path = Path("updates", "browser", target, "nostreka")
+    path = Path("updates", "browser", target, channel)
     verify_contents(image, archive)
     digest = hashlib.sha512()
     checksum = hashlib.sha256()

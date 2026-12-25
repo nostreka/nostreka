@@ -314,7 +314,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     let modelSelection = automatic || targetRunId ? undefined : params.modelSelection;
     check();
     const context = [];
-    let title;
+    let title = kind === "work" ? params.title : undefined;
     let applicationAgentId;
     if (kind === "tet") {
       title = contactTitle;

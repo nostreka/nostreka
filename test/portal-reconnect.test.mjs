@@ -435,7 +435,7 @@ test("portal move reports clear errors for an offline home, an older home, and a
 test("a pending navigation read does not restore the old Space after a move", { timeout: 10_000 }, async t => {
   const pendingNavs = [];
   let holdNav = false;
-  const { portal, sent, nav, open, call, known } = await placedPage(t, {
+  const { portal, sent, moved, nav, open, call, known } = await placedPage(t, {
     async home() {
       if (!holdNav) return nav;
       const p = Promise.withResolvers();
@@ -454,8 +454,10 @@ test("a pending navigation read does not restore the old Space after a move", { 
   while (pendingNavs.length < 1) await delay(5);
 
   // Move #2 commits to "secret" while navigation read #1 is still in flight.
-  await portal.post("call", { id: viewId, method: "previewMove", params: { spaceId: "secret" } });
-  await portal.post("call", { id: viewId, method: "move", params: { spaceId: "secret" } });
+  // Like Undo, it brings the plan along instead of asking for one, and starts where move #1 left the thread.
+  await portal.post("call", { id: viewId, method: "move", params: { spaceId: "secret", preview: "back" } });
+  assert.deepEqual(JSON.parse(JSON.stringify(moved.at(-1))), { action: "move", data: { spaceId: "closed",
+    ref: { source: "seszat", environmentId: "env", threadId: "open" }, to: "secret", preview: "back" } });
 
   // Stale navigation read #1 finishes with the old "open" assignment while read #2 is still pending.
   pendingNavs[0].resolve(oldCatalog);

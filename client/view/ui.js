@@ -196,6 +196,12 @@ const hostErrors = {
   "Space storage is unavailable.": "Pliki tego Space są niedostępne.",
   "Space unavailable.": "Ten Space jest niedostępny.",
   "Space not found.": "Nie znaleziono tego Space.",
+  "Restore this Space to make changes.": "Ten Space jest w archiwum. Przywróć go, żeby wprowadzać zmiany.",
+  "This Space already has a file with this name. Rename one of them and try again.":
+    "W tym Space jest już plik o tej nazwie. Zmień nazwę jednego z nich i spróbuj ponownie.",
+  "Space files live on a remote storage host.": "Pliki tego Space są na innym komputerze. Stąd nie można tego zrobić.",
+  "No previous version available to undo.": "Nie ma wcześniejszej wersji, do której można wrócić.",
+  "A Tet conversation cannot be moved between Spaces.": "Rozmowy z Tetem nie można przenieść do innego Space.",
   "The task has open subtasks.": "To zadanie ma otwarte podzadania. Najpierw zamknij je.",
   "The task has changed. Open it again.": "Zadanie zmieniło się w międzyczasie. Otwórz je ponownie.",
   "The task is already closed.": "To zadanie jest już zamknięte.",
@@ -237,6 +243,9 @@ export function report(error) {
 
 // In-flight lookups must not repopulate the UI after access or context changes.
 let generation = 0;
+// Moving the thread on screen changes its Space, which draws the view again. The move, its notice and its chooser outlive
+// that, and end with the thread itself.
+let subject = 0;
 function removeDialog() {
   // Leave dialogs that belong to the page. They have an id.
   const box = document.querySelector("body > dialog:not([id])");
@@ -244,20 +253,24 @@ function removeDialog() {
   box?.remove();
 }
 
-export function reset() {
+export function reset(sameSubject = false) {
   generation++;
-  removeDialog();
+  if (!sameSubject || !document.querySelector("dialog.move[open]")) removeDialog();
+  if (sameSubject) return;
+  subject++;
   notice();
 }
 
-export async function request(method, params = {}) {
-  const current = generation;
+async function during(current, method, params) {
+  const started = current();
   try {
     return await call(method, params);
   } finally {
-    if (generation !== current) throw new DOMException("View changed", "AbortError");
+    if (current() !== started) throw new DOMException("View changed", "AbortError");
   }
 }
+export const request = (method, params = {}) => during(() => generation, method, params);
+export const requestMove = (method, params = {}) => during(() => subject, method, params);
 
 export async function run(control, action) {
   if (control.ariaBusy === "true") return;

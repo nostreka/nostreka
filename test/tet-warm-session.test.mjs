@@ -942,7 +942,7 @@ test("queued messages, events and choice answers rotate Spaces and only an unint
   await assert.rejects(use("say", { text }, { ...runs[0], id: "another" }), /Unknown Tet run/);
   for (const [name, args] of [["remind", { title: "Gaz" }], ["start_matter", { title: "Test", brief: "Test", environmentId: "home" }],
     ["edit_helper", { action: "propose_delete", name: "journal" }],
-    ["edit_guidance", { action: "save" }], ["edit_space", { space: null, name: "Ogród" }]]) await assert.rejects(use(name, args), /cannot authorize/);
+    ["edit_guidance", { action: "save" }], ["edit_space", { space: null, name: "Ogród" }], ["move_to_space", { to: "Ogród", thread: { environmentId: "home", threadId: "t" } }]]) await assert.rejects(use(name, args), /cannot authorize/);
   // The owner approved this helper, so Tet may use it on its own. A repeated check must not append the same note twice.
   const note = { name: "journal", args: { note: "Tarcie" } };
   await assert.rejects(use("call_helper", { ...note, name: "draft" }), /not approved/);

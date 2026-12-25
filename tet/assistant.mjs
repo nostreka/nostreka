@@ -1271,6 +1271,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
           event: event?.eventId, files, commandId, tell: args.tell }, ref, signal);
       case "stop_matter": return matters.stop(matterSpace, { id: args.id, commandId }, ref, signal);
       case "edit_space": return call("agentEditSpace", s, args, signal, true);
+      case "move_to_space": return call("agentMoveToSpace", s, args, signal, true);
       case "model_routing": return updateModelRouting(args, signal);
       case "connect_integration": {
         const entry = integrations.setup({ spaces: [s], ...args });
@@ -1469,7 +1470,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     if ((name === "edit_helper" || (name === "call_helper" && change) || (name === "run_skill" && change)) && !ownerTurn && !consented)
       fail(403, "Only the owner’s current request can use custom helpers.");
     if (name === "standing_rules" && !ownerTurn) fail(403, "Only the owner’s current request can use their rules.");
-    if (["list_spaces", "space_status", "edit_space"].includes(name) && !ownerTurn) fail(403, "Only the owner’s current request can list or change Spaces.");
+    if (["list_spaces", "space_status", "edit_space", "move_to_space"].includes(name) && !ownerTurn) fail(403, "Only the owner’s current request can list or change Spaces.");
     if (name === "connect_integration" && (target.context?.guest || !thisTurn || !turn.ownerRequest)) {
       fail(403, "Only the owner can start connecting an integration.");
     }
@@ -1522,6 +1523,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       }
       case "space_status": return call("agentSpaceStatus", s, args, signal, ownerTurn);
       case "list_spaces": return call("agentListSpaces", s, args, signal, ownerTurn);
+      case "move_to_space": return call("agentMoveToSpace", s, args, signal, ownerTurn);
       case "threads": {
         const result = await (args.threadId ? threads.read(s, args, signal) : threads.list(s, args, signal));
         recordReadThreads(result.threads?.map(row => liveRef(row.environmentId, row.threadId)) ?? [result]);

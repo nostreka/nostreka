@@ -43,8 +43,8 @@ async function openHome(t, visibleToOthers) {
   const own = (method, spaceId, params = {}) => home.call(method, spaceId, params, t.signal, true);
   const space = await own("createSpace", "personal", { name: "Renovation", visibleToOthers });
   await own("editSpace", "personal", { id, parentId: space.id });
-  const assign = (threadId, spaceId) => home.db.prepare("INSERT INTO lib_threads(key,spaceId,placedBy) VALUES (?,?,'person')")
-    .run(JSON.stringify({ source: "seszat", environmentId: "home", threadId }), spaceId);
+  const assign = (threadId, spaceId, environmentId = "home") => home.db.prepare("INSERT INTO lib_threads(key,spaceId,placedBy) VALUES (?,?,'person')")
+    .run(JSON.stringify({ source: "seszat", environmentId, threadId }), spaceId);
   return { home, own, id, ref, space: space.id, assign };
 }
 
@@ -103,6 +103,17 @@ for (const visible of [true, false]) test(`work goes on in an archived ${visible
   const move = { id: note.id, to: space };
   await own("moveSaved", "personal", { ...move, preview: (await own("previewMove", "personal", move)).preview });
   assert.ok((await own("library", space)).some(item => item.id === note.id));
+
+  // So can an agent on the person's word, both ways, with the switches deciding what it reaches.
+  const agentMove = (threadId, params) => own("agentMoveToSpace", "personal", agent(threadId, params));
+  const reply = { thread: { environmentId: "laptop", threadId: "talk" } };
+  if (visible) {
+    assign("talk", "personal", "laptop");
+    const there = await agentMove("outside", { to: "Renovation", ...reply });
+    assert.deepEqual([there.moved, there.from, there.to, there.toArchived], [true, "Personal", "Renovation", true]);
+    const back = await agentMove("outside", { to: "Personal", ...reply });
+    assert.deepEqual([back.moved, back.from, back.toArchived], [true, "Renovation", undefined]);
+  } else await assert.rejects(agentMove("outside", { to: "Renovation", ...reply }), status(403));
 
   // Tet's own initiative stays quiet, and nothing above restored the Space.
   await assert.rejects(own("caretaker", space), status(404));

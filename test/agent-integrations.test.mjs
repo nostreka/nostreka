@@ -94,7 +94,7 @@ async function setup(t, tasks) {
     t.after(() => client.close());
     const names = (await client.listTools()).tools.map(tool => tool.name).sort();
     assert.deepEqual(names, ["call_integration", "edit_model_policy", "edit_space", "find_integration_tools", "list_documents",
-      "list_spaces", "read_document", "read_model_policy", "space_status", "write_document"]);
+      "list_spaces", "move_to_space", "read_document", "read_model_policy", "space_status", "write_document"]);
     return async (name, args) => {
       const result = await client.callTool({ name, arguments: args });
       responses.push(JSON.stringify(result));
@@ -149,7 +149,7 @@ test("a turn without the owner bridge environment is refused integrations and ke
   const call = await connect({});
 
   for (const [name, args] of [["find_integration_tools", {}], ["call_integration", { integration: "house", tool: "forecast", args: { city: "Jasionna" } }],
-    ["list_spaces", {}], ["space_status", {}], ["edit_space", { space: null, name: "Intruder" }],
+    ["list_spaces", {}], ["space_status", {}], ["edit_space", { space: null, name: "Intruder" }], ["move_to_space", { to: "personal" }],
     ["read_model_policy", {}], ["edit_model_policy", { expectedRevision: null, policy: {} }]]) {
     const refused = await call(name, args);
     assert.equal(refused.isError, true);
@@ -162,6 +162,102 @@ test("a turn without the owner bridge environment is refused integrations and ke
   const documents = await started("list_documents", { space: "personal" });
   assert.equal(documents.isError, true);
   assert.match(documents.content[0].text, /only in the owner's own conversations/);
+});
+
+// Catches an agent that cannot carry out the person's move, repeats it, guesses between two targets, reaches a hidden Space,
+// or moves after the consequences the person agreed to have changed.
+test("an owner turn moves one thread or saved item to the Space the person names", { timeout: 20000 }, async t => {
+  const { home, descriptor, connect } = await setup(t);
+  const own = (method, params) => home.call(method, "personal", params, t.signal, true);
+  const [work, secret] = [await own("createSpace", { name: "Work" }), await own("createSpace", { name: "Case", visibleToOthers: false })];
+  const key = (threadId, environmentId = "paired-env") => JSON.stringify({ source: "seszat", environmentId, threadId });
+  const place = (id, space = "personal") => home.db.prepare("INSERT INTO lib_threads(key,spaceId) VALUES (?,?)").run(id, space);
+  const spaceOf = id => home.db.prepare("SELECT spaceId FROM lib_threads WHERE key=?").get(id).spaceId;
+  for (const id of ["thread-owner", "other"]) place(key(id));
+  place(key("hidden"), secret.id);
+  const call = await connect({ NTSK_SERVER: descriptor.url, NTSK_AUTH_TOKEN: descriptor.token });
+  const move = async args => parsed(await call("move_to_space", args));
+  const refused = async (args, reason) => {
+    const result = await call("move_to_space", args);
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, reason);
+    return result.content[0].text;
+  };
+
+  // A saved item goes with every version, once.
+  const first = await own("saveNote", { title: "Lease", text: "Draft" });
+  await own("saveNote", { title: "Lease", text: "Signed", id: first.id, baseRevisionId: first.revisionId });
+  const lease = { space: "Personal", name: "Lease.md" };
+  assert.deepEqual(await move({ to: "work", item: lease }), { moved: true, title: "Lease.md", from: "Personal", to: "Work", readers: [], unavailable: [] });
+  const [saved] = (await home.call("library", work.id, {}, t.signal, true)).filter(item => item.id === first.id);
+  assert.deepEqual([saved.spaceId, saved.versions.length], [work.id, 2]);
+  assert.equal((await move({ to: "Work", item: { ...lease, space: "Work" } })).moved, false);
+  await refused({ to: "Work", item: lease }, /unavailable/);
+
+  // A hidden Space is neither a target nor a source.
+  await refused({ to: "Case" }, /not visible/);
+  await refused({ to: secret.id, item: { space: "Work", name: "Lease.md" } }, /not visible/);
+  await refused({ to: "Work", thread: { threadId: "hidden" } }, /not visible/);
+  assert.equal(spaceOf(key("hidden")), secret.id);
+
+  // Two items or two Spaces with one name need the person's answer.
+  for (const id of ["one", "two"]) home.db.prepare("INSERT INTO lib_revisions(id,revisionId,spaceId,data) VALUES (?,?,'personal',?)")
+    .run(id, id + "-1", JSON.stringify({ id, revisionId: id + "-1", name: "Scan", kind: "note", text: id, createdAt: "2026-12-2" + (id === "one" ? "1" : "2") + "T10:00:00.000Z" }));
+  const scans = await refused({ to: "Work", item: { space: "Personal", name: "Scan" } }, /Several saved items/);
+  assert.match(scans, /one \(2026-12-21.*two \(2026-12-22|two \(2026-12-22.*one \(2026-12-21/);
+  assert.equal((await move({ to: "Work", item: { space: "Personal", name: "Scan", id: "two" } })).moved, true);
+  assert.equal(home.db.prepare("SELECT spaceId FROM lib_revisions WHERE id='one'").get().spaceId, "personal");
+  const twin = await own("createSpace", { name: "Work" });
+  const names = await refused({ to: "Work" }, /Ambiguous/);
+  for (const { id } of [work, twin]) assert.ok(names.includes(id));
+
+  // Another thread, a plan that no longer holds, and a matter of Tet's that stays.
+  home.db.prepare("INSERT INTO tet_matters(id,spaceId,kind,data,status) VALUES ('m','personal','job',?,'delivered')")
+    .run(JSON.stringify({ title: "Offer", work: { ref: { source: "seszat", environmentId: "paired-env", threadId: "other" } } }));
+  const thread = { threadId: "other" };
+  const { plan, ...shown } = await move({ to: work.id, thread, preview: true });
+  assert.deepEqual(shown, { moved: false, from: "Personal", to: "Work", readers: [], unavailable: [], matter: { space: "Personal", continues: true }, busy: false });
+  await own("editSpace", { id: "personal", visibleToOthers: false });
+  await refused({ to: work.id, thread, plan }, /Access changed/);
+  assert.equal(spaceOf(key("other")), "personal");
+  const now = await move({ to: work.id, thread, preview: true });
+  // Case sees other Spaces, so it gains access as well. The agent learns that someone does, not who.
+  assert.deepEqual([now.readers, now.hiddenReaders], [["Work", "Work"], 1]);
+  assert.equal((await move({ to: work.id, thread, plan: now.plan })).moved, true);
+  assert.equal(home.db.prepare("SELECT spaceId FROM tet_matters WHERE id='m'").get().spaceId, "personal");
+
+  // Without a target it is this conversation. A thread nobody has heard of and Tet's conversation stay.
+  assert.equal((await move({ to: work.id })).moved, true);
+  assert.equal(spaceOf(key("thread-owner")), work.id);
+  await refused({ to: work.id, thread: { threadId: "made-up" } }, /not found/);
+  await refused({ to: work.id, thread, item: lease }, /either/);
+  home.db.exec("INSERT INTO tet_contact VALUES (1,'tet')");
+  await own("editSpace", { id: "personal", visibleToOthers: true });
+  place(key("tet", "athena-home"));
+  await refused({ to: work.id, thread: { threadId: "tet", environmentId: "athena-home" } }, /Tet conversation cannot be moved/);
+});
+
+// Catches the name of a hidden Space given away because a visible one is called the same.
+test("a move tells an agent only how many hidden Spaces gain access, also when one shares a visible name", { timeout: 20000 }, async t => {
+  const { home, descriptor, connect } = await setup(t);
+  const own = (method, params) => home.call(method, "personal", params, t.signal, true);
+  const work = await own("createSpace", { name: "Work", seesOthers: false });
+  // The visible Garden sees nothing else, so only the hidden one gains access.
+  await own("createSpace", { name: "Garden", seesOthers: false });
+  const hidden = await own("createSpace", { name: "Garden", visibleToOthers: false });
+  await own("editSpace", { id: "personal", visibleToOthers: false });
+  const ref = { source: "seszat", environmentId: "paired-env", threadId: "thread-owner" };
+  home.db.prepare("INSERT INTO lib_threads(key,spaceId) VALUES (?,'personal')").run(JSON.stringify(ref));
+  home.db.prepare("INSERT INTO tet_matters(id,spaceId,kind,data,status) VALUES ('m',?,'job',?,'active')")
+    .run(hidden.id, JSON.stringify({ title: "Beds", work: { ref } }));
+  const call = await connect({ NTSK_SERVER: descriptor.url, NTSK_AUTH_TOKEN: descriptor.token });
+  const told = { readers: ["Work"], hiddenReaders: 1, unavailable: [], matter: { continues: true } };
+  const { plan, ...shown } = parsed(await call("move_to_space", { to: "Work", preview: true }));
+  assert.deepEqual(shown, { moved: false, from: "Personal", to: "Work", busy: false, ...told });
+  // The person sees every name.
+  const full = await own("previewMove", { ref, to: work.id });
+  assert.deepEqual([full.readers.toSorted(), full.matter], [["Garden", "Work"], { space: "Garden", continues: true }]);
+  assert.deepEqual(parsed(await call("move_to_space", { to: "Work", plan })), { moved: true, from: "Personal", to: "Work", ...told });
 });
 
 // Catches a thread that loses the person's integrations when it leaves Personal, or keeps them in a Space that must

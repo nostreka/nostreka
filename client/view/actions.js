@@ -173,11 +173,11 @@ export function menu(state, focus, more = []) {
     if (!state.offline && !state.readOnly) {
       if (!active && state.threadId) add(t("Ask memory", "Zapytaj pamięć"), "search", () => task(t("Ask memory", "Zapytaj pamięć"), t("Search", "Szukaj"), "askMemory"));
       if (tet && state.workHosts?.length) add(t("Start a task in a thread", "Zacznij zadanie w wątku"), "add", () => task(t("New task", "Nowe zadanie"), t("Start task", "Zacznij"), "startWork", null, state.workHosts));
-      if (!tet && (!state.threadId || (!active && !state.parentThreadId))) {
+      if (!tet && !(state.threadId && state.parentThreadId)) {
         add(!state.threadId ? t("Choose or create a Space", "Wybierz lub utwórz Space") : t("Move to…", "Przenieś do…"), "spaces", () => chooseSpace(state));
       }
     }
-  } else if (state.spaceMove && !tet && state.threadId && !state.offline && !state.readOnly && !active && !state.parentThreadId &&
+  } else if (state.spaceMove && !tet && state.threadId && !state.offline && !state.readOnly && !state.parentThreadId &&
       onlySpaces(state.spaceMove.spaces).length > 1) {
     add(t("Move to…", "Przenieś do…"), "spaces", () => chooseSpace(state));
   }

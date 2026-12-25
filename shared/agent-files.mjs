@@ -125,6 +125,7 @@ const HOME_ROUTES = new Map([
   ["/spaces/list", ["agentListSpaces", ["includeArchived"]]],
   ["/spaces/status", ["agentSpaceStatus", ["space"]]],
   ["/spaces/edit", ["agentEditSpace", ["space", "name", "description", "archived", "moveTo", "caretaker", "caretakerThreads"]]],
+  ["/spaces/move", ["agentMoveToSpace", ["to", "thread", "item", "preview", "plan"]]],
   ["/models/read", ["agentReadModelPolicy", []]],
   ["/models/edit", ["agentEditModelPolicy", ["expectedRevision", "policy"]]],
 ]);

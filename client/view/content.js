@@ -4,7 +4,7 @@ import { button, confirm, date, dialog, el, field, icon, notice, request, t, too
 export function saved(item) {
   const open = button(t("Open", "Otwórz"), () => request("openSaved", { id: item.id }));
   const undo = button(t("Undo", "Cofnij"), async () => {
-    await request("undoSave", { id: item.id, revisionId: item.revisionId });
+    await request("undoSave", { id: item.id, revisionId: item.revisionId, from: item.spaceId });
     notice(t("Save undone", "Cofnięto zapis"));
   });
   notice(t("Saved “", "Zapisano „") + item.title + "”", open, undo);

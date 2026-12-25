@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
-import { freshNotices, groupOpenThreads, isWorkingMoveError, jobKey, jobRequest, moveReviewLines, noticeDefault, noticeKinds, noticeText, pageNeed, pageRequestOf, sees, spaceActivity, spaceChoices, spaceFoldSummary, spaceLabel, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
+import { freshNotices, groupOpenThreads, isWorkingMoveError, jobKey, jobRequest, moveByPlan, moveChangesAccess, movedNote, moveReviewLines, noticeDefault, noticeKinds, noticeText, pageNeed, pageRequestOf, sees, spaceActivity, spaceChoices, spaceFoldSummary, spaceLabel, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
 import { jobPages, normalize, remoteAddress, searchTerms, waitingRows, waitingTabs } from "./exchange.js";
 import { button, confirm, dialog, el, field, flash, icon, locale, noBrowserAccess, noConfirmation, notice, notSent, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
@@ -46,7 +46,7 @@ const foldedSpaces = new Set();
 let lastTopSpaces = [];
 let shownGroupHeadIds = new Set();
 let currentTopSpaces = [];
-let draggedRow = null;
+let draggedRow = null, rowDrag = null;
 let spaceTray = null;
 let spaceDropTarget = null;
 let trayTimer;
@@ -460,6 +460,26 @@ function endRowDrag() {
   spaceTray?.remove();
   spaceTray = null;
   draggedRow = null;
+  rowDrag?.mover.close();
+  rowDrag = null;
+}
+
+const dropHint = t("Drop on a Space", "Upuść na Space");
+
+// Says what a drop here changes while the person can still choose another Space.
+async function showDropReach(row, spaceId, name) {
+  const drag = rowDrag, note = spaceTray?.querySelector("small");
+  if (note) note.textContent = dropHint;
+  if (!drag || !nav?.home || row.running || row.waiting || row.stoppable) return;
+  if (!drag.looks.has(spaceId)) drag.looks.set(spaceId, drag.mover.preview(spaceId).then(plan => ({ plan }), () => undefined));
+  const look = await drag.looks.get(spaceId);
+  if (!look || rowDrag !== drag || spaceDropTarget?.dataset.spaceDrop !== spaceId) return;
+  const lines = moveReviewLines(look.plan, name, t);
+  if (lines.length) {
+    if (!spaceTray) get("side").append(spaceTray = el("div", "space-tray", el("small")));
+    spaceTray.querySelector("small").textContent = lines.join(" · ");
+  }
+  look.shown = true;
 }
 
 function showSpaceTray(row) {
@@ -473,61 +493,102 @@ function showSpaceTray(row) {
     chip.dataset.spaceDrop = space.id;
     return chip;
   });
-  spaceTray = el("div", "space-tray", el("small", "", t("Drop on a Space", "Upuść na Space")), el("div", "", ...chips));
+  spaceTray = el("div", "space-tray", el("small", "", dropHint), el("div", "", ...chips));
   get("side").append(spaceTray);
 }
 
 function startRowDrag(event, row) {
   draggedRow = row;
+  rowDrag = { mover: rowMover(row), looks: new Map() };
   event.dataTransfer.effectAllowed = "move";
   event.dataTransfer.setData("text/plain", row.title || "");
   clearTimeout(trayTimer);
   trayTimer = setTimeout(() => showSpaceTray(row), 0);
 }
 
-async function moveRowToSpace(row, targetSpaceId) {
-  const target = currentTopSpaces.find(s => s.id === targetSpaceId);
-  if (!target || row.spaceId === targetSpaceId) return;
-  if (!nav?.home) return report(new Error(tetOfflineMoveNote(t)));
-  const workingNote = workingMoveNote(t);
-  if (row.running || row.waiting || row.stoppable) return report(new Error(workingNote));
+// The way to move a listed thread. The hosted portal asks the home itself, a computer's own page needs a view of the thread.
+function rowMover(row) {
   const portalLive = !!portal && !!row.threadId;
   const isCurrent = !portalLive && current?.mode === "thread" &&
     ((row.threadId && row.threadId === (current.parentThreadId || current.threadId) && row.environmentId === current.environmentId) ||
      (row.originRef && row.originRef.threadId === view?.route.originRef?.threadId));
-  let moveViewId = isCurrent ? view.id : null, tempId = null, keepTemp = false;
-  const closeTemp = () => { if (tempId) { const id = tempId; tempId = null; post("close", { id }).catch(() => {}); } };
-  try {
-    if (!portalLive && !moveViewId) {
+  let opened;
+  async function call(method, params) {
+    if (portalLive) return method === "move" ? portal.move(row, params.spaceId, params.preview) : portal.previewMove(row, params.spaceId);
+    if (!isCurrent && !opened) {
       const route = rowRoute(row);
       portal?.target(route);
-      tempId = moveViewId = (await post("open", route)).value.id;
+      opened = post("open", route).then(({ value }) => value.id);
     }
-    const preview = portalLive ? await portal.previewMove(row, targetSpaceId) :
-      (await post("call", { id: moveViewId, method: "previewMove", params: { spaceId: targetSpaceId } })).value;
-    const move = async () => {
-      try {
-        if (portalLive) await portal.move(row, targetSpaceId, preview.preview);
-        else await post("call", { id: moveViewId, method: "move", params: { spaceId: targetSpaceId } });
-        foldedSpaces.delete(targetSpaceId);
-        listSignature = undefined;
-        recent();
-      } catch (error) {
-        if (isWorkingMoveError(error)) throw new Error(workingNote);
-        if (error?.status === 503 && /tet/i.test(error.message || "")) throw new Error(tetOfflineMoveNote(t));
-        throw error;
-      }
-    };
-    const changes = moveReviewLines(preview, t);
-    if (!changes.length) return await move();
-    const box = confirm(t("Move to ", "Przenieść do ") + target.name + "?", changes.map(text => el("p", "warning", text)), t("Move", "Przenieś"), move);
-    if (tempId) { keepTemp = true; box.addEventListener("close", closeTemp, { once: true }); }
-  } catch (error) {
-    if (isWorkingMoveError(error)) report(new Error(workingNote));
-    else if (error?.status === 503 && /tet/i.test(error.message || "")) report(new Error(tetOfflineMoveNote(t)));
-    else report(error);
+    const id = isCurrent ? view.id : await opened;
+    return (await post("call", { id, method, params })).value;
   }
-  finally { if (!keepTemp) closeTemp(); }
+  return {
+    preview: spaceId => call("previewMove", { spaceId }),
+    move: (spaceId, preview) => call("move", { spaceId, preview }),
+    close() {
+      opened?.then(id => post("close", { id })).catch(() => {});
+      opened = undefined;
+    },
+  };
+}
+
+// `drag` holds the plans read while the row passed over each Space, and which of them the person has seen.
+async function moveRowToSpace(row, targetSpaceId, drag) {
+  const mover = drag?.mover ?? rowMover(row);
+  const target = currentTopSpaces.find(s => s.id === targetSpaceId);
+  const workingNote = workingMoveNote(t);
+  const explain = error => isWorkingMoveError(error) ? new Error(workingNote) :
+    error?.status === 503 && /tet/i.test(error.message || "") ? new Error(tetOfflineMoveNote(t)) : error;
+  let asking = false;
+  try {
+    if (!target || row.spaceId === targetSpaceId) return;
+    if (!nav?.home) return report(new Error(tetOfflineMoveNote(t)));
+    if (row.running || row.waiting || row.stoppable) return report(new Error(workingNote));
+    const look = await drag?.looks.get(targetSpaceId);
+    const move = async plan => {
+      const { moved, changed } = await moveByPlan(plan, () => mover.preview(targetSpaceId), preview => mover.move(targetSpaceId, preview));
+      if (changed) return ask(changed);
+      foldedSpaces.delete(targetSpaceId);
+      listSignature = undefined;
+      recent();
+      const there = { ...row, spaceId: targetSpaceId, space: target };
+      notice(movedNote(spaceLabel(target, t), plan, t), button(t("Undo", "Cofnij"), () => undoRowMove(there, row.spaceId, moved.undo)));
+    };
+    const ask = plan => {
+      asking = true;
+      const box = confirm(t("Move to ", "Przenieść do ") + spaceLabel(target, t) + "?",
+        moveReviewLines(plan, target.name, t).map(text => el("p", "warning", text)), t("Move", "Przenieś"), async () => {
+          try { await move(plan); } catch (error) { throw explain(error); }
+        });
+      box.addEventListener("close", mover.close, { once: true });
+    };
+    const plan = look?.plan ?? await mover.preview(targetSpaceId);
+    // A quick drop can come before the person sees what the move changes.
+    if (!look?.shown && moveChangesAccess(plan, target.name)) return ask(plan);
+    await move(plan);
+  } catch (error) {
+    report(explain(error));
+  } finally {
+    if (!asking) mover.close();
+  }
+}
+
+async function undoRowMove(row, spaceId, undo) {
+  if (!undo) return moveRowToSpace(row, spaceId);
+  const mover = rowMover(row);
+  try {
+    await mover.move(spaceId, undo);
+    listSignature = undefined;
+    recent();
+    flash(t("Move undone", "Cofnięto przeniesienie"));
+  } catch (error) {
+    if (error.status !== 409 || isWorkingMoveError(error)) throw isWorkingMoveError(error) ? new Error(workingMoveNote(t)) : error;
+    // Access changed since the move. The person decides about the way back as it is now.
+    await moveRowToSpace(row, spaceId);
+  } finally {
+    mover.close();
+  }
 }
 
 // A thread at rest in an archived Space leaves the everyday list with it, unless the filter names that Space.
@@ -2951,18 +3012,21 @@ get("side").addEventListener("dragover", event => {
     clearSpaceDrop();
     spaceDropTarget = target;
     target.classList.add("drop");
+    void showDropReach(draggedRow, spaceId, currentTopSpaces.find(s => s.id === spaceId).name);
   }
 });
 get("side").addEventListener("drop", event => {
   if (!draggedRow) return;
   const target = event.target.closest?.("[data-space-drop]");
-  const row = draggedRow;
+  const row = draggedRow, drag = rowDrag;
+  const spaceId = target?.dataset.spaceDrop;
+  const moves = target && spaceId !== row.spaceId && currentTopSpaces.some(s => s.id === spaceId);
+  // The move goes on with what the drag has already read.
+  if (moves) rowDrag = null;
   endRowDrag();
-  if (!target) return;
-  const spaceId = target.dataset.spaceDrop;
-  if (spaceId === row.spaceId || !currentTopSpaces.some(s => s.id === spaceId)) return;
+  if (!moves) return;
   event.preventDefault();
-  void moveRowToSpace(row, spaceId);
+  void moveRowToSpace(row, spaceId, drag);
 });
 window.addEventListener("dragend", endRowDrag);
 narrow.addEventListener("change", () => { browse(false); if (nav && current) recent(); });

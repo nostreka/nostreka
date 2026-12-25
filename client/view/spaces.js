@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-import { button, confirm, date, dialog, el, field, icon, locale, notice, openSpaceButton, report, request, reset, t, tool } from "./ui.js";
+import { button, confirm, date, dialog, el, field, flash, hostError, icon, locale, notice, openSpaceButton, report, request, requestMove, reset, t, tool } from "./ui.js";
 import { place } from "./bridge.js";
 import { storageTitle, storageView } from "./storage.js";
 import { note, result } from "./content.js";
 import { showMemory } from "./memory.js";
 import { tetSettings, tetSettingsTitle } from "./tet-settings.js";
-import { sees, spaceLabel } from "./integration.js";
+import { isWorkingMoveError, moveByPlan, moveChangedNote, moveChangesAccess, movedNote, moveMatter, moveReaders, sees, spaceLabel, workingMoveNote } from "./integration.js";
 
 function names(spaces) {
   return spaces.map(s => s.name).join(", ");
@@ -218,7 +218,7 @@ function edit(state, space, afterCreate) {
     if (holder?.value) await request("editSpace", { id: space.id, description: params.description, parentId: holder.value });
     else if (space) await request("editSpace", { id: space.id, ...params });
     else {
-      const created = await request("createSpace", params);
+      const created = await (afterCreate ? requestMove : request)("createSpace", params);
       if (afterCreate) await afterCreate(created);
     }
   });
@@ -236,32 +236,202 @@ export function currentSpace(state) {
 }
 
 const archivedTitle = count => t("Archived Spaces", "Zarchiwizowane Spaces") + ` (${count})`;
+const archivedFold = list => el("details", "archived-spaces", el("summary", "", archivedTitle(list.childElementCount)), list);
+
+// A project carries the name of its Space, because two Spaces can hold files of one name.
+function spacePath(spaces, id) {
+  const space = spaces.find(s => s.id === id), holder = space?.parentId && spaces.find(s => s.id === space.parentId);
+  return (holder ? holder.name + " › " : "") + (space ? spaceLabel(space, t) : "");
+}
+
+const itemGone = t("This item is no longer there. The list is up to date now.", "Tej rzeczy już tam nie ma. Lista jest już aktualna.");
+
+// What the move to this Space changes, under its name. Longer lists say how many and give the names on demand.
+function reachLines(plan, name) {
+  const readers = moveReaders(plan, name), { unavailable = [] } = plan;
+  const line = (label, count, list) => ({ warning: true, text: list.length > 2 ? count + list.length : label + list.join(", "),
+    ...(list.length > 2 && { names: label + list.join(", ") }) });
+  const matter = moveMatter(plan, t);
+  return [
+    readers.length ? line(t("New access: ", "Nowy dostęp: "), t("Other Spaces with new access: ", "Inne Spaces z nowym dostępem: "), readers) :
+      { text: t("No other Space gains access", "Żaden inny Space nie zyska dostępu") },
+    unavailable.length && line(t("The thread loses access to: ", "Wątek straci dostęp do: "),
+      t("Saved items the thread loses access to: ", "Zapisane rzeczy, do których wątek straci dostęp: "), unavailable),
+    matter && { text: matter, warning: !plan.matter.continues },
+  ].filter(Boolean);
+}
+
+// Moves a thread, or a saved item, to the Space the person picks. Every row shows its consequences first, so the pick is
+// the whole decision. `at` puts the focus on one Space. With `first`, the preview of that Space for a person who has just
+// created it for this, the move goes on by itself unless there is something to see. Archived Spaces wait in a fold, and
+// their consequences are read once it opens.
+function chooseDestination(state, item, onMoved, at, first) {
+  const source = item ? state : (state.spaceMove ?? state);
+  const from = item ? item.spaceId : source.spaceId;
+  const target = item ? { id: item.id, from } : {};
+  const opened = item && state.spaces.find(s => s.id === state.spaceId);
+  const spaces = [...new Set([opened, ...onlySpaces(source.spaces)])].filter(Boolean);
+  const rows = [], choices = el("div", "choices"), archived = el("div", "choices");
+  let picked = false;
+
+  const show = (row, lines) => {
+    const names = lines.filter(line => line.names);
+    row.reach.replaceChildren(...lines.map(line => el("small", line.warning ? "warning" : "", line.text)));
+    row.more.replaceChildren(...(names.length ? [el("details", "muted", el("summary", "", t("Show names", "Pokaż nazwy")),
+      ...names.map(line => el("p", "", line.names)))] : []));
+  };
+  const enable = row => { row.choice.disabled = picked || !row.ready; };
+  const preview = row => requestMove("previewMove", { ...target, spaceId: row.space.id });
+  async function look(row, asked) {
+    row.looked = true;
+    row.plan = undefined;
+    row.ready = false;
+    enable(row);
+    show(row, [{ text: t("Checking access…", "Sprawdzam dostęp…") }]);
+    try {
+      row.plan = await (asked ?? preview(row));
+      show(row, reachLines(row.plan, row.space.name));
+    } catch (error) {
+      if (error.name === "AbortError") throw error;
+      // An older home previews only a thread at rest. Picking the Space waits for that.
+      if (isWorkingMoveError(error)) show(row, [{ text: workingMoveNote(t) }]);
+      else {
+        show(row, [{ text: hostError(error.message), warning: true }]);
+        row.more.replaceChildren(button(t("Try again", "Spróbuj ponownie"), () => look(row), "accent"));
+        return;
+      }
+    }
+    row.ready = true;
+    enable(row);
+  }
+  const say = message => { box.querySelector("[role=alert]").textContent = message; };
+  async function move(row) {
+    for (;;) {
+      try {
+        if (!row.plan) {
+          row.plan = await preview(row);
+          show(row, reachLines(row.plan, row.space.name));
+          // These consequences were not on the row when the person picked it.
+          if (moveChangesAccess(row.plan, row.space.name)) return say(moveChangedNote(t));
+        }
+        const { moved, changed } = await moveByPlan(row.plan, () => preview(row), preview =>
+          requestMove(item ? "moveSaved" : "move", { ...target, spaceId: row.space.id, preview }));
+        if (moved) {
+          box.close();
+          return movedNotice(state, item, onMoved, { from, to: row.space, plan: row.plan, undo: moved.undo });
+        }
+        row.plan = changed;
+        show(row, reachLines(changed, row.space.name));
+        return say(moveChangedNote(t));
+      } catch (error) {
+        if (item && error.status === 404) {
+          box.close();
+          onMoved();
+          return notice(itemGone);
+        }
+        if (!isWorkingMoveError(error)) throw error;
+        if (wait.hidden) {
+          wait.hidden = false;
+          wait.querySelector("button").focus();
+        }
+        await Promise.race([closed, new Promise(resolve => setTimeout(resolve, 3000))]);
+        if (!box.open) return;
+      }
+    }
+  }
+  async function pick(row) {
+    picked = true;
+    say("");
+    rows.forEach(enable);
+    row.choice.ariaPressed = "true";
+    try {
+      await move(row);
+    } finally {
+      picked = false;
+      wait.hidden = true;
+      row.choice.ariaPressed = null;
+      rows.forEach(enable);
+      if (box.open) row.choice.focus();
+    }
+  }
+
+  for (const space of spaces) {
+    const reach = el("span", "stack move-reach");
+    // The Space whose files are on screen stays at the top, wherever it is filed.
+    const row = { space, reach, more: el("div", "move-names"), filed: space.archived && space !== opened };
+    row.choice = button(el("span", "grow", row.filed ? space.name : spacePath(source.spaces, space.id), reach), () => pick(row), "choice", "spaces");
+    (row.filed ? archived : choices).append(el("div", "", row.choice, row.more));
+    if (space.id === from) {
+      row.choice.disabled = true;
+      show(row, [{ text: t("Already here", "Jest tutaj") }]);
+    } else {
+      rows.push(row);
+      enable(row);
+    }
+  }
+  if (state.libraryAvailable) choices.append(button(t("Create a Space", "Utwórz Space"), () => edit(state, null, async created => {
+    const spaces = [...source.spaces.filter(s => s.id !== created.id), created];
+    const next = { ...state, spaces, ...(state.spaceMove && { spaceMove: { ...state.spaceMove, spaces } }) };
+    await chooseDestination(next, item, onMoved, created.id, requestMove("previewMove", { ...target, spaceId: created.id }));
+  }), "choice", "add"));
+  const fold = archived.childElementCount > 0 && archivedFold(archived);
+  if (fold) {
+    choices.append(fold);
+    fold.ontoggle = () => { if (fold.open) for (const row of rows) if (!row.looked) look(row).catch(() => {}); };
+  }
+
+  const wait = el("div", "stack move-wait", el("p", "", t("This moves when the thread finishes its work. Keep this window open.",
+    "Przeniosę, gdy wątek skończy pracę. Zostaw to okno otwarte.")), el("div", "row end wrap",
+    button(t("Cancel", "Anuluj"), () => box.close()),
+    button(t("Stop it now", "Zatrzymaj teraz"), () => requestMove("stop", { targetRunId: state.steerRunId }), "secondary", "stop")));
+  wait.role = "status";
+  wait.hidden = true;
+  const box = dialog(t("Move to…", "Przenieś do…"), el("p", "muted", item ?
+    t(`“${item.title}” moves with all its saved versions.`, `„${item.title}” przejdzie ze wszystkimi zapisanymi wersjami.`) :
+    t("The whole thread moves with its history, quotes and attachments. Saved items stay in their Spaces.",
+      "Cały wątek przejdzie z historią, cytatami i załącznikami. Zapisane rzeczy zostaną w swoich Spaces.")), choices, wait);
+  box.classList.add("move");
+  const closed = new Promise(resolve => box.addEventListener("close", resolve, { once: true }));
+  let going;
+  for (const row of rows) {
+    const chosen = row.space.id === at;
+    if (row.filed && !chosen) continue;
+    if (row.filed) fold.open = true;
+    const looked = look(row, chosen ? first : undefined).then(() => {
+      if (!chosen || picked) return;
+      if (first && row.plan && !moveChangesAccess(row.plan, row.space.name)) return pick(row);
+      row.choice.focus();
+    });
+    if (chosen && first) going = looked;
+    else looked.catch(() => {});
+  }
+  return going;
+}
+
+function movedNotice(state, item, onMoved, { from, to, plan, undo }) {
+  onMoved?.();
+  notice(movedNote(spaceLabel(to, t), plan, t), button(t("Undo", "Cofnij"), async () => {
+    const back = { ...(item && { id: item.id, from: to.id }), spaceId: from };
+    try {
+      const preview = undo ?? (await requestMove("previewMove", back)).preview;
+      await requestMove(item ? "moveSaved" : "move", { ...back, preview });
+    } catch (error) {
+      if (error.status !== 409) throw error;
+      // Access changed since, or the thread works again. The chooser shows the way back as it is now, and can wait.
+      const now = item ? state : { ...state, spaceId: to.id, ...(state.spaceMove && { spaceMove: { ...state.spaceMove, spaceId: to.id } }) };
+      return void chooseDestination(now, item && { ...item, spaceId: to.id }, onMoved, from);
+    }
+    flash(t("Move undone", "Cofnięto przeniesienie"));
+    onMoved?.();
+  }));
+}
 
 export function chooseSpace(state, item, onMoved) {
-  const source = item ? state : (state.spaceMove ?? state);
-  const thread = state.mode === "thread" && state.threadId;
-  const moving = !!(thread || item);
+  if (item || (state.mode === "thread" && state.threadId)) return void chooseDestination(state, item, onMoved);
+  const source = state.spaceMove ?? state;
   const destination = async space => {
-    if (!moving) {
-      await request("switchSpace", { spaceId: space.id, section: state.section });
-      box.close();
-      return;
-    }
-    const chooser = document.querySelector("dialog[open]");
-    const { readers, unavailable } = await request("previewMove", { spaceId: space.id, id: item?.id });
-    if (!chooser?.isConnected || !chooser.open) return;
-    const warnings = [el("p", "", item ? t(`Move “${item.title}” and all its versions?`, `Przenieść „${item.title}” i wszystkie wersje?`) :
-      t("The whole thread moves with its attachments. Saved files stay in their Spaces.", "Przeniesiesz cały wątek z załącznikami. Zapisane pliki zostaną w swoich Spaces."))];
-    if (readers.length) warnings.push(el("p", "warning", readers.join(", ") + (item ?
-      t(" will be able to find all versions.", " — dostęp do wszystkich wersji.") : t(" will be able to find the full history, including quotes.", " — dostęp do pełnej historii wraz z cytatami."))));
-    if (unavailable.length) warnings.push(el("p", "warning", t("No longer available here: ", "Tu nie będą już dostępne: ") + unavailable.join(", ")));
-    confirm(t("Move to ", "Przenieść do ") + space.name + "?", warnings, t("Move", "Przenieś"), async () => {
-      if (item) {
-        await request("moveSaved", { id: item.id, spaceId: space.id });
-        onMoved();
-      } else await request("move", { spaceId: space.id });
-      box.close();
-    });
+    await request("switchSpace", { spaceId: space.id, section: state.section });
+    box.close();
   };
   const choices = el("div", "choices"), archived = el("div", "choices");
   for (const space of onlySpaces(source.spaces)) {
@@ -273,8 +443,8 @@ export function chooseSpace(state, item, onMoved) {
     })));
   }
   if (state.libraryAvailable) choices.append(button(t("Create a Space", "Utwórz Space"), () => edit(state, null, destination), "choice", "add"));
-  if (archived.childElementCount) choices.append(el("details", "archived-spaces", el("summary", "", archivedTitle(archived.childElementCount)), archived));
-  const box = dialog(moving ? t("Move to…", "Przenieś do…") : t("Choose Space", "Wybierz Space"), choices);
+  if (archived.childElementCount) choices.append(archivedFold(archived));
+  const box = dialog(t("Choose Space", "Wybierz Space"), choices);
 }
 
 function settings(state, disclosures) {
@@ -615,8 +785,10 @@ function library(state, value) {
   const filter = field(t("Filter saved notes and files", "Filtruj zapisane notatki i pliki"), false, value);
   filter.type = "search";
   const list = el("div", "");
+  // Agents here also reach items of other Spaces, so each one says where it is.
+  const place = item => state.spaces.length > 1 && spacePath(state.spaces, item.spaceId);
   function inspect(item) {
-    const body = [];
+    const body = [place(item) && el("small", "", place(item))];
     if (item.text) body.push(el("div", "passage", item.text));
     if (item.statement) body.push(el("blockquote", "", item.statement));
     for (const v of item.versions) {
@@ -627,7 +799,13 @@ function library(state, value) {
       button(t("Undo save", "Cofnij zapis"), () => confirm(t("Undo save?", "Cofnąć zapis?"), [el("p", "", t(`Undo the latest save of “${item.title}”? The thread stays in place.`,
         `Cofnąć ostatni zapis „${item.title}”? Wątek pozostanie bez zmian.`))],
         t("Undo save", "Cofnij zapis"), async () => {
-          await request("undoSave", { id: item.id, revisionId: item.revisionId });
+          try { await request("undoSave", { id: item.id, revisionId: item.revisionId, from: item.spaceId }); }
+          catch (error) {
+            const newer = error.status === 409 && error.message.startsWith("Revision changed");
+            if (error.status !== 404 && !newer) throw error;
+            notice(newer ? t("This item has a newer version, so nothing was undone. The list is up to date now.",
+              "Ta rzecz ma nowszą wersję, więc nic nie cofnięto. Lista jest już aktualna.") : itemGone);
+          }
           load();
         }, true), "danger")));
     dialog(item.title, ...body);
@@ -637,7 +815,7 @@ function library(state, value) {
     try {
       const items = await request("library");
       const entries = items.map(item => ({ item,
-        search: [item.title, item.text, item.statement, ...item.versions.map(v => v.name)].join(" ").toLocaleLowerCase() }));
+        search: [item.title, place(item), item.text, item.statement, ...item.versions.map(v => v.name)].join(" ").toLocaleLowerCase() }));
       const show = () => {
         list.replaceChildren();
         const q = filter.value.toLocaleLowerCase();
@@ -647,7 +825,7 @@ function library(state, value) {
             "file grow", item.kind === "note" ? "bookmark" : "file");
           list.append(el("section", "item", el("div", "row", open,
             button(item.kind === "note" ? t("Details", "Szczegóły") : t("Versions", "Wersje"), () => inspect(item))),
-            item.text && el("p", "snippet", item.text), el("small", "", date(item.createdAt))));
+            item.text && el("p", "snippet", item.text), el("small", "", [place(item), date(item.createdAt)].filter(Boolean).join(" · "))));
         }
         if (!list.childElementCount) list.append(el("p", "muted", q ? t("No matching items.", "Brak pasujących elementów.") : t("No saved items in this Space yet.", "W tym Space nie ma jeszcze zapisanych elementów.")));
       };
@@ -716,7 +894,7 @@ export function spacesView(main, initial) {
       previous.spaceId !== state.spaceId || currentSpace(previous)?.seesOthers !== space?.seesOthers ||
       currentSpace(previous)?.archived !== space?.archived || visibleSpaces(previous) !== visibleSpaces(state));
     if (previous && (!available || sourceChange)) {
-      reset();
+      reset(!!available && previous.spaceId === state.spaceId && previous.accessRevision === state.accessRevision);
       historyPanel = filesPanel = tetPanel = undefined;
       fileFilter = undefined;
       if (previous.spaceId !== state.spaceId) initialQuery = undefined;

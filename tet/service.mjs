@@ -264,7 +264,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       throw error;
     }
   }
-  const catalog = createCatalog(lib, hosts, readers);
+  const catalog = createCatalog(lib, hosts, readers, ref => assistant.background.spaceOfThread(ref));
   embeddings = createEmbeddings(db, { lib, hosts: readers, home, config, directory: dirname(path),
     contact: () => conversation.contact() });
   const memory = createMemory({ db, contact: () => conversation.contact(), lib, hosts: readers, home, embeddings });
@@ -522,7 +522,8 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     const q = spaceQuery.trim();
     const ql = q.toLowerCase();
     const only = rows => {
-      if (rows.length > 1) fail(409, "Ambiguous Space name; use Space ID or project name.");
+      if (rows.length > 1) fail(409, "Ambiguous Space name; use Space ID or project name: " +
+        rows.map(({ id, kataProject }) => id + (kataProject ? " (project)" : "")).join(", "));
       return rows[0];
     };
     const named = rows => rows.find(row => row.kataProject === q) ?? only(rows.filter(row => row.name === q)) ??
@@ -533,7 +534,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     const match = visible.find(row => row.id === q) ?? named(visible.filter(row => !row.archived)) ??
       named(visible.filter(row => row.archived));
     if (match) return match;
-    if (all.some(row => row.id === q || row.name.toLowerCase() === ql)) fail(403, "Space is not visible from this conversation.");
+    if (all.some(row => (row.id === q || row.name.toLowerCase() === ql) && !agentSees(caller)(row))) fail(403, "Space is not visible from this conversation.");
     fail(404, "Space not found.");
   }
 
@@ -640,6 +641,63 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       void discoverProjects();
     }
     return describeSpace(lib.updateSpace(row.id, { description, archived, parentId, ...(renamed && { name }) }));
+  }
+
+  async function moveThread(s, p, commit, options) {
+    if (conversation.isContact(lib.continuation(p.ref) ?? p.ref) || p.ref.source === "tet") {
+      fail(409, "A Tet conversation cannot be moved between Spaces.");
+    }
+    const plan = await catalog.move(s, p, commit, options);
+    if (!commit) return plan;
+    assistant.invalidateSession();
+    return modified(plan);
+  }
+
+  function moveSaved(s, p, commit, options) {
+    const plan = catalog.moveSaved(s, p, commit, options);
+    if (!commit) return plan;
+    assistant.invalidateSession();
+    return modified(plan);
+  }
+
+  // One thread or saved item that the person asked an agent to move. The caller must see both Spaces.
+  async function agentMove(caller, { environmentId, threadId, ...p }, signal) {
+    const { to: query, thread, item, preview, plan } = parseCall("move_to_space",
+      { to: p.to, thread: p.thread, item: p.item, preview: p.preview, plan: p.plan }).args;
+    // A thread belongs to a Space, never to a project in it.
+    const to = findAgentSpace(caller, query, row => !!item || (!row.kataProject && !row.parentId));
+    // The person learns that Spaces hidden from this conversation gain access too, and the agent does not learn which.
+    const visible = id => agentSees(caller)(lib.space(id));
+    let from, title, move;
+    if (item) {
+      from = findAgentSpace(caller, item.space);
+      const rows = lib.items(from.id, from.id).filter(row => item.id ? row.id === item.id : row.name === item.name);
+      if (rows.length > 1) fail(409, "Several saved items have this name. Ask which one and pass its id: " +
+        rows.map(row => `${row.id} (${row.createdAt})`).join(", "));
+      const { id, name } = available(rows[0]);
+      title = name;
+      move = (preview, commit) => moveSaved(from.id, { id, to: to.id, preview }, commit, { visible });
+    } else {
+      const ref = liveRef(thread?.environmentId ?? environmentId, thread?.threadId ?? threadId);
+      if (!ref.environmentId || !ref.threadId) fail(400, "Choose a thread or a saved item.");
+      const host = readers.get(ref.environmentId);
+      const row = host?.ready && (await listThreads(host)).find(row => row.id === ref.threadId);
+      signal.throwIfAborted();
+      // The home moves a thread whose computer is away, but never one that it has not heard of.
+      if (!row && !lib.spaceOf(ref, { requireAssignment: true })) fail(404, "Thread not found.");
+      if (!lib.canRead(caller.id, ref)) fail(403, "Thread is not visible from this conversation.");
+      from = lib.space(lib.spaceOf(ref));
+      title = row?.title;
+      const own = ref.environmentId === environmentId && ref.threadId === threadId;
+      move = (preview, commit) => moveThread(from.id, { ref, to: to.id, preview }, commit, { own, visible });
+    }
+    const place = { title, from: from.name, to: to.name, ...(to.archived && { toArchived: true }) };
+    if (from.id === to.id) return { moved: false, ...place };
+    const { preview: current, ...reach } = await move(undefined, false);
+    signal.throwIfAborted();
+    if (preview) return { moved: false, ...place, ...reach, plan: current };
+    const { preview: _, undo: __, ...moved } = await move(plan ?? current, true);
+    return { moved: true, ...place, ...moved };
   }
 
   async function createSpace(p) {
@@ -761,7 +819,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     }
     if ([
       "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp",
-      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentListSpaces", "agentSpaceStatus", "agentEditSpace", "agentReadModelPolicy", "agentEditModelPolicy", "placeThread", "undoGuidance", "resolveGuidanceProposal",
+      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentListSpaces", "agentSpaceStatus", "agentEditSpace", "agentMoveToSpace", "agentReadModelPolicy", "agentEditModelPolicy", "placeThread", "undoGuidance", "resolveGuidanceProposal",
       "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
     ].includes(method)) {
       if (!ownerRequest) fail(403, "Guidance access unavailable.");
@@ -799,13 +857,14 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         return method === "agentReadModelPolicy" ? assistant.modelPolicy(signal) : assistant.updateModelRouting(p, signal);
       }
       // Tet asks from its own Space. A host's request names the calling conversation, resolved as for its files.
-      if (["agentListSpaces", "agentSpaceStatus", "agentEditSpace"].includes(method)) {
+      if (["agentListSpaces", "agentSpaceStatus", "agentEditSpace", "agentMoveToSpace"].includes(method)) {
         if (p.environmentId !== undefined) {
           if (s !== "personal") fail(403, "Spaces bridge requires the Personal sync scope.");
           if (typeof p.threadId !== "string" || !p.threadId) fail(400, "Spaces need the calling conversation.");
         }
         const caller = p.environmentId === undefined ? space : agentSpace(p.environmentId, p.threadId, p.parentThreadId);
         if (method === "agentSpaceStatus") return agentSpaceStatus(caller, p, signal);
+        if (method === "agentMoveToSpace") return agentMove(caller, p, signal);
         return method === "agentListSpaces" ? listAgentSpaces(caller, p, signal) : modified(await editAgentSpace(caller, p, signal));
       }
       // An owner conversation on a host uses the integrations enabled in its own Space, resolved as for its files.
@@ -1436,20 +1495,9 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
           baseRevisionId: p.baseRevisionId,
         }));
       case "spaceFilesUploadAbort": return requireSpaceFiles().abortUpload(space, p.uploadId);
-      case "moveSaved": {
-        const moved = catalog.moveSaved(s, p, true);
-        assistant.invalidateSession();
-        return modified(moved);
-      }
-      case "move": case "previewMove": {
-        if (method === "previewMove" && p.id !== undefined) return catalog.moveSaved(s, p, false);
-        if (conversation.isContact(lib.continuation(p.ref) ?? p.ref) || p.ref.source === "tet") {
-          fail(409, "A Tet conversation cannot be moved between Spaces.");
-        }
-        const plan = await catalog.move(s, p, method === "move");
-        if (method === "move") assistant.invalidateSession();
-        return method === "move" ? modified(plan) : plan;
-      }
+      case "moveSaved": return moveSaved(s, p, true);
+      case "move": return moveThread(s, p, true);
+      case "previewMove": return p.id === undefined ? moveThread(s, p, false) : moveSaved(s, p, false);
       case "watch": return watches.create({ spaceId: s, ref: p.ref, feedId: p.feedId,
         agreement: p.agreement, confirmed: p.confirmed });
       case "helper":

@@ -2015,7 +2015,7 @@ export function createSpaceFiles(db, options = {}) {
     const { fullPath: fromFull, stat: fromStat } = resolveTargetPath(fromDir, row.relPath, { mustExist: true });
     check(fromStat && fromStat.isFile(), 404, "File not found.");
     const { fullPath: toFull, stat: toStat } = resolveTargetPath(toDir, row.relPath, { mustExist: false });
-    check(!toStat, 409, "Destination file already exists in target Space.");
+    check(!toStat, 409, "This Space already has a file with this name. Rename one of them and try again.");
     assertNoCaseCollision(dirname(toFull), basename(row.relPath));
     const parent = dirname(toFull);
     if (!fs.existsSync(parent)) fs.mkdirSync(parent, { recursive: true, mode: 0o700 });

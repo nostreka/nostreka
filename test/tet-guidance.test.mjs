@@ -80,9 +80,15 @@ test("Tet previews the next instruction and reads the selected skill only on dem
   const tidy = id => invoke({ threadId: "tet", runId: id, userMessageId: id, name: "edit_space", arguments: archive, signal });
   await assert.rejects(tidy("second"), /Only the owner/);
   await assert.rejects(invoke({ threadId: "tet", runId: "second", userMessageId: "second", name: "list_spaces", arguments: {}, signal }), /Only the owner/);
+  // A move needs the person's own turn too, and a repeated call moves once.
+  const target = { to: "Old shop", item: { space: "Work", name: "Offer" } };
+  const move = (id, args = target) => invoke({ threadId: "tet", runId: id, userMessageId: id, name: "move_to_space", arguments: args, signal });
+  for (const args of [target, { ...target, preview: true }]) await assert.rejects(move("second", args), /Only the owner/);
   await send("owner", true);
   await tidy("owner");
-  assert.deepEqual(calls, [["agentEditSpace", "work", archive]]);
+  await move("owner");
+  await move("owner");
+  assert.deepEqual(calls, [["agentEditSpace", "work", archive], ["agentMoveToSpace", "work", target]]);
   home.config = { environment: { capabilities: { ephemeralGeneration: true } } };
   home.client.rpc = async () => ({ output: { allowed: true } });
   const savedEdit = await change("owner");

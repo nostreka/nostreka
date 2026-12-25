@@ -27,7 +27,7 @@ const KILL_GIVE_UP: Duration = Duration::from_secs(2);
 const SHUTDOWN_KILL_WAIT: Duration = Duration::from_millis(500);
 const ORPHAN_STOP_GRACE: Duration = Duration::from_secs(1);
 
-const USAGE: &str = "Usage: nostreka-ai addon add DIR | list | enable NAME | disable NAME | remove NAME | logs NAME";
+const USAGE: &str = "Usage: nostreka-ai addon add DIR | list [--json] | enable NAME | disable NAME | remove NAME | logs NAME";
 
 const ENV_ALLOW_LIST: [&str; 13] = [
     "HOME",
@@ -224,6 +224,11 @@ fn logs_dir(operator_home: &Path) -> PathBuf {
     addons_dir(operator_home).join("logs")
 }
 
+/// What only the running supervisor knows, so `addon list` can say why an add-on does not run.
+fn status_path(operator_home: &Path) -> PathBuf {
+    addons_dir(operator_home).join("status.json")
+}
+
 pub fn log_path(operator_home: &Path, name: &str) -> PathBuf {
     logs_dir(operator_home).join(format!("{name}.log"))
 }
@@ -334,6 +339,15 @@ pub fn run_cli(root: &Path, home: &Path, args: &[String]) -> AppResult<()> {
     match sub {
         "add" if rest.len() == 1 => cmd_add(root, home, Path::new(&rest[0])),
         "list" if rest.is_empty() => cmd_list(home),
+        "list" if rest == ["--json"] => {
+            let rows = if check_addons_allowed(root, home).is_ok() {
+                statuses(home)?
+            } else {
+                Vec::new()
+            };
+            println!("{}", serde_json::to_string(&rows)?);
+            Ok(())
+        }
         "enable" if rest.len() == 1 => cmd_enable(root, home, &rest[0]),
         "disable" if rest.len() == 1 => cmd_disable(home, &rest[0]),
         "remove" if rest.len() == 1 => cmd_remove(home, &rest[0]),
@@ -392,34 +406,77 @@ fn cmd_add(root: &Path, home: &Path, folder: &Path) -> AppResult<()> {
     Ok(())
 }
 
+/// One add-on as `addon list --json` prints it. Fleet shows these fields to the owner's other
+/// devices, so they hold no path, command, token or log text.
+#[derive(Serialize)]
+struct AddonStatus {
+    name: String,
+    /// `None` when `addon.json` cannot be read.
+    access: Option<Vec<String>>,
+    enabled: bool,
+    /// `off`, `running`, `starting`, `waiting` for the Tet home, `failed` or `invalid`.
+    state: &'static str,
+}
+
+fn statuses(home: &Path) -> AppResult<Vec<AddonStatus>> {
+    let registry = load_registry(home)?;
+    let active = read_json_optional(&secrets_path(home)).unwrap_or_default();
+    let status = read_json_optional(&status_path(home)).unwrap_or_default();
+    Ok(registry
+        .into_iter()
+        .map(|(name, entry)| {
+            let running = active.get(&name);
+            // A running add-on keeps the access it started with, even if its file changed since.
+            let access = running
+                .and_then(|run| serde_json::from_value(run["access"].clone()).ok())
+                .or_else(|| {
+                    read_manifest(Path::new(&entry.dir))
+                        .ok()
+                        .filter(|manifest| manifest.name == name)
+                        .map(|manifest| manifest.access)
+                });
+            let state = if entry.enabled && running.is_some() {
+                "running"
+            } else if access.is_none() {
+                "invalid"
+            } else if !entry.enabled {
+                "off"
+            } else if status["bridge"] == false {
+                "waiting"
+            } else if status["failed"][&name] == entry.generation.as_str() {
+                "failed"
+            } else {
+                "starting"
+            };
+            AddonStatus {
+                name,
+                access,
+                enabled: entry.enabled,
+                state,
+            }
+        })
+        .collect())
+}
+
 fn cmd_list(home: &Path) -> AppResult<()> {
     let registry = load_registry(home)?;
     if registry.is_empty() {
         println!("No add-ons registered.");
         return Ok(());
     }
-    let active = read_json_optional(&secrets_path(home))
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-
-    for (name, entry) in &registry {
-        let status = if !entry.enabled {
-            "disabled"
-        } else if active.contains_key(name) {
-            "running"
-        } else {
-            "enabled"
+    for row in statuses(home)? {
+        let status = match row.state {
+            _ if !row.enabled => "disabled",
+            "running" => "running",
+            _ => "enabled",
         };
-        let access = read_manifest(Path::new(&entry.dir))
-            .map(|m| {
-                if m.access.is_empty() {
-                    "none".to_string()
-                } else {
-                    m.access.join(",")
-                }
-            })
-            .unwrap_or_else(|_| "invalid".to_string());
-        println!("{name}\t{status}\t{access}\t{}", entry.dir);
+        let access = match row.access {
+            None => "invalid".to_string(),
+            Some(access) if access.is_empty() => "none".to_string(),
+            Some(access) => access.join(","),
+        };
+        let dir = registry.get(&row.name).map_or("", |entry| &entry.dir);
+        println!("{}\t{status}\t{access}\t{dir}", row.name);
     }
     Ok(())
 }
@@ -683,6 +740,7 @@ pub struct AddonSupervisor {
     groups_dirty: bool,
     has_enabled: bool,
     last_registry_error: Option<String>,
+    last_status: Option<Value>,
 }
 
 impl AddonSupervisor {
@@ -714,6 +772,7 @@ impl AddonSupervisor {
             groups_dirty: false,
             has_enabled: false,
             last_registry_error: None,
+            last_status: None,
         }
     }
 
@@ -722,7 +781,9 @@ impl AddonSupervisor {
         self
     }
 
+    /// End every add-on's access and forget why add-ons did not run, as both describe one supervisor's run.
     pub fn clear_secrets(operator_home: &Path) -> bool {
+        let _ = fs::remove_file(status_path(operator_home));
         let path = secrets_path(operator_home);
         if !path.exists() {
             return true;
@@ -892,6 +953,25 @@ impl AddonSupervisor {
         }
 
         self.flush_dirty();
+        if !registry.is_empty() {
+            self.write_status(bridge_url.is_some());
+        } else if self.last_status.take().is_some() {
+            let _ = fs::remove_file(status_path(&self.operator_home));
+        }
+    }
+
+    fn write_status(&mut self, bridge: bool) {
+        let failed: BTreeMap<&str, &str> = self
+            .failures
+            .iter()
+            .map(|(name, state)| (name.as_str(), state.generation.as_str()))
+            .collect();
+        let status = json!({ "bridge": bridge, "failed": failed });
+        if self.last_status.as_ref() != Some(&status)
+            && sys::write_state_atomic(&status_path(&self.operator_home), &status).is_ok()
+        {
+            self.last_status = Some(status);
+        }
     }
 
     fn flush_dirty(&mut self) {

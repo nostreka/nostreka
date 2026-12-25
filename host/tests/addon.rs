@@ -687,6 +687,113 @@ fn run_addon_cli(home: &Path, args: &[&str]) {
     );
 }
 
+/// Fleet shows this list on the owner's other devices. It must tell a crash from a missing Tet
+/// home, follow the switch, and never carry a path, a command, a digest or log text.
+#[test]
+fn json_list_explains_each_state_without_leaking_host_details() {
+    let tmp = support::temp_dir("nostreka-addon-json-");
+    let (home, bridge) = setup_local_supervisor_home(tmp.path());
+    let list = || -> Value {
+        let out = Command::new(bin_nostreka_ai())
+            .args(["addon", "list", "--json"])
+            .env("NOSTREKA_HOME", &home)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let row = |name: &str, access: Value, enabled: bool, state: &str| json!({ "name": name, "access": access, "enabled": enabled, "state": state });
+    assert_eq!(list(), json!([]));
+
+    for (name, script) in [
+        ("broken", "exit 3"),
+        ("crash", "echo private-log; exit 3"),
+        ("screen", "exec sleep 60"),
+    ] {
+        let dir = tmp.path().join(name);
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("addon.json"),
+            json!({ "name": name, "run": ["/bin/sh", "-c", script], "access": ["tet:read"] })
+                .to_string(),
+        )
+        .unwrap();
+        run_addon_cli(&home, &["add", dir.to_str().unwrap()]);
+    }
+    fs::remove_dir_all(tmp.path().join("broken")).unwrap();
+    let access = json!(["tet:read"]);
+    let broken = row("broken", Value::Null, true, "invalid");
+    let away = tmp.path().join("away.json");
+    let mut sup = AddonSupervisor::new(home.clone(), away.clone());
+    sup.tick();
+    assert_eq!(
+        list(),
+        json!([
+            broken,
+            row("crash", access.clone(), true, "waiting"),
+            row("screen", access.clone(), true, "waiting"),
+        ])
+    );
+
+    fs::copy(&bridge, &away).unwrap();
+    fs::set_permissions(&away, fs::Permissions::from_mode(0o600)).unwrap();
+    let running = json!([
+        broken,
+        row("crash", access.clone(), true, "failed"),
+        row("screen", access.clone(), true, "running"),
+    ]);
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            sup.tick();
+            list() == running
+        }),
+        "{}",
+        list()
+    );
+
+    // A new attempt is not the old failure, and switching off ends the access at the next tick.
+    run_addon_cli(&home, &["enable", "crash"]);
+    run_addon_cli(&home, &["disable", "screen"]);
+    assert_eq!(
+        list(),
+        json!([
+            broken,
+            row("crash", access.clone(), true, "starting"),
+            row("screen", access, false, "off"),
+        ])
+    );
+    sup.tick();
+    let secrets = fs::read_to_string(home.join("userdata/secrets/addons.json")).unwrap();
+    assert!(!secrets.contains("screen"), "{secrets}");
+
+    // A stopped or killed supervisor's reasons must not describe the next one.
+    let status = home.join("addons/status.json");
+    let stale = fs::read(&status).unwrap();
+    let started = sup.begin_shutdown();
+    sup.finish_shutdown(started);
+    assert!(!status.exists());
+    fs::write(&status, stale).unwrap();
+    let mut sup = AddonSupervisor::new(home.clone(), tmp.path().join("no-bridge.json"));
+    sup.prepare_startup();
+    assert!(!status.exists());
+    sup.tick();
+    assert_eq!(list()[1]["state"], "waiting");
+    for name in ["broken", "crash", "screen"] {
+        run_addon_cli(&home, &["remove", name]);
+    }
+    sup.tick();
+    let dir = tmp.path().join("crash");
+    run_addon_cli(&home, &["add", dir.to_str().unwrap()]);
+    assert_eq!(list()[0]["state"], "starting");
+
+    fs::write(home.join("service.json"), r#"{"tetOnly":true}"#).unwrap();
+    assert_eq!(list(), json!([]));
+}
+
 #[test]
 fn wrapper_crash_and_sigterm_ignoring_child_groups_are_killed() {
     let tmp = support::temp_dir("nostreka-addon-pgrp-");

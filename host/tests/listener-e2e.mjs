@@ -278,6 +278,29 @@ try {
     input: { promptSuggestionsEnabled: !before.promptSuggestionsEnabled, worktreesDirectory: "/tmp" } })).error);
   assert.deepEqual(await management("getHostSettings"), before);
   const key = opaque();
+  const folder = join(base, "addon");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "addon.json"), JSON.stringify({ name: "screen", run: ["sleep", "60"], access: ["tet:read"] }));
+  assert.deepEqual(await management("addons.list"), []);
+  await run(join(staged, "nostreka-ai"), ["addon", "add", folder], { env: { HOME: base, PATH: process.env.PATH, NOSTREKA_HOME: operatorHome } });
+  const access = () => JSON.parse(readFileSync(join(operatorHome, "userdata/secrets/addons.json"), "utf8")).screen;
+  // Only this host's own service supervises add-ons. This process stands in for the bridge to a Tet home.
+  const bridge = join(operatorHome, "userdata/secrets/tasks-bridge.json");
+  if (own) {
+    await waitFor(async () => (await management("addons.list"))[0].state === "waiting", "the add-on to wait");
+    writeFileSync(bridge, JSON.stringify({ url: "http://127.0.0.1:9/tasks", token: key, pid: process.pid }), { mode: 0o600 });
+    await waitFor(async () => (await management("addons.list"))[0].state === "running" && access(), "the add-on");
+  }
+  // A conversation channel ignores the request. Its next reply shows that it was read.
+  await channel.send({ id: ++sequence, method: "addons.set", input: { name: "screen", enabled: false } });
+  assert.equal((await call(channel, { id: ++sequence, dictation: true })).value.ready, false);
+  assert.equal((await management("addons.list"))[0].enabled, true);
+  assert.deepEqual(await management("addons.set", { name: "screen", enabled: false }),
+    [{ name: "screen", access: ["tet:read"], enabled: false, state: "off" }]);
+  if (own) {
+    await waitFor(async () => !access(), "the end of the add-on's access", 5000);
+    rmSync(bridge);
+  }
   const source = { kind: "http", enabled: false, url: "https://example.org/quota" };
   const transport = { type: "stdio", command: "example", env: [{ name: "TOKEN", sensitive: true, value: key }] };
   await management("setHostSettings", { promptSuggestionsEnabled: !before.promptSuggestionsEnabled,

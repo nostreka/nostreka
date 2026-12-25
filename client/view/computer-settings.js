@@ -2,6 +2,28 @@
 // Browser sign-ins by computer, still followed after leaving Providers and coming back.
 const signIns = new Map();
 
+// What an add-on may read and why it does or doesn't run, from `addons.list` of its computer.
+export function addonText({ name, access, state }, t) {
+  const reads = access?.map(scope => ({
+    "threads:read": t("thread titles, status and questions", "tytuły, stan i pytania wątków"),
+    "tet:read": t("Tet’s status", "stan Teta"),
+  })[scope] ?? scope);
+  return {
+    access: !reads ? "" : reads.length ? t("Can read: ", "Może czytać: ") + reads.join(", ")
+      : t("Reads nothing from Nostreka", "Nie czyta niczego z Nostreki"),
+    state: {
+      off: t("Off", "Wyłączony"),
+      running: t("Running", "Działa"),
+      starting: t("Starting…", "Uruchamia się…"),
+      waiting: t("Waiting for Tet home", "Czeka na połączenie z domem Teta"),
+      failed: t(`Not running. Nostreka AI will try again. To see why, run on the computer with the add-on: nostreka-ai addon logs ${name}`,
+        `Nie działa. Nostreka AI spróbuje ponownie. Przyczynę pokaże na komputerze z dodatkiem: nostreka-ai addon logs ${name}`),
+      invalid: t("Can’t run. Its folder or addon.json is missing or invalid.",
+        "Nie może działać. Brakuje folderu dodatku lub poprawnego pliku addon.json."),
+    }[state] ?? "",
+  };
+}
+
 export function computerSettings({
   get, element, button, option, message, t, locale, show, selection, select, otherComputers,
   openPanel, refreshLimits, openSignIn, copy, authorize, openIntegrations, microphone,

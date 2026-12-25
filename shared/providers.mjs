@@ -187,8 +187,9 @@ export async function openProviders(host, notify, signal, options = {}) {
 // `{ id, error: true }`, plus `{ state }` sign-in notifications. Provider methods are
 // `listProviders`, `setProviderEnabled` and `provider.auth.*` above. A registered host
 // also serves `hostUpdate.status`, `hostUpdate.now` and `hostUpdate.rollback` through
-// `hostUpdate` (connect/updates.mjs), each with an empty input; see HOST.md.
-export async function serveProviders(channel, host, current, release, { hostUpdate, verify, answerLink }) {
+// `hostUpdate` (connect/updates.mjs), each with an empty input, and `addons.list` and
+// `addons.set` through `hostAddons` (connect/addons.mjs); see HOST.md.
+export async function serveProviders(channel, host, current, release, { hostUpdate, hostAddons, verify, answerLink }) {
   const stop = new AbortController();
   let manager;
   channel.onclose = () => {
@@ -205,11 +206,13 @@ export async function serveProviders(channel, host, current, release, { hostUpda
     if (!current() || !Number.isSafeInteger(message?.id)) return channel.close();
     const { id, method, input } = message;
     try {
-      const value = hostUpdate && typeof method === "string" && method.startsWith("hostUpdate.")
-        ? await hostUpdate(method, input) : await manager.request(method, input, message.proof);
+      const operation = typeof method !== "string" ? undefined
+        : method.startsWith("hostUpdate.") ? hostUpdate : method.startsWith("addons.") ? hostAddons : undefined;
+      const value = operation ? await operation(method, input) : await manager.request(method, input, message.proof);
       if (method === "capabilities" && hostUpdate) {
         value.methods.push("hostUpdate.status", "hostUpdate.now", "hostUpdate.rollback");
       }
+      if (method === "capabilities" && hostAddons) value.methods.push("addons.list", "addons.set");
       await send({ id, value });
     } catch (error) {
       await send({ id, error: true, ...(error?.code === "passphrase" && { code: "passphrase" }) });

@@ -9,6 +9,9 @@ const settings = readFileSync(new URL("../overlay/src/zen/migration/settings.js"
 const source = readFileSync(new URL("../client/view/computer-settings.js", import.meta.url), "utf8");
 const desktop = settings.slice(settings.indexOf("  let selectedComputer = \"\", requestedComputer;"), settings.indexOf("  const { managedPages, renderManagement"));
 
+const host = readFileSync(new URL("../overlay/src/zen/urlbar/NostrekaHost.sys.mjs", import.meta.url), "utf8");
+const slice = (text, from, to) => text.slice(text.indexOf(from), text.indexOf(to)).replaceAll("export ", "");
+
 function element(tag, textContent) {
   return {
     tag, textContent, children: [], get childElementCount() { return this.children.length; }, setAttribute() {}, before() {}, after() {},
@@ -59,7 +62,7 @@ async function providers(legacy = false, request, authorize, criticalUntil) {
     notify = state => listener({ instanceId: "test", ...state });
     return { ...panel };
   } };
-  const { renderManagement: render, managedPages: pages } = runInNewContext(desktop + source.replace("export ", "") + `
+  const { renderManagement: render, managedPages: pages } = runInNewContext(desktop + source.replaceAll("export ", "") + `
     selectedComputer = "a";
     computerSettings({ get, element, message, button, selection, t, openSignIn,
       select(id) { selectedComputer = id; }, openPanel: (...args) => Hosts.providerPanel(...args) })`, {
@@ -75,6 +78,62 @@ async function providers(legacy = false, request, authorize, criticalUntil) {
   const button = label => list.querySelectorAll("button").find(b => b.textContent === label);
   return { get, list, button, render, pages, refresh, pairFleet, sync, keys, notify, closes: () => closes };
 }
+
+// One lost read must not hide a computer's add-ons, and an error must not outlive the state that it describes.
+test("desktop Fleet keeps add-ons through a failed read and drops a stale error", async () => {
+  const rows = [{ name: "screen", access: null, enabled: true, state: "running" }];
+  let refuse = [], offers = true, route = "grant";
+  const releases = new Map(), toggles = [], details = { open: true, addEventListener() {} };
+  const context = {
+    releases, details, rollout: undefined, shown: "fleet", addonText: () => ({ state: "Running", access: "" }), t: en => en,
+    document: { hidden: false }, get: () => ({ hidden: false }), manageRoute: () => route, releaseText: () => "", canUpdateNow: () => true,
+    element(tag, text) {
+      const node = Object.assign(element(tag, text), { dataset: {}, isConnected: true });
+      return Object.defineProperty(node, "firstChild", { get() { return this.children[0]; } });
+    },
+    line(...items) { const row = context.element("div"); row.append(...items); return row; },
+    button: label => context.element("button", label),
+    roleSwitch(panel, checked) {
+      const toggle = Object.assign(context.element("input"), { checked, previousElementSibling: context.element("span") });
+      toggles.push(toggle);
+      return toggle;
+    },
+    sharedPanel: () => ({ close() {}, async request(method) {
+      if (refuse.includes(method)) throw new Error("Provider request failed.");
+      if (method === "hostUpdate.status") return { registered: true };
+      return method === "capabilities" ? { methods: offers ? ["addons.list"] : [] } : rows;
+    } }),
+  };
+  const release = runInNewContext(slice(host, "async function manageHost(", "function receive(frame)") +
+    "const Hosts = { hostUpdate, hostStatus, switchAddon };" + slice(settings, "  function releaseRow(", "  async function refreshReleases(") +
+    '() => releaseRow(element("div"), details, { id: "a" }, "Studio", "")', context);
+  release();
+  const state = releases.get("a");
+  await state.read();
+  assert.equal(state.addons, rows);
+  for (const lost of ["addons.list", "hostUpdate.status"]) {
+    refuse = [lost];
+    await state.read();
+    assert.equal(state.addons, rows, lost);
+  }
+  refuse = ["addons.set"];
+  await toggles.at(-1).change();
+  assert.equal(state.addonError, "screen");
+  await state.read();
+  assert.equal(state.addonError, null);
+  await toggles.at(-1).change();
+  assert.equal(state.addonError, "screen");
+  route = "next";
+  release();
+  assert.deepEqual([state.addons, state.addonError], [null, null]);
+  await state.read();
+  assert.equal(state.addons, rows);
+  // The host went back to a release without add-ons.
+  offers = false;
+  refuse = ["addons.list"];
+  await state.read();
+  assert.equal(state.addons.length, 0);
+});
 
 // An externally hosted engine must open on its Fleet grant instead of a second, unusable local chip.
 test("computer settings select the browser’s own Fleet computer without a personal host", () => {

@@ -172,6 +172,7 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
     // The same ciphertext can move between paths only within this generation.
     for (const lane of lanes) {
       lane.delay = 1000;
+      if (link.resumes) lane.progress = performance.now();
       for (const item of lane.window.values()) {
         item.last = performance.now();
         item.retries = 0;
@@ -258,8 +259,9 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
     // to queueing and decay gradually as the path clears.
     if (!latest.retries && latest.at === latest.last) {
       const elapsed = state.progress - latest.at;
-      state.delay = Math.min(4000, Math.max(1000, elapsed * 1.5, state.delay * 0.875));
-    }
+      state.delay = Math.min(8000, Math.max(1000, elapsed * 1.5, state.delay * 0.875));
+    // A link slower than the delay would otherwise repeat every frame and never be measured.
+    } else state.delay = Math.min(8000, state.delay * 1.5);
     for (const [k, item] of state.window) {
       if (k > n) break;
       state.window.delete(k);
@@ -328,6 +330,8 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
   }
 
   link.live = live;
+  link.opened = () => ready;
+  link.unanswered = () => lanes.some(lane => lane.window.size);
   link.receive = receive;
   link.connected = nonce => {
     signaling = signaling.then(async () => {
@@ -339,7 +343,9 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
     signaling = signaling.then(async () => {
       const packet = decode(data);
       const { type, n, bytes } = await unpack(packet);
-      if (packet[4] !== 2 || type || n !== ++lastSignal) throw disconnected();
+      // A description can be lost with the socket that carried it. Never accept an old one.
+      if (packet[4] !== 2 || type || (link.resumes ? n <= lastSignal : n !== lastSignal + 1)) throw disconnected();
+      lastSignal = n;
       const message = JSON.parse(text.decode(bytes));
       if (!ready) {
         if (message.hello !== (route.side === "device" ? "host" : "device")) throw disconnected();
@@ -381,8 +387,11 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
     waitForDirect();
   };
   const started = performance.now();
+  // Connect holds the channel of a peer that lost its connection and closes it
+  // when that peer stays away. Frames wait in the window until then.
+  const patience = () => !link.resumes ? 15000 : path ? 60000 : 200000;
   const timer = setInterval(() => {
-    if (!live() || (!ready && performance.now() - started > 15000)) return link.stop();
+    if (!live() || (!ready && performance.now() - started > 30000)) return link.stop();
     // A short navigation request can skip WebRTC only while the relay works.
     // Even after the request was acknowledged, its reply may still need a path.
     if (brief && ready && !path && performance.now() - started >= 1000) startDirect();
@@ -390,12 +399,12 @@ export function encryptedChannel(route, link, { Peer = globalThis.RTCPeerConnect
       const item = lane.window.values().next().value;
       if (!item) continue;
       const now = performance.now();
-      if (now - Math.max(lane.progress, item.at) >= 15000) return link.stop(4008, "stalled");
+      if (now - Math.max(lane.progress, item.at) >= patience()) return link.stop(4008, "stalled");
       const idle = now - Math.max(lane.progress, item.last);
       // Binary ACKs also wait for the file reader. Give its timeout a chance
       // to release the window before abandoning a reliable WebRTC path.
       if (path === "direct" && idle > (lane === lanes[1] ? 10000 : 2 * lane.delay)) rtc.drop();
-      else if (path === "relay" && idle >= Math.min(4000, lane.delay * 2 ** item.retries)) {
+      else if (path === "relay" && idle >= Math.min(8000, lane.delay * 2 ** item.retries)) {
         if (brief) startDirect();
         // The relay can shed a frame under pressure, or its ACK can be lost.
         // Retry only the oldest gap and reuse the exact authenticated bytes.

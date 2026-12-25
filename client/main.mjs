@@ -246,6 +246,7 @@ async function command(method, args, transfer) {
       verified = args.verified ?? verified;
       selectedHome = verified?.tet?.routeId ?? args.tetRouteId;
       return updateRoutes(args.routes, verified, selectedHome, args.directory, args.local, args.root, args.personalHome, args.languages);
+    case "networkChanged": return updateRoutes.networkChanged();
     case "computerNames": return pool.setNames(args.names);
     case "usageLimits": return readLimits(pool.hosts);
     case "modelRouting": {

@@ -77,7 +77,7 @@ test("relay waits for progress, retries a lost frame and still expires a dead li
   host.receive(frames[7]);
   tick(1000);
   assert.equal(frames.length, 8);
-  tick(3000);
+  tick(4000);
   assert.equal(frames.length, 9);
   assert.deepEqual(frames[8], frames[6]);
   host.receive(frames[8]);
@@ -483,4 +483,131 @@ test("encrypted tools sync follows Tet revisions until a work host overrides the
   assert.equal(local.revision, "manual");
   assert.deepEqual(await sync("google", "manual"), { revision: "google", override: false });
   assert.equal("policy" in await call("routingCatalog"), false);
+});
+
+// A dropout used to close every channel, and a socket that died silently kept them hanging. The first
+// connection to answer wins, a frame sent meanwhile arrives once, and only Connect's refusal ends the channels.
+test("channels wait out a silent connection and move to the first one that answers", { timeout: 10_000 }, async t => {
+  const { attachControl } = await import("../shared/control.mjs");
+  const tick = clock(t), sockets = [];
+  t.mock.property(globalThis, "WebSocket", function (url) {
+    const socket = Object.assign(this, { url, readyState: 1, bufferedAmount: 0, sent: [],
+      send: data => socket.sent.push(typeof data === "string" ? JSON.parse(data) : data),
+      close(code) { socket.readyState = 3; socket.closed = code; } });
+    sockets.push(socket);
+    queueMicrotask(() => socket.onopen?.());
+  });
+  const settle = () => new Promise(setImmediate);
+  const say = (socket, message) => socket.onmessage({ data: JSON.stringify(message) });
+  const of = path => sockets.filter(s => s.url.endsWith(path));
+  const ready = { type: "ready", wire: 2, leaseMs: 15000, maxFrame: 65536, resumeMs: 180_000 };
+  const states = [], lost = [], hints = [];
+  const attaching = attachControl("https://example.org", { wire: 2, ticket: random(), relay: "wss://example.org/v2/relay" },
+    { onwaiting: value => states.push(value), onlost: code => lost.push(code), onhint: id => hints.push(id) });
+  await settle();
+  say(sockets[0], { ...ready, resume: "secret", relayTicket: "early" });
+  const control = await attaching;
+  t.after(() => control.close());
+  const grant = { id: random(), host: random(), device: random(), service: "host", secret: random() };
+  control.subscribe([grant.id]);
+  let opened;
+  const channel = control.open({ ...grant, side: "device", origin: "https://example.org", token: random() },
+    { Peer: null, onopen: () => { opened = true; } });
+  await settle();
+  const [first] = of("/v2/relay"), { nonce } = sockets[0].sent.find(m => m.type === "open");
+  assert.deepEqual(first.sent, [{ wire: 2, ticket: "early" }]);
+  say(sockets[0], { type: "pending", id: grant.id, request: nonce, channel: 1 });
+
+  // The other end of the channel, without a server between them.
+  const host = { id: 1, nonce: random(), alive: () => !host.closed, useRelay() {},
+    signal: data => queueMicrotask(() => say(sockets[0], { type: "signal", channel: 1, data })),
+    forward: packet => of("/v2/relay").findLast(s => s.readyState === 1).onmessage({ data: packet.buffer }),
+    stop(code, reason) { host.closed = true; host.finish(code, reason); } };
+  const received = [];
+  host.channel = encryptedChannel({ ...grant, side: "host" }, host, { Peer: null, onopen() {} });
+  t.after(() => host.stop());
+  host.channel.onmessage = ({ id }) => received.push(id);
+  say(sockets[0], { type: "connected", id: grant.id, channel: 1, nonce: host.nonce, resumes: true });
+  host.resumes = true;
+  host.connected(nonce);
+  for (let i = 0; i < 50 && !opened; i++) {
+    await settle();
+    for (const message of sockets[0].sent.splice(0)) if (message.type === "signal") host.signaled(message.data);
+  }
+  assert.ok(opened);
+  first.onmessage({ data: '{"type":"ready"}' });
+  say(sockets[0], { type: "relayed", channel: 1 });
+  host.relayed(true);
+
+  await channel.send({ id: 1 });
+  tick(3000);
+  tick(10_000);
+  assert.deepEqual(states, [true]);
+  assert.ok(channel.active && control.active);
+  tick(2000);
+  await settle();
+  const [, one, two] = of("/v2/control");
+  assert.deepEqual([one, two].map(s => s.sent[0].resume), ["secret", "secret"]);
+  host.relayed(false);
+  // The relay can be back before Connect confirms the channels.
+  const relay = of("/v2/relay").at(-1);
+  assert.deepEqual(relay.sent, [{ wire: 2, resume: "secret" }]);
+  relay.onmessage({ data: '{"type":"ready"}' });
+  say(two, { ...ready, channels: [1] });
+  assert.deepEqual([sockets[0].closed, one.closed, states.at(-1)], [4001, 4001, false]);
+  // A hint sent during the gap is lost, so the subscriber looks for itself.
+  assert.deepEqual(hints, [grant.id]);
+  say(two, { type: "relayed", channel: 1 });
+  host.relayed(true);
+  for (const frame of [...first.sent, ...relay.sent]) if (frame instanceof Uint8Array) host.receive(new Uint8Array(frame));
+  for (let i = 0; i < 50 && !received.length; i++) await settle();
+  assert.deepEqual(received, [1]);
+
+  // Connect restarted and knows nothing about the channels.
+  two.onclose({ code: 1006 });
+  await settle();
+  of("/v2/control").at(-1).onclose({ code: 4003 });
+  assert.equal(channel.active, false);
+  assert.deepEqual(lost, [4000]);
+});
+
+// The engine sends the next part of a stream only after an acknowledgement. When neither end gave one, a
+// conversation stopped after its first part. An engine with another frame format must still get the client's own.
+test("a stream goes on without a round trip for each part", { timeout: 10_000 }, async t => {
+  const { remote, serveRemote } = await import("../build/seszat/shared/remote.mjs");
+  const { host, device } = await pair(t);
+  let engine;
+  t.mock.property(globalThis, "WebSocket", Object.assign(class extends EventTarget {
+    readyState = 1;
+    acks = [];
+    constructor() { super(); engine = this; queueMicrotask(() => this.onopen()); }
+    send(data) { this.acks.push(data); this.wake?.(); }
+    close() {}
+    async part(data) {
+      const acknowledged = new Promise(resolve => { this.wake = resolve; });
+      this.onmessage({ data });
+      await acknowledged;
+    }
+  }, { CONNECTING: 0, OPEN: 1 }));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ticket: "real" }));
+  serveRemote(host.channel, { current: () => true, host: { name: "Synthetic", environmentId: "test",
+    url: "https://example.invalid", auth: { type: "bearer", token: random() } } });
+  const { host: peer } = await remote(device.channel);
+  const { ticket } = await (await peer.fetch(peer.url + "/api/auth/websocket-ticket/rpc", { method: "POST" })).json();
+  assert.notEqual(ticket, "real");
+  const socket = peer.webSocketConstructor("wss://remote.invalid/ws?wsTicket=" + ticket), received = [];
+  socket.addEventListener("message", ({ data }) => {
+    received.push(data);
+    // The host answers for the parts it knows, so nothing here may be needed for them.
+    if (data.includes("other")) socket.send('{"_tag":"Ack","requestId":"other"}');
+  });
+  while (!engine?.onmessage) await new Promise(setImmediate);
+  const parts = Array.from({ length: 20 }, (_, i) => JSON.stringify({ _tag: "Chunk", requestId: 14, values: [{ text: "word ".repeat(i) }] }));
+  for (const part of parts) await engine.part(part);
+  assert.equal(engine.acks.length, parts.length);
+  socket.send('{"_tag":"Ack","requestId":14}');
+  await engine.part('{"requestId":"other","_tag":"Chunk"}');
+  while (received.length <= parts.length) await new Promise(setImmediate);
+  assert.deepEqual(received.slice(0, -1), parts);
+  assert.deepEqual(engine.acks.slice(parts.length), ['{"_tag":"Ack","requestId":"other"}']);
 });

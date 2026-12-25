@@ -99,7 +99,7 @@ async fn rust_host_and_javascript_device_exchange_messages_and_files() {
     };
     let channel = Channel::new(route, random(), link, events_tx);
     out.send(json!({ "op": "connected", "nonce": channel.nonce() })).unwrap();
-    channel.connected(1, device_nonce);
+    channel.connected(1, device_nonce, false);
 
     // The JavaScript side reports on stdout; feed its frames to the Rust channel.
     let (from_device, mut device) = mpsc::unbounded_channel::<Value>();

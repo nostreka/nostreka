@@ -27,14 +27,19 @@ export function endpoint(value, local = false) {
   return url.origin;
 }
 
-export async function requirePersonal(client) {
-  const { people, environmentOwnerSubject, selfSubject } = await client.rpc("people.get", {});
-  // A formerly shared home can still contain another person’s archived threads.
-  if (environmentOwnerSubject !== null || selfSubject != null || people.length !== 0 || (await client.threads.list({
-    includeArchived: true, includeOlderSettled: true, includeSubagents: true,
-  })).some(thread => thread.ownerSubject != null)) {
+// Nobody can add another person's thread while the host has no other people, so
+// one look at the whole list is enough for this process.
+const unshared = new Set();
+export async function requirePersonal(client, environmentId) {
+  const [{ people, environmentOwnerSubject, selfSubject }, threads] = await Promise.all([client.rpc("people.get", {}),
+    // A formerly shared home can still contain another person’s archived threads.
+    unshared.has(environmentId) ? [] : client.threads.list({ includeArchived: true, includeOlderSettled: true, includeSubagents: true })]);
+  if (environmentOwnerSubject !== null || selfSubject != null || people.length !== 0 ||
+      threads.some(thread => thread.ownerSubject != null)) {
+    unshared.delete(environmentId);
     fail(403, "A shared host requires a grant for this person.");
   }
+  if (environmentId) unshared.add(environmentId);
 }
 
 const PROVIDER_SCOPES = ["orchestration:read", "providers:manage"];
@@ -151,7 +156,7 @@ export function connectHost({ environmentId, name, url, auth, fetch = globalThis
           // A socket is usable only after checking this specific connection.
           try {
             if (person) host.environmentOwnerSubject = await requirePerson(host, fetch, control.signal);
-            else await requirePersonal(client);
+            else await requirePersonal(client, environmentId);
           } catch (error) {
             if (error.status !== 403) {
               await delay(3000, undefined, { signal: control.signal });

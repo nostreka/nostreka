@@ -1532,8 +1532,13 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
           t("Open this page over HTTPS.", "Otwórz tę stronę przez HTTPS."));
       }
       window.addEventListener("pagehide", () => {
-        if (!trusted && client?.id) markTemporaryTabHidden(client.id);
-        stop();
+        try {
+          if (!trusted && client?.id && typeof markTemporaryTabHidden === "function") {
+            markTemporaryTabHidden(client.id);
+          }
+        } finally {
+          stop();
+        }
       }, { once: true });
       const tabs = new BroadcastChannel("nostreka.sign-out");
       signal.addEventListener("abort", () => tabs.close(), { once: true });
@@ -1542,7 +1547,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         if (!trusted || !client) return;
         if ((event.key === browserSlot || event.key === null) &&
             localStorage.getItem(browserSlot) !== client.id) return end();
-        if (event.key === "nostreka.scope." + client.id && !client.canManageFleet) {
+        if (event.key === "nostreka.scope." + client.id && !client.canManageFleet && typeof loadDevice === "function") {
           const current = client;
           void loadDevice(current.id, true).then(async profile => {
             if (!profile?.hosts || signal.aborted || client !== current || client.canManageFleet) return;

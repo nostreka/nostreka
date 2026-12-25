@@ -1543,9 +1543,13 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         if ((event.key === browserSlot || event.key === null) &&
             localStorage.getItem(browserSlot) !== client.id) return end();
         if (event.key === "nostreka.scope." + client.id && !client.canManageFleet) {
-          void loadDevice(client.id, true).then(async profile => {
-            if (!profile?.hosts || signal.aborted || client.canManageFleet) return;
-            await client.resumeWeb(profile.hosts, signal);
+          const current = client;
+          void loadDevice(current.id, true).then(async profile => {
+            if (!profile?.hosts || signal.aborted || client !== current || client.canManageFleet) return;
+            const next = await current.constructor.restore(profile.credentials);
+            await next.resumeWeb(profile.hosts, signal);
+            if (signal.aborted || client !== current || client.canManageFleet) { next.lock(); return; }
+            client = next;
             names = new Map(profile.hosts.map(h => [h.id, h.name]));
             verify();
           }).catch(() => {});
@@ -1648,6 +1652,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     async addHost(input, stop) {
       const result = await client.addFleetHost(input);
       await client.grantComputers(input.id).catch(() => {});
+      await client.reconcileFleetRoles().catch(() => {});
       await syncSessionRoutes(stop);
       return result;
     },
@@ -1664,8 +1669,11 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     },
     async removeComputer(id, stop) {
       await client.removeComputer(id);
+      await client.removeFleetDevice(id);
       await syncSessionRoutes(stop);
     },
+    fleetStatus: () => client.fleetStatus(),
+    setStun: enabled => client.setStun(enabled),
     async saveRoles(changes, stop) {
       await client.saveFleetRoles(changes);
       const roles = await client.reconcileFleetRoles();

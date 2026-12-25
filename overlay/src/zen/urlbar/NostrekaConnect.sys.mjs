@@ -883,18 +883,18 @@ export class Connect {
 
   // The caller supplies the ID from the private local broker or the entire
   // fingerprint from the other terminal. A directory label never selects it.
-  async addFleetHost({ id, name, services, agents = true, browser = true, exclude = [], local = false }) {
+  async addFleetHost({ id, name, services, agents = true, peer = true, browser = true, exclude = [], local = false }) {
     const fleet = this.#fleet, vault = this.#vault, manager = this.#manager;
     requireValid(typeof name === "string" && name.trim() && name.length <= 60 &&
       !vault.hosts.some(h => h.id === id) && Array.isArray(services), 403);
     const pin = { id, name: name.trim(), services: [...services] };
-    requireValid(typeof agents === "boolean" && typeof browser === "boolean");
+    requireValid(typeof agents === "boolean" && typeof peer === "boolean" && typeof browser === "boolean");
     if (services.includes("browser")) {
       requireValid(services.length === 1 && this.canManageFleet, 403);
       pin.placement = vault.hosts.some(h => h.placement === "open") ? "existing-only" : "open";
     }
     pin.roles = { home: services.includes("tet") && !vault.hosts.some(h => h.services.includes("tet")),
-      ...(services.includes("host") && { peer: true }),
+      ...(services.includes("host") && { peer }),
       agents: services.includes("tools") && agents };
     const check = () => requireValid(this.#fleet === fleet, 403);
     const device = await this.inspectFleetHost(id);
@@ -1009,7 +1009,7 @@ export class Connect {
 
   async removeFleetDevice(id) {
     const fleet = this.#fleet, vault = this.#vault;
-    if (!validId(id) || !Object.hasOwn(vault?.devices ?? {}, id)) return false;
+    if (!validId(id) || (!Object.hasOwn(vault?.devices ?? {}, id) && !vault?.hosts?.some(h => h.id === id))) return false;
     const manager = this.#manager;
     const check = () => requireValid(this.#fleet === fleet, 403);
     const { previous, key, salt } = vault;
@@ -1552,7 +1552,10 @@ export class Connect {
 
     const home = homes.find(h => h.roles.home === true);
     const switchingHome = home && live.includes(home) && [...active].some(id => id !== home.id);
-    const mutations = routes.filter(r => !r.pending && (
+    // Grant new routes before revoking old ones so an interrupted Tet home switch
+    // leaves old routes intact and can be retried without losing clients.
+    const grants = [];
+    const revokes = routes.filter(r => !r.pending && (
       r.service === "tools" && homes.some(h => h.id === r.device) &&
         hosts.some(h => h.id === r.host && h.services.includes("tools") && !h.roles.agents) ||
       switchingHome && (
@@ -1564,13 +1567,13 @@ export class Connect {
     if (status.peer === 1) {
       for (const route of routes) if (route.service === "peer" && !route.pending &&
           [route.host, route.device].some(id => vault.hosts.some(h => h.id === id && h.roles?.peer === false))) {
-        mutations.push({ revoke: route.id });
+        revokes.push({ revoke: route.id });
       }
     }
     function add(host, peer, service) {
       // A pending withdrawal owns the tuple until its host retires it.
       if (host === peer || routes.some(r => r.host === host.id && r.device === peer.id && r.service === service)) return;
-      mutations.push({ host: host.id, device: peer.id, service, backupWriter: peer === home });
+      grants.push({ host: host.id, device: peer.id, service, backupWriter: peer === home });
     }
     const useHome = live.includes(home) && (switchingHome || !active.size || active.size === 1 && active.has(home.id));
     if (status.peer === 1) for (const host of peers) for (const peer of peers) add(host, peer, "peer");
@@ -1583,15 +1586,20 @@ export class Connect {
       }
     }
     if (switchingHome) {
-      // Re-grant Tet on the new home to approved clients that had Tet on the old home.
+      // Re-grant Tet on the new home to approved desktop browsers and web sessions that had Tet on the old home.
+      // Paired phones pin routes in local scope and reject unpinned routes with 403; they pick up the new home on unlock.
       const tetClients = new Set(routes.filter(r => !r.pending && r.service === "tet" && r.host !== home.id).map(r => r.device));
       for (const clientId of tetClients) {
         const target = devices.find(d => d.id === clientId && !d.pending && !d.blocked && !d.operator &&
           (d.id === manager.id || d.approvedBy === manager.id));
-        if (!target || routes.some(r => r.host === home.id && r.device === target.id && r.service === "tet")) continue;
-        mutations.push({ host: home.id, target, service: "tet", web: !!target.session && vault.devices[target.id]?.kind === "browser", allowTools: true });
+        if (!target) continue;
+        const isWeb = !!target.session && vault.devices[target.id]?.kind === "browser";
+        if (target.session && !isWeb) continue;
+        if (routes.some(r => r.host === home.id && r.device === target.id && r.service === "tet")) continue;
+        grants.push({ host: home.id, target, service: "tet", web: isWeb, allowTools: true });
       }
     }
+    const mutations = [...grants, ...revokes];
 
     for (const change of mutations) {
       check();

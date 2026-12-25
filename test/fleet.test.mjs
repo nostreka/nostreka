@@ -1517,17 +1517,27 @@ test("web and mobile sessions manage Fleet, switch Tet home, and never remove sy
   await owner.allowFleet({ recipient: owner.id });
   await owner.saveFleetRoles({ home: host.id, agents: [host.id] });
 
-  // Add a second Tet-capable host.
+  // Add a second Tet-capable host with both switches off and verify they are honored.
   const second = await Connect.begin(origin, "Demeter", undefined, { operator: true, services: ["host", "tet", "tools"] });
-  await owner.addFleetHost({ id: second.id, services: ["host", "tet", "tools"], name: "Demeter" });
+  const addedHosts = await owner.addFleetHost({ id: second.id, services: ["host", "tet", "tools"], name: "Demeter", agents: false, peer: false });
+  const addedSecond = addedHosts.find(h => h.id === second.id);
+  assert.equal(addedSecond.roles.agents, false);
+  assert.equal(addedSecond.roles.peer, false);
 
-  // Pair a web session and a mobile session.
+  // Pair a web session and a mobile session before switching Tet home.
   const web = await Connect.begin(origin, "Web");
   await web.unlockFleet(phrase);
   await web.allowFleet({ recipient: web.id, web: true });
   assert.ok(web.canManageFleet && web.authorized);
 
+  const mobile = await Connect.begin(origin, "Phone");
+  await mobile.unlockFleet(phrase);
+  await mobile.allowFleet({ recipient: mobile.id, mobile: true });
+  const resumed = await Connect.restore(mobile.mobileProfile().credentials);
+  await resumed.resumeMobile(mobile.mobileProfile().hosts);
+
   // Web can rename a device and switch Tet home to the online second host.
+  await web.refreshFleet();
   await web.setFleetDevice(second.id, { name: "Demeter Prime", kind: "host" });
   await web.saveFleetRoles({ home: second.id });
   const switched = await web.reconcileFleetRoles();
@@ -1537,6 +1547,11 @@ test("web and mobile sessions manage Fleet, switch Tet home, and never remove sy
   const liveTet = routes.filter(r => !r.pending && r.service === "tet");
   assert.ok(liveTet.some(r => r.host === second.id && r.device === web.id));
   assert.ok(!liveTet.some(r => r.host === host.id && r.device === web.id));
+
+  // Paired phone is NOT broken by the Tet home switch: routes() still succeeds without 403.
+  const phoneRoutesBeforeUnlock = await resumed.routes(await resumed.status());
+  assert.ok(phoneRoutesBeforeUnlock.some(r => r.host === host.id && r.service === "host"));
+  assert.ok(!phoneRoutesBeforeUnlock.some(r => r.host === second.id && r.service === "tet"));
 
   // Web cannot remove a synced browser (sidebar: true), but can remove a non-sidebar device.
   const desktop = await Connect.begin(origin, "Desktop");
@@ -1549,15 +1564,11 @@ test("web and mobile sessions manage Fleet, switch Tet home, and never remove sy
   devices.find(d => d.id === host.id).online = false;
   await assert.rejects(web.saveFleetRoles({ home: host.id }), { status: 409 });
 
-  // Mobile session retains Fleet vault after confirmMobile and can also manage Fleet.
-  const mobile = await Connect.begin(origin, "Phone");
-  await mobile.unlockFleet(phrase);
-  await mobile.allowFleet({ recipient: mobile.id, mobile: true });
-  const resumed = await Connect.restore(mobile.mobileProfile().credentials);
-  await resumed.resumeMobile(mobile.mobileProfile().hosts);
+  // Mobile session picks up the new Tet home and retains Fleet vault after confirmMobile.
   assert.equal(resumed.canManageFleet, false);
   await assert.rejects(resumed.setFleetDevice(second.id, { name: "Nope", kind: "host" }), { status: 403 });
-  await resumed.confirmMobile(phrase, new AbortController().signal);
+  const phoneRoutesAfterUnlock = await resumed.confirmMobile(phrase, new AbortController().signal);
+  assert.ok(phoneRoutesAfterUnlock.some(r => r.host === second.id && r.service === "tet"));
   assert.ok(resumed.canManageFleet && resumed.authorized);
   await resumed.setFleetDevice(second.id, { name: "Demeter Mobile", kind: "host" });
   const st = await resumed.status();

@@ -109,11 +109,9 @@ export async function claimTemporaryTab(id, signal, { fresh = false } = {}) {
   }
   const nav = performance.getEntriesByType?.("navigation")?.[0];
   const isReload = nav?.type === "reload";
-  const hiddenAt = Number(sessionStorage.getItem(tabHiddenSlot + id) || 0);
   sessionStorage.removeItem(tabHiddenSlot + id);
   const wasDiscarded = document.wasDiscarded === true;
-  const freshReload = isReload && (!hiddenAt || Date.now() - hiddenAt <= tabReloadWindowMs);
-  if (claimed && !freshReload && !wasDiscarded) return { ok: false, reason: "restored" };
+  if (claimed && !isReload && !wasDiscarded) return { ok: false, reason: "restored" };
   return { ok: true };
 }
 

@@ -117,7 +117,7 @@ function groupComputers(devices, hosts, devicesMeta, knownNames) {
       sessions.push(d);
       continue;
     }
-    const key = d.computer || d.id;
+    const key = devicesMeta?.[d.id]?.computer || d.id;
     let group = groups.get(key);
     if (!group) {
       group = { key, devices: [], hosts: [], browsers: [], hasSidebar: false };
@@ -199,7 +199,9 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
 
   let dirStatus = null;
   let fleetView = null;
+  let rolloutStatus = null;
   let offline = false;
+  let needsUnlock = false;
   let noticeText = "";
   let driftText = "";
   let contactsState = { loaded: false, loading: false, error: false, items: [] };
@@ -293,10 +295,23 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
     try {
       dirStatus = await fleet.status(signal);
       offline = false;
+      needsUnlock = false;
       if (fleet.canManage()) {
-        fleetView = await fleet.refresh();
+        try {
+          fleetView = await fleet.refresh();
+          rolloutStatus = await fleet.fleetStatus().catch(() => null);
+        } catch (e) {
+          if (signal.aborted) return;
+          if (e.status === 403) {
+            needsUnlock = true;
+            rolloutStatus = null;
+          } else {
+            throw e;
+          }
+        }
       } else {
         fleetView = null;
+        rolloutStatus = null;
       }
     } catch (e) {
       if (signal.aborted) return;
@@ -306,7 +321,7 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
     }
     if (!signal.aborted) {
       render();
-      if (!offline && fleet.canManage()) void refreshReadings();
+      if (!offline && fleet.canManage() && !needsUnlock) void refreshReadings();
     }
   }
 
@@ -435,15 +450,20 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
           return;
         }
         addWizard.error = "";
+        if ((fleetView?.hosts ?? []).some(h => h.id === id)) {
+          addWizard.error = t("This computer is already in Fleet.", "Ten komputer jest już we Flocie.");
+          render();
+          return;
+        }
         await runAuthorized(t("Check computer", "Sprawdź komputer"), async () => {
+          if ((fleetView?.hosts ?? []).some(h => h.id === id)) {
+            addWizard.error = t("This computer is already in Fleet.", "Ten komputer jest już we Flocie.");
+            return;
+          }
           const info = await fleet.inspectHost(id);
           if (!info) {
             addWizard.error = t("No matching request. Check the full Host ID and sign-in on the other computer.",
               "Brak pasującej prośby. Sprawdź pełne ID hosta i logowanie na drugim komputerze.");
-            return;
-          }
-          if (info.added) {
-            addWizard.error = t("This computer is already in Fleet.", "Ten komputer jest już we Flocie.");
             return;
           }
           addWizard.inspected = info;
@@ -461,6 +481,8 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
       content.append(
         el("div", "row", back),
         heading,
+        noticeText && el("p", "fleet-notice", noticeText),
+        driftText && el("p", "warning", driftText),
         el("pre", "fleet-code", cmd),
         el("div", "actions", button(t("Copy command", "Kopiuj polecenie"), () => navigator.clipboard.writeText(cmd), "secondary")),
         opts,
@@ -504,7 +526,8 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
         const ok = await runAuthorized(`${name} · ${t("Add computer", "Dodaj komputer")}`, async () => {
           await fleet.addHost({
             id: info.id, name, services: info.services,
-            roles: { agents: !!addWizard.agents, ...(dirStatus?.peer === 1 && info.services.includes("host") && { peer: !!addWizard.peer }) },
+            agents: !!addWizard.agents,
+            ...(dirStatus?.peer === 1 && info.services.includes("host") && { peer: !!addWizard.peer }),
           }, signal);
         });
         if (ok) {
@@ -515,6 +538,8 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
       content.append(
         el("div", "row", back),
         heading,
+        noticeText && el("p", "fleet-notice", noticeText),
+        driftText && el("p", "warning", driftText),
         el("p", "", t("Host ID:", "ID hosta:"), " ", el("code", "", info.id)),
         el("p", "muted", t("Services: ", "Usługi: ") + (info.services ?? []).join(", ")),
         el("label", "", t("Private name", "Prywatna nazwa"), nameInput),
@@ -553,7 +578,7 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
     const focusKey = activeEl?.dataset?.focusKey;
     content.replaceChildren();
 
-    const unlocked = fleet.canManage();
+    const unlocked = fleet.canManage() && !needsUnlock;
     const supported = fleet.supported();
     const selfId = fleet.selfId();
     const hosts = fleetView?.hosts ?? [];
@@ -699,7 +724,8 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
             if (!next || next === c.name) return;
             const ok = await runAuthorized(`${c.name} · ${t("Rename", "Zmień nazwę")} → ${next}`, async () => {
               for (const d of c.devices) {
-                await fleet.setDevice(d.id, { ...(devicesMeta[d.id] ?? {}), name: next });
+                const kind = devicesMeta[d.id]?.kind ?? (d.operator ? (d.services?.includes("browser") ? "remote-browser" : "host") : "browser");
+                await fleet.setDevice(d.id, { ...(devicesMeta[d.id] ?? {}), kind, name: next });
               }
             });
             if (ok) draftNames.delete(c.key);
@@ -759,18 +785,15 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
 
             if (pin.services.includes("browser")) {
               const isPrimary = primaryBrowser?.id === pin.id;
-              const sw = Object.assign(el("input"), { type: "checkbox", role: "switch", checked: isPrimary });
-              sw.onchange = async () => {
-                const next = sw.checked;
-                sw.checked = !next;
-                sw.disabled = true;
-                await runAuthorized(`${c.name} · ${t("Use for new tabs", "Używaj dla nowych kart")}`,
-                  () => fleet.saveBrowserAccess({ primary: next ? pin.id : null }, signal));
-                sw.disabled = false;
-              };
-              body.append(el("label", "row", el("span", "grow",
-                isPrimary ? t("Default for new tabs", "Domyślna dla nowych kart") : t("Use for new tabs", "Używaj dla nowych kart"),
-                el("small", "muted", t("Open tabs stay where they are.", "Otwarte karty zostają tam, gdzie są."))), sw));
+              body.append(el("div", "row",
+                el("span", "grow",
+                  isPrimary ? t("Default for new tabs", "Domyślna dla nowych kart") : t("Remote browser", "Zdalna przeglądarka"),
+                  el("small", "muted", t("Open tabs stay where they are.", "Otwarte karty zostają tam, gdzie są."))),
+                isPrimary
+                  ? el("span", "badge", t("Default", "Domyślna"))
+                  : button(t("Use for new tabs", "Używaj dla nowych kart"), () =>
+                      runAuthorized(`${c.name} · ${t("Use for new tabs", "Używaj dla nowych kart")}`,
+                        () => fleet.saveBrowserAccess({ primary: pin.id }, signal)), "secondary")));
             }
 
             if (pin.services.includes("tet")) {
@@ -792,7 +815,8 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
             hhSw.disabled = true;
             await runAuthorized(`${c.name} · ${t("Shared with household", "Udostępniony domownikom")} → ${next ? t("On", "Wł.") : t("Off", "Wył.")}`, async () => {
               for (const d of c.devices) {
-                await fleet.setDevice(d.id, { ...(devicesMeta[d.id] ?? {}), name: c.name, household: next || undefined });
+                const kind = devicesMeta[d.id]?.kind ?? (d.operator ? (d.services?.includes("browser") ? "remote-browser" : "host") : "browser");
+                await fleet.setDevice(d.id, { ...(devicesMeta[d.id] ?? {}), kind, name: c.name, household: next });
               }
             });
             hhSw.disabled = false;
@@ -1027,9 +1051,9 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
           contactsBox.append(el("div", "row wrap fleet-session-row",
             el("div", "grow",
               el("strong", "", name),
-              el("small", "muted", c.pending
-                ? t("Waiting for the other person’s approval", "Czeka na zgodę drugiej osoby")
-                : t("Connected", "Połączono"))),
+              el("small", "muted", c.mutual
+                ? t("Connected", "Połączono")
+                : t("Waiting for the other person’s approval", "Czeka na zgodę drugiej osoby"))),
             !offline && button(t("Withdraw", "Wycofaj"), async () => {
               const ok = await confirmModal(box, signal, {
                 title: t(`Withdraw the contact with ${name}?`, `Wycofać kontakt z ${name}?`),
@@ -1047,6 +1071,48 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
         }
       }
       content.append(contactsBox);
+    }
+
+    // Updates rollout and direct connections (STUN)
+    if (unlocked && !offline && rolloutStatus) {
+      const sysBox = el("section", "stack fleet-contacts",
+        el("h3", "", t("Updates & network", "Aktualizacje i sieć")));
+      const updates = rolloutStatus.updates;
+      if (updates) {
+        const hostName = id => hosts.find(h => h.id === id)?.name || devicesMeta[id]?.name || t("Another computer", "Inny komputer");
+        const summary = updates.holder
+          ? t(`${hostName(updates.holder.id)} is updating to build ${updates.holder.build}`,
+            `${hostName(updates.holder.id)} aktualizuje się do wersji ${updates.holder.build}`) +
+            (updates.holder.online ? "" : t(" (offline)", " (offline)"))
+          : updates.busy
+            ? t("A computer is updating", "Trwa aktualizacja komputera")
+            : t("No updates in progress", "Brak trwających aktualizacji");
+        const line = el("p", "muted", summary);
+        if (updates.failedBuilds?.length) {
+          const failed = updates.failedBuilds.map(build => {
+            const dev = updates.failures?.find(f => f.build === build)?.device;
+            const n = dev ? hostName(dev) : "";
+            return n ? `${build} (${n})` : build;
+          }).join(", ");
+          line.append(" · ", el("span", "warning", t("Failed builds: ", "Nieudane wersje: ") + failed));
+        }
+        sysBox.append(line);
+      }
+      if (rolloutStatus.stun !== undefined) {
+        const stunSw = Object.assign(el("input"), { type: "checkbox", role: "switch", checked: !!rolloutStatus.stun });
+        stunSw.onchange = async () => {
+          const next = stunSw.checked;
+          stunSw.checked = !next;
+          stunSw.disabled = true;
+          await runAuthorized(`${t("Direct connections (STUN)", "Połączenia bezpośrednie (STUN)")} → ${next ? t("On", "Wł.") : t("Off", "Wył.")}`,
+            () => fleet.setStun(next));
+          stunSw.disabled = false;
+        };
+        sysBox.append(el("label", "row",
+          el("span", "grow", t("Use STUN for direct connections", "Używaj STUN do połączeń bezpośrednich")),
+          stunSw));
+      }
+      content.append(sysBox);
     }
 
     if (focusKey) {

@@ -862,7 +862,8 @@ test("a mobile recipient retains all native content services, while web rejects 
   const profile = phone.mobileProfile();
   assert.deepEqual(profile.credentials, { ...own, owner: owner.id, sealed: true, mobile: true, vaultRevision: 2 });
   assert.deepEqual(profile.hosts, [{ id: host.id, name: "One", services: ["host", "tet"] }]);
-  await assert.rejects(phone.inspectFleetHost(host.id), denied);
+  assert.equal(phone.canManageFleet, true);
+  assert.deepEqual(await phone.inspectFleetHost(host.id), { id: host.id, services: ["host", "tet"], pending: false });
   assert.throws(() => phone.webProfile(), denied);
   phone.lock();
   const reopened = await Connect.restore(profile.credentials);
@@ -873,6 +874,7 @@ test("a mobile recipient retains all native content services, while web rejects 
   deny("other");
   await assert.rejects(reopened.resumeMobile(profile.hosts), { status: 401, code: "unauthorized" });
   const state = await reopened.resumeMobile(profile.hosts);
+  await assert.rejects(reopened.inspectFleetHost(host.id), denied);
   await assert.rejects(reopened.allowFleet({ recipient: phone.id, sidebar: true }), denied);
   const [received] = await reopened.routes({ ...state, routes: [grant("device")] });
   const served = async () => (await host.routes({ ...await host.status(), routes: [grant("host")] }, owner.id))[0];

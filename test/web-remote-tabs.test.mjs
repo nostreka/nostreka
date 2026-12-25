@@ -56,10 +56,16 @@ test("only the exact page an agent asks about waits, also in a hidden Space", ()
   assert.deepEqual([tab("hidden"), tab("open"), tab("hidden", "mac", "far")].map(waits), ["page:1", undefined, undefined]);
 });
 
-test("a remote tab takes only web addresses that work over https and carry no sign-in", () => {
+test("a remote tab takes only public web addresses that work over https and carry no sign-in", () => {
   assert.equal(remoteAddress(" example.org/a?b=c#d "), "https://example.org/a?b=c#d");
   for (const refused of ["http://example.org", "https://me:secret@example.org", "javascript:alert(1)", "file:///etc/passwd",
-    "localhost:5173", "https://intranet", "mailto:me@example.org", ""]) assert.equal(remoteAddress(refused), undefined, refused);
+    "localhost:5173", "https://intranet", "mailto:me@example.org", "",
+    "https://127.0.0.1/secret", "https://10.0.0.1/", "https://192.168.1.1/", "https://172.16.0.1/",
+    "https://169.254.169.254/", "https://100.64.0.1/", "https://[::1]/",
+    "https://app.localhost/", "https://printer.local/", "https://api.internal/",
+    "https://example.org:8443/", "https://example.org/" + "a".repeat(4096)]) {
+    assert.equal(remoteAddress(refused), undefined, refused);
+  }
 });
 
 const source = readFileSync(new URL("../web/page/web.js", import.meta.url), "utf8");
@@ -111,4 +117,15 @@ test("an invitation reads back who can see the page when its reply is lost", asy
   assert.deepEqual(await bind(own, true), { bound: "open", sent: 1 });
   assert.deepEqual(await bind(own, false), { bound: null, sent: 1 });
   assert.deepEqual(await bind({ ...own, private: true }, true), { bound: null, sent: 0 });
+});
+
+test("web opens personal tabs on an owner browser grant whose placement is existing-only", () => {
+  const portal = readFileSync(new URL("../web/page/portal.js", import.meta.url), "utf8");
+  const fn = portal.match(/const browserNames = \(\) => \{[\s\S]*?\n  \};/)?.[0];
+  assert.ok(fn, "browserNames helper missing in portal.js");
+  const list = runInNewContext(`${fn}\nbrowserNames()`, {
+    browsers: new Map([["browser-1", { host: "browser-1", browser: { scope: "owner", placement: "existing-only" } }]]),
+  });
+  assert.equal(list.length, 1);
+  assert.equal(list[0].opens, true);
 });

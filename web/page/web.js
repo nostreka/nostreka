@@ -1673,12 +1673,14 @@ function syncJobPages() {
   }
 }
 
-// Which computers and services the person was told transcribe for Tet. A borrowed browser forgets with its tab.
+// Small choices that outlive a reload. A borrowed browser forgets them with its tab.
+const choiceStore = () => portal && !portal.trusted() ? window.sessionStorage : window.localStorage;
+
+// Which computers and services the person was told transcribe for Tet.
 const voiceSlot = "nostreka.dictationTold";
-const voiceStore = () => portal && !portal.trusted() ? window.sessionStorage : window.localStorage;
 const voiceKey = ({ environmentId, engine }) => environmentId + ":" + engine;
 function toldVoices() {
-  try { return JSON.parse(voiceStore().getItem(voiceSlot)) ?? []; } catch { return []; }
+  try { return JSON.parse(choiceStore().getItem(voiceSlot)) ?? []; } catch { return []; }
 }
 
 // The choice stays in this browser. Nothing shows until the person turns it on and the browser agrees.
@@ -2161,8 +2163,8 @@ function update(data, opening) {
     rememberThread(current);
     current.draftScope = view.draft;
     if (current.mode === "thread") {
-      const chosen = current.threadId ? localStorage.getItem(view.draft + ".timelineDetails") : null;
-      current.timelineDetails = (chosen ?? localStorage.getItem(slot + ".timelineDetails")) === "true";
+      const chosen = current.threadId ? choiceStore().getItem(view.draft + ".timelineDetails") : null;
+      current.timelineDetails = (chosen ?? choiceStore().getItem(slot + ".timelineDetails")) === "true";
     }
     current.fileDraftGrant = view.route.grant;
     current.answerDrafts = view.answers;
@@ -2566,7 +2568,7 @@ bind(async (method, params) => {
       return { ...state, told: toldVoices().includes(voiceKey(state)) };
     }
     case "dictationTold":
-      voiceStore().setItem(voiceSlot, JSON.stringify([...new Set([...toldVoices(), voiceKey(params)])]));
+      choiceStore().setItem(voiceSlot, JSON.stringify([...new Set([...toldVoices(), voiceKey(params)])]));
       return;
     case "openDictationSettings":
       if (portal) return computerSettings("dictation");
@@ -2662,8 +2664,8 @@ bind(async (method, params) => {
     case "newOnComputer": return chooseComputer(environmentId => open({ environmentId }));
     case "draft": if (active) edit(params); return;
     case "timelineDetails":
-      if (!params.threadOnly) localStorage.setItem(slot + ".timelineDetails", params.details);
-      if (current.threadId) localStorage.setItem(active.draft + ".timelineDetails", params.details);
+      if (!params.threadOnly) choiceStore().setItem(slot + ".timelineDetails", params.details);
+      if (current.threadId) choiceStore().setItem(active.draft + ".timelineDetails", params.details);
       return;
     case "modelFavorites": {
       const name = slot + ".modelFavorites." + current.environmentId;
@@ -3031,6 +3033,8 @@ if (callback) {
       clearSearch();
       if (!grant) {
         for (const name of sessionKeys()) delete memory[name];
+        for (const name of Object.keys(choiceStore()))
+          if (name.startsWith(slot + ".") && name.endsWith(".timelineDetails")) choiceStore().removeItem(name);
         lastThread = null;
       }
       forgetSends(grant);

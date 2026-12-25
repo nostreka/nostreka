@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, date, dialog, el, icon, locale, t } from "./ui.js";
+import { addonText } from "./computer-settings.js";
+import { webPanel } from "./web-panel.js";
 
 const validId = id => typeof id === "string" && /^[\w-]{43}$/.test(id);
 const loadFreshMs = 30_000;
@@ -190,7 +192,7 @@ function readingNode(reading, detailed = false) {
     detailed && el("small", "muted", t(`Sampled at ${time}`, `Odczyt o ${time}`)));
 }
 
-export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
+export function webFleet({ fleet, computers: managed, openComputerSettings, initialStep, closed }) {
   const controller = new AbortController();
   const { signal } = controller;
   const content = el("div", "stack fleet-root");
@@ -210,6 +212,9 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
   const openKeys = new Set();
   const draftNames = new Map();
   const readings = new Map();
+  const addons = new Map();
+  const addonCalls = new Map();
+  let shownComputers = [];
   let sessionsOpen = false;
   let loading = true;
 
@@ -278,6 +283,51 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
     }
   }
 
+  // A route serves one management channel at a time, so calls to the same computer wait for each other.
+  function addonCall(id, method, input) {
+    const call = (addonCalls.get(id) ?? Promise.resolve()).catch(() => {}).then(async () => {
+      signal.throwIfAborted();
+      const route = managed.list().find(h => h.id === id)?.route;
+      if (!route || route.offline) throw new Error("Management unavailable.");
+      const panel = webPanel(managed, null, route.id, () => {}, () => {});
+      signal.addEventListener("abort", panel.close, { once: true });
+      try { return await panel.request(method, input); }
+      finally { signal.removeEventListener("abort", panel.close); panel.close(); }
+    });
+    addonCalls.set(id, call);
+    return call;
+  }
+
+  function showAddons(id, rows) {
+    if (signal.aborted) return;
+    const changed = JSON.stringify(rows) !== JSON.stringify(addons.get(id) ?? []);
+    addons.set(id, rows);
+    if (changed && step === "list") render();
+    if (rows.some(a => a.state === "starting")) setTimeout(() => {
+      const computer = shownComputers.find(c => c.hosts.some(d => d.id === id));
+      if (computer) readAddons(computer);
+    }, 3000);
+  }
+
+  // An older host refuses `addons.list` and shows nothing.
+  function readAddons(c) {
+    if (signal.aborted || !openKeys.has(c.key) || document.hidden || needsUnlock || !fleet.canManage()) return;
+    for (const d of c.hosts.filter(d => d.online && !d.blocked && d.services?.some(s => s === "host" || s === "tet"))) {
+      void addonCall(d.id, "addons.list", {}).catch(() => []).then(rows => showAddons(d.id, rows));
+    }
+  }
+
+  async function switchAddon(id, name, enabled) {
+    noticeText = "";
+    try {
+      showAddons(id, await addonCall(id, "addons.set", { name, enabled }));
+    } catch {
+      noticeText = t(`Couldn’t confirm the change to ${name}. Check the connection and try again.`,
+        `Nie udało się potwierdzić zmiany dodatku ${name}. Sprawdź połączenie i spróbuj ponownie.`);
+    }
+    if (!signal.aborted && step === "list") render();
+  }
+
   async function refreshReadings() {
     if (!fleet.canManage() || !dirStatus || document.hidden) return;
     const hostIds = [...new Set(dirStatus.devices.filter(d => d.operator && d.online && !d.blocked &&
@@ -321,7 +371,10 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
     }
     if (!signal.aborted) {
       render();
-      if (!offline && fleet.canManage() && !needsUnlock) void refreshReadings();
+      if (!offline && fleet.canManage() && !needsUnlock) {
+        void refreshReadings();
+        shownComputers.forEach(readAddons);
+      }
     }
   }
 
@@ -592,6 +645,7 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
     const dirDevices = dirStatus?.devices ?? [];
     const knownNames = fleet.knownNames();
     const { computers, sessions } = groupComputers(dirDevices, hosts, devicesMeta, knownNames);
+    shownComputers = computers;
     const tetHosts = hosts.filter(h => h.services.includes("tet"));
     const currentHome = tetHosts.find(h => h.roles?.home === true);
     const hasRemoteBrowser = hosts.some(h => h.services.includes("browser"));
@@ -690,8 +744,11 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
         const det = el("details", "fleet-row");
         det.open = openKeys.has(c.key);
         det.ontoggle = () => {
-          if (det.open) openKeys.add(c.key);
-          else openKeys.delete(c.key);
+          if (!det.open) openKeys.delete(c.key);
+          else if (!openKeys.has(c.key)) {
+            openKeys.add(c.key);
+            readAddons(c);
+          }
         };
         const reading = unlocked && c.online ? c.hosts.map(d => readings.get(d.id)).find(Boolean) : null;
         const roleLine = unlocked ? roleSummary(c, hosts) : "";
@@ -822,6 +879,21 @@ export function webFleet({ fleet, openComputerSettings, initialStep, closed }) {
             hhSw.disabled = false;
           };
           body.append(el("label", "row", el("span", "grow", t("Shared with household", "Udostępniony domownikom")), hhSw));
+
+          // Add-ons
+          for (const d of c.hosts.filter(d => d.online && addons.get(d.id)?.length)) {
+            body.append(el("strong", "", t("Add-ons", "Dodatki")));
+            for (const addon of addons.get(d.id)) {
+              const text = addonText(addon, t);
+              const sw = Object.assign(el("input"), { type: "checkbox", role: "switch", checked: addon.enabled,
+                disabled: addon.state === "invalid" && !addon.enabled });
+              sw.dataset.focusKey = `addon:${d.id}:${addon.name}`;
+              sw.onchange = () => switchAddon(d.id, addon.name, sw.checked);
+              body.append(el("label", "row", el("span", "grow", addon.name,
+                el("small", ["failed", "invalid"].includes(addon.state) ? "warning" : "muted", text.state),
+                el("small", "muted", text.access)), sw));
+            }
+          }
 
           // Link to Providers, usage and storage
           const manageableHost = c.hosts.find(d => d.services?.some(s => s === "host" || s === "tet"));

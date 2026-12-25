@@ -59,7 +59,7 @@ async function providers(legacy = false, request, authorize, criticalUntil) {
     notify = state => listener({ instanceId: "test", ...state });
     return { ...panel };
   } };
-  const { renderManagement: render, managedPages: pages } = runInNewContext(desktop + source.replace("export ", "") + `
+  const { renderManagement: render, managedPages: pages } = runInNewContext(desktop + source.replaceAll("export ", "") + `
     selectedComputer = "a";
     computerSettings({ get, element, message, button, selection, t, openSignIn,
       select(id) { selectedComputer = id; }, openPanel: (...args) => Hosts.providerPanel(...args) })`, {

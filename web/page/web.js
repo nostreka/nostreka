@@ -2945,7 +2945,7 @@ function computerSettings(section, operator = view?.route?.operator) {
 
 function fleetSettings(initialStep) {
   browse(false);
-  publish({ type: "fleetSettings", fleet: portal.fleet, initialStep,
+  publish({ type: "fleetSettings", fleet: portal.fleet, computers: portal.computers, initialStep,
     openComputerSettings: id => computerSettings("providers", id),
     closed: () => { if (current?.mode === "tet") portal.findVoices(); } });
 }

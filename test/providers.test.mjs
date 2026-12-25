@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { workHosts } from "../build/seszat/tet/work-hosts.mjs";
+import { hostAddons } from "../build/seszat/connect/addons.mjs";
 import { serve, serveHost } from "../build/seszat/connect/listener.mjs";
 import { remoteProviders } from "../build/seszat/client/remote-providers.mjs";
 import { webPanel } from "../client/view/web-panel.js";
@@ -68,6 +74,56 @@ test("management checks both effective scope lists and the environment owner", a
     await assert.rejects(check(), { status: 403 });
     session[field] = MANAGE_SCOPES;
   }
+});
+
+// Anyone but the owner on a management grant must not see or switch add-ons, and a host without them keeps serving.
+test("only the owner's management channel lists and switches add-ons", async t => {
+  const home = mkdtempSync(join(tmpdir(), "addon-fleet-")), folder = join(home, "source");
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  mkdirSync(folder);
+  writeFileSync(join(folder, "addon.json"), JSON.stringify({ name: "screen", run: ["private-command"], access: ["tet:read"] }));
+  execFileSync(new URL("../build/seszat/nostreka-ai", import.meta.url).pathname, ["addon", "add", folder],
+    { env: { ...process.env, NOSTREKA_HOME: home } });
+  const hooks = registerHooks({ resolve: (name, context, next) => name === "@seszat/sdk" && context.parentURL?.endsWith("?addons")
+    ? { url: "data:text/javascript,export const createSeszatClient = () => globalThis.addonClient", shortCircuit: true }
+    : next(name, context) });
+  t.after(() => { hooks.deregister(); delete globalThis.addonClient; });
+  const { serveProviders } = await import("../build/seszat/shared/providers.mjs?addons");
+  const expiresAt = new Date(Date.now() + 60000).toISOString();
+  async function open(subject, scopes, operations) {
+    const person = { subject, expiresAt };
+    t.mock.method(globalThis, "fetch", async () => Response.json({ authenticated: true, sessionMethod: "bearer-access-token",
+      expiresAt, scopes, permissions: scopes }));
+    globalThis.addonClient = { async connect() {}, async close() {}, async rpc(method) {
+      return method === "people.get" ? { environmentOwnerSubject: "owner", selfSubject: subject, people: [person] }
+        : { environment: { capabilities: {} }, providers: [] };
+    } };
+    const channel = { async send(reply) { this.reply = reply; } };
+    await serveProviders(channel, { person, auth: {} }, () => true, () => {}, operations);
+    return async (method, input) => {
+      await channel.onmessage({ id: 1, method, input });
+      return channel.reply;
+    };
+  }
+  const operations = { hostAddons: (method, input) => hostAddons(home, method, input) };
+  const row = { name: "screen", access: ["tet:read"], enabled: true, state: "starting" };
+  await assert.rejects(open("visitor", MANAGE_SCOPES, operations));
+  await assert.rejects(open("owner", ["orchestration:read", "orchestration:operate"], operations));
+
+  const ask = await open("owner", MANAGE_SCOPES, operations);
+  assert.ok((await ask("capabilities")).value.methods.includes("addons.set"));
+  assert.deepEqual((await ask("addons.list", {})).value, [row]);
+  for (const input of [{ name: "screen" }, { name: "other", enabled: false }, { name: "--json", enabled: false },
+    { name: "screen", enabled: false, run: ["sh"] }]) {
+    assert.deepEqual(await ask("addons.set", input), { id: 1, error: true });
+  }
+  assert.ok((await ask("addons.remove", { name: "screen" })).error);
+  assert.deepEqual((await ask("addons.set", { name: "screen", enabled: false })).value, [{ ...row, enabled: false, state: "off" }]);
+  assert.deepEqual((await ask("addons.set", { name: "screen", enabled: true })).value, [row]);
+
+  const older = await open("owner", MANAGE_SCOPES, {});
+  assert.ok((await older("addons.list", {})).error);
+  assert.deepEqual((await older("listProviders", {})).value, []);
 });
 
 // Both transports must preserve host-only config, restrict mutations and cancel the live auth flow at teardown.

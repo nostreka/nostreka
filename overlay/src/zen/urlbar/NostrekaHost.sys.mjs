@@ -568,14 +568,30 @@ export function sharedPanel(routeId, onClose) {
   return providerPanel(routeId, () => {}, onClose);
 }
 
-export async function hostUpdate(routeId, operation) {
+async function manageHost(routeId, work) {
   if (!routeId) throw new Error("Management unavailable.");
   const panel = sharedPanel(routeId, () => {});
   try {
-    return await panel.request("hostUpdate." + operation, {});
+    return await work(panel);
   } finally {
     panel.close();
   }
+}
+
+export function hostUpdate(routeId, operation) {
+  return manageHost(routeId, panel => panel.request("hostUpdate." + operation, {}));
+}
+
+// The route serves one channel at a time, so one channel reads both. An older host refuses `addons.list`.
+export function hostStatus(routeId) {
+  return manageHost(routeId, async panel => ({
+    update: await panel.request("hostUpdate.status", {}),
+    addons: await panel.request("addons.list", {}).catch(() => []),
+  }));
+}
+
+export function switchAddon(routeId, name, enabled) {
+  return manageHost(routeId, panel => panel.request("addons.set", { name, enabled }));
 }
 
 function receive(frame) {

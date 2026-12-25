@@ -16,7 +16,7 @@ Usage: nostreka-ai install
        nostreka-ai update [TAG]
        nostreka-ai rollback
        nostreka-ai claude-sdk
-       nostreka-ai addon add DIR | list | enable NAME | disable NAME | remove NAME | logs NAME
+       nostreka-ai addon add DIR | list [--json] | enable NAME | disable NAME | remove NAME | logs NAME
        nostreka-ai serve [--host-only | --tet-only] PROJECT
        nostreka-ai serve --storage-only [--config STORAGE_CONFIG] [HOME]
        nostreka-ai serve --browser-only [HOME]

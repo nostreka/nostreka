@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // Nostreka's sections of about:preferences. The page decides which one is visible.
-import { computerSettings } from "./computer-settings.js";
+import { addonText, computerSettings } from "./computer-settings.js";
 import { showNotifications } from "./notifications.js";
 
 const { phrase } = ChromeUtils.importESModule("resource:///modules/NostrekaConnect.sys.mjs");
@@ -1422,7 +1422,7 @@ export function start(mark) {
     releases.set(id, state);
     if (state.route !== route) {
       state.route = route;
-      state.status = state.readError = null;
+      state.status = state.addons = state.readError = null;
     }
     const description = element("bdi");
     const feedback = element("small");
@@ -1431,8 +1431,57 @@ export function start(mark) {
     const controls = element("div");
     controls.className = "actions";
     const row = line(description, controls);
-    body.append(row);
+    const addons = element("div");
+    body.append(row, addons);
+    let shownAddons;
+    function renderAddons() {
+      const key = JSON.stringify([state.addons, state.addonError]);
+      if (shownAddons === key) return;
+      shownAddons = key;
+      const focused = addons.contains(document.activeElement) && document.activeElement.dataset.focus;
+      addons.hidden = !state.addons?.length;
+      addons.replaceChildren(line(element("strong", t("Add-ons", "Dodatki") + (label ? " · " + label : ""))));
+      for (const addon of state.addons ?? []) {
+        const toggle = roleSwitch(addons, addon.enabled, addon.name);
+        const text = addonText(addon, t);
+        const status = element("small", text.state);
+        if (["failed", "invalid"].includes(addon.state)) status.className = "unavailable";
+        toggle.previousElementSibling.append(status, element("small", text.access));
+        if (state.addonError === addon.name) {
+          const error = element("small", t("Couldn’t confirm the change. Check the connection and try again.",
+            "Nie udało się potwierdzić zmiany. Sprawdź połączenie i spróbuj ponownie."));
+          error.className = "unavailable";
+          error.setAttribute("role", "alert");
+          toggle.previousElementSibling.append(error);
+        }
+        toggle.dataset.focus = "addon:" + id + ":" + addon.name;
+        toggle.disabled = addon.state === "invalid" && !addon.enabled;
+        toggle.addEventListener("change", () => switchAddon(addon, toggle));
+      }
+      if (focused) addons.querySelector(`[data-focus="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+    }
+    async function switchAddon({ name }, toggle) {
+      const enabled = toggle.checked;
+      while (state.reading || state.switching) await (state.reading || state.switching).catch(() => {});
+      if (state.pending || manageRoute(device) !== route) {
+        toggle.checked = !enabled;
+        return;
+      }
+      state.pending = true;
+      state.addonError = shownAddons = null;
+      try {
+        state.switching = Hosts.switchAddon(route, name, enabled);
+        state.addons = await state.switching;
+      } catch {
+        state.addonError = name;
+      } finally {
+        state.switching = null;
+        state.pending = false;
+        state.render();
+      }
+    }
     state.render = () => {
+      renderAddons();
       const summary = releaseText(state.status, rollout?.builds?.[id]);
       description.firstChild.textContent = [label, summary, device.online === false && t("Offline", "Offline")].filter(Boolean).join(" · ");
       const notice = state.notice || state.readError || "";
@@ -1448,10 +1497,11 @@ export function start(mark) {
       if (!route || state.pending || state.reading || !details.open || !row.isConnected || document.hidden || shown !== "fleet" ||
           get("roster").hidden || manageRoute(device) !== route) return;
       try {
-        state.reading = Hosts.hostUpdate(route, "status");
-        const status = await state.reading;
+        state.reading = Hosts.hostStatus(route);
+        const { update: status, addons } = await state.reading;
         if (state.route !== route) return;
         state.status = status;
+        state.addons = addons;
         state.readError = "";
         // The report itself explains an attempt or a pending rollback. A missing
         // rollback target is only explained by the refusal, so keep it until that changes.
@@ -1462,7 +1512,7 @@ export function start(mark) {
         }
       } catch {
         if (state.route !== route) return;
-        state.status = null;
+        state.status = state.addons = null;
         state.readError = t("Couldn’t read update status. Retrying…", "Nie udało się sprawdzić aktualizacji. Ponawiam próbę…");
       } finally {
         state.reading = null;

@@ -1134,10 +1134,10 @@ async function openRemotely(url, thread) {
   if (problem) report(problem);
 }
 
-// A menu under `anchor`, or at the pointer. An item is [label, symbol, action, note].
-function openMenu(anchor, items, { clientX, clientY } = {}) {
+// A menu by `anchor`, where there is room, or at the pointer. An item is [label, symbol, action, note].
+function openMenu(anchor, items, { clientX, clientY } = {}, className = "") {
   document.querySelector(".link-menu")?.remove();
-  const menu = el("div", "link-menu", ...items.filter(Boolean).map(([label, symbol, action, note]) => {
+  const menu = el("div", "link-menu " + className, ...items.filter(Boolean).map(([label, symbol, action, note]) => {
     const node = button(label, () => { menu.hidePopover(); return action(); }, "", symbol);
     node.role = "menuitem";
     if (note) node.append(el("small", "", note));
@@ -1155,20 +1155,19 @@ function openMenu(anchor, items, { clientX, clientY } = {}) {
   document.body.append(menu);
   menu.showPopover();
   // The keyboard opens it without a pointer.
-  const { left, bottom } = anchor.getBoundingClientRect(), pointer = clientX || clientY;
+  const { left, top, bottom } = anchor.getBoundingClientRect(), pointer = clientX || clientY;
+  const below = bottom + menu.offsetHeight + 8 <= innerHeight ? bottom : top - menu.offsetHeight;
   menu.style.left = Math.max(8, Math.min(pointer ? clientX : left, innerWidth - menu.offsetWidth - 8)) + "px";
-  menu.style.top = Math.max(8, Math.min(pointer ? clientY : bottom, innerHeight - menu.offsetHeight - 8)) + "px";
+  menu.style.top = Math.max(8, Math.min(pointer ? clientY : below, innerHeight - menu.offsetHeight - 8)) + "px";
   menu.firstChild.focus();
-  return menu;
 }
 
 function spacesMenu(anchor) {
-  const menu = openMenu(anchor, [
+  openMenu(anchor, [
     ...spaceChoices(nav.spaces, nav.waiting).map(({ id, name, waiting: count }) =>
       [name, "", () => open({ mode: "space", spaceId: id }), count && t(count + " waiting", "czeka " + count)]),
     [t("Manage Spaces", "Zarządzaj Spaces"), "", () => open({ mode: "spaces", section: "spaces" })],
-  ]);
-  menu.classList.add("spaces-menu");
+  ], undefined, "spaces-menu");
 }
 
 function linkMenu(link, url, event) {

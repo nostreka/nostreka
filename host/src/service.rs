@@ -1273,7 +1273,7 @@ fn enable(base: &Path) -> AppResult<()> {
     Ok(())
 }
 
-pub(crate) fn ready(base: &Path, config: &ManagedConfig) -> bool {
+pub fn ready(base: &Path, config: &ManagedConfig) -> bool {
     let home = PathBuf::from(&config.home);
     let Ok(state) = read_json_map(&home.join("service.json")) else {
         return false;
@@ -1442,6 +1442,12 @@ pub fn run_from_unit(root: &Path) -> AppResult<()> {
 /// is confirmed once its storage process has stayed up through the window and,
 /// on a paired host, has reached Connect during it.
 fn run_storage(base: &Path, root: &Path, config: &ManagedConfig, attempt: bool) -> AppResult<()> {
+    let operator = Path::new(&config.operator);
+    crate::addon::AddonSupervisor::cleanup_orphans_in(operator);
+    crate::addon::AddonSupervisor::clear_secrets(operator);
+    if crate::addon::has_enabled_addons(operator) {
+        sys::log_error("Add-ons cannot run on a storage-only host.");
+    }
     let wakeup = SignalWakeup::install()?;
     let mut storage = Command::new(root.join("node"))
         .arg(root.join("storage/main.mjs"))

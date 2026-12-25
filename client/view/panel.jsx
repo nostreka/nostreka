@@ -274,29 +274,88 @@ function OpenPath({ state, openFile }) {
   </form>;
 }
 
-function LocationList({ items }) {
-  return !items?.length ? <small>{items ? t("No locations attached.", "Brak dodanych lokalizacji.") :
-    t("Location list unavailable.", "Lista lokalizacji jest niedostępna.")}</small> :
-    items.map(({ path, role, branch }, i) => <div key={i} className="location">
+function LocationList({ items, expired = [], operations = [], canPrepare = false, threadId, offline = false, onChanged, openChanges }) {
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  async function run(key, method, params) {
+    setBusy(key);
+    setError("");
+    try {
+      await request(method, { threadId, ...params });
+      onChanged?.();
+    } catch (reason) {
+      setError(hostError(reason.message));
+    } finally {
+      setBusy("");
+    }
+  }
+  const hasAny = Boolean(items?.length || expired.length || operations.length);
+  return <>
+    {!hasAny && <small>{items ? t("No locations attached.", "Brak dodanych lokalizacji.") :
+      t("Location list unavailable.", "Lista lokalizacji jest niedostępna.")}</small>}
+    {items?.map(({ id, path, role, branch }, i) => <div key={id || i} className="location">
       <bdi>{path || t("Private path", "Prywatna ścieżka")}</bdi><small>
         {[role === "working" ? t("Working", "Robocza") : t("Read only", "Tylko odczyt"), branch].filter(Boolean).join(" · ")}</small>
-    </div>);
+    </div>)}
+    {expired.map((entry, i) => {
+      const preparing = operations.some(op => op.sourceLocationId === entry.sourceLocationId &&
+        op.status !== "ready" && op.status !== "failed");
+      const key = "prepare:" + (entry.id || i);
+      return <div key={entry.id || i} className="location expired">
+        <bdi>{entry.path || t("Private path", "Prywatna ścieżka")}</bdi>
+        <small>{[t("Expired", "Wygasła"), entry.repository, entry.branch].filter(Boolean).join(" · ")}</small>
+        <div className="row location-actions">
+          <button type="button" disabled={!canPrepare || offline || busy === key || preparing}
+            onClick={() => run(key, "prepareLocation", { sourceLocationId: entry.sourceLocationId })}>
+            {preparing || busy === key ? t("Preparing…", "Przygotowywanie…") :
+              t("Prepare fresh workspace", "Przygotuj ponownie")}</button>
+          {openChanges && <button type="button" disabled={offline} onClick={openChanges}>
+            {t("Source history", "Historia zmian")}</button>}
+        </div>
+      </div>;
+    })}
+    {operations.map(op => {
+      const key = "retry:" + op.commandId;
+      return <div key={op.commandId} className="location operation">
+        <small className={op.status === "failed" ? "warning" : undefined}>
+          {op.error || (op.status === "failed" ? t("Workspace preparation failed.", "Nie udało się przygotować katalogu.") :
+            t("Preparing workspace…", "Przygotowywanie katalogu…"))}</small>
+        {op.status === "failed" && <div className="row location-actions">
+          <button type="button" disabled={!canPrepare || offline || busy === key}
+            onClick={() => run(key, "retryLocation", { commandId: op.commandId })}>
+            {t("Retry", "Ponów")}</button>
+        </div>}
+      </div>;
+    })}
+    {error && <p className="warning" role="alert">{error}</p>}
+  </>;
 }
 
-function Locations({ state, openFile }) {
-  const [items, setItems] = useState();
+function Locations({ state, openFile, openChanges }) {
+  const [info, setInfo] = useState();
+  const [tick, setTick] = useState(0);
   const { threadId, offline } = state;
   useEffect(() => {
     if (offline) return;
-    let active = true;
-    request("inspectThread", { threadId }).then(data => {
-      if (active) setItems(data.locations);
-    }, () => { if (active) setItems(null); });
-    return () => { active = false; };
-  }, [threadId, offline]);
+    let active = true, timer;
+    function load() {
+      request("inspectThread", { threadId }).then(data => {
+        if (!active) return;
+        setInfo(data);
+        if (data.locationOperations?.some(op => op.status !== "ready" && op.status !== "failed")) {
+          timer = setTimeout(load, 2000);
+        }
+      }, () => { if (active) setInfo({ locations: null }); });
+    }
+    load();
+    return () => { active = false; clearTimeout(timer); };
+  }, [threadId, offline, tick]);
   return <>
     {offline ? <small>{t("Reconnect to open files.", "Połącz się ponownie, żeby otworzyć pliki.")}</small> :
-      items === undefined ? <small>{t("Loading…", "Wczytywanie…")}</small> : <LocationList items={items} />}
+      info === undefined ? <small>{t("Loading…", "Wczytywanie…")}</small> :
+      <LocationList items={info.locations} expired={info.expiredLocations} operations={info.locationOperations}
+        canPrepare={info.canPrepareLocations} threadId={threadId} offline={offline}
+        onChanged={() => setTick(n => n + 1)} openChanges={openChanges} />}
     <OpenPath state={state} openFile={openFile} />
   </>;
 }
@@ -325,7 +384,7 @@ export function ProResults({ state, links, details }) {
       {open && <Locations key={state.readRevision} state={state} openFile={position => {
         close();
         links.openCurrent(position);
-      }} />}
+      }} openChanges={details ? () => { close(); links.openChanges(); } : undefined} />}
       {details && <button className="result-row" disabled={state.offline} onClick={() => { close(); links.openChanges(); }}>
         <FileDiff /><span className="grow">{git}</span><ChevronRight />
       </button>}
@@ -333,7 +392,7 @@ export function ProResults({ state, links, details }) {
   </>;
 }
 
-function Environment({ state, data, openFile }) {
+function Environment({ state, data, openFile, openChanges, onChanged }) {
   const [sheet, setSheet] = useState("");
   const [confirm, setConfirm] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -372,7 +431,9 @@ function Environment({ state, data, openFile }) {
         {diskFreeBytes != null && <span>{t("Free disk space", "Wolne miejsce")} · {gb(diskFreeBytes)}</span>}
       </div>}
       {sheet === "locations" && <>
-        <LocationList items={data.locations} />
+        <LocationList items={data.locations} expired={data.expiredLocations} operations={data.locationOperations}
+          canPrepare={data.canPrepareLocations} threadId={state.threadId} offline={state.offline}
+          onChanged={onChanged} openChanges={openChanges ? () => { show(""); openChanges(); } : undefined} />
         {state.readRevision && <OpenPath key={state.readRevision} state={state} openFile={position => {
           show("");
           openFile(position);
@@ -410,6 +471,7 @@ function Environment({ state, data, openFile }) {
 function useInspection(state, active) {
   const [data, setData] = useState();
   const [error, setError] = useState("");
+  const [tick, setTick] = useState(0);
   const { threadId, offline, running } = state;
   const loaded = useRef(0);
   useEffect(() => {
@@ -419,7 +481,8 @@ function useInspection(state, active) {
       let live = false;
       try {
         const result = await request("inspectThread", { threadId });
-        live = result.agents.some(a => !finished(a));
+        live = result.agents.some(a => !finished(a)) ||
+          Boolean(result.locationOperations?.some(op => op.status !== "ready" && op.status !== "failed"));
         if (!cancelled) { setData(result); setError(""); loaded.current = Date.now(); }
       } catch (reason) {
         // Keep the last details through a host restart.
@@ -429,8 +492,8 @@ function useInspection(state, active) {
     }
     read();
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [active, threadId, offline, running]);
-  return { data, error };
+  }, [active, threadId, offline, running, tick]);
+  return { data, error, refresh: () => setTick(n => n + 1) };
 }
 
 function roster(state, data, files) {
@@ -501,7 +564,7 @@ export function Panel({ state, active, tab, open, files = [], remove, pin, links
   const web = state.platform === "web" && !native;
   const list = !tab;
   const inspect = state.inspectable && (list || tab.kind === "agent");
-  const { data, error } = useInspection(state, active && inspect);
+  const { data, error, refresh } = useInspection(state, active && inspect);
   const tabs = native ? [] : roster(state, data, files);
   const agentCount = web && tabs.filter(t => t.kind === "agent").length;
   const agent = tab?.kind === "agent" && data?.agents.find(a => !a.childId && a.id === tab.id);
@@ -535,7 +598,8 @@ export function Panel({ state, active, tab, open, files = [], remove, pin, links
         <ThreadTabs state={state} tabs={tabs} open={open} remove={remove} status={status} />
         <Plan steps={state.workspace?.plan} />
       </div>
-      {list && state.inspectable && <Environment state={state} data={state.offline || error ? {} : data || {}} openFile={links.openCurrent} />}
+      {list && state.inspectable && <Environment state={state} data={state.offline || error ? {} : data || {}}
+        openFile={links.openCurrent} openChanges={links.openChanges} onChanged={refresh} />}
     </>}
     {tab?.kind === "agent" && (agent ? <Task agent={agent} links={links} /> :
       <p className="empty" role="status">{unavailable}</p>)}

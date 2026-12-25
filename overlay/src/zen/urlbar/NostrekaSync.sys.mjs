@@ -72,7 +72,14 @@ class SidebarSync {
   get localUnlocked() { return !!this.#localGrant && !this.fleet; }
   hasLocalHost(id) { return this.#localGrant?.id === id; }
   #unlock = new AbortController();
+  get autoUnlock() { return this.#local?.autoUnlock !== false; }
   get localPair() { return this.#local?.pair; }
+  verifiedOperator(id, services) {
+    const entry = this.#local?.operators?.[id];
+    const device = this.#roster.find(d => d.id === id && d.operator && !d.pending && !d.blocked && d.approvedBy === this.#client?.id);
+    return !!entry && typeof entry === "object" && !!device &&
+      entry.publicKey === device.publicKey && same(entry.services, services);
+  }
   get services() { return this.#routes; }
   canGrantServices(choices) {
     const active = this.#routes.filter(r => !r.pending);
@@ -498,6 +505,10 @@ class SidebarSync {
     }
     local.sidebar = result.sidebar;
     local.manager = result.manager;
+    if (local.tetRouteId && !routes.some(r => r.id === local.tetRouteId && r.service === "tet" && !r.pending && r.device === this.#client.id)) {
+      delete local.tetRouteId;
+      modified = true;
+    }
     this.#observe();
     for (const id of Object.keys(local.operators ?? {})) {
       if (this.#roster.some(d => d.id === id && d.operator && !d.pending && d.approvedBy === this.#client.id)) continue;
@@ -879,9 +890,15 @@ class SidebarSync {
     return IOUtils.remove(unlockFile, { ignoreAbsent: true });
   }
 
-  async #unlockLocal(passphrase, signal) {
+  async #unlockLocal(passphrase, signal, remember = true) {
     const access = await this.#client.openLocalGrant(this.#local.localGrant, { passphrase });
     signal.throwIfAborted();
+    this.#local.autoUnlock = !!remember;
+    if (!remember) {
+      this.#remembered = null;
+      await IOUtils.remove(unlockFile, { ignoreAbsent: true });
+    }
+    await this.#save();
     this.#localGrant = access;
     await connectRoutes(await this.initialRoutes());
     this.#status("offline");
@@ -903,7 +920,7 @@ class SidebarSync {
   async #unlockFleet(passphrase, remember, signal) {
     signal.throwIfAborted();
     if (this.#local.denied) throw new Error("Fleet locked.");
-    if (this.canUnlockLocal && Services.io.offline) return this.#unlockLocal(passphrase, signal);
+    if (this.canUnlockLocal && Services.io.offline) return this.#unlockLocal(passphrase, signal, remember);
     let saved;
     let fleet;
     try {
@@ -916,7 +933,7 @@ class SidebarSync {
       const offline = error instanceof TypeError || error.name === "AbortError" || error.status >= 500 ||
         error.status === 408 || error.status === 429;
       if (!offline || !this.canUnlockLocal) throw error;
-      return this.#unlockLocal(passphrase, signal);
+      return this.#unlockLocal(passphrase, signal, remember);
     }
     // A key saved earlier may belong to an older vault. The new one is saved once everything works.
     await this.#forgetUnlock();
@@ -936,6 +953,7 @@ class SidebarSync {
       this.#client.lock();
       throw error;
     }
+    this.#local.autoUnlock = !!remember;
     this.#remembered = saved && protectLocal(saved);
     if (!this.connected) await this.#activate(status);
     else {
@@ -956,16 +974,46 @@ class SidebarSync {
   }
 
   // Keep the same Fleet object, so a choice waiting for the passphrase stays valid.
-  confirmFleet(passphrase) {
+  confirmFleet(passphrase, { remember = false } = {}) {
     const { signal } = this.#unlock;
     return this.#run(async () => {
       signal.throwIfAborted();
       const fleet = this.fleet;
-      if (!fleet) return this.#unlockFleet(passphrase, false, signal);
-      const { changed, ...pins } = await this.#client.confirmFleet(passphrase, signal);
+      if (!fleet) return this.#unlockFleet(passphrase, remember, signal);
+      let saved;
+      const { changed, ...pins } = await this.#client.confirmFleet(passphrase, signal, {
+        remember: remember ? key => { saved = key; } : undefined,
+      });
       Object.assign(fleet, pins);
+      if (remember && saved) {
+        this.#local.autoUnlock = true;
+        this.#remembered = protectLocal(saved);
+        await this.#save();
+        if (!this.moving) await this.#saveUnlock();
+      }
       if (this.#local.handingOver) await this.#finishHandOver(fleet).catch(error => { console.error(error); });
       if (changed) throw Object.assign(new Error("Fleet changed."), { status: 409, code: "fleet-changed" });
+    });
+  }
+
+  setAutoUnlock(enabled) {
+    return this.#run(async () => {
+      if (!this.connected || !this.fleet) throw Object.assign(new Error("Unlock Fleet."), { status: 403 });
+      if (!enabled) {
+        this.#local.autoUnlock = false;
+        this.#remembered = null;
+        await IOUtils.remove(unlockFile, { ignoreAbsent: true });
+        await this.#save();
+        this.#status(this.status);
+        return;
+      }
+      if (!this.#remembered && !(await IOUtils.exists(unlockFile))) {
+        throw Object.assign(new Error("Enter the Fleet passphrase."), { status: 403, code: "passphrase", remember: true });
+      }
+      this.#local.autoUnlock = true;
+      await this.#save();
+      if (this.#remembered && !this.moving) await this.#saveUnlock();
+      this.#status(this.status);
     });
   }
 
@@ -1199,6 +1247,15 @@ class SidebarSync {
     if (fleet === this.fleet) fleet.roles = roles;
   }
 
+  reconcileRoles() {
+    return this.#change(async () => {
+      if (!this.fleet) throw Object.assign(new Error("Unlock Fleet."), { status: 403 });
+      await this.#reconcileFleetRoles();
+      await this.#members(await this.#client.status());
+      this.#status(this.status);
+    });
+  }
+
   saveFleetRoles(fleet, selection) {
     return this.#change(async () => {
       if (!fleet || fleet !== this.fleet) throw new Error("Access changed.");
@@ -1211,6 +1268,17 @@ class SidebarSync {
       if (fleet !== this.fleet) return;
       this.#fleet = { ...fleet, ...pins };
       await this.#reconcileFleetRoles();
+      if (selection.home) {
+        try {
+          await this.#client.grantComputers(selection.home);
+        } catch {
+          if (this.#fleet) this.#fleet.roles = { ...this.#fleet.roles, error: true };
+        }
+        if (this.#local.tetRouteId) {
+          delete this.#local.tetRouteId;
+          await this.#save();
+        }
+      }
       await this.#members(await this.#client.status());
       this.#status(this.status);
     });
@@ -1242,7 +1310,7 @@ class SidebarSync {
       await owner.trustOperator(id);
       this.#client = owner;
       this.#local.operators ??= {};
-      this.#local.operators[id] = device.publicKey;
+      this.#local.operators[id] = { publicKey: device.publicKey, services: [...(device.services ?? [])] };
       await this.#save();
       await this.#members(await this.#client.status());
     });

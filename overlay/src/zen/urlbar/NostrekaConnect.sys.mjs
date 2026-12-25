@@ -531,14 +531,26 @@ export class Connect {
   async createFleetVault(passphrase, hosts, devices = {}) {
     const status = await this.status();
     requireValid(status.manager && !this.#credentials.sealed && this.#credentials.owner === this.id && hosts.length, 403);
-    const pins = hosts.map(({ id, name, services }) => {
+    const pins = hosts.map(({ id, name, services, roles }) => {
       const row = status.devices.find(d => d.id === id && d.operator && !d.pending &&
         !d.blocked && d.approvedBy === this.id);
       requireValid(row && typeof name === "string" && name.trim() && name.length <= 60 &&
         services.length && services.every(s => ["host", "tet", "tools", "storage", "browser"].includes(s) && row.services.includes(s)), 403);
+      if (roles !== undefined) {
+        requireValid(roles && typeof roles === "object" && !Array.isArray(roles) &&
+          typeof roles.home === "boolean" && typeof roles.agents === "boolean" &&
+          (!roles.home || services.includes("tet")) && (!roles.agents || services.includes("tools")) &&
+          (roles.peer === undefined || typeof roles.peer === "boolean" && services.includes("host")), 403);
+        return { id, name: name.trim(), services, roles: {
+          home: roles.home,
+          ...(roles.peer !== undefined && { peer: roles.peer }),
+          agents: roles.agents,
+        } };
+      }
       return { id, name: name.trim(), services };
     });
     requireValid(new Set(pins.map(h => h.id)).size === pins.length);
+    requireValid(pins.filter(p => p.roles?.home === true).length <= 1, 409);
     // Browser enrollment needs the guarded policy transaction after setup.
     requireValid(pins.every(p => !p.services.includes("browser")), 409);
     const initial = normalizeFleetDevices(devices, pins);
@@ -774,12 +786,19 @@ export class Connect {
 
   // Changing access later asks for the passphrase again. The open Fleet stays
   // the same, so the choice the person was making is still there.
-  async confirmFleet(passphrase, signal) {
+  async confirmFleet(passphrase, signal, { remember } = {}) {
     const fleet = this.#fleet, vault = this.#vault;
-    requireValid(this.canManageFleet, 403);
+    requireValid(this.canManageFleet && (!remember || !this.#credentials.mobile && !this.#credentials.web), 403);
     const until = Date.now() + ownerWindow;
-    const { manager, status, hosts, devices, previous, legacy } = await this.#openVault(passphrase, signal);
+    const { manager, owner, status, hosts, devices, key, salt, previous, legacy } =
+      await this.#openVault(passphrase, signal, { remember: !!remember });
     requireValid(fleet === this.#fleet && !legacy, 409);
+    const secret = remember && new Uint8Array(await crypto.subtle.exportKey("raw", key));
+    if (remember) {
+      remember({ owner, recipient: this.id, context: this.#vaultContext(),
+        salt: encode(salt), key: encode(secret) });
+      secret.fill(0);
+    }
     // The person chose a change on what this computer showed. If another one has
     // since renamed or changed that, they need to see it first. New entries are fine.
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -931,8 +950,10 @@ export class Connect {
   async grantComputers(host) {
     const manager = this.#manager, fleet = this.#fleet, vault = this.#vault;
     const status = await manager.status();
+    const isDesktop = !this.#credentials.web && !this.#credentials.mobile;
     for (const target of status.devices) {
-      if (!vault.devices[target.id]?.native || target.vaulted || target.pending || target.blocked || target.operator ||
+      const ownDesktop = isDesktop && target.id === this.id;
+      if ((!vault.devices[target.id]?.native && !ownDesktop) || target.vaulted || target.pending || target.blocked || target.operator ||
           target.session || (target.id !== vault.owner && target.approvedBy !== vault.owner)) continue;
       for (const service of this.#missing(status, target).selected) {
         if (service.host !== host) continue;
@@ -1350,7 +1371,7 @@ export class Connect {
       // Do not silently include a host that returned after the review was shown.
       if (reviewed) requireValid(reviewed.length === listed.length && listed.every(h => reviewed.includes(h.id)), 409);
       const homes = unlistedHosts.some(h => h.roles?.home) ? [] : listed.filter(h => h.services.includes("tet"));
-      requireValid((homes.length ? homes.some(h => h.id === home) : home === null) &&
+      requireValid((home === null || homes.some(h => h.id === home)) &&
         Array.isArray(agents) && agents.every(id => listed.some(h => h.id === id && h.services.includes("tools"))));
       hosts = vault.hosts.map(h => listed.includes(h)
         ? { ...h, roles: { ...h.roles, home: h.id === home, agents: agents.includes(h.id) } } : h);

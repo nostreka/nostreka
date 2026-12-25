@@ -152,6 +152,38 @@ fn setup_managed_home(tmp: &Path, role: &str, env_id: &str) -> (PathBuf, PathBuf
 }
 
 #[test]
+fn cli_uses_the_operator_home_of_a_service_with_separate_engine_data() {
+    let tmp = support::temp_dir("nostreka-addon-operator-");
+    let (base, operator, mut cfg) = setup_managed_home(tmp.path(), "agent", "env-addon-operator");
+    let engine = tmp.path().join("engine");
+    fs::create_dir_all(&engine).unwrap();
+    cfg.home = engine.to_string_lossy().into_owned();
+    cfg.external = true;
+    fs::write(
+        base.join("hosting.json"),
+        serde_json::to_string(&cfg).unwrap(),
+    )
+    .unwrap();
+    let addon_dir = tmp.path().join("my-addon");
+    fs::create_dir_all(&addon_dir).unwrap();
+    fs::write(
+        addon_dir.join("addon.json"),
+        r#"{"name":"lamp","run":["true"],"access":[]}"#,
+    )
+    .unwrap();
+
+    let add = Command::new(bin_nostreka_ai())
+        .args(["addon", "add", addon_dir.to_str().unwrap()])
+        .env("NOSTREKA_HOME", &engine)
+        .env("XDG_DATA_HOME", tmp.path().join("xdg"))
+        .output()
+        .unwrap();
+    assert!(add.status.success());
+    assert!(operator.join("addons/registry.json").is_file());
+    assert!(!engine.join("addons").exists());
+}
+
+#[test]
 fn cli_lifecycle_validation_and_role_refusal() {
     let tmp = support::temp_dir("nostreka-addon-cli-");
     let xdg = tmp.path().join("xdg");

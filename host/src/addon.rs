@@ -280,8 +280,8 @@ fn read_json_optional(path: &Path) -> Option<Value> {
     serde_json::from_str(&text).ok()
 }
 
-pub fn check_addons_allowed(root: &Path, home: &Path) -> AppResult<()> {
-    let resolved_home = session::resolve_path(home).unwrap_or_else(|_| home.to_path_buf());
+/// The registered service that uses `home`, either as its operator home or as its engine's data.
+fn registered_service(root: &Path, home: &Path) -> Option<session::ManagedConfig> {
     let mut hosting_candidates = Vec::new();
     if let Some(base) = root.parent() {
         hosting_candidates.push(base.join("hosting.json"));
@@ -292,18 +292,24 @@ pub fn check_addons_allowed(root: &Path, home: &Path) -> AppResult<()> {
             hosting_candidates.push(candidate);
         }
     }
-    for hosting in hosting_candidates {
-        if let Ok(Some(cfg)) = service::read_managed_config(&hosting)
-            && (Path::new(&cfg.operator) == resolved_home || Path::new(&cfg.home) == resolved_home)
-        {
-            if cfg.role == "tet" {
-                return Err(AppError::msg(
-                    "Add-ons cannot run on a dedicated Tet home (--tet-only).",
-                ));
-            }
-            if cfg.role == "storage" {
-                return Err(AppError::msg("Add-ons cannot run on a storage-only host."));
-            }
+    hosting_candidates.into_iter().find_map(|hosting| {
+        service::read_managed_config(&hosting)
+            .ok()
+            .flatten()
+            .filter(|cfg| Path::new(&cfg.operator) == home || Path::new(&cfg.home) == home)
+    })
+}
+
+pub fn check_addons_allowed(root: &Path, home: &Path) -> AppResult<()> {
+    let resolved_home = session::resolve_path(home).unwrap_or_else(|_| home.to_path_buf());
+    if let Some(cfg) = registered_service(root, &resolved_home) {
+        if cfg.role == "tet" {
+            return Err(AppError::msg(
+                "Add-ons cannot run on a dedicated Tet home (--tet-only).",
+            ));
+        }
+        if cfg.role == "storage" {
+            return Err(AppError::msg("Add-ons cannot run on a storage-only host."));
         }
     }
 
@@ -334,6 +340,11 @@ pub fn check_addons_allowed(root: &Path, home: &Path) -> AppResult<()> {
 
 pub fn run_cli(root: &Path, home: &Path, args: &[String]) -> AppResult<()> {
     sys::umask_private();
+    // The supervisor reads the operator home. Agents on a host that kept an older engine's data have
+    // NOSTREKA_HOME set to that data instead.
+    let resolved_home = session::resolve_path(home).unwrap_or_else(|_| home.to_path_buf());
+    let operator = registered_service(root, &resolved_home).map(|cfg| PathBuf::from(cfg.operator));
+    let home = operator.as_deref().unwrap_or(home);
     let sub = args.first().map(String::as_str).unwrap_or("");
     let rest = if args.len() > 1 { &args[1..] } else { &[] };
     match sub {

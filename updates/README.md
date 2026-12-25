@@ -63,6 +63,6 @@ NOSTREKA_MAC_HOST=mac-builder      # or local; omit to skip macOS
 NOSTREKA_LINUX_HOST=linux-builder  # or local; omit to skip Linux
 ```
 
-Each remote build host loads `~/.cache/nostreka-release/env` (if present) followed by `~/.cache/nostreka-release/channel-<name>.env` for channel-specific `NOSTREKA_UPDATE_CERT`, `NOSTREKA_MAR_KEY`, and macOS signing variables.
+Each remote build host uses its own cache directory (`NOSTREKA_CHANNEL_CACHE`, default `.cache/nostreka-channel`, kept separate from `.cache/nostreka-release` so channel builds and full releases never contend on the same tree) and loads `env` (if present) followed by `channel-<name>.env` for channel-specific `NOSTREKA_UPDATE_CERT`, `NOSTREKA_MAR_KEY`, and macOS signing variables.
 
 Gecko 162 [overrides the response MIME type](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_162_0_RELEASE/toolkit/mozapps/update/UpdateService.sys.mjs#L5646-L5657) to parse XML even when GitHub Raw serves plain text. Its [incremental downloader](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_162_0_RELEASE/netwerk/base/nsIncrementalDownload.cpp#L836-L900) follows redirects and forwards byte ranges. CI should check the SHA-512 digest independently. Gecko’s [download check](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_162_0_RELEASE/toolkit/mozapps/update/UpdateService.sys.mjs#L6089-L6114) compares file sizes and the native updater authenticates the signed MAR.

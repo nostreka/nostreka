@@ -48,7 +48,7 @@ set +a
   die "Set NOSTREKA_PUBLISH_DIR or NOSTREKA_PUBLISH_COMMAND in $config."
 
 channel=$NOSTREKA_UPDATE_CHANNEL
-cache_rel=${NOSTREKA_CHANNEL_CACHE:-.cache/nostreka-release}
+cache_rel=${NOSTREKA_CHANNEL_CACHE:-.cache/nostreka-channel}
 sha=$(git rev-parse --verify "${ref}^{commit}")
 build_id=${MOZ_BUILD_DATE:-$(date -u +%Y%m%d%H%M%S)}
 [[ $build_id =~ ^[0-9]{14}$ ]] || die "Invalid MOZ_BUILD_DATE: $build_id"
@@ -105,7 +105,17 @@ run_host() {
       fi
     fi
   else
-    git push -q --force "$host:$cache_rel/repo" "$sha:refs/nostreka/channel/$channel" > "$log" 2>&1
+    ssh -o BatchMode=yes -o ServerAliveInterval=15 "$host" bash -s -- "$cache_rel" > "$log" 2>&1 <<'INIT'
+set -euo pipefail
+cache_rel=$1
+case $cache_rel in
+  /*) dir=$cache_rel ;;
+  *) dir=$HOME/$cache_rel ;;
+esac
+mkdir -p "$dir/repo"
+[[ -d "$dir/repo/.git" ]] || git init -q "$dir/repo"
+INIT
+    git push -q --force "$host:$cache_rel/repo" "$sha:refs/nostreka/channel/$channel" >> "$log" 2>&1
     ssh -o BatchMode=yes -o ServerAliveInterval=15 "$host" bash -s -- \
       "$cache_rel" "$sha" "$build_id" "$channel" "$NOSTREKA_UPDATE_BASE_URL" "$skip_installer" "${NOSTREKA_DISABLE_LTO:-1}" \
       >> "$log" 2>&1 <<'REMOTE'

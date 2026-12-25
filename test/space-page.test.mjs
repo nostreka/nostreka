@@ -137,6 +137,9 @@ test("the page of a Space lists its threads by whose turn it is", () => {
   // Settled or not, a thread that still does something or asks is on the page.
   assert.deepEqual(spaceActivity("home", spaces, [row("a", { settled: true, background: true, outcome: "failed", stoppable: true }),
     row("b", { settled: true, waiting: true }), row("c", { settled: true, running: true })]).threads.map(t => t.threadId).sort(), ["a", "b", "c"]);
+  // The caretaker's threads are here only while they do something.
+  assert.deepEqual(spaceActivity("home", spaces, [row("a", { hiddenHelper: "caretaker", running: true }), row("b", { hiddenHelper: "caretaker", unread: true }),
+    row("c", { hiddenHelper: "caretaker", outcome: "failed" }), row("d", { hiddenHelper: true, running: true })]).threads.map(t => t.threadId), ["a"]);
   const [hidden] = spaceActivity("case", spaces, [row("secret", { spaceId: "case", background: true, backgroundDescription: "secret" })]).threads;
   assert.deepEqual([hidden.hidden, hidden.title, hidden.line], [true, undefined, undefined]);
 });

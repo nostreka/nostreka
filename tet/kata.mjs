@@ -24,7 +24,7 @@ function boardRow(issue, project) {
   const { ref, title, threadIds } = task(issue);
   const { open, total } = issue.child_counts ?? {};
   return { project, ref, uid: issue.uid, title, ...taskState(issue), parent: issue.parent?.uid, children: total ? { open, total } : undefined,
-    threadIds, updatedAt: issue.updated_at, closedAt: issue.closed_at ?? undefined };
+    threadIds, createdAt: issue.created_at, updatedAt: issue.updated_at, closedAt: issue.closed_at ?? undefined };
 }
 
 const byAttention = (a, b) => (b.priority === 0) - (a.priority === 0) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt);

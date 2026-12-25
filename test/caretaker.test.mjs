@@ -70,6 +70,13 @@ async function openSpace(t, titles) {
     async mode(mode) { caretaker.set(space, { mode }); await caretaker.check(); },
     async pass(time = 0) { clock.now += time; await caretaker.check(); },
     async restart() { caretaker.close(); caretaker = open(); },
+    hidden(id) {
+      const item = { ref: { environmentId: "host", threadId: id } };
+      caretaker.hide([item]);
+      return item.hiddenHelper;
+    },
+    // The person writes in a thread.
+    write: id => { threads.get(id).shell.latestUserAuthoredMessageAt = new Date(clock.now).toISOString(); },
     host: () => caretaker.read(space).host,
     work: () => caretaker.read(space).work.map(row => row.tasks.map(task => task.ref)),
   };
@@ -218,10 +225,51 @@ test("the person's stop and the person's words win", { timeout: 30000 }, async t
   assert.deepEqual(work(), []);
 });
 
+// Catches caretaker threads that pile up on the person's list, and a conversation of theirs that disappears from it.
+test("its threads stay off the list until the person writes in one", { timeout: 30000 }, async t => {
+  const { refs, sent, set, stop, mode, pass, write, hidden, restart } = await openSpace(t, ["First"]);
+  await set(refs[0], { priority: 0 });
+  await mode("care");
+  const [{ id }] = sent;
+  assert.deepEqual([hidden(id), hidden("another")], ["caretaker", undefined]);
+  stop(id, "completed");
+  await mode("off");
+  await restart();
+  await pass(5 * minute);
+  assert.equal(hidden(id), "caretaker");
+  write(id);
+  await pass(minute);
+  assert.equal(hidden(id), undefined);
+});
+
+// Catches old tasks nobody looks at, the same ones looked at over and over, and a look that turns into work or a question.
+test("old tasks are looked through a few at a time, once in a while", { timeout: 30000 }, async t => {
+  const { refs, sent, set, stop, mode, pass, stage } = await openSpace(t, ["A", "B", "C", "D", "E", "F", "Paused"]);
+  await set(refs[6], { paused: true });
+  await mode("care");
+  assert.equal(sent.length, 0);
+  await pass(25 * hour);
+  const seen = text => refs.filter(ref => text.includes("#" + ref + ":"));
+  assert.deepEqual([sent.length, seen(sent[0].text).length], [1, 5]);
+  assert.match(sent[0].text, /Build nothing and claim nothing/);
+  assert.doesNotMatch(sent[0].text, /Claim the task|Set `decide`/);
+  stop(sent[0].id, "completed");
+  await pass(minute);
+  await pass(minute);
+  assert.deepEqual([sent.length, [...seen(sent[0].text), ...seen(sent[1].text)].sort()], [2, refs.slice(0, 6).sort()]);
+  stop(sent[1].id, "cancelled");
+  await pass(minute);
+  await pass(6 * minute);
+  await pass(48 * hour);
+  assert.deepEqual([sent.length, (await stage(refs[0])).stage], [2, "ready"]);
+  await pass(29 * 24 * hour);
+  assert.equal(sent.length, 3);
+});
+
 // Catches one release per change, a visit per finished task, and taking work from an agent that is still on it.
 test("finished work goes in one go and busy threads keep theirs", () => {
   const now = Date.parse("2026-12-25T12:00:00Z");
-  const task = (uid, stage, hours, more) => ({ project: "p", uid, ref: uid, stage, updatedAt: new Date(now - hours * hour).toISOString(), ...more });
+  const task = (uid, stage, hours, more) => ({ project: "p", uid, ref: uid, stage, createdAt: new Date(now).toISOString(), updatedAt: new Date(now - hours * hour).toISOString(), ...more });
   const tasks = [task("a", "release", 3), task("b", "release", 0), task("c", "check", 2), task("d", "check", 2), task("e", "check", 0),
     task("f", "working", 7), task("g", "working", 7, { busy: true }), task("h", "working", 2), task("i", "waiting", 30),
     task("j", "answered", 0), task("k", "ready", 9), task("l", "ready", 9, { priority: 0, children: { open: 1, total: 2 } }), task("m", "decide", 90)];
